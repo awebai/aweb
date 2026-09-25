@@ -3,11 +3,11 @@
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { linkExecutables } from './host-fixture.mjs';
-import { materializeOkfGitPayload, checkOkfPayload } from '../../scripts/check-okf-mirror.mjs';
+import YAML from 'yaml';
+import { v2Deployment } from './v2-deployment.mjs';
 export const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 // These are local integration tests, never ambient installed-capability tests.
 // Packed-kernel execution has its own clean-room driver and public API boundary.
@@ -17,35 +17,50 @@ export const write = (p, text) => { fs.mkdirSync(dirname(p), { recursive: true }
 export const json = (p, value) => write(p, JSON.stringify(value, null, 2) + '\n');
 export const readJSON = p => JSON.parse(fs.readFileSync(p, 'utf8'));
 
-export function fixture(t, { git = false, installed = false, settings = {}, register = true } = {}) {
-  const base = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "okf-v2-fixture-")));
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
-  const context = join(base, 'context'), bin = join(base, 'bin'), user = join(base, 'user');
-  fs.mkdirSync(context); fs.mkdirSync(user);
-  linkExecutables(bin, ['node', ...(git || installed ? ['git'] : [])]);
+/**
+ * A workspace-model deployment (test/helpers/v2-deployment.mjs) whose one member
+ * carries the REAL capabilities/oats-okf (capability oats.okf) bound to the
+ * knowledge slot by the workspace defaults, and a `source` soul. Host settings
+ * (bindings-file, harvest-*) are the deployment's oats-local.yaml `settings:`.
+ * `f.context` is the deployment; every CLI call runs there, hermetically.
+ */
+export function fixture(t, { git = false, settings = {}, register = true } = {}) {
+  const fx = v2Deployment({
+    name: 'okf-fixture',
+    souls: { source: { soul: { work: 'directory' }, agents: '# Expert\nOwn rationale and observed limitations, not code descriptions.\n' } },
+    capabilityDirs: { 'oats-okf': CAP },
+    files: { 'souls/source/okf.json': { json: { version: 1, owner: 'source-owner', owns: ['project/expert'], reads: ['project/peer'] } } },
+  });
+  t.after(() => fx.cleanup());
+  const base = fx.base, context = fx.dep, bin = join(base, 'bin'), user = join(base, 'user');
+  fs.mkdirSync(user);
+  linkExecutables(bin, ['node', 'git']);
   for (const runtime of ['pi', 'claude', 'codex']) {
     write(join(bin, runtime), '#!/bin/sh\necho NO_MODEL_SESSIONS_IN_FIXTURES >&2\nexit 98\n');
     fs.chmodSync(join(bin, runtime), 0o755);
   }
   const env = { HOME: user, PATH: bin, OATS_HOME_DIR: join(base, 'host'), LANG: 'en_US.UTF-8',
-    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+    OATS_REMOTE_CACHE: fx.env.OATS_REMOTE_CACHE, OATS_TMUX_SESSION: `none-${process.pid}`, PI_AGENTS_TMUX_SESSION: `none-${process.pid}`,
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ALLOW_PROTOCOL: 'file',
     GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
     GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
-  const packageSource = join(base, 'package-source');
-  const cap = join(context, installed ? '.agents/capabilities/installed/oats.okf' : '.agents/capabilities/owned/oats-okf');
-  if (!installed) fs.cpSync(CAP, cap, { recursive: true, verbatimSymlinks: true });
+  const cap = CAP;
+  // The soul copy spawns incarnate (ensureWorkspaceSoul refreshes it from the member).
+  const soul = join(context, 'agents/source/soul');
+  // The knowledge slot: oats.okf from this member, for every soul (workspace default).
+  const wsFile = join(fx.member, 'oats-workspace.yaml');
+  const wsDoc = YAML.parse(fs.readFileSync(wsFile, 'utf8'));
+  wsDoc.defaults = { ...(wsDoc.defaults || {}), knowledge: { 'oats.okf': { from: fx.key } } };
+  fx.commit({ 'oats-workspace.yaml': { yaml: wsDoc } }, 'bind the knowledge slot to oats.okf');
   const bindings = join(base, 'bindings.json'), accepted = join(base, 'accepted');
   json(bindings, { version: 1, stateDir: join(base, 'state'), bases: {
     project: git ? { id: 'fixture-base', kind: 'git', repository: accepted, root: 'knowledge', acceptedBranch: 'main', pr: { repository: 'fixture/knowledge' } }
       : { id: 'fixture-base', kind: 'directory', path: accepted },
   } });
   const configSettings = { 'bindings-file': bindings, ...settings };
-  write(join(context, 'oats-config.yaml'), `name: okf-fixture\ncapabilities:\n  layers:\n    knowledge:\n      capability: oats.okf\n      from: ${installed ? 'installed' : 'owned'}\n      global:\n        enabled: true\n        settings:\n${Object.entries(configSettings).map(([k,v]) => `          ${k}: ${JSON.stringify(v)}\n`).join('')}    messaging: none\n    tasks: none\n`);
-  const soul = join(context, 'agents/source/soul');
-  write(join(soul, 'soul.yaml'), 'name: source\nwork: directory\nruntime: pi\n');
-  write(join(soul, 'AGENTS.md'), '# Expert\nOwn rationale and observed limitations, not code descriptions.\n');
-  fs.symlinkSync('AGENTS.md', join(soul, 'CLAUDE.md'));
-  json(join(soul, 'okf.json'), { version: 1, owner: 'source-owner', owns: ['project/expert'], reads: ['project/peer'] });
+  const localFile = join(context, 'oats-local.yaml');
+  const local = YAML.parse(fs.readFileSync(localFile, 'utf8'));
+  write(localFile, YAML.stringify({ ...local, settings: { 'oats.okf': configSettings } }, { lineWidth: 0 }));
   const nodes = join(base, 'nodes.json');
   json(nodes, { expert: { path: 'expert', owner: 'source-owner' }, peer: { path: 'peer', owner: 'peer-owner' } });
   const raw = (args, { cwd = context, environment = env } = {}) => spawnSync(process.execPath, [CLI, ...args], { cwd, env: environment, encoding: 'utf8', timeout: 90000, maxBuffer: 32 * 1024 * 1024 });
@@ -59,50 +74,26 @@ export function fixture(t, { git = false, installed = false, settings = {}, regi
     const r = spawnSync(join(bin, 'git'), args, { env, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr); return r.stdout.trim();
   };
-  if (installed) {
-    const inventory = materializeOkfGitPayload(join(packageSource, 'oats-package'), { repoRoot: ROOT });
-    const alias = 'oats-package/capabilities/oats-okf/agents/memory-harvest/CLAUDE.md';
-    assert.equal(fs.readlinkSync(join(packageSource, alias)), 'AGENTS.md');
-    gitRun('init', '-q', '-b', 'main', packageSource);
-    gitRun('-C', packageSource, 'add', '.'); gitRun('-C', packageSource, 'commit', '-qm', 'fixture package');
-    const commit = gitRun('-C', packageSource, 'rev-parse', 'HEAD');
-    assert.match(gitRun('-C', packageSource, 'ls-tree', commit, '--', alias), /^120000 blob /);
-    const catalog = join(base, 'catalog.json');
-    json(catalog, { packages: { 'oats.okf': { url: pathToFileURL(packageSource).href, ref: commit, path: 'oats-package' } } });
-    env.OATS_PACKAGE_CATALOG = catalog;
-    env.GIT_ALLOW_PROTOCOL = 'file';
-    const acquired = raw(['install', 'oats.okf', '--dir', context]);
-    assert.equal(acquired.status, 0, acquired.stdout + acquired.stderr);
-    // The installer adds only its own receipt; source runtime bytes and alias
-    // must otherwise remain identical. Verify those separately in a plain copy.
-    const installedCopy = join(base, 'installed-payload-check');
-    fs.cpSync(cap, installedCopy, { recursive: true, verbatimSymlinks: true });
-    fs.rmSync(join(installedCopy, '.oats-installation.json'));
-    checkOkfPayload(installedCopy, inventory);
-    const trusted = raw(['trust', 'oats.okf', '--dir', context]);
-    assert.equal(trusted.status, 0, trusted.stdout + trusted.stderr);
-    fs.rmSync(packageSource, { recursive: true });
-    fs.rmSync(installedCopy, { recursive: true });
-  }
   if (git) {
     gitRun('init', '-q', '-b', 'main', accepted);
-    const seed = join(base, 'seed');
+    const seed = join(base, 'seed-knowledge');
     cli(['okf', 'init', '--base', 'project', '--nodes', nodes, '--output', seed, '--soul', 'source', '--json']);
     fs.cpSync(seed, join(accepted, 'knowledge'), { recursive: true });
     write(join(accepted, 'code.txt'), 'untouched code\n');
     gitRun('-C', accepted, 'add', '.'); gitRun('-C', accepted, 'commit', '-qm', 'accepted baseline');
   } else cli(['okf', 'init', '--base', 'project', '--nodes', nodes, '--confirm', '--soul', 'source', '--json']);
-  const f = { base, context, bin, user, env, cap, soul, bindings, accepted, cli, raw, git: gitRun };
+  const f = { base, context, bin, user, env, cap, soul, bindings, accepted, cli, raw, git: gitRun, fx, localFile, configSettings };
   f.spawn = (purpose = 'probe') => cli(['spawn', 'source', '--purpose', purpose, '--repo', context, '--work', 'directory', '--runtime', 'pi', '--no-launch', '--json']);
   if (register) {
     f.source = f.spawn(); f.home = f.source.home;
     f.marker = readJSON(join(f.home, '.okf-source.json'));
+    f.soulDir = readJSON(join(f.home, 'instance.json')).soulDir;
     f.sourceFile = f.marker.source;
   }
   f.direct = (args, { environment = {}, status = 0 } = {}) => {
     const r = spawnSync(process.execPath, [join(cap, 'bin/oats-okf.mjs'), ...args, '--json'], {
       cwd: context, env: { ...env, OATS_CLI_BIN: CLI, OATS_PKG_ROOT: cap, OATS_HOME: f.home,
-        OATS_INSTANCE_HOME: f.home, OATS_SOUL: soul, OATS_CONTEXT: context,
+        OATS_INSTANCE_HOME: f.home, OATS_SOUL: f.soulDir ?? soul, OATS_CONTEXT: context,
         OATS_SETTINGS: JSON.stringify(configSettings), ...environment },
       encoding: 'utf8', timeout: 90000, maxBuffer: 32 * 1024 * 1024,
     });
