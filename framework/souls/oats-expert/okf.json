@@ -5,6 +5,7 @@
     "oats/oats-expert"
   ],
   "reads": [
+    "oats/oats-maintainer",
     "oats/oats-kernel-expert",
     "oats/oats-desktop-expert",
     "oats/market-research-expert",
