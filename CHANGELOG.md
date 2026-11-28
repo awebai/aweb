@@ -1798,12 +1798,15 @@ the `next` assets.
   the time `aw` continues. Before, the listener closed on its own schedule,
   and the browser could fail to load the page even though the sign-in had
   worked.
-- `aw` reads an encrypted message whose only wrap for this identity is sealed
-  to an encryption key it has since rotated away from. It uses a wrap for the
-  active key when there is one, and otherwise the archived private key a
-  matching wrap names, never other keys. Before, such a copy sealed before an
-  `aw id encryption-key rotate` failed with "not a recipient". Plaintext mail
-  and copies with another readable wrap were unaffected.
+- When `aw` reads with the identity's own local keys, it reads an encrypted
+  message whose only wrap for this identity is sealed to an encryption key it
+  has since rotated away from. It uses a wrap for the active key when there is
+  one, and otherwise the archived private key a matching wrap names, never
+  other keys. Before, a direct local-key read tried only the active key, so
+  such a copy sealed before an `aw id encryption-key rotate` could fail with
+  "not a recipient". Plaintext mail, copies with another readable wrap, and
+  reads through a custody host, which already opened archived wraps, were
+  unaffected.
 - `aw id encryption-key rotate` gives its new assertion a later second than
   the key it replaces. A rotation in the same second as its predecessor tied
   in the newest-key projections, and senders could keep encrypting to the
