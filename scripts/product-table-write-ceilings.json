@@ -396,6 +396,7 @@
     "awid/tests/test_did_address_query_plan.py": 3,
     "scripts/vm-gate/tests/test_servers_root.py": 2,
     "server/tests/test_app_manifest_fetch.py": 1,
+    "server/tests/test_leave_path_query_plans.py": 2,
     "server/tests/test_member_projection_query_plan.py": 3
   }
 }
