@@ -58,14 +58,10 @@ COPY cli/go /opt/user-paths/go
 # supplies exact identity, which the released-kernel probe checks before use.
 ARG USER_PATHS_SOURCE_SHA=dev
 ARG USER_PATHS_CLI_VERSION=dev
-# The offline unit lanes build cmd/aw's tests from this module cache, so it
-# prepares the CLI module's declared dependencies, including test-only modules,
-# not only those the aw binary links.
 RUN test -n "$USER_PATHS_SOURCE_SHA" && test -n "$USER_PATHS_CLI_VERSION" \
     && cd /opt/user-paths/go && CGO_ENABLED=0 go build -trimpath \
        -ldflags "-X main.version=${USER_PATHS_CLI_VERSION} -X main.commit=${USER_PATHS_SOURCE_SHA} -X main.commitRepo=github.com/awebai/aweb" \
-       -o /opt/user-paths/aw ./cmd/aw \
-    && go mod download
+       -o /opt/user-paths/aw ./cmd/aw
 # The unit-stage home-upgrade lane verifies and runs these prepared bytes offline.
 COPY scripts/fetch_released_aw.py candidate-gate/released-aw-home.json /opt/released-aw-home-prep/
 RUN python3 /opt/released-aw-home-prep/fetch_released_aw.py /opt/released-aw-home \

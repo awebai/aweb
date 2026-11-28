@@ -687,9 +687,12 @@ test-candidate-ledger:
 	python3 scripts/test_candidate_gate_ledger.py
 
 # The one aw the unit suites use. Workers take it by path and never build.
+# It also prepares the run's module cache with every declared dependency, so
+# the offline lanes that build cmd/aw's tests find the test-only modules too.
 _candidate-unit-aw:
 	@mkdir -p "$$CANDIDATE_LOG_DIR/unit-aw"
 	cd cli/go && go build -o "$$CANDIDATE_LOG_DIR/unit-aw/aw" ./cmd/aw
+	cd cli/go && go mod download
 
 # The unit suites, each in its own isolated runner, within unit's CPU share:
 # docker.py divides it by the measured work (candidate-gate/measured-work.json).
