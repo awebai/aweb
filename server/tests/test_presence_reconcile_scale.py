@@ -1,5 +1,6 @@
 """What one presence reconcile tick costs as the number of teams grows (D3(b))."""
 
+import asyncio
 from uuid import uuid4
 
 import pytest
@@ -7,6 +8,7 @@ import pytest_asyncio
 from awid.ratelimit import NoOpRateLimiter
 
 from aweb.embedding import OutboxRecoveryOwnership
+from aweb.maintenance import run_native_maintenance
 from aweb.presence_transitions import reconcile_presence
 from messaging_actor_support import admit_messaging_actor, register_messaging_team
 from test_dashboard_privacy import privacy_stack
@@ -87,3 +89,23 @@ async def test_an_unchanged_reconcile_tick_does_no_work_per_team(scale_app):
     await _admit_idle_teams(env, 90, domain=domain)
     at_hundred = await _unchanged_tick_statements(env)
     assert at_hundred == at_ten, {"teams_10": at_ten, "teams_100": at_hundred}
+
+
+@pytest.mark.asyncio
+async def test_one_process_reconciles_presence_per_interval(scale_app):
+    """Processes sharing one deployment's database and Redis reconcile presence once a tick."""
+    env = scale_app
+    await _admit_idle_teams(env, 10, domain=f"presence-{uuid4().hex[:12]}.test")
+    results = await asyncio.gather(
+        *(
+            run_native_maintenance(
+                db_infra=env.infra,
+                redis=env.redis,
+                registry_client=env.app.state.awid_registry_client,
+                on_mutation=None,
+            )
+            for _ in range(3)
+        )
+    )
+    reconciled = [result.presence for result in results if result.presence is not None]
+    assert len(reconciled) == 1, reconciled
