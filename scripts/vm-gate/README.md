@@ -384,3 +384,59 @@ admission. Each run creates its own IPv4 bridge and nftables table before
 booting its launcher. The table filters both original and translated destinations,
 restricts forwarding to the physical public uplink and pins DNS to 1.1.1.1
 and 9.9.9.9. Closure removes the launcher, bridge and table in that order.
+
+### Pilot scale diagnostics on Merak
+
+Dispatch grants one slot for a dataset build or one named scenario at one
+scale. Check the release queue before each allocation. Use the normal pinned
+guest base and a pinned launcher image built with the harness disk support in
+`merak/boot.sh`. The operator's Merak settings include:
+
+| Setting | Value |
+| --- | --- |
+| `harness_pilot_repo` | Absolute path of the operator's aweb-cloud checkout |
+| `harness_cleanup_reserve_bytes` | Host disk space reserved for cleanup |
+| `harness_slot_seconds` | Object with separate `build` and `measure` windows, sized from step 0 |
+| `release_timeout_seconds` | Execution budget, at most 14,400 seconds |
+
+Pass the estimated peak bytes that coexist in the guest, including staged
+dumps, databases and replicas, WAL, restore files and images. Admission checks
+the host's current free space for that overlay growth, export disks and cleanup.
+Guest preparation compares the estimate with 70% of its current free space.
+
+```sh
+vm-gate harness build --repo "$pilot" --sha "$commit" --seed seed.json \
+  --guest-peak-bytes "$peak" --full-export-bytes "$full" --small-export-bytes "$small"
+
+vm-gate harness measure --repo "$pilot" --sha "$commit" --scale small \
+  --scenario restore --manifest-sha256 "$manifest_digest" --guest-peak-bytes "$peak"
+```
+
+Both operations run their fixed Make target as gateuser in the detached pilot
+checkout. The launcher supplies `HARNESS_SOURCE_SHA` and an empty
+`HARNESS_OUTPUT` directory.
+
+* `make harness-build` reads `HARNESS_SEED_SPEC` (JSON fields `cohort_seed`,
+  `scale_parameters` and `cloner_version`). It writes `full.dump`,
+  `small.dump`, `full.json` and `small.json` to the output directory. Each
+  manifest carries `scale`, `seed`, `migration_heads` (object of revisions),
+  `bytes`, `sha256` (lowercase hex) and `created_at` (timestamp with zone).
+  Both scales share the seed and migration heads. The compressed dumps together
+  fit within 150 GB. Merak exposes only the two bounded export devices.
+* `make harness-run` reads `HARNESS_MANIFEST` and `HARNESS_DATASET`, restored
+  from one read-only device. It receives one `HARNESS_SCENARIO`, touches
+  `HARNESS_SCENARIO_STARTED` at the end of restore, then has up to 90 minutes
+  for the scenario. It writes a JSON object to `HARNESS_OUTPUT/report.json`.
+  The guest retains the report under `/var/log/vm-gate/harness/`.
+
+Dispatch owns `~/.local/share/aweb-gates/datasets/current` on Merak. Each disk
+begins with a 4-byte big-endian manifest length and canonical JSON, followed
+by dump bytes at offset 65536. Under the host slot lock, the host verifies
+both exports after guest removal and publishes them with one atomic rename.
+An interrupted build leaves the previous pair selected. The next harness admission
+also clears abandoned generations. A measurement hashes its input before
+guest boot. The run's `summary.json` records the pilot commit under
+`sha`, the tooling commit under `tooling_sha`, the execution budget, total slot occupancy under
+`cleanup.slot_seconds`, and either both published manifest digests under
+`cleanup.published` or the retained report path and digest. These diagnostics
+use a run-local ledger.

@@ -43,6 +43,8 @@ def guest_size(host_cpus, host_memory_mib):
     if host_cpus < 1 or memory_mib < 1024:
         raise ValueError("this host is too small for a gate guest")
     return host_cpus, memory_mib
+
+
 RUN = re.compile(r"vm-[a-f0-9]{32}")
 
 
@@ -147,7 +149,20 @@ def remove_guest(job):
     }
 
 
-def serve(spec):
+def harness_mounts(disks, operation):
+    args = [
+        "--env",
+        "VM_HARNESS_MODE=" + ("build" if operation == "build" else next(iter(disks))),
+    ]
+    for scale, disk in disks.items():
+        binding = f"type=bind,src={disk},dst=/harness-{scale}.disk"
+        args.extend(
+            ["--mount", binding if operation == "build" else binding + ",readonly"]
+        )
+    return args
+
+
+def serve(spec, dataset_store=None):
     run = spec["run"]
     if not RUN.fullmatch(run) or not re.fullmatch("[0-9a-f]{64}", spec["base"]):
         raise ValueError("invalid Merak run or image digest")
@@ -170,6 +185,7 @@ def serve(spec):
                     return
         # The exclusive lock is inherited by no guest. A stale directory belongs
         # to a previous interrupted controller; reconcile its exact run first.
+        slot_start = time.monotonic()
         for stale in sorted(runs.iterdir()):
             if RUN.fullmatch(stale.name):
                 receipt = remove_guest(stale)
@@ -185,7 +201,20 @@ def serve(spec):
         job.mkdir(mode=0o700)
         (job / "owner").write_text(run)
         metrics = {}
+        request = spec.get("harness")
+        publish = False
+        mounts = []
+        datasets = ROOT / "datasets"
         try:
+            if request:
+                try:
+                    deadline = slot_start + request["slot_seconds"]
+                    disks = dataset_store.admit(datasets, run, request, deadline)
+                    dataset_store.check_deadline(deadline)
+                except (ValueError, FileNotFoundError) as exc:
+                    notify(run=run, refused=str(exc))
+                    return
+                mounts = harness_mounts(disks, request["operation"])
             egress = firewall("add", run)
             if egress["helper_sha256"] != spec["firewall_sha256"]:
                 raise ValueError(
@@ -267,6 +296,7 @@ def serve(spec):
                 f"type=bind,src={base},dst=/base/disk.raw,readonly",
                 "--mount",
                 f"type=bind,src={job},dst=/job",
+                *mounts,
                 spec["launcher"],
             )
             notify(
@@ -280,7 +310,16 @@ def serve(spec):
                 disk_free_before=before,
             )
             # EOF (including lost controller) and deadline take the same cleanup path.
+            if request:
+                duration = min(duration, deadline - time.monotonic())
             metrics = observe_guest(job, duration)
+            if (
+                request
+                and time.monotonic() < deadline
+                and request["operation"] == "build"
+                and select.select([sys.stdin], [], [], 0)[0]
+            ):
+                publish = sys.stdin.readline() == run + "\n"
             try:
                 metrics["launcher_cgroup_peak_bytes"] = int(
                     docker("exec", identifier, "cat", "/sys/fs/cgroup/memory.peak")
@@ -289,9 +328,21 @@ def serve(spec):
                 metrics["launcher_cgroup_error"] = type(exc).__name__
         finally:
             closure = remove_guest(job)
+            if request:
+                try:
+                    if publish:
+                        closure["published"] = dataset_store.publish(
+                            datasets, run, request, deadline
+                        )
+                except (ValueError, OSError) as exc:
+                    closure["publication_error"] = str(exc)
+                finally:
+                    if datasets.exists():
+                        dataset_store.collect_old(datasets)
+                closure["slot_seconds"] = time.monotonic() - slot_start
             closure["capacity"] = metrics
             (ROOT / (run + ".closure.json")).write_text(json.dumps(closure))
-            notify(cleanup=closure)
+            notify(cleanup=run if request else closure)
 
 
 if __name__ == "__main__":
@@ -308,4 +359,4 @@ if __name__ == "__main__":
                     path.write_text(json.dumps(remove_guest(ROOT / "runs" / run)))
         print(path.read_text())
     else:
-        serve(json.loads(sys.stdin.readline()))
+        serve(json.loads(sys.stdin.readline()), globals().get("dataset_store"))

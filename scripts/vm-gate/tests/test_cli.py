@@ -107,6 +107,62 @@ class CliTests(GitFixture, unittest.TestCase):
         self.assertEqual(status, 7)
         self.assertEqual(calls[0]["source"]["sha"], self.sha)
 
+    def test_harness_cli_bundles_the_requested_pilot_head_for_one_merak_guest(self):
+        # The Git fixture has distinct local and main commits. Use the older
+        # commit for the pilot and the current checkout for the gate tooling.
+        from vm_gate.source import git
+
+        config = json.loads(self.config.read_text())
+        config["repo"] = str(self.repo)
+        config["merak"] = {
+            "platform": "linux/amd64",
+            "harness_pilot_repo": str(self.repo),
+            "manifest": str(self.manifest),
+            "release_timeout_seconds": 14400,
+            "harness_slot_seconds": {"measure": 300},
+            "harness_cleanup_reserve_bytes": 100,
+        }
+        self.config.write_text(json.dumps(config))
+
+        def factory(**kwargs):
+            self.assertEqual(kwargs["args"].target, "merak")
+            self.assertEqual(kwargs["command"], "python3 -m vm_gate.harness_guest")
+            refs = git(
+                self.repo,
+                "bundle",
+                "list-heads",
+                str(kwargs["directory"] / "pilot.bundle"),
+            ).stdout
+            self.assertEqual(refs.split(), [self.main, "refs/heads/main"])
+            self.assertEqual(kwargs["source"]["sha"], self.sha)
+            self.assertNotEqual(kwargs["config"]["ledger"], config["ledger"])
+            return SimpleNamespace(run=lambda: {"exit": 0})
+
+        output = io.StringIO()
+        status = main(
+            [
+                "--config",
+                str(self.config),
+                "harness",
+                "measure",
+                "--repo",
+                str(self.repo),
+                "--sha",
+                self.main,
+                "--guest-peak-bytes",
+                "500",
+                "--scale",
+                "small",
+                "--manifest-sha256",
+                "a" * 64,
+                "--scenario",
+                "restore",
+            ],
+            factory=factory,
+            out=output,
+        )
+        self.assertEqual(status, 0, output.getvalue())
+
     def test_root_operator_is_refused_before_provider(self):
         with patch("os.geteuid", return_value=0):
             self.assertEqual(self.invoke(), 78)
