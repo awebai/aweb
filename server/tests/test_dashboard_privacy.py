@@ -804,7 +804,7 @@ async def test_agent_roster_masks_keys_bound_to_unverified_stable_identity(priva
         build_encryption_key_assertion,
         validate_encryption_key_assertion,
     )
-    from aweb.e2ee_messages import generate_x25519_keypair
+    from tests.e2ee_support import generate_x25519_keypair
 
     env = privacy_app
     bob = env.actors["bob"]

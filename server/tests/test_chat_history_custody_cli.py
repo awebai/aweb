@@ -16,7 +16,7 @@ from uuid import uuid4
 import pytest
 
 from awid.e2ee_keys import build_encryption_key_assertion
-from aweb.e2ee_messages import encrypt_e2ee_chat, generate_x25519_keypair
+from tests.e2ee_support import encrypt_e2ee_chat, generate_x25519_keypair
 from test_addressless_sender_cli import _registry_http
 from test_cli_human_reply import _cli
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401

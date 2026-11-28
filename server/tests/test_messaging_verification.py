@@ -11,7 +11,7 @@ from nacl.signing import SigningKey
 from awid.did import did_from_public_key, generate_keypair, stable_id_from_public_key
 from awid.e2ee_keys import build_encryption_key_assertion
 from awid.signing import canonical_json_bytes, sign_message
-from aweb.e2ee_messages import encrypt_e2ee_chat, generate_x25519_keypair
+from tests.e2ee_support import encrypt_e2ee_chat, generate_x25519_keypair
 from aweb.messaging.verification import message_verification_status
 
 

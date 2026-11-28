@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 
-from aweb.e2ee_messages import _inner_payload_map
+from tests.e2ee_support import _inner_payload_map
 from test_dashboard_privacy import _request, privacy_app  # noqa: F401
 
 __all__ = ["privacy_app"]
@@ -92,7 +92,7 @@ async def managed_fixture(env, kind="mail", *, created_at: datetime | None = Non
     import json
     from uuid import UUID
     from aweb.attachments import AttachmentDescriptor, AttachmentError, descriptors
-    from aweb.e2ee_messages import (
+    from tests.e2ee_support import (
         encrypt_e2ee_message,
         decrypt_e2ee_message,
         generate_x25519_keypair,
@@ -625,7 +625,7 @@ async def test_invalid_envelope_message_id_is_a_safe_refusal(privacy_app):
 async def test_hostile_authenticated_filename_is_refused_at_send(
     privacy_app, monkeypatch, filename
 ):
-    import aweb.e2ee_messages as crypto
+    import tests.e2ee_support as crypto
     from awid.signing import canonical_json_bytes
 
     # Produce a correctly authenticated ciphertext from a nonconforming sender.

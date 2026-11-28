@@ -12,7 +12,7 @@ import pytest
 
 from awid.e2ee_keys import build_encryption_key_assertion, encryption_assertion_payload
 from awid.signing import canonical_json_bytes, sign_message
-from aweb.e2ee_messages import encrypt_e2ee_message, generate_x25519_keypair
+from tests.e2ee_support import encrypt_e2ee_message, generate_x25519_keypair
 from aweb.federation.delivery import deliver_federated_phase_b
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
 from test_federation_activation_delivery import (
