@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,8 +48,15 @@ func TestRealServerWorldForgetsRequestCompressionForItsAddress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen on the ended world's address %s: %v", address.Host, err)
 	}
+	var mu sync.Mutex
+	var discoveries int
 	encodings := make(chan string, 4)
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/health" {
+			mu.Lock()
+			discoveries++
+			mu.Unlock()
+		}
 		if r.Method == http.MethodPost {
 			encodings <- r.Header.Get("Content-Encoding")
 		}
@@ -66,7 +74,16 @@ func TestRealServerWorldForgetsRequestCompressionForItsAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	response.Body.Close()
-	if encoding := <-encodings; encoding != "" {
+	encoding := <-encodings
+	// A plain body alone also follows a remembered refusal, such as a failed
+	// /health; only a fresh discovery shows nothing about the ended world was
+	// reused, whichever answer it had cached.
+	mu.Lock()
+	defer mu.Unlock()
+	if discoveries != 1 {
+		t.Fatalf("a server on the ended world's address received %d GET /health, want 1 fresh discovery", discoveries)
+	}
+	if encoding != "" {
 		t.Fatalf("a server on the ended world's address received Content-Encoding %q it never advertised", encoding)
 	}
 }
