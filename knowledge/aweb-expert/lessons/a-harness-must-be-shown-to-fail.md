@@ -3,7 +3,7 @@ type: Lesson
 title: A harness must be shown to fail
 description: A red is evidence only if its failure text names the property; a zero is evidence only if the detector was shown positive on the real pattern in a separate invocation; a validated detector is still not a valid experiment until removing the fix makes the harness go red.
 tags: [lesson, verification, review, testing]
-timestamp: 2026-07-26
+timestamp: 2026-11-28
 ---
 
 Recorded by the OSS coordinator role on 2026-07-26 as the durable output of a
@@ -26,7 +26,24 @@ which would have produced a confident wrong answer, none caught by inspection.
   a known positive; a presence claim needs a known negative.
 - A partial red is evidence; widening the mutation until everything reds
   destroys the information. Classify every non-red after predicting the
-  sensitivity set: expected-sensitive-but-passed is a vacuous guard.
+  sensitivity set: expected-sensitive-but-passed is a vacuous guard, unless
+  another enforcement point accounts for the pass.
+- Before calling a test vacuous because a planted defect left it green, list
+  every enforcement point for the property. Defence-in-depth properties
+  (authorization, revocation, uninstall) normally have several, and another
+  layer may have refused. Then plant the defect at the input every layer
+  reads, or plant one defect per layer, and report each miss with the layer
+  that caught it. Do not strengthen the test, report it weak or widen the
+  mutation on a miss that a layer explains. Added 2026-11-28: in the naapp
+  unit port, "an uninstalled team is refused" stayed green on three planted
+  defects in the grant lookup, refused in turn by the scope check (an
+  uninstalled grant has no scopes), by the server's no-key answer after
+  uninstall, and by the installation fence. A defect in the installation
+  status read, which both the grant and the fence consume, failed the
+  targeted test and also the product's own uninstall test. One property in
+  one codebase; source-reported CI runs.
+  Evidence: OKF proposal from aweb-expert/aweb-expert-naapp-library-auth,
+  2026-11-28; notes/uncaught-defect-may-be-layered-enforcement.md.
 - The harnesses most likely to lack all of this are the ones that are not tests:
   log greps, process counts, exit-code checks, read-backs, roster queries.
 
