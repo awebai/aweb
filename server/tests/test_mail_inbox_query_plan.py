@@ -133,6 +133,8 @@ def _record(observe, db, calls):
 
 
 async def _literal(db, value):
+    if value is None:
+        return "NULL"
     if isinstance(value, list):
         return await db.fetch_value("SELECT quote_literal($1::text[])", value)
     if isinstance(value, bool):
