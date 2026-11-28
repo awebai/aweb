@@ -35,6 +35,11 @@ async def test_each_stage_is_attempted_with_the_same_borrowed_resources(
     )
     monkeypatch.setattr("aweb.maintenance.recover_outboxes", outboxes)
     monkeypatch.setattr("aweb.maintenance.reconcile_presence", presence)
+    # This test owns stage orchestration; the interval claim has its own
+    # real-database test (test_presence_reconcile_scale.py).
+    monkeypatch.setattr(
+        "aweb.maintenance.claim_maintenance_interval", AsyncMock(return_value=True)
+    )
     arguments = dict(
         db_infra=infra, redis=redis, registry_client=registry, on_mutation=callback
     )

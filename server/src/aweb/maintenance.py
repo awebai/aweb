@@ -16,7 +16,7 @@ from redis.asyncio import Redis
 
 from aweb.application_state import RegistryClientUnavailable
 from aweb.hooks import MutationCallback
-from aweb.outbox_recovery import recover_outboxes
+from aweb.outbox_recovery import OUTBOX_RECOVERY_INTERVAL_SECONDS, recover_outboxes
 from aweb.presence_transitions import PresenceReconciliationResult, reconcile_presence
 
 if TYPE_CHECKING:
@@ -39,7 +39,8 @@ class NativeMaintenanceFailure:
 
 @dataclass(frozen=True, kw_only=True)
 class NativeMaintenanceResult:
-    presence: PresenceReconciliationResult
+    # None when another process of the deployment holds this interval.
+    presence: PresenceReconciliationResult | None
 
 
 class NativeMaintenanceError(RuntimeError):
@@ -60,12 +61,34 @@ class NativeMaintenanceError(RuntimeError):
         )
 
 
+async def claim_maintenance_interval(db, *, name: str, seconds: float) -> bool:
+    """Claim one interval of a maintenance stage for this deployment.
+
+    The claim succeeds only when the stage's previous interval has passed, so of
+    the processes that share the deployment's database exactly one runs the stage
+    per interval. One statement; the row is never released early.
+    """
+    claimed = await db.fetch_value(
+        """
+        INSERT INTO {{tables.maintenance_leases}} AS lease (name, expires_at)
+        VALUES ($1, clock_timestamp() + make_interval(secs => $2::double precision))
+        ON CONFLICT (name) DO UPDATE SET expires_at = EXCLUDED.expires_at
+        WHERE lease.expires_at <= clock_timestamp()
+        RETURNING true
+        """,
+        name,
+        seconds,
+    )
+    return claimed is True
+
+
 async def run_native_maintenance(
     *,
     db_infra: DatabaseInfrastructure,
     redis: Redis,
     registry_client: RegistryClient | None,
     on_mutation: MutationCallback | None,
+    interval_seconds: float = OUTBOX_RECOVERY_INTERVAL_SECONDS,
 ) -> NativeMaintenanceResult:
     """Attempt outbox recovery and unattended presence before reporting failure.
 
@@ -73,11 +96,14 @@ async def run_native_maintenance(
     A missing configuration is accepted only to report a named presence failure
     while preserving mounted servers' existing automatic outbox progress. It
     never selects a shadow client, skips authority checks or publishes offline.
-    Hosts invoke this at their existing outbox_recovery interval; NATIVE-owned
-    resources use the same function. No connections are constructed or closed.
+    Hosts invoke this at their existing outbox_recovery interval and pass it as
+    interval_seconds; NATIVE-owned resources use the same function. Presence is
+    reconciled by one process of the deployment per interval: the others report
+    presence as None. No connections are constructed or closed.
     """
     failures = []
     completed = set()
+    presence = None
     try:
         await recover_outboxes(
             aweb_db=db_infra.get_manager("aweb"),
@@ -95,9 +121,14 @@ async def run_native_maintenance(
     try:
         if registry_client is None:
             raise RegistryClientUnavailable()
-        presence = await reconcile_presence(
-            db_infra, redis, registry_client=registry_client
-        )
+        if await claim_maintenance_interval(
+            db_infra.get_manager("aweb"),
+            name=NativeMaintenanceStage.PRESENCE_RECONCILIATION.value,
+            seconds=interval_seconds,
+        ):
+            presence = await reconcile_presence(
+                db_infra, redis, registry_client=registry_client
+            )
         completed.add(NativeMaintenanceStage.PRESENCE_RECONCILIATION)
     except Exception as exc:
         logger.exception("Native maintenance presence reconciliation failed")
