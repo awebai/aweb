@@ -50,16 +50,30 @@ async def seed_history(db, *, sessions: int, messages: int, pending: int) -> lis
         READER,
         OTHER,
     )
-    await db.execute(
-        """INSERT INTO {{tables.chat_messages}} (session_id, from_did, from_alias, body, created_at)
-        SELECT md5($1 || n)::uuid, $3, 'other', 'm' || k,
-               NOW() - INTERVAL '30 days' + (k * INTERVAL '1 second')
-        FROM generate_series(1, $2::int) n CROSS JOIN generate_series(1, $4::int) k""",
-        tag,
-        sessions,
-        OTHER,
-        messages,
-    )
+    # The history goes in as one bulk write with the row triggers off, numbered
+    # as 048's trigger numbers it. Through the trigger, a million rows each
+    # update their session row and take minutes. The pending messages below go
+    # through the triggers, as the messages under test.
+    async with db.transaction() as tx:
+        await tx.execute("SET LOCAL session_replication_role = replica")
+        await tx.execute(
+            """INSERT INTO {{tables.chat_messages}}
+                (session_id, from_did, from_alias, body, created_at, seq)
+            SELECT md5($1 || n)::uuid, $3, 'other', 'm' || k,
+                   NOW() - INTERVAL '30 days' + (k * INTERVAL '1 second'), k
+            FROM generate_series(1, $2::int) n CROSS JOIN generate_series(1, $4::int) k""",
+            tag,
+            sessions,
+            OTHER,
+            messages,
+        )
+        await tx.execute(
+            """UPDATE {{tables.chat_sessions}} SET last_seq = $3
+            WHERE session_id IN (SELECT md5($1 || n)::uuid FROM generate_series(1, $2::int) n)""",
+            tag,
+            sessions,
+            messages,
+        )
     # Read the way a client reads: up to the latest message of each session.
     for row in await db.fetch_all(
         """SELECT DISTINCT ON (session_id) session_id, message_id
