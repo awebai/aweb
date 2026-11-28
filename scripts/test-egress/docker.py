@@ -46,6 +46,10 @@ def runner_args(token, dns_ip, image, server_workers=0, name="runner"):
     worker_env = (
         ["-e", f"AWEB_SERVER_TEST_WORKERS={server_workers}"] if server_workers else []
     )
+    postgres_env = {"PGUSER": "postgres", "PGPASSWORD": "postgres"}
+    _worker_module.bind_postgres_environment(
+        environ=postgres_env, port=service_plan(server_workers)[0]["postgres_port"]
+    )
     return [
         "run",
         "-d",
@@ -68,12 +72,11 @@ def runner_args(token, dns_ip, image, server_workers=0, name="runner"):
         f"{runner_memory_mib(server_workers)}m",
         "--pids-limit",
         "2048",
-        "-e",
-        "PGHOST=127.0.0.1",
-        "-e",
-        "PGUSER=postgres",
-        "-e",
-        "PGPASSWORD=postgres",
+        *(
+            arg
+            for name, value in postgres_env.items()
+            for arg in ("-e", f"{name}={value}")
+        ),
         "-e",
         "REDIS_URL=redis://127.0.0.1:6379/0",
         *worker_env,
@@ -96,7 +99,6 @@ def postgres_args(runner, port=5432, parallel=False):
         if parallel and port != 5432
         else f"{_worker_module.PRIMARY_POSTGRES_MIB}m"
     )
-    port_args = ["-c", f"port={port}"] if parallel else []
     return [
         "run",
         "-d",
@@ -119,7 +121,8 @@ def postgres_args(runner, port=5432, parallel=False):
         "max_wal_size=128MB",
         "-c",
         "min_wal_size=32MB",
-        *port_args,
+        "-c",
+        f"port={port}",
     ]
 
 
