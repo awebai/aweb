@@ -8,7 +8,7 @@ import sys
 import time
 import uuid
 
-from . import aweb
+from . import aweb, harness
 from .admission import aweb_requirements
 from .config import load, select_manifest, select_target
 from .errors import Infrastructure, Refused
@@ -44,6 +44,7 @@ def parser():
     run.add_argument("--image")
     run.add_argument("--aweb-source")
     run.add_argument("--steps")
+    harness.add_cli(sub)
     snap = sub.add_parser("snapshot")
     snap.add_argument("--sha", required=True)
     snap.add_argument("--repo")
@@ -88,6 +89,21 @@ def main(argv=None, *, factory=None, out=None):
         if getattr(args, "repo", None) is None and config.get("repo"):
             repo = Path(config["repo"]).resolve()
             config = load(args.config, repo)
+        if args.action == "harness":
+            launcher = Path(__file__).resolve().parents[3]
+            tooling = Path(config.get("repo") or launcher).resolve()
+            config = load(args.config, tooling)
+            config["repo"] = str(tooling)
+            sha = args.sha
+            run_id = "vm-" + uuid.uuid4().hex
+            directory = Path(config["state_root"]) / "runs" / run_id
+            directory.mkdir(parents=True, mode=0o700)
+            config["ledger"] = str(directory / "diagnostic-ledger" / "ledger.tsv")
+            runtime = harness.runtime(config, args, directory, run_id, factory)
+            with handling():
+                result = runtime.run()
+            print(json.dumps(result, indent=2), file=out)
+            return result["exit"]
         if args.action in {"run", "snapshot"}:
             sha = args.sha
             run_id = "vm-" + uuid.uuid4().hex
