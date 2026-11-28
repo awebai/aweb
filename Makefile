@@ -427,7 +427,7 @@ HERMES_PLATFORM_TESTS := test_adapter test_content_boundary test_hermes_lifecycl
 # environment, in make test and the gate.
 test-hermes-platform-source:
 	cd server && uv sync --frozen
-	cd server && for test in test_fixture_registry test_probe_timing; do \
+	cd server && for test in test_fixture_registry test_probe_timing test_hermes_output; do \
 		PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync \
 			python -m unittest discover -s ../packages/hermes-aweb-platform/tests -p "$$test.py" -v || exit 1; \
 	done

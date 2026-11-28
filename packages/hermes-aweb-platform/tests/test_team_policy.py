@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from gateway.config import PlatformConfig
 from gateway.platform_registry import PlatformEntry, platform_registry
+from hermes_output import HermesTestCase, prepare_hermes_home
 
 spec = importlib.util.spec_from_file_location(
     "team_adapter", Path(__file__).resolve().parents[1] / "adapter.py"
@@ -26,6 +27,14 @@ platform_registry.register(
     )
 )
 TEAM = "demo:example.test"
+NO_HEALTH_FRAME = (
+    f"WARNING:{adapter_module.__name__}:Aweb: no connected/heartbeat frame "
+    "within 0.0s; background reconnect continues"
+)
+INACTIVE_REFUSED = (
+    f"WARNING:{adapter_module.__name__}:Aweb: strict team policy refused input: "
+    "team membership is not active; input stays unread"
+)
 
 
 class MemoryTransport(adapter_module.AwebAdapter):
@@ -60,10 +69,11 @@ class MemoryTransport(adapter_module.AwebAdapter):
         await asyncio.Event().wait()
 
 
-class TeamPolicyTests(unittest.IsolatedAsyncioTestCase):
+class TeamPolicyTests(HermesTestCase):
     async def asyncSetUp(self):
         home = tempfile.TemporaryDirectory(prefix="aweb-team-unit-")
         self.addCleanup(home.cleanup)
+        prepare_hermes_home(home.name)
         env = patch.dict(
             os.environ,
             {
@@ -188,8 +198,12 @@ class TeamPolicyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_false_allow_all_is_valid_and_selected_team_is_loaded(self):
         self.adapter._own_team_id = None
-        with patch.object(adapter_module, "CONNECT_TIMEOUT", 0.01, create=True):
+        with (
+            patch.object(adapter_module, "CONNECT_TIMEOUT", 0.01, create=True),
+            self.assertLogs(adapter_module.logger, level="WARNING") as logs,
+        ):
             self.assertTrue(await self.adapter.connect())
+        self.assertEqual(logs.output, [NO_HEALTH_FRAME])
         self.assertEqual(self.adapter._own_team_id, TEAM)
         self.assertIn(("workspace", "status"), self.adapter.commands)
 
@@ -197,7 +211,17 @@ class TeamPolicyTests(unittest.IsolatedAsyncioTestCase):
         for kind in ("mail", "chat"):
             with self.subTest(kind=kind):
                 mid = kind + "-durable"
-                await self.deliver(kind, {"state": "active", "team_id": TEAM}, mid)
+                if kind == "chat":
+                    # The chat history still holds the mail revoked in the first pass.
+                    with self.assertLogs(
+                        adapter_module.logger, level="WARNING"
+                    ) as logs:
+                        await self.deliver(
+                            kind, {"state": "active", "team_id": TEAM}, mid
+                        )
+                    self.assertEqual(logs.output, [INACTIVE_REFUSED])
+                else:
+                    await self.deliver(kind, {"state": "active", "team_id": TEAM}, mid)
                 event = await asyncio.wait_for(self.adapter.turns.get(), 0.5)
                 check = getattr(self.adapter, "reauthorize_native_roles", None)
                 self.assertIsNotNone(
@@ -207,10 +231,14 @@ class TeamPolicyTests(unittest.IsolatedAsyncioTestCase):
                 if check is not None:
                     self.assertTrue(await check(event.source))
                     self.adapter.inbound[mid]["sender_membership"]["state"] = "inactive"
-                    self.assertFalse(
-                        await check(event.source),
-                        "revoked membership retained a durable grant",
-                    )
+                    with self.assertLogs(
+                        adapter_module.logger, level="WARNING"
+                    ) as logs:
+                        self.assertFalse(
+                            await check(event.source),
+                            "revoked membership retained a durable grant",
+                        )
+                    self.assertEqual(logs.output, [INACTIVE_REFUSED])
 
     async def test_missing_selected_team_fails_closed_without_stream(self):
         for response in ({}, {"selected_team": ""}, {"selected_team": None}):
@@ -228,7 +256,20 @@ class TeamPolicyTests(unittest.IsolatedAsyncioTestCase):
 
                 adapter._run_aw_json = missing
                 try:
-                    self.assertFalse(await adapter.connect())
+                    with self.assertLogs(
+                        adapter_module.logger, level="WARNING"
+                    ) as logs:
+                        self.assertFalse(await adapter.connect())
+                    self.assertEqual(
+                        [record.getMessage() for record in logs.records],
+                        [
+                            "Aweb: cannot establish the selected canonical team; "
+                            "refusing strict-mode connect"
+                        ],
+                    )
+                    self.assertEqual(
+                        str(logs.records[0].exc_info[1]), "selected_team missing"
+                    )
                     self.assertEqual(adapter.fatal_error_code, "team_unavailable")
                     self.assertIsNone(adapter._stream_task)
                 finally:
@@ -322,7 +363,9 @@ class TeamPolicyTests(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(adapter_module, "CONNECT_TIMEOUT", 0.01, create=True),
         ):
-            self.assertTrue(await self.adapter.connect())
+            with self.assertLogs(adapter_module.logger, level="WARNING") as logs:
+                self.assertTrue(await self.adapter.connect())
+            self.assertEqual(logs.output, [NO_HEALTH_FRAME])
             if reauthorize_roles is not None:
                 from hermes_state_runtime import RuntimeStoreError
 
@@ -330,12 +373,16 @@ class TeamPolicyTests(unittest.IsolatedAsyncioTestCase):
                     "gateway.session_ingress_context.restore_provenance",
                     lambda *a: None,
                 ):
-                    with self.assertRaises(RuntimeStoreError):
+                    with (
+                        self.assertRaises(RuntimeStoreError),
+                        self.assertLogs(adapter_module.logger, level="WARNING") as logs,
+                    ):
                         await reauthorize_roles(
                             runner,
                             source,
                             {"transport_home": os.environ["HERMES_HOME"]},
                         )
+                    self.assertEqual(logs.output, [INACTIVE_REFUSED])
                     self.adapter.inbound["saved"]["sender_membership"]["state"] = (
                         "active"
                     )
@@ -351,10 +398,12 @@ class TeamPolicyTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.dict(os.environ, {"GATEWAY_ALLOW_ALL_USERS": "true"}),
             patch.object(adapter_module, "CONNECT_TIMEOUT", 0.01, create=True),
+            self.assertLogs(adapter_module.logger, level="WARNING") as logs,
         ):
             self.assertTrue(
                 await self.adapter.connect(), "legacy global grants must keep working"
             )
+        self.assertEqual(logs.output, [NO_HEALTH_FRAME])
 
     async def test_served_profile_global_and_pairing_grants_are_also_conflicts(self):
         from types import SimpleNamespace
@@ -413,8 +462,12 @@ class TeamPolicyTests(unittest.IsolatedAsyncioTestCase):
             )
         finally:
             store.revoke("aweb", "example.test/alice")
-        with patch.object(adapter_module, "CONNECT_TIMEOUT", 0.01, create=True):
+        with (
+            patch.object(adapter_module, "CONNECT_TIMEOUT", 0.01, create=True),
+            self.assertLogs(adapter_module.logger, level="WARNING") as logs,
+        ):
             self.assertTrue(
                 await self.adapter.connect(),
                 "cleared profile policy should remain supported",
             )
+        self.assertEqual(logs.output, [NO_HEALTH_FRAME])

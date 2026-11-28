@@ -10,6 +10,7 @@ import unittest
 from gateway.config import Platform, PlatformConfig
 from gateway.platform_registry import platform_registry
 from gateway.run_adapters import GatewayAdapterLifecycleMixin
+from hermes_output import HermesTestCase
 
 spec = importlib.util.spec_from_file_location(
     "aweb_lifecycle_adapter", Path(__file__).resolve().parents[1] / "adapter.py"
@@ -18,7 +19,7 @@ adapter_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(adapter_module)
 
 
-class HermesLifecycleTests(unittest.IsolatedAsyncioTestCase):
+class HermesLifecycleTests(HermesTestCase):
     async def test_initial_and_reconnect_reach_adapter_validation(self):
         # Register with Hermes itself: this checks the real PlatformEntry kwargs too.
         from hermes_cli.plugins import PluginContext, PluginManifest, PluginManager
