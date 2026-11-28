@@ -23,6 +23,25 @@ def git(root, *argv, check=True):
     )
 
 
+def makefiles():
+    """The Makefile and every file it includes, as make itself resolves them.
+
+    make's database lists MAKEFILE_LIST after it has read every include, so an
+    include written as an expression, or nested in another include, is found
+    too. -q runs no recipe.
+    """
+    database = subprocess.run(
+        ["make", "-pq", "-f", "Makefile"], cwd=ROOT, capture_output=True, text=True
+    )
+    # -q exits 1 when the default goal is out of date; 2 means make failed.
+    if database.returncode not in (0, 1):
+        raise RuntimeError(f"make could not read the Makefile:\n{database.stderr}")
+    for line in database.stdout.splitlines():
+        if line.startswith("MAKEFILE_LIST :="):
+            return line.split(":=", 1)[1].split()
+    raise RuntimeError("make printed no MAKEFILE_LIST")
+
+
 class PreCommitHook(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -31,7 +50,7 @@ class PreCommitHook(unittest.TestCase):
         git(self.root, "init", "-qb", "main")
         git(self.root, "config", "user.name", "fixture")
         git(self.root, "config", "user.email", "fixture@example.test")
-        for path in (".githooks/pre-commit", "server/uv.lock", "Makefile"):
+        for path in (".githooks/pre-commit", "server/uv.lock", *makefiles()):
             target = self.root / path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, target)
