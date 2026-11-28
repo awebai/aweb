@@ -155,22 +155,23 @@ func (b *MailBridge) refuseConversationReply(ctx context.Context, input replyCor
 	}
 	row := correctionRow{ConversationID: request.ConversationID, Subject: request.Subject, Body: request.Body}
 	b.mu.Lock()
-	if b.pendingCorrections == nil {
-		b.pendingCorrections = map[correctionRow]int{}
+	for _, candidate := range input.Attachment.Candidates {
+		if candidate := b.threads[candidate.TaskID]; candidate != nil {
+			if candidate.SentCorrections == nil {
+				candidate.SentCorrections = map[correctionRow]bool{}
+			}
+			candidate.SentCorrections[row] = true
+		}
 	}
-	b.pendingCorrections[row]++
 	b.mu.Unlock()
 	response, err := b.sendForRoute(ctx, thread.RouteID, thread.TargetAddress, request)
-	b.mu.Lock()
 	if err == nil && response != nil {
+		b.mu.Lock()
 		for _, candidate := range input.Attachment.Candidates {
 			b.markSeenLocked(candidate.TaskID, response.MessageID)
 		}
+		b.mu.Unlock()
 	}
-	if b.pendingCorrections[row]--; b.pendingCorrections[row] == 0 {
-		delete(b.pendingCorrections, row)
-	}
-	b.mu.Unlock()
 	if err != nil {
 		b.recordAudit(AuditEvent{Stage: "reply_ingest", RequestID: thread.RequestID, RouteID: thread.RouteID, TaskID: thread.TaskID, CallerScopeClass: callerScopeClass(thread.CallerScope), GatewayIdentityHash: auditHash(b.gatewayIdentitySnapshot()), TargetAddressHash: auditHash(thread.TargetAddress), Outcome: string(AuditError), Code: "reply_correction_failed", VerificationTier: string(msg.VerificationStatus)})
 		return errors.Join(refusal, fmt.Errorf("A2A reply correction could not reach the target: %w. Contact the target agent with the task ID and binding instructions.", err))
@@ -179,7 +180,7 @@ func (b *MailBridge) refuseConversationReply(ctx context.Context, input replyCor
 }
 
 // correctionRow is a correction the gateway sent, as a conversation read
-// shows it before the send's receipt names its message id.
+// shows it whether or not a send receipt named its message id.
 type correctionRow struct {
 	ConversationID string
 	Subject        string
@@ -191,16 +192,20 @@ type correctionRow struct {
 func (b *MailBridge) seenConversationMessage(msg awid.InboxMessage) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.pendingCorrections[correctionRow{ConversationID: msg.ConversationID, Subject: msg.Subject, Body: msg.Body}] > 0 {
-		return true
-	}
 	key := replyMessageKey(msg)
+	row := correctionRow{ConversationID: msg.ConversationID, Subject: msg.Subject, Body: msg.Body}
+	seen := false
 	for _, thread := range b.threads {
-		if thread.ConversationID == msg.ConversationID && thread.SeenMessages[key] {
-			return true
+		if thread.ConversationID != msg.ConversationID {
+			continue
 		}
+		if thread.SentCorrections[row] {
+			b.markSeenLocked(thread.TaskID, msg.MessageID)
+			seen = true
+		}
+		seen = seen || thread.SeenMessages[key]
 	}
-	return false
+	return seen
 }
 
 func replyMessageKey(msg awid.InboxMessage) string {

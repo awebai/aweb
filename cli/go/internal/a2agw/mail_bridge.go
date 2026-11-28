@@ -87,23 +87,24 @@ type MailBridge struct {
 	threads map[string]*mailBridgeThread
 	applier ReplyApplier
 	pollers sync.WaitGroup
-	// pendingCorrections holds the gateway's correction rows that a
-	// conversation read can return before their message ids are seen.
-	pendingCorrections map[correctionRow]int
 }
 
 type mailBridgeThread struct {
-	TaskID           string
-	ContextID        string
-	CallerContextID  string
-	RequestID        string
-	RouteID          string
-	TargetAddress    string
-	TargetDID        string
-	TargetStableID   string
-	CallerScope      string
-	ConversationID   string
-	SeenMessages     map[string]bool
+	TaskID          string
+	ContextID       string
+	CallerContextID string
+	RequestID       string
+	RouteID         string
+	TargetAddress   string
+	TargetDID       string
+	TargetStableID  string
+	CallerScope     string
+	ConversationID  string
+	SeenMessages    map[string]bool
+	// SentCorrections identifies this conversation's corrections by row, so
+	// they stay gateway output when a read shows them before, or without, a
+	// send receipt naming their message id.
+	SentCorrections  map[correctionRow]bool
 	CreatedAt        time.Time
 	ReplyDeadline    time.Time
 	PollContext      context.Context

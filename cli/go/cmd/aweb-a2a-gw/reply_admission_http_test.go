@@ -183,6 +183,12 @@ type managedHTTPReplyOptions struct {
 	// ReleaseCorrectionReceipt, when set, holds the first correction's
 	// receipt until it is closed instead.
 	ReleaseCorrectionReceipt <-chan struct{}
+	// FailCorrectionReceipt stores the correction and answers its send with
+	// 502, so the gateway never learns the stored row's message id.
+	FailCorrectionReceipt bool
+	// StoreCorrectionUnread keeps a stored correction out of conversation
+	// reads until the test calls exposeStoredCorrections.
+	StoreCorrectionUnread bool
 }
 
 // The generic managed transport talks to a controlled provider over HTTP. Its
@@ -246,7 +252,10 @@ func newManagedHTTPReplyFixture(t *testing.T, options managedHTTPReplyOptions) *
 			if hold {
 				heldCorrection = id
 			}
-			if echo != nil {
+			if echo != nil && options.StoreCorrectionUnread {
+				f.storedCorrections = append(f.storedCorrections, *echo)
+				f.corrections = append(f.corrections, request)
+			} else if echo != nil {
 				f.inbox[conversation] = append(f.inbox[conversation], *echo)
 				f.corrections = append(f.corrections, request)
 			} else if strings.HasPrefix(request.Subject, "A2A task ") {
@@ -266,6 +275,10 @@ func newManagedHTTPReplyFixture(t *testing.T, options managedHTTPReplyOptions) *
 				}
 			}
 
+			if echo != nil && options.FailCorrectionReceipt {
+				http.Error(w, "receipt lost", http.StatusBadGateway)
+				return
+			}
 			response := awid.SendMessageResponse{MessageID: id, ConversationID: conversation, Status: "delivered"}
 			if options.Receipt == completeRecipient {
 				response.RecipientDID, response.RecipientStableID = f.targetDID, f.targetStable
@@ -480,6 +493,73 @@ func TestHTTPManagedTargetReplyAppliesWhileCorrectionReceiptIsHeld(t *testing.T)
 				t.Fatalf("gateway parsed its own correction as a malformed target reply: %#v", event)
 			}
 			f.callOK(t, httpRPCInput{Method: "CancelTask", Params: map[string]string{"id": first.ID}, Headers: tokenHeaders(t, first)})
+		})
+	}
+}
+
+func (f *mailHTTPFixture) exposeStoredCorrections() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, message := range f.storedCorrections {
+		f.inbox[message.ConversationID] = append(f.inbox[message.ConversationID], message)
+	}
+	f.storedCorrections = nil
+}
+
+func (f *mailHTTPFixture) waitForAudit(t *testing.T, code string) a2agw.AuditEvent {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if event, found := f.auditEvent(t, code); found {
+			return event
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("no %s audit", code)
+	return a2agw.AuditEvent{}
+}
+
+// A provider can store a correction and still lose its send receipt. The row
+// stays gateway output whether a read shows it during the send or after it,
+// and target replies keep applying meanwhile.
+func TestHTTPManagedCorrectionStaysGatewayOutputAfterLostReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		visibleDuringSend bool
+	}{
+		{name: "visible during the send", visibleDuringSend: true},
+		{name: "visible after the lost receipt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			var once sync.Once
+			unblock := func() { once.Do(func() { close(release) }) }
+			defer unblock()
+			f := newManagedHTTPReplyFixture(t, managedHTTPReplyOptions{ReusedConversation: "shared-native-conversation", ReleaseCorrectionReceipt: release, FailCorrectionReceipt: true, StoreCorrectionUnread: !tc.visibleDuringSend})
+			first := sentHTTPTask(t, f.callOK(t, sendHTTPInput("first-task")))
+			second := sentHTTPTask(t, f.callOK(t, sendHTTPInput("second-task")))
+			f.injectSignedReply(t, signedHTTPReply{Task: first, Body: "QUESTION: Which order?", Binding: conversationSigned})
+			f.waitForBindingCorrection(t, first)
+			if tc.visibleDuringSend {
+				body := fmt.Sprintf("```a2a-reply\n{\"task_id\":%q,\"context_id\":%q,\"state\":\"completed\",\"text\":\"answer\"}\n```", second.ID, second.ContextID)
+				f.injectSignedReply(t, signedHTTPReply{Task: second, Body: body, Binding: conversationSigned})
+				if got := f.waitForTaskReply(t, second); got.Status.State != a2agw.TaskStateCompleted {
+					t.Fatalf("target reply waited for the correction's receipt: %#v", got)
+				}
+			}
+			unblock()
+			f.waitForAudit(t, "reply_correction_failed")
+			f.exposeStoredCorrections()
+			// The completion follows the correction in the conversation, so the
+			// poller has handled the correction once the completion applies.
+			body := fmt.Sprintf("```a2a-reply\n{\"task_id\":%q,\"context_id\":%q,\"state\":\"completed\",\"text\":\"answer\"}\n```", first.ID, first.ContextID)
+			f.injectSignedReply(t, signedHTTPReply{Task: first, Body: body, Binding: conversationSigned})
+			if got := f.waitForTaskReply(t, first); got.Status.State != a2agw.TaskStateCompleted {
+				t.Fatalf("completion after a lost correction receipt refused: %#v", got)
+			}
+			if event, found := f.auditEvent(t, "malformed_reply"); found {
+				t.Fatalf("gateway parsed its own correction as a malformed target reply: %#v", event)
+			}
 		})
 	}
 }
