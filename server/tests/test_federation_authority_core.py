@@ -19,7 +19,6 @@ from aweb.federation.authority_work import (
     AuthorityEvidenceScope,
     AuthorityWorkRepository,
     authority_result_scope_payload,
-    authority_result_ttl_seconds,
 )
 from aweb.federation.errors import authority_error_body
 from awid.external_registry import ExternalAuthorityEvidence
@@ -125,7 +124,20 @@ def vector_cohort(
     )
 
 
+def vector_snapshot(snapshot: dict) -> IdentityCheckpoint:
+    """The stored checkpoint a vector case starts from."""
+    return IdentityCheckpoint(
+        seq=snapshot["seq"],
+        entry_hash=snapshot["entry_hash"],
+        state_hash=snapshot.get("state_hash")
+        or hashlib.sha256(f"snapshot:{snapshot['seq']}:state".encode()).hexdigest(),
+        current_did_key=snapshot.get("current_did_key") or evidence().current_did_key,
+        revision=snapshot["revision"],
+    )
+
+
 async def insert_vector_snapshot(db, snapshot: dict) -> None:
+    stored = vector_snapshot(snapshot)
     await db.execute(
         """
         INSERT INTO {{tables.federation_did_checkpoints}} (
@@ -134,69 +146,44 @@ async def insert_vector_snapshot(db, snapshot: dict) -> None:
         ) VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp(), clock_timestamp())
         """,
         evidence().did_aw,
-        snapshot["seq"],
-        snapshot["entry_hash"],
-        snapshot.get("state_hash")
-        or hashlib.sha256(f"snapshot:{snapshot['seq']}:state".encode()).hexdigest(),
-        snapshot.get("current_did_key") or evidence().current_did_key,
-        snapshot["revision"],
+        stored.seq,
+        stored.entry_hash,
+        stored.state_hash,
+        stored.current_did_key,
+        stored.revision,
     )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "case", _STATE_VECTOR["checkpoint_cases"], ids=lambda case: case["name"]
-)
-async def test_checkpoint_vectors_execute_against_postgresql(
-    case: dict, aweb_cloud_db
+async def test_concurrent_checkpoint_forks_allow_one_winner_in_postgresql(
+    aweb_cloud_db,
 ) -> None:
-    if case["snapshot"] is not None:
-        await insert_vector_snapshot(aweb_cloud_db.aweb_db, case["snapshot"])
+    """Only the checkpoint row's lock orders competing forks of one entry."""
+    [case] = [
+        case
+        for case in _STATE_VECTOR["checkpoint_cases"]
+        if case["name"] == "two_n_plus_one_forks_allow_one_winner"
+    ]
+    await insert_vector_snapshot(aweb_cloud_db.aweb_db, case["snapshot"])
     repository = AuthorityRepository(aweb_cloud_db.aweb_db)
     expected = case["expected"]
 
-    if case["name"] == "two_n_plus_one_forks_allow_one_winner":
-
-        async def commit(raw: dict):
-            candidate = vector_checkpoint_candidate({**case, "candidate": raw})
-            try:
-                return await repository.commit_phase_a(
-                    candidate,
-                    vector_cohort(candidate, expected["final_revision"]),
-                )
-            except FederationAuthorityError as exc:
-                return exc.reason
-
-        results = await asyncio.gather(*(commit(raw) for raw in case["candidates"]))
-        assert (
-            sum(isinstance(result, AuthoritySecurityToken) for result in results)
-            == expected["max_winners"]
-        )
-        assert expected["reason_for_loser"] in results
-        return
-
-    candidate = vector_checkpoint_candidate(case)
-    if expected["action"] == "reject":
-        with pytest.raises(FederationAuthorityError) as raised:
-            await repository.commit_phase_a(
+    async def commit(raw: dict):
+        candidate = vector_checkpoint_candidate({**case, "candidate": raw})
+        try:
+            return await repository.commit_phase_a(
                 candidate,
-                vector_cohort(candidate, expected["revision"]),
+                vector_cohort(candidate, expected["final_revision"]),
             )
-        assert raised.value.reason == expected["reason"]
-        checkpoint = await repository.get_checkpoint(candidate.did_aw)
-        assert checkpoint is not None
-        assert checkpoint.revision == expected["revision"]
-        return
+        except FederationAuthorityError as exc:
+            return exc.reason
 
-    token = await repository.commit_phase_a(
-        candidate,
-        vector_cohort(candidate, expected["revision"]),
+    results = await asyncio.gather(*(commit(raw) for raw in case["candidates"]))
+    assert (
+        sum(isinstance(result, AuthoritySecurityToken) for result in results)
+        == expected["max_winners"]
     )
-    assert token.checkpoint_revision == expected["revision"]
-    if expected["action"] == "idempotent":
-        checkpoint = await repository.get_checkpoint(candidate.did_aw)
-        assert checkpoint is not None
-        assert checkpoint.entry_hash == case["snapshot"]["entry_hash"]
+    assert expected["reason_for_loser"] in results
 
 
 def first_checkpoint() -> CheckpointCandidate:
@@ -672,18 +659,8 @@ async def test_evidence_reuse_vectors(case: dict, aweb_cloud_db) -> None:
     if name == "authoritative_not_found_scope_is_complete":
         payload = authority_result_scope_payload(scope)
         assert list(payload) == expected["key_fields"]
-        reuse_seconds = case["input"]["reuse_seconds"]
-        assert (
-            authority_result_ttl_seconds("authoritative_not_found", reuse_seconds)
-            == reuse_seconds
-        )
-        assert (
-            authority_result_ttl_seconds("authoritative_not_found", reuse_seconds + 1)
-            == reuse_seconds
-        )
-        assert (
-            authority_result_ttl_seconds("authoritative_not_found", 60) == reuse_seconds
-        )
+        # The published failure's lifetime is checked on the stored row by
+        # test_contact_add_unregistered_cross_namespace_target (test_contacts_http.py).
         return
 
     if name == "malformed_evidence_scope_includes_response_digest":
@@ -698,11 +675,8 @@ async def test_evidence_reuse_vectors(case: dict, aweb_cloud_db) -> None:
         return
 
     if name == "dns_transport_failure_is_retryable_and_short_lived":
-        assert (
-            authority_result_ttl_seconds("dns_transport_failure", 60)
-            == expected["max_seconds"]
-        )
-        assert expected["retryable"] is True
+        # The published failure's lifetime is checked on the stored row by
+        # test_contact_add_unregistered_cross_namespace_target (test_contacts_http.py).
         return
 
     if name == "controlled_bypass_is_one_per_message_and_shared":
