@@ -1,5 +1,9 @@
 # Knowledge log
 
+## 2026-11-28
+* **Harvest**: OKF proposal from aweb-expert/aweb-expert-gate-dispatch.
+* **Creation**: decisions [landing needs the area reviewer's ACK, not Antares'](/aweb-expert/decisions/landing-needs-the-area-reviewers-ack.md) and [a comment-only follow-up to a gated head lands without a gate](/aweb-expert/decisions/comment-only-follow-ups-land-without-a-gate.md).
+
 ## 2026-11-04
 * **Harvest**: OKF proposal from aweb-expert/aweb-expert-fresh-eyes (tasks aweb-acst and aweb-actf).
 * **Update**: [identity and routing review needs the real client](/aweb-expert/lessons/identity-and-routing-review-needs-the-real-client.md) gains that the real client includes the last released binary and that a skipped released-client case is not evidence.
