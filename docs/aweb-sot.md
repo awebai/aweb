@@ -1607,7 +1607,9 @@ needed for two rare administrative events:
 
 - **Agent key rotation** (`aw id rotate-key`): the old certificate
   has the old did:key. The team controller issues a new certificate
-  for the new did:key.
+  for the new did:key. In the released product, a global team member can
+  still reply in existing conversations after rotation. Sending new team
+  mail requires re-admission under a new team alias.
 - **Team key rotation**: the old certificates were signed by the old
   team key. All active members need new certificates signed by the
   new key.
