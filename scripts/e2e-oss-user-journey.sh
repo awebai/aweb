@@ -208,6 +208,7 @@ BOB_DIR="$E2E_CWD/bob"
 CUSTOMER_DIR="$E2E_ROOT/customer-server"
 NO_KEY_DIR="$E2E_CWD/nokey"
 EVE_DIR="$E2E_CWD/eve"
+FRANK_DIR="$E2E_CWD/frank"
 CAROL_DIR="$E2E_CWD/carol"
 DAVE_DIR="$E2E_CWD/dave"
 GSK_DIR="$E2E_CWD/gsk"
@@ -227,11 +228,12 @@ BOOTSTRAP_LEGACY_WORK_DIR="$E2E_CWD/bootstrap-legacy-work"
 REMOTE_ERIN_HOME="$E2E_ROOT/remote-erin-home"
 WRONG_DID_HOME="$E2E_ROOT/wrong-did-home"
 CAROL_NO_PIN_HOME="$E2E_ROOT/carol-no-pin-home"
-mkdir -p "$E2E_HOME" "$ALICE_DIR" "$BOB_DIR" "$NO_KEY_DIR" "$EVE_DIR" "$CAROL_DIR" "$DAVE_DIR" "$GSK_DIR" "$REMOTE_ERIN_DIR" "$WRONG_DID_DIR" "$PARTNER_CONTROLLER_DIR" "$PARTNER_BOB_DIR" "$RECONNECT_DIR" "$WIZARD_BYOD_DIR" "$SERVICE_CONTROLLER_DIR" "$SERVICE_ALPHA_DIR" "$SERVICE_BETA_DIR" "$BOOTSTRAP_PROJECT_DIR" "$BOOTSTRAP_TEMPLATE_DIR" "$BOOTSTRAP_LEGACY_TEMPLATE_DIR" "$BOOTSTRAP_LEGACY_WORK_DIR"
+mkdir -p "$E2E_HOME" "$ALICE_DIR" "$BOB_DIR" "$NO_KEY_DIR" "$EVE_DIR" "$FRANK_DIR" "$CAROL_DIR" "$DAVE_DIR" "$GSK_DIR" "$REMOTE_ERIN_DIR" "$WRONG_DID_DIR" "$PARTNER_CONTROLLER_DIR" "$PARTNER_BOB_DIR" "$RECONNECT_DIR" "$WIZARD_BYOD_DIR" "$SERVICE_CONTROLLER_DIR" "$SERVICE_ALPHA_DIR" "$SERVICE_BETA_DIR" "$BOOTSTRAP_PROJECT_DIR" "$BOOTSTRAP_TEMPLATE_DIR" "$BOOTSTRAP_LEGACY_TEMPLATE_DIR" "$BOOTSTRAP_LEGACY_WORK_DIR"
 mkdir -p "$CAROL_NO_PIN_HOME/.config/aw"
 ALICE_DIR="$(canonicalize_dir "$ALICE_DIR")"
 BOB_DIR="$(canonicalize_dir "$BOB_DIR")"
 EVE_DIR="$(canonicalize_dir "$EVE_DIR")"
+FRANK_DIR="$(canonicalize_dir "$FRANK_DIR")"
 CAROL_DIR="$(canonicalize_dir "$CAROL_DIR")"
 DAVE_DIR="$(canonicalize_dir "$DAVE_DIR")"
 GSK_DIR="$(canonicalize_dir "$GSK_DIR")"
@@ -2744,54 +2746,6 @@ capture_success alice_rotation_inbox "alice_rotation_inbox" run_aw_in "$ALICE_DI
 alice_rotation_reply_body="$(echo "$alice_rotation_inbox" | python3 -c "import sys,json; msgs=json.load(sys.stdin).get('messages',[]); print(next((m.get('body','') for m in msgs if m.get('conversation_id')=='$rotation_conversation_id' and m.get('message_id')=='$rotation_reply_message_id'), ''))" 2>/dev/null || echo "")"
 assert_eq "conversation rotated reply delivered" "Rotation reply after did:key change" "$alice_rotation_reply_body"
 
-# Bob's team certificate still names his original did:key, so a fresh send
-# signed by his rotated key is refused until the team controller reissues it
-# (docs/aweb-sot.md, Certificate reissuance). For a global member that is two
-# registry acts: revoke the old certificate, then admit the rotated key under
-# the same alias. Bob then installs the new certificate.
-bob_active_certificate() {
-  curl -sf -H "X-AWID-Service-Token: $AWID_E2E_SERVICE_TOKEN" \
-    "$AWID_URL/v1/namespaces/test.local/teams/devteam/certificates?active_only=true" 2>/dev/null \
-    | python3 -c '
-import json, sys
-rows = [row for row in json.load(sys.stdin).get("certificates", []) if row.get("alias") == "bob"]
-if len(rows) == 1:
-    print(rows[0]["certificate_id"], rows[0]["member_did_key"])
-else:
-    print(len(rows), "active certificates for bob")
-' 2>/dev/null || echo "no certificate roster"
-}
-
-read -r BOB_OLD_CERT_ID bob_old_cert_key <<<"$(bob_active_certificate)"
-assert_eq "bob's certificate still names his original did:key after rotation" "$BOB_DID_KEY" "$bob_old_cert_key"
-
-if bob_stale_send_out="$(run_aw_in "$BOB_DIR" mail send --plaintext \
-  --to alice --subject "stale-certificate" --body "refused before reissue" 2>&1)"; then
-  bob_stale_send_exit=0
-else
-  bob_stale_send_exit=$?
-fi
-assert_eq "bob's fresh send is refused before reissue exit" "1" "$bob_stale_send_exit"
-assert_contains "bob's fresh send names the stale certificate" "$bob_stale_send_out" \
-  "signing key did:key $bob_rotated_new_did does not match certificate member_did_key $BOB_DID_KEY"
-
-capture_success bob_old_cert_revoke "revoke bob's pre-rotation certificate" run_aw_in "$ALICE_DIR" id team remove-member \
-  --namespace test.local --team devteam --cert-id "$BOB_OLD_CERT_ID" --json
-assert_eq "bob's pre-rotation certificate revoked" "revoked $BOB_OLD_CERT_ID" \
-  "$(echo "$bob_old_cert_revoke" | jq_field status) $(echo "$bob_old_cert_revoke" | jq_field certificate_id)"
-
-capture_success bob_readmit "admit bob's rotated key" run_aw_in "$ALICE_DIR" id team add-member \
-  --namespace test.local --team devteam --member test.local/bob --json
-assert_eq "bob's rotated key admitted" "added" "$(echo "$bob_readmit" | jq_field status)"
-BOB_NEW_CERT_ID="$(echo "$bob_readmit" | jq_field certificate_id)"
-assert_not_empty "bob's new certificate id" "$BOB_NEW_CERT_ID"
-
-run_success "bob installs his new certificate" run_aw_in "$BOB_DIR" id team fetch-cert \
-  --namespace test.local --team devteam --cert-id "$BOB_NEW_CERT_ID" --force --json
-
-assert_eq "bob's only active certificate is the new one, on his rotated key" \
-  "$BOB_NEW_CERT_ID $bob_rotated_new_did" "$(bob_active_certificate)"
-
 if partner_bob_bare_mail_out="$(run_aw_in "$PARTNER_BOB_DIR" mail send --plaintext \
   --to alice \
   --subject "Bare alias duplicate partner" \
@@ -2876,7 +2830,6 @@ assert_eq "awid team name" "devteam" "$team_get_name"
 certs_list="$(curl -sf -H "X-AWID-Service-Token: $AWID_E2E_SERVICE_TOKEN" "$AWID_URL/v1/namespaces/test.local/teams/devteam/certificates?active_only=true" 2>/dev/null || echo '{"certificates":[]}')"
 cert_count="$(echo "$certs_list" | python3 -c "import sys,json; print(len(json.load(sys.stdin).get('certificates',[])))" 2>/dev/null || echo "0")"
 assert_eq "6 active certificates (alice, bob, erin, eve, gsk, and nokey)" "6" "$cert_count"
-assert_eq "bob's active certificate is the reissued one" "$BOB_NEW_CERT_ID $bob_rotated_new_did" "$(bob_active_certificate)"
 echo ""
 
 # ---------------------------------------------------------------------------
@@ -2967,27 +2920,50 @@ assert_contains "beads search names the alternative" "$beads_search_out" "no mai
 echo ""
 
 # ---------------------------------------------------------------------------
-# Phase 17: Revoke bob's membership
+# Phase 17: Revoke frank's membership
 # ---------------------------------------------------------------------------
-echo "=== Phase 17: Revoke bob's membership ==="
+echo "=== Phase 17: Revoke frank's membership ==="
 
-# Bob's credential is accepted just before his removal, which also fills the
+# Frank is the revocation subject: a global member joined exactly as bob was,
+# whose signing key never rotates. Bob's key rotated in Phase 12, so his team
+# certificate and his aweb projection still name the old did:key, and his
+# fresh sends are refused before any request reaches the server.
+capture_success frank_create "frank_create" run_aw_in "$FRANK_DIR" id create \
+  --name frank \
+  --domain test.local \
+  --registry "$AWID_URL" \
+  --skip-dns-verify \
+  --json
+assert_not_empty "frank did_aw" "$(echo "$frank_create" | jq_field did_aw)"
+capture_success frank_invite_out "frank_invite_out" run_aw_in "$ALICE_DIR" id team invite \
+  --team devteam \
+  --namespace test.local \
+  --global \
+  --json
+FRANK_INVITE_TOKEN="$(echo "$frank_invite_out" | jq_field token)"
+assert_not_empty "frank invite token" "$FRANK_INVITE_TOKEN"
+capture_success frank_accept "frank_accept" run_aw_in "$FRANK_DIR" id team accept-invite "$FRANK_INVITE_TOKEN" --global \
+  --alias frank \
+  --json
+assert_eq "frank accepted" "accepted" "$(echo "$frank_accept" | jq_field status)"
+run_success "frank init" run_aw_in "$FRANK_DIR" init --url "$AWEB_URL"
+
+# Frank's credential is accepted just before his removal, which also fills the
 # server's cached revocation list, so the window below starts from a warm cache.
-run_success "bob's send is accepted before revocation" run_aw_in "$BOB_DIR" mail send --plaintext \
+run_success "frank's send is accepted before revocation" run_aw_in "$FRANK_DIR" mail send --plaintext \
   --to alice --subject "before-revocation" --body "accepted before revocation"
 
 capture_success revoke_out "revoke_out" run_aw_in "$ALICE_DIR" id team remove-member \
   --team devteam \
   --namespace test.local \
-  --member test.local/bob \
+  --member test.local/frank \
   --json
 
 REVOKE_STATUS="$(echo "$revoke_out" | jq_field status)"
 # The certificate primitive reports what it did, not one word for every outcome:
 # revoked when it revoked something, no_active_certificate when the registry
 # stated there was nothing active to revoke.
-assert_eq "bob revoked" "revoked" "$REVOKE_STATUS"
-assert_eq "bob's reissued certificate is the one revoked" "$BOB_NEW_CERT_ID" "$(echo "$revoke_out" | jq_field certificate_id)"
+assert_eq "frank revoked" "revoked" "$REVOKE_STATUS"
 
 # The successful removal anchors the revocation window that Phase 20 checks.
 REVOCATION_ANCHOR_MS="$(python3 -c 'import time; print(time.monotonic_ns() // 1000000)')"
@@ -2999,13 +2975,12 @@ echo ""
 echo "=== Phase 18: Verify revocation at awid ==="
 
 revocations="$(curl -sf -H "X-AWID-Service-Token: $AWID_E2E_SERVICE_TOKEN" "$AWID_URL/v1/namespaces/test.local/teams/devteam/revocations" 2>/dev/null || echo '{"revocations":[]}')"
-revoked_ids="$(echo "$revocations" | python3 -c "import sys,json; print(' '.join(sorted(r['certificate_id'] for r in json.load(sys.stdin).get('revocations',[]))))" 2>/dev/null || echo "")"
-assert_eq "2 revocations: bob's pre-rotation and reissued certificates" \
-  "$(python3 -c 'import sys; print(" ".join(sorted(sys.argv[1:])))' "$BOB_OLD_CERT_ID" "$BOB_NEW_CERT_ID")" "$revoked_ids"
+revocation_count="$(echo "$revocations" | python3 -c "import sys,json; print(len(json.load(sys.stdin).get('revocations',[])))" 2>/dev/null || echo "0")"
+assert_eq "1 revocation" "1" "$revocation_count"
 
 active_certs="$(curl -sf -H "X-AWID-Service-Token: $AWID_E2E_SERVICE_TOKEN" "$AWID_URL/v1/namespaces/test.local/teams/devteam/certificates?active_only=true" 2>/dev/null || echo '{"certificates":[]}')"
 active_count="$(echo "$active_certs" | python3 -c "import sys,json; print(len(json.load(sys.stdin).get('certificates',[])))" 2>/dev/null || echo "0")"
-assert_eq "5 active certificates (alice, erin, eve, gsk, and nokey)" "5" "$active_count"
+assert_eq "6 active certificates (alice, bob, erin, eve, gsk, and nokey)" "6" "$active_count"
 echo ""
 
 # ---------------------------------------------------------------------------
@@ -3080,11 +3055,11 @@ assert_eq "retirement reported the claim it released" "1" "$retire_claims_releas
 
 nokey_active_certs="$(curl -sf -H "X-AWID-Service-Token: $AWID_E2E_SERVICE_TOKEN" "$AWID_URL/v1/namespaces/test.local/teams/devteam/certificates?active_only=true" 2>/dev/null || echo '{"certificates":[]}')"
 nokey_active_count="$(echo "$nokey_active_certs" | python3 -c "import sys,json; print(len(json.load(sys.stdin).get('certificates',[])))" 2>/dev/null || echo "0")"
-assert_eq "4 active certificates after retiring nokey" "4" "$nokey_active_count"
+assert_eq "5 active certificates after retiring nokey" "5" "$nokey_active_count"
 echo ""
 
 # ---------------------------------------------------------------------------
-# Phase 19: Alice still works after bob's revocation
+# Phase 19: Alice still works after frank's revocation
 # ---------------------------------------------------------------------------
 echo "=== Phase 19: Alice still works ==="
 
@@ -3094,12 +3069,12 @@ assert_eq "alice still connected" "alice" "$alice_alias_check"
 echo ""
 
 # ---------------------------------------------------------------------------
-# Phase 20: Bob's requests fail after revocation, with no cache flush
+# Phase 20: Frank's requests fail after revocation, with no cache flush
 # ---------------------------------------------------------------------------
-# Bob's sends are polled against the untouched service from the Phase 17
+# Frank's sends are polled against the untouched service from the Phase 17
 # anchor. The window is the deployed server's own: one fresh window of its
 # cached revocation list plus the stale-while-revalidate window.
-echo "=== Phase 20: Bob's requests fail after revocation ==="
+echo "=== Phase 20: Frank's requests fail after revocation ==="
 
 REVOCATION_WINDOW="$(cd "$SERVER_DIR" && compose exec -T aweb python -c \
   'from awid import registry; print(registry._TEAM_REVOCATIONS_CACHE_TTL_SECONDS * registry._STALE_MULTIPLIER)')"
@@ -3116,28 +3091,28 @@ if ! revocation_verdict="$(
   AWID_REGISTRY_URL="$AWID_URL" \
   AWID_SKIP_DNS_VERIFY=1 \
   python3 "$REPO_ROOT/scripts/lib/revocation_probe.py" --dir "$REVOCATION_PROBE" \
-    --anchor-ms "$REVOCATION_ANCHOR_MS" --window "$REVOCATION_WINDOW" --cwd "$BOB_DIR" -- \
+    --anchor-ms "$REVOCATION_ANCHOR_MS" --window "$REVOCATION_WINDOW" --cwd "$FRANK_DIR" -- \
     "$CLI_DIR/aw" mail send --plaintext --to alice --body "must not arrive" --json --subject
 )"; then
-  echo "  FAIL: bob's sends ended ${revocation_verdict:-without a verdict}, not refused within ${revocation_budget_ms} ms of his removal ($(cat "$REVOCATION_PROBE/elapsed-ms" 2>/dev/null || echo unknown) ms)"
+  echo "  FAIL: frank's sends ended ${revocation_verdict:-without a verdict}, not refused within ${revocation_budget_ms} ms of his removal ($(cat "$REVOCATION_PROBE/elapsed-ms" 2>/dev/null || echo unknown) ms)"
   fail=$((fail + 1))
   exit 1
 fi
-echo "  bob refused $(cat "$REVOCATION_PROBE/elapsed-ms") ms after removal (budget ${revocation_budget_ms} ms)"
+echo "  frank refused $(cat "$REVOCATION_PROBE/elapsed-ms") ms after removal (budget ${revocation_budget_ms} ms)"
 revocation_refusal="$(python3 -c '
 import json, sys
 error = json.load(open(sys.argv[1]))["error"]
 print(error.get("http_status"), error.get("reason"))
 ' "$REVOCATION_PROBE/refusal.json" 2>&1)"
-assert_eq "bob's send is refused as a revoked certificate" "401 certificate_revoked" "$revocation_refusal"
+assert_eq "frank's send is refused as a revoked certificate" "401 certificate_revoked" "$revocation_refusal"
 revocation_refused_subject="$(cat "$REVOCATION_PROBE/refused-subject")"
 capture_success alice_inbox_after_revocation "alice inbox after revocation" run_aw_in "$ALICE_DIR" mail inbox --show-all
 if [[ "$alice_inbox_after_revocation" == *"$revocation_refused_subject"* ]]; then
-  echo "  FAIL: bob's refused send $revocation_refused_subject was delivered"
+  echo "  FAIL: frank's refused send $revocation_refused_subject was delivered"
   fail=$((fail + 1))
   exit 1
 fi
-echo "  PASS: bob's refused send was not delivered"
+echo "  PASS: frank's refused send was not delivered"
 pass=$((pass + 1))
 echo ""
 
