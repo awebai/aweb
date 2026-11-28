@@ -455,7 +455,8 @@ test-hermes-platform:
 	test "$$(git -C "$$dir" rev-parse HEAD)" = "$(HERMES_SOURCE_SHA)"; \
 	home="$$(mktemp -d "$${TMPDIR:-/tmp}/aweb-hermes-test-home.XXXXXX")"; \
 	status=0; \
-	cd packages/hermes-aweb-platform && for test in $(HERMES_PLATFORM_TESTS); do \
+	cd packages/hermes-aweb-platform; \
+	for test in $(HERMES_PLATFORM_TESTS); do \
 		env -u HERMES_HOME HOME="$$home" PYTHONPYCACHEPREFIX=/tmp/pycache "$$dir/.venv/bin/python" -m unittest discover -s tests -p "$$test.py" -v || { status=1; break; }; \
 	done; \
 	if [ -n "$$(ls -A "$$home")" ]; then \
