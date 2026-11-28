@@ -2,9 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"net"
 	"net/http"
-	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -33,21 +33,20 @@ func TestRealServerWorldForgetsRequestCompressionForItsAddress(t *testing.T) {
 		response.Body.Close()
 	})
 
-	address, err := url.Parse(serverURL)
+	// The cache is keyed by the server's base URL, not by whoever listens
+	// there. A replacement server on any free port, reached by dialling it
+	// for the ended world's URL, sees what the process remembers for that
+	// URL without the world's port having to be free again.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var listener net.Listener
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if listener, err = net.Listen("tcp", address.Host); err == nil || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if err != nil {
-		t.Fatalf("listen on the ended world's address %s: %v", address.Host, err)
-	}
+	replacement := listener.Addr().String()
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, replacement)
+		},
+	}}
 	var mu sync.Mutex
 	var discoveries int
 	encodings := make(chan string, 4)
@@ -69,7 +68,7 @@ func TestRealServerWorldForgetsRequestCompressionForItsAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := awid.DoServerRequest(&http.Client{Timeout: 10 * time.Second}, request, serverURL)
+	response, err := awid.DoServerRequest(client, request, serverURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,9 +80,9 @@ func TestRealServerWorldForgetsRequestCompressionForItsAddress(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if discoveries != 1 {
-		t.Fatalf("a server on the ended world's address received %d GET /health, want 1 fresh discovery", discoveries)
+		t.Fatalf("a server reached at the ended world's URL received %d GET /health, want 1 fresh discovery", discoveries)
 	}
 	if encoding != "" {
-		t.Fatalf("a server on the ended world's address received Content-Encoding %q it never advertised", encoding)
+		t.Fatalf("a server reached at the ended world's URL received Content-Encoding %q it never advertised", encoding)
 	}
 }
