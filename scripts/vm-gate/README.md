@@ -433,10 +433,17 @@ Dispatch owns `~/.local/share/aweb-gates/datasets/current` on Merak. Each disk
 begins with a 4-byte big-endian manifest length and canonical JSON, followed
 by dump bytes at offset 65536. Under the host slot lock, the host verifies
 both exports after guest removal and publishes them with one atomic rename.
-An interrupted build leaves the previous pair selected. The next harness admission
+The host journals the previous generation before switching the pointer. During
+recovery it restores that generation unless a per-run publication receipt
+commits the new pair. Old-generation deletion errors have their own receipt
+field and leave the committed pair usable. The next harness admission
 also clears abandoned generations. A measurement hashes its input before
 guest boot. The run's `summary.json` records the pilot commit under
 `sha`, the tooling commit under `tooling_sha`, the execution budget, total slot occupancy under
 `cleanup.slot_seconds`, and either both published manifest digests under
 `cleanup.published` or the retained report path and digest. These diagnostics
-use a run-local ledger.
+use a run-local ledger. The host reserves the existing `cleanup_seconds` budget
+within each slot and measures elapsed time through lock release. A slot overrun
+fails qualification and preserves the target exit and resource removal evidence.
+If the helper stops before recording the release time, reconciliation reports
+the slot as unverified.

@@ -135,6 +135,11 @@ def read_disk(path, scale, limit, dest=None, deadline=None):
 
 
 def collect_old(root):
+    recover_switch(root)
+    prune_generations(root)
+
+
+def prune_generations(root):
     current = (root / "current").resolve()
     for path in root.iterdir():
         if RUN.fullmatch(path.name) and path.resolve() != current:
@@ -196,6 +201,49 @@ def sync_dir(path):
         os.close(fd)
 
 
+def durable_json(path, value):
+    """Replace one operator-owned receipt, including its directory entry."""
+    temp = path.with_suffix(".tmp")
+    with temp.open("wb") as stream:
+        stream.write(encoded(value))
+        stream.flush()
+        os.fsync(stream.fileno())
+    temp.replace(path)
+    sync_dir(path.parent)
+
+
+def published(root, run):
+    path = root / (run + ".published.json")
+    return json.loads(path.read_bytes()) if path.exists() else None
+
+
+def select_generation(root, generation):
+    current = root / "current"
+    if generation is None:
+        current.unlink(missing_ok=True)
+    else:
+        temp = root / ".next"
+        temp.unlink(missing_ok=True)
+        temp.symlink_to(generation)
+        temp.replace(current)
+    sync_dir(root)
+
+
+def recover_switch(root):
+    """Under the slot lock, settle the journal before deleting either pair."""
+    journal = root / ".switch.json"
+    if not journal.exists():
+        return
+    switch = json.loads(journal.read_bytes())
+    # A durable per-run receipt commits the verified pair. A switch without
+    # that decision is tentative, even if 'current' already names the new one.
+    committed = published(root, switch["run"]) is not None
+    selected = switch["run"] if committed else switch["previous"]
+    select_generation(root, selected)
+    journal.unlink()
+    sync_dir(root)
+
+
 def publish(root, run, request, deadline=None):
     """The QEMU writer is gone. Verify both disks before switching the pair."""
     generation = root / run
@@ -218,9 +266,16 @@ def publish(root, run, request, deadline=None):
     ):
         raise ValueError("migration heads differ across dataset pair")
     sync_dir(generation)
-    (root / ".next").symlink_to(run)
-    check_deadline(deadline)
-    (root / ".next").replace(root / "current")
-    sync_dir(root)
-    collect_old(root)
+    current = root / "current"
+    previous = os.readlink(current) if current.is_symlink() else None
+    durable_json(root / ".switch.json", {"run": run, "previous": previous})
+    try:
+        check_deadline(deadline)
+        select_generation(root, run)
+        check_deadline(deadline)
+        durable_json(root / (run + ".published.json"), records)
+    except (ValueError, OSError):
+        recover_switch(root)
+        if published(root, run) is None:
+            raise
     return records

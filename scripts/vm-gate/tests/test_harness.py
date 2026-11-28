@@ -67,6 +67,111 @@ class PairPublication(unittest.TestCase):
             selected = store.admit(self.root, "vm-" + "3" * 32, req)
             self.assertEqual(selected[scale], before / (scale + ".disk"))
 
+    def test_failed_parent_sync_after_switch_preserves_the_previous_pair(self):
+        from unittest.mock import patch
+
+        first = self.candidate(1)
+        old = store.publish(self.root, first, self.build)
+        second = self.candidate(2)
+        sync = store.sync_dir
+
+        def fail_switched_parent(path):
+            if path == self.root and (path / "current").readlink().name == second:
+                raise OSError("injected post-rename sync failure")
+            sync(path)
+
+        with (
+            patch.object(store, "sync_dir", side_effect=fail_switched_parent),
+            self.assertRaisesRegex(OSError, "post-rename"),
+        ):
+            store.publish(self.root, second, self.build)
+        store.collect_old(self.root)
+        self.assertEqual((self.root / "current").readlink().name, first)
+        for scale, record in old.items():
+            self.assertEqual(
+                store.read_disk(
+                    self.root / first / (scale + ".disk"), scale, store.CAP
+                ),
+                record,
+            )
+
+    def test_reconcile_interrupted_switch_on_both_sides_of_the_commit(self):
+        from unittest.mock import patch
+
+        from vm_gate import merak_host
+
+        host = self.root
+        self.root = host / "datasets"
+        first = self.candidate(1)
+        store.publish(self.root, first, self.build)
+        for index, committed in [(2, False), (3, True)]:
+            run = self.candidate(index)
+            # As in serve(), exact removal evidence is durable before publish.
+            path = host / (run + ".closure.json")
+            store.durable_json(
+                path,
+                {
+                    "run_id": run,
+                    "container_ids": ["removed"],
+                    "exact_ids_absent": True,
+                    "finalization_pending": True,
+                },
+            )
+            sync = store.sync_dir
+
+            def interrupt(directory, run=run, committed=committed, sync=sync):
+                if (
+                    directory == self.root
+                    and (directory / "current").readlink().name == run
+                    and ((directory / (run + ".published.json")).exists() == committed)
+                ):
+                    raise KeyboardInterrupt
+                sync(directory)
+
+            with (
+                patch.object(store, "sync_dir", side_effect=interrupt),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                store.publish(self.root, run, self.build)
+            with patch.object(merak_host, "ROOT", host):
+                receipt = merak_host.reconcile(run, store)
+                self.assertEqual(merak_host.reconcile(run, store), receipt)
+            self.assertEqual(receipt["container_ids"], ["removed"])
+            self.assertEqual(receipt["slot_verdict"], "unverified")
+            self.assertEqual("published" in receipt, committed)
+            self.assertEqual(
+                (self.root / "current").readlink().name, run if committed else first
+            )
+            self.assertFalse((self.root / (first if committed else run)).exists())
+
+    def test_after_commit_gc_error_preserves_the_receipt_and_both_generations(self):
+        from unittest.mock import patch
+
+        from vm_gate import merak, merak_host
+
+        host = self.root
+        self.root = host / "datasets"
+        first = self.candidate(1)
+        store.publish(self.root, first, self.build)
+        second = self.candidate(2)
+        records = store.publish(self.root, second, self.build)
+        closure = {"run_id": second, "slot_verdict": "within_window"}
+        with (
+            patch.object(merak_host, "ROOT", host),
+            patch.object(store.shutil, "rmtree", side_effect=OSError("old pair busy")),
+        ):
+            merak_host.settle_dataset(store, closure)
+        self.assertEqual(closure["published"], records)
+        self.assertEqual(closure["dataset_cleanup_error"], "old pair busy")
+        self.assertNotIn("publication_error", closure)
+        self.assertTrue((self.root / first).exists())
+        self.assertEqual((self.root / "current").readlink().name, second)
+        summary = {"exit": 0, "infrastructure": None}
+        merak.judge_harness_closure(self.build, summary, closure)
+        self.assertEqual(summary["exit"], 70)
+        store.collect_old(self.root)
+        self.assertFalse((self.root / first).exists())
+
     def test_changed_dump_refused_before_use(self):
         run = self.candidate(1)
         receipt = store.publish(self.root, run, self.build)
@@ -92,6 +197,7 @@ class PairPublication(unittest.TestCase):
         store.publish(self.root, first, self.build)
         second = self.candidate(2)
         new = store.publish(self.root, second, self.build)
+        store.collect_old(self.root)
         self.assertFalse((self.root / first).exists())
         for scale in store.SCALES:
             out = BytesIO()
@@ -269,6 +375,7 @@ class Interface(unittest.TestCase):
                 "base": sha,
                 "launcher": "sha256:" + "b" * 64,
                 "duration": 30,
+                "cleanup_seconds": 2,
                 "harness": build,
                 "firewall_sha256": "c" * 64,
                 "seed": {},
@@ -351,11 +458,19 @@ class Interface(unittest.TestCase):
             stream = stack.enter_context(os.fdopen(read))
             stack.enter_context(patch.object(merak_host.sys, "stdin", stream))
             merak_host.serve(spec, store)
-            receipt = json.loads((root / (run + ".closure.json")).read_bytes())
+            receipt = merak_host.reconcile(run, store)
             self.assertEqual(set(receipt["published"]), set(store.SCALES))
             self.assertGreater(receipt["slot_seconds"], 0)
+            self.assertEqual(receipt["slot_verdict"], "within_window")
             docker.reset_mock()
-            removal.side_effect = lambda job: {"run_id": job.name}
+
+            def remove_later(job):
+                import shutil
+
+                shutil.rmtree(job)
+                return {"run_id": job.name}
+
+            removal.side_effect = remove_later
             with patch.object(merak_host, "notify") as emitted:
                 merak_host.serve(
                     dict(
@@ -374,6 +489,51 @@ class Interface(unittest.TestCase):
             self.assertIn(
                 "manifest digest", emitted.call_args_list[0].kwargs["refused"]
             )
+
+            # A measurement can finish inside its window while teardown overruns it.
+            from unittest.mock import Mock
+
+            from vm_gate import merak
+
+            clock = Mock(return_value=0)
+            observed = []
+
+            def end_measure(job, duration):
+                observed.append(duration)
+                clock.return_value = 9
+                return {}
+
+            def slow_cleanup(job):
+                clock.return_value = 12
+                return {"run_id": job.name, "exact_ids_absent": True}
+
+            removal.side_effect = slow_cleanup
+            measure_run = "vm-" + "3" * 32
+            measure = dict(
+                build,
+                operation="measure",
+                scale="small",
+                slot_seconds=10,
+                manifest_sha256=receipt["published"]["small"]["manifest_sha256"],
+            )
+            with (
+                patch.object(merak_host.time, "monotonic", clock),
+                patch.object(merak_host, "observe_guest", side_effect=end_measure),
+            ):
+                merak_host.serve(
+                    dict(spec, run=measure_run, cleanup_seconds=2, harness=measure),
+                    store,
+                )
+            closure = merak_host.reconcile(measure_run, store)
+            self.assertEqual(observed, [8])
+            summary = {"exit": 0, "gate_exit": 0, "infrastructure": None}
+            merak.judge_harness_closure(measure, summary, closure)
+            self.assertEqual(
+                (closure["slot_seconds"], closure["slot_verdict"]), (12, "overrun")
+            )
+            self.assertTrue(closure["exact_ids_absent"])
+            self.assertEqual((summary["exit"], summary["gate_exit"]), (1, 0))
+            self.assertEqual(summary["qualification"], "slot_overrun")
 
     def test_boot_script_attaches_only_the_selected_fixed_virtio_devices(self):
         import os

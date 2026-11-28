@@ -126,6 +126,37 @@ def validate_cloud_config(host, image, seed, directory):
         )
 
 
+def judge_harness_closure(request, summary, closure):
+    if closure.get("slot_verdict") in {"overrun", "work_timeout"}:
+        summary["qualification"] = "slot_" + closure["slot_verdict"]
+        if summary["infrastructure"] is None:
+            summary["exit"] = 1
+    if closure.get("dataset_cleanup_error"):
+        summary.update(
+            exit=70,
+            infrastructure="infrastructure",
+            error=closure["dataset_cleanup_error"],
+        )
+    elif closure.get("slot_verdict") == "unverified" or (
+        "admission" in summary and "slot_verdict" not in closure
+    ):
+        summary.update(
+            exit=70,
+            infrastructure="infrastructure",
+            error="harness slot release unverified",
+        )
+    elif (
+        request["operation"] == "build"
+        and summary["exit"] == 0
+        and not closure.get("published")
+    ):
+        summary.update(
+            exit=70,
+            infrastructure="infrastructure",
+            error=closure.get("publication_error", "dataset pair was not published"),
+        )
+
+
 def run_guest(runtime, remote):
     cfg, run, directory = runtime.config, runtime.run_id, runtime.directory
     host, base, launcher = endpoint(cfg)
@@ -191,6 +222,11 @@ def run_guest(runtime, remote):
         else None
     )
     if request:
+        spec["cleanup_seconds"] = budget.steps["cleanup"]
+        if request["slot_seconds"] <= spec["cleanup_seconds"]:
+            raise Refused(
+                "harness slot must allow work in addition to the cleanup reserve"
+            )
         spec["harness"] = request
         store_code = Path(__file__).with_name("harness_store.py").read_text()
         helper = (
@@ -351,19 +387,8 @@ def run_guest(runtime, remote):
                     if closure.get("egress", {}).get("present") is not False:
                         raise Infrastructure("Merak closure lacks firewall removal")
                     summary.update(state="closed", cleanup=closure)
-                    if (
-                        request
-                        and request["operation"] == "build"
-                        and summary["exit"] == 0
-                        and not closure.get("published")
-                    ):
-                        summary.update(
-                            exit=70,
-                            infrastructure="infrastructure",
-                            error=closure.get(
-                                "publication_error", "dataset pair was not published"
-                            ),
-                        )
+                    if request:
+                        judge_harness_closure(request, summary, closure)
                 except (
                     ValueError,
                     OSError,

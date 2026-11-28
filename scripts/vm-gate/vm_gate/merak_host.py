@@ -162,6 +162,53 @@ def harness_mounts(disks, operation):
     return args
 
 
+def settle_dataset(store, closure):
+    datasets = ROOT / "datasets"
+    if not datasets.is_dir():
+        return
+    # If the decision itself cannot be recovered, leave the provisional
+    # closure intact for reconcile and retain both generations.
+    store.recover_switch(datasets)
+    records = store.published(datasets, closure["run_id"])
+    if records is not None:
+        closure["published"] = records
+        closure.pop("publication_error", None)
+    try:
+        store.prune_generations(datasets)
+    except OSError as exc:
+        closure["dataset_cleanup_error"] = str(exc)
+
+
+def with_slot_receipt(run, closure):
+    timing = ROOT / (run + ".slot.json")
+    if timing.is_file():
+        closure.update(json.loads(timing.read_bytes()))
+    return closure
+
+
+def reconcile(run, store):
+    if not RUN.fullmatch(run):
+        raise ValueError("invalid reconciliation identity")
+    path = ROOT / (run + ".closure.json")
+    closure = json.loads(path.read_bytes()) if path.exists() else {}
+    if closure and not closure.get("finalization_pending"):
+        return with_slot_receipt(run, closure)
+    with (ROOT / "slot.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not path.exists():
+            closure = remove_guest(ROOT / "runs" / run)
+            path.write_text(json.dumps(closure))
+            return closure
+        closure = json.loads(path.read_bytes())
+        if closure.pop("finalization_pending", False):
+            settle_dataset(store, closure)
+            # The helper died before recording slot release. Preserve the
+            # exact resource and publication receipts, without inventing a time.
+            closure["slot_verdict"] = "unverified"
+            store.durable_json(path, closure)
+        return with_slot_receipt(run, closure)
+
+
 def serve(spec, dataset_store=None):
     run = spec["run"]
     if not RUN.fullmatch(run) or not re.fullmatch("[0-9a-f]{64}", spec["base"]):
@@ -209,8 +256,9 @@ def serve(spec, dataset_store=None):
             if request:
                 try:
                     deadline = slot_start + request["slot_seconds"]
-                    disks = dataset_store.admit(datasets, run, request, deadline)
-                    dataset_store.check_deadline(deadline)
+                    work_deadline = deadline - spec["cleanup_seconds"]
+                    disks = dataset_store.admit(datasets, run, request, work_deadline)
+                    dataset_store.check_deadline(work_deadline)
                 except (ValueError, FileNotFoundError) as exc:
                     notify(run=run, refused=str(exc))
                     return
@@ -311,11 +359,13 @@ def serve(spec, dataset_store=None):
             )
             # EOF (including lost controller) and deadline take the same cleanup path.
             if request:
-                duration = min(duration, deadline - time.monotonic())
+                duration = max(0, min(duration, work_deadline - time.monotonic()))
             metrics = observe_guest(job, duration)
+            if request:
+                metrics["work_window_exhausted"] = time.monotonic() >= work_deadline
             if (
                 request
-                and time.monotonic() < deadline
+                and not metrics["work_window_exhausted"]
                 and request["operation"] == "build"
                 and select.select([sys.stdin], [], [], 0)[0]
             ):
@@ -328,35 +378,46 @@ def serve(spec, dataset_store=None):
                 metrics["launcher_cgroup_error"] = type(exc).__name__
         finally:
             closure = remove_guest(job)
-            if request:
-                try:
-                    if publish:
-                        closure["published"] = dataset_store.publish(
-                            datasets, run, request, deadline
-                        )
-                except (ValueError, OSError) as exc:
-                    closure["publication_error"] = str(exc)
-                finally:
-                    if datasets.exists():
-                        dataset_store.collect_old(datasets)
-                closure["slot_seconds"] = time.monotonic() - slot_start
+            path = ROOT / (run + ".closure.json")
             closure["capacity"] = metrics
-            (ROOT / (run + ".closure.json")).write_text(json.dumps(closure))
+            if request:
+                closure.update(
+                    finalization_pending=True,
+                    slot_limit_seconds=request["slot_seconds"],
+                    cleanup_reserve_seconds=spec["cleanup_seconds"],
+                )
+                dataset_store.durable_json(path, closure)
+                if publish:
+                    try:
+                        dataset_store.publish(datasets, run, request, deadline)
+                    except (ValueError, OSError) as exc:
+                        closure["publication_error"] = str(exc)
+                settle_dataset(dataset_store, closure)
+                # All resource cleanup, decision recovery and GC precede slot
+                # release. Reconciliation retains the removal IDs across a crash.
+                del closure["finalization_pending"]
+                closure["slot_verdict"] = "unverified"
+                dataset_store.durable_json(path, closure)
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                elapsed = time.monotonic() - slot_start
+                if elapsed > request["slot_seconds"]:
+                    verdict = "overrun"
+                elif metrics.get("work_window_exhausted"):
+                    verdict = "work_timeout"
+                else:
+                    verdict = "within_window"
+                dataset_store.durable_json(
+                    ROOT / (run + ".slot.json"),
+                    {"slot_seconds": elapsed, "slot_verdict": verdict},
+                )
+            else:
+                path.write_text(json.dumps(closure))
             notify(cleanup=run if request else closure)
 
 
 if __name__ == "__main__":
     os.umask(0o077)
     if len(sys.argv) == 3 and sys.argv[1] == "--reconcile":
-        run = sys.argv[2]
-        if not RUN.fullmatch(run):
-            raise ValueError("invalid reconciliation identity")
-        path = ROOT / (run + ".closure.json")
-        if not path.is_file():
-            with (ROOT / "slot.lock").open("a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                if not path.is_file():
-                    path.write_text(json.dumps(remove_guest(ROOT / "runs" / run)))
-        print(path.read_text())
+        print(json.dumps(reconcile(sys.argv[2], globals().get("dataset_store"))))
     else:
         serve(json.loads(sys.stdin.readline()), globals().get("dataset_store"))
