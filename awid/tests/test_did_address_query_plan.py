@@ -1,10 +1,14 @@
-"""Exercise the public DID address route on a million PostgreSQL rows."""
+"""Check selective registry address plans on a product-built PostgreSQL world."""
 
 import json
 
+import httpx
+from nacl.signing import SigningKey
 import pytest
 
-from awid.did import did_from_public_key, generate_keypair, stable_id_from_public_key
+from awid.did import did_key_from_signing_key
+from awid.registry import RegistryClient
+from awid_service.testing import REGISTRY_URL, running_registry
 
 
 def _address_scans(plan):
@@ -15,135 +19,128 @@ def _address_scans(plan):
 
 
 @pytest.mark.asyncio
-async def test_did_address_listing_uses_an_index_at_scale(
-    awid_db_infra, client, monkeypatch
+async def test_did_address_queries_use_a_did_index_in_both_plans(
+    test_db_factory, monkeypatch
 ):
-    db = awid_db_infra.get_manager("aweb")
-    namespace_id = await db.fetch_value(
-        """
-        INSERT INTO {{tables.dns_namespaces}} (domain, verification_status)
-        VALUES ('scale.example', 'verified') RETURNING namespace_id
-        """
-    )
-    for first in range(1, 999_998, 20_000):
-        last = min(first + 19_999, 999_997)
-        await db.execute(
+    domain = "scale.example"
+    database = await test_db_factory.create_db(suffix="did_address_plan")
+    async with running_registry(database.config.get_dsn()) as registry:
+        controller = await registry.ensure_namespace(domain=domain)
+        sdk = RegistryClient(registry_url=REGISTRY_URL, transport=registry.transport)
+
+        async def register_identity():
+            seed = bytes(SigningKey.generate())
+            did_key = did_key_from_signing_key(seed)
+            return (await sdk.register_did(did_key, seed)).did_aw, did_key
+
+        try:
+            did_aw, did_key = await register_identity()
+            for name in ("alpha", "retired", "zeta"):
+                await sdk.register_address(domain, name, did_aw, controller, did_key)
+            await sdk.delete_address(domain, "retired", controller)
+            for number in range(192):
+                neighbor, neighbor_key = await register_identity()
+                await sdk.register_address(
+                    domain, f"neighbor-{number}", neighbor, controller, neighbor_key
+                )
+            orphan, _ = await register_identity()
+        finally:
+            await sdk.aclose()
+
+        db = registry.db
+        await db.execute("ANALYZE {{tables.public_addresses}}")
+        await db.execute("ANALYZE {{tables.did_aw_mappings}}")
+        assert await db.fetch_value(
             """
-            INSERT INTO {{tables.did_aw_mappings}} (did_aw, current_did_key)
-            SELECT 'did:aw:' || md5(n::text), 'did:key:' || md5(n::text)
-            FROM generate_series($1::integer, $2::integer) n
-            """,
-            first,
-            last,
-        )
-        await db.execute(
+            SELECT EXISTS (
+                SELECT 1
+                FROM pg_constraint c
+                JOIN pg_attribute child ON child.attrelid = c.conrelid
+                JOIN pg_attribute parent ON parent.attrelid = c.confrelid
+                WHERE c.conname = 'public_addresses_did_aw_fkey'
+                  AND c.contype = 'f' AND c.convalidated AND c.confdeltype = 'a'
+                  AND c.conrelid = 'awid.public_addresses'::regclass
+                  AND c.confrelid = 'awid.did_aw_mappings'::regclass
+                  AND child.attname = 'did_aw' AND c.conkey = ARRAY[child.attnum]
+                  AND parent.attname = 'did_aw' AND c.confkey = ARRAY[parent.attnum]
+            )
             """
-            INSERT INTO {{tables.public_addresses}} (namespace_id, name, did_aw)
-            SELECT $1, 'agent-' || n, 'did:aw:' || md5(n::text)
-            FROM generate_series($2::integer, $3::integer) n
-            """,
-            namespace_id,
-            first,
-            last,
         )
 
-    _, public_key = generate_keypair()
-    did_aw = stable_id_from_public_key(public_key)
-    await db.execute(
-        "INSERT INTO {{tables.did_aw_mappings}} (did_aw, current_did_key) VALUES ($1, $2)",
-        did_aw,
-        did_from_public_key(public_key),
-    )
-    await db.execute(
+        calls = []
+        fetch_all = db.fetch_all
+
+        async def record(query, *args):
+            if "FROM {{tables.public_addresses}} pa" in query:
+                calls.append((query, args))
+            return await fetch_all(query, *args)
+
+        path = f"/v1/did/{did_aw}/addresses"
+        async with httpx.AsyncClient(
+            transport=registry.transport, base_url=REGISTRY_URL
+        ) as client:
+            with monkeypatch.context() as observe:
+                observe.setattr(db, "fetch_all", record)
+                response = await client.get(path, params={"limit": 1})
+                assert response.status_code == 200, response.text
+                first = response.json()
+                assert [address["name"] for address in first["addresses"]] == ["alpha"]
+                assert first["has_more"] and first["next_cursor"]
+                response = await client.get(
+                    path, params={"limit": 1, "cursor": first["next_cursor"]}
+                )
+                assert response.status_code == 200, response.text
+                second = response.json()
+                assert [address["name"] for address in second["addresses"]] == ["zeta"]
+                assert not second["has_more"]
+
+        assert len(calls) == 2
+        # The parent-delete FK trigger locks any referencing address, including
+        # retired rows. Its nested scan is the statement explained here.
+        fk_probe = """
+            SELECT 1 FROM ONLY {{tables.public_addresses}} pa
+            WHERE $1 = pa.did_aw FOR KEY SHARE OF pa
         """
-        INSERT INTO {{tables.public_addresses}} (namespace_id, name, did_aw, deleted_at)
-        VALUES ($1, 'alpha', $2, NULL), ($1, 'retired', $2, NOW()), ($1, 'zeta', $2, NULL)
-        """,
-        namespace_id,
-        did_aw,
-    )
-    await db.execute("ANALYZE {{tables.public_addresses}}")
-    await db.execute("ANALYZE {{tables.did_aw_mappings}}")
-    assert (
-        await db.fetch_value("SELECT count(*) FROM {{tables.public_addresses}}")
-        == 1_000_000
-    )
+        calls.append((fk_probe, (orphan,)))
+        plans = {}
+        async with db.transaction() as tx:
+            # Use the same SSD page costs for both plan modes.
+            await tx.execute("SET LOCAL random_page_cost = 1")
+            for name, (query, args) in zip(
+                ("first_page", "cursor_page", "foreign_key"), calls, strict=True
+            ):
+                await tx.execute("SET LOCAL plan_cache_mode = force_custom_plan")
+                custom = await tx.fetch_one(  # nonliteral-call: EXPLAIN the observed address pages or the FK SELECT
+                    "EXPLAIN (FORMAT JSON) " + query, *args
+                )
+                await tx.execute("SET LOCAL plan_cache_mode = force_generic_plan")
+                explain_prepared = await tx.fetch_value(
+                    """
+                    SELECT format('EXPLAIN (FORMAT JSON) EXECUTE address_plan(%s)',
+                                  string_agg(quote_literal(arg), ', ' ORDER BY ord))
+                    FROM unnest($1::text[]) WITH ORDINALITY AS args(arg, ord)
+                    """,
+                    [str(arg) for arg in args],
+                )
+                await tx.execute(  # nonliteral-call: PREPARE an observed address page or the FK SELECT
+                    "PREPARE address_plan AS " + query
+                )
+                try:
+                    generic = await tx.fetch_one(  # nonliteral-call: EXPLAIN EXECUTE of address_plan
+                        explain_prepared
+                    )
+                finally:
+                    await tx.execute("DEALLOCATE address_plan")
+                plans[f"{name}_custom"] = json.loads(custom["QUERY PLAN"])[0]["Plan"]
+                plans[f"{name}_generic"] = json.loads(generic["QUERY PLAN"])[0]["Plan"]
 
-    calls = []
-    fetch_all = db.fetch_all
-
-    async def record(query, *args):
-        if "FROM {{tables.public_addresses}} pa" in query:
-            calls.append((query, args))
-        return await fetch_all(query, *args)
-
-    monkeypatch.setattr(db, "fetch_all", record)
-    path = f"/v1/did/{did_aw}/addresses"
-    response = await client.get(path, params={"limit": 1})
-    assert response.status_code == 200
-    first_page = response.json()
-    assert [address["name"] for address in first_page["addresses"]] == ["alpha"]
-    assert first_page["has_more"] and first_page["next_cursor"]
-    response = await client.get(
-        path, params={"limit": 1, "cursor": first_page["next_cursor"]}
-    )
-    assert response.status_code == 200
-    second_page = response.json()
-    assert [address["name"] for address in second_page["addresses"]] == ["zeta"]
-    assert not second_page["has_more"]
-
-    assert len(calls) == 2
-    plans = {}
-    for page, (query, args) in enumerate(calls, start=1):
-        rows = await fetch_all(
-            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, *args
-        )
-        plans[f"page_{page}"] = json.loads(rows[0]["QUERY PLAN"])
-
-    # PostgreSQL's parent-delete trigger probes the referencing table with
-    # FOR KEY SHARE and no soft-delete filter. EXPLAIN on DELETE reports
-    # trigger timing but does not expose this nested scan.
-    orphan = "did:aw:without-addresses"
-    await db.execute(
-        "INSERT INTO {{tables.did_aw_mappings}} (did_aw, current_did_key) VALUES ($1, $2)",
-        orphan,
-        "did:key:orphan",
-    )
-    rows = await fetch_all(
-        """
-        EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
-        SELECT 1 FROM ONLY {{tables.public_addresses}} pa
-        WHERE $1 = pa.did_aw FOR KEY SHARE OF pa
-        """,
-        orphan,
-    )
-    plans["foreign_key_probe"] = json.loads(rows[0]["QUERY PLAN"])
-    rows = await fetch_all(
-        """
-        EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
-        DELETE FROM {{tables.did_aw_mappings}} WHERE did_aw=$1
-        """,
-        orphan,
-    )
-    delete_plan = json.loads(rows[0]["QUERY PLAN"])
-    [foreign_key_trigger] = [
-        trigger
-        for trigger in delete_plan[0]["Triggers"]
-        if trigger["Constraint Name"] == "public_addresses_did_aw_fkey"
-    ]
-    assert foreign_key_trigger["Calls"] == 1
-    assert not await db.fetch_value(
-        "SELECT EXISTS (SELECT FROM {{tables.did_aw_mappings}} WHERE did_aw=$1)", orphan
-    )
-
-    print(json.dumps({**plans, "mapping_delete": delete_plan}))
-    scans_by_query = {
-        name: list(_address_scans(plan[0]["Plan"])) for name, plan in plans.items()
-    }
-    assert all(scans_by_query.values())
-    sequential_scans = [
-        name
-        for name, scans in scans_by_query.items()
-        if any(scan["Node Type"] == "Seq Scan" for scan in scans)
-    ]
-    assert not sequential_scans
+        print(json.dumps(plans))
+        problems = []
+        for name, plan in plans.items():
+            scans = list(_address_scans(plan))
+            condition = "did_aw = $1" if name.endswith("_generic") else "did_aw ="
+            if any(scan["Node Type"] == "Seq Scan" for scan in scans) or not any(
+                condition in scan.get("Index Cond", "") for scan in scans
+            ):
+                problems.append(name)
+        assert not problems, f"Missing selective DID index condition in {problems}"
