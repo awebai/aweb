@@ -2744,6 +2744,54 @@ capture_success alice_rotation_inbox "alice_rotation_inbox" run_aw_in "$ALICE_DI
 alice_rotation_reply_body="$(echo "$alice_rotation_inbox" | python3 -c "import sys,json; msgs=json.load(sys.stdin).get('messages',[]); print(next((m.get('body','') for m in msgs if m.get('conversation_id')=='$rotation_conversation_id' and m.get('message_id')=='$rotation_reply_message_id'), ''))" 2>/dev/null || echo "")"
 assert_eq "conversation rotated reply delivered" "Rotation reply after did:key change" "$alice_rotation_reply_body"
 
+# Bob's team certificate still names his original did:key, so a fresh send
+# signed by his rotated key is refused until the team controller reissues it
+# (docs/aweb-sot.md, Certificate reissuance). For a global member that is two
+# registry acts: revoke the old certificate, then admit the rotated key under
+# the same alias. Bob then installs the new certificate.
+bob_active_certificate() {
+  curl -sf -H "X-AWID-Service-Token: $AWID_E2E_SERVICE_TOKEN" \
+    "$AWID_URL/v1/namespaces/test.local/teams/devteam/certificates?active_only=true" 2>/dev/null \
+    | python3 -c '
+import json, sys
+rows = [row for row in json.load(sys.stdin).get("certificates", []) if row.get("alias") == "bob"]
+if len(rows) == 1:
+    print(rows[0]["certificate_id"], rows[0]["member_did_key"])
+else:
+    print(len(rows), "active certificates for bob")
+' 2>/dev/null || echo "no certificate roster"
+}
+
+read -r BOB_OLD_CERT_ID bob_old_cert_key <<<"$(bob_active_certificate)"
+assert_eq "bob's certificate still names his original did:key after rotation" "$BOB_DID_KEY" "$bob_old_cert_key"
+
+if bob_stale_send_out="$(run_aw_in "$BOB_DIR" mail send --plaintext \
+  --to alice --subject "stale-certificate" --body "refused before reissue" 2>&1)"; then
+  bob_stale_send_exit=0
+else
+  bob_stale_send_exit=$?
+fi
+assert_eq "bob's fresh send is refused before reissue exit" "1" "$bob_stale_send_exit"
+assert_contains "bob's fresh send names the stale certificate" "$bob_stale_send_out" \
+  "signing key did:key $bob_rotated_new_did does not match certificate member_did_key $BOB_DID_KEY"
+
+capture_success bob_old_cert_revoke "revoke bob's pre-rotation certificate" run_aw_in "$ALICE_DIR" id team remove-member \
+  --namespace test.local --team devteam --cert-id "$BOB_OLD_CERT_ID" --json
+assert_eq "bob's pre-rotation certificate revoked" "revoked $BOB_OLD_CERT_ID" \
+  "$(echo "$bob_old_cert_revoke" | jq_field status) $(echo "$bob_old_cert_revoke" | jq_field certificate_id)"
+
+capture_success bob_readmit "admit bob's rotated key" run_aw_in "$ALICE_DIR" id team add-member \
+  --namespace test.local --team devteam --member test.local/bob --json
+assert_eq "bob's rotated key admitted" "added" "$(echo "$bob_readmit" | jq_field status)"
+BOB_NEW_CERT_ID="$(echo "$bob_readmit" | jq_field certificate_id)"
+assert_not_empty "bob's new certificate id" "$BOB_NEW_CERT_ID"
+
+run_success "bob installs his new certificate" run_aw_in "$BOB_DIR" id team fetch-cert \
+  --namespace test.local --team devteam --cert-id "$BOB_NEW_CERT_ID" --force --json
+
+assert_eq "bob's only active certificate is the new one, on his rotated key" \
+  "$BOB_NEW_CERT_ID $bob_rotated_new_did" "$(bob_active_certificate)"
+
 if partner_bob_bare_mail_out="$(run_aw_in "$PARTNER_BOB_DIR" mail send --plaintext \
   --to alice \
   --subject "Bare alias duplicate partner" \
@@ -2828,6 +2876,7 @@ assert_eq "awid team name" "devteam" "$team_get_name"
 certs_list="$(curl -sf -H "X-AWID-Service-Token: $AWID_E2E_SERVICE_TOKEN" "$AWID_URL/v1/namespaces/test.local/teams/devteam/certificates?active_only=true" 2>/dev/null || echo '{"certificates":[]}')"
 cert_count="$(echo "$certs_list" | python3 -c "import sys,json; print(len(json.load(sys.stdin).get('certificates',[])))" 2>/dev/null || echo "0")"
 assert_eq "6 active certificates (alice, bob, erin, eve, gsk, and nokey)" "6" "$cert_count"
+assert_eq "bob's active certificate is the reissued one" "$BOB_NEW_CERT_ID $bob_rotated_new_did" "$(bob_active_certificate)"
 echo ""
 
 # ---------------------------------------------------------------------------
@@ -2938,6 +2987,7 @@ REVOKE_STATUS="$(echo "$revoke_out" | jq_field status)"
 # revoked when it revoked something, no_active_certificate when the registry
 # stated there was nothing active to revoke.
 assert_eq "bob revoked" "revoked" "$REVOKE_STATUS"
+assert_eq "bob's reissued certificate is the one revoked" "$BOB_NEW_CERT_ID" "$(echo "$revoke_out" | jq_field certificate_id)"
 
 # The successful removal anchors the revocation window that Phase 20 checks.
 REVOCATION_ANCHOR_MS="$(python3 -c 'import time; print(time.monotonic_ns() // 1000000)')"
@@ -2949,8 +2999,9 @@ echo ""
 echo "=== Phase 18: Verify revocation at awid ==="
 
 revocations="$(curl -sf -H "X-AWID-Service-Token: $AWID_E2E_SERVICE_TOKEN" "$AWID_URL/v1/namespaces/test.local/teams/devteam/revocations" 2>/dev/null || echo '{"revocations":[]}')"
-revocation_count="$(echo "$revocations" | python3 -c "import sys,json; print(len(json.load(sys.stdin).get('revocations',[])))" 2>/dev/null || echo "0")"
-assert_eq "1 revocation" "1" "$revocation_count"
+revoked_ids="$(echo "$revocations" | python3 -c "import sys,json; print(' '.join(sorted(r['certificate_id'] for r in json.load(sys.stdin).get('revocations',[]))))" 2>/dev/null || echo "")"
+assert_eq "2 revocations: bob's pre-rotation and reissued certificates" \
+  "$(python3 -c 'import sys; print(" ".join(sorted(sys.argv[1:])))' "$BOB_OLD_CERT_ID" "$BOB_NEW_CERT_ID")" "$revoked_ids"
 
 active_certs="$(curl -sf -H "X-AWID-Service-Token: $AWID_E2E_SERVICE_TOKEN" "$AWID_URL/v1/namespaces/test.local/teams/devteam/certificates?active_only=true" 2>/dev/null || echo '{"certificates":[]}')"
 active_count="$(echo "$active_certs" | python3 -c "import sys,json; print(len(json.load(sys.stdin).get('certificates',[])))" 2>/dev/null || echo "0")"
