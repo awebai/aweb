@@ -1,5 +1,10 @@
 # Knowledge log
 
+## 2026-11-28
+* **Harvest**: OKF proposal from aweb-expert/aweb-expert-naapp-egress (aweb-adje.16.2 close-out, aweb-adji, the naapp port and aweb-aebn).
+* **Creation**: lessons [a setting's name is not its contract](/aweb-expert/lessons/a-setting-name-is-not-its-contract.md), [a relay that holds the server's close makes a network-order fault a deterministic real-database test](/aweb-expert/lessons/a-relay-that-holds-the-close-makes-network-order-deterministic.md), [confirm a dependency defect by moving only its version](/aweb-expert/lessons/confirm-a-dependency-defect-by-moving-only-its-version.md), [a timeout traceback cannot tell a blocked event loop from a silent server](/aweb-expert/lessons/a-timeout-traceback-cannot-tell-a-blocked-loop-from-a-silent-server.md), [equal nested timeouts hide the step that waited](/aweb-expert/lessons/equal-nested-timeouts-hide-the-step-that-waited.md), [a merge after main cut your work can silently revert it](/aweb-expert/lessons/a-merge-after-main-cut-your-work-can-revert-it-silently.md).
+* **Update**: [review a change against its existing consumers](/aweb-expert/lessons/review-a-change-against-its-existing-consumers.md) gains the clean merge of main that broke a new app on main and left two locks stale, and the checks after such a merge (`uv lock --check` per package, suites of every package main touched, `git show --remerge-diff`).
+
 ## 2026-11-04
 * **Harvest**: OKF proposal from aweb-expert/aweb-expert-fresh-eyes (tasks aweb-acst and aweb-actf).
 * **Update**: [identity and routing review needs the real client](/aweb-expert/lessons/identity-and-routing-review-needs-the-real-client.md) gains that the real client includes the last released binary and that a skipped released-client case is not evidence.
