@@ -1,5 +1,9 @@
 # Knowledge log
 
+## 2026-11-28
+* **Harvest**: OKF proposal from aweb-expert/aweb-expert-split-review (reviews of naapp PRs #55 and #70 and servers PRs #18 and #25).
+* **Creation**: lessons [root never resolves paths in a tree the agent can write](/aweb-expert/lessons/root-never-resolves-paths-in-an-agent-writable-tree.md), [an exclusivity check covers every path that releases the credential](/aweb-expert/lessons/an-exclusivity-check-covers-every-release-path.md) and [probe narrowing acts and parser decoys, not only forgeries](/aweb-expert/lessons/probe-narrowing-acts-and-parser-decoys.md).
+
 ## 2026-11-04
 * **Harvest**: OKF proposal from aweb-expert/aweb-expert-fresh-eyes (tasks aweb-acst and aweb-actf).
 * **Update**: [identity and routing review needs the real client](/aweb-expert/lessons/identity-and-routing-review-needs-the-real-client.md) gains that the real client includes the last released binary and that a skipped released-client case is not evidence.
