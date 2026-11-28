@@ -1,7 +1,7 @@
 """Persist admitted mail; delivery policy belongs to messaging.delivery_policy.
 
 The caller admits the selected identity before creating a conversation or row
-under Global And Local Identities (docs/identity-messaging-contract.md:81-99).
+under Global And Local Identities (docs/identity-messaging-contract.md:81-109).
 Storage receives the attestation unchanged and chooses the persisted content shape.
 """
 

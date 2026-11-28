@@ -27,7 +27,7 @@ var (
 )
 
 // Local participants retain their literal did:key; replacement grants no
-// predecessor participation (docs/identity-messaging-contract.md:96-100).
+// predecessor participation (docs/identity-messaging-contract.md:106-110).
 const replacementConversationNotice = "The new key will not have the old key's mail or chat conversations."
 
 var teamHumanReplaceKeyCmd = &cobra.Command{

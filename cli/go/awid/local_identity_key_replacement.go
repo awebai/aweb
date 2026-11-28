@@ -90,7 +90,7 @@ func LocalIdentityKeyReplacementPayload(input LocalIdentityKeyReplacementPayload
 }
 
 // ReplaceLocalIdentityKey submits one signed transition and validates its exact receipt.
-// docs/identity-messaging-contract.md:96-100 keeps local conversation authority at the literal key.
+// docs/identity-messaging-contract.md:106-110 keeps local conversation authority at the literal key.
 func ReplaceLocalIdentityKey(ctx context.Context, input LocalIdentityKeyReplacementInput) (*LocalIdentityKeyReplacementResponse, error) {
 	serviceURL, alias, payload, teamKey := input.ServiceURL, input.Alias, input.Request, input.TeamKey
 	if len(teamKey) != ed25519.PrivateKeySize {

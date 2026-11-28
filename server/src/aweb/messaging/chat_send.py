@@ -743,7 +743,7 @@ async def _stored_exact_chat_send(
     """Acknowledge one accepted artifact after ordinary request validation.
 
     Receiver-Wide Replay And Contact Compatibility
-    (docs/identity-messaging-contract.md:358-366) exempts exact plaintext retries
+    (docs/identity-messaging-contract.md:368-376) exempts exact plaintext retries
     from age only. The shared owner decides sameness; this adapter retains chat
     request binding, current sender key and encrypted expiry checks.
     """
@@ -1625,7 +1625,7 @@ async def _authorize_local_chat_commit(
 ) -> None:
     """Hold native policy rows through the write, using the one delivery rule.
 
-    Global And Local Identities (docs/identity-messaging-contract.md:68-99) applies current
+    Global And Local Identities (docs/identity-messaging-contract.md:68-109) applies current
     policy even to a
     stored participant. Raw claim matches provide locks/policy only; a new
     send retains its independently admitted recipient identity and route.

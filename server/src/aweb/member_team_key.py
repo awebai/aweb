@@ -385,7 +385,7 @@ async def current_member_projections(
     claims are selected through identity_binding, never raw metadata.
     SHARE holds eligible rows through the caller's transaction, preserving
     delivery policy through commit under Global And Local Identities
-    (docs/identity-messaging-contract.md:94-99).
+    (docs/identity-messaging-contract.md:104-109).
     It creates no transaction and adds no lock to the ordinary default read.
     """
     from aweb.identity_binding import verified_key_sql
@@ -442,7 +442,7 @@ async def read_participant_identity_projection(
 ) -> dict[str, Any] | None:
     """Read identity for an already-authorized participant, never a team actor.
 
-    Global And Local Identities (docs/identity-messaging-contract.md:118-136)
+    Global And Local Identities (docs/identity-messaging-contract.md:128-146)
     keeps participation independent
     of current membership. A new first-contact lookup must use the member
     selectors or independently verify its address route instead.
@@ -516,7 +516,7 @@ async def read_certificate_standings(
 ) -> dict[str, CertificateStanding]:
     """Read standing for checked artifacts or previously admitted certificates.
 
-    Global And Local Identities (docs/identity-messaging-contract.md:81-86)
+    Global And Local Identities (docs/identity-messaging-contract.md:81-96)
     gives the same standing rule to request, stream, and delivery membership.
     An authorized caller can supply a fresh registration snapshot it already
     needs; otherwise strict misses use the SDK's bounded refresh owner.
