@@ -1499,7 +1499,7 @@ when that pin is the public default. Their prerequisite reads and cache
 invalidation use that same pin. `RegistryClient.registry_audience(domain)`
 remains the domain-selected **read** origin; it does not select an
 administrative write destination. This follows
-[`identity-messaging-contract.md`:249-256](identity-messaging-contract.md)
+[`identity-messaging-contract.md`:251-258](identity-messaging-contract.md)
 and coordinator ruling 126dd058-8f9f-4a83-b9a9-2b1e7e936a1a.
 
 ### Child request exchange
