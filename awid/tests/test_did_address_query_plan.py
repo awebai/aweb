@@ -126,7 +126,12 @@ async def test_did_address_listing_uses_an_index_at_scale(
         orphan,
     )
     delete_plan = json.loads(rows[0]["QUERY PLAN"])
-    assert delete_plan[0]["Triggers"][0]["Calls"] == 1
+    [foreign_key_trigger] = [
+        trigger
+        for trigger in delete_plan[0]["Triggers"]
+        if trigger["Constraint Name"] == "public_addresses_did_aw_fkey"
+    ]
+    assert foreign_key_trigger["Calls"] == 1
     assert not await db.fetch_value(
         "SELECT EXISTS (SELECT FROM {{tables.did_aw_mappings}} WHERE did_aw=$1)", orphan
     )
