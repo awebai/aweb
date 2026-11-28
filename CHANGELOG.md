@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The `aweb` package no longer exports
+  `aweb.e2ee_messages.encrypt_e2ee_message`, `encrypt_e2ee_mail`,
+  `encrypt_e2ee_chat`, `decrypt_e2ee_message` or `generate_x25519_keypair`.
+  The server validates envelopes that clients seal and never seals or opens
+  content itself. No caller in aweb, aweb Cloud, naapp or OATS used them. The
+  test suite's encryptor and decryptor are in `server/tests/e2ee_support.py`.
 - The server's send path drops the saved-contact identity constraint that only
   `send_message_to_contact` supplied. `contact_identity_binding_required` still
   refuses legacy address-only contacts, as before.
