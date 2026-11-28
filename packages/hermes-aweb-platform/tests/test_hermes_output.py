@@ -1,6 +1,7 @@
 """The suite's Hermes-output assertions; needs no Hermes."""
 
 import logging
+import sys
 import tempfile
 import time
 import unittest
@@ -47,6 +48,43 @@ class HermesOutputTests(unittest.TestCase):
                 problems = result.errors + result.failures
                 self.assertEqual(len(problems), 1)
                 self.assertIn(f"{name}:WARNING:{message}", problems[0][1])
+
+    def test_host_dependent_shape_at_another_level_or_with_an_exception_fails(self):
+        def raised():
+            try:
+                raise RuntimeError("scan failed")
+            except RuntimeError:
+                return sys.exc_info()
+
+        cases = (
+            (
+                "asyncio:ERROR:Executing <Task> took 0.200 seconds",
+                lambda: logging.getLogger("asyncio").error(
+                    "Executing %s took %.3f seconds", "<Task>", 0.2
+                ),
+            ),
+            (
+                "hermes_state:WARNING:deleted-WAL holder scan timed out",
+                lambda: logging.getLogger("hermes_state").warning(
+                    "deleted-WAL holder scan timed out after %.1fs for %s; continuing fail-open",
+                    5.0,
+                    "/tmp/state.db",
+                    exc_info=raised(),
+                ),
+            ),
+            (
+                "asyncio:WARNING:Executing <Task> took 0.200 seconds",
+                lambda: logging.getLogger("asyncio").warning(
+                    "Executing %s took %.3f seconds", "<Task>", 0.2, stack_info=True
+                ),
+            ),
+        )
+        for expected, body in cases:
+            with self.subTest(expected=expected):
+                result = run_case(body)
+                problems = result.errors + result.failures
+                self.assertEqual(len(problems), 1)
+                self.assertIn(expected, problems[0][1])
 
     def test_loggers_are_restored_after_the_test(self):
         before = [

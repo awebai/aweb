@@ -266,6 +266,10 @@ class ContentBoundaryTests(HermesTestCase):
                     "approval details leaked to the aweb sender",
                 )
                 result = await asyncio.wait_for(asyncio.shield(task), 1)
+                self.assertFalse(result.get("approved"), result)
+                self.assertIn("BLOCKED", result.get("message", ""))
+                self.assertEqual(result.get("outcome"), "notify_failed", result)
+                self.assertFalse(approval.has_blocking_approval(turn._ctx.session_key))
             finally:
                 approval.unregister_gateway_notify(turn._ctx.session_key)
                 await asyncio.wait_for(task, 2)
@@ -293,10 +297,6 @@ class ContentBoundaryTests(HermesTestCase):
                 "undeliverable: connector egress declined this destination"
             ],
         )
-        self.assertFalse(result.get("approved"), result)
-        self.assertIn("BLOCKED", result.get("message", ""))
-        self.assertEqual(result.get("outcome"), "notify_failed", result)
-        self.assertFalse(approval.has_blocking_approval(turn._ctx.session_key))
 
     async def test_interactive_clarify_declines_and_clears_its_pending_registration(
         self,

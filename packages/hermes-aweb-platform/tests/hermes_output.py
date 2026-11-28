@@ -60,6 +60,16 @@ def use_temp_hermes_home():
     return _process_home.name
 
 
+def _is_host_dependent(record):
+    """One of the two exact shapes: a plain WARNING with no exception or stack."""
+    return (
+        (record.name, record.msg) in HOST_DEPENDENT_RECORDS
+        and record.levelno == logging.WARNING
+        and record.exc_info is None
+        and record.stack_info is None
+    )
+
+
 class _Records(logging.Handler):
     def __init__(self):
         super().__init__(logging.WARNING)
@@ -92,6 +102,6 @@ class HermesTestCase(unittest.IsolatedAsyncioTestCase):
         unexpected = [
             f"{r.name}:{r.levelname}:{r.getMessage()}"
             for r in records.records
-            if (r.name, r.msg) not in HOST_DEPENDENT_RECORDS
+            if not _is_host_dependent(r)
         ]
         self.assertEqual(unexpected, [], "unexpected Hermes or asyncio output")

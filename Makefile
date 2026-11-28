@@ -454,12 +454,14 @@ test-hermes-platform:
 	fi; \
 	test "$$(git -C "$$dir" rev-parse HEAD)" = "$(HERMES_SOURCE_SHA)"; \
 	home="$$(mktemp -d "$${TMPDIR:-/tmp}/aweb-hermes-test-home.XXXXXX")"; \
+	status=0; \
 	cd packages/hermes-aweb-platform && for test in $(HERMES_PLATFORM_TESTS); do \
-		env -u HERMES_HOME HOME="$$home" PYTHONPYCACHEPREFIX=/tmp/pycache "$$dir/.venv/bin/python" -m unittest discover -s tests -p "$$test.py" -v || exit 1; \
+		env -u HERMES_HOME HOME="$$home" PYTHONPYCACHEPREFIX=/tmp/pycache "$$dir/.venv/bin/python" -m unittest discover -s tests -p "$$test.py" -v || { status=1; break; }; \
 	done; \
 	if [ -n "$$(ls -A "$$home")" ]; then \
-		echo "the Hermes plugin tests wrote under HOME ($$home):" >&2; (cd "$$home" && find . -mindepth 1 | sort) >&2; exit 1; \
-	fi
+		echo "the Hermes plugin tests wrote under HOME ($$home):" >&2; (cd "$$home" && find . -mindepth 1 | sort) >&2; status=1; \
+	fi; \
+	exit $$status
 
 # awid's database session tests through a real transaction-mode PgBouncer.
 test-awid-pooler:
