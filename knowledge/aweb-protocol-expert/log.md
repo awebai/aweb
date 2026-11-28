@@ -1,5 +1,9 @@
 # Knowledge log
 
+## 2026-11-28
+* **Harvest**: OKF proposal from aweb-protocol-expert/aweb-protocol-expert-e2ee-rotation with three backing notes. Each fix commit was checked against aweb main at 9968c1270. Reviewer and message identifiers are omitted.
+* **Creation**: lessons [a verified result owns a snapshot of what it verified](/aweb-protocol-expert/lessons/a-verified-result-owns-its-snapshot.md), [choosing a key wrap is choosing among local keys, after verification](/aweb-protocol-expert/lessons/wrap-choice-is-among-local-keys-after-verification.md), which refines the reader rule of the pending lineage-ordering decision, and [a process cache keyed by server address leaks between tests through port reuse](/aweb-protocol-expert/lessons/address-keyed-caches-leak-across-tests.md).
+
 ## 2026-11-06
 * **Fix**: review of the db-access proposal on npm gitHead, PubSub release and stream checkouts: hosted specifics in [stream bodies leave the request connection scope](/aweb-protocol-expert/lessons/stream-bodies-leave-the-request-connection-scope.md) and [an npm tarball publish records no gitHead](/aweb-protocol-expert/lessons/npm-tarball-publish-records-no-githead.md) are stated generically or dropped, as the OSS and Cloud boundary requires.
 * **Update**: [SSE cleanup is cancelled on client disconnect](/aweb-protocol-expert/lessons/sse-cleanup-is-cancelled-on-disconnect.md) and [a PubSub release survives any cancellation](/aweb-protocol-expert/decisions/pubsub-release-survives-any-cancellation.md) link each other: the AnyIO shield covers Starlette's disconnect, not native task cancellation.
