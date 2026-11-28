@@ -1,5 +1,10 @@
 # Knowledge log
 
+## 2026-11-28
+* **Harvest**: OKF proposal from aweb-expert/aweb-expert-tasks-writer-check (naapp PR #73 review of the writer check).
+* **Creation**: lesson [build a catalogue state before calling it impossible](/aweb-expert/lessons/build-a-catalogue-state-before-calling-it-impossible.md).
+* **Update**: [lock order in authority and approval transactions](/aweb-expert/lessons/lock-order-in-authority-and-approval-transactions.md) gains that a lock taken by name binds nothing a later statement resolves, and how to test that race.
+
 ## 2026-11-04
 * **Harvest**: OKF proposal from aweb-expert/aweb-expert-fresh-eyes (tasks aweb-acst and aweb-actf).
 * **Update**: [identity and routing review needs the real client](/aweb-expert/lessons/identity-and-routing-review-needs-the-real-client.md) gains that the real client includes the last released binary and that a skipped released-client case is not evidence.
