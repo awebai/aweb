@@ -55,8 +55,9 @@ The permanent fix, a persistent cache outside `/tmp`, is tracked as aweb-acln
 (open as of 2026-10-25).
 
 Related: [main CI is a separate signal](main-ci-is-a-separate-signal.md),
-[staff by reviewed dependencies](staff-by-reviewed-dependencies.md) and
-[migration number collisions](migration-number-collisions.md).
+[staff by reviewed dependencies](staff-by-reviewed-dependencies.md),
+[migration number collisions](migration-number-collisions.md) and
+[hand-back evidence includes the gate's checks](hand-back-evidence-includes-the-gate-checks.md).
 
 ## Provenance
 

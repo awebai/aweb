@@ -1,5 +1,10 @@
 # Knowledge log
 
+## 2026-11-28
+* **Harvest**: one checkpoint proposal from the `approval-service` coordinator seat.
+* **Creation**: lesson [hand-back evidence includes the gate's checks](hand-back-evidence-includes-the-gate-checks.md).
+* **Update**: [lane trains share main](lane-trains-share-main.md) — links the lesson, which extends its checks-stage rule to every head handed to the gate.
+
 ## 2026-11-10
 * **Update**: [operating-continuity](operating-continuity.md) and index — the historical coordinator record (decisions, docs and memory) is named at its location in the private ac repository, under `aweb-team-records/agents/coordinator/`, moved from this repository at `07b554c1f`.
 
