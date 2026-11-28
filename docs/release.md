@@ -114,6 +114,16 @@ make release-candidate \
   TAGS='awid-service-v0.5.19 server-v1.35.0 awid-v0.5.19'
 ```
 
+The host that runs it needs Docker with buildx and QEMU emulation for
+`linux/arm64`, because the artifacts stage builds the A2A gateway image for both
+platforms. It also needs `git`, `make`, `python3`, the 110 GiB free described
+below, and Go at the version `cli/go/go.mod` names: before any Docker work, the
+ledger self-test builds `aw` on the host. merak, a Linux host, has Go installed
+user-level with `mise use -g go@<version>`. A host that cannot fetch from
+GitHub over SSH can run from a fresh HTTPS clone at the reviewed SHA. Push the
+resulting tags from a checkout that can push, after fetching the annotated tag
+object from the gate host.
+
 The command requires a clean commit on `origin/main`. It runs the explicit
 product-test list in `scripts/candidate-suite.sh`—all unit, integration,
 packaging, image, audit, and E2E journeys—in isolated local Docker. There is no
