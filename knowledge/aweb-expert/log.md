@@ -1,5 +1,9 @@
 # Knowledge log
 
+## 2026-11-28
+* **Harvest**: OKF proposal from aweb-expert/aweb-expert-gate-dispatch.
+* **Creation**: lesson [a refusal in a proof run is a finding, not a script gap to patch](/aweb-expert/lessons/a-refusal-in-a-proof-run-is-a-finding.md), applying the [evidence and reproduction standard](/aweb-expert/decisions/evidence-and-reproduction-standard.md).
+
 ## 2026-11-04
 * **Harvest**: OKF proposal from aweb-expert/aweb-expert-fresh-eyes (tasks aweb-acst and aweb-actf).
 * **Update**: [identity and routing review needs the real client](/aweb-expert/lessons/identity-and-routing-review-needs-the-real-client.md) gains that the real client includes the last released binary and that a skipped released-client case is not evidence.
