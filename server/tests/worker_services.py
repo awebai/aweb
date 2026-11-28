@@ -94,11 +94,16 @@ def local_worker_service(environ: MutableMapping[str, str]) -> dict[str, int]:
         raise RuntimeError("Invalid local worker services. " + recovery) from exc
 
 
+def bind_postgres_environment(*, environ: MutableMapping[str, str], port: int) -> None:
+    """Publish one owned endpoint to pgdbm and libpq."""
+    environ["PGHOST"] = environ["TEST_DB_HOST"] = "127.0.0.1"
+    environ["PGPORT"] = environ["TEST_DB_PORT"] = str(port)
+
+
 def bind_service_environment(
     *, environ: MutableMapping[str, str], services: dict
 ) -> None:
-    environ["PGHOST"] = environ["TEST_DB_HOST"] = "127.0.0.1"
-    environ["PGPORT"] = environ["TEST_DB_PORT"] = str(services["postgres_port"])
+    bind_postgres_environment(environ=environ, port=services["postgres_port"])
     if "AWEB_LOCAL_TEST_SERVICES" in environ:
         environ["TEST_DATABASE_URL"] = (
             f"postgresql://postgres:postgres@127.0.0.1:{services['postgres_port']}/postgres"
