@@ -59,7 +59,8 @@ COPY cli/go /opt/user-paths/go
 ARG USER_PATHS_SOURCE_SHA=dev
 ARG USER_PATHS_CLI_VERSION=dev
 # The offline unit lanes build cmd/aw's tests from this module cache, so it
-# holds every module in go.sum, not only those the aw binary links.
+# prepares the CLI module's declared dependencies, including test-only modules,
+# not only those the aw binary links.
 RUN test -n "$USER_PATHS_SOURCE_SHA" && test -n "$USER_PATHS_CLI_VERSION" \
     && cd /opt/user-paths/go && CGO_ENABLED=0 go build -trimpath \
        -ldflags "-X main.version=${USER_PATHS_CLI_VERSION} -X main.commit=${USER_PATHS_SOURCE_SHA} -X main.commitRepo=github.com/awebai/aweb" \
