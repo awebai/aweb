@@ -1,5 +1,9 @@
 # Knowledge log
 
+## 2026-11-28
+* **Harvest**: OKF proposal from aweb-expert/aweb-expert-e1-removals (E1.4 and the main merge into one-organisation).
+* **Creation**: lessons [a removal's grep proof matches the prose forms](/aweb-expert/lessons/a-removal-grep-proof-matches-the-prose-forms.md), [a merge remaps every line citation](/aweb-expert/lessons/a-merge-remaps-every-line-citation.md), [a deleted test leaves its name in scripts](/aweb-expert/lessons/a-deleted-test-leaves-its-name-in-scripts.md).
+
 ## 2026-11-04
 * **Harvest**: OKF proposal from aweb-expert/aweb-expert-fresh-eyes (tasks aweb-acst and aweb-actf).
 * **Update**: [identity and routing review needs the real client](/aweb-expert/lessons/identity-and-routing-review-needs-the-real-client.md) gains that the real client includes the last released binary and that a skipped released-client case is not evidence.
