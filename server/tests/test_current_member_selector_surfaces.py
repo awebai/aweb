@@ -37,7 +37,7 @@ from test_agent_status_publish_http import (
 )
 from test_dashboard import _JWT_SECRET, _make_jwt
 from test_dashboard_privacy import TEAM
-from test_dashboard_privacy import privacy_app as privacy_app
+from test_dashboard_privacy import cloned_privacy_app as privacy_app
 from test_member_team_key import _change_key, _connect
 from test_messages_http import (
     _encode_certificate,
@@ -47,7 +47,7 @@ from test_messages_http import (
 )
 from test_team_key_pinning import pinning as pinning
 
-__all__ = ["pinning"]
+__all__ = ["pinning", "privacy_app"]
 
 
 class Surface(StrEnum):
