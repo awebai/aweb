@@ -1785,6 +1785,55 @@
 
 ## Release preparations
 
+### Release preparation: aw 1.36.60
+
+CLI changes are since `aw-v1.36.59`. No server or wire change is needed:
+aw 1.36.60 works against the servers 1.36.59 works against. It publishes on
+npm `next` first and moves to `latest` after a real browser sign-in passes on
+the `next` assets.
+
+- Browser sign-in no longer shows a connection error after a successful
+  handoff. While `aw` waits for a browser handoff, its loopback listener now
+  sends the whole "Done" page before it passes the code on, and is closed by
+  the time `aw` continues. Before, the listener closed on its own schedule,
+  and the browser could fail to load the page even though the sign-in had
+  worked.
+- `aw` reads encrypted mail and chat sealed to an encryption key it has since
+  rotated away from. It uses the archived private key that the message's wrap
+  names, and never tries other keys. Before, every message sent before an
+  `aw id encryption-key rotate` failed with "not a recipient".
+- `aw id encryption-key rotate` gives its new assertion a later second than
+  the key it replaces, so senders stop encrypting to the replaced key. If the
+  clock cannot pass the predecessor's second within 3 seconds, rotate refuses
+  and creates no key.
+- `aw mail inbox`, `aw mail show --conversation-id`, `aw chat history` and
+  `aw chat pending` no longer fail as a whole when one message cannot be
+  decrypted. That row keeps its place with empty content,
+  `verification_status: "failed"` and a `decrypt_error`
+  (`last_decrypt_error` in a pending preview) of `encryption_key_missing` or
+  `decrypt_failed`. Text output shows `[undecryptable: <code>]`. Such a row is
+  not acknowledged automatically. Exact reads, replies and follow-ups still
+  fail with the typed error. Under an identity grant, the custody host's
+  refusal for one message becomes such a row too. The Go `awid` client opts in
+  with `KeepUndecryptable`; existing calls keep their behaviour.
+- `aw mail send` accepts `--new-conversation` again, as a hidden flag that
+  changes nothing. Released OATS aweb providers v1.25.0 to v1.42.1 send it in
+  their delivery probe, which has failed with an unknown flag since aw 1.36.53.
+  Combining it with `--conversation-id` is refused.
+- Mail wakes, `aw mail` help, the skills and the mail guide teach one reply
+  rule, with the body in a file: reply in the conversation with
+  `aw mail reply <message_id> --body-file <file>`, and start a new thread only
+  for a new topic.
+- Go module: `wake` (with `wake/session`), `hookevent`, `a2a`, `a2agw`,
+  `strictjson`, `canonicaljson`, `logschain` and `signaturewire` are now
+  internal to the `aw` module, under `cli/go/internal/`. They were never part
+  of the documented library (`aw`, `awid`, `awconfig`, `chat` and `run`),
+  whose exported API is unchanged. An outside importer of a moved package must
+  vendor the code it needs.
+
+The other CLI commits since 1.36.59 change only tests, internal structure and
+dead code, with no change in behaviour.
+
 ### Release preparation: aw 1.36.49
 
 CLI changes are since `aw-v1.36.48`.
