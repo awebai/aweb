@@ -153,8 +153,12 @@ func (b *MailBridge) refuseConversationReply(ctx context.Context, input replyCor
 	if b.requireVerifiedReplies && msg.FromDID != "" {
 		request.ToDID = msg.FromDID
 	}
+	row := correctionRow{ConversationID: request.ConversationID, Subject: request.Subject, Body: request.Body}
 	b.mu.Lock()
-	b.unmarkedSends++
+	if b.pendingCorrections == nil {
+		b.pendingCorrections = map[correctionRow]int{}
+	}
+	b.pendingCorrections[row]++
 	b.mu.Unlock()
 	response, err := b.sendForRoute(ctx, thread.RouteID, thread.TargetAddress, request)
 	b.mu.Lock()
@@ -163,7 +167,9 @@ func (b *MailBridge) refuseConversationReply(ctx context.Context, input replyCor
 			b.markSeenLocked(candidate.TaskID, response.MessageID)
 		}
 	}
-	b.unmarkedSends--
+	if b.pendingCorrections[row]--; b.pendingCorrections[row] == 0 {
+		delete(b.pendingCorrections, row)
+	}
 	b.mu.Unlock()
 	if err != nil {
 		b.recordAudit(AuditEvent{Stage: "reply_ingest", RequestID: thread.RequestID, RouteID: thread.RouteID, TaskID: thread.TaskID, CallerScopeClass: callerScopeClass(thread.CallerScope), GatewayIdentityHash: auditHash(b.gatewayIdentitySnapshot()), TargetAddressHash: auditHash(thread.TargetAddress), Outcome: string(AuditError), Code: "reply_correction_failed", VerificationTier: string(msg.VerificationStatus)})
@@ -172,11 +178,22 @@ func (b *MailBridge) refuseConversationReply(ctx context.Context, input replyCor
 	return refusal
 }
 
+// correctionRow is a correction the gateway sent, as a conversation read
+// shows it before the send's receipt names its message id.
+type correctionRow struct {
+	ConversationID string
+	Subject        string
+	Body           string
+}
+
 // seenConversationMessage skips known sent/processed messages before parsing;
 // correction mail can contain a separate fenced example for each live task.
 func (b *MailBridge) seenConversationMessage(msg awid.InboxMessage) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.pendingCorrections[correctionRow{ConversationID: msg.ConversationID, Subject: msg.Subject, Body: msg.Body}] > 0 {
+		return true
+	}
 	key := replyMessageKey(msg)
 	for _, thread := range b.threads {
 		if thread.ConversationID == msg.ConversationID && thread.SeenMessages[key] {

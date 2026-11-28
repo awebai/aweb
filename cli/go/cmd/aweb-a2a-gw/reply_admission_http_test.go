@@ -180,6 +180,9 @@ type managedHTTPReplyOptions struct {
 	// follows it: a reader has then handled the correction before the gateway
 	// learns its message id.
 	HoldCorrectionReceipt bool
+	// ReleaseCorrectionReceipt, when set, holds the first correction's
+	// receipt until it is closed instead.
+	ReleaseCorrectionReceipt <-chan struct{}
 }
 
 // The generic managed transport talks to a controlled provider over HTTP. Its
@@ -239,7 +242,7 @@ func newManagedHTTPReplyFixture(t *testing.T, options managedHTTPReplyOptions) *
 				echo = &awid.InboxMessage{MessageID: id, ConversationID: conversation, FromDID: envelope.FromDID, FromStableID: envelope.FromStableID, FromAddress: envelope.From, ToDID: f.targetDID, Subject: envelope.Subject, Body: envelope.Body, CreatedAt: envelope.Timestamp, SignedPayload: awid.CanonicalJSON(envelope), Signature: signature}
 			}
 			f.mu.Lock()
-			hold := echo != nil && options.HoldCorrectionReceipt && heldCorrection == ""
+			hold := echo != nil && (options.HoldCorrectionReceipt || options.ReleaseCorrectionReceipt != nil) && heldCorrection == ""
 			if hold {
 				heldCorrection = id
 			}
@@ -252,8 +255,12 @@ func newManagedHTTPReplyFixture(t *testing.T, options managedHTTPReplyOptions) *
 			}
 			f.mu.Unlock()
 			if hold {
+				released := (<-chan struct{})(rereadAfterCorrection)
+				if options.ReleaseCorrectionReceipt != nil {
+					released = options.ReleaseCorrectionReceipt
+				}
 				select {
-				case <-rereadAfterCorrection:
+				case <-released:
 				case <-r.Context().Done():
 					return
 				}
@@ -441,6 +448,40 @@ func TestHTTPManagedVerifiedQuestionRequiresTaskBodyInSharedConversation(t *test
 		t.Fatal("reply also mutated another task")
 	}
 	f.callOK(t, httpRPCInput{Method: "CancelTask", Params: map[string]string{"id": first.ID}, Headers: tokenHeaders(t, first)})
+}
+
+// While a correction's receipt is outstanding, a target reply in the same
+// conversation or another one still reaches its task.
+func TestHTTPManagedTargetReplyAppliesWhileCorrectionReceiptIsHeld(t *testing.T) {
+	for _, tc := range []struct{ name, conversation string }{
+		{name: "shared conversation", conversation: "shared-native-conversation"},
+		{name: "separate conversations"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			var once sync.Once
+			unblock := func() { once.Do(func() { close(release) }) }
+			defer unblock()
+			f := newManagedHTTPReplyFixture(t, managedHTTPReplyOptions{ReusedConversation: tc.conversation, ReleaseCorrectionReceipt: release})
+			first := sentHTTPTask(t, f.callOK(t, sendHTTPInput("first-task")))
+			second := sentHTTPTask(t, f.callOK(t, sendHTTPInput("second-task")))
+			f.injectSignedReply(t, signedHTTPReply{Task: first, Body: "QUESTION: Which order?", Binding: conversationSigned})
+			f.waitForBindingCorrection(t, first)
+			body := fmt.Sprintf("```a2a-reply\n{\"task_id\":%q,\"context_id\":%q,\"state\":\"completed\",\"text\":\"answer\"}\n```", second.ID, second.ContextID)
+			f.injectSignedReply(t, signedHTTPReply{Task: second, Body: body, Binding: conversationSigned})
+			if got := f.waitForTaskReply(t, second); got.Status.State != a2agw.TaskStateCompleted {
+				t.Fatalf("target reply waited for another correction's receipt: %#v", got)
+			}
+			unblock()
+			if got := f.readTask(t, first); got.Status.State != a2agw.TaskStateWorking {
+				t.Fatalf("refused question changed its task: %#v", got)
+			}
+			if event, found := f.auditEvent(t, "malformed_reply"); found {
+				t.Fatalf("gateway parsed its own correction as a malformed target reply: %#v", event)
+			}
+			f.callOK(t, httpRPCInput{Method: "CancelTask", Params: map[string]string{"id": first.ID}, Headers: tokenHeaders(t, first)})
+		})
+	}
 }
 
 func TestHTTPManagedReusedConversationDoesNotReplayEarlierQuestion(t *testing.T) {
