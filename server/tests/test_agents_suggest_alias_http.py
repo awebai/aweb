@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -159,83 +160,129 @@ async def test_suggest_alias_prefix_global_uses_namespace_names_and_user_prefix(
     }
 
 
-# One past the registry list's 500-page by 200-row read limit.
-PAST_LIST_LIMIT = 100_001
+# The cost of a suggestion must not depend on how many names exist. Each test
+# builds its world through the product at two sizes and requires the rows the
+# route reads to stay the same and small at both.
+SMALL_WORLD = 200
+LARGE_WORLD = 2_000
 
 
-@pytest.mark.asyncio
-async def test_suggest_alias_prefix_global_answers_past_the_namespace_list_limit(
-    privacy_app,
-):
-    env = privacy_app
-    stable = await _global_actor(env, address="example.test/maria")
-    await env.registry_db.execute(
-        """
-        INSERT INTO {{tables.public_addresses}} (namespace_id, name, did_aw)
-        SELECT ns.namespace_id, 'filler-' || n, $2
-        FROM {{tables.dns_namespaces}} ns, generate_series(1, $3::int) n
-        WHERE ns.domain = $1 AND ns.deleted_at IS NULL
-        """,
-        "example.test",
-        stable,
-        PAST_LIST_LIMIT,
-    )
-    registry = env.app.state.awid_registry_client
-    for name in ("maria-alice", "maria-bob"):
+def _count_rows(monkeypatch, manager):
+    """Count the rows a database manager returns while the counter is read."""
+    counted = {"rows": 0}
+    for method in ("fetch_all", "fetch_one"):
+        original = getattr(manager, method)
+
+        async def counting(*args, _original=original, **kwargs):
+            result = await _original(*args, **kwargs)
+            if isinstance(result, list):
+                counted["rows"] += len(result)
+            elif result is not None:
+                counted["rows"] += 1
+            return result
+
+        monkeypatch.setattr(manager, method, counting)
+    return counted
+
+
+async def _connect_members(env, aliases):
+    """Join each alias to the team through /v1/connect, as an installed client does."""
+    for alias in aliases:
         sk, _, did = _make_keypair()
-        held = (await registry.register_did(did, sk)).did_aw
-        controller = await env.registry.ensure_namespace(domain="example.test")
+        env.actors[alias] = SimpleNamespace(
+            sk=sk,
+            did=did,
+            certificate=_encode_certificate(
+                _make_certificate(
+                    env.team_sk,
+                    env.team_did,
+                    did,
+                    team_id=TEAM,
+                    alias=alias,
+                    identity_scope="local",
+                    certificate_id=f"member-{alias}",
+                )
+            ),
+        )
+        response = await request_as(
+            env,
+            alias=alias,
+            method="POST",
+            path="/v1/connect",
+            payload={"hostname": "test", "workspace_path": f"/members/{alias}"},
+        )
+        assert response.status_code == 200, response.text
+
+
+async def _register_addresses(env, domain, names):
+    """Publish each address through the registry client, with namespace custody."""
+    registry = env.app.state.awid_registry_client
+    controller = await env.registry.ensure_namespace(domain=domain)
+    for name in names:
+        sk, _, did = _make_keypair()
+        stable = (await registry.register_did(did, sk)).did_aw
         await registry.register_address(
-            "example.test", name, held, bytes(controller), current_did_key=did
+            domain, name, stable, bytes(controller), current_did_key=did
         )
 
-    response = await _suggest(env, {"scope": "global", "count": 2})
 
+async def _suggest_counting(env, counted, payload):
+    await env.db.execute("ANALYZE {{tables.agents}}")
+    await env.db.execute("ANALYZE {{tables.workspaces}}")
+    counted["rows"] = 0
+    response = await _suggest(env, payload)
     assert response.status_code == 200, response.text
-    assert response.json()["names"] == [
-        {"name": "maria-charlie"},
-        {"name": "maria-dave"},
-    ]
+    return response.json()["names"], counted["rows"]
 
 
 @pytest.mark.asyncio
-async def test_suggest_alias_prefix_reads_a_bounded_number_of_team_rows(
+async def test_suggest_alias_prefix_team_rows_read_do_not_grow_with_the_team(
     privacy_app, monkeypatch
 ):
     env = privacy_app
     await _only_alice(env)
-    await env.db.execute(
-        """
-        INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, inbound_mode)
-        SELECT gen_random_uuid(), $1, 'did:key:zfiller' || n, 'filler-' || n, 'open'
-        FROM generate_series(1, $2::int) n
-        """,
-        TEAM,
-        PAST_LIST_LIMIT,
+    # A mixed-case alias still holds its lowercased prefix.
+    await _connect_members(env, ["Bob-dev"])
+    await _connect_members(env, [f"filler-{n}" for n in range(SMALL_WORLD)])
+    counted = _count_rows(monkeypatch, env.db)
+    expected = [{"name": "charlie"}, {"name": "dave"}]
+
+    small_names, small_rows = await _suggest_counting(env, counted, {"count": 2})
+    await _connect_members(
+        env, [f"filler-{n}" for n in range(SMALL_WORLD, LARGE_WORLD)]
     )
-    await env.db.execute(
-        "INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, inbound_mode)"
-        " VALUES (gen_random_uuid(), $1, 'did:key:zbobdev', 'Bob-dev', 'open')",
-        TEAM,
+    large_names, large_rows = await _suggest_counting(env, counted, {"count": 2})
+
+    assert small_names == expected
+    assert large_names == expected
+    assert (small_rows, large_rows) == (small_rows, small_rows)
+    assert large_rows < 100, large_rows
+
+
+@pytest.mark.asyncio
+async def test_suggest_alias_prefix_global_rows_read_do_not_grow_with_the_namespace(
+    privacy_app, monkeypatch
+):
+    env = privacy_app
+    await _global_actor(env, address="example.test/maria")
+    await _register_addresses(env, "example.test", ["maria-alice", "maria-bob"])
+    await _register_addresses(
+        env, "example.test", [f"filler-{n}" for n in range(SMALL_WORLD)]
     )
-    rows_read = 0
-    fetch_all = env.db.fetch_all
+    counted = _count_rows(monkeypatch, env.registry_db)
+    payload = {"scope": "global", "count": 2}
+    expected = [{"name": "maria-charlie"}, {"name": "maria-dave"}]
 
-    async def counted_fetch_all(*args, **kwargs):
-        nonlocal rows_read
-        rows = await fetch_all(*args, **kwargs)
-        rows_read += len(rows)
-        return rows
+    small_names, small_rows = await _suggest_counting(env, counted, payload)
+    await _register_addresses(
+        env, "example.test", [f"filler-{n}" for n in range(SMALL_WORLD, LARGE_WORLD)]
+    )
+    large_names, large_rows = await _suggest_counting(env, counted, payload)
 
-    monkeypatch.setattr(env.db, "fetch_all", counted_fetch_all)
-
-    response = await _suggest(env, {"count": 2})
-
-    assert response.status_code == 200, response.text
-    # "Bob-dev" holds the bob prefix whatever its case.
-    assert response.json()["names"] == [{"name": "charlie"}, {"name": "dave"}]
-    # The answer needs the free candidates, not the team's alias list.
-    assert rows_read < 1_000, rows_read
+    assert small_names == expected
+    assert large_names == expected
+    assert (small_rows, large_rows) == (small_rows, small_rows)
+    assert large_rows < 100, large_rows
 
 
 @pytest.mark.asyncio
