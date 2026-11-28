@@ -17,7 +17,7 @@ import uvicorn
 from awid.did import stable_id_from_did_key
 from awid.e2ee_keys import build_encryption_key_assertion
 from awid.signing import canonical_json_bytes, sign_message
-from aweb.e2ee_messages import (
+from tests.e2ee_support import (
     encrypt_e2ee_mail,
     encrypt_e2ee_chat,
     generate_x25519_keypair,

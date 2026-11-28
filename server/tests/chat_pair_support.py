@@ -22,7 +22,7 @@ import pytest_asyncio
 from redis.asyncio import Redis
 import uvicorn
 
-from aweb.e2ee_messages import encrypt_e2ee_message, generate_x25519_keypair
+from tests.e2ee_support import encrypt_e2ee_message, generate_x25519_keypair
 from aweb.testing import running_server
 from aweb_naapp_testing.network import DnsServer
 from awid.e2ee_keys import build_encryption_key_assertion

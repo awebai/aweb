@@ -89,7 +89,7 @@ async def test_exact_attachment_retry_obeys_public_contacts_only_policy(
 async def test_accepted_key_only_attachment_retry_keeps_its_protected_recipient(
     route_pair,
 ):
-    from aweb.e2ee_messages import encrypt_e2ee_message
+    from tests.e2ee_support import encrypt_e2ee_message
 
     node = route_pair.source
     sender, recipient = node.local, node.global_actor

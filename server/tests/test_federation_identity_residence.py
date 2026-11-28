@@ -151,7 +151,7 @@ async def test_federation_first_contact_and_new_continuation_keep_identity_resid
 async def _publish_resident_encryption_key(fixture, receiver) -> dict:
     """Publish through the member route before retiring its team admission."""
     from awid.e2ee_keys import build_encryption_key_assertion
-    from aweb.e2ee_messages import generate_x25519_keypair
+    from tests.e2ee_support import generate_x25519_keypair
 
     receiver.app.state.awid_txt_resolver = fixture.controller_dns
     target, env = fixture.target, fixture.env
@@ -197,7 +197,7 @@ async def _publish_resident_encryption_key(fixture, receiver) -> dict:
 
 async def _send_encrypted_continuation(fixture, *, first, kind, assertion):
     """Use actual sender HTTP and receiver federation with a published key."""
-    from aweb.e2ee_messages import encrypt_e2ee_message, generate_x25519_keypair
+    from tests.e2ee_support import encrypt_e2ee_message, generate_x25519_keypair
     from awid.e2ee_keys import build_encryption_key_assertion
     from test_dashboard_privacy import TEAM
 
@@ -313,7 +313,7 @@ async def test_encrypted_federation_uses_identity_assertion_after_member_superse
     assert (
         envelope["recipients"][0]["encryption_key_id"] == assertion["encryption_key_id"]
     )
-    from aweb.e2ee_messages import generate_x25519_keypair
+    from tests.e2ee_support import generate_x25519_keypair
     from aweb.federation import delivery
     from awid.e2ee_keys import build_encryption_key_assertion
 

@@ -7,7 +7,7 @@ from uuid import UUID
 
 import pytest
 from aweb.application_state import application_registry_client
-from aweb.e2ee_messages import generate_x25519_keypair
+from tests.e2ee_support import generate_x25519_keypair
 from awid.e2ee_keys import build_encryption_key_assertion, decode_raw_standard_b64
 from test_cli_human_reply import _cli
 from messaging_actor_support import messaging_actor_headers

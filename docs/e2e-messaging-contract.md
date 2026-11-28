@@ -830,7 +830,9 @@ Current public implementations are anchored in:
 - `awid/src/awid/e2ee_keys.py` and `awid/src/awid_service/routes/did.py` for
   identity-signed assertion validation and global discovery;
 - `server/src/aweb/e2ee_messages.py` and the encrypted-message migrations for
-  envelope verification, opaque storage, replay/idempotency, and crypto helpers;
+  envelope verification, opaque storage and replay/idempotency. The server
+  never seals or opens content; `server/tests/e2ee_support.py` is the Python
+  encryptor and decryptor that tests use;
 - `cli/go/awid/e2ee_keys.go`, `cli/go/awid/e2ee_messages.go`, and
   `cli/go/cmd/aw/id_encryption_key.go` for self-custodial key lifecycle and
   local encryption/decryption;

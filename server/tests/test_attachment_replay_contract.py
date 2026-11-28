@@ -45,7 +45,7 @@ async def test_managed_attachment_exact_retry_never_binds_or_emits_twice(
     }
     # A valid new artifact under that ID reaches the shared collision rule.
     from datetime import datetime
-    from aweb.e2ee_messages import encrypt_e2ee_message
+    from tests.e2ee_support import encrypt_e2ee_message
 
     recipient = {
         key: value

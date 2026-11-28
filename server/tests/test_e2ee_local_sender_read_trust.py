@@ -35,7 +35,7 @@ from aweb_naapp_testing.network import DnsServer
 
 from awid.e2ee_keys import build_encryption_key_assertion
 from awid.signing import canonical_json_bytes, sign_message
-from aweb.e2ee_messages import encrypt_e2ee_mail, generate_x25519_keypair
+from tests.e2ee_support import encrypt_e2ee_mail, generate_x25519_keypair
 from test_addressless_sender_cli import _registry_http
 from test_cli_human_reply import _cli, _pem, _reply_context
 import test_dashboard_privacy

@@ -31,7 +31,7 @@ from test_id_chain_request_auth import ROOT, _signed_fixture_certificate
 
 from awid.signing import canonical_json_bytes, sign_message
 from awid.e2ee_keys import build_encryption_key_assertion
-from aweb.e2ee_messages import encrypt_e2ee_message, generate_x25519_keypair
+from tests.e2ee_support import encrypt_e2ee_message, generate_x25519_keypair
 from aweb.federation.activation import build_federation_authority_activation
 from aweb.mcp.server import create_mcp_app
 from aweb.internal_auth import build_internal_auth_header_value
