@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 import aweb.e2ee_messages as e2ee
+import tests.e2ee_support as e2ee_support
 
 
 VECTOR = json.loads(
@@ -34,10 +35,10 @@ def _build(monkeypatch, kind, *, addressless=True, body="Done"):
         sender["address"] = ""  # includes the real signed sender_encryption_key
     # Fixed disposable CEK/nonce make collision preconditions deterministic.
     # HPKE, AES-GCM, hashes and Ed25519 still use their real implementations.
-    original_random = e2ee.os.urandom
+    original_random = e2ee_support.os.urandom
     nonce = _decode("DoneAAAAAAAAAAAA")
     monkeypatch.setattr(
-        e2ee.os,
+        e2ee_support.os,
         "urandom",
         lambda size: (
             nonce if size == 12 else b"c" * 32 if size == 32 else original_random(size)
@@ -45,7 +46,7 @@ def _build(monkeypatch, kind, *, addressless=True, body="Done"):
     )
     message_id = "11111111-1111-4111-8111-111111111111"
     conversation_id = "22222222-2222-4222-8222-222222222222"
-    envelope = e2ee.encrypt_e2ee_message(
+    envelope = e2ee_support.encrypt_e2ee_message(
         kind=kind,
         sender=sender,
         recipients=[recipient],
@@ -93,7 +94,7 @@ def test_strict_validator_accepts_real_builder_output_without_changing_it(
     assert envelope["routing"]["delivery_origin"] == ""
     e2ee.validate_strict_e2ee_message_envelope(envelope, **expected)
     assert envelope == original
-    assert e2ee.decrypt_e2ee_message(envelope, identity)["body"] == "Done"
+    assert e2ee_support.decrypt_e2ee_message(envelope, identity)["body"] == "Done"
 
 
 @pytest.mark.parametrize("kind", ["mail", "chat"])
@@ -167,7 +168,7 @@ def test_strict_validator_allows_message_text_in_valid_binary_encodings(
     )
     assert body in encoded
     e2ee.validate_strict_e2ee_message_envelope(envelope, **expected)
-    assert e2ee.decrypt_e2ee_message(envelope, identity)["body"] == body
+    assert e2ee_support.decrypt_e2ee_message(envelope, identity)["body"] == body
 
 
 @pytest.mark.parametrize("kind", ["mail", "chat"])

@@ -19,7 +19,7 @@ from awid.did import did_from_public_key, generate_keypair
 from awid.e2ee_keys import build_encryption_key_assertion
 from awid.registry import Address, AddressDelivery, Namespace
 from awid.signing import sign_message
-from aweb.e2ee_messages import encrypt_e2ee_chat, generate_x25519_keypair
+from tests.e2ee_support import encrypt_e2ee_chat, generate_x25519_keypair
 from aweb.internal_auth import (
     application_proxy_verification,
     build_internal_auth_header_value,

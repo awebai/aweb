@@ -28,7 +28,7 @@ from awid.signing import (
     VerifyResult,
 )
 from test_messages_http import _make_keypair, _make_certificate, _signed_team_headers
-from aweb.e2ee_messages import (
+from tests.e2ee_support import (
     decrypt_e2ee_message,
     encrypt_e2ee_mail,
     generate_x25519_keypair,

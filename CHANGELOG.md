@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The `aweb` package no longer exports
+  `aweb.e2ee_messages.encrypt_e2ee_message`, `encrypt_e2ee_mail`,
+  `encrypt_e2ee_chat`, `decrypt_e2ee_message` or `generate_x25519_keypair`.
+  The server validates envelopes that clients seal and never seals or opens
+  content itself. No caller in aweb, aweb Cloud, naapp or OATS used them. The
+  test suite's encryptor and decryptor are in `server/tests/e2ee_support.py`.
+
 - awid-service reads `AWID_DATABASE_MIN_CONNECTIONS` and
   `AWID_DATABASE_MAX_CONNECTIONS` to size its database pool, apart from
   transaction-pooler mode. Unset, the pool keeps pgdbm's defaults (10 and 20).

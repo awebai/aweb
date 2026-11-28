@@ -3,7 +3,7 @@ from __future__ import annotations
 import base64
 import json
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -12,8 +12,10 @@ from awid.did import did_from_public_key, generate_keypair, stable_id_from_publi
 from awid.e2ee_keys import build_encryption_key_assertion
 from aweb.e2ee_messages import (
     E2EEEnvelopeError,
+    verify_e2ee_message_envelope_signature,
+)
+from tests.e2ee_support import (
     decrypt_e2ee_message,
-    encrypt_e2ee_chat,
     encrypt_e2ee_mail,
     generate_x25519_keypair,
 )
@@ -62,51 +64,9 @@ def _recipient(identity: dict) -> dict:
     }
 
 
-def _decrypt_identity(identity: dict) -> dict:
-    return {
-        "address": identity["address"],
-        "did": identity["did"],
-        "stable_id": identity["stable_id"],
-        "encryption_key_id": identity["encryption_key"]["encryption_key_id"],
-        "private_key": identity["private_key"],
-    }
-
-
-@pytest.mark.parametrize("kind", ["mail", "chat"])
-@pytest.mark.parametrize("key_owner", ["sender", "recipient"])
-@pytest.mark.parametrize("key_offset_seconds", [0, 1])
-def test_encryption_key_window_is_bound_to_envelope_time(
-    kind, key_owner, key_offset_seconds
-):
-    created = datetime(2026, 5, 27, 12, 0, 0, tzinfo=timezone.utc)
-    sender, recipient = _identity("alice"), _identity("bob")
-    identity = sender if key_owner == "sender" else recipient
-    _, public_key = generate_x25519_keypair()
-    identity["encryption_key"] = build_encryption_key_assertion(
-        signing_key=identity["signing_key"],
-        identity_did=identity["did"],
-        identity_stable_id=identity["stable_id"],
-        encryption_public_key=public_key,
-        custody="self",
-        now=created + timedelta(seconds=key_offset_seconds),
-    )
-    encrypt = encrypt_e2ee_mail if kind == "mail" else encrypt_e2ee_chat
-    kwargs = dict(
-        sender=sender,
-        recipients=[_recipient(recipient)],
-        body="strict key window",
-        message_id="00000000-0000-0000-0000-000000000001",
-        conversation_id="00000000-0000-0000-0000-000000000002",
-        created_at=created,
-    )
-    if key_offset_seconds:
-        with pytest.raises(ValueError, match="^created_at must not be in the future$"):
-            encrypt(**kwargs)
-    else:
-        assert encrypt(**kwargs)["created_at"] == "2026-05-27T12:00:00Z"
-
-
 def test_python_decrypts_go_encrypted_v2_fixture():
+    # The test decryptor is the oracle for real deliveries in other tests; the
+    # Go client produced this envelope, so a fault in the oracle shows here.
     fixture = json.loads(_CROSS_LANGUAGE_VECTOR.read_text(encoding="utf-8"))
     bob = fixture["identities"]["bob"]
 
@@ -127,65 +87,9 @@ def test_python_decrypts_go_encrypted_v2_fixture():
     assert bob["encryption_key"]["custody"] == "self"
 
 
-def test_python_encrypt_decrypt_e2ee_mail_round_trip():
+def test_product_signature_check_rejects_tampered_ciphertext_and_wraps():
     alice = _identity("alice")
     bob = _identity("bob")
-    env = encrypt_e2ee_mail(
-        sender=alice,
-        recipients=[_recipient(bob)],
-        subject="secret subject",
-        body="secret body",
-        message_id="00000000-0000-0000-0000-000000000001",
-        conversation_id="00000000-0000-0000-0000-000000000002",
-        created_at=datetime(2026, 5, 27, 12, 1, 0, tzinfo=timezone.utc),
-    )
-
-    assert env["kind"] == "mail"
-    assert env["ciphertext"]
-    assert env["crypto"]["ciphertext_hash"].startswith("sha256:")
-    assert "secret body" not in str(env)
-    assert env["recipients"][0]["wrap_id"]
-
-    bob_plain = decrypt_e2ee_message(env, _decrypt_identity(bob))
-    assert bob_plain["subject"] == "secret subject"
-    assert bob_plain["body"] == "secret body"
-
-    alice_plain = decrypt_e2ee_message(env, _decrypt_identity(alice))
-    assert alice_plain["body"] == "secret body"
-
-
-def test_python_encrypt_decrypt_e2ee_chat_group_round_trip():
-    alice = _identity("alice")
-    bob = _identity("bob")
-    carol = _identity("carol")
-    env = encrypt_e2ee_chat(
-        sender=alice,
-        recipients=[_recipient(bob), _recipient(carol)],
-        body="group secret",
-        message_id="00000000-0000-0000-0000-000000000011",
-        conversation_id="00000000-0000-0000-0000-000000000012",
-        created_at=datetime(2026, 5, 27, 12, 2, 0, tzinfo=timezone.utc),
-    )
-
-    assert env["kind"] == "chat"
-    assert (
-        len([wrap for wrap in env["key_wraps"] if wrap["wrap_purpose"] == "delivery"])
-        == 2
-    )
-    assert (
-        len(
-            [wrap for wrap in env["key_wraps"] if wrap["wrap_purpose"] == "sender_copy"]
-        )
-        == 1
-    )
-    assert decrypt_e2ee_message(env, _decrypt_identity(bob))["body"] == "group secret"
-    assert decrypt_e2ee_message(env, _decrypt_identity(carol))["body"] == "group secret"
-
-
-def test_python_decrypt_rejects_wrong_recipient_and_tampering():
-    alice = _identity("alice")
-    bob = _identity("bob")
-    carol = _identity("carol")
     env = encrypt_e2ee_mail(
         sender=alice,
         recipients=[_recipient(bob)],
@@ -195,20 +99,18 @@ def test_python_decrypt_rejects_wrong_recipient_and_tampering():
         conversation_id="00000000-0000-0000-0000-000000000022",
         created_at=datetime(2026, 5, 27, 12, 3, 0, tzinfo=timezone.utc),
     )
-
-    with pytest.raises(E2EEEnvelopeError, match="not a recipient"):
-        decrypt_e2ee_message(env, _decrypt_identity(carol))
+    verify_e2ee_message_envelope_signature(env)
 
     tampered = deepcopy(env)
     tampered["ciphertext"] = tampered["ciphertext"][:-1] + (
         "A" if tampered["ciphertext"][-1] != "A" else "B"
     )
     with pytest.raises(E2EEEnvelopeError, match="invalid e2ee envelope signature"):
-        decrypt_e2ee_message(tampered, _decrypt_identity(bob))
+        verify_e2ee_message_envelope_signature(tampered)
 
     tampered = deepcopy(env)
     tampered["key_wraps"][0]["recipient_encryption_key_id"] = alice["encryption_key"][
         "encryption_key_id"
     ]
     with pytest.raises(E2EEEnvelopeError, match="invalid e2ee envelope signature"):
-        decrypt_e2ee_message(tampered, _decrypt_identity(bob))
+        verify_e2ee_message_envelope_signature(tampered)

@@ -457,7 +457,7 @@ async def test_native_uow_rejects_binding_conflicts(native_send, failure):
 async def test_prepared_native_v2_preserves_exact_envelope_and_hosted_label(
     native_send, kind
 ):
-    from aweb.e2ee_messages import (
+    from tests.e2ee_support import (
         encrypt_e2ee_chat,
         encrypt_e2ee_mail,
         generate_x25519_keypair,
