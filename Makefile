@@ -428,7 +428,7 @@ HERMES_PLATFORM_TESTS := test_adapter test_content_boundary test_hermes_lifecycl
 # environment, in make test and the gate.
 test-hermes-platform-source:
 	cd server && uv sync --frozen
-	cd server && for test in test_fixture_registry test_probe_timing; do \
+	cd server && for test in test_fixture_registry test_probe_timing test_hermes_output; do \
 		PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync \
 			python -m unittest discover -s ../packages/hermes-aweb-platform/tests -p "$$test.py" -v || exit 1; \
 	done
@@ -438,7 +438,9 @@ test-hermes-platform-source:
 # resolves through its own uv overrides, so it is not a dependency of any aweb
 # project, nor part of make test or the gate image; releasing the plugin
 # requires this target. A build that stopped part-way is refused, never
-# deleted here. The live tests skip unless their environment is set.
+# deleted here. The live tests skip unless their environment is set. The
+# tests run with HERMES_HOME unset and HOME at a new empty directory, which
+# must still be empty afterwards: the suite never acts on a real Hermes home.
 test-hermes-platform:
 	set -e; dir="$(HERMES_CACHE)"; \
 	if [ ! -f "$$dir/.aweb-hermes-ready" ]; then \
@@ -452,9 +454,16 @@ test-hermes-platform:
 		touch "$$dir/.aweb-hermes-ready"; \
 	fi; \
 	test "$$(git -C "$$dir" rev-parse HEAD)" = "$(HERMES_SOURCE_SHA)"; \
-	cd packages/hermes-aweb-platform && for test in $(HERMES_PLATFORM_TESTS); do \
-		PYTHONPYCACHEPREFIX=/tmp/pycache "$$dir/.venv/bin/python" -m unittest discover -s tests -p "$$test.py" -v || exit 1; \
-	done
+	home="$$(mktemp -d "$${TMPDIR:-/tmp}/aweb-hermes-test-home.XXXXXX")"; \
+	status=0; \
+	cd packages/hermes-aweb-platform; \
+	for test in $(HERMES_PLATFORM_TESTS); do \
+		env -u HERMES_HOME HOME="$$home" PYTHONPYCACHEPREFIX=/tmp/pycache "$$dir/.venv/bin/python" -m unittest discover -s tests -p "$$test.py" -v || { status=1; break; }; \
+	done; \
+	if [ -n "$$(ls -A "$$home")" ]; then \
+		echo "the Hermes plugin tests wrote under HOME ($$home):" >&2; (cd "$$home" && find . -mindepth 1 | sort) >&2; status=1; \
+	fi; \
+	exit $$status
 
 # awid's database session tests through a real transaction-mode PgBouncer.
 test-awid-pooler:
