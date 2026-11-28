@@ -289,8 +289,8 @@ and checks that repository paths referenced in `docs/` actually exist
 
 Two further gates run in the same command and answer different questions:
 
-- **`scripts/check-doc-links.py`** resolves every relative Markdown link between
-  tracked documents. `check-doc-paths.sh` validates backtick-quoted repository
+- **`scripts/check-doc-links.py`** resolves every relative link in tracked
+  Markdown, to another document, a directory or a source file. `check-doc-paths.sh` validates backtick-quoted repository
   paths, which start with a top-level directory; a bare `[text](sibling.md)`
   carries no such prefix and is invisible to it. Deleting a document therefore
   used to leave live cross-references pointing at nothing while every other gate

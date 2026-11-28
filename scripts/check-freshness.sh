@@ -169,7 +169,7 @@ section "documentation cross-references"
 if scripts/check-doc-links.py --self-test && scripts/check-doc-links.py; then
   echo "documentation cross-references resolve"
 else
-  echo "FAIL: a document links to a missing document (or the checker's self-test failed)"
+  echo "FAIL: a document links to a missing path (or the checker's self-test failed)"
   status=1
 fi
 
