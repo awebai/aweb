@@ -112,10 +112,15 @@ def check(root: Path, extra: list[str] | None = None) -> tuple[list[str], int]:
             target = match.group(1)
             if target.startswith("/") or SCHEME.match(target):
                 continue
+            # A query (?raw=true, ?plain=1) selects a view of the file; only the
+            # path before it names the file.
+            linked = target.split("?", 1)[0]
+            if not linked:
+                continue
             checked += 1
-            resolved = (base / target).resolve()
+            resolved = (base / linked).resolve()
             present = (
-                resolved.is_file() if target.endswith(".md") else resolved.exists()
+                resolved.is_file() if linked.endswith(".md") else resolved.exists()
             )
             if not present:
                 failures.append(f"{rel} links to a missing path: {target}")
@@ -186,9 +191,19 @@ def self_test(root: Path) -> int:
                 f"self-test failed: a link to a present path was rejected: {failures[0]}"
             )
             return 1
+        # A query names a view of the file, not part of its path.
+        write(
+            "pkg/notes/README.md",
+            "[q](../real/index.ts?raw=true) [m](../../docs/real.md?plain=1#s)\n",
+        )
+        failures, _ = check(tmp)
+        if failures:
+            print(f"self-test failed: a link with a query was rejected: {failures[0]}")
+            return 1
         for name, body in (
             ("directory", "[d](../../real/)\n"),
             ("non-Markdown file", "[f](../real/gone.ts)\n"),
+            ("query", "[q](../real/gone.ts?raw=true)\n"),
         ):
             write("pkg/notes/README.md", body)
             failures, _ = check(tmp)
@@ -249,7 +264,8 @@ def self_test(root: Path) -> int:
     print(
         "self-test passed: valid relative links accepted; sibling, subdirectory and "
         "parent dangling links each rejected; dangling directory and non-Markdown "
-        "file links rejected; anchors and absolute URLs handled; "
+        "file links rejected; queries excluded from the path; anchors and absolute "
+        "URLs handled; "
         "code spans and fenced blocks shown rather than followed, without "
         "swallowing a real link after a closed fence"
     )
