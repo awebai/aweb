@@ -100,11 +100,9 @@ def main():
 
 def prepare():
     request = json.loads((ROOT / "request.json").read_bytes())
-    logs = LOGS
-    logs.mkdir()
-    shutil.chown(logs, user="gateuser", group="gateuser")
     free = shutil.disk_usage(ROOT).free
-    (logs / "capacity.json").write_text(
+    # Executor retains this preflight output even when guest admission refuses.
+    print(
         json.dumps(
             {
                 "guest_free_bytes": free,
