@@ -25,6 +25,15 @@ build() {
   fi
 }
 
+# Run a command, showing its output only when it fails.
+quiet() {
+  local out
+  if ! out="$("$@" 2>&1)"; then
+    printf '%s failed:\n%s\n' "$*" "$out" >&2
+    return 1
+  fi
+}
+
 # Run a command under scripts/lib/bounded_group.py: its own process group, one
 # deadline of SECONDS, and the group killed and observed empty on every exit
 # path. $TMP/verdict says how it ended: "exit N", "timeout" or "interrupted".
@@ -44,10 +53,10 @@ behaviour_test() {
 # and every behaviour test.
 build "$ROOT/packages/channel"
 build "$ROOT/packages/pi-extension"
-node "$ROOT/packages/channel/scripts/check-package-dist.mjs" >/dev/null
-node "$ROOT/packages/pi-extension/scripts/check-package-dist.mjs" >/dev/null
-AWEB_CHANNEL_DIST="$ROOT/packages/channel/dist/index.js" behaviour_test "$TESTS/channel_bundle.test.mts" >/dev/null
-AWEB_PI_DIST="$ROOT/packages/pi-extension/dist/index.js" behaviour_test "$TESTS/pi_bundle.test.mts" >/dev/null
+quiet node "$ROOT/packages/channel/scripts/check-package-dist.mjs"
+quiet node "$ROOT/packages/pi-extension/scripts/check-package-dist.mjs"
+AWEB_CHANNEL_DIST="$ROOT/packages/channel/dist/index.js" quiet behaviour_test "$TESTS/channel_bundle.test.mts"
+AWEB_PI_DIST="$ROOT/packages/pi-extension/dist/index.js" quiet behaviour_test "$TESTS/pi_bundle.test.mts"
 
 # A session whose shutdown hook never settles keeps its process alive. The
 # control must reach the withheld shutdown and then be stopped by the bound.
