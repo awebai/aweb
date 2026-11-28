@@ -95,6 +95,7 @@ async def privacy_stack(
     outbox_recovery=OutboxRecoveryOwnership.NATIVE,
     proxy_verification=None,
     workspace_counts=None,
+    registry_rate_limiter=None,
 ):
     """The real apps behind one HTTP server; tls is (host, Certificates covering
     host) to serve over TLS, so the server's public origin is https."""
@@ -118,7 +119,7 @@ async def privacy_stack(
         registry_app = create_registry_app(
             db_infra=registry_db,
             redis=redis,
-            rate_limiter=MemoryFixedWindowRateLimiter(),
+            rate_limiter=registry_rate_limiter or MemoryFixedWindowRateLimiter(),
         )
         # The registry's public origin, which covering controller signatures name.
         registry_app.state.awid_public_origins = ("http://registry.test",)
