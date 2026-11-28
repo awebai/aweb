@@ -13,6 +13,25 @@ runner_args = module.runner_args
 
 
 class RunnerResources(unittest.TestCase):
+    def test_runner_explicitly_selects_its_primary_postgres_for_pgdbm_and_libpq(self):
+        for workers in (0, 2):
+            with self.subTest(workers=workers):
+                args = runner_args("net", "172.20.0.2", "owned-image", workers)
+                env = dict(
+                    args[index + 1].split("=", 1)
+                    for index, arg in enumerate(args)
+                    if arg == "-e"
+                )
+                port = str(module.service_plan(workers)[0]["postgres_port"])
+                self.assertEqual(
+                    (env.get("TEST_DB_HOST"), env.get("TEST_DB_PORT")),
+                    ("127.0.0.1", port),
+                )
+                self.assertEqual((env["PGHOST"], env["PGPORT"]), ("127.0.0.1", port))
+                self.assertIn(
+                    f"port={port}", module.postgres_args("owned-runner", int(port))
+                )
+
     def test_the_plan_changes_only_the_memory(self):
         small = runner_args("owned-network", "172.20.0.2", "owned-image")
         large = runner_args("owned-network", "172.20.0.2", "owned-image", 11)
