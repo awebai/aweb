@@ -19,6 +19,8 @@ from test_dashboard_privacy import TEAM, privacy_stack
 SIZES = (100_000, 1_000_000)
 LIGHT_DIRECT, LIGHT_THREADS, LIGHT_THREAD_MAIL = 900, 20, 5
 HEAVY_DIRECT = 33_000
+# Legacy mail is a fixed historical set: no current send writes it.
+LEGACY = 100
 # Bodies are narrow: the plans under test read the reader's rows, and width
 # changes only what a scan of every row costs.
 BODY = "m" * 64
@@ -52,45 +54,79 @@ def _buffers(plan):
     return plan.get("Shared Hit Blocks", 0) + plan.get("Shared Read Blocks", 0)
 
 
-async def _seed_direct(db, *, to_did, from_did, first, count):
+def _conversation_id_sql(number):
+    return f"md5($1 || ({number})::text)::uuid"
+
+
+async def _seed_thread_mail(db, *, tag, first, count, recipient=None, sender=None):
+    """Conversation mail, three messages per thread, as current sends store it.
+
+    recipient and sender default to a distinct other agent per thread, so the
+    rows belong to other agents' mail.
+    """
+    conversation = _conversation_id_sql("n / 3")
+    recipient_sql = "COALESCE($2, 'did:aw:other-' || $1 || (n / 3))"
+    sender_sql = "COALESCE($3, 'did:aw:sender-' || ((n / 3) % 997))"
     for start in range(first, first + count, CHUNK):
         end = min(start + CHUNK, first + count) - 1
+        span = (tag, recipient, sender, start, end)
+        series = "generate_series($4::integer, $5::integer) n"
+        # unreachable-state: 1M-row load model r3 seeded set-based; the product sends one message per request
         await db.execute(
-            """
-            INSERT INTO {{tables.messages}} (from_did, to_did, body, read_at, created_at)
-            SELECT $1, $2, $3,
-                   CASE WHEN n % $4 = 0 THEN NULL ELSE NOW() END,
-                   NOW() - n * INTERVAL '1 second'
-            FROM generate_series($5::integer, $6::integer) n
+            f"""
+            INSERT INTO {{{{tables.conversations}}}}
+                (conversation_id, conversation_type, created_by_did)
+            SELECT DISTINCT {conversation}, 'mail', {sender_sql}
+            FROM {series}
+            ON CONFLICT DO NOTHING
             """,
-            from_did,
-            to_did,
+            *span,
+        )
+        # unreachable-state: participants of the seeded threads, as a current send records them
+        await db.execute(
+            f"""
+            INSERT INTO {{{{tables.conversation_participants}}}}
+                (conversation_id, did, alias, transport_hint)
+            SELECT DISTINCT {conversation}, party.did, party.alias, 'local'
+            FROM {series},
+                 LATERAL (VALUES ({recipient_sql}, 'recipient'),
+                                 ({sender_sql}, 'sender')) AS party(did, alias)
+            ON CONFLICT DO NOTHING
+            """,
+            *span,
+        )
+        # unreachable-state: the seeded threads' mail, one tenth unread
+        await db.execute(
+            f"""
+            INSERT INTO {{{{tables.messages}}}}
+                (from_did, to_did, body, read_at, created_at, conversation_id)
+            SELECT {sender_sql}, {recipient_sql}, $6,
+                   CASE WHEN n % $7 = 0 THEN NULL ELSE NOW() END,
+                   NOW() - n * INTERVAL '1 second', {conversation}
+            FROM {series}
+            """,
+            *span,
             BODY,
             UNREAD_EVERY,
-            start,
-            end,
         )
 
 
-async def _seed_others(db, *, first, count):
-    """Mail among other agents: about three messages per recipient."""
-    recipients = max(count // 3, 1)
-    for start in range(first, first + count, CHUNK):
-        end = min(start + CHUNK, first + count) - 1
-        await db.execute(
-            """
-            INSERT INTO {{tables.messages}} (from_did, to_did, body, read_at, created_at)
-            SELECT 'did:aw:sender-' || (n % 997), 'did:aw:other-' || (n % $1),
-                   $2, CASE WHEN n % $3 = 0 THEN NULL ELSE NOW() END,
-                   NOW() - n * INTERVAL '1 second'
-            FROM generate_series($4::integer, $5::integer) n
-            """,
-            recipients + first,
-            BODY,
-            UNREAD_EVERY,
-            start,
-            end,
-        )
+async def _seed_legacy(db, *, reader, sender):
+    """Historical mail stored before every send recorded a conversation."""
+    # unreachable-state: no current send stores mail without a conversation
+    await db.execute(
+        """
+        INSERT INTO {{tables.messages}} (from_did, to_did, body, read_at, created_at)
+        SELECT $1, $2, $3, CASE WHEN n % $4 = 0 THEN NULL ELSE NOW() END,
+               NOW() - INTERVAL '30 days' - n * INTERVAL '1 second'
+        FROM generate_series(1, $5::integer) n
+        """,
+        sender,
+        reader,
+        BODY,
+        UNREAD_EVERY,
+        LEGACY,
+    )
 
 
 async def _seed_threads(db, *, reader, sender):
@@ -98,6 +134,7 @@ async def _seed_threads(db, *, reader, sender):
     thread_key = f"did:key:thread-{uuid4().hex}"
     for _ in range(LIGHT_THREADS):
         conversation_id = uuid4()
+        # unreachable-state: a thread whose stored key differs from the reader's current key
         await db.execute(
             """INSERT INTO {{tables.conversations}}
                (conversation_id, conversation_type, created_by_did)
@@ -105,6 +142,7 @@ async def _seed_threads(db, *, reader, sender):
             conversation_id,
             sender,
         )
+        # unreachable-state: the reader's participant row carrying that thread-local key
         await db.execute(
             """INSERT INTO {{tables.conversation_participants}}
                (conversation_id, did, alias, transport_hint, current_did_key)
@@ -114,6 +152,7 @@ async def _seed_threads(db, *, reader, sender):
             thread_key,
             sender,
         )
+        # unreachable-state: unread mail addressed to that thread-local key
         await db.execute(
             """
             INSERT INTO {{tables.messages}}
@@ -244,24 +283,28 @@ async def test_inbox_reads_use_reader_indexes_and_flat_buffers(
         heavy = await admit_messaging_actor(env, alias="heavy", team_id=TEAM)
         sender = await admit_messaging_actor(env, alias="sender", team_id=TEAM)
         db = env.db
-        await _seed_direct(
+        await _seed_thread_mail(
             db,
-            to_did=light.stable_id,
-            from_did=sender.stable_id,
+            tag="light",
             first=1,
             count=LIGHT_DIRECT,
+            recipient=light.stable_id,
+            sender=sender.stable_id,
         )
         await _seed_threads(db, reader=light.stable_id, sender=sender.stable_id)
-        await _seed_direct(
+        await _seed_legacy(db, reader=light.stable_id, sender=sender.stable_id)
+        await _seed_thread_mail(
             db,
-            to_did=heavy.stable_id,
-            from_did=sender.stable_id,
+            tag="heavy",
             first=1,
             count=HEAVY_DIRECT,
+            recipient=heavy.stable_id,
+            sender=sender.stable_id,
         )
         readers = {"light": light, "heavy": heavy}
         expected_unread = {
-            "light": LIGHT_DIRECT // UNREAD_EVERY + LIGHT_THREADS * LIGHT_THREAD_MAIL,
+            "light": (LIGHT_DIRECT + LEGACY) // UNREAD_EVERY
+            + LIGHT_THREADS * LIGHT_THREAD_MAIL,
             "heavy": HEAVY_DIRECT // UNREAD_EVERY,
         }
 
@@ -275,11 +318,15 @@ async def test_inbox_reads_use_reader_indexes_and_flat_buffers(
         env.app.mount(mcp_mount, mcp)
         await mcp.startup()
         try:
-            seeded = LIGHT_DIRECT + LIGHT_THREADS * LIGHT_THREAD_MAIL + HEAVY_DIRECT
+            seeded = (
+                LIGHT_DIRECT + LIGHT_THREADS * LIGHT_THREAD_MAIL + LEGACY + HEAVY_DIRECT
+            )
             buffers = {}
             problems = []
             for size in SIZES:
-                await _seed_others(db, first=seeded + 1, count=size - seeded)
+                await _seed_thread_mail(
+                    db, tag="others", first=seeded + 1, count=size - seeded
+                )
                 seeded = size
                 await db.execute("ANALYZE {{tables.messages}}")
                 await db.execute("ANALYZE {{tables.conversation_participants}}")
