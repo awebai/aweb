@@ -47,6 +47,11 @@ OBSERVED_AT = at("2026-10-26T00:30:00Z")
 SERVICE_TOKEN = "status-service-token-with-at-least-32-bytes"
 
 
+@pytest.fixture
+def awid_db_infra(cloned_awid_db_infra):
+    return cloned_awid_db_infra
+
+
 @pytest_asyncio.fixture
 async def tree(clocked_client, manual_clock):
     """The frozen "normal" tree, built through the real routes at the fixture's times."""

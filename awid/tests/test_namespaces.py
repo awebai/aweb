@@ -24,6 +24,11 @@ from awid_service.deps import get_domain_verifier
 from awid_service.main import create_app
 
 
+@pytest.fixture
+def awid_db_infra(cloned_awid_db_infra):
+    return cloned_awid_db_infra
+
+
 @pytest.mark.asyncio
 async def test_require_registered_did_locks_mapping_row_for_share():
     class RecordingTx:

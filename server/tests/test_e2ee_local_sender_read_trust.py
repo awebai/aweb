@@ -86,7 +86,7 @@ def _signed_plaintext_mail_request(
     return request
 
 
-privacy_app = test_dashboard_privacy.privacy_app
+privacy_app = test_dashboard_privacy.cloned_privacy_app
 
 
 @asynccontextmanager
