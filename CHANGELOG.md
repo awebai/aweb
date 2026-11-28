@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- awid-service reads `AWID_DATABASE_MIN_CONNECTIONS` and
+  `AWID_DATABASE_MAX_CONNECTIONS` to size its database pool, apart from
+  transaction-pooler mode. Unset, the pool keeps pgdbm's defaults (10 and 20).
+  A test fixture that starts an AWID can now hold a small pool without
+  turning off the statement cache.
+
 - A revoked or root-replaced enrolled ID that omits its did:aw claim is
   refused. A request without `X-AWEB-DID-AW`, or with a team certificate
   that names no `member_did_aw`, used to be attributed to the member's stored
@@ -73,6 +79,14 @@
   whole "Done" page before it hands the code over, and is closed by the time
   `aw` goes on. The listener used to close on its own schedule, so the browser
   could show a connection error although the handoff had succeeded.
+
+- Mail wakes, `aw mail` help, the skills and the mail guide now teach the
+  same reply rule, with the body in a file: "Answer in the conversation:
+  `aw mail reply <message_id> --body-file <file>`. Start a new thread only for
+  a new topic:
+  `aw mail send --to <recipient> --subject <subject> --body-file <file>`." The
+  Claude Code channel already said this; it now takes the wording from
+  channel-core, and a script check compares every copy with the `aw` help.
 
 - `aw` reads encrypted mail and chat sealed to an encryption key it has since
   rotated away from. It uses the archived private key that the message's wrap
