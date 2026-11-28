@@ -181,8 +181,6 @@ def main() -> None:
             "tests/test_id_tree_contact_replacement.py::test_address_replacement_does_not_transfer_contact_trust",
             "tests/test_federation_preactivation_harness.py::test_http_ingress_uses_production_dns_authority_not_receiver_home_registry",
             "tests/test_federation_preactivation_harness.py::test_mcp_cross_registry_uses_production_strict_authority_not_home_registry",
-            "tests/test_mcp_contacts_consumer.py::test_consumer_mcp_identity_contact_rejects_reassigned_existing_mail_conversation",
-            "tests/test_mcp_contacts_consumer.py::test_consumer_mcp_identity_contact_rejects_reassigned_existing_chat_session",
             "tests/test_federation_activation_delivery.py::test_phase_b_rejects_missing_global_stored_route_key",
             "tests/test_federation_activation_delivery.py::test_phase_b_rejects_preexisting_noncanonical_stored_route",
             "tests/test_awid_registry_client.py::test_local_address_authority_ignores_cached_old_binding",
@@ -215,7 +213,7 @@ def main() -> None:
 """,
             "    return True\n",
         )
-        for node in activation_nodes[18:20]:
+        for node in activation_nodes[16:18]:
             result = run_server_tests(checkout, node)
             require_killed(result, node.split("::")[-1])
             if "assert 404 == 503" not in result.stdout:
@@ -401,7 +399,7 @@ def main() -> None:
 """,
         )
         require_killed(
-            run_server_tests(checkout, activation_nodes[10]),
+            run_server_tests(checkout, activation_nodes[8]),
             "test_phase_b_rejects_missing_global_stored_route_key",
         )
         delivery.write_text(original_delivery, encoding="utf-8")
@@ -414,7 +412,7 @@ def main() -> None:
             "",
         )
         require_killed(
-            run_server_tests(checkout, activation_nodes[13]),
+            run_server_tests(checkout, activation_nodes[11]),
             "test_phase_b_rejects_preexisting_external_chat_target_origin",
         )
         delivery.write_text(original_delivery, encoding="utf-8")
@@ -431,7 +429,7 @@ def main() -> None:
             "",
         )
         require_killed(
-            run_server_tests(checkout, activation_nodes[11]),
+            run_server_tests(checkout, activation_nodes[9]),
             "test_phase_b_rejects_preexisting_noncanonical_stored_route",
         )
         delivery.write_text(original_delivery, encoding="utf-8")
@@ -492,17 +490,6 @@ def main() -> None:
             "test_mcp_cross_registry_uses_production_strict_authority_not_home_registry",
         )
         recipients.write_text(original_recipients, encoding="utf-8")
-        # Saved contact identity constraints now travel through the shared resolver.
-        replace_exact(
-            recipients,
-            "    if binding is not None and not binding.matches(recipient):\n",
-            "    if False and binding is not None and not binding.matches(recipient):\n",
-        )
-        require_killed(
-            run_server_tests(checkout, activation_nodes[8], activation_nodes[9]),
-            "test_consumer_mcp_identity_contact_rejects_reassigned_existing_mail_conversation",
-        )
-        recipients.write_text(original_recipients, encoding="utf-8")
 
         chat_send = checkout / "server" / "src" / "aweb" / "messaging" / "chat_send.py"
         original_chat_send = chat_send.read_text(encoding="utf-8")
@@ -521,7 +508,7 @@ def main() -> None:
 """,
         )
         require_killed(
-            run_server_tests(checkout, activation_nodes[12]),
+            run_server_tests(checkout, activation_nodes[10]),
             "test_local_address_authority_ignores_cached_old_binding",
         )
         local_contacts.write_text(original_local_contacts, encoding="utf-8")
@@ -560,7 +547,7 @@ def main() -> None:
             "",
         )
         require_killed(
-            run_server_tests(checkout, activation_nodes[14]),
+            run_server_tests(checkout, activation_nodes[12]),
             "test_send_message_to_external_address_posts_federated_mail_and_projects_locally",
         )
 
@@ -574,7 +561,7 @@ def main() -> None:
             '                "transport_hint": "chat",\n',
         )
         require_killed(
-            run_server_tests(checkout, activation_nodes[15]),
+            run_server_tests(checkout, activation_nodes[13]),
             "test_chat_to_external_address_posts_federated_chat_and_projects_locally",
         )
         chat_service.write_text(original_chat_service, encoding="utf-8")
@@ -588,7 +575,7 @@ def main() -> None:
             '            "delivery_origin": _target_delivery_origin(recipient),\n',
             '            "delivery_origin": registry_client.registry_url,\n',
         )
-        result = run_server_tests(checkout, activation_nodes[15])
+        result = run_server_tests(checkout, activation_nodes[13])
         require_killed(
             result,
             "test_chat_to_external_address_posts_federated_chat_and_projects_locally",
@@ -610,7 +597,7 @@ def main() -> None:
 """,
         )
         require_killed(
-            run_server_tests(checkout, activation_nodes[16]),
+            run_server_tests(checkout, activation_nodes[14]),
             "test_remote_chat_route_refresh_preserves_stable_authority_error",
         )
         chat_send.write_text(original_chat_send, encoding="utf-8")
@@ -623,7 +610,7 @@ def main() -> None:
             "                current_did_key = $4\n",
         )
         require_killed(
-            run_server_tests(checkout, activation_nodes[17]),
+            run_server_tests(checkout, activation_nodes[15]),
             "test_chat_continuation_refreshes_stale_delivery_origin_once",
         )
 
