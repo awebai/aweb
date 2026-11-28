@@ -1,5 +1,9 @@
 # Knowledge log
 
+## 2026-11-28
+* **Harvest**: OKF proposal from seat aweb-protocol-expert-aw-tests-1 with two backing notes about test infrastructure; checked against d65b6bbf3f and 3e3961c82d, neither on main.
+* **Creation**: lessons [go test -json reports a pass for a test its process left running](/aweb-protocol-expert/lessons/go-test-json-passes-a-test-left-running.md) and [a step that installs a uv-managed Python can change other projects' interpreter](/aweb-protocol-expert/lessons/an-image-step-can-change-other-projects-python.md).
+
 ## 2026-11-06
 * **Fix**: review of the db-access proposal on npm gitHead, PubSub release and stream checkouts: hosted specifics in [stream bodies leave the request connection scope](/aweb-protocol-expert/lessons/stream-bodies-leave-the-request-connection-scope.md) and [an npm tarball publish records no gitHead](/aweb-protocol-expert/lessons/npm-tarball-publish-records-no-githead.md) are stated generically or dropped, as the OSS and Cloud boundary requires.
 * **Update**: [SSE cleanup is cancelled on client disconnect](/aweb-protocol-expert/lessons/sse-cleanup-is-cancelled-on-disconnect.md) and [a PubSub release survives any cancellation](/aweb-protocol-expert/decisions/pubsub-release-survives-any-cancellation.md) link each other: the AnyIO shield covers Starlette's disconnect, not native task cancellation.
