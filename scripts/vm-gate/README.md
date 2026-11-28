@@ -443,7 +443,9 @@ guest boot. The run's `summary.json` records the pilot commit under
 `cleanup.slot_seconds`, and either both published manifest digests under
 `cleanup.published` or the retained report path and digest. These diagnostics
 use a run-local ledger. The host reserves the existing `cleanup_seconds` budget
-within each slot and measures elapsed time through lock release. A slot overrun
+within each slot and measures elapsed time through lock release. If the optional
+launcher memory probe cannot fit its Docker timeout before the work cutoff, the
+host records `skipped_for_cleanup` and starts removal. A slot overrun
 fails qualification and preserves the target exit and resource removal evidence.
 If the helper stops before recording the release time, reconciliation reports
 the slot as unverified.

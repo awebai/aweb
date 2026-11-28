@@ -17,6 +17,7 @@ ROOT = Path.home() / ".local/share/aweb-gates"
 LABEL = "aweb.merak.run"
 # QEMU's own memory beyond the guest's.
 QEMU_OVERHEAD_MIB = 4096
+DOCKER_TIMEOUT_SECONDS = 120
 
 
 def host_capacity():
@@ -50,7 +51,11 @@ RUN = re.compile(r"vm-[a-f0-9]{32}")
 
 def docker(*args):
     return subprocess.run(
-        ["docker", *args], check=True, capture_output=True, text=True, timeout=120
+        ["docker", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=DOCKER_TIMEOUT_SECONDS,
     ).stdout.strip()
 
 
@@ -370,12 +375,15 @@ def serve(spec, dataset_store=None):
                 and select.select([sys.stdin], [], [], 0)[0]
             ):
                 publish = sys.stdin.readline() == run + "\n"
-            try:
-                metrics["launcher_cgroup_peak_bytes"] = int(
-                    docker("exec", identifier, "cat", "/sys/fs/cgroup/memory.peak")
-                )
-            except (ValueError, OSError, subprocess.SubprocessError) as exc:
-                metrics["launcher_cgroup_error"] = type(exc).__name__
+            if request and work_deadline - time.monotonic() <= DOCKER_TIMEOUT_SECONDS:
+                metrics["launcher_cgroup_sample"] = "skipped_for_cleanup"
+            else:
+                try:
+                    metrics["launcher_cgroup_peak_bytes"] = int(
+                        docker("exec", identifier, "cat", "/sys/fs/cgroup/memory.peak")
+                    )
+                except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                    metrics["launcher_cgroup_error"] = type(exc).__name__
         finally:
             closure = remove_guest(job)
             path = ROOT / (run + ".closure.json")

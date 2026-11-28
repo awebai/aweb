@@ -368,7 +368,7 @@ class Interface(unittest.TestCase):
                 "export_bytes": {"full": 64, "small": 32},
                 "reserve_bytes": 100,
                 "guest_peak_bytes": 100,
-                "slot_seconds": 100,
+                "slot_seconds": 300,
             }
             spec = {
                 "run": run,
@@ -462,6 +462,7 @@ class Interface(unittest.TestCase):
             self.assertEqual(set(receipt["published"]), set(store.SCALES))
             self.assertGreater(receipt["slot_seconds"], 0)
             self.assertEqual(receipt["slot_verdict"], "within_window")
+            self.assertEqual(receipt["capacity"]["launcher_cgroup_peak_bytes"], 1)
             docker.reset_mock()
 
             def remove_later(job):
@@ -490,25 +491,21 @@ class Interface(unittest.TestCase):
                 "manifest digest", emitted.call_args_list[0].kwargs["refused"]
             )
 
-            # A measurement can finish inside its window while teardown overruns it.
+            # Optional telemetry must leave the reserved time for removal.
+            import subprocess
             from unittest.mock import Mock
 
             from vm_gate import merak
 
             clock = Mock(return_value=0)
-            observed = []
 
-            def end_measure(job, duration):
-                observed.append(duration)
-                clock.return_value = 9
-                return {}
+            def slow_telemetry(*args):
+                if args[0] == "exec":
+                    clock.return_value += 3
+                    raise subprocess.TimeoutExpired("docker exec", 3)
+                return "1"
 
-            def slow_cleanup(job):
-                clock.return_value = 12
-                return {"run_id": job.name, "exact_ids_absent": True}
-
-            removal.side_effect = slow_cleanup
-            measure_run = "vm-" + "3" * 32
+            docker.side_effect = slow_telemetry
             measure = dict(
                 build,
                 operation="measure",
@@ -516,24 +513,61 @@ class Interface(unittest.TestCase):
                 slot_seconds=10,
                 manifest_sha256=receipt["published"]["small"]["manifest_sha256"],
             )
-            with (
-                patch.object(merak_host.time, "monotonic", clock),
-                patch.object(merak_host, "observe_guest", side_effect=end_measure),
-            ):
-                merak_host.serve(
-                    dict(spec, run=measure_run, cleanup_seconds=2, harness=measure),
-                    store,
-                )
-            closure = merak_host.reconcile(measure_run, store)
-            self.assertEqual(observed, [8])
-            summary = {"exit": 0, "gate_exit": 0, "infrastructure": None}
-            merak.judge_harness_closure(measure, summary, closure)
-            self.assertEqual(
-                (closure["slot_seconds"], closure["slot_verdict"]), (12, "overrun")
-            )
-            self.assertTrue(closure["exact_ids_absent"])
-            self.assertEqual((summary["exit"], summary["gate_exit"]), (1, 0))
-            self.assertEqual(summary["qualification"], "slot_overrun")
+            for number, work_end, cleanup_time, expected in [
+                (3, 7.5, 1, "within_window"),
+                (4, 9, 3, "overrun"),
+            ]:
+                with self.subTest(expected=expected):
+                    clock.return_value = 0
+
+                    def end_measure(job, duration, end=work_end):
+                        self.assertEqual(duration, 8)
+                        clock.return_value = end
+                        return {}
+
+                    teardown_started = []
+
+                    def cleanup(job, seconds=cleanup_time, starts=teardown_started):
+                        starts.append(clock())
+                        clock.return_value += seconds
+                        return dict(remove_later(job), exact_ids_absent=True)
+
+                    removal.side_effect = cleanup
+                    measure_run = "vm-" + str(number) * 32
+                    with (
+                        patch.object(merak_host.time, "monotonic", clock),
+                        patch.object(
+                            merak_host, "observe_guest", side_effect=end_measure
+                        ),
+                    ):
+                        merak_host.serve(
+                            dict(
+                                spec,
+                                run=measure_run,
+                                cleanup_seconds=2,
+                                harness=measure,
+                            ),
+                            store,
+                        )
+                    closure = merak_host.reconcile(measure_run, store)
+                    self.assertEqual(teardown_started, [work_end])
+                    self.assertEqual(
+                        closure["capacity"]["launcher_cgroup_sample"],
+                        "skipped_for_cleanup",
+                    )
+                    self.assertTrue(closure["exact_ids_absent"])
+                    self.assertEqual(
+                        (closure["slot_seconds"], closure["slot_verdict"]),
+                        (work_end + cleanup_time, expected),
+                    )
+                    summary = {"exit": 0, "gate_exit": 0, "infrastructure": None}
+                    merak.judge_harness_closure(measure, summary, closure)
+                    self.assertEqual(
+                        (summary["exit"], summary["gate_exit"]),
+                        (int(expected == "overrun"), 0),
+                    )
+                    if expected == "overrun":
+                        self.assertEqual(summary["qualification"], "slot_overrun")
 
     def test_boot_script_attaches_only_the_selected_fixed_virtio_devices(self):
         import os
