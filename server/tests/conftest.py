@@ -102,6 +102,36 @@ async def shared_test_pool(shared_test_database):
     yield shared_test_database.pool
 
 
+@pytest_asyncio.fixture(scope="session")
+async def privacy_database_template():
+    from aweb.db import DatabaseInfra
+    from aweb.migrations import native_migration_modules
+    from awid_service.db import AwidDatabaseInfra
+    from awid_service.testing_templates import (
+        AWID_MIGRATION_DIRECTORY,
+        migrated_test_database,
+    )
+
+    modules = [
+        (module.module_name, module.migrations_path)
+        for module in native_migration_modules()
+    ]
+    modules.append(("awid-service", AWID_MIGRATION_DIRECTORY))
+
+    async def migrate(pool):
+        server = DatabaseInfra()
+        registry = AwidDatabaseInfra(schema="privacy_registry")
+        try:
+            await server.initialize(shared_pool=pool)
+            await registry.initialize(shared_pool=pool)
+        finally:
+            await registry.close()
+            await server.close()
+
+    async with migrated_test_database("privacy", modules, migrate) as template:
+        yield template
+
+
 @dataclass(frozen=True)
 class DatabaseManagers:
     aweb_db: AsyncDatabaseManager
