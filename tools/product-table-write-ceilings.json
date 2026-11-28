@@ -394,6 +394,7 @@
   },
   "schema_version": 1,
   "marked_nonliteral_files": {
-    "server/tests/test_app_manifest_fetch.py": 1
+    "server/tests/test_app_manifest_fetch.py": 1,
+    "server/tests/test_member_projection_query_plan.py": 3
   }
 }

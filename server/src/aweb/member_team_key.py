@@ -205,12 +205,16 @@ async def read_member_projection(
     """
     if (did_key is None) == (agent_id is None) or (did_key is not None and not team_id):
         raise ValueError("Select a native member by team and did_key, or by agent_id")
-    selector = "a.agent_id=$1::uuid" if agent_id is not None else "a.did_key=$1"
-    selected = UUID(str(agent_id)) if agent_id is not None else did_key
+    if agent_id is not None:
+        selector = "a.agent_id=$1::uuid AND ($2::text IS NULL OR a.team_id=$2)"
+        selected = UUID(str(agent_id))
+    else:
+        # Key selection always has a team. Keep both equalities indexable
+        # when a prepared statement switches to a generic plan.
+        selector = "a.did_key=$1 AND a.team_id=$2"
+        selected = did_key
     row = await db.fetch_one(
-        _member_projection_select(
-            selector + " AND ($2::text IS NULL OR a.team_id=$2)", read_lock
-        ),
+        _member_projection_select(selector, read_lock),
         selected,
         team_id,
     )
