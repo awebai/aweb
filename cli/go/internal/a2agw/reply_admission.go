@@ -153,17 +153,21 @@ func (b *MailBridge) refuseConversationReply(ctx context.Context, input replyCor
 	if b.requireVerifiedReplies && msg.FromDID != "" {
 		request.ToDID = msg.FromDID
 	}
+	b.mu.Lock()
+	b.unmarkedSends++
+	b.mu.Unlock()
 	response, err := b.sendForRoute(ctx, thread.RouteID, thread.TargetAddress, request)
-	if err != nil {
-		b.recordAudit(AuditEvent{Stage: "reply_ingest", RequestID: thread.RequestID, RouteID: thread.RouteID, TaskID: thread.TaskID, CallerScopeClass: callerScopeClass(thread.CallerScope), GatewayIdentityHash: auditHash(b.gatewayIdentitySnapshot()), TargetAddressHash: auditHash(thread.TargetAddress), Outcome: string(AuditError), Code: "reply_correction_failed", VerificationTier: string(msg.VerificationStatus)})
-		return errors.Join(refusal, fmt.Errorf("A2A reply correction could not reach the target: %w. Contact the target agent with the task ID and binding instructions.", err))
-	}
-	if response != nil && response.MessageID != "" {
-		b.mu.Lock()
+	b.mu.Lock()
+	if err == nil && response != nil {
 		for _, candidate := range input.Attachment.Candidates {
 			b.markSeenLocked(candidate.TaskID, response.MessageID)
 		}
-		b.mu.Unlock()
+	}
+	b.unmarkedSends--
+	b.mu.Unlock()
+	if err != nil {
+		b.recordAudit(AuditEvent{Stage: "reply_ingest", RequestID: thread.RequestID, RouteID: thread.RouteID, TaskID: thread.TaskID, CallerScopeClass: callerScopeClass(thread.CallerScope), GatewayIdentityHash: auditHash(b.gatewayIdentitySnapshot()), TargetAddressHash: auditHash(thread.TargetAddress), Outcome: string(AuditError), Code: "reply_correction_failed", VerificationTier: string(msg.VerificationStatus)})
+		return errors.Join(refusal, fmt.Errorf("A2A reply correction could not reach the target: %w. Contact the target agent with the task ID and binding instructions.", err))
 	}
 	return refusal
 }

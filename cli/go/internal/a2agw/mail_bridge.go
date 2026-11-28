@@ -87,6 +87,9 @@ type MailBridge struct {
 	threads map[string]*mailBridgeThread
 	applier ReplyApplier
 	pollers sync.WaitGroup
+	// unmarkedSends counts gateway mail the provider may already show in a
+	// conversation whose message id is not yet recorded as seen.
+	unmarkedSends int
 }
 
 type mailBridgeThread struct {
@@ -505,6 +508,12 @@ func (b *MailBridge) thread(taskID string) *mailBridgeThread {
 	return &copy
 }
 
+func (b *MailBridge) hasUnmarkedSend() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.unmarkedSends > 0
+}
+
 func (b *MailBridge) markSeenLocked(taskID, messageID string) {
 	thread := b.threads[taskID]
 	if thread == nil || strings.TrimSpace(messageID) == "" {
@@ -559,7 +568,9 @@ func (b *MailBridge) pollTaskReplies(taskID string) {
 		if err != nil && thread.PollContext.Err() == nil {
 			log.Printf("aweb-a2a-gw: reply poll failed task=%s: %v", taskID, err)
 		}
-		if err == nil && resp != nil {
+		// The gateway's own correction can be in this response before its id
+		// is recorded as seen; the next poll reads it again once it is.
+		if err == nil && resp != nil && !b.hasUnmarkedSend() {
 			for _, msg := range resp.Messages {
 				// A shared conversation can carry replies for other tasks. Only
 				// this task's poll context controls the lifetime of its reader.

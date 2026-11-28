@@ -175,6 +175,11 @@ type managedHTTPReplyOptions struct {
 	Receipt                managedReceiptIdentity
 	ReusedConversation     string
 	BeforeConversationRead func(context.Context)
+	// HoldCorrectionReceipt keeps the provider's receipt for a correction
+	// until a conversation read has returned that correction and another read
+	// follows it: a reader has then handled the correction before the gateway
+	// learns its message id.
+	HoldCorrectionReceipt bool
 }
 
 // The generic managed transport talks to a controlled provider over HTTP. Its
@@ -188,6 +193,9 @@ func newManagedHTTPReplyFixture(t *testing.T, options managedHTTPReplyOptions) *
 	if err != nil {
 		t.Fatal(err)
 	}
+	var heldCorrection string
+	correctionRead, rereadAfterCorrection := make(chan struct{}), make(chan struct{})
+	var markCorrectionRead, markReread sync.Once
 	f.gatewayDID = awid.ComputeDIDKey(pub)
 	f.gatewayKey = gatewayKey
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -231,6 +239,10 @@ func newManagedHTTPReplyFixture(t *testing.T, options managedHTTPReplyOptions) *
 				echo = &awid.InboxMessage{MessageID: id, ConversationID: conversation, FromDID: envelope.FromDID, FromStableID: envelope.FromStableID, FromAddress: envelope.From, ToDID: f.targetDID, Subject: envelope.Subject, Body: envelope.Body, CreatedAt: envelope.Timestamp, SignedPayload: awid.CanonicalJSON(envelope), Signature: signature}
 			}
 			f.mu.Lock()
+			hold := echo != nil && options.HoldCorrectionReceipt && heldCorrection == ""
+			if hold {
+				heldCorrection = id
+			}
 			if echo != nil {
 				f.inbox[conversation] = append(f.inbox[conversation], *echo)
 				f.corrections = append(f.corrections, request)
@@ -239,6 +251,13 @@ func newManagedHTTPReplyFixture(t *testing.T, options managedHTTPReplyOptions) *
 				f.mailTasks[id], f.taskMessages[id] = conversation, request.Body
 			}
 			f.mu.Unlock()
+			if hold {
+				select {
+				case <-rereadAfterCorrection:
+				case <-r.Context().Done():
+					return
+				}
+			}
 
 			response := awid.SendMessageResponse{MessageID: id, ConversationID: conversation, Status: "delivered"}
 			if options.Receipt == completeRecipient {
@@ -255,8 +274,19 @@ func newManagedHTTPReplyFixture(t *testing.T, options managedHTTPReplyOptions) *
 			conversation := strings.TrimPrefix(r.URL.Path, "/runtime/bridge/gw/conversations/")
 			f.mu.Lock()
 			messages := append([]awid.InboxMessage(nil), f.inbox[conversation]...)
+			held := heldCorrection
 			f.mu.Unlock()
+			select {
+			case <-correctionRead:
+				markReread.Do(func() { close(rereadAfterCorrection) })
+			default:
+			}
 			write(awid.InboxResponse{Messages: messages})
+			for _, message := range messages {
+				if held != "" && message.MessageID == held {
+					markCorrectionRead.Do(func() { close(correctionRead) })
+				}
+			}
 		default:
 			http.NotFound(w, r)
 		}
@@ -372,7 +402,7 @@ func TestHTTPManagedProviderMissingRecipientFailsTask(t *testing.T) {
 }
 
 func TestHTTPManagedVerifiedQuestionRequiresTaskBodyInSharedConversation(t *testing.T) {
-	f := newManagedHTTPReplyFixture(t, managedHTTPReplyOptions{ReusedConversation: "shared-native-conversation"})
+	f := newManagedHTTPReplyFixture(t, managedHTTPReplyOptions{ReusedConversation: "shared-native-conversation", HoldCorrectionReceipt: true})
 	first := sentHTTPTask(t, f.callOK(t, sendHTTPInput("first-task")))
 	second := sentHTTPTask(t, f.callOK(t, sendHTTPInput("second-task")))
 	f.injectSignedReply(t, signedHTTPReply{Task: first, Body: "QUESTION: Which order?", Binding: conversationSigned})
