@@ -117,16 +117,15 @@ async def _seed_threads(db, *, reader, sender):
 
 
 def _record(observe, db, calls):
-    for method in ("fetch_all", "fetch_one", "fetch_val", "fetch_value"):
-        original = getattr(db, method, None)
-        if original is None:
-            continue
+    # fetch_val delegates to fetch_value, so recording fetch_value covers both.
+    for method in ("fetch_all", "fetch_one", "fetch_value"):
+        original = getattr(db, method)
 
         def recorder(original):
-            async def record(query, *args):
+            async def record(query, *args, **options):
                 if "{{tables.messages}} m" in query:
                     calls.append((query, args))
-                return await original(query, *args)
+                return await original(query, *args, **options)
 
             return record
 
