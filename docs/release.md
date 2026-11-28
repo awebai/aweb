@@ -114,15 +114,25 @@ make release-candidate \
   TAGS='awid-service-v0.5.19 server-v1.35.0 awid-v0.5.19'
 ```
 
-The host that runs it needs Docker with buildx and QEMU emulation for
-`linux/arm64`, because the artifacts stage builds the A2A gateway image for both
-platforms. It also needs `git`, `make`, `python3`, the 110 GiB free described
-below, and Go at the version `cli/go/go.mod` names: before any Docker work, the
-ledger self-test builds `aw` on the host. merak, a Linux host, has Go installed
-user-level with `mise use -g go@<version>`. A host that cannot fetch from
-GitHub over SSH can run from a fresh HTTPS clone at the reviewed SHA. Push the
-resulting tags from a checkout that can push, after fetching the annotated tag
-object from the gate host.
+The host that runs it needs:
+
+- Docker with a buildx builder that runs both `linux/amd64` and `linux/arm64`
+  builds, because the artifacts stage builds the AWID and A2A gateway images
+  for both platforms. The host's other architecture runs under emulation; on
+  merak, an amd64 Linux host, that is `linux/arm64`.
+- `git`, GNU Make, a Bash with associative arrays (4 or later; macOS's system
+  Bash 3.2 refuses `scripts/candidate-docker-gate.sh`), and Python 3.11 or
+  later as `python3`, since the release tools import `tomllib`.
+- The 110 GiB free described below.
+- Go at the version `cli/go/go.mod` names. After the one-shot disk check and
+  before the candidate stages, the ledger self-test builds `aw` on the host.
+  merak has Go installed user-level with `mise use -g go@<version>`.
+- A Git committer identity in the gate checkout, because the command creates
+  the annotated tags there once every stage passes.
+
+A host that cannot fetch from GitHub over SSH can run from a fresh HTTPS clone
+at the reviewed SHA. Push the resulting tags from a checkout that can push,
+after fetching the annotated tag object from the gate host.
 
 The command requires a clean commit on `origin/main`. It runs the explicit
 product-test list in `scripts/candidate-suite.sh`—all unit, integration,
