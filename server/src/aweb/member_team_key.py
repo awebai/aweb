@@ -516,7 +516,7 @@ async def read_certificate_standings(
 ) -> dict[str, CertificateStanding]:
     """Read standing for checked artifacts or previously admitted certificates.
 
-    Global And Local Identities (docs/identity-messaging-contract.md:81-96)
+    Global And Local Identities (docs/identity-messaging-contract.md:93-98)
     gives the same standing rule to request, stream, and delivery membership.
     An authorized caller can supply a fresh registration snapshot it already
     needs; otherwise strict misses use the SDK's bounded refresh owner.

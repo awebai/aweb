@@ -373,7 +373,7 @@ def _resident_participant(
 ) -> dict:
     """Keep verified target identity and explicit references separate from rows.
 
-    Continuations (docs/identity-messaging-contract.md:303-318) assigns key
+    Continuations (docs/identity-messaging-contract.md:318-322) assigns key
     authority to the resolved address. A unique known residence retains its
     storage/event attribution, never a membership or newest-row authority.
     """

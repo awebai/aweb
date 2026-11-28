@@ -142,7 +142,7 @@ class FederationAuthorityCore:
 
         Implements Direct Address Send Protocol (docs/identity-messaging-contract.md:179-198)
         and Strict Cross-Registry Sender Authority
-        (docs/identity-messaging-contract.md:201-224).
+        (docs/identity-messaging-contract.md:201-229).
 
         A sender claim is independently checked when supplied. Address discovery
         derives its claim only from the resolver's verified evidence.

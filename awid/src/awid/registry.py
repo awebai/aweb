@@ -670,7 +670,7 @@ class RegistryClient:
     async def registry_audience(self, domain: str) -> str:
         """The domain-selected read origin; administrative writes keep the configured pin.
 
-        docs/identity-messaging-contract.md:251-258 separates these authorities.
+        docs/identity-messaging-contract.md:251-262 separates these authorities.
         """
         return canonical_server_origin(await self._registry_url_for_domain(domain))
 
