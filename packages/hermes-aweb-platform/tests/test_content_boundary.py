@@ -15,15 +15,18 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from agent.i18n import t
-from gateway.config import PlatformConfig
-from gateway.platform_registry import PlatformEntry, platform_registry
-from gateway.run import GatewayRunner
-from gateway.run_turn_runner import TurnRunner
-from hermes_output import HermesTestCase, prepare_hermes_home
-from tools import approval, clarify_gateway
-from tools.approval_gateway_wait import _await_gateway_decision
-from tools.approval_context import set_current_session_key, reset_current_session_key
+from hermes_output import HermesTestCase, prepare_hermes_home, use_temp_hermes_home
+
+use_temp_hermes_home()
+
+from agent.i18n import t  # noqa: E402
+from gateway.config import PlatformConfig  # noqa: E402
+from gateway.platform_registry import PlatformEntry, platform_registry  # noqa: E402
+from gateway.run import GatewayRunner  # noqa: E402
+from gateway.run_turn_runner import TurnRunner  # noqa: E402
+from tools import approval, clarify_gateway  # noqa: E402
+from tools.approval_gateway_wait import _await_gateway_decision  # noqa: E402
+from tools.approval_context import set_current_session_key, reset_current_session_key  # noqa: E402
 
 spec = importlib.util.spec_from_file_location(
     "aweb_content_adapter", Path(__file__).resolve().parents[1] / "adapter.py"

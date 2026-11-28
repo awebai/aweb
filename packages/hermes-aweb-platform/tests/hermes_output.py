@@ -5,6 +5,8 @@ pins for make test-hermes-platform. The names below come from that revision.
 """
 
 import logging
+import os
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -37,6 +39,25 @@ def prepare_hermes_home(home):
     stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.touch()
     return home
+
+
+_process_home = None
+
+
+def use_temp_hermes_home():
+    """Point this process's HERMES_HOME at a prepared temporary home.
+
+    Hermes acts on HERMES_HOME as soon as it is imported, and creates its
+    whole home on first use, so a test module calls this before its first
+    Hermes import. The home lasts as long as the process, and tests that set
+    their own HERMES_HOME still do.
+    """
+    global _process_home
+    if _process_home is None:
+        _process_home = tempfile.TemporaryDirectory(prefix="aweb-hermes-process-")
+        prepare_hermes_home(_process_home.name)
+    os.environ["HERMES_HOME"] = _process_home.name
+    return _process_home.name
 
 
 class _Records(logging.Handler):

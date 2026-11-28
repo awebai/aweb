@@ -437,7 +437,9 @@ test-hermes-platform-source:
 # resolves through its own uv overrides, so it is not a dependency of any aweb
 # project, nor part of make test or the gate image; releasing the plugin
 # requires this target. A build that stopped part-way is refused, never
-# deleted here. The live tests skip unless their environment is set.
+# deleted here. The live tests skip unless their environment is set. The
+# tests run with HERMES_HOME unset and HOME at a new empty directory, which
+# must still be empty afterwards: the suite never acts on a real Hermes home.
 test-hermes-platform:
 	set -e; dir="$(HERMES_CACHE)"; \
 	if [ ! -f "$$dir/.aweb-hermes-ready" ]; then \
@@ -451,9 +453,13 @@ test-hermes-platform:
 		touch "$$dir/.aweb-hermes-ready"; \
 	fi; \
 	test "$$(git -C "$$dir" rev-parse HEAD)" = "$(HERMES_SOURCE_SHA)"; \
+	home="$$(mktemp -d "$${TMPDIR:-/tmp}/aweb-hermes-test-home.XXXXXX")"; \
 	cd packages/hermes-aweb-platform && for test in $(HERMES_PLATFORM_TESTS); do \
-		PYTHONPYCACHEPREFIX=/tmp/pycache "$$dir/.venv/bin/python" -m unittest discover -s tests -p "$$test.py" -v || exit 1; \
-	done
+		env -u HERMES_HOME HOME="$$home" PYTHONPYCACHEPREFIX=/tmp/pycache "$$dir/.venv/bin/python" -m unittest discover -s tests -p "$$test.py" -v || exit 1; \
+	done; \
+	if [ -n "$$(ls -A "$$home")" ]; then \
+		echo "the Hermes plugin tests wrote under HOME ($$home):" >&2; (cd "$$home" && find . -mindepth 1 | sort) >&2; exit 1; \
+	fi
 
 # awid's database session tests through a real transaction-mode PgBouncer.
 test-awid-pooler:

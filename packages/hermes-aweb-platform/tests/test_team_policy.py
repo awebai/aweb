@@ -9,9 +9,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from gateway.config import PlatformConfig
-from gateway.platform_registry import PlatformEntry, platform_registry
-from hermes_output import HermesTestCase, prepare_hermes_home
+from hermes_output import HermesTestCase, prepare_hermes_home, use_temp_hermes_home
+
+use_temp_hermes_home()
+
+from gateway.config import PlatformConfig  # noqa: E402
+from gateway.platform_registry import PlatformEntry, platform_registry  # noqa: E402
 
 spec = importlib.util.spec_from_file_location(
     "team_adapter", Path(__file__).resolve().parents[1] / "adapter.py"

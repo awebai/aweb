@@ -7,6 +7,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve()
 
+from hermes_output import HermesTestCase, use_temp_hermes_home  # noqa: E402
+
+use_temp_hermes_home()
+
 if "yaml" not in sys.modules:
     yaml_stub = types.ModuleType("yaml")
     yaml_stub.safe_load = lambda *args, **kwargs: None
@@ -15,7 +19,6 @@ if "yaml" not in sys.modules:
 
 from gateway.config import PlatformConfig  # noqa: E402
 from gateway.platform_registry import PlatformEntry, platform_registry  # noqa: E402
-from hermes_output import HermesTestCase  # noqa: E402
 
 ADAPTER_PATH = HERE.parents[1] / "adapter.py"
 spec = importlib.util.spec_from_file_location("aweb_platform_adapter", ADAPTER_PATH)
