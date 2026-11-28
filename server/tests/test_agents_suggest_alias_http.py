@@ -159,6 +159,85 @@ async def test_suggest_alias_prefix_global_uses_namespace_names_and_user_prefix(
     }
 
 
+# One past the registry list's 500-page by 200-row read limit.
+PAST_LIST_LIMIT = 100_001
+
+
+@pytest.mark.asyncio
+async def test_suggest_alias_prefix_global_answers_past_the_namespace_list_limit(
+    privacy_app,
+):
+    env = privacy_app
+    stable = await _global_actor(env, address="example.test/maria")
+    await env.registry_db.execute(
+        """
+        INSERT INTO {{tables.public_addresses}} (namespace_id, name, did_aw)
+        SELECT ns.namespace_id, 'filler-' || n, $2
+        FROM {{tables.dns_namespaces}} ns, generate_series(1, $3::int) n
+        WHERE ns.domain = $1 AND ns.deleted_at IS NULL
+        """,
+        "example.test",
+        stable,
+        PAST_LIST_LIMIT,
+    )
+    registry = env.app.state.awid_registry_client
+    for name in ("maria-alice", "maria-bob"):
+        sk, _, did = _make_keypair()
+        held = (await registry.register_did(did, sk)).did_aw
+        controller = await env.registry.ensure_namespace(domain="example.test")
+        await registry.register_address(
+            "example.test", name, held, bytes(controller), current_did_key=did
+        )
+
+    response = await _suggest(env, {"scope": "global", "count": 2})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["names"] == [
+        {"name": "maria-charlie"},
+        {"name": "maria-dave"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_suggest_alias_prefix_reads_a_bounded_number_of_team_rows(
+    privacy_app, monkeypatch
+):
+    env = privacy_app
+    await _only_alice(env)
+    await env.db.execute(
+        """
+        INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, inbound_mode)
+        SELECT gen_random_uuid(), $1, 'did:key:zfiller' || n, 'filler-' || n, 'open'
+        FROM generate_series(1, $2::int) n
+        """,
+        TEAM,
+        PAST_LIST_LIMIT,
+    )
+    await env.db.execute(
+        "INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, inbound_mode)"
+        " VALUES (gen_random_uuid(), $1, 'did:key:zbobdev', 'Bob-dev', 'open')",
+        TEAM,
+    )
+    rows_read = 0
+    fetch_all = env.db.fetch_all
+
+    async def counted_fetch_all(*args, **kwargs):
+        nonlocal rows_read
+        rows = await fetch_all(*args, **kwargs)
+        rows_read += len(rows)
+        return rows
+
+    monkeypatch.setattr(env.db, "fetch_all", counted_fetch_all)
+
+    response = await _suggest(env, {"count": 2})
+
+    assert response.status_code == 200, response.text
+    # "Bob-dev" holds the bob prefix whatever its case.
+    assert response.json()["names"] == [{"name": "charlie"}, {"name": "dave"}]
+    # The answer needs the free candidates, not the team's alias list.
+    assert rows_read < 1_000, rows_read
+
+
 @pytest.mark.asyncio
 async def test_patch_agent_workspace_accepts_canonical_role_name(privacy_app):
     env = privacy_app
