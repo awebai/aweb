@@ -112,8 +112,13 @@ these endpoints before importing pgdbm, plugins or test modules, using xdist's
 worker identity and count; a missing/wrong plan refuses rather than sharing a
 service. Worker 0 keeps the parent ports for later serial suites.
 
+The runner and worker bootstrap both set `TEST_DB_HOST` and `TEST_DB_PORT` for
+pgdbm and mirror the same endpoint in `PGHOST` and `PGPORT` for libpq clients.
+The runner starts with its primary service, and each worker sets its own
+endpoint before the fixtures load.
+
 PostgreSQL's existing per-test database creation/drop is retained. The locked
-pgdbm 0.5.0 factory already uses a UUID plus suffix for each database
+pgdbm 0.5.0 factory uses a UUID plus suffix for each database
 (`testing.py:197-199`), with a pool capped at five connections and an admin
 pool capped at two. Separate per-worker servers also isolate cluster-wide
 state and connection budgets; no migrations or product pools change. Every PG
