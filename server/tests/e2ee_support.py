@@ -3,8 +3,8 @@
 The server never seals or opens message content: it validates envelopes that
 clients built. Tests use this module to build envelopes as a client would,
 and as an oracle that what a real client delivered opens for its recipient.
-test_e2ee_crypto_helpers.py checks this oracle against the Go client's
-output in docs/vectors/e2ee-v2-cross-language.json.
+test_e2ee_crypto_helpers.py checks this oracle against an envelope the Go
+client sealed, from the cross-language vectors.
 """
 
 from __future__ import annotations
