@@ -866,6 +866,12 @@ canonical JSON and the identity; the refused cases have no identity. The
 and principal. No implementation consumes it until the shared
 `HumanRoleHandoffAuthority` exists.
 
+## Experimental trust-model cases
+
+### `trust-web-cases-model-v2.json` — experimental, generated
+
+Cases emitted by the trust-web model in `docs/spec/trust-model` (`lake exe trust-web-cases`), format `aweb.trust-web-cases/2`. The model's build fails unless this file is the generator's current output; regenerate it, never edit it. The trust-web case runner in the server's tests is its consumer.
+
 ## Experimental and compatibility A2A fixtures
 
 A2A is shipped but experimental and optional. These fixtures are release gates
@@ -900,7 +906,7 @@ Both are required.
 
 ### `trust-web-cases-v1.json` — experimental
 
-Cases of the experimental trust-web model in `spec/trust-model` (a Lean 4
+Cases of the experimental trust-web model in `docs/spec/trust-model` (a Lean 4
 model of selected trust rules). The model's author owns its decisions, the
 cases it emits and their meaning. `server/tests/test_trust_web_cases.py` runs
 every implemented case against a real AWID registry and a real aweb server, and
@@ -1044,7 +1050,7 @@ reference duplication are mutation-tested failures.
 | `egress-url-v2.json` | naapp-lib `test_url_vectors.py` |
 | `id-certificates-v1.json` | Python AWID `test_id_certificate_vectors.py`, `test_id_chain_vectors.py`, `test_id_key_response_vectors.py`; Go shared `id_certificates_test.go`, `id_chain_test.go`, `id_key_response_test.go`; Python AWID `id_tree_support.py`, read by the registry's operation-case and route tests; Python server `test_id_tree_contact_replacement.py` (contact-trust operation), `test_id_chain_request_auth.py` (enrollment carrier and identity-only requests) |
 | `identity-log-negative-v1.json` | Python AWID `test_identity_log_verify.py`; Go shared `identity_log_negative_test.go`; TypeScript channel-core `registry.test.ts` |
-| `identity-log-raw-wire-v1.json` | Python AWID `test_identity_log_verify.py`; Go shared `identity_log_raw_wire_test.go`; TypeScript channel-core `registry.test.ts` |
+| `identity-log-raw-wire-v1.json` | Python AWID `test_identity_log_verify.py` and `test_external_registry.py`; Go shared `identity_log_raw_wire_test.go`; TypeScript channel-core `registry.test.ts` |
 | `identity-log-v1.json` | Python AWID `test_conformance_vectors.py`, `test_did.py`, `test_external_registry.py`, and `test_identity_log_verify.py`; Python aweb `test_identity_conformance_vectors.py` and pre-activation federation harness; Go AWID `registry_register_test.go`, `federation_authority_test.go`, and `federation_external_registry_test.go`; Go shared `conformance_test.go`; TypeScript channel-core `registry.test.ts`, `log_rollback.test.ts`, and `received_sender_trust.test.ts` |
 | `message-display-binding-v1.json` | Go AWID `request_envelope_as_message_test.go`; TypeScript channel-core `request_envelope_as_message.test.ts` |
 | `message-signing-v1.json` | Python AWID and aweb conformance tests, including the pre-activation federation harness; Go shared `conformance_test.go` |
@@ -1055,8 +1061,8 @@ reference duplication are mutation-tested failures.
 | `secrets-runner-protocol-v1.json` | secrets `test_runner_protocol_vectors.py` and production-server `test_runner_server_protocol.py` |
 | `secrets-runner-http-v1.json` | secrets `test_runner_protocol_vectors.py` |
 | `team-auth-envelope-v2.json` | Python aweb `test_team_auth_envelope.py`; naapp-lib `test_team_auth_vectors.py`; Go shared `conformance_test.go`, including its root-equality check for the managed embedded copy; TypeScript channel-core `request_auth_v2.test.ts`; Go AWID `request_envelope_as_message_test.go` and TypeScript channel-core `request_envelope_as_message.test.ts`, which present each signed request as a message |
-| `federation-origin-ip-v1.json` | Python AWID `test_federation_authority_vectors.py` and `test_external_authority.py`; Python aweb pre-activation federation harness; Go AWID `federation_authority_test.go`; Go shared `federation_authority_vectors_test.go` |
-| `federation-discovery-v1.json` | Python AWID `test_federation_authority_vectors.py` and `test_external_authority.py`; Python aweb pre-activation federation harness; Go AWID `federation_authority_test.go`; Go shared `federation_authority_vectors_test.go` |
+| `federation-origin-ip-v1.json` | Python AWID `test_external_authority.py`; Python aweb pre-activation federation harness; Go AWID `federation_authority_test.go`; Go shared `federation_authority_vectors_test.go` |
+| `federation-discovery-v1.json` | Python AWID `test_external_authority.py`; Python aweb pre-activation federation harness; Go AWID `federation_authority_test.go`; Go shared `federation_authority_vectors_test.go` |
 | `federation-authority-state-v1.json` | Python AWID `test_federation_authority_vectors.py`; Python aweb `test_federation_authority_core.py`, `test_federation_authority_schema.py`, and pre-activation federation harness; Go AWID `federation_authority_test.go`; Go shared `federation_authority_vectors_test.go`; generated `federation-error-reference.md` response-shape cross-check through `generate_federation_error_reference.py` (reason/status/retryability source is `awid/src/awid/federation_errors.py`) |
 
 Package and reference enforcement is also explicit: the root `Makefile` runs the

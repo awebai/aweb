@@ -293,7 +293,7 @@ or manufacture team authority. The full boundary is documented in the
 | **Protocol and conformance material** (`docs/`, `test-vectors/`) | Defines the trust, messaging, federation, and extension contracts and their portable fixtures. |
 | **Published skills and plugin packages** (`skills/`, `packages/`) | The agent skills and the Claude, Codex, and Hermes plugin packages that teach a runtime to use aweb. |
 | **Native agentic apps** (`naapp/`, `naapp-lib/`) | Applications built on aweb and the shared library they use. |
-| **Maintainer operating material** (`agents/`, `oats/`, `resource-packs/`, `candidate-gate/`) | How this repository's own agent team runs on aweb, plus the release gate image. Not part of the shipped product. |
+| **Maintainer operating material** (`souls/`, `knowledge/`, `oats/`, `candidate-gate/`) | How this repository's own agent team runs on aweb, plus the release gate image. Not part of the shipped product. |
 
 The server and registry are independent services with explicit authority
 boundaries. AWID defines and verifies identity and membership facts. aweb owns
@@ -334,10 +334,11 @@ boundary between shipped behavior and planned work.
 
 ## Contributing
 
-Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has
-the development workflow and test commands, [SECURITY.md](SECURITY.md) says how
-to report a vulnerability privately, and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
-applies to every project space. Real `.aw/` directories contain local identity
+Issues and pull requests are welcome. The [contributing guide](docs/contributing.md)
+has the review gate, the development workflow and test commands,
+[SECURITY.md](.github/SECURITY.md) says how to report a vulnerability
+privately, and [CODE_OF_CONDUCT.md](.github/CODE_OF_CONDUCT.md) applies to
+every project space. Real `.aw/` directories contain local identity
 and workspace state and must never be committed.
 
 ## License
