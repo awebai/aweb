@@ -35,6 +35,19 @@ def _nodes(plan):
         yield from _nodes(child)
 
 
+def _outline(plan, depth=0):
+    """One line per plan node, enough to see which path reads messages."""
+    line = "  " * depth + plan["Node Type"]
+    if "Relation Name" in plan:
+        line += f" on {plan['Relation Name']}"
+    if "Index Name" in plan:
+        line += f" using {plan['Index Name']}"
+    line += f" rows={plan.get('Actual Rows')} buffers={_buffers(plan)}"
+    return "\n".join(
+        [line, *(_outline(child, depth + 1) for child in plan.get("Plans", []))]
+    )
+
+
 def _buffers(plan):
     return plan.get("Shared Hit Blocks", 0) + plan.get("Shared Read Blocks", 0)
 
@@ -296,7 +309,10 @@ async def test_inbox_reads_use_reader_indexes_and_flat_buffers(
                                     and node.get("Relation Name") == "messages"
                                     for node in _nodes(plan)
                                 ):
-                                    problems.append(f"{size}: {key} seq-scans messages")
+                                    problems.append(
+                                        f"{size}: {key} seq-scans messages\n"
+                                        + _outline(plan)
+                                    )
         finally:
             await mcp.shutdown()
 
