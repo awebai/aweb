@@ -1,5 +1,9 @@
 # Knowledge log
 
+## 2026-11-28
+* **Harvest**: OKF proposal from aweb-expert/aweb-expert-tasks-writer-check (naapp PR #73, stage 2 of the Tasks board move's writer check).
+* **Creation**: lessons [autovacuum runs a table owner's code with no principal](/aweb-expert/lessons/autovacuum-runs-owner-code-with-no-principal.md) and [a catalogue check runs against the whole deployed schema](/aweb-expert/lessons/a-catalogue-check-runs-against-the-whole-deployed-schema.md).
+
 ## 2026-11-04
 * **Harvest**: OKF proposal from aweb-expert/aweb-expert-fresh-eyes (tasks aweb-acst and aweb-actf).
 * **Update**: [identity and routing review needs the real client](/aweb-expert/lessons/identity-and-routing-review-needs-the-real-client.md) gains that the real client includes the last released binary and that a skipped released-client case is not evidence.
