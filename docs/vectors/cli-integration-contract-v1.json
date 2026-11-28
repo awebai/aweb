@@ -2479,8 +2479,8 @@
   "released_oats_not_promised": [
     "aw workspace delete ALIAS_OR_ID --json (plain): receipt keeps alias_released, identity_deleted, alias_released_reason and its values",
     "aw workspace delete through an external identity home, team not hosted: exit 2 and its exact whole trimmed stderr line, principal P = first nonempty of identity.yaml stable_id, address, did, else the identity-home path (reason: team_not_hosted); outside the v1 rules",
-    "aw workspace status --limit N --json (roster: selected_team, team entries, team_has_more, workspace; role optional today; from the role-removal release, and a condition of accepting it, role is present in workspace and each team entry as the empty string)",
-    "aw workspace connect --service=S --team=T [--role=R] without --json (retained-seat spawn and rollback, also printed for the operator): --role sets the role today; from the role-removal release, and a condition of accepting it, a nonempty --role still connects with the role ignored, marked so in --help",
+    "aw workspace status --limit N --json (roster: selected_team, team entries, team_has_more, workspace; role present in workspace and each team entry, always the empty string)",
+    "aw workspace connect --service=S --team=T [--role=R] without --json (retained-seat spawn and rollback, also printed for the operator): a nonempty --role still connects, the role is ignored, and --help says so",
     "aw id team members --team NAME --json",
     "aw init --do-not-touch-agents-md without --json, AWEB_URL and AWEB_API_KEY set",
     "aw init --join-from R --join-team T --name N --json --do-not-touch-agents-md",
@@ -2488,7 +2488,6 @@
     "aw mail send --help stdout (delivery probe): usage line aw mail send [flags]; flag lines --to string, --subject string, --body-file string; and a --new-conversation flag line or the phrase 'send starts a new thread titled by --subject' (any whitespace between thread and titled)",
     "--team T before whoami --json and before mail show --message-id ID --json and mail show --conversation-id ID --limit 500 --json (delivery probe)",
     "aw mail inbox --help stdout contains --count-only",
-    "aw status-host clear --help exits 0, then aw status-host clear --json as each agent with a cached designation (its directory or --identity-home): answer ok bool, and status, code, message, retry_after when ok is false; the designation is dropped only after ok is true; kept, help and clear, while a supported provider can make these calls; removing aw status-host first needs evidence that those providers are retired and their designations settled",
     "aw heartbeat",
     "aw team list --json",
     "aw team invite --team-id T --json",
@@ -2497,14 +2496,14 @@
     "aw id team accept-invite TOKEN (token as argument, up to v1.35)",
     "aw id grant show|revoke without --team (up to v1.42)",
     "aw id team members --registry ORIGIN (v1.42)",
-    "aw status-host; aw status publish (v1.29 and later)",
     "aw custody serve and aw wake run in provider-written units",
     "aw wake register --backend values other than tmux (up to v1.44)",
     "text aw version first line aw X.Y.Z",
     "inherited environment before v1.43"
   ],
   "released_oats_broken": [
-    "aw mail send --new-conversation (providers v1.25 to v1.42; flag removed in aw 1.36.53)"
+    "aw mail send --new-conversation (providers v1.25 to v1.42; flag removed in aw 1.36.53)",
+    "aw status-host and aw status publish (providers v1.29 and later; not in this version of aw: publishing fails, and v1.49.2's clear keeps its cached designations and reports them failed)"
   ],
   "new_in_version_1": [
     "aw version --json with integration_contract",

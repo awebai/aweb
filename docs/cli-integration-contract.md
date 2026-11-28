@@ -518,8 +518,8 @@ never reaches stdout (section 3.2).
   list` and `aw id team invite`). `aw team invite inspect` is the exception and
   is listed.
 - **Health and status publishing.** The framework in aweb has no health
-  commands and does not call `aw status publish` or `aw status-host`. Released
-  `aw` keeps them for released OATS.
+  commands and does not call `aw status publish` or `aw status-host`. This
+  version of `aw` does not have them (section 7).
 - **`aw heartbeat`.**
 - **Installing the wake and custody services.** Commands to install, remove
   and report the launchd and systemd units are planned but not in version 1;
@@ -565,21 +565,16 @@ the keys and values the providers read:
 - `aw workspace status --limit N --json`, for the roster: `selected_team`,
   `team` (each entry's `alias`, `status`, `last_seen`, `hostname`, `role`,
   `workspace_path`, `context_kind`, `agent_identity_scope`), `team_has_more`
-  and `workspace`. Today `role` is optional and may carry the service's
-  role. From the release that removes roles, `role` is present in
-  `workspace` and in each `team` entry and is always the empty string. That
-  is a condition of accepting that release: its roster JSON must show the
-  empty string there. The roster prints `role R` only for a nonempty value,
-  so an empty string prints nothing. Section 3.6's optional `role` stays
-  optional;
+  and `workspace`. `role` is present in `workspace` and in each `team`
+  entry and is always the empty string: aw stores no team role. The roster
+  prints `role R` only for a nonempty value, so an empty string prints
+  nothing. Section 3.6's optional `role` stays optional;
 - `aw workspace connect --service=S --team=T [--role=R]`, without `--json`,
   which the retained-seat spawn and its rollback send, and print as a command
-  for the operator. Today `--role` sets the workspace's role. From the
-  release that removes roles, `--role` is accepted and ignored: nothing is
-  stored and no output is set from it, and `aw workspace connect --help` says
-  so. That is a condition of accepting that release: a connect with a
-  nonempty `--role` must still connect, with the role ignored. The version 1
-  form in section 3.3 does not list it, and the framework never sends it;
+  for the operator. `--role` is accepted and ignored: a connect with a
+  nonempty `--role` still connects, nothing is stored and no output is set
+  from it, and `aw workspace connect --help` says so. The version 1 form in
+  section 3.3 does not list it, and the framework never sends it;
 - `aw id team members --team NAME --json`, for the roster when the team id
   has no colon, with the answer of section 3.6;
 - `aw init --do-not-touch-agents-md`, without `--json`, with `AWEB_URL` and
@@ -604,15 +599,6 @@ the keys and values the providers read:
   the delivery probe;
 - `aw mail inbox --help`, whose stdout keeps `--count-only`: the providers
   read it before they use the unread count of section 3.7;
-- `aw status-host clear --help`, which exits 0, and then `aw status-host
-  clear --json`, which the providers run as each agent with a cached
-  designation, from its directory or with `--identity-home`, when they turn
-  health publishing off. The answer keeps `ok` bool and, when `ok` is false,
-  `status`, `code`, `message` and `retry_after`. The providers drop a cached
-  designation only after `ok` is true, so help alone is not enough: the
-  clear itself keeps working while a supported provider can make these calls.
-  A release that removes `aw status-host` first needs evidence that the
-  providers making them are retired and their designations settled;
 - `aw heartbeat`; `aw team list --json`; `aw team invite --team-id T --json`;
   `aw team join TOKEN --name N --json`, with the token as an argument (up to
   v1.41); `aw --team T init`, and `aw init` without
@@ -620,7 +606,6 @@ the keys and values the providers read:
 - `aw id team accept-invite TOKEN ...` with the token as an argument (up to
   v1.35); `aw id grant show` and `revoke` without `--team` (up to v1.42);
   `aw id team members ... --registry ORIGIN` (v1.42);
-- `aw status-host` and `aw status publish` (v1.29 and later);
 - `aw custody serve` and `aw wake run`, written into the service units the
   providers install; `aw wake register --backend` with values other than
   `tmux` (up to v1.44);
@@ -629,9 +614,17 @@ the keys and values the providers read:
 - before v1.43, the whole environment, including `AWEB_URL`, `AWEB_API_KEY`
   and `AWID_REGISTRY_URL`, is passed to `aw`.
 
-One released call already fails: providers v1.25 to v1.42 send `aw mail send
---new-conversation` in their delivery probe, and `aw` 1.36.53 removed that flag
-(each send now starts a new conversation).
+Two released calls fail:
+
+- providers v1.25 to v1.42 send `aw mail send --new-conversation` in their
+  delivery probe, and `aw` 1.36.53 removed that flag (each send now starts a
+  new conversation);
+- providers v1.29 and later call `aw status-host` and `aw status publish` for
+  health publishing, and this version of `aw` and its service do not have
+  them. Publishing fails. Turning it off with v1.49.2 runs `aw status-host
+  clear --help`, which now fails, so the provider keeps each designation in
+  its local cache and reports it under `failed`. The service holds no
+  designations, so none is left behind there.
 
 # Part 2. Details of individual commands
 
