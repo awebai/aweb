@@ -2680,7 +2680,7 @@ assert_not_empty "frank did_aw" "$(echo "$frank_create" | jq_field did_aw)"
 capture_success frank_invite_out "frank_invite_out" run_aw_in "$ALICE_DIR" id team invite \
   --team devteam \
   --namespace test.local \
-  --global \
+  --member-global \
   --json
 FRANK_INVITE_TOKEN="$(echo "$frank_invite_out" | jq_field token)"
 assert_not_empty "frank invite token" "$FRANK_INVITE_TOKEN"
