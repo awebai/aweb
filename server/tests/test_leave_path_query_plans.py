@@ -33,7 +33,7 @@ from test_dashboard_privacy import TEAM, _request, privacy_stack
 from test_identity_grants import _grant_headers, _session_keypair
 from test_workspace_liveness_http import GrantHeartbeatRoute
 
-SIZES = (20, 120)
+SIZES = (20, 400)
 SAMPLE = 10
 
 
