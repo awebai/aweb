@@ -34,6 +34,7 @@ from fastapi import HTTPException
 
 from aweb.member_standing import (
     FeedFollower,
+    FeedView,
     Statement,
     StandingRefusal,
     StandingRefusalReason,
@@ -170,7 +171,10 @@ class AdmittedStanding:
 
     certificate: CheckedTeamCertificate
     statement: Statement
-    follower: FeedFollower
+    view: FeedView
+    # The key generation the statement was verified under; a later key
+    # change refuses this receipt.
+    generation: int
 
 
 def standing_unavailable(detail: str) -> HTTPException:
@@ -179,11 +183,10 @@ def standing_unavailable(detail: str) -> HTTPException:
 
 def recheck_member_standing(feeds: StandingFeeds, admitted: AdmittedStanding) -> None:
     """Re-decide admission against the applied view, e.g. after a lock wait."""
-    view = admitted.follower.view
-    if view is None:
-        raise _unavailable("the registry key changed")
     try:
-        view.admit(admitted.statement, now=feeds.clock())
+        admitted.view.admit(
+            admitted.statement, now=feeds.clock(), generation=admitted.generation
+        )
     except StandingRefusal as refusal:
         raise _statement_refusal(refusal) from None
 
@@ -209,25 +212,35 @@ async def admit_member_standing(
     follower = feeds.follower(issuer)
     if follower is None or follower.registry_key is None or follower.view is None:
         raise _unavailable("the registry key is not known yet")
+    view = follower.view
+    registry_key, generation = view.key_generation()
     try:
         statement = verify_statement(
             raw,
             issuer=issuer,
-            registry_key=follower.registry_key,
+            registry_key=registry_key,
             certificate_fingerprint=checked.fingerprint,
             member_did_key=did_key,
         )
         now = feeds.clock()
         if (
-            follower.view.resume_after() is None
+            view.resume_after() is None
             and now is not None
             and now < statement.expires_at
         ):
             follower.anchor(statement)
-        follower.view.admit(statement, now=now)
+        view.admit(statement, now=now, generation=generation)
     except StandingRefusal as refusal:
+        if (
+            refusal.reason is StandingRefusalReason.BAD_SIGNATURE
+            and not follower.pinned
+        ):
+            # The registry key may have changed: the background loop re-reads
+            # it at its bounded rate. This request does no registry I/O.
+            follower.request_key_refresh()
+            raise _unavailable("the registry key is being re-read") from None
         raise _statement_refusal(refusal) from None
-    return AdmittedStanding(checked, statement, follower)
+    return AdmittedStanding(checked, statement, view, generation)
 
 
 def qualified_utc_now() -> datetime:

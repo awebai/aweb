@@ -254,7 +254,10 @@ def test_fresh_statement_admits(registry, member_key):
         ),
         member_key,
     )
-    _view_at(registry).admit(statement, now=OBSERVED + timedelta(seconds=1))
+    view = _view_at(registry)
+    view.admit(
+        statement, generation=view.generation, now=OBSERVED + timedelta(seconds=1)
+    )
 
 
 def test_statement_admits_one_second_before_expiry_and_refuses_at_it(
@@ -269,8 +272,13 @@ def test_statement_admits_one_second_before_expiry_and_refuses_at_it(
     )
     deadline = OBSERVED + timedelta(minutes=30)
     view = _view_at(registry, observed=deadline - timedelta(seconds=10))
-    view.admit(statement, now=deadline - timedelta(seconds=1))
-    _refused(StandingRefusalReason.EXPIRED, lambda: view.admit(statement, now=deadline))
+    view.admit(
+        statement, generation=view.generation, now=deadline - timedelta(seconds=1)
+    )
+    _refused(
+        StandingRefusalReason.EXPIRED,
+        lambda: view.admit(statement, generation=view.generation, now=deadline),
+    )
 
 
 def test_idle_observation_admits_at_29_seconds_and_refuses_at_30(registry, member_key):
@@ -282,10 +290,14 @@ def test_idle_observation_admits_at_29_seconds_and_refuses_at_30(registry, membe
         member_key,
     )
     view = _view_at(registry)
-    view.admit(statement, now=OBSERVED + timedelta(seconds=29))
+    view.admit(
+        statement, generation=view.generation, now=OBSERVED + timedelta(seconds=29)
+    )
     _refused(
         StandingRefusalReason.STALE,
-        lambda: view.admit(statement, now=OBSERVED + timedelta(seconds=30)),
+        lambda: view.admit(
+            statement, generation=view.generation, now=OBSERVED + timedelta(seconds=30)
+        ),
     )
 
 
@@ -300,7 +312,9 @@ def test_idle_renewal_at_the_unchanged_cut_admits_again(registry, member_key):
     view = _view_at(registry)
     renewed = OBSERVED + timedelta(seconds=40)
     view.apply(registry.range(0, observed=renewed), now=renewed)
-    view.admit(statement, now=renewed + timedelta(seconds=1))
+    view.admit(
+        statement, generation=view.generation, now=renewed + timedelta(seconds=1)
+    )
 
 
 def test_observation_ahead_of_the_clock_refused(registry, member_key):
@@ -314,7 +328,9 @@ def test_observation_ahead_of_the_clock_refused(registry, member_key):
     view = _view_at(registry)
     _refused(
         StandingRefusalReason.STALE,
-        lambda: view.admit(statement, now=OBSERVED - timedelta(seconds=1)),
+        lambda: view.admit(
+            statement, generation=view.generation, now=OBSERVED - timedelta(seconds=1)
+        ),
     )
 
 
@@ -328,7 +344,8 @@ def test_unqualified_clock_refuses(registry, member_key):
     )
     view = _view_at(registry)
     _refused(
-        StandingRefusalReason.CLOCK_UNQUALIFIED, lambda: view.admit(statement, now=None)
+        StandingRefusalReason.CLOCK_UNQUALIFIED,
+        lambda: view.admit(statement, generation=view.generation, now=None),
     )
 
 
@@ -345,7 +362,10 @@ def test_page_ending_before_the_head_does_not_renew_freshness(registry, member_k
     registry.invalidate(registry.new_handle())
     later = OBSERVED + timedelta(seconds=5)
     view.apply(registry.range(0, observed=later, cut=1), now=later)
-    _refused(StandingRefusalReason.STALE, lambda: view.admit(statement, now=later))
+    _refused(
+        StandingRefusalReason.STALE,
+        lambda: view.admit(statement, generation=view.generation, now=later),
+    )
 
 
 # Row 85: an incomplete prefix, a statement ahead of the applied cut, resync.
@@ -361,7 +381,8 @@ def test_no_applied_prefix_refused(registry, member_key):
     )
     view = FeedView(issuer=registry.issuer, registry_key=registry.verify_key)
     _refused(
-        StandingRefusalReason.INCOMPLETE, lambda: view.admit(statement, now=OBSERVED)
+        StandingRefusalReason.INCOMPLETE,
+        lambda: view.admit(statement, generation=view.generation, now=OBSERVED),
     )
 
 
@@ -379,10 +400,13 @@ def test_gap_leaves_the_prefix_incomplete_until_resync(registry, member_key):
         ),
         member_key,
     )
-    _refused(StandingRefusalReason.INCOMPLETE, lambda: view.admit(statement, now=later))
+    _refused(
+        StandingRefusalReason.INCOMPLETE,
+        lambda: view.admit(statement, generation=view.generation, now=later),
+    )
     assert view.resume_after() == 1
     view.apply(registry.range(1, observed=later), now=later)
-    view.admit(statement, now=later)
+    view.admit(statement, generation=view.generation, now=later)
 
 
 def test_statement_ahead_of_the_applied_cut_refused_until_applied(registry, member_key):
@@ -395,10 +419,13 @@ def test_statement_ahead_of_the_applied_cut_refused_until_applied(registry, memb
         ),
         member_key,
     )
-    _refused(StandingRefusalReason.AHEAD, lambda: view.admit(statement, now=OBSERVED))
+    _refused(
+        StandingRefusalReason.AHEAD,
+        lambda: view.admit(statement, generation=view.generation, now=OBSERVED),
+    )
     later = OBSERVED + timedelta(seconds=5)
     view.apply(registry.range(0, observed=later), now=later)
-    view.admit(statement, now=later)
+    view.admit(statement, generation=view.generation, now=later)
 
 
 def test_range_that_is_not_an_extension_leaves_the_view_unchanged(registry, member_key):
@@ -445,7 +472,10 @@ def test_applied_deny_refuses_its_statement(registry, member_key):
     registry.invalidate(handle)
     later = OBSERVED + timedelta(seconds=5)
     view.apply(registry.range(0, observed=later), now=later)
-    _refused(StandingRefusalReason.DENIED, lambda: view.admit(statement, now=later))
+    _refused(
+        StandingRefusalReason.DENIED,
+        lambda: view.admit(statement, generation=view.generation, now=later),
+    )
 
 
 def test_deny_applied_before_its_statement_is_seen_still_refuses(registry, member_key):
@@ -457,7 +487,10 @@ def test_deny_applied_before_its_statement_is_seen_still_refuses(registry, membe
         registry.statement(cut=0, handle=handle, member_did_key=member_key),
         member_key,
     )
-    _refused(StandingRefusalReason.DENIED, lambda: view.admit(statement, now=OBSERVED))
+    _refused(
+        StandingRefusalReason.DENIED,
+        lambda: view.admit(statement, generation=view.generation, now=OBSERVED),
+    )
 
 
 def test_deny_is_retained_through_every_matching_statement_expiry(registry, member_key):
@@ -471,7 +504,10 @@ def test_deny_is_retained_through_every_matching_statement_expiry(registry, memb
     view = _view_at(registry)
     renewed = statement.expires_at - timedelta(seconds=5)
     view.apply(registry.range(1, observed=renewed), now=renewed)
-    _refused(StandingRefusalReason.DENIED, lambda: view.admit(statement, now=renewed))
+    _refused(
+        StandingRefusalReason.DENIED,
+        lambda: view.admit(statement, generation=view.generation, now=renewed),
+    )
 
 
 # The admission floor for a cold consumer (aweb-sot.md, "Local membership
@@ -492,10 +528,11 @@ def test_cold_consumer_admits_from_a_statement_floor(registry, member_key):
     view.begin_at_floor(statement.cut)
     assert view.resume_after() == 3
     _refused(
-        StandingRefusalReason.INCOMPLETE, lambda: view.admit(statement, now=OBSERVED)
+        StandingRefusalReason.INCOMPLETE,
+        lambda: view.admit(statement, generation=view.generation, now=OBSERVED),
     )
     view.apply(registry.range(3, observed=OBSERVED), now=OBSERVED)
-    view.admit(statement, now=OBSERVED)
+    view.admit(statement, generation=view.generation, now=OBSERVED)
 
 
 def test_statement_below_the_floor_refused(registry, member_key):
@@ -511,7 +548,10 @@ def test_statement_below_the_floor_refused(registry, member_key):
     view = FeedView(issuer=registry.issuer, registry_key=registry.verify_key)
     view.begin_at_floor(3)
     view.apply(registry.range(3, observed=OBSERVED), now=OBSERVED)
-    _refused(StandingRefusalReason.BELOW_FLOOR, lambda: view.admit(older, now=OBSERVED))
+    _refused(
+        StandingRefusalReason.BELOW_FLOOR,
+        lambda: view.admit(older, generation=view.generation, now=OBSERVED),
+    )
 
 
 def test_floor_never_moves_a_verified_prefix_backward(registry: Registry):
@@ -537,4 +577,75 @@ def test_deny_applied_without_a_known_time_is_retained(registry, member_key):
     view.apply(registry.range(0, observed=None, cut=1), now=None)
     renewed = OBSERVED + timedelta(minutes=35)
     view.apply(registry.range(1, observed=renewed), now=renewed)
-    _refused(StandingRefusalReason.DENIED, lambda: view.admit(statement, now=renewed))
+    _refused(
+        StandingRefusalReason.DENIED,
+        lambda: view.admit(statement, generation=view.generation, now=renewed),
+    )
+
+
+# Review return 1, item 1: a registry key change.
+
+
+def test_key_change_refuses_old_receipts_and_keeps_prefix_and_denies(
+    registry, member_key
+):
+    denied_handle, kept_handle = registry.new_handle(), registry.new_handle()
+    old = _verify(
+        registry,
+        registry.statement(cut=0, handle=kept_handle, member_did_key=member_key),
+        member_key,
+    )
+    view = _view_at(registry)
+    generation = view.generation
+    view.admit(old, now=OBSERVED, generation=generation)
+    registry.invalidate(denied_handle)
+    view.apply(registry.range(0, observed=OBSERVED), now=OBSERVED)
+
+    registry.key = SigningKey.generate()
+    view.rekey(registry.verify_key)
+    _refused(
+        StandingRefusalReason.OTHER_KEY,
+        lambda: view.admit(old, now=OBSERVED, generation=generation),
+    )
+    assert view.resume_after() == 1
+    fresh = _verify(
+        registry,
+        registry.statement(cut=1, handle=kept_handle, member_did_key=member_key),
+        member_key,
+    )
+    _refused(
+        StandingRefusalReason.STALE,
+        lambda: view.admit(fresh, now=OBSERVED, generation=view.generation),
+    )
+    renewed = OBSERVED + timedelta(seconds=5)
+    view.apply(registry.range(1, observed=renewed), now=renewed)
+    view.admit(fresh, now=renewed, generation=view.generation)
+    denied = _verify(
+        registry,
+        registry.statement(cut=1, handle=denied_handle, member_did_key=member_key),
+        member_key,
+    )
+    _refused(
+        StandingRefusalReason.DENIED,
+        lambda: view.admit(denied, now=renewed, generation=view.generation),
+    )
+
+
+# Review return 1, item 6: expiry costs what expires, not every live deny.
+
+
+def test_idle_renewal_beside_many_retained_denies_stays_cheap(registry):
+    import time as clock
+
+    for _ in range(100_000):
+        registry.handles.append(registry.new_handle())
+    view = _view_at(registry)
+    started = clock.monotonic()
+    for second in range(3_000):
+        moment = OBSERVED + timedelta(seconds=second)
+        view.apply(registry.range(registry.head, observed=moment), now=moment)
+    elapsed = clock.monotonic() - started
+    assert view.resume_after() == 100_000
+    assert elapsed < 6.0, (
+        f"3,000 idle renewals took {elapsed:.1f}s beside 100,000 denies"
+    )

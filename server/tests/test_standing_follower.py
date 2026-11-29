@@ -182,18 +182,26 @@ async def test_follower_anchors_on_a_statement_and_applies_a_real_removal(
             )
             follower.anchor(statement)
             await follower.sync_once()
-            follower.view.admit(statement, now=_qualified_now())
+            follower.view.admit(
+                statement, now=_qualified_now(), generation=follower.view.generation
+            )
             assert f"/v1/revocation-feed?after={statement.cut}" in reads
 
             await registry.remove(certificate_id)
             await follower.sync_once()
             with pytest.raises(StandingRefusal) as refused:
-                follower.view.admit(statement, now=_qualified_now())
+                follower.view.admit(
+                    statement,
+                    now=_qualified_now(),
+                    generation=follower.view.generation,
+                )
             assert refused.value.reason is StandingRefusalReason.DENIED
 
 
 @pytest.mark.asyncio
-async def test_follower_rereads_a_changed_key_and_starts_cold(privacy_app, signer_seed):
+async def test_follower_rekeys_keeping_its_prefix_and_refuses_old_receipts(
+    privacy_app, signer_seed
+):
     env = privacy_app
     env.registry_app.state.standing_signer = StandingSigner(
         ISSUER, signer_seed, did_key_from_signing_key(signer_seed)
@@ -207,20 +215,20 @@ async def test_follower_rereads_a_changed_key_and_starts_cold(privacy_app, signe
                 issuer=ISSUER, http=http, clock=_qualified_now, key_retry=timedelta(0)
             )
             await follower.sync_once()
-            old_key = follower.registry_key
+            old_key, old_generation = follower.view.key_generation()
             raw = _statement(
                 signer_seed, cut=await registry.head(), handle=handle, member=member
             )
-            follower.anchor(
-                verify_statement(
-                    raw,
-                    issuer=ISSUER,
-                    registry_key=old_key,
-                    certificate_fingerprint="c" * 64,
-                    member_did_key=member,
-                )
+            statement = verify_statement(
+                raw,
+                issuer=ISSUER,
+                registry_key=old_key,
+                certificate_fingerprint="c" * 64,
+                member_did_key=member,
             )
+            follower.anchor(statement)
             await follower.sync_once()
+            applied = follower.view.resume_after()
 
             new_seed, _ = generate_keypair()
             env.registry_app.state.standing_signer = StandingSigner(
@@ -228,7 +236,49 @@ async def test_follower_rereads_a_changed_key_and_starts_cold(privacy_app, signe
             )
             await follower.sync_once()
             assert follower.registry_key != old_key
-            assert follower.view.resume_after() is None
+            assert follower.view.resume_after() == applied
+            with pytest.raises(StandingRefusal) as refused:
+                follower.view.admit(
+                    statement, now=_qualified_now(), generation=old_generation
+                )
+            assert refused.value.reason is StandingRefusalReason.OTHER_KEY
+            await follower.sync_once()
+            renewed = verify_statement(
+                _statement(new_seed, cut=applied, handle=handle, member=member),
+                issuer=ISSUER,
+                registry_key=follower.registry_key,
+                certificate_fingerprint="c" * 64,
+                member_did_key=member,
+            )
+            follower.view.admit(
+                renewed, now=_qualified_now(), generation=follower.view.generation
+            )
+
+
+@pytest.mark.asyncio
+async def test_a_cold_follower_learns_a_new_key_when_a_request_signals_it(
+    privacy_app, signer_seed
+):
+    env = privacy_app
+    env.registry_app.state.standing_signer = StandingSigner(
+        ISSUER, signer_seed, did_key_from_signing_key(signer_seed)
+    )
+    reads: list[str] = []
+    async with aclosing(_feed_client(env, reads)) as http:
+        follower = FeedFollower(
+            issuer=ISSUER, http=http, clock=_qualified_now, key_retry=timedelta(0)
+        )
+        await follower.sync_once()
+        old_key = follower.registry_key
+        new_seed, _ = generate_keypair()
+        env.registry_app.state.standing_signer = StandingSigner(
+            ISSUER, new_seed, did_key_from_signing_key(new_seed)
+        )
+        await follower.sync_once()
+        assert follower.registry_key == old_key
+        follower.request_key_refresh()
+        await follower.sync_once()
+        assert follower.registry_key == bytes(SigningKey(new_seed).verify_key)
 
 
 @pytest.mark.asyncio

@@ -16,7 +16,7 @@ from fastapi import HTTPException
 from test_member_standing import OBSERVED, Registry
 from test_messages_http import _encode_certificate, _make_certificate, _make_keypair
 
-from aweb.member_standing import FeedFollower
+from aweb.member_standing import FeedFollower, FeedView
 from aweb.standing_admission import StandingFeeds, admit_member_standing
 
 
@@ -277,3 +277,50 @@ async def test_a_stream_ends_once_its_admitted_standing_no_longer_holds(
     assert standing_stream_terminal_reason(request) is None
     clock.now = OBSERVED + timedelta(seconds=30)
     assert standing_stream_terminal_reason(request) == "team_membership_not_current"
+
+
+@pytest.mark.asyncio
+async def test_a_receipt_from_before_a_key_change_refuses_on_recheck(
+    feeds, registry, clock
+):
+    from nacl.signing import SigningKey
+
+    from aweb.standing_admission import recheck_member_standing
+
+    member = Member(registry)
+    admitted = await _admit(feeds, member)
+    feeds.follower(registry.issuer).view.rekey(bytes(SigningKey.generate().verify_key))
+    with pytest.raises(HTTPException) as refused:
+        recheck_member_standing(feeds, admitted)
+    assert (refused.value.status_code, refused.value.detail["code"]) == (
+        401,
+        "standing_invalid",
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_unpinned_bad_signature_signals_a_key_reread(registry, clock):
+    member = Member(registry)
+    feeds = StandingFeeds(clock=clock)
+    follower = FeedFollower(issuer=registry.issuer, http=None, clock=clock)
+    follower.registry_key = Registry().verify_key
+    follower.view = FeedView(issuer=registry.issuer, registry_key=follower.registry_key)
+    feeds.add(follower)
+    refusal = await _refusal(_admit(feeds, member))
+    assert (refusal.status_code, refusal.detail["code"]) == (
+        503,
+        "standing_unavailable",
+    )
+    assert follower._key_refresh_requested
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_bad_signature_is_invalid(registry, clock):
+    member = Member(registry)
+    feeds = StandingFeeds(clock=clock)
+    follower = FeedFollower(
+        issuer=registry.issuer, http=None, clock=clock, pinned_key=Registry().verify_key
+    )
+    feeds.add(follower)
+    refusal = await _refusal(_admit(feeds, member))
+    assert (refusal.status_code, refusal.detail["code"]) == (401, "standing_invalid")

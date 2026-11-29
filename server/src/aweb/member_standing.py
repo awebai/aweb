@@ -18,6 +18,7 @@ import asyncio
 import base64
 import binascii
 import enum
+import heapq
 import logging
 import re
 import threading
@@ -67,6 +68,7 @@ class StandingRefusalReason(enum.Enum):
     AHEAD = "ahead"
     CLOCK_UNQUALIFIED = "clock_unqualified"
     BAD_RANGE = "bad_range"
+    OTHER_KEY = "other_key"
 
 
 class StandingRefusal(Exception):
@@ -206,6 +208,26 @@ class FeedView:
         self._observed_cut: int | None = None
         self._observed_at: datetime | None = None
         self._denies: dict[str, datetime] = {}
+        # (retain_until, handle) in deadline order; stale entries are skipped.
+        self._expiry: list[tuple[datetime, str]] = []
+        self.generation = 0
+
+    def key_generation(self) -> tuple[bytes, int]:
+        """The current verification key and its generation, read together."""
+        with self._lock:
+            return self.registry_key, self.generation
+
+    def rekey(self, registry_key: bytes) -> None:
+        """Verify from now on under a new registry key.
+
+        The verified prefix, floor and denies stay. Receipts verified under an
+        earlier key refuse, and admission waits for a fresh head observation
+        signed under the new key.
+        """
+        with self._lock:
+            self.registry_key = registry_key
+            self.generation += 1
+            self._observed_cut = self._observed_at = None
 
     def resume_after(self) -> int | None:
         """The position the next range read starts after, or None when cold."""
@@ -228,9 +250,9 @@ class FeedView:
                 StandingRefusalReason.BAD_RANGE, "feed range is not an object"
             )
         try:
-            claims = _verify_signed(
-                signed, _RANGE_CLAIMS, RANGE_PURPOSE, self.registry_key
-            )
+            with self._lock:
+                registry_key, generation = self.registry_key, self.generation
+            claims = _verify_signed(signed, _RANGE_CLAIMS, RANGE_PURPOSE, registry_key)
             after, cut = _position(claims["after"]), _position(claims["cut"])
             handles = claims["handles"]
             if (
@@ -258,6 +280,8 @@ class FeedView:
             )
 
         with self._lock:
+            if generation != self.generation:
+                return
             applied = 0 if self._applied is None else self._applied
             if after > applied:
                 # A gap: keep the prefix and denies, and refuse until replayed.
@@ -280,19 +304,19 @@ class FeedView:
                 else _RETAIN_WITHOUT_BOUND
             )
             for handle in handles:
-                self._denies[handle] = max(
-                    self._denies.get(handle, retain_until), retain_until
-                )
+                until = max(self._denies.get(handle, retain_until), retain_until)
+                self._denies[handle] = until
+                if until is not _RETAIN_WITHOUT_BOUND:
+                    heapq.heappush(self._expiry, (until, handle))
             self._applied = cut
             if observed_at is not None:
                 self._complete = True
                 self._observe(cut, observed_at)
             if now is not None:
-                self._denies = {
-                    handle: until
-                    for handle, until in self._denies.items()
-                    if until > now
-                }
+                while self._expiry and self._expiry[0][0] <= now:
+                    until, handle = heapq.heappop(self._expiry)
+                    if self._denies.get(handle) == until:
+                        del self._denies[handle]
 
     def _observe(self, cut: int, observed_at: datetime) -> None:
         if (
@@ -303,8 +327,10 @@ class FeedView:
             return
         self._observed_cut, self._observed_at = cut, observed_at
 
-    def admit(self, statement: Statement, *, now: datetime | None) -> None:
-        """Admit a verified statement for a new ordinary effect, or refuse."""
+    def admit(
+        self, statement: Statement, *, now: datetime | None, generation: int
+    ) -> None:
+        """Admit a statement verified under key `generation`, or refuse."""
         if now is None:
             raise _refuse(
                 StandingRefusalReason.CLOCK_UNQUALIFIED,
@@ -314,6 +340,12 @@ class FeedView:
             floor, applied, complete = self._floor, self._applied, self._complete
             observed_cut, observed_at = self._observed_cut, self._observed_at
             denied_until = self._denies.get(statement.handle)
+            current_generation = self.generation
+        if generation != current_generation:
+            raise _refuse(
+                StandingRefusalReason.OTHER_KEY,
+                "standing was verified under an earlier registry key",
+            )
         if statement.issuer != self.issuer:
             raise _refuse(
                 StandingRefusalReason.OTHER_ISSUER, "standing names another registry"
@@ -373,6 +405,7 @@ class FeedFollower:
         self._pinned = pinned_key is not None
         self._key_retry = key_retry
         self._key_read_at: float | None = None
+        self._key_refresh_requested = False
         self.registry_key: bytes | None = pinned_key
         self.view: FeedView | None = (
             FeedView(issuer=issuer, registry_key=pinned_key) if pinned_key else None
@@ -399,7 +432,19 @@ class FeedFollower:
         key = await self._read_key()
         if key != self.registry_key:
             self.registry_key = key
-            self.view = FeedView(issuer=self.issuer, registry_key=key)
+            if self.view is None:
+                self.view = FeedView(issuer=self.issuer, registry_key=key)
+            else:
+                self.view.rekey(key)
+
+    @property
+    def pinned(self) -> bool:
+        return self._pinned
+
+    def request_key_refresh(self) -> None:
+        """Ask the background loop to re-read an unpinned key; no I/O here."""
+        if not self._pinned:
+            self._key_refresh_requested = True
 
     def anchor(self, statement: Statement) -> None:
         """Start a cold view at a verified, unexpired statement's cut."""
@@ -408,7 +453,8 @@ class FeedFollower:
 
     async def sync_once(self) -> None:
         """Read and apply ranges from the applied position through the head."""
-        await self._discover_key()
+        refresh, self._key_refresh_requested = self._key_refresh_requested, False
+        await self._discover_key(after_failure=refresh)
         view = self.view
         if view is None:
             return
