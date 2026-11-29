@@ -53,3 +53,24 @@ async def test_one_process_reconciles_presence_per_interval(scale_app):
     )
     reconciled = [result.presence for result in results if result.presence is not None]
     assert len(reconciled) == 1, reconciled
+
+
+@pytest.mark.asyncio
+async def test_an_on_time_tick_reconciles_presence_again(scale_app):
+    """A fixed-rate scheduler's next tick, on time or a little early, still reconciles."""
+    env = scale_app
+    await _admit_idle_teams(env, 1, domain=f"presence-{uuid4().hex[:12]}.test")
+    interval = 2.0
+
+    async def tick():
+        return await run_native_maintenance(
+            db_infra=env.infra,
+            redis=env.redis,
+            registry_client=env.app.state.awid_registry_client,
+            on_mutation=None,
+            interval_seconds=interval,
+        )
+
+    assert (await tick()).presence is not None
+    await asyncio.sleep(interval * 0.95)
+    assert (await tick()).presence is not None
