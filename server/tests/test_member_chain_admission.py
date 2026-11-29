@@ -377,3 +377,169 @@ async def test_a_direct_writer_call_defaults_to_the_chain(privacy_app):
         )
     assert getattr(refused.value, "code", None) == "member_chain_required"
     assert (await member_rows(privacy_app, team_id))["agents"] == 0
+
+
+def test_the_embedding_paths_never_take_implicit_local():
+    import asyncio
+
+    for proof in ("generation", "controller_import"):
+        with pytest.raises(ValueError, match="verified member chain"):
+            asyncio.run(
+                connect_agent(
+                    db=None,
+                    hostname="",
+                    workspace_path="",
+                    repo_origin="",
+                    role="",
+                    human_name="",
+                    agent_type="agent",
+                    admission=MemberAdmission.IMPLICIT_LOCAL,
+                    **{proof: object()},
+                )
+            )
+
+
+async def _admitted_member(env, monkeypatch, writer, domain):
+    """Connect a new member with a valid root chain; return what it presents."""
+    team_sk, _, team_did_key = _make_keypair()
+    agent_sk, _, agent_did_key = _make_keypair()
+    team_id = f"backend-{uuid4().hex[:8]}:acme.com"
+    await _register_controller(env, team_did_key, team_id)
+    chain = encode_id_chain_header(root_agent_chain(domain, agent_did_key))
+
+    def certificate(certificate_id):
+        return _encode_certificate(
+            _make_certificate(
+                team_sk,
+                team_did_key,
+                agent_did_key,
+                team_id=team_id,
+                alias="alice",
+                identity_scope="local",
+                certificate_id=certificate_id,
+            )
+        )
+
+    def headers(certificate_id, body=b""):
+        signed = _signed_request(agent_sk, agent_did_key, team_id, body)
+        signed["X-AWID-Team-Certificate"] = certificate(certificate_id)
+        signed["X-AWID-ID-Chain"] = chain
+        signed["Content-Type"] = "application/json"
+        return signed
+
+    response = await env.client.post(
+        "/v1/connect", content=BODY, headers=headers("cert-first", BODY)
+    )
+    assert response.status_code == 200, response.text
+    return team_id, agent_did_key, headers
+
+
+async def _accepted_certificate(env, team_id, did_key):
+    return await env.db.fetch_val(
+        "SELECT certificate_id FROM {{tables.agents}} WHERE team_id = $1 AND did_key = $2",
+        team_id,
+        did_key,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_changed_certificate_needs_live_chain_evidence(hosted_app, monkeypatch):
+    env = hosted_app
+    async with chain_registry(env, monkeypatch) as (writer, domain):
+        team_id, did_key, headers = await _admitted_member(
+            env, monkeypatch, writer, domain
+        )
+        accepted = await env.client.get("/v1/agents", headers=headers("cert-second"))
+        assert accepted.status_code == 200, accepted.text
+        assert await _accepted_certificate(env, team_id, did_key) == "cert-second"
+
+        async def evidence_unavailable(self, *args, **kwargs):
+            raise RuntimeError("registry unreachable")
+
+        monkeypatch.setattr(
+            CachedRegistryClient, "id_chain_evidence", evidence_unavailable
+        )
+        refused = await env.client.get("/v1/agents", headers=headers("cert-third"))
+    assert refused.status_code == 503, refused.text
+    assert await _accepted_certificate(env, team_id, did_key) == "cert-second"
+
+
+@pytest.mark.asyncio
+async def test_evidence_that_ages_out_during_a_lock_wait_is_not_admitted(
+    hosted_app, monkeypatch
+):
+    import asyncio
+
+    import aweb.member_admission as member_admission
+
+    env = hosted_app
+    async with chain_registry(env, monkeypatch) as (writer, domain):
+        team_id, did_key, headers = await _admitted_member(
+            env, monkeypatch, writer, domain
+        )
+        async with env.db.transaction() as holder:
+            await holder.execute(
+                "SELECT 1 FROM {{tables.agents}} WHERE team_id = $1 AND did_key = $2 FOR UPDATE",
+                team_id,
+                did_key,
+            )
+            reconnect = asyncio.create_task(
+                env.client.post(
+                    "/v1/connect", content=BODY, headers=headers("cert-second", BODY)
+                )
+            )
+            await asyncio.sleep(0.5)
+            assert not reconnect.done()
+            real = member_admission.monotonic
+            monkeypatch.setattr(member_admission, "monotonic", lambda: real() + 61)
+        response = await reconnect
+    assert response.status_code == 503, response.text
+    assert response.json()["detail"] == "member_chain_unavailable"
+    assert await _accepted_certificate(env, team_id, did_key) == "cert-first"
+
+
+@pytest.mark.asyncio
+async def test_a_global_member_without_live_evidence_is_not_admitted(
+    hosted_app, monkeypatch
+):
+    from awid.signing import canonical_json_bytes, sign_message
+    from datetime import datetime, timezone
+
+    env = hosted_app
+    team_sk, _, team_did_key = _make_keypair()
+    team_id = f"backend-{uuid4().hex[:8]}:acme.com"
+    seed = bytes.fromhex(ALICE["seed_hex"])
+    async with chain_registry(env, monkeypatch) as (writer, domain):
+        chain = await person_agent_chain(writer, domain, _make_keypair()[2])
+        await _register_controller(env, team_did_key, team_id)
+        certificate = {
+            "version": 1,
+            "certificate_id": f"cert-{uuid4().hex}",
+            "team_id": team_id,
+            "team_did_key": team_did_key,
+            "member_did_key": ALICE["did_key"],
+            "member_did_aw": ALICE["did_aw"],
+            "member_address": "",
+            "alias": "alice",
+            "identity_scope": "global",
+            "issued_at": datetime.now(timezone.utc).isoformat(),
+        }
+        certificate["signature"] = sign_message(
+            team_sk, canonical_json_bytes(certificate)
+        )
+
+        async def evidence_unavailable(self, *args, **kwargs):
+            raise RuntimeError("registry unreachable")
+
+        monkeypatch.setattr(
+            CachedRegistryClient, "id_chain_evidence", evidence_unavailable
+        )
+        signed = _signed_request(seed, ALICE["did_key"], team_id, BODY)
+        signed["X-AWID-Team-Certificate"] = _encode_certificate(certificate)
+        signed["X-AWID-ID-Chain"] = encode_id_chain_header(
+            {"v": 1, "type": "aweb.id-chain", "certificates": chain["certificates"][:1]}
+        )
+        signed["Content-Type"] = "application/json"
+        response = await env.client.post("/v1/connect", content=BODY, headers=signed)
+    assert response.status_code == 503, response.text
+    assert await member_rows(env, team_id) == {"teams": 0, "agents": 0, "workspaces": 0}

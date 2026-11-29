@@ -11,7 +11,7 @@ call is held to the same rule as an HTTP request.
 from __future__ import annotations
 
 import logging
-import time
+from time import monotonic
 from enum import StrEnum
 from types import MappingProxyType
 from typing import NoReturn
@@ -100,7 +100,7 @@ def _elapsed_age(observation: IdentityKindObservation) -> float | None:
     """Source age at acquisition plus the time this process has held it."""
     if observation.captured_at is None:
         return None
-    held = time.monotonic() - observation.captured_at
+    held = monotonic() - observation.captured_at
     return (observation.evidence_age_seconds or 0.0) + held
 
 
@@ -118,5 +118,5 @@ def unavailable_observation(did_key: str, did_aw: str) -> IdentityKindObservatio
         did_aw or "",
         MappingProxyType(unverified_kind("evidence_unavailable")),
         None,
-        time.monotonic(),
+        monotonic(),
     )
