@@ -1,4 +1,4 @@
-"""Alias name prefixes on rows written before migration 062 stored them.
+"""Alias name prefixes on rows written before migration 063 stored them.
 
 A live alias without its stored name_prefix makes its team's suggestion
 unavailable, never free, until `aweb backfill-alias-prefixes` keys it with the
@@ -28,7 +28,7 @@ async def test_suggest_alias_prefix_refuses_while_a_live_alias_is_unkeyed(
     await _only_alice(env)
     # A row written without its stored prefix: its prefix is unknown, so no
     # candidate may be shown free until the backfill keys it.
-    # unreachable-state: pre-062 agent alias without its stored name_prefix (migration 062)
+    # unreachable-state: pre-063 agent alias without its stored name_prefix (migration 063)
     await env.db.execute(
         "INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, inbound_mode)"
         " VALUES ($1, $2, 'did:key:zunkeyed', 'Bob-unkeyed', 'open')",
@@ -56,7 +56,7 @@ async def test_alias_prefix_backfill_resumes_and_keeps_concurrent_writes(
     env = privacy_app
     await _only_alice(env)
     for n in range(3):
-        # unreachable-state: pre-062 agent alias without its stored name_prefix (migration 062)
+        # unreachable-state: pre-063 agent alias without its stored name_prefix (migration 063)
         await env.db.execute(
             "INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, inbound_mode)"
             " VALUES ($1, $2, $3, $4, 'open')",

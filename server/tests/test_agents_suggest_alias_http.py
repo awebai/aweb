@@ -331,7 +331,7 @@ async def test_suggest_alias_prefix_visits_a_fixed_number_of_rows_past_one_held_
 async def _held_prefix_plan_rows(conn, rows):
     """Rows the exact suggestion statement visits over one heavily held prefix.
 
-    Disposable relations with migration 062's column and indexes, holding
+    Disposable relations with migration 063's column and indexes, holding
     `rows` live aliases that all hold bob. A plan control, not a product
     write: only the distribution matters, and a world this size cannot be
     built through connect inside a test.
@@ -399,7 +399,7 @@ async def test_suggestion_plan_stops_at_the_first_match_of_a_held_prefix(
 
 
 def _unkeyed_index_sql(table, key):
-    """The agents indexes migration 062 creates, built on a disposable table."""
+    """The agents indexes migration 063 creates, built on a disposable table."""
     del key  # The indexes name their own columns.
     migration = next(
         (Path(aweb.__file__).parent / "migrations" / "aweb").glob(
@@ -420,11 +420,28 @@ def _unkeyed_index_sql(table, key):
     ]
 
 
-async def _late_batch_rows(conn, keyed, *, unkeyed=5):
-    """Rows the exact backfill batch read visits after `keyed` rows were keyed.
+def _plan_buffers(plan):
+    """Buffer pages the whole plan touched, shared and local, hit or read."""
+    top = plan[0]["Plan"]
+    return sum(
+        top.get(field, 0)
+        for field in (
+            "Shared Hit Blocks",
+            "Shared Read Blocks",
+            "Local Hit Blocks",
+            "Local Read Blocks",
+        )
+    )
 
-    A disposable relation shaped like agents, with migration 062's indexes;
-    the unkeyed rows sort last, so a read that walks keyed rows visits them all.
+
+async def _late_batch_buffers(conn, processed, *, unkeyed=5):
+    """Buffer work of the backfill's next batch read after `processed` rows.
+
+    A disposable relation shaped like agents with migration 063's indexes.
+    Every row starts unkeyed, as rows written before 063 do; the first
+    `processed` are then keyed and committed, as earlier batches leave them,
+    with no vacuum. Their old entries stay in the unkeyed index until vacuum,
+    so a read that starts from the beginning of it touches every one.
     """
     await conn.execute("DROP TABLE IF EXISTS ctl_backfill")
     await conn.execute(
@@ -435,37 +452,44 @@ async def _late_batch_rows(conn, keyed, *, unkeyed=5):
     for statement in _unkeyed_index_sql("ctl_backfill", "agent_id"):
         await conn.execute(statement)  # nonliteral-call: migration DDL, temp table
     await conn.execute(
-        "INSERT INTO ctl_backfill (agent_id, team_id, alias, name_prefix)"
+        "INSERT INTO ctl_backfill (agent_id, team_id, alias, deleted_at)"
         " SELECT ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,"
-        " 't', 'm-' || n, 'm' FROM generate_series(1, $1::int) n",
-        keyed,
+        " 't', 'm-' || n, CASE WHEN n % 7 = 0 THEN NOW() END"
+        " FROM generate_series(1, $1::int) n",
+        processed + unkeyed,
     )
     await conn.execute(
-        "INSERT INTO ctl_backfill (agent_id, team_id, alias, deleted_at)"
-        " SELECT ('ffffffff-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,"
-        " 't', 'Late-' || n, CASE WHEN n % 2 = 0 THEN NOW() END"
-        " FROM generate_series(1, $1::int) n",
-        unkeyed,
+        "UPDATE ctl_backfill SET name_prefix = 'm' WHERE agent_id <="
+        " ('00000000-0000-4000-8000-' || lpad($1::int::text, 12, '0'))::uuid",
+        processed,
     )
     await conn.execute("ANALYZE ctl_backfill")
-    query = unkeyed_batch_sql("agents", "agent_id").replace(
-        "{{tables.agents}}", "ctl_backfill"
+    last_processed = f"00000000-0000-4000-8000-{processed:012d}"
+    query = (
+        unkeyed_batch_sql("agents", "agent_id", after=True)
+        .replace("{{tables.agents}}", "ctl_backfill")
+        .replace("$1", "500")
+        .replace("$2", f"'{last_processed}'::uuid")
     )
-    explain = "EXPLAIN (ANALYZE, FORMAT JSON) " + query.replace("$1", "500")
+    explain = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query
     plan = await conn.fetchval(explain)  # nonliteral-call: batch read, temp table
     parsed = json.loads(plan) if isinstance(plan, str) else plan
-    return _visited_rows(parsed, ("ctl_backfill",))
+    return parsed[0]["Plan"]["Actual Rows"], _plan_buffers(parsed)
 
 
 @pytest.mark.asyncio
-async def test_alias_prefix_backfill_late_batch_reads_only_unkeyed_rows(privacy_app):
+async def test_alias_prefix_backfill_late_batch_work_does_not_grow_before_vacuum(
+    privacy_app,
+):
     env = privacy_app
     async with env.db.acquire() as conn:
-        small = await _late_batch_rows(conn, 2_000)
-        large = await _late_batch_rows(conn, 20_000)
-    # Five unkeyed rows, one of them deleted-and-kept, after 2,000 or 20,000
-    # keyed ones: the batch reads the five, whatever came before.
-    assert small == large == 5, (small, large)
+        small = await _late_batch_buffers(conn, 2_000)
+        large = await _late_batch_buffers(conn, 20_000)
+    # The batch after 2,000 or 20,000 processed rows returns the five still
+    # unkeyed, deleted ones included, and touches a few pages either way.
+    assert small[0] == large[0] == 5, (small, large)
+    assert large[1] <= small[1] + 2, (small, large)
+    assert large[1] < 20, (small, large)
 
 
 @pytest.mark.asyncio

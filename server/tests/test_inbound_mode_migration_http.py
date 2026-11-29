@@ -17,7 +17,7 @@ from test_messages_http import _signed_identity_headers
 from tests.product_migration_support import stage_aweb_upgrade
 
 MIGRATION = "056_inbound_mode_default.sql"
-NAME_PREFIX_MIGRATION = "062_alias_name_prefix.sql"
+NAME_PREFIX_MIGRATION = "063_alias_name_prefix.sql"
 
 
 @pytest.mark.asyncio

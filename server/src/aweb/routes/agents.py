@@ -340,7 +340,7 @@ async def suggest_alias_prefix(
 
 
 # A candidate is held when a live agent or workspace alias has it as its
-# extract_name_prefix, which the writer stores as name_prefix (migration 062).
+# extract_name_prefix, which the writer stores as name_prefix (migration 063).
 # One statement, so one snapshot, answers both whether the team has a live row
 # without that key and which candidates are free: an unkeyed row can never make
 # a prefix look free. Each candidate reads the first stored prefix at or after
