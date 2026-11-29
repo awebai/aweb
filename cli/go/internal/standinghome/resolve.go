@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -27,8 +28,9 @@ const (
 	// CreateAttemptFile binds a pending create's key and issuer for retry.
 	CreateAttemptFile = "create.json"
 
-	markerType    = "aweb-standing-home"
-	markerVersion = 1
+	markerType     = "aweb-standing-home"
+	markerVersion  = 1
+	maxMarkerBytes = 1024
 )
 
 // entries are the only names a standing home holds (B9 §3.1). Anything else
@@ -227,7 +229,7 @@ func WriteMarker(root string) error {
 }
 
 func hasValidMarker(root string) bool {
-	data, err := os.ReadFile(filepath.Join(root, MarkerFile))
+	data, err := readMarker(filepath.Join(root, MarkerFile))
 	if err != nil {
 		return false
 	}
@@ -236,6 +238,32 @@ func hasValidMarker(root string) bool {
 		return false
 	}
 	return m.Type == markerType && m.Version == markerVersion
+}
+
+// readMarker reads the marker only as a regular file that is not a link, and
+// checks that the file it opened is the one it inspected. A special file is
+// never opened, so a FIFO cannot block the read.
+func readMarker(path string) ([]byte, error) {
+	before, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", filepath.ToSlash(path))
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(before, opened) {
+		return nil, fmt.Errorf("%s changed while it was read", filepath.ToSlash(path))
+	}
+	return io.ReadAll(io.LimitReader(file, maxMarkerBytes))
 }
 
 func readNames(root string) ([]string, error) {
