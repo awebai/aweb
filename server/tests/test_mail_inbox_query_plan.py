@@ -19,6 +19,9 @@ from test_dashboard_privacy import TEAM, privacy_stack
 SIZES = (100_000, 1_000_000)
 LIGHT_DIRECT, LIGHT_THREADS, LIGHT_THREAD_MAIL = 900, 20, 5
 HEAVY_DIRECT = 33_000
+# Other agents' threads are longer so 1M messages fit the local runner's
+# 1 GiB database; thread length does not change a reader's plan.
+OTHERS_PER_THREAD = 10
 # Legacy mail is a fixed historical set: no current send writes it.
 LEGACY = 100
 # Bodies are narrow: the plans under test read the reader's rows, and width
@@ -54,28 +57,33 @@ def _buffers(plan):
     return plan.get("Shared Hit Blocks", 0) + plan.get("Shared Read Blocks", 0)
 
 
-def _conversation_id_sql(tag):
-    return f"md5({tag}::text || (n / 3)::text)::uuid"
+def _conversation_id_sql(tag, per_thread):
+    return f"md5({tag}::text || (n / {per_thread})::text)::uuid"
 
 
-def _recipient_sql(recipient, tag):
-    return f"COALESCE({recipient}::text, 'did:aw:other-' || {tag}::text || (n / 3))"
+def _recipient_sql(recipient, tag, per_thread):
+    return (
+        f"COALESCE({recipient}::text, "
+        f"'did:aw:other-' || {tag}::text || (n / {per_thread}))"
+    )
 
 
-def _sender_sql(sender):
-    return f"COALESCE({sender}::text, 'did:aw:sender-' || ((n / 3) % 997))"
+def _sender_sql(sender, per_thread):
+    return f"COALESCE({sender}::text, 'did:aw:sender-' || ((n / {per_thread}) % 997))"
 
 
-async def _seed_thread_mail(db, *, tag, first, count, recipient=None, sender=None):
-    """Conversation mail, three messages per thread, as current sends store it.
+async def _seed_thread_mail(
+    db, *, tag, first, count, recipient=None, sender=None, per_thread=3
+):
+    """Conversation mail, per_thread messages per thread, as current sends store it.
 
     recipient and sender default to a distinct other agent per thread, so the
     rows belong to other agents' mail. Parameters: $1 tag, $2 recipient,
     $3 sender, $4 and $5 the message numbers; the thread rows omit $2.
     """
-    conversation = _conversation_id_sql("$1")
-    recipient_sql = _recipient_sql("$2", "$1")
-    sender_sql = _sender_sql("$3")
+    conversation = _conversation_id_sql("$1", per_thread)
+    recipient_sql = _recipient_sql("$2", "$1", per_thread)
+    sender_sql = _sender_sql("$3", per_thread)
     series = "generate_series($4::integer, $5::integer) n"
     for start in range(first, first + count, CHUNK):
         end = min(start + CHUNK, first + count) - 1
@@ -85,7 +93,7 @@ async def _seed_thread_mail(db, *, tag, first, count, recipient=None, sender=Non
             f"""
             INSERT INTO {{{{tables.conversations}}}}
                 (conversation_id, conversation_type, created_by_did)
-            SELECT DISTINCT {conversation}, 'mail', {_sender_sql("$2")}
+            SELECT DISTINCT {conversation}, 'mail', {_sender_sql("$2", per_thread)}
             FROM generate_series($3::integer, $4::integer) n
             ON CONFLICT DO NOTHING
             """,
@@ -337,7 +345,11 @@ async def test_inbox_reads_use_reader_indexes_and_flat_buffers(
             problems = []
             for size in SIZES:
                 await _seed_thread_mail(
-                    db, tag="others", first=seeded + 1, count=size - seeded
+                    db,
+                    tag="others",
+                    first=seeded + 1,
+                    count=size - seeded,
+                    per_thread=OTHERS_PER_THREAD,
                 )
                 seeded = size
                 await db.execute("ANALYZE {{tables.messages}}")
