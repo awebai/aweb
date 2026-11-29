@@ -1,0 +1,217 @@
+"""Member statements acquired through the existing signed certificate fetch."""
+
+import asyncio
+import base64
+import hashlib
+import json
+from datetime import timedelta
+
+import pytest
+
+from conftest import controller_keypair, send_controller_request
+from rotation_race_harness import _blocked_backend
+from test_attestation_record_routes import BASE, register_certificate
+from test_controller_request_v2_http import certificate_body
+from test_standing_feed_ranges import _ISSUER, _OBSERVATION
+from test_standing_feed_ranges import feed_signing_config as feed_signing_config
+from test_standing_feed_transactions import (
+    _APPEND_LOCK,
+    _install_append_pause,
+    _revoke,
+    _standing_handle,
+)
+
+
+async def _registered_member(env):
+    member = controller_keypair()
+    cert = certificate_body(env, member=member)
+    registered = await send_controller_request(
+        env,
+        "POST",
+        f"{BASE}/certificates",
+        {
+            "domain": "local",
+            "operation": "register_certificate",
+            "team_name": "base",
+            "certificate_id": cert["certificate_id"],
+        },
+        cert,
+        signer=env.team,
+    )
+    assert registered.status_code == 200, registered.text
+    return cert, member
+
+
+async def _fetch(env, cert, signer):
+    return await send_controller_request(
+        env,
+        "GET",
+        f"{BASE}/certificates/{cert['certificate_id']}",
+        {"domain": "local", "operation": "read_team", "name": "base"},
+        signer=signer,
+    )
+
+
+async def _rotate(env, key):
+    result = await send_controller_request(
+        env,
+        "POST",
+        f"{BASE}/rotate",
+        {
+            "domain": "local",
+            "operation": "rotate_team_key",
+            "name": "base",
+            "new_team_did_key": key,
+        },
+        {"new_team_did_key": key},
+    )
+    assert result.status_code == 200, result.text
+
+
+def _canonical(value):
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode()
+
+
+def _base64url(raw):
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _assert_statement(response, cert, key, handle, *, cut):
+    assert response.status_code == 200, response.text
+    assert "standing" in response.json(), response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["certificate"] == cert["certificate"]
+    statement = response.json()["standing"]
+    claims = dict(statement)
+    encoded_signature = claims.pop("signature")
+    signature = base64.urlsafe_b64decode(encoded_signature + "==")
+    assert len(signature) == 64 and encoded_signature == _base64url(signature)
+    key.verify_key.verify(b"aweb.member-standing/1\n" + _canonical(claims), signature)
+    assert claims == {
+        "certificate_sha256": hashlib.sha256(
+            _canonical(json.loads(base64.b64decode(cert["certificate"])))
+        ).hexdigest(),
+        "member_did_key": cert["member_did_key"],
+        "issuer": _ISSUER,
+        "cut": cut,
+        "handle": _base64url(handle),
+        "expires_at": "2026-11-29T10:45:00Z",
+    }
+
+
+@pytest.mark.asyncio
+async def test_only_exact_holder_acquires_statement(
+    feed_signing_config, controller_app
+):
+    env = controller_app
+    env.app.state.id_tree_clock = lambda: _OBSERVATION
+    cert, member = await _registered_member(env)
+    other = await register_certificate(env)
+    assert (await _revoke(env, other["certificate_id"])).status_code == 200
+    path = f"{BASE}/certificates/{cert['certificate_id']}"
+
+    assert (await env.client.get(path)).status_code == 401
+    for other_signer in (env.team, controller_keypair()):
+        assert (await _fetch(env, cert, other_signer)).status_code == 403
+    status = await env.client.get(f"{path}/status")
+    assert status.status_code == 200, status.text
+    assert set(status.json()) == {"team_id", "team_did_key", "status", "revoked_at"}
+
+    handle = await _standing_handle(env.db, cert["certificate_id"])
+    _assert_statement(
+        await _fetch(env, cert, member), cert, feed_signing_config, handle, cut="1"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("real_change", [True, False], ids=["key-return", "same-key"])
+async def test_ended_handle_cannot_be_renewed(
+    feed_signing_config, controller_app, real_change
+):
+    env = controller_app
+    env.app.state.id_tree_clock = lambda: _OBSERVATION
+    cert, member = await _registered_member(env)
+    original = env.team[1]
+    if real_change:
+        await _rotate(env, controller_keypair()[1])
+        await _rotate(env, original)
+    else:
+        await _rotate(env, original)
+
+    response = await _fetch(env, cert, member)
+    if real_change:
+        assert response.status_code == 200, response.text
+        assert response.json()["revoked_at"] is None
+        assert response.json()["certificate"] == cert["certificate"]
+        assert "standing" not in response.json()
+    else:
+        handle = await _standing_handle(env.db, cert["certificate_id"])
+        _assert_statement(response, cert, feed_signing_config, handle, cut="0")
+
+
+@pytest.mark.asyncio
+async def test_precommit_statement_keeps_its_visible_cut(
+    feed_signing_config, controller_app
+):
+    env = controller_app
+    env.app.state.id_tree_clock = lambda: _OBSERVATION
+    cert, member = await _registered_member(env)
+    cert_id = cert["certificate_id"]
+    handle = await _standing_handle(env.db, cert_id)
+    await _install_append_pause(env.db, first_id=cert_id, abort_first=False)
+
+    async with asyncio.TaskGroup() as tasks:
+        async with env.db.transaction() as gate:
+            await gate.fetch_value(
+                "SELECT pg_advisory_xact_lock($1::bigint)", _APPEND_LOCK
+            )
+            pid = await gate.fetch_value("SELECT pg_backend_pid()")
+            revoke = tasks.create_task(_revoke(env, cert_id))
+            await _blocked_backend(env.db, blocked_by=pid, request=revoke)
+            async with asyncio.timeout(5):
+                before = await _fetch(env, cert, member)
+
+    assert revoke.result().status_code == 200
+    after = await _fetch(env, cert, member)
+    assert after.status_code == 409, after.text
+    assert "standing" not in after.json()
+    _assert_statement(before, cert, feed_signing_config, handle, cut="0")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unavailable", ["signer", "handle", "head", "deadline"])
+async def test_unavailable_standing_keeps_successful_certificate_fetch(
+    feed_signing_config, controller_app, unavailable
+):
+    env = controller_app
+    env.app.state.id_tree_clock = lambda: _OBSERVATION
+    cert, member = await _registered_member(env)
+    if unavailable == "signer":
+        env.app.state.standing_signer = None
+    elif unavailable == "handle":
+        await env.db.execute(
+            "UPDATE {{tables.team_certificates}} SET standing_handle = NULL "
+            "WHERE certificate_id = $1",
+            cert["certificate_id"],
+        )
+    elif unavailable == "head":
+        await env.db.execute("DELETE FROM {{tables.standing_feed_head}}")
+    else:
+        readings = iter([_OBSERVATION, _OBSERVATION + timedelta(minutes=30)])
+        env.app.state.id_tree_clock = lambda: next(readings)
+
+    response = await _fetch(env, cert, member)
+    assert response.status_code == 200, response.text
+    assert response.json()["certificate"] == cert["certificate"]
+    assert "standing" not in response.json()
+    if unavailable == "handle":
+        assert (
+            await env.db.fetch_value(
+                "SELECT standing_handle IS NULL FROM {{tables.team_certificates}} "
+                "WHERE certificate_id = $1",
+                cert["certificate_id"],
+            )
+            is True
+        )
