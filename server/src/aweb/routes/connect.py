@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from aweb.member_team_key import current_member_sql
 
+import logging
 import uuid
 from dataclasses import dataclass
 from enum import StrEnum
@@ -18,8 +19,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pgdbm import AsyncDatabaseManager, TransactionManager
 from pgdbm.errors import QueryError
+from awid.registry import RegistryError
+from awid.team_ids import parse_team_id
 from pydantic import BaseModel, Field
 
+from aweb.application_state import application_registry_client
 from aweb.certificate_auth import VerifiedCertificateGeneration
 from aweb.controller_import import VerifiedControllerImportMember
 from aweb.coordination.workspace_registry import ensure_repo
@@ -32,6 +36,8 @@ from aweb.service_errors import ServiceError, ValidationError
 from aweb.team_admission import admit_team
 from aweb.team_auth_deps import get_team_identity, verify_request_certificate
 from aweb.id_chain_auth import SUPERSEDED_ID_CHAIN_RECOVERY
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["connect"])
 
@@ -845,6 +851,26 @@ async def connect_agent(
 
 
 @router.post("/connect", response_model=ConnectResponse)
+async def _selected_registry_origin(request: Request, team_id: str) -> str | None:
+    """The registry selected for the team's domain during this live connect.
+
+    Without it the member's row carries no standing evidence, which refuses
+    ordinary standing until a later live connect; connect itself proceeds.
+    """
+    domain, _name = parse_team_id(team_id)
+    try:
+        return await application_registry_client(request.app.state).registry_audience(
+            domain
+        )
+    except RegistryError:
+        logger.warning(
+            "Standing issuer selection failed for team %s; its row has no standing evidence",
+            team_id,
+            exc_info=True,
+        )
+        return None
+
+
 async def connect_endpoint(
     request: Request, payload: ConnectRequest, db=Depends(get_db)
 ) -> ConnectResponse | JSONResponse:
@@ -868,6 +894,7 @@ async def connect_endpoint(
 
     # Use the registry-resolved team key (verified by verify_request_certificate)
     team_did_key = cert_info.get("verified_team_did_key", "")
+    standing_issuer = await _selected_registry_origin(request, cert_info["team_id"])
 
     try:
         result = await connect_agent(
@@ -883,6 +910,7 @@ async def connect_endpoint(
             human_name=payload.human_name,
             agent_type=payload.agent_type,
             contact=WorkspaceContact.SIGNED_CONNECT,
+            standing_issuer=standing_issuer,
         )
     except AliasConflictError as exc:
         raise HTTPException(

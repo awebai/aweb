@@ -585,7 +585,10 @@ async def resolve_team_membership(
             )
             if update_certificate:
                 await tx.execute(
-                    "UPDATE {{tables.agents}} SET certificate_id = $2, accepted_team_did_key = $3 WHERE agent_id = $1",
+                    # An ordinary request cannot fill standing evidence; the
+                    # replacement credential needs a live connect.
+                    "UPDATE {{tables.agents}} SET certificate_id = $2, accepted_team_did_key = $3, "
+                    "standing_certificate_sha256 = NULL, standing_issuer = NULL WHERE agent_id = $1",
                     row["agent_id"],
                     presented_certificate_id,
                     verified_team_did_key,
@@ -870,6 +873,7 @@ async def _verify_admitting_certificate(
             )
         raise certificate_refusal(exc) from None
     cert_info = project_verified_team_certificate(checked.claims)
+    cert_info["certificate_fingerprint"] = checked.fingerprint
     cert_info["registration_decision"] = standing.registration
     cert_info["_standing_registry_client"] = registry_client
     cert_info["_certificate_standing"] = standing
