@@ -37,7 +37,7 @@ run() {
   # These journeys use the CLI built in this runner. The other integration
   # targets build their own inputs or have no dependency on a stage artifact.
   case "$stage/$1" in
-    integration/_candidate-oats|integration/e2e-naapp)
+    integration/_candidate-oats)
       if grep -Eq '^(artifacts|integration)/build'$'\tFAILED\t' "$summary"; then
         if [[ "$stage_status" == 0 ]]; then stage_status=1; fi
         target_result "$1" SKIPPED 0 "build FAILED"
@@ -47,20 +47,10 @@ run() {
   run_step "$1" make "$1"
 }
 
-# The unit suites. Each Naapp package is its own suite. scripts/test-egress/docker.py
-# runs every suite concurrently in its own runner, with its own Postgres and Redis.
-naapp_packages() {
-  make -s --no-print-directory naapp-packages
-}
-naapp_suite() {
-  printf 'test-%s\n' "$(printf '%s' "$1" | tr / -)"
-}
+# The unit suites. scripts/test-egress/docker.py runs every suite concurrently
+# in its own runner, with its own Postgres and Redis.
 unit_suites() {
-  local package
   printf '%s\n' test-server test-awid test-key-holder
-  for package in $(naapp_packages); do
-    naapp_suite "$package"
-  done
   printf '%s\n' test-cli test-cli-auth-v2 _candidate-unit-channel _candidate-unit-channel-core _candidate-unit-pi
 }
 if [[ "${1:-}" == "--list-unit-suites" ]]; then
@@ -75,12 +65,6 @@ if [[ "${1:-}" == "--isolated-suite" ]]; then
   target_log="test-egress/$suite/suite.log"
   stage_status=0
   : > "$summary"
-  for package in $(naapp_packages); do
-    if [[ "$(naapp_suite "$package")" == "$suite" ]]; then
-      run_step "$suite" make test-naapp NAAPP_PACKAGES="$package"
-      exit "$stage_status"
-    fi
-  done
   run "$suite"
   exit "$stage_status"
 fi
@@ -105,7 +89,6 @@ static() {
   run test-sot-source-inventories
   run test-vector-provenance
   run check-private-boundary
-  run check-secrets-shards
 }
 checks() {
   run check-product-table-writes
@@ -115,7 +98,6 @@ checks() {
   run _candidate-gate-docker-boundaries
   run _candidate-gate-compose-adoption
   run test-shipping
-  run check-page-renderer-bundle
   run check-aw-commit-repo-stamp
   run check-cli-go-tidy
   run check-cli-release-vcs-stamps
@@ -168,7 +150,6 @@ integration() {
   run test-e2e
   run test-federation-e2e
   run cli-e2e
-  run e2e-naapp
   run e2e-folio-wakes
   run test-npm-exact-publish
   run test-pypi-exact-publish

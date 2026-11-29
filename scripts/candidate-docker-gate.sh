@@ -78,10 +78,10 @@ if [[ "${1:-}" == --wait-for-disk && "$#" == 1 ]]; then
   wait_for_disk
   exit 0
 fi
-# Library builds from the candidate checkout, with its awid and naapp-lib.
+# Library is the image docker-compose.e2e.yml pins by digest.
 [[ -z "${LIBRARY_E2E_LIBRARY_CONTEXT:-}" ]] \
-  || refuse "LIBRARY_E2E_LIBRARY_CONTEXT is not an input: Library builds from the candidate checkout"
-LIBRARY_E2E_BLUEPRINT_SRC="${LIBRARY_E2E_BLUEPRINT_SRC:-$ROOT/naapp/library/test-vectors/blueprints/team}"
+  || refuse "LIBRARY_E2E_LIBRARY_CONTEXT is not an input: Library is the image docker-compose.e2e.yml pins"
+LIBRARY_E2E_BLUEPRINT_SRC="${LIBRARY_E2E_BLUEPRINT_SRC:-$ROOT/test-vectors/blueprints/team}"
 canonical_git_input() {
   local name="$1" path="$2" top canonical
   top="$(git -C "$path" rev-parse --show-toplevel 2>/dev/null)" \
@@ -169,7 +169,7 @@ input_identity() {
     external_inputs+="$name=source$relative"$'\n'
   fi
 }
-input_identity blueprints "$LIBRARY_E2E_BLUEPRINT_SRC" naapp/library/test-vectors/blueprints/team
+input_identity blueprints "$LIBRARY_E2E_BLUEPRINT_SRC" test-vectors/blueprints/team
 gate_setting() {
   local name="$1" default="$2" value
   value="${!name:-$default}"
@@ -515,13 +515,6 @@ socket_gid="$(docker run --rm \
   --memory "$redis_memory" --pids-limit "$redis_pids" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   "$IMAGE" stat -c '%g' /var/run/docker.sock)"
-naapp_packages_text="$(make -s --no-print-directory -C "$ROOT" naapp-e2e-packages)"
-read -r -a naapp_packages <<<"$(printf '%s\n' "$naapp_packages_text" | tr '\n' ' ')"
-naapp_e2e_allocations=""
-for package in "${naapp_packages[@]}"; do
-  # These are container ports; no host socket is allocated or published.
-  naapp_e2e_allocations+="$package $gate_run_id-naapp-${package##*/} 8010 5432"$'\n'
-done
 for lane in $pending; do
   start_lane_services "$lane"
   seed_lane_workspace "$lane"
@@ -585,8 +578,6 @@ run_lane() {
     -e AWEB_FED_AUTH_PROJECT="${suite_projects[2]}" \
     -e AWEB_FED_E2E_PROJECT="${suite_projects[3]}" \
     -e LIBRARY_E2E_PROJECT="${suite_projects[4]}" \
-    -e NAAPP_E2E_CONTAINER_NETWORK=1 \
-    -e NAAPP_E2E_ALLOCATIONS="$naapp_e2e_allocations" \
     -e TEST_DB_HOST="$pg" \
     -e TEST_DB_PORT=5432 \
     -e TEST_DB_USER=postgres \

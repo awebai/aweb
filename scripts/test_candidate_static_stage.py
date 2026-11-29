@@ -97,18 +97,6 @@ class StaticStageTests(unittest.TestCase):
         repeated = [target for target, count in Counter(calls).items() if count > 1]
         self.assertEqual(repeated, [])
 
-    def test_ci_type_check_runs_mypy_and_no_style_linter(self):
-        recipe = subprocess.run(
-            ["make", "-n", "typecheck-naapp"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        self.assertEqual(recipe.returncode, 0, recipe.stderr)
-        self.assertIn("mypy", recipe.stdout)
-        self.assertNotIn("ruff", recipe.stdout)
-
 
 if __name__ == "__main__":
     unittest.main()

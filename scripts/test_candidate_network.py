@@ -122,25 +122,19 @@ class HostnameTests(unittest.TestCase):
     def test_all_compose_services_with_longest_gate_project(self):
         inventory = compose_service_inventory()
         self.assertIn("scripts/e2e-cross-registry-messaging.sh", inventory)
-        self.assertIn(
-            "awid-pre-status", inventory["naapp/library/docker-compose.e2e.yml"]
-        )
+        self.assertIn("library", inventory["docker-compose.e2e.yml"])
         self.assertTrue(
             {"aweb-alpha", "aweb-beta", "cli"}
             <= inventory["scripts/e2e-oss-federation.sh"]
         )
-        packages = subprocess.check_output(
-            ["make", "-s", "--no-print-directory", "naapp-e2e-packages"],
-            cwd=ROOT,
-            text=True,
-        ).split()
+        suffixes = re.findall(
+            r'^  "\$gate_run_id-([a-z0-9-]+)"$',
+            (ROOT / "scripts/candidate-docker-gate.sh").read_text(),
+            flags=re.MULTILINE,
+        )
+        self.assertIn("library", suffixes)
         project = (
-            "aweb-candidate-"
-            + "f" * 12
-            + "-"
-            + "f" * 6
-            + "-naapp-"
-            + max((Path(package).name for package in packages), key=len)
+            "aweb-candidate-" + "f" * 12 + "-" + "f" * 6 + "-" + max(suffixes, key=len)
         )
         names = set()
         for source, services in inventory.items():

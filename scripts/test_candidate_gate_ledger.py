@@ -46,7 +46,6 @@ REAL_RECIPES = frozenset(
         "test-server",
         "_candidate-artifact-server",
         "freshness",
-        "e2e-naapp",
         "cli-e2e",
     }
 )
@@ -58,7 +57,7 @@ def source_checks() -> list[str]:
     target a stage adds is stubbed here without anyone editing this list."""
     suite = (ROOT / "scripts" / "candidate-suite.sh").read_text(encoding="utf-8")
     targets = re.findall(r"^\s*run ([A-Za-z0-9_.-]+)\s*$", suite, flags=re.MULTILINE)
-    # The unit suites the suite lists by name, besides each Naapp package.
+    # The unit suites the suite lists by name.
     for names in re.findall(
         r"^\s*printf '%s\\n' ([A-Za-z0-9_. -]+)$", suite, flags=re.MULTILINE
     ):
@@ -75,8 +74,7 @@ class CompleteGateVerdictTests(unittest.TestCase):
             root = Path(temporary)
             (root / "host-published-port.log").write_text("host preflight\n")
             for name, command in {
-                "make": 'case "$*" in *naapp-packages) printf "%s\\n" naapp-lib naapp/secrets; exit;; esac\n'
-                'case " $FAILURES " in *" $1 "*) exit 23;; esac\n',
+                "make": 'case " $FAILURES " in *" $1 "*) exit 23;; esac\n',
                 "docker": "exit 0\n",
             }.items():
                 tool = root / name
@@ -127,10 +125,10 @@ class CompleteGateVerdictTests(unittest.TestCase):
         self.assertEqual(rows["checks/check-go-vulnerability-audit"], "PASSED")
         self.assertEqual(rows["unit/_candidate-unit-suites"], "PASSED")
         self.assertEqual(rows["artifacts/_candidate-artifact-a2a-image"], "PASSED")
-        self.assertEqual(rows["integration/e2e-naapp"], "SKIPPED")
+        self.assertEqual(rows["integration/_candidate-oats"], "SKIPPED")
         self.assertEqual(rows["integration/e2e-folio-wakes"], "PASSED")
         self.assertEqual(rows["integration/test-oci-exact-publish"], "PASSED")
-        self.assertIn("e2e-naapp SKIPPED", result.stdout)
+        self.assertIn("_candidate-oats SKIPPED", result.stdout)
         self.assertIn("build FAILED", result.stdout)
 
     def test_host_probe_failure_is_reported_inside_checks(self):
@@ -153,7 +151,6 @@ class CompleteGateVerdictTests(unittest.TestCase):
         self.assertEqual(listed.returncode, 0, listed.stderr)
         suites = listed.stdout.split()
         self.assertIn("test-server", suites)
-        self.assertIn("test-naapp-secrets", suites)
         rows = {}
         for suite in suites:
             result, suite_rows = self.suite(
@@ -363,10 +360,8 @@ def main() -> None:
         (repo / "candidate-gate/proof.Dockerfile").write_text(
             'FROM busybox:1.37\nRUN test "$((6*7))" = 42\n'
         )
-        (repo / "naapp/library/test-vectors/blueprints/team").mkdir(parents=True)
-        (repo / "naapp/library/test-vectors/blueprints/team/proof").write_text(
-            "fixture\n"
-        )
+        (repo / "test-vectors/blueprints/team").mkdir(parents=True)
+        (repo / "test-vectors/blueprints/team/proof").write_text("fixture\n")
         shutil.copy2(ROOT / "docker-compose.e2e.yml", repo / "docker-compose.e2e.yml")
         shutil.copytree(ROOT / "scripts/e2e/initdb", repo / "scripts/e2e/initdb")
         # The real wrapper's host preflight must execute the real probe from
@@ -400,8 +395,6 @@ _candidate-node-deps:
 \t@echo node >> .lane-setup.log
 build:
 \t@echo cli >> .lane-setup.log
-naapp-packages:
-\t@printf '%s\\n' proof/first
 _candidate-unit-suites:
 \t@test "$$(psql -h "$$TEST_DB_HOST" -U postgres -d postgres -Atc 'SELECT 6 * 7')" = 42
 \t@set -e; for suite in $$(bash scripts/candidate-suite.sh --list-unit-suites); do \\
@@ -411,8 +404,6 @@ _candidate-unit-suites:
 \tdone; exit $${status:-0}
 test-server:
 \t@true
-test-naapp:
-\t@test "$(NAAPP_PACKAGES)" = proof/first
 _candidate-artifact-server:
 \t@echo "$$BUILDX_BUILDER" > "$$CANDIDATE_LOG_DIR/builder-artifacts"
 \t@docker build -f candidate-gate/proof.Dockerfile -t "$$AWEB_CANDIDATE_RESOURCE_LABEL-proof" candidate-gate
@@ -425,10 +416,6 @@ cli-e2e:
 freshness:
 \t@echo "$$BUILDX_BUILDER" > "$$CANDIDATE_LOG_DIR/builder-integration"
 \t@test "$$(redis-cli -u "$$REDIS_URL" PING)" = PONG
-naapp-e2e-packages:
-\t@printf '%s\\n' proof/first proof/second
-e2e-naapp:
-\t@python3 -c 'import os; rows=[row.split() for row in os.environ["NAAPP_E2E_ALLOCATIONS"].splitlines()]; assert [row[0] for row in rows] == ["proof/first", "proof/second"]; assert all(row[2:] == ["8010", "5432"] for row in rows); assert all(row[1].startswith("aweb-candidate-") and "-naapp-" in row[1] for row in rows); assert "AWEB_DOCKER_PUBLISHED_HOST" not in os.environ'
 candidate-gate:
 \tbash scripts/candidate-docker-gate.sh
 """
@@ -472,9 +459,9 @@ candidate-gate:
 
         gate = ("bash", "scripts/candidate-docker-gate.sh")
         ledger = evidence / "ledger.tsv"
-        # Library builds from the candidate checkout itself; a separate Library
-        # source is no longer an input, so naming one is refused, not ignored.
-        env["LIBRARY_E2E_LIBRARY_CONTEXT"] = str(repo / "naapp/library")
+        # Library is the image docker-compose.e2e.yml pins; a Library source
+        # is not an input, so naming one is refused, not ignored.
+        env["LIBRARY_E2E_LIBRARY_CONTEXT"] = str(repo / "library")
         refused_library = invoke(
             "library-context", *gate, stages="checks", success=False
         )
@@ -660,7 +647,7 @@ candidate-gate:
                 )
         if "integration" in failed_stages:
             skipped = next(
-                row for row in failed_rows if row[1] == "integration/e2e-naapp"
+                row for row in failed_rows if row[1] == "integration/_candidate-oats"
             )
             if skipped[2] != "skipped" or "build FAILED" not in skipped[9]:
                 raise AssertionError(f"skip has no build failure detail: {skipped}")

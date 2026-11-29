@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -74,16 +75,19 @@ class CandidateDiskFloorTests(unittest.TestCase):
                 env["AWEB_GATE_RESERVE_GB"] = str(reserve)
             command = ["bash", str(GATE), *mode.split()]
             if release:
-                override = root / "override.mk"
-                override.write_text(
-                    "test-naapp-e2e:\n\t@echo SELF_TEST_STARTED; exit 91\n"
+                # The ledger self-test's first step after the disk check.
+                real = shutil.which("python3")
+                (root / "python3").write_text(
+                    "#!/bin/sh\n"
+                    'case "$1" in *test_candidate_make_environment.py) '
+                    "echo SELF_TEST_STARTED; exit 91;; esac\n"
+                    f'exec "{real}" "$@"\n'
                 )
+                (root / "python3").chmod(0o755)
                 command = [
                     "make",
                     "-f",
                     str(ROOT / "Makefile"),
-                    "-f",
-                    str(override),
                     "release-candidate",
                     "TAGS=aw-v1.2.3",
                     "CLI_VERSION=1.2.3",
@@ -108,7 +112,9 @@ class CandidateDiskFloorTests(unittest.TestCase):
             return result, log, sleeps
 
     def test_one_shot_refuses_before_sleep_or_allocation(self):
-        result, docker, sleeps = self.invoke([int(109.4 * 1024**2)], mode="--check-disk")
+        result, docker, sleeps = self.invoke(
+            [int(109.4 * 1024**2)], mode="--check-disk"
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("109.4 GiB free", result.stderr)
         self.assertIn("110 GiB", result.stderr)
@@ -130,7 +136,9 @@ class CandidateDiskFloorTests(unittest.TestCase):
     def test_start_floor_reserves_one_gate_footprint(self):
         # A parallel gate peaked at 53 GB (vm-3f1940bd). Starting with 70 or
         # 109 GiB would cross the 50 GiB critical line: require its reserve too.
-        result, docker, sleeps = self.invoke([70 * 1024**2, 109 * 1024**2, 110 * 1024**2])
+        result, docker, sleeps = self.invoke(
+            [70 * 1024**2, 109 * 1024**2, 110 * 1024**2]
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(sleeps.splitlines(), ["60", "60"])
         self.assertTrue(
@@ -138,7 +146,9 @@ class CandidateDiskFloorTests(unittest.TestCase):
         )
 
     def test_waits_once_per_minute_then_continues_at_default_floor(self):
-        result, docker, sleeps = self.invoke([109 * 1024**2, 109 * 1024**2, 110 * 1024**2])
+        result, docker, sleeps = self.invoke(
+            [109 * 1024**2, 109 * 1024**2, 110 * 1024**2]
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(sleeps.splitlines(), ["60", "60"])
         self.assertEqual(result.stdout.count("candidate gate waiting:"), 2)
@@ -176,9 +186,14 @@ class CandidateDiskFloorTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(sleeps.splitlines(), ["60"])
         self.assertIn("120 GiB (50 critical + 70 gate reserve)", result.stdout)
-        for floor, reserve, name in ((20, None, "AWEB_GATE_MIN_FREE_GB"), (None, 30, "AWEB_GATE_RESERVE_GB")):
+        for floor, reserve, name in (
+            (20, None, "AWEB_GATE_MIN_FREE_GB"),
+            (None, 30, "AWEB_GATE_RESERVE_GB"),
+        ):
             with self.subTest(floor=floor, reserve=reserve):
-                result, docker, sleeps = self.invoke([500 * 1024**2], floor=floor, reserve=reserve)
+                result, docker, sleeps = self.invoke(
+                    [500 * 1024**2], floor=floor, reserve=reserve
+                )
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertIn(name, result.stderr)
                 self.assertIn("would lower", result.stderr)
@@ -191,16 +206,22 @@ class CandidateDiskFloorTests(unittest.TestCase):
             self.assertEqual(docker, "")
 
     def test_a_local_server_run_needs_the_floor_and_one_suite_only(self):
-        result, docker, sleeps = self.invoke([52 * 1024**2], mode="--check-disk local-server")
+        result, docker, sleeps = self.invoke(
+            [52 * 1024**2], mode="--check-disk local-server"
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        result, _, _ = self.invoke([int(51.9 * 1024**2)], mode="--check-disk local-server")
+        result, _, _ = self.invoke(
+            [int(51.9 * 1024**2)], mode="--check-disk local-server"
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("52 GiB (50 critical + 2 local server reserve)", result.stderr)
         # The gate itself keeps its measured parallel peak.
         result, _, _ = self.invoke([52 * 1024**2], mode="--check-disk")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("110 GiB (50 critical + 60 gate reserve)", result.stderr)
-        result, _, _ = self.invoke([500 * 1024**2], reserve=1, mode="--check-disk local-server")
+        result, _, _ = self.invoke(
+            [500 * 1024**2], reserve=1, mode="--check-disk local-server"
+        )
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("would lower", result.stderr)
 

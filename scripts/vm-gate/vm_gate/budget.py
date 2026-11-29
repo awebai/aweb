@@ -25,7 +25,7 @@ import subprocess
 import threading
 
 # The unit suites that run xdist workers on an owned service plan.
-PARALLEL_SUITES = ("test-server", "test-naapp-lib")
+PARALLEL_SUITES = ("test-server",)
 
 
 def measure():
@@ -64,7 +64,9 @@ def workers_per_busy_cpu(cpu_seconds, run):
     (each suite's elapsed, summed) / CPU-seconds. Above 1 where workers wait
     (on a database, on serial setup).
     """
-    worker_seconds = run.get("slot_seconds", run.get("workers", 1) * run.get("elapsed_seconds", 0))
+    worker_seconds = run.get(
+        "slot_seconds", run.get("workers", 1) * run.get("elapsed_seconds", 0)
+    )
     return worker_seconds / cpu_seconds
 
 
@@ -81,12 +83,7 @@ def plan(cpus, memory_mib, *, lanes, work, service_memory_mib, max_workers):
     lanes = list(lanes)
     measured = {lane: work["lanes"][lane] for lane in lanes}
     lane_cpus = proportional(cpus, measured)
-    result = {
-        "lanes": {
-            lane: {"cpus": round(lane_cpus[lane], 2)}
-            for lane in lanes
-        }
-    }
+    result = {"lanes": {lane: {"cpus": round(lane_cpus[lane], 2)} for lane in lanes}}
     if "unit" in lanes:
         unit = unit_plan(
             lane_cpus["unit"],
@@ -141,7 +138,9 @@ def unit_plan(cpus, memory_mib, suites, *, runs, service_memory_mib, max_workers
         "cpus": round(cpus, 2),
         "memory_mib": memory_mib,
         "shares": {name: round(value, 2) for name, value in share.items()},
-        "workers_per_busy_cpu": {name: round(value, 3) for name, value in ratio.items()},
+        "workers_per_busy_cpu": {
+            name: round(value, 3) for name, value in ratio.items()
+        },
         "serial_slots": slots,
         "workers": counts,
         "memory_bound": bound,
