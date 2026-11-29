@@ -433,6 +433,7 @@ async def test_a_room_stream_ends_at_delivery_once_the_deny_applies(
         stream_request = env.client.build_request(
             "GET",
             path,
+            timeout=60.0,
             headers=_actor_v2_headers(
                 env,
                 env.actors["bob"],
@@ -455,18 +456,30 @@ async def test_a_room_stream_ends_at_delivery_once_the_deny_applies(
 
         while True:
             event = await next_data()
-            seen.append(event["type"])
-            if event["type"] == "actionable_room_post":
+            seen.append(event.get("type"))
+            if event.get("type") == "actionable_room_post":
                 break
-        registry.invalidate(handles["bob"])
-        moment = _now().replace(microsecond=0)
-        follower.view.apply(registry.range(0, observed=moment), now=_now())
+        # Force the order: the snapshot selects the second post under valid
+        # standing, then the deny applies before that batch is delivered.
+        import aweb.messaging.room_notices as room_notices
+
+        selected = room_notices.pending_room_notices
+
+        async def select_then_deny(*args, **kwargs):
+            result = await selected(*args, **kwargs)
+            if result["notices"] and not registry.handles:
+                registry.invalidate(handles["bob"])
+                moment = _now().replace(microsecond=0)
+                follower.view.apply(registry.range(0, observed=moment), now=_now())
+            return result
+
+        monkeypatch.setattr(room_notices, "pending_room_notices", select_then_deny)
         await post_room("second")
         while True:
             event = await next_data()
-            if event["type"] == "actionable_room_post":
+            if event.get("type") == "actionable_room_post":
                 raise AssertionError("room content delivered after the deny applied")
-            if event["type"] == "team_membership_not_current":
+            if event.get("type") == "team_membership_not_current":
                 break
         await response.aclose()
     finally:
