@@ -212,7 +212,7 @@ async def _analyzed_plans(db, query: str, args: tuple) -> dict:
     return plans
 
 
-async def _add_member(env, number: int) -> None:
+async def _add_member(env, number: int) -> str:
     """One member as the product makes it: admitted with a workspace, in a chat
     session with alice, and live through an identity grant's heartbeat."""
     alias = f"member-{number}"
@@ -251,6 +251,7 @@ async def _add_member(env, number: int) -> None:
         ),
     )
     assert response.status_code == 200, response.text
+    return member.workspace_id
 
 
 async def _observe(env, monkeypatch, *, leaver, sample: list[str]) -> dict:
@@ -298,11 +299,15 @@ async def test_leave_roster_and_activity_reads_do_not_grow_with_the_world(
     async with privacy_stack(shared_test_pool, monkeypatch) as env:
         db = env.db
         work: dict[str, dict] = {}
+        # The first members' workspaces, the same at both sizes: the activity
+        # read lists live workspaces, and returns the same rows at each size.
         sample: list[str] = []
         added = 0
         for size in SIZES:
             while added < size:
-                await _add_member(env, added)
+                workspace_id = await _add_member(env, added)
+                if len(sample) < SAMPLE:
+                    sample.append(workspace_id)
                 added += 1
             leaver = await admit_messaging_actor(
                 env, alias=f"leaver-{size}", team_id=TEAM
@@ -311,17 +316,6 @@ async def test_leave_roster_and_activity_reads_do_not_grow_with_the_world(
                 "ANALYZE {{tables.workspaces}}, {{tables.chat_sessions}}, "
                 "{{tables.identity_grant_liveness}}"
             )
-            if not sample:
-                # The same workspaces at both sizes, so the activity read
-                # returns the same rows and only the world around them grows.
-                rows = await db.fetch_all(
-                    "SELECT workspace_id FROM {{tables.workspaces}} "
-                    "WHERE team_id = $1 AND deleted_at IS NULL "
-                    "ORDER BY workspace_id LIMIT $2",
-                    TEAM,
-                    SAMPLE,
-                )
-                sample = [str(row["workspace_id"]) for row in rows]
             observed = await _observe(env, monkeypatch, leaver=leaver, sample=sample)
             for name, (query, args) in observed.items():
                 _, table, column, per = STATEMENTS[name]
