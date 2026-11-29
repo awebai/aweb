@@ -342,3 +342,52 @@ func TestResolveDoesNotReadRecordDirectories(t *testing.T) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 }
+
+// A selection is used as the filesystem would traverse it. Cleaning first
+// could drop a component before it is checked, so a path that is not already
+// clean is refused rather than normalized.
+func TestResolveRefusesAnUncleanSelection(t *testing.T) {
+	isolate(t)
+	base := canonicalTempDir(t)
+	home := makeStandingHome(t, filepath.Join(base, "home"))
+	elsewhere := canonicalTempDir(t)
+	if err := os.Symlink(elsewhere, filepath.Join(base, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, selected := range []string{
+		filepath.Join(base, "link") + "/../home",
+		base + "/./home",
+		base + "//home",
+	} {
+		if got, err := Resolve(canonicalTempDir(t), ptr(selected)); err == nil {
+			t.Fatalf("%q resolved %+v", selected, got)
+		}
+		t.Setenv(EnvVar, selected)
+		if got, err := Resolve(canonicalTempDir(t), nil); err == nil {
+			t.Fatalf("environment %q resolved %+v", selected, got)
+		}
+		unsetenv(t, EnvVar)
+	}
+	got, err := Resolve(canonicalTempDir(t), ptr(home))
+	if err != nil || got.Root != home {
+		t.Fatalf("the clean path must resolve: %+v, %v", got, err)
+	}
+}
+
+func TestResolveKeepsTheWorkingDirectoryBytes(t *testing.T) {
+	isolate(t)
+	base := canonicalTempDir(t)
+	plain := filepath.Join(base, "w")
+	padded := filepath.Join(base, "w ")
+	makeStandingHome(t, filepath.Join(plain, DefaultDirName))
+	makeStandingHome(t, filepath.Join(padded, DefaultDirName))
+	for _, work := range []string{plain, padded} {
+		got, err := Resolve(work, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := filepath.Join(work, DefaultDirName); got.Root != want || got.Source != SourceDefault {
+			t.Fatalf("from %q resolved %q, want %q", work, got.Root, want)
+		}
+	}
+}

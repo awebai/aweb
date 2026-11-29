@@ -119,7 +119,16 @@ func Resolve(workingDir string, explicit *string) (Home, error) {
 	if !filepath.IsAbs(root) {
 		return Home{}, fmt.Errorf("%s must be an absolute path", sourceName(source))
 	}
-	root = filepath.Clean(root)
+	// Only trailing separators are dropped: they name no component. Any
+	// other difference from the clean form (".", "..", repeated separators)
+	// would be resolved lexically before its components were checked, so it
+	// is refused rather than normalized.
+	if trimmed := strings.TrimRight(root, string(filepath.Separator)); trimmed != "" {
+		root = trimmed
+	}
+	if root != filepath.Clean(root) {
+		return Home{}, fmt.Errorf("%s %q must be a clean path, without . or .. components", sourceName(source), root)
+	}
 	if err := pathpreflight.RejectSymlinkedExistingComponents(filepath.Dir(root), sourceName(source), pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
 		return Home{}, &NotStandingError{Root: root, Reason: ReasonLinked, Detail: err.Error()}
 	}
@@ -237,7 +246,7 @@ func frozenEntry(names []string) string {
 }
 
 func canonicalWorkingDir(workingDir string) (string, error) {
-	dir := strings.TrimSpace(workingDir)
+	dir := workingDir
 	if dir == "" {
 		wd, err := os.Getwd()
 		if err != nil {
