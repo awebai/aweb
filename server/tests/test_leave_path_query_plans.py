@@ -315,9 +315,13 @@ async def test_leave_roster_and_activity_reads_do_not_grow_with_the_world(
             leaver = await admit_messaging_actor(
                 env, alias=f"leaver-{size}", team_id=TEAM
             )
+            # Every table the statements join, as autovacuum keeps them in a
+            # running deployment: stale agent counts mislead the planner.
             await db.execute(
                 "ANALYZE {{tables.workspaces}}, {{tables.chat_sessions}}, "
-                "{{tables.identity_grant_liveness}}"
+                "{{tables.chat_participants}}, {{tables.identity_grant_liveness}}, "
+                "{{tables.identity_session_grants}}, {{tables.agents}}, "
+                "{{tables.teams}}, {{tables.repos}}, {{tables.task_claims}}"
             )
             observed = await _observe(env, monkeypatch, leaver=leaver, sample=sample)
             for name, (query, args) in observed.items():
