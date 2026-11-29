@@ -263,7 +263,16 @@ func readMarker(path string) ([]byte, error) {
 	if !os.SameFile(before, opened) {
 		return nil, fmt.Errorf("%s changed while it was read", filepath.ToSlash(path))
 	}
-	return io.ReadAll(io.LimitReader(file, maxMarkerBytes))
+	// Read one byte past the limit so an oversized marker is refused rather
+	// than trusted for its first bytes.
+	data, err := io.ReadAll(io.LimitReader(file, maxMarkerBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxMarkerBytes {
+		return nil, fmt.Errorf("%s is larger than %d bytes", filepath.ToSlash(path), maxMarkerBytes)
+	}
+	return data, nil
 }
 
 func readNames(root string) ([]string, error) {

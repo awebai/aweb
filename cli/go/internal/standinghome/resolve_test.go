@@ -500,3 +500,28 @@ func TestWriteMarkerIsExclusive(t *testing.T) {
 		t.Fatal("an existing invalid marker must not be accepted or replaced")
 	}
 }
+
+// A marker larger than the limit is refused, even when its first bytes are a
+// valid marker.
+func TestResolveRefusesAnOversizedMarker(t *testing.T) {
+	isolate(t)
+	valid := `{"type":"aweb-standing-home","version":1}`
+	control := filepath.Join(canonicalTempDir(t), "control")
+	writeFile(t, filepath.Join(control, MarkerFile), valid+"\n")
+	if got, err := Resolve(canonicalTempDir(t), &control); err != nil || got.State != StateStanding {
+		t.Fatalf("the valid marker must resolve: %+v, %v", got, err)
+	}
+	oversized := filepath.Join(canonicalTempDir(t), "oversized")
+	padding := make([]byte, 2048)
+	for i := range padding {
+		padding[i] = ' '
+	}
+	writeFile(t, filepath.Join(oversized, MarkerFile), valid+string(padding)+"x")
+	var refusal *NotStandingError
+	if _, err := Resolve(canonicalTempDir(t), &oversized); !errors.As(err, &refusal) || refusal.Reason != ReasonUnrecognized {
+		t.Fatalf("an oversized marker: want unrecognized refusal, got %v", err)
+	}
+	if err := WriteMarker(oversized); err == nil {
+		t.Fatal("WriteMarker must refuse an oversized existing marker")
+	}
+}
