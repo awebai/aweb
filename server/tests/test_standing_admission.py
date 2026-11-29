@@ -328,6 +328,11 @@ class Sources:
         self.wall = 1_800_000_000.0
         self.mono = 100.0
         self.synchronized = True
+        self.qualified_at: float | None = None
+
+    def advance(self, seconds: float) -> None:
+        self.wall += seconds
+        self.mono += seconds
 
 
 def _clock(sources: "Sources"):
@@ -337,6 +342,7 @@ def _clock(sources: "Sources"):
         wall=lambda: sources.wall,
         monotonic=lambda: sources.mono,
         synchronized=lambda: sources.synchronized,
+        qualified_since=lambda: sources.qualified_at,
     )
 
 
@@ -344,31 +350,52 @@ def test_qualified_clock_reads_utc_while_synchronized_and_steady():
     sources = Sources()
     clock = _clock(sources)
     first = clock()
-    sources.wall += 2.0
-    sources.mono += 2.0
+    sources.advance(2.0)
     second = clock()
     assert first is not None and second is not None
     assert (second - first).total_seconds() == pytest.approx(2.0)
     assert second.tzinfo is not None
 
 
-def test_a_clock_step_is_unqualified_until_a_steady_read():
+@pytest.mark.parametrize("step", [5.0, -5.0])
+def test_a_clock_step_stays_unqualified_through_steady_reads(step):
     sources = Sources()
     clock = _clock(sources)
     assert clock() is not None
-    sources.wall += 5.0
+    sources.wall += step
     sources.mono += 1.0
     assert clock() is None
-    sources.wall += 1.0
-    sources.mono += 1.0
-    assert clock() is not None
+    for _ in range(5):
+        sources.advance(1.0)
+        assert clock() is None
 
 
-def test_known_sync_loss_is_unqualified():
+def test_requalification_after_the_fault_restores_the_clock():
     sources = Sources()
     clock = _clock(sources)
+    assert clock() is not None
+    sources.wall -= 5.0
+    assert clock() is None
+    sources.qualified_at = sources.mono - 1.0
+    assert clock() is None
+    sources.advance(1.0)
+    sources.qualified_at = sources.mono
+    restored = clock()
+    assert restored is not None
+    assert restored.timestamp() == sources.wall
+
+
+def test_known_sync_loss_stays_unqualified_until_requalified():
+    sources = Sources()
+    clock = _clock(sources)
+    assert clock() is not None
     sources.synchronized = False
     assert clock() is None
+    sources.synchronized = True
+    sources.advance(1.0)
+    assert clock() is None
+    sources.qualified_at = sources.mono
+    assert clock() is not None
 
 
 def test_unknown_sync_state_is_unqualified():
@@ -378,6 +405,53 @@ def test_unknown_sync_state_is_unqualified():
         wall=lambda: 1.0, monotonic=lambda: 1.0, synchronized=lambda: None
     )
     assert clock() is None
+
+
+def test_through_a_step_and_recovery_stale_feeds_and_expired_statements_refuse(
+    registry,
+):
+    from datetime import datetime, timezone
+
+    from awid.did import did_key_from_signing_key
+    from nacl.signing import SigningKey
+
+    from aweb.member_standing import (
+        StandingRefusal,
+        StandingRefusalReason,
+        verify_statement,
+    )
+
+    sources = Sources()
+    sources.wall = OBSERVED.timestamp()
+    clock = _clock(sources)
+    member = did_key_from_signing_key(bytes(SigningKey.generate()))
+    statement = verify_statement(
+        registry.statement(cut=0, handle=registry.new_handle(), member_did_key=member),
+        issuer=registry.issuer,
+        registry_key=registry.verify_key,
+        certificate_fingerprint="a" * 64,
+        member_did_key=member,
+    )
+    view = FeedView(issuer=registry.issuer, registry_key=registry.verify_key)
+    view.apply(registry.range(0, observed=OBSERVED), now=clock())
+    view.admit(statement, now=clock(), generation=view.generation)
+
+    def refused(reason):
+        with pytest.raises(StandingRefusal) as raised:
+            view.admit(statement, now=clock(), generation=view.generation)
+        assert raised.value.reason is reason
+
+    sources.wall -= 20.0
+    refused(StandingRefusalReason.CLOCK_UNQUALIFIED)
+    sources.advance(40.0)
+    refused(StandingRefusalReason.CLOCK_UNQUALIFIED)
+    sources.qualified_at = sources.mono
+    sources.wall = (OBSERVED + timedelta(seconds=40)).timestamp()
+    refused(StandingRefusalReason.STALE)
+    sources.wall = (OBSERVED + timedelta(minutes=31)).timestamp()
+    sources.qualified_at = sources.mono
+    refused(StandingRefusalReason.EXPIRED)
+    assert datetime.fromtimestamp(sources.wall, timezone.utc) > statement.expires_at
 
 
 @pytest.mark.asyncio
