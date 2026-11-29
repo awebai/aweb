@@ -64,13 +64,18 @@
       "default": "a fixed path, never derived from the executable's name",
       "rule": "the selection must be a standing store, holding the store marker, before any registration is read, any state is written or its control socket is touched; otherwise exit 2, error.code wake_store_not_standing, with no fall-through to another location",
       "frozen": "~/.config/aw/wake, the value of AW_WAKE_STATE_DIR, and any path naming one of them through a symlink of an existing ancestor are refused, whether or not they exist yet; AW_WAKE_STATE_DIR is never read",
-      "initialize": "only wake register initializes a store: it builds it in a sibling staging directory .<leaf>.standing-init-<random> in the same parent, writes and syncs the marker inside it, then renames it onto the selected path, which fails if the path appeared meanwhile; the selected path either does not exist or holds the marker; register removes leftover staging directories of that exact pattern only, and a staging directory is never read as a store; status, pause, resume and deregister never create a store and report nothing registered on a missing one",
+      "initialize": "only wake register initializes a store. It builds it in a sibling staging directory .<leaf>.standing-init-<random> in the same parent, takes an exclusive lock on a lock file inside that stage and holds it until publication, writes and syncs the marker, then publishes the stage onto the selected path with a no-replace rename: renameat2 RENAME_NOREPLACE on Linux, renamex_np RENAME_EXCL on macOS, MoveFileExW without MOVEFILE_REPLACE_EXISTING on Windows. A plain rename is never used, because it replaces an empty directory. A platform or filesystem without a no-replace rename refuses with wake_store_init_unsupported. The selected path either does not exist or holds the marker. A register that loses the publish race removes its own stage and re-checks the destination: a marked store is used, anything else is refused. A stage is abandoned only when its lock can be taken without waiting; cleanup removes only abandoned stages of the exact pattern, under their lock. A staging directory is never read as a store. The lock file is a store entry once published. Status, pause, resume and deregister never create a store and report nothing registered on a missing one",
       "controls": [
         "a crossed existing store is used, directly, through a symlink or through the environment",
         "the frozen default is claimed while it does not exist",
         "a pre-existing unmarked directory is used",
         "an unmarked directory is published at the selected path by a stop during initialization",
         "a staging directory is read as a store",
+        "an empty directory created at the selected path between the check and publication is replaced",
+        "of two concurrent registers on one fresh path, both publish, or one touches the other's live stage, or a pre-existing destination changes",
+        "a plain rename used where no no-replace rename exists",
+        "a kill after the stage is created and before the marker leaves anything but an abandoned stage",
+        "a kill after the marker and before publication leaves anything but an abandoned stage",
         "a command other than register creates a store",
         "the client run under the name aw reads AW_WAKE_STATE_DIR or ~/.config/aw/wake"
       ]
@@ -409,7 +414,8 @@
         "E_WAKE_STOP_INCOMPLETE",
         "E_WAKE_STOP_UNKNOWN",
         "identity_home_not_standing",
-        "wake_store_not_standing"
+        "wake_store_not_standing",
+        "wake_store_init_unsupported"
       ],
       "relations": [
         "--home equals receiver.registration.home",
@@ -598,7 +604,8 @@
   },
   "codes": {
     "proposed": {
-      "wake_store_not_standing": "the selected wake store is not a standing store, or names the frozen store; refused before it is read, written or its socket touched"
+      "wake_store_not_standing": "the selected wake store is not a standing store, or names the frozen store; refused before it is read, written or its socket touched",
+      "wake_store_init_unsupported": "this platform or filesystem has no no-replace rename, so a fresh store cannot be published safely; refused with nothing published"
     },
     "guarded_deregister": [
       "E_WAKE_RECEIVER_MISMATCH",

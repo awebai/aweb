@@ -479,9 +479,13 @@ and protocol coordination (d9d5d856).
     unmodified value, and again when a stored registration is loaded;
   - the broker store is a marked standing store, selected by `--state-dir`,
     then `AWEB_STANDING_WAKE_STATE_DIR`, then the fixed
-    `~/.config/aweb-standing/wake`. Only `wake register` creates it, by a
-    rename from a sibling staging directory. The frozen store is refused even
-    before it exists, with `wake_store_not_standing`;
+    `~/.config/aweb-standing/wake`. Only `wake register` creates it. It
+    builds the store in a locked sibling staging directory, then publishes it
+    with a no-replace rename. A plain rename is never used, because it
+    replaces an empty directory. A platform without a no-replace rename
+    refuses with `wake_store_init_unsupported`. Cleanup removes only stages
+    whose lock is free. The frozen store is refused even before it exists,
+    with `wake_store_not_standing`;
   - receive bindings are confirmed from the home's verified facts;
   - an exit-only command refuses with exit 2 and one error envelope on stdout.
 - **The delivered event** is the existing
