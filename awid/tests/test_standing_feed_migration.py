@@ -2,6 +2,7 @@
 
 import pytest
 
+from awid_service.standing_feed import StandingFeedUnavailableError, read_signed_range
 from test_attestation_record_routes import register_certificate
 from test_standing_feed_transactions import _entries, _revoke, _standing_handle
 
@@ -55,6 +56,16 @@ async def test_signed_revoke_at_exhaustion_leaves_authority_and_feed_untouched(
         == head
     )
     assert await _entries(env.db) == entries
+
+    # The synthetic jump also witnesses refusal to sign an incomplete prefix.
+    with pytest.raises(StandingFeedUnavailableError, match="Incomplete"):
+        await read_signed_range(
+            env.db,
+            issuer="https://registry.example",
+            signing_key=bytes(32),
+            after=_LAST_POSITION - 2,
+            limit=2,
+        )
 
 
 @pytest.mark.asyncio
