@@ -64,6 +64,7 @@ from aweb.routes.status import (
 )
 from aweb.team_auth_deps import (
     TeamIdentity,
+    get_live_team_identity,
     get_team_identity,
     team_identity_with_grant_scope,
 )
@@ -199,6 +200,7 @@ def _build_app(aweb_db) -> FastAPI:
         return _auth_view(auth)
 
     app.dependency_overrides[get_team_identity] = _identity
+    app.dependency_overrides[get_live_team_identity] = _identity
     app.state.db = _DbShim(aweb_db)
     app.state.public_origin = "http://test"
     # Grant auth checks the issuing certificate against the registry's
@@ -784,6 +786,7 @@ async def test_mint_refuses_an_identity_without_an_issuing_certificate(
         return replace(await _identity(request), certificate_id=certificate_id)
 
     app.dependency_overrides[get_team_identity] = _identity_without_certificate
+    app.dependency_overrides[get_live_team_identity] = _identity_without_certificate
     _, did_key = _session_keypair()
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
@@ -1126,6 +1129,7 @@ def _build_real_messaging_app(aweb_db) -> FastAPI:
     app.include_router(instructions_router)
     app.include_router(repos_router)
     app.dependency_overrides[get_team_identity] = _identity
+    app.dependency_overrides[get_live_team_identity] = _identity
     app.state.db = _DbShim(aweb_db)
     app.state.public_origin = "http://test"
     app.state.redis = None
@@ -1751,7 +1755,7 @@ def _route_grant_scope_table(app: FastAPI) -> list[tuple[str, str, str]]:
 
 
 def _team_identity_call_sites(source: str, path_label: str) -> list[tuple[str, str]]:
-    """One (file, enclosing function) row per direct get_team_identity call.
+    """One (file, enclosing function) row per direct root team identity call.
 
     Rows carry no line numbers, so an edit above a reviewed call moves
     nothing; a new call, in a new function or a second one in a reviewed
@@ -1766,7 +1770,10 @@ def _team_identity_call_sites(source: str, path_label: str) -> list[tuple[str, s
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        if not isinstance(node.func, ast.Name) or node.func.id != "get_team_identity":
+        if not isinstance(node.func, ast.Name) or node.func.id not in (
+            "get_team_identity",
+            "get_live_team_identity",
+        ):
             continue
         parent = parents.get(node)
         while parent is not None and not isinstance(
@@ -1871,6 +1878,7 @@ def unrelated(request):
 
 def test_direct_team_identity_calls_are_reviewed_root_only_sites():
     assert _direct_team_identity_calls() == [
+        ("server/src/aweb/routes/apps.py", "_caller"),
         ("server/src/aweb/routes/apps.py", "_caller"),
         ("server/src/aweb/routes/connect.py", "get_team_info"),
         ("server/src/aweb/routes/events.py", "_subscription_read_identity"),

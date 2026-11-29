@@ -953,8 +953,13 @@ async def resolve_team_identity_with_grant_scope(
     *,
     grant_scope: str | None,
     membership_refusal_detail: str | None = None,
+    ordinary_member: bool = True,
 ) -> TeamIdentity:
     """Resolve native certificate/grant authority under a declared grant scope.
+
+    ``ordinary_member=False`` keeps an authority-creating act on its live
+    path: it carries no standing statement even at the standing cutover
+    (docs/team-auth-envelope-v2.md, "Ordinary member standing").
 
     docs/identity.md:770-781: delegation cannot widen the operation's scope.
     Embedding hosts apply their own account fences to this same native result.
@@ -987,7 +992,9 @@ async def resolve_team_identity_with_grant_scope(
             request, db, required_scope=grant_scope
         )
 
-    cert_info = await verify_request_certificate(request, db, ordinary_member=True)
+    cert_info = await verify_request_certificate(
+        request, db, ordinary_member=ordinary_member
+    )
 
     aweb_db = _aweb_db(db)
     try:
@@ -1014,6 +1021,18 @@ async def get_team_identity(request: Request, db=Depends(get_db)) -> TeamIdentit
     closed for grants.
     """
     return await resolve_team_identity_with_grant_scope(request, db, grant_scope=None)
+
+
+async def get_live_team_identity(request: Request, db=Depends(get_db)) -> TeamIdentity:
+    """FastAPI dependency for an act that creates authority.
+
+    Grant mint, app installation and approval, task answers and hook owner
+    acts use their existing request contract and a live check at the
+    standing cutover; they carry no standing statement.
+    """
+    return await resolve_team_identity_with_grant_scope(
+        request, db, grant_scope=None, ordinary_member=False
+    )
 
 
 def team_identity_with_grant_scope(
