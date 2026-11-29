@@ -32,6 +32,12 @@ Optional environment:
 - `AWID_PUBLIC_ORIGINS` comma-separated canonical external registry origins
   used by covering controller requests. Request or proxy headers do not
   configure the trusted origin.
+- `AWID_SERVED_NAMESPACES` comma-separated canonical namespace names, such as
+  `awebai.org` for a registry serving only that namespace. Leave it unset for
+  an unrestricted registry. A blank or malformed setting prevents startup.
+  Registration outside the list returns 403 before controller verification.
+  Readiness returns 503 while the database contains a live namespace outside
+  the list.
 - `AWEB_CF_EDGE_CIDRS` and `AWEB_TRUSTED_PROXY_CIDRS` default empty. Both must
   contain valid JSON-array, comma- or pipe-separated CIDR lists to use forwarded
   client IPs for rate limits. Configured proxy peers are trusted first-party
@@ -146,9 +152,10 @@ docker compose up --build -d
 curl http://localhost:8010/health
 ```
 
-`/health` and `/ready` answer 503 when the Redis or database check fails;
-`/live` answers 200 whenever the process serves requests. Use `/live` for
-liveness probes and container healthchecks, `/ready` for readiness and routing.
+`/health` and `/ready` answer 503 when the Redis, database or configured
+namespace scope check fails. `/live` answers 200 whenever the process serves
+requests. Use `/live` for liveness probes and container healthchecks and
+`/ready` for readiness and routing.
 See [health probes](../docs/awid-sot.md#health-probes).
 
 ## Release

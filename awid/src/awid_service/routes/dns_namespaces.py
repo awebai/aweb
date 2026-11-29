@@ -313,16 +313,28 @@ class NamespaceDeleteRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+def _registration_domain(request: Request, body: NamespaceRegisterRequest) -> str:
+    domain = _validate_domain(body.domain)
+    served_namespaces = request.app.state.awid_served_namespaces
+    if served_namespaces is not None and domain not in served_namespaces:
+        raise HTTPException(
+            status_code=403, detail="Namespace is outside the registry scope"
+        )
+    return domain
+
+
 @router.post(
     "",
     response_model=NamespaceResponse,
     dependencies=[
-        Depends(rate_limit_dep("namespace_register", allow_trusted_service=True))
+        Depends(_registration_domain),
+        Depends(rate_limit_dep("namespace_register", allow_trusted_service=True)),
     ],
 )
 async def register_namespace(
     request: Request,
     body: NamespaceRegisterRequest,
+    domain: str = Depends(_registration_domain),
     db_infra=Depends(get_db),
     verify_domain: DomainVerifier = Depends(get_domain_verifier),
 ) -> NamespaceResponse:
@@ -333,7 +345,6 @@ async def register_namespace(
     domain TXT record or a verified parent namespace authorization header.
     """
     db = db_infra.get_manager("aweb")
-    domain = _validate_domain(body.domain)
     register_extra_payload = (
         {"default_delivery_origin": body.default_delivery_origin}
         if body.default_delivery_origin is not None

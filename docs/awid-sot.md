@@ -1713,7 +1713,7 @@ Three unauthenticated routes report the registry's state. None is rate limited.
 | Route | Checks | Answers | Use it for |
 |---|---|---|---|
 | `GET /live` | Nothing | `200 {"status": "ok"}` whenever the process serves requests | Liveness probes and container healthchecks: anything that restarts the process |
-| `GET /ready` | Redis and the database | 200 when both answer, 503 when either fails | Readiness probes, load-balancer routing, start-up ordering |
+| `GET /ready` | Redis, database and configured namespace scope | 200 when all checks pass, 503 when any check fails | Readiness probes, load-balancer routing, start-up ordering |
 | `GET /health` | The same as `/ready` | The same response as `/ready` | Monitoring and manual checks |
 
 `/ready`, `/health` and its alias `/ops/health` are one handler. Their body is
@@ -1721,6 +1721,14 @@ Three unauthenticated routes report the registry's state. None is rate limited.
 with either status code. `checks` holds `redis` and `database` (`"ok"` or
 `"error"`), the database `schema` and the `rate_limiter` class in use; failure
 details go to the service log, never the body.
+
+When `AWID_SERVED_NAMESPACES` is configured, `checks.namespace_scope` is
+`error` while any live namespace lies outside the list and `ok` otherwise.
+The registry compares the canonical domain of a namespace registration with
+the configured names before controller authorization or registry mutation.
+An outside domain receives 403. An in-scope domain still requires the normal
+controller proofs. An unset setting leaves registration unrestricted by
+deployment scope.
 
 Point a restarting probe at `/live` only. A probe that restarts the process on
 `/ready` or `/health` restarts every replica during a Redis or database outage,

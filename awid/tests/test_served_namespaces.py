@@ -11,6 +11,7 @@ import pytest
 import uvicorn
 from redis.asyncio import Redis
 
+from awid.did import did_from_public_key, generate_keypair
 from awid_service.main import create_app
 from conftest import controller_request_headers
 from test_registry_audience_dns import registry_audience_dns  # noqa: F401
@@ -118,12 +119,25 @@ async def test_scoped_registry_checks_canonical_namespace_before_authority(
         unsigned_inside = await client.post(_PATH, json={"domain": _SERVED})
         assert unsigned_inside.status_code == 401
         assert dns.queries == []
+        wrong_key, wrong_public = generate_keypair()
+        wrong_controller = await _register(
+            client, _SERVED, (wrong_key, did_from_public_key(wrong_public))
+        )
+        assert wrong_controller.status_code == 403
+        assert (
+            wrong_controller.json()["detail"]
+            == "Signing key does not match DNS controller"
+        )
+        assert (
+            await db.fetch_value("SELECT count(*) FROM {{tables.dns_namespaces}}") == 0
+        )
+
         inside = await _register(
             client, _SERVED, controller_identity, wire_domain="AWEBai.ORG."
         )
         assert inside.status_code == 200, inside.text
         assert inside.json()["domain"] == _SERVED
-        assert [name for name, _ in dns.queries] == ["_awid.awebai.org."]
+        assert [name for name, _ in dns.queries] == ["_awid.awebai.org."] * 2
         assert (await client.get("/ready")).status_code == 200
 
 
