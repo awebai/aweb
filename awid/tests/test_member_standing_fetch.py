@@ -20,11 +20,10 @@ from test_standing_feed_transactions import (
     _revoke,
     _standing_handle,
 )
+from test_team_recreation_revocations import _create_team_with_key, _delete_team
 
 
-async def _registered_member(env):
-    member = controller_keypair()
-    cert = certificate_body(env, member=member)
+async def _register(env, cert):
     registered = await send_controller_request(
         env,
         "POST",
@@ -39,6 +38,12 @@ async def _registered_member(env):
         signer=env.team,
     )
     assert registered.status_code == 200, registered.text
+
+
+async def _registered_member(env, *, alias="member"):
+    member = controller_keypair()
+    cert = certificate_body(env, member=member, alias=alias)
+    await _register(env, cert)
     return cert, member
 
 
@@ -151,6 +156,52 @@ async def test_ended_handle_cannot_be_renewed(
     else:
         handle = await _standing_handle(env.db, cert["certificate_id"])
         _assert_statement(response, cert, feed_signing_config, handle, cut="0")
+
+
+@pytest.mark.asyncio
+async def test_historical_revocation_survives_team_recreation(
+    feed_signing_config, controller_app
+):
+    env = controller_app
+    env.app.state.id_tree_clock = lambda: _OBSERVATION
+    cert, member = await _registered_member(env)
+    cert_id = cert["certificate_id"]
+    path = f"{BASE}/certificates/{cert_id}"
+    assert (await _revoke(env, cert_id)).status_code == 200
+    before = await env.client.get(f"{path}/status")
+    assert before.status_code == 200, before.text
+    assert before.json()["status"] == "revoked"
+
+    ns_key, ns_did = env.controller
+    await _delete_team(env.client, ns_key, ns_did, "local", "base")
+    await _create_team_with_key(
+        env.client, ns_key, ns_did, "local", "base", env.team[1]
+    )
+    await _register(env, cert)
+    fresh, fresh_member = await _registered_member(env, alias="new-member")
+
+    status = await env.client.get(f"{path}/status")
+    assert status.status_code == 200, status.text
+    assert status.json() == before.json()
+    retained = await _fetch(env, cert, member)
+    assert retained.status_code == 200, retained.text
+    assert retained.json()["revoked_at"] is None
+    assert retained.json()["certificate"] == cert["certificate"]
+
+    fresh_status = await env.client.get(
+        f"{BASE}/certificates/{fresh['certificate_id']}/status"
+    )
+    assert fresh_status.status_code == 200, fresh_status.text
+    assert fresh_status.json()["status"] == "active"
+    handle = await _standing_handle(env.db, fresh["certificate_id"])
+    _assert_statement(
+        await _fetch(env, fresh, fresh_member),
+        fresh,
+        feed_signing_config,
+        handle,
+        cut="1",
+    )
+    assert "standing" not in retained.json()
 
 
 @pytest.mark.asyncio
