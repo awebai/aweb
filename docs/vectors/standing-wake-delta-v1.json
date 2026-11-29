@@ -1,0 +1,623 @@
+{
+  "contract": "aw-framework",
+  "edition": "standing",
+  "delta": "wake",
+  "version": 1,
+  "status": "proposed: a contract change; both sides approve before it is built; folded into the standing edition by the derive tool once approved",
+  "owner": "docs/design/aweb-cli.md",
+  "proposal": "aweb-expert-wake-fixes, adyx25-step0-wake-contract.md revision 4 (8b4961e2)",
+  "base": {
+    "file": "docs/vectors/standing-integration-contract-v1.json",
+    "sha256": "0744d2c1f3b80bd1c6e54a2015b02f9c76cebdb70d4eca39b5572c309de4d021",
+    "codes": "docs/vectors/standing-integration-codes-v1.json",
+    "codes_sha256": "b58e2796d16a089b0bda483ea8c70c56e6e75aa4ad889363abede8dc370574aa"
+  },
+  "source": "one-organisation 2f1637fdd1: cli/go/internal/wake/status.go, store.go, managed_stop.go, channel_core_runner.go; cli/go/cmd/aw/wake.go; cli/go/awid/error_detail.go",
+  "type_notation": "as the base edition, plus {map: T} (an object with string keys and T values) and {code_list: K} (a member of the code list's set K)",
+  "unchanged": [
+    "wake_status",
+    "wake_status_home",
+    "wake_register",
+    "wake_deregister"
+  ],
+  "errata": [
+    {
+      "entry": "wake_register",
+      "path": "stdin.object.optional.receive_identities.array.object.optional.controls",
+      "was": {
+        "array": "string"
+      },
+      "is": "bool",
+      "evidence": "aw decodes ReceiveIdentity.Controls as bool (cli/go/internal/wake/store.go:137-143, cmd/aw/wake.go:225); the released provider sends controls: true and false (oats-aweb 1c5c972382 lib/wake-receive.mjs:206, 369, 372)",
+      "witnesses": [
+        "controls: true accepted",
+        "controls: false accepted",
+        "controls: [\"x\"] refused"
+      ],
+      "status": "proposed: a correction to the approved list; protocol coordination ACK 15d7c4c8; both sides approve"
+    }
+  ],
+  "rules": {
+    "identity_homes": {
+      "fields": [
+        "--identity-home",
+        "--primary-identity-home",
+        "identity_home",
+        "primary_identity_home",
+        "receive_identities[].identity_home",
+        "each --receive-identity-json identity_home"
+      ],
+      "rule": "the standing resolver runs on each field's unmodified value, before the released normalization; a frozen, mixed, linked or partial home refuses with identity_home_not_standing, exit 2, before any request and before anything is stored; a stored registration is resolved again when it is loaded, and one that no longer resolves is not streamed and is reported with the typed refusal",
+      "controls": [
+        "a frozen identity home is stored",
+        "an HTTP request before the refusal",
+        "normalization runs before the resolver",
+        "a stored registration whose home stopped resolving is streamed"
+      ]
+    },
+    "store": {
+      "order": [
+        "--state-dir",
+        "AWEB_STANDING_WAKE_STATE_DIR",
+        "~/.config/aweb-standing/wake"
+      ],
+      "default": "a fixed path, never derived from the executable's name",
+      "rule": "the selection must be a standing store, holding the store marker, before any registration is read, any state is written or its control socket is touched; otherwise exit 2, error.code wake_store_not_standing, with no fall-through to another location",
+      "frozen": "~/.config/aw/wake, the value of AW_WAKE_STATE_DIR, and any path naming one of them through a symlink of an existing ancestor are refused, whether or not they exist yet; AW_WAKE_STATE_DIR is never read",
+      "initialize": "only wake register initializes a store: it builds it in a sibling staging directory .<leaf>.standing-init-<random> in the same parent, writes and syncs the marker inside it, then renames it onto the selected path, which fails if the path appeared meanwhile; the selected path either does not exist or holds the marker; register removes leftover staging directories of that exact pattern only, and a staging directory is never read as a store; status, pause, resume and deregister never create a store and report nothing registered on a missing one",
+      "controls": [
+        "a crossed existing store is used, directly, through a symlink or through the environment",
+        "the frozen default is claimed while it does not exist",
+        "a pre-existing unmarked directory is used",
+        "an unmarked directory is published at the selected path by a stop during initialization",
+        "a staging directory is read as a store",
+        "a command other than register creates a store",
+        "the client run under the name aw reads AW_WAKE_STATE_DIR or ~/.config/aw/wake"
+      ]
+    },
+    "receive_bindings": {
+      "rule": "home, team and issuer are confirmed from the selected standing home's verified binding and certificate before the binding is stored; team_id, delivery_owner and controls in the document are claims checked against those facts; one delivery owner per receive binding, as in aw",
+      "service": "never from an inherited AWID_REGISTRY_URL or AWEB_URL, or from a locator in a response",
+      "controls": [
+        "a team, issuer or controls claim the home's facts do not back is stored",
+        "a second delivery owner for one receive binding is registered",
+        "an inherited service or registry locator is used"
+      ]
+    },
+    "exit_only_refusals": "an exit-only command refuses with exit 2 and one error envelope on stdout"
+  },
+  "commands": [
+    {
+      "id": "wake_pause",
+      "argv": [
+        "CLIENT",
+        "wake",
+        "pause",
+        "--home",
+        "H"
+      ],
+      "selector": "none",
+      "authority": "none",
+      "network": false,
+      "output": "exit-only",
+      "refusal": {
+        "object": {
+          "required": {
+            "error": {
+              "object": {
+                "required": {
+                  "code": "string",
+                  "message": "string"
+                },
+                "optional": {
+                  "detail": "string",
+                  "reason": "string"
+                }
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "exits": {
+        "0": "presentation into H is paused; durable across a broker restart",
+        "2": "refused or a usage error"
+      },
+      "relations": [
+        "the stream and server read state are unchanged"
+      ],
+      "controls": [
+        "presentation into H continues after exit 0",
+        "a store is created"
+      ]
+    },
+    {
+      "id": "wake_resume",
+      "argv": [
+        "CLIENT",
+        "wake",
+        "resume",
+        "--home",
+        "H"
+      ],
+      "selector": "none",
+      "authority": "none",
+      "network": false,
+      "output": "exit-only",
+      "refusal": {
+        "object": {
+          "required": {
+            "error": {
+              "object": {
+                "required": {
+                  "code": "string",
+                  "message": "string"
+                },
+                "optional": {
+                  "detail": "string",
+                  "reason": "string"
+                }
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "exits": {
+        "0": "presentation into H resumes",
+        "2": "refused or a usage error"
+      },
+      "relations": [
+        "the stream and server read state are unchanged"
+      ],
+      "controls": [
+        "presentation into H stays paused after exit 0",
+        "a store is created"
+      ]
+    },
+    {
+      "id": "wake_register_flags",
+      "argv": [
+        "CLIENT",
+        "wake",
+        "register",
+        "--home",
+        "H",
+        "--identity-home",
+        "I",
+        "--delivery",
+        "DELIVERY"
+      ],
+      "selector": "none",
+      "authority": "none",
+      "network": false,
+      "output": "exit-only",
+      "refusal": {
+        "object": {
+          "required": {
+            "error": {
+              "object": {
+                "required": {
+                  "code": "string",
+                  "message": "string"
+                },
+                "optional": {
+                  "detail": "string",
+                  "reason": "string"
+                }
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "exits": {
+        "0": "saved; registering the same binding again is idempotent",
+        "2": "refused or a usage error"
+      },
+      "relations": [
+        "DELIVERY is session, native-channel or native-pi",
+        "optional --runtime-delivery R, --primary-identity-home P, repeatable --receive-identity-json J, --backend tmux|herdr",
+        "each --receive-identity-json is one receive identity object as in wake_register's document"
+      ],
+      "controls": [
+        "an identity home that is not standing is saved",
+        "a second delivery owner is saved"
+      ]
+    },
+    {
+      "id": "wake_deregister_guarded",
+      "argv": [
+        "CLIENT",
+        "wake",
+        "deregister",
+        "--home",
+        "H",
+        "--require-managed-stop",
+        "--expect-registration",
+        "FILE",
+        "--json"
+      ],
+      "selector": "none",
+      "authority": "none",
+      "network": false,
+      "output": "json",
+      "input": {
+        "expect_registration": {
+          "object": {
+            "required": {
+              "registration": {
+                "object": {
+                  "required": {
+                    "home": "string",
+                    "identity_home": "string",
+                    "delivery": "string",
+                    "registered_at": "string"
+                  },
+                  "optional": {
+                    "runtime_delivery": "string",
+                    "primary_identity_home": "string",
+                    "backend": "string",
+                    "receive_identities": {
+                      "array": {
+                        "object": {
+                          "required": {
+                            "identity_home": "string"
+                          },
+                          "optional": {
+                            "team_id": "string",
+                            "label": "string",
+                            "delivery_owner": "string",
+                            "event_classes": {
+                              "array": "string"
+                            },
+                            "controls": "bool"
+                          }
+                        }
+                      }
+                    },
+                    "presence_identities": {
+                      "array": {
+                        "object": {
+                          "required": {
+                            "identity_home": "string",
+                            "team_id": "string"
+                          },
+                          "optional": {}
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "generation": "int",
+              "owner_id": "string"
+            },
+            "optional": {}
+          }
+        },
+        "from": "FILE, or - for stdin: the managed_receiver object of live wake status --json"
+      },
+      "answer": {
+        "object": {
+          "required": {
+            "version": {
+              "enum": [
+                1
+              ]
+            },
+            "scope": {
+              "enum": [
+                "captured-managed-worker"
+              ]
+            },
+            "receiver": {
+              "object": {
+                "required": {
+                  "registration": {
+                    "object": {
+                      "required": {
+                        "home": "string",
+                        "identity_home": "string",
+                        "delivery": "string",
+                        "registered_at": "string"
+                      },
+                      "optional": {
+                        "runtime_delivery": "string",
+                        "primary_identity_home": "string",
+                        "backend": "string",
+                        "receive_identities": {
+                          "array": {
+                            "object": {
+                              "required": {
+                                "identity_home": "string"
+                              },
+                              "optional": {
+                                "team_id": "string",
+                                "label": "string",
+                                "delivery_owner": "string",
+                                "event_classes": {
+                                  "array": "string"
+                                },
+                                "controls": "bool"
+                              }
+                            }
+                          }
+                        },
+                        "presence_identities": {
+                          "array": {
+                            "object": {
+                              "required": {
+                                "identity_home": "string",
+                                "team_id": "string"
+                              },
+                              "optional": {}
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "generation": "int",
+                  "owner_id": "string"
+                },
+                "optional": {}
+              }
+            },
+            "managed_joined": {
+              "enum": [
+                true
+              ]
+            },
+            "completed_at": "string",
+            "accepted_input_disposition": {
+              "enum": [
+                "not_certified"
+              ]
+            }
+          },
+          "optional": {}
+        }
+      },
+      "refusal": {
+        "object": {
+          "required": {
+            "error": {
+              "object": {
+                "required": {
+                  "code": "string",
+                  "message": "string"
+                },
+                "optional": {
+                  "detail": "string",
+                  "reason": "string"
+                }
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "exits": {
+        "0": "the captured managed worker joined",
+        "2": "a typed refusal or a usage error"
+      },
+      "codes": [
+        "E_WAKE_RECEIVER_MISMATCH",
+        "E_WAKE_NO_MANAGED_WORKER",
+        "E_WAKE_STOP_UNSUPPORTED",
+        "E_WAKE_STOP_INCOMPLETE",
+        "E_WAKE_STOP_UNKNOWN",
+        "identity_home_not_standing",
+        "wake_store_not_standing"
+      ],
+      "relations": [
+        "--home equals receiver.registration.home",
+        "--require-managed-stop and --expect-registration go together",
+        "the receipt certifies the worker joined, not that accepted input completed",
+        "after E_WAKE_STOP_INCOMPLETE or E_WAKE_STOP_UNKNOWN the caller has no confirmation and never falls back to the ordinary deregister",
+        "a lost response, or a missing or mismatched receipt, is E_WAKE_STOP_UNKNOWN"
+      ],
+      "controls": [
+        "a lost response read as success",
+        "a fallback to wake_deregister after an unconfirmed stop",
+        "--home differing from the receiver's home accepted",
+        "one of the two guard flags alone accepted"
+      ]
+    }
+  ],
+  "status_extension": {
+    "entries": [
+      "wake_status"
+    ],
+    "answer_optional": {
+      "instances": {
+        "array": {
+          "object": {
+            "required": {
+              "home": "string",
+              "identity_home": "string",
+              "delivery": "string",
+              "registered_at": "string",
+              "phase": {
+                "enum": [
+                  "pending",
+                  "active",
+                  "inactive"
+                ]
+              },
+              "paused": "bool",
+              "stream_admitted": "bool",
+              "channel_core": {
+                "object": {
+                  "required": {
+                    "running": "bool"
+                  },
+                  "optional": {
+                    "last_error": "string",
+                    "readiness_error": "string",
+                    "paused": "bool",
+                    "readiness_paused": "bool",
+                    "binding_errors": {
+                      "map": "string"
+                    },
+                    "readiness_state": "string",
+                    "readiness_waiting": "string",
+                    "last_input_at": "string",
+                    "last_success_at": "string"
+                  }
+                }
+              }
+            },
+            "optional": {
+              "runtime_delivery": "string",
+              "primary_identity_home": "string",
+              "last_inspect_at": "string",
+              "last_state": "string",
+              "last_error": "string",
+              "conflict_home": "string",
+              "receive_identities": {
+                "array": {
+                  "object": {
+                    "required": {
+                      "identity_home": "string",
+                      "stream_admitted": "bool"
+                    },
+                    "optional": {
+                      "team_id": "string",
+                      "label": "string",
+                      "delivery_owner": "string",
+                      "event_classes": {
+                        "array": "string"
+                      },
+                      "controls": "bool",
+                      "stream_phase": "string",
+                      "stream_cause": "string",
+                      "stream_next_attempt_at": "string",
+                      "stream_error": "string",
+                      "stream_error_detail": {
+                        "object": {
+                          "required": {
+                            "code": {
+                              "enum": [
+                                "http_error",
+                                "alias_conflict",
+                                "outcome_unknown",
+                                "encryption_key_missing",
+                                "decrypt_failed",
+                                "recipient_custodial_no_e2ee",
+                                "error"
+                              ]
+                            }
+                          },
+                          "optional": {
+                            "http_status": "int",
+                            "detail": "string",
+                            "reason": {
+                              "code_list": "stream_refusal"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "managed_receiver": {
+                "object": {
+                  "required": {
+                    "registration": {
+                      "object": {
+                        "required": {
+                          "home": "string",
+                          "identity_home": "string",
+                          "delivery": "string",
+                          "registered_at": "string"
+                        },
+                        "optional": {
+                          "runtime_delivery": "string",
+                          "primary_identity_home": "string",
+                          "backend": "string",
+                          "receive_identities": {
+                            "array": {
+                              "object": {
+                                "required": {
+                                  "identity_home": "string"
+                                },
+                                "optional": {
+                                  "team_id": "string",
+                                  "label": "string",
+                                  "delivery_owner": "string",
+                                  "event_classes": {
+                                    "array": "string"
+                                  },
+                                  "controls": "bool"
+                                }
+                              }
+                            }
+                          },
+                          "presence_identities": {
+                            "array": {
+                              "object": {
+                                "required": {
+                                  "identity_home": "string",
+                                  "team_id": "string"
+                                },
+                                "optional": {}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "generation": "int",
+                    "owner_id": "string"
+                  },
+                  "optional": {}
+                }
+              },
+              "registration_pending": "bool"
+            }
+          }
+        }
+      }
+    },
+    "notes": [
+      "v1 lists instances only as diagnostic; this promotes the keys the provider and the guarded deregister read",
+      "managed_receiver is present only for a live accepted snapshot with no pending update, never from store files",
+      "channel_core is always present; it has no last_state",
+      "RFC 3339 UTC; the zero instant 0001-01-01T00:00:00Z means not yet, because the released writer keeps a zero time.Time under omitempty",
+      "stream_error is display only; stream_error_detail.reason is absent when the server sent no code and the literal unknown for a code outside stream_refusal, with the server's text withheld and code and http_status kept"
+    ],
+    "controls": [
+      "unknown or unavailable reported as empty",
+      "prose detail parsed for a code",
+      "a reason outside stream_refusal passed through",
+      "managed_receiver invented from store files"
+    ]
+  },
+  "codes": {
+    "proposed": {
+      "wake_store_not_standing": "the selected wake store is not a standing store, or names the frozen store; refused before it is read, written or its socket touched"
+    },
+    "guarded_deregister": [
+      "E_WAKE_RECEIVER_MISMATCH",
+      "E_WAKE_NO_MANAGED_WORKER",
+      "E_WAKE_STOP_UNSUPPORTED",
+      "E_WAKE_STOP_INCOMPLETE",
+      "E_WAKE_STOP_UNKNOWN"
+    ],
+    "stream_refusal": {
+      "members": [
+        "unknown"
+      ],
+      "rule": "the refusals of the ordinary event stream (GET /v1/events/stream) under team-auth v2 with standing; enumerated from the qualified server consumer (aweb-aeal.5.4) before the edition is advertised; unknown is a fixed member"
+    }
+  },
+  "delivered_event": {
+    "vector": "test-vectors/message-presentation-v1.json",
+    "sha256": "ef61e4e0576e42da3712cb5c2f8cf970a9d7ce12a72afccfcb65f98660348d42",
+    "rules": "docs/receiving-events.md, Autonomous message presentation; each adapter's decision kept exactly",
+    "standing_difference": "the notice's read command names the bound executable"
+  }
+}

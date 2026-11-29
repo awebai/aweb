@@ -395,12 +395,13 @@ cut.
 | The 42 approved v1 scenarios (43 entries in the standing list, with the hosted-retirement refusal) | as approved at `ab3e3052c6` | the same subcommands and flags | decided: no rename and no alias |
 | Identity selector | `--identity-home`, `AWEB_IDENTITY_HOME`, `./.aw` | `--identity-home`, `AWEB_STANDING_IDENTITY_HOME`, `./.aweb-standing` | reviewed (4e9b93bf) |
 | Global resident by setup key, hosted new account | `init --global`, `init --new-account` | typed refusal `standing_owner_unavailable` | reviewed; code proposed |
-| Foreground wake service | `aw wake run` | pending | needs review before a spelling is promised |
+| Foreground wake service | `aw wake run` | `wake run`, with `--max-streams` and `--oats-bin`; `--coalesce` and `--rate-limit` dropped | proposed with E6.2's unit surface (section 2.7) |
+| Wake pause, resume, register flags, guarded deregister, store selection | `aw wake pause\|resume`, register's flag form, `deregister --require-managed-stop --expect-registration`, `AW_WAKE_STATE_DIR` | the same spellings; `AWEB_STANDING_WAKE_STATE_DIR`, default `~/.config/aweb-standing/wake` | proposed (section 2.7) |
 | Resident custody service | `aw custody serve` | pending | needs review |
 | Wake and custody manager lifecycle | provider-installed units | separately versioned E6.2 surface | reviewed as a separate surface; spellings pending |
 | Agent control | `aw control pause\|resume\|interrupt --agent A` (the provider sends none) | pending | needs review |
 | Roster, team and receive calls beyond v1 (the registration document, the extra wake status keys, `heartbeat`, frozen `team list` and `team invite`) | the provider's current calls (appendix A) | pending | needs review |
-| Typed delivered-event read | none | pending | needs review |
+| Typed delivered-event read | none | none: the existing presentation vector is adopted | proposed (section 2.7) |
 
 The framework's own top-level workflow names are decided on the framework
 side. There is no call-site compatibility bridge to the released `aw`.
@@ -440,6 +441,55 @@ delivered events, not with a per-process sweep of all teams. Polling grows
 with the joined homes deliberately polled, at an explicit cadence with keyed
 reads. The 1M harness is used only for an open measured question. No E6
 implementation begins before the coordinator's real-pilot entry condition.
+
+### 2.7 The wake surface (aweb-adyx.25 step 0)
+
+The machine-readable form is
+[`standing-wake-delta-v1.json`](../vectors/standing-wake-delta-v1.json), a
+proposed delta beside the standing edition, which it never edits. Its keys are
+typed from the released wake structs at `2f1637fdd1`. Once both sides approve
+it, the derive tool folds it into the edition. The proposal it records is
+aweb-expert-wake-fixes' revision 4, reviewed by install (7dbb3f29, 806399bd)
+and protocol coordination (d9d5d856).
+
+- **Unchanged from v1:** `wake_status`, `wake_status_home`, `wake_register`
+  and `wake_deregister`.
+- **One proposed erratum to v1.** In `wake_register`'s document,
+  `receive_identities[].controls` is a bool, not an array of strings. That is
+  `aw`'s own type, and what the released provider sends. Protocol coordination
+  ACKed it (15d7c4c8). The derive tool asserts the old type before replacing
+  it.
+- **Added:**
+  - `wake pause` and `wake resume`;
+  - the flag form of `wake register`;
+  - `wake deregister --home H --require-managed-stop --expect-registration FILE --json`,
+    with its receipt and five typed refusals. A lost response is
+    `E_WAKE_STOP_UNKNOWN`. After an unconfirmed stop the caller never falls
+    back to the ordinary deregister.
+- **Status keys.** The `instances` keys the provider reads are promoted from
+  `diagnostic` to the answer, with `managed_receiver` and
+  `registration_pending`.
+  - Times are RFC 3339 UTC. The zero instant means "not yet".
+  - `stream_error_detail.reason` is a member of the `stream_refusal` set,
+    whose one fixed member so far is `unknown`. The set is enumerated from the
+    qualified server consumer before the edition is advertised.
+  - Prose is never parsed for a code.
+- **Standing rules:**
+  - every identity-home field goes through the section 1.2 resolver, on its
+    unmodified value, and again when a stored registration is loaded;
+  - the broker store is a marked standing store, selected by `--state-dir`,
+    then `AWEB_STANDING_WAKE_STATE_DIR`, then the fixed
+    `~/.config/aweb-standing/wake`. Only `wake register` creates it, by a
+    rename from a sibling staging directory. The frozen store is refused even
+    before it exists, with `wake_store_not_standing`;
+  - receive bindings are confirmed from the home's verified facts;
+  - an exit-only command refuses with exit 2 and one error envelope on stdout.
+- **The delivered event** is the existing
+  `test-vectors/message-presentation-v1.json`, with each adapter's decision kept
+  exactly. The only standing difference is that the notice's read command names
+  the bound executable.
+- **Not in this delta:** `wake run` and the manager lifecycle (E6.2), agent
+  control, custody and grants, roster and teams.
 
 ## 3. Identity commands for B10
 
@@ -683,7 +733,10 @@ by the working directory, not by a flag.
   `label`, `controls`, `event_classes`, `delivery_owner`; and `channel_core`
   with `running`, `last_error`, `readiness_error`, `paused`,
   `readiness_paused`, `binding_errors`, `readiness_state`, `last_state`,
-  `readiness_waiting`, `last_input_at`, `last_success_at`.
+  `readiness_waiting`, `last_input_at`, `last_success_at`. Released `aw`
+  writes no `channel_core.last_state`
+  (`cli/go/internal/wake/channel_core_runner.go`:24–51 at `2f1637fdd1`), so
+  that read always finds it absent.
 - `aw wake run` runs only from the installed unit (A.7).
 
 ### A.2 Custody and grants

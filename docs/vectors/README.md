@@ -163,6 +163,22 @@ the code list by digest. See [the clean client](../design/aweb-cli.md#1-framewor
 They have no consumer yet: the test that checks every listed answer from a
 real run lands with the client.
 
+### `standing-wake-delta-v1.json`
+
+A proposed delta to the standing edition for the wake surface (aweb-adyx.25
+step 0). It carries:
+- the new wake entries;
+- the status keys promoted from `diagnostic`, typed from the released wake
+  structs;
+- the standing store and identity rules;
+- one proposed erratum to v1's `wake_register` (`controls` is a bool);
+- the proposed codes.
+
+It pins the edition, the code list and the message-presentation vector by
+digest. Once both sides approve it, the derive tool folds it into the edition.
+See [the wake surface](../design/aweb-cli.md#27-the-wake-surface-aweb-adyx25-step-0).
+It has no consumer yet: the executable fixtures land with the client's step 1.
+
 ### `cli-integration-codes-v1.json`
 
 CLI error codes and classifications, invite cancellation and inspection states, and wake
@@ -1015,6 +1031,7 @@ reference duplication are mutation-tested failures.
 | `cli-integration-codes-v1.json` | Go CLI `team_invite_issuance_test.go` |
 | `standing-integration-contract-v1.json` | none yet (requirements; its shape test lands with the clean client) |
 | `standing-integration-codes-v1.json` | none yet (requirements; its shape test lands with the clean client) |
+| `standing-wake-delta-v1.json` | none yet (a proposed delta; its fixtures land with the client's wake step 1) |
 | `atomic-address-claim-conflict-codes-v1.json` | Python AWID `test_atomic_claim_route.py`; Go AWID `atomic_address_claim_test.go` |
 | `atomic-address-claim-v1.json` | Python AWID `test_atomic_claim.py`; Go AWID `atomic_address_claim_test.go` |
 | `dns-txt-v1.json` | Python AWID `test_conformance_vectors.py`; Python aweb `test_identity_conformance_vectors.py`; TypeScript channel-core `registry.test.ts` |
