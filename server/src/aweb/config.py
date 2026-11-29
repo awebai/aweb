@@ -290,6 +290,19 @@ def require_registered_certificates() -> bool:
     return _env_bool("AWEB_REQUIRE_REGISTERED_CERTIFICATES")
 
 
+def require_member_standing() -> bool:
+    """The server-wide member standing cutover (docs/team-auth-envelope-v2.md).
+
+    Controlled by ``AWEB_MEMBER_STANDING`` (default OFF). When ON, every
+    ordinary team-certificate request must carry a registry standing
+    statement, checked against this process's applied feed, and the
+    per-request registry certificate standing check does not run. There is
+    no per-team or per-route switch. Turn it on across the serving fleet only
+    after registry issuance is usable and the consumer is qualified.
+    """
+    return _env_bool("AWEB_MEMBER_STANDING")
+
+
 def enforce_team_key_pins() -> bool:
     """Staged enforcement of team-key pins (aweb.team_key_pins).
 

@@ -20,6 +20,7 @@ from awid.signing import canonical_json_bytes
 from awid_service.deps import get_domain_verifier
 from awid_service.standing_feed import StandingSigner
 from nacl.signing import SigningKey
+from test_awid_transport import awid as awid, db_infra as db_infra
 from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import privacy_app as privacy_app
 from test_messages_http import _encode_certificate, _make_certificate, _make_keypair
@@ -31,7 +32,7 @@ from aweb.member_standing import (
     verify_statement,
 )
 
-__all__ = ["privacy_app"]
+__all__ = ["awid", "db_infra", "privacy_app"]
 
 ISSUER = "https://registry.example"
 
@@ -249,10 +250,13 @@ async def test_a_pinned_key_is_not_replaced_by_the_registry(privacy_app, signer_
 
 
 @pytest.mark.asyncio
-async def test_the_native_app_owns_one_set_of_feed_followers(privacy_app):
+async def test_the_native_app_owns_one_set_of_feed_followers(awid, db_infra):
+    from aweb.api import create_app
     from aweb.standing_admission import StandingFeeds
 
-    assert isinstance(privacy_app.app.state.standing_feeds, StandingFeeds)
+    app = create_app(db_infra=db_infra, redis=awid.redis, awid_transport=awid.transport)
+    async with app.router.lifespan_context(app):
+        assert isinstance(app.state.standing_feeds, StandingFeeds)
 
 
 def test_member_standing_is_off_until_the_server_wide_control(monkeypatch):

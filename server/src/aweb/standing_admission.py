@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Mapping
-from datetime import datetime
+from datetime import datetime, timezone
 
 import httpx
 from awid.team_certificate import (
@@ -202,3 +202,28 @@ async def admit_member_standing(
     except StandingRefusal as refusal:
         raise _statement_refusal(refusal) from None
     return checked
+
+
+def qualified_utc_now() -> datetime:
+    """The verifier's UTC clock; the deployment qualifies it against the issuer."""
+    return datetime.now(timezone.utc)
+
+
+def build_standing_feeds() -> StandingFeeds:
+    """One process's followers, reading each issuer's public feed over HTTPS."""
+    clients: list[httpx.AsyncClient] = []
+
+    def http_for(issuer: str) -> httpx.AsyncClient:
+        client = httpx.AsyncClient(base_url=issuer, timeout=5.0)
+        clients.append(client)
+        return client
+
+    feeds = StandingFeeds(clock=qualified_utc_now, http_for=http_for)
+    close = feeds.aclose
+
+    async def aclose() -> None:
+        await close()
+        await asyncio.gather(*(client.aclose() for client in clients))
+
+    feeds.aclose = aclose
+    return feeds
