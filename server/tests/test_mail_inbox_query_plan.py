@@ -55,7 +55,7 @@ def _buffers(plan):
 
 
 def _conversation_id_sql(number):
-    return f"md5($1 || ({number})::text)::uuid"
+    return f"md5($1::text || ({number})::text)::uuid"
 
 
 async def _seed_thread_mail(db, *, tag, first, count, recipient=None, sender=None):
@@ -65,8 +65,8 @@ async def _seed_thread_mail(db, *, tag, first, count, recipient=None, sender=Non
     rows belong to other agents' mail.
     """
     conversation = _conversation_id_sql("n / 3")
-    recipient_sql = "COALESCE($2, 'did:aw:other-' || $1 || (n / 3))"
-    sender_sql = "COALESCE($3, 'did:aw:sender-' || ((n / 3) % 997))"
+    recipient_sql = "COALESCE($2::text, 'did:aw:other-' || $1::text || (n / 3))"
+    sender_sql = "COALESCE($3::text, 'did:aw:sender-' || ((n / 3) % 997))"
     for start in range(first, first + count, CHUNK):
         end = min(start + CHUNK, first + count) - 1
         span = (tag, recipient, sender, start, end)
