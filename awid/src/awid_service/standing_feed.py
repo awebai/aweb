@@ -1,21 +1,25 @@
-"""Committed credential invalidations and signed registry feed ranges."""
+"""Signed member statements and committed registry revocation ranges."""
 
 import base64
 import secrets
 from dataclasses import dataclass, field
-from datetime import timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from awid.did import did_key_from_signing_key
 from awid.external_authority import canonical_registry_origin
 from awid.signature_wire import sign_bytes
 from awid.signing import canonical_json_bytes, load_signing_key_pem
+from awid.team_certificate import CheckedTeamCertificate
+from pydantic import BaseModel
 
 from awid_service.id_tree_clock import Clock, system_clock
 
 
 _MAX_POSITION = (1 << 63) - 1
 _RANGE_PURPOSE = b"aweb.revocation-feed/1\n"
+_MEMBER_PURPOSE = b"aweb.member-standing/1\n"
+_MEMBER_LIFETIME = timedelta(minutes=30)
 
 
 @dataclass(frozen=True)
@@ -23,6 +27,16 @@ class StandingSigner:
     issuer: str
     seed: bytes = field(repr=False)
     did_key: str
+
+
+class MemberStandingStatement(BaseModel):
+    certificate_sha256: str
+    member_did_key: str
+    issuer: str
+    cut: str
+    handle: str
+    expires_at: str
+    signature: str
 
 
 def load_standing_signer(
@@ -77,6 +91,42 @@ async def append_invalidations(tx, handles: list[bytes]) -> None:
 
 def _base64url(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def sign_member_standing(
+    signer: StandingSigner,
+    certificate: CheckedTeamCertificate,
+    *,
+    handle: bytes,
+    cut: int,
+    observed: datetime,
+    clock: Clock,
+) -> MemberStandingStatement | None:
+    """Sign one committed observation without extending its deadline."""
+    if len(handle) != 16 or not 0 <= cut <= _MAX_POSITION:
+        return None
+    if observed.utcoffset() is None:
+        return None
+    try:
+        deadline = observed.astimezone(timezone.utc).replace(microsecond=0)
+        deadline += _MEMBER_LIFETIME
+        claims = {
+            "certificate_sha256": certificate.fingerprint,
+            "member_did_key": certificate.claims["member_did_key"],
+            "issuer": signer.issuer,
+            "cut": str(cut),
+            "handle": _base64url(handle),
+            "expires_at": deadline.isoformat(timespec="seconds").replace("+00:00", "Z"),
+        }
+        signature = sign_bytes(
+            key=signer.seed, payload=_MEMBER_PURPOSE + canonical_json_bytes(claims)
+        )
+    except (ValueError, OverflowError):
+        return None
+    finished = clock()
+    if finished.utcoffset() is None or not observed <= finished < deadline:
+        return None
+    return MemberStandingStatement(**claims, signature=_base64url(signature))
 
 
 async def read_signed_range(

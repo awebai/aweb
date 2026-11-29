@@ -37,9 +37,10 @@ from awid.signing import (
     canonical_json_bytes,
     verify_signature_with_public_key,
 )
+from awid.team_certificate import TeamCertificateError, verify_team_certificate_claims
 from awid.team_ids import build_team_id
 from awid.team_server_record import TeamServerRecordError, verify_team_server_record
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from pgdbm.errors import QueryError
 from pydantic import (
@@ -59,10 +60,14 @@ from awid_service.attestation_rotation import (
 )
 from awid_service.delivery_origin import validate_delivery_origin
 from awid_service.deps import get_db
+from awid_service.id_tree_clock import Clock, app_clock
 from awid_service.standing_feed import (
+    MemberStandingStatement,
     StandingFeedUnavailableError,
+    StandingSigner,
     append_invalidations,
     new_handle,
+    sign_member_standing,
 )
 
 _TEAM_NAME_PATTERN = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
@@ -627,6 +632,9 @@ class CertificateResponse(BaseModel):
 
 class CertificateFetchResponse(CertificateResponse):
     certificate: str
+    standing: MemberStandingStatement | None = Field(
+        default=None, exclude_if=lambda statement: statement is None
+    )
 
 
 class CertificateListResponse(BaseModel):
@@ -1763,6 +1771,7 @@ async def get_team_server(
 )
 async def fetch_certificate(
     request: Request,
+    response: Response,
     domain: str,
     name: str,
     certificate_id: str,
@@ -1772,14 +1781,21 @@ async def fetch_certificate(
     if caller_did is None:
         raise HTTPException(status_code=401, detail="Missing Authorization header")
     db = db_infra.get_manager("aweb")
+    clock = app_clock(request.app)
+    signer: StandingSigner | None = request.app.state.standing_signer
+    observed = clock() if signer is not None else None
 
+    # The lookup and feed head share one primary statement snapshot.
     row = await db.fetch_one(
         """
         SELECT tc.certificate_id, tc.member_did_key, tc.member_did_aw,
                tc.member_address, tc.alias, tc.identity_scope, tc.issued_at,
-               tc.revoked_at, tc.certificate, t.domain, t.name, t.team_did_key
+               tc.revoked_at, tc.certificate, t.domain, t.name, t.team_did_key,
+               tc.standing_handle, tc.standing_handle_ended,
+               feed.position AS standing_cut
         FROM {{tables.team_certificates}} tc
         JOIN {{tables.teams}} t ON t.team_uuid = tc.team_uuid
+        LEFT JOIN {{tables.standing_feed_head}} feed ON feed.singleton
         WHERE t.domain = $1
           AND t.name = $2
           AND t.deleted_at IS NULL
@@ -1807,9 +1823,45 @@ async def fetch_certificate(
             detail="Certificate blob is not available; reissue and register a blob-backed certificate",
         )
 
+    cert = _cert_response(row)
+    standing = None
+    if signer is not None and observed is not None:
+        standing = _fetched_member_standing(
+            row, cert, certificate, signer=signer, observed=observed, clock=clock
+        )
+    if standing is not None:
+        response.headers["Cache-Control"] = "no-store"
     return CertificateFetchResponse(
-        **_cert_response(row).model_dump(),
-        certificate=certificate,
+        **cert.model_dump(), certificate=certificate, standing=standing
+    )
+
+
+def _fetched_member_standing(
+    row: dict[str, Any],
+    cert: CertificateResponse,
+    blob: str,
+    *,
+    signer: StandingSigner,
+    observed: datetime,
+    clock: Clock,
+) -> MemberStandingStatement | None:
+    handle = row["standing_handle"]
+    cut = row["standing_cut"]
+    if handle is None or row["standing_handle_ended"] or cut is None:
+        return None
+    try:
+        checked = verify_team_certificate_claims(
+            blob, subject_did_key=cert.member_did_key, team_did_key=row["team_did_key"]
+        )
+    except TeamCertificateError:
+        return None
+    if (
+        checked.claims["team_id"] != cert.team_id
+        or checked.claims["certificate_id"] != cert.certificate_id
+    ):
+        return None
+    return sign_member_standing(
+        signer, checked, handle=handle, cut=cut, observed=observed, clock=clock
     )
 
 
