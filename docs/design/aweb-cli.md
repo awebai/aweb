@@ -444,8 +444,9 @@ implementation begins before the coordinator's real-pilot entry condition.
 ## 3. Identity commands for B10
 
 B9 owns the command surface. The B10 implementer builds it for the machine
-and seat journeys in `docs/design/oats-machine-identity.md` at
-`ef2443698d1b453b75fc2f7f474aa31f8f15a452` (§3 and §4). Protocol coordination
+and seat journeys in
+`ef2443698d1b453b75fc2f7f474aa31f8f15a452:docs/design/oats-machine-identity.md`,
+on `agents/aweb-protocol-expert-e2ee-rotation-b10-machine-identity` (§3 and §4). Protocol coordination
 reviews the identity authority. These invocations use the existing identity
 certificate and registration contracts. Team admission remains O4.
 
