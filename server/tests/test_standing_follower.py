@@ -1,0 +1,249 @@
+"""The background feed follower against the real registry feed (aeal.5.4).
+
+The registry app signs real ranges from committed credential changes
+(awid_service.standing_feed). The follower discovers the registry key, stays
+cold until a verified statement anchors it, never pages from position 0 by
+default, and applies real removals as denies (docs/aweb-sot.md, "Local
+membership evidence for standing").
+"""
+
+import base64
+from contextlib import aclosing
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import httpx
+import pytest
+from awid.did import did_key_from_signing_key, generate_keypair
+from awid.dns_verify import DomainAuthority
+from awid.registry import CachedRegistryClient
+from awid.signing import canonical_json_bytes
+from awid_service.deps import get_domain_verifier
+from awid_service.standing_feed import StandingSigner
+from nacl.signing import SigningKey
+from test_cli_never_grants import registry_listener
+from test_dashboard_privacy import privacy_app as privacy_app
+from test_messages_http import _encode_certificate, _make_certificate, _make_keypair
+
+from aweb.member_standing import (
+    FeedFollower,
+    StandingRefusal,
+    StandingRefusalReason,
+    verify_statement,
+)
+
+__all__ = ["privacy_app"]
+
+ISSUER = "https://registry.example"
+
+
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _qualified_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _statement(seed: bytes, *, cut: int, handle: bytes, member: str) -> dict:
+    observed = _qualified_now().replace(microsecond=0)
+    claims = {
+        "certificate_sha256": "c" * 64,
+        "member_did_key": member,
+        "issuer": ISSUER,
+        "cut": str(cut),
+        "handle": _b64url(handle),
+        "expires_at": (observed + timedelta(minutes=30))
+        .isoformat()
+        .replace("+00:00", "Z"),
+    }
+    signature = (
+        SigningKey(seed)
+        .sign(b"aweb.member-standing/1\n" + canonical_json_bytes(claims))
+        .signature
+    )
+    return {**claims, "signature": _b64url(signature)}
+
+
+class Registry:
+    def __init__(self, env, writer, name):
+        self.env, self.writer, self.name = env, writer, name
+
+    async def member(self):
+        _sk, _, did_key = _make_keypair()
+        cert = _make_certificate(
+            self.env.team_sk,
+            self.env.team_did,
+            did_key,
+            team_id=self.name + ":example.test",
+            alias="m" + uuid4().hex[:8],
+            identity_scope="local",
+            certificate_id="follow-" + uuid4().hex,
+        )
+        await self.writer.register_team_certificate(
+            "example.test",
+            self.name,
+            team_controller_signing_key=self.env.team_sk,
+            certificate_id=cert["certificate_id"],
+            member_did_key=did_key,
+            member_did_aw=None,
+            member_address=None,
+            alias=cert["alias"],
+            identity_scope="local",
+            certificate=_encode_certificate(cert),
+        )
+        handle = await self.env.registry_db.fetch_value(
+            "SELECT standing_handle FROM {{tables.team_certificates}} WHERE certificate_id=$1",
+            cert["certificate_id"],
+        )
+        return cert["certificate_id"], did_key, bytes(handle)
+
+    async def remove(self, certificate_id):
+        await self.writer.revoke_team_certificate(
+            "example.test",
+            self.name,
+            team_controller_signing_key=self.env.team_sk,
+            certificate_id=certificate_id,
+        )
+
+    async def head(self) -> int:
+        return await self.env.registry_db.fetch_value(
+            "SELECT position FROM {{tables.standing_feed_head}} WHERE singleton"
+        )
+
+
+@pytest.fixture
+def signer_seed():
+    seed, _public = generate_keypair()
+    return seed
+
+
+async def _team(env, writer, origin):
+    async def namespace_authority(domain: str) -> DomainAuthority:
+        return DomainAuthority(env.namespace_did, origin, "_awid.example.test")
+
+    env.registry_app.dependency_overrides[get_domain_verifier] = lambda: (
+        namespace_authority
+    )
+    name = "follow-" + uuid4().hex[:12]
+    await writer.register_team(
+        domain="example.test",
+        name=name,
+        display_name="Feed follower",
+        team_did_key=env.team_did,
+        visibility="public",
+        namespace_controller_signing_key=env.namespace_sk,
+    )
+    return Registry(env, writer, name)
+
+
+def _feed_client(env, reads: list[str]) -> httpx.AsyncClient:
+    async def record(request):
+        reads.append(
+            request.url.path
+            + ("?" + request.url.query.decode() if request.url.query else "")
+        )
+
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=env.registry_app),
+        base_url=ISSUER,
+        event_hooks={"request": [record]},
+    )
+
+
+@pytest.mark.asyncio
+async def test_follower_anchors_on_a_statement_and_applies_a_real_removal(
+    privacy_app, signer_seed
+):
+    env = privacy_app
+    env.registry_app.state.standing_signer = StandingSigner(
+        ISSUER, signer_seed, did_key_from_signing_key(signer_seed)
+    )
+    async with registry_listener(env) as (writer, origin):
+        registry = await _team(env, writer, origin)
+        certificate_id, member, handle = await registry.member()
+        reads: list[str] = []
+        async with aclosing(_feed_client(env, reads)) as http:
+            follower = FeedFollower(issuer=ISSUER, http=http, clock=_qualified_now)
+            await follower.sync_once()
+            assert [
+                read for read in reads if read.startswith("/v1/revocation-feed")
+            ] == []
+
+            raw = _statement(
+                signer_seed, cut=await registry.head(), handle=handle, member=member
+            )
+            statement = verify_statement(
+                raw,
+                issuer=ISSUER,
+                registry_key=follower.registry_key,
+                certificate_fingerprint="c" * 64,
+                member_did_key=member,
+            )
+            follower.anchor(statement)
+            await follower.sync_once()
+            follower.view.admit(statement, now=_qualified_now())
+            assert f"/v1/revocation-feed?after={statement.cut}" in reads
+
+            await registry.remove(certificate_id)
+            await follower.sync_once()
+            with pytest.raises(StandingRefusal) as refused:
+                follower.view.admit(statement, now=_qualified_now())
+            assert refused.value.reason is StandingRefusalReason.DENIED
+
+
+@pytest.mark.asyncio
+async def test_follower_rereads_a_changed_key_and_starts_cold(privacy_app, signer_seed):
+    env = privacy_app
+    env.registry_app.state.standing_signer = StandingSigner(
+        ISSUER, signer_seed, did_key_from_signing_key(signer_seed)
+    )
+    async with registry_listener(env) as (writer, origin):
+        registry = await _team(env, writer, origin)
+        _certificate_id, member, handle = await registry.member()
+        reads: list[str] = []
+        async with aclosing(_feed_client(env, reads)) as http:
+            follower = FeedFollower(
+                issuer=ISSUER, http=http, clock=_qualified_now, key_retry=timedelta(0)
+            )
+            await follower.sync_once()
+            old_key = follower.registry_key
+            raw = _statement(
+                signer_seed, cut=await registry.head(), handle=handle, member=member
+            )
+            follower.anchor(
+                verify_statement(
+                    raw,
+                    issuer=ISSUER,
+                    registry_key=old_key,
+                    certificate_fingerprint="c" * 64,
+                    member_did_key=member,
+                )
+            )
+            await follower.sync_once()
+
+            new_seed, _ = generate_keypair()
+            env.registry_app.state.standing_signer = StandingSigner(
+                ISSUER, new_seed, did_key_from_signing_key(new_seed)
+            )
+            await follower.sync_once()
+            assert follower.registry_key != old_key
+            assert follower.view.resume_after() is None
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_key_is_not_replaced_by_the_registry(privacy_app, signer_seed):
+    env = privacy_app
+    other_seed, _ = generate_keypair()
+    env.registry_app.state.standing_signer = StandingSigner(
+        ISSUER, other_seed, did_key_from_signing_key(other_seed)
+    )
+    pinned = bytes(SigningKey(signer_seed).verify_key)
+    reads: list[str] = []
+    async with aclosing(_feed_client(env, reads)) as http:
+        follower = FeedFollower(
+            issuer=ISSUER, http=http, clock=_qualified_now, pinned_key=pinned
+        )
+        await follower.sync_once()
+        assert follower.registry_key == pinned
+        assert "/v1/registry/signing-key" not in reads
