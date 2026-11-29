@@ -79,12 +79,12 @@
         "alias_conflict",
         "outcome_unknown"
       ],
-      "cli_codes": "cli-integration-codes-v1.json, version 1 edition pinned by digest when released",
+      "cli_codes": "aweb-integration-codes-v1.json, version 1 edition, pinned by digest in code_list",
       "command_specific": "listed with their command and owned by its document",
-      "service": "aw id team register copies the service's open code into error.code and error.reason"
+      "service": "aweb id team register copies the service's open code into error.code and error.reason"
     },
     "distinguish": [
-      "aw could not start",
+      "aweb could not start",
       "the caller's timeout",
       "empty, truncated or invalid stdout",
       "the error envelope",
@@ -454,8 +454,7 @@
       "exits": {
         "0": "the report's status is not fail",
         "1": "the report's status is fail: the report is printed, then exit 1; no error envelope"
-      },
-      "notes": "released OATS runs aw check --online without --json and relies on the exit status alone"
+      }
     },
     {
       "id": "invite_mint",
@@ -755,7 +754,7 @@
         "native_agent_signature_pending"
       ],
       "recovery": "after any nonzero exit, read id status --team T for the exact recipient home; reconnect with workspace connect to the verified service for this join, without reusing the token, only when team_id is T, alias is the requested name, certificate_present and signing_key_present are true and workspace_bound is false; certificate_present false -> keep the home, the service side is unresolved; anything else, including an unrelated or ambiguous binding -> keep the home and stop; a native_agent_signature_pending retry keeps the same token, name, home and --parent",
-      "notes": "optional --parent ROOT/.aw; a controller token needs this machine's invite record and controller authority"
+      "notes": "optional --parent PARENT, the selected standing parent home under the selector rule; a controller token needs this machine's invite record and controller authority"
     },
     {
       "id": "init_join_from",
