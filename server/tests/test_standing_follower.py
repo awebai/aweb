@@ -16,7 +16,6 @@ import httpx
 import pytest
 from awid.did import did_key_from_signing_key, generate_keypair
 from awid.dns_verify import DomainAuthority
-from awid.registry import CachedRegistryClient
 from awid.signing import canonical_json_bytes
 from awid_service.deps import get_domain_verifier
 from awid_service.standing_feed import StandingSigner

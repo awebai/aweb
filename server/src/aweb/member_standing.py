@@ -26,6 +26,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+import httpx
 from nacl.exceptions import BadSignatureError
 
 from awid.did import public_key_from_did
@@ -443,9 +444,7 @@ class FeedFollower:
         while True:
             try:
                 await self.sync_once()
-            except asyncio.CancelledError:
-                raise
-            except Exception:
+            except (httpx.HTTPError, ValueError, StandingRefusal):
                 logger.warning(
                     "Standing feed read failed for %s; ordinary admission refuses once the view is stale",
                     self.issuer,
