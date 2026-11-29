@@ -11,6 +11,7 @@ import pytest_asyncio
 from nacl.public import PrivateKey
 
 from aweb.alias_allocator import candidate_name_prefixes
+from aweb.alias_prefix_backfill import backfill_alias_prefixes
 from aweb.embedding import OutboxRecoveryOwnership
 from aweb.routes.agents import _FREE_TEAM_NAME_PREFIXES
 from awid.e2ee_keys import (
@@ -29,6 +30,8 @@ async def privacy_app(shared_test_pool, monkeypatch):
     async with privacy_stack(
         shared_test_pool, monkeypatch, outbox_recovery=OutboxRecoveryOwnership.HOST
     ) as env:
+        # The stack seeds its members in SQL; key them with the one Python owner.
+        await backfill_alias_prefixes(env.db, apply=True)
         yield env
 
 
@@ -163,9 +166,9 @@ async def test_suggest_alias_prefix_global_uses_namespace_names_and_user_prefix(
     }
 
 
-# The cost of a suggestion must not depend on how many names exist. Each test
-# builds its world through the product at two sizes and requires the rows the
-# route reads to stay the same and small at both.
+# The cost of a suggestion must not depend on how many names exist. The size
+# test builds its world through the product at two sizes and requires the rows
+# the suggestion statement visits to stay small and not grow.
 SMALL_WORLD = 20
 LARGE_WORLD = 2_000
 
@@ -283,9 +286,81 @@ async def test_suggest_alias_prefix_visits_a_fixed_number_of_rows_past_numbered_
     large_names = (await _suggest(env, {"count": 2})).json()["names"]
 
     assert small_names == large_names == [{"name": "bob"}, {"name": "charlie"}]
-    # Custom and generic plans visit the same few rows at both sizes.
-    assert small == large, (small, large)
-    assert max(large) < 100, large
+    # Under custom and generic plans, rows visited stay bounded and do not grow
+    # with the team (a tiny table may be scanned outright; a large one never).
+    assert all(big <= little for big, little in zip(large, small)), (small, large)
+    assert max(small + large) < 100, (small, large)
+
+
+@pytest.mark.asyncio
+async def test_suggest_alias_prefix_refuses_while_a_live_alias_is_unkeyed(
+    privacy_app,
+):
+    env = privacy_app
+    await _only_alice(env)
+    # A row written without its stored prefix: its prefix is unknown, so no
+    # candidate may be shown free until the backfill keys it.
+    await env.db.execute(
+        "INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, inbound_mode)"
+        " VALUES ($1, $2, 'did:key:zunkeyed', 'Bob-unkeyed', 'open')",
+        uuid4(),
+        TEAM,
+    )
+
+    refused = await _suggest(env, {"count": 2})
+
+    assert refused.status_code == 503, refused.text
+    assert refused.json()["detail"] == "alias_suggestion_unavailable"
+
+    report = await backfill_alias_prefixes(env.db, apply=True)
+    assert report["complete"] is True, report
+
+    answered = await _suggest(env, {"count": 2})
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["names"] == [{"name": "charlie"}, {"name": "dave"}]
+
+
+@pytest.mark.asyncio
+async def test_alias_prefix_backfill_resumes_and_keeps_concurrent_writes(
+    privacy_app,
+):
+    env = privacy_app
+    await _only_alice(env)
+    for n in range(3):
+        await env.db.execute(
+            "INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, inbound_mode)"
+            " VALUES ($1, $2, $3, $4, 'open')",
+            uuid4(),
+            TEAM,
+            f"did:key:zlegacy{n}",
+            f"  Legacy-{n}x",
+        )
+
+    # An interrupted run keys one batch and reports the rest.
+    first = await backfill_alias_prefixes(
+        env.db, apply=True, batch_size=1, max_batches=1
+    )
+    assert first["keyed"]["agents"] == 1, first
+    # Completeness is read from the rows, not from an earlier completion row.
+    assert first["complete"] is False, first
+    assert first["remaining"]["agents"] == 2, first
+
+    # A live writer meanwhile stores its own key.
+    await _connect_members(env, ["Grace-dev"])
+
+    resumed = await backfill_alias_prefixes(env.db, apply=True, batch_size=1)
+    assert resumed["complete"] is True, resumed
+    assert resumed["completed_at"] is not None, resumed
+    keys = {
+        row["alias"]: row["name_prefix"]
+        for row in await env.db.fetch_all(
+            "SELECT alias, name_prefix FROM {{tables.agents}} WHERE team_id = $1",
+            TEAM,
+        )
+    }
+    assert keys["  Legacy-0x"] == "legacy"
+    assert keys["Grace-dev"] == "grace"
+    assert None not in keys.values(), keys
 
 
 @pytest.mark.asyncio

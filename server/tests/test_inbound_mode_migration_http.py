@@ -17,6 +17,7 @@ from test_messages_http import _signed_identity_headers
 from tests.product_migration_support import stage_aweb_upgrade
 
 MIGRATION = "056_inbound_mode_default.sql"
+NAME_PREFIX_MIGRATION = "059_alias_name_prefix.sql"
 
 
 @pytest.mark.asyncio
@@ -25,7 +26,11 @@ async def test_migrated_global_recipient_keeps_noncontacts_refused(
     shared_test_pool, tmp_path, monkeypatch, route
 ):
     async with stage_aweb_upgrade(
-        shared_test_pool, tmp_path / "policies", MIGRATION
+        shared_test_pool,
+        tmp_path / "policies",
+        MIGRATION,
+        # Today's connect stores each alias's name_prefix.
+        ahead=(NAME_PREFIX_MIGRATION,),
     ) as upgrade:
         await apply_owner_act_migrations(upgrade.infra.get_manager())
         async with privacy_stack(

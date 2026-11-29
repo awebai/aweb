@@ -339,58 +339,59 @@ async def suggest_alias_prefix(
     )
 
 
-# A candidate is held when a live alias has it as its prefix
-# (alias_allocator.extract_name_prefix), compared lowercased: the alias equals
-# it, or starts with it and a dash. A bare name is not held by an alias whose
-# next segment is a number, since that alias's prefix is the numbered name.
-# Each probe is a range read on idx_*_active_alias_prefix, so a call reads at
-# most two probes per candidate, whatever the team's size.
+# A candidate is held when a live agent or workspace alias has it as its
+# extract_name_prefix, which the writer stores as name_prefix (migration 059).
+# One statement, so one snapshot, answers both whether the team has a live row
+# without that key and which candidates are free: an unkeyed row can never make
+# a prefix look free. Each candidate costs one equality probe per table on
+# idx_*_active_name_prefix, whatever the team's size.
 _FREE_TEAM_NAME_PREFIXES = """
-    SELECT candidate.name
-    FROM unnest($2::text[]) WITH ORDINALITY AS candidate(name, position)
-    WHERE NOT EXISTS (
-        SELECT 1 FROM {{tables.agents}} a
-        WHERE a.team_id = $1 AND a.deleted_at IS NULL
-          AND (
-              lower(a.alias) = candidate.name
-              OR (
-                  lower(a.alias) ~>=~ (candidate.name || '-')
-                  AND lower(a.alias) ~<~ (candidate.name || '.')
-                  AND (
-                      candidate.name LIKE '%-%'
-                      OR split_part(lower(a.alias), '-', 2) !~ '^[0-9]+$'
-                  )
-              )
-          )
+    WITH unkeyed AS (
+        SELECT EXISTS (
+                   SELECT 1 FROM {{tables.agents}}
+                   WHERE team_id = $1 AND deleted_at IS NULL AND name_prefix IS NULL
+               )
+            OR EXISTS (
+                   SELECT 1 FROM {{tables.workspaces}}
+                   WHERE team_id = $1 AND deleted_at IS NULL AND name_prefix IS NULL
+               ) AS incomplete
+    ),
+    free AS (
+        SELECT candidate.name, candidate.position
+        FROM unnest($2::text[]) WITH ORDINALITY AS candidate(name, position)
+        WHERE NOT EXISTS (
+            SELECT 1 FROM {{tables.agents}} a
+            WHERE a.team_id = $1 AND a.deleted_at IS NULL
+              AND a.name_prefix = candidate.name
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM {{tables.workspaces}} w
+            WHERE w.team_id = $1 AND w.deleted_at IS NULL
+              AND w.name_prefix = candidate.name
+        )
+        ORDER BY candidate.position
+        LIMIT $3
     )
-    AND NOT EXISTS (
-        SELECT 1 FROM {{tables.workspaces}} w
-        WHERE w.team_id = $1 AND w.deleted_at IS NULL
-          AND (
-              lower(w.alias) = candidate.name
-              OR (
-                  lower(w.alias) ~>=~ (candidate.name || '-')
-                  AND lower(w.alias) ~<~ (candidate.name || '.')
-                  AND (
-                      candidate.name LIKE '%-%'
-                      OR split_part(lower(w.alias), '-', 2) !~ '^[0-9]+$'
-                  )
-              )
-          )
-    )
-    ORDER BY candidate.position
-    LIMIT $3
+    SELECT unkeyed.incomplete, free.name
+    FROM unkeyed LEFT JOIN free ON true
+    ORDER BY free.position
 """
 
 
 async def _free_team_name_prefixes(
     aweb_db, team_id: str, *, exclude: list[str], count: int
 ) -> list[str]:
-    """The first free candidate prefixes, in candidate order, for one team."""
+    """The first free candidate prefixes, in candidate order, for one team.
+
+    Refuses with 503 while any live alias in the team has no stored prefix:
+    its prefix is unknown, so no candidate can be shown free.
+    """
     excluded = used_name_prefixes(exclude)
     candidates = [c for c in candidate_name_prefixes() if c not in excluded]
     rows = await aweb_db.fetch_all(_FREE_TEAM_NAME_PREFIXES, team_id, candidates, count)
-    return [str(row["name"]) for row in rows]
+    if rows and rows[0]["incomplete"]:
+        raise HTTPException(status_code=503, detail="alias_suggestion_unavailable")
+    return [str(row["name"]) for row in rows if row["name"] is not None]
 
 
 async def _global_namespace_names(
