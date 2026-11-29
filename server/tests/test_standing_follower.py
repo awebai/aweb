@@ -323,3 +323,44 @@ def test_member_standing_is_off_until_the_server_wide_control(monkeypatch):
     assert require_member_standing() is False
     monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
     assert require_member_standing() is True
+
+
+@pytest.mark.asyncio
+async def test_a_key_refresh_signalled_in_cooldown_runs_once_the_cooldown_ends(
+    privacy_app, signer_seed
+):
+    env = privacy_app
+    env.registry_app.state.standing_signer = StandingSigner(
+        ISSUER, signer_seed, did_key_from_signing_key(signer_seed)
+    )
+    reads: list[str] = []
+    ticks = [1_000.0]
+    async with aclosing(_feed_client(env, reads)) as http:
+        follower = FeedFollower(
+            issuer=ISSUER, http=http, clock=_qualified_now, monotonic=lambda: ticks[0]
+        )
+        await follower.sync_once()
+        new_seed, _ = generate_keypair()
+        env.registry_app.state.standing_signer = StandingSigner(
+            ISSUER, new_seed, did_key_from_signing_key(new_seed)
+        )
+        ticks[0] += 10.0
+        follower.request_key_refresh()
+        await follower.sync_once()
+        assert reads.count("/v1/registry/signing-key") == 1
+        ticks[0] += 51.0
+        await follower.sync_once()
+        assert reads.count("/v1/registry/signing-key") == 2
+        assert follower.registry_key == bytes(SigningKey(new_seed).verify_key)
+
+        pinned = FeedFollower(
+            issuer=ISSUER,
+            http=http,
+            clock=_qualified_now,
+            pinned_key=bytes(SigningKey(signer_seed).verify_key),
+            monotonic=lambda: ticks[0],
+        )
+        pinned.request_key_refresh()
+        ticks[0] += 120.0
+        await pinned.sync_once()
+        assert reads.count("/v1/registry/signing-key") == 2
