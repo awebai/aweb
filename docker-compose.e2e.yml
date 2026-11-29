@@ -113,7 +113,15 @@ services:
       # enforces must match the seed's target origin exactly.
       LIBRARY_PUBLIC_ORIGIN: ${LIBRARY_E2E_LIBRARY_PUBLIC_ORIGIN:-http://127.0.0.1:18765}
       LIBRARY_AUTH_CACHE_TTL_SECONDS: "2"
+      # The installation grant-read key the released Library requires: a
+      # disposable test seed, delivered as a Compose config rather than a bind
+      # mount, so a gate runner inside a container can start it too.
+      LIBRARY_APP_KEY_FILES: '{"library:grant-read-1": "/run/library-keys/grant-read.hex"}'
       PORT: "8765"
+    configs:
+      - source: library-grant-read-key
+        target: /run/library-keys/grant-read.hex
+        mode: 0444
     ports:
       - "${LIBRARY_E2E_LIBRARY_PORT:-18765}:8765"
     depends_on:
@@ -131,3 +139,8 @@ services:
       timeout: 5s
       start_period: 5s
       retries: 30
+
+configs:
+  library-grant-read-key:
+    content: |
+      0202020202020202020202020202020202020202020202020202020202020202
