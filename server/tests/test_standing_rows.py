@@ -71,3 +71,86 @@ async def test_connect_without_a_selected_issuer_clears_the_binding(real_stack):
         "standing_certificate_sha256": None,
         "standing_issuer": None,
     }
+
+
+# Review return 2, item 1: every reused identity fact must come from the
+# team's standing issuer.
+
+TEAM_ISSUER = "https://registry.example"
+OTHER = "https://other-registry.example"
+
+
+@pytest.mark.parametrize(
+    ("fact_issuers", "covering"),
+    [
+        ([], None),
+        ([TEAM_ISSUER], TEAM_ISSUER),
+        ([TEAM_ISSUER, TEAM_ISSUER, TEAM_ISSUER], TEAM_ISSUER),
+        ([TEAM_ISSUER, OTHER], None),
+        ([TEAM_ISSUER, None], None),
+    ],
+)
+def test_one_issuer_must_cover_every_identity_fact(fact_issuers, covering):
+    from aweb.routes.connect import covering_issuer
+
+    assert covering_issuer(fact_issuers) == covering
+
+
+def _row(**changes):
+    row = {
+        "standing_issuer": TEAM_ISSUER,
+        "standing_did_aw": "did:aw:member",
+        "standing_address": "example.test/member",
+        "standing_identity_issuer": TEAM_ISSUER,
+        "standing_id_chain": None,
+        "standing_id_chain_result": '{"outcome": "verified", "kind": "agent"}',
+    }
+    row.update(changes)
+    return row
+
+
+@pytest.mark.parametrize(
+    ("row", "cert_did_aw", "reusable"),
+    [
+        (_row(), "did:aw:member", True),
+        (_row(standing_identity_issuer=None), "did:aw:member", False),
+        (_row(standing_identity_issuer=OTHER), "did:aw:member", False),
+        (_row(), "did:aw:someone-else", False),
+        (
+            _row(
+                standing_did_aw=None,
+                standing_address=None,
+                standing_identity_issuer=None,
+            ),
+            "",
+            True,
+        ),
+        (
+            _row(
+                standing_did_aw=None,
+                standing_address=None,
+                standing_identity_issuer=None,
+                standing_id_chain='{"certificates": []}',
+            ),
+            "",
+            False,
+        ),
+        (
+            _row(
+                standing_did_aw=None,
+                standing_address=None,
+                standing_id_chain='{"certificates": []}',
+            ),
+            "",
+            True,
+        ),
+        (_row(standing_id_chain_result=None), "did:aw:member", False),
+    ],
+)
+def test_reuse_needs_the_team_issuer_for_every_fact_including_a_local_chain(
+    row, cert_did_aw, reusable
+):
+    from aweb.team_auth_deps import _reusable_identity
+
+    evidence = _reusable_identity(row, {"member_did_aw": cert_did_aw})
+    assert (evidence is not None) is reusable
