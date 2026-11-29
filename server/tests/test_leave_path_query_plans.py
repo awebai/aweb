@@ -7,8 +7,8 @@ observes the statements the product issues for an agent's leave (the
 lifecycle cascade), the roster and the workspace activity read, then
 explains each with ANALYZE in custom and generic plan mode. The rows read
 from the filtered table must not grow from the first size to the second (per
-listed workspace, for the roster's join), and the plan must reach that table
-through an index condition on the filtered column.
+listed workspace, for the roster's join), and at the second size the plan must
+reach that table through an index, never a sequential scan.
 """
 
 import json
@@ -101,6 +101,9 @@ STATEMENTS = {
 }
 
 
+INDEX_ACCESS = {"Index Scan", "Index Only Scan", "Bitmap Heap Scan"}
+
+
 def _nodes(plan):
     yield plan
     for child in plan.get("Plans", []):
@@ -116,7 +119,7 @@ def _work(plan, *, table: str, indexes: set[str], column: str, per: str) -> dict
     table's node, for a join that runs once for each workspace it lists.
     """
     condition = re.compile(rf"\b{column} = ")
-    rows, executions, seq_scan, indexed = 0.0, 0, False, False
+    rows, executions, seq_scan, indexed, by_index = 0.0, 0, False, False, False
     for node in _nodes(plan):
         on_table = node.get("Relation Name") == table
         if on_table:
@@ -129,6 +132,7 @@ def _work(plan, *, table: str, indexes: set[str], column: str, per: str) -> dict
             rows += read * loops
             executions = max(executions, loops)
             seq_scan = seq_scan or node["Node Type"] == "Seq Scan"
+            by_index = by_index or node["Node Type"] in INDEX_ACCESS
         if (on_table or node.get("Index Name") in indexes) and condition.search(
             node.get("Index Cond", "")
         ):
@@ -137,6 +141,7 @@ def _work(plan, *, table: str, indexes: set[str], column: str, per: str) -> dict
         "rows": rows / executions if per == "workspace" and executions else rows,
         "seq_scan": seq_scan,
         "indexed": indexed,
+        "by_index": by_index,
         "nodes": [
             [
                 node["Node Type"],
@@ -336,8 +341,14 @@ async def test_leave_roster_and_activity_reads_do_not_grow_with_the_world(
         problems = []
         for key, by_size in work.items():
             _, table, column, _ = STATEMENTS[key.rsplit(" (", 1)[0]]
-            if by_size[large]["seq_scan"] or not by_size[large]["indexed"]:
-                problems.append(f"{key}: {table} not reached through {column}")
+            # The filtered column's index, or another index when the planner
+            # drives from a smaller table (the removed-workspaces read from an
+            # empty task_claims); never a sequential scan, never more rows.
+            large_plan = by_size[large]
+            if large_plan["seq_scan"] or not (
+                large_plan["indexed"] or large_plan["by_index"]
+            ):
+                problems.append(f"{key}: {table} not reached through an index")
             before = by_size[small]["rows"]
             after = by_size[large]["rows"]
             if after > before:
