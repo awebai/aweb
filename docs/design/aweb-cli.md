@@ -483,7 +483,7 @@ and protocol coordination (d9d5d856).
     then `AWEB_STANDING_WAKE_STATE_DIR`, then the fixed
     `~/.config/aweb-standing/wake`. Only `wake register` creates it. It
     builds the store in a locked sibling staging directory, then publishes it
-    with a no-replace rename. A plain rename is never used, because it
+    with an atomic no-replace rename. A plain rename is never used, because it
     replaces an empty directory. A platform without a no-replace rename
     refuses with `wake_store_init_unsupported`. No register deletes or
     publishes a stage it did not create, and a leftover stage stays inert. The frozen default `~/.config/aw/wake` is refused
