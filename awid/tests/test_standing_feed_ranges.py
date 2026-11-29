@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from nacl.signing import VerifyKey
 
-from awid.did import generate_keypair
+from awid.did import generate_keypair, public_key_from_did
 from awid_service import standing_feed
 from rotation_race_harness import _blocked_backend
 from test_attestation_record_routes import register_certificate
@@ -135,3 +135,75 @@ async def test_signed_head_stays_at_the_visible_prefix_while_append_is_held(
         "handles": [handle],
         "observed_at": "2026-11-29T10:15:00Z",
     }
+
+
+@pytest.fixture
+def feed_signing_config(monkeypatch, tmp_path):
+    seed, public = generate_keypair()
+    key_file = tmp_path / "registry-key.pem"
+    key_file.write_bytes(
+        b"-----BEGIN ED25519 PRIVATE KEY-----\n"
+        + base64.b64encode(seed)
+        + b"\n-----END ED25519 PRIVATE KEY-----\n"
+    )
+    monkeypatch.setenv("AWID_STANDING_SIGNING_KEY_FILE", str(key_file))
+    monkeypatch.setenv("AWID_PUBLIC_ORIGINS", _ISSUER)
+    return public
+
+
+@pytest.mark.asyncio
+async def test_public_feed_uses_the_configured_registry_key(
+    feed_signing_config, controller_app
+):
+    env = controller_app
+    env.app.state.id_tree_clock = lambda: _OBSERVATION
+    key = await env.client.get("/v1/registry/signing-key")
+    assert key.status_code == 200, key.text
+    assert key.headers["cache-control"] == "no-store"
+    assert set(key.json()) == {"did_key"}
+    public = public_key_from_did(key.json()["did_key"])
+    assert public == feed_signing_config
+
+    certificate = (await register_certificate(env))["certificate_id"]
+    handle = _encoded(await _standing_handle(env.db, certificate))
+    assert (await _revoke(env, certificate)).status_code == 200
+    page = await env.client.get(
+        "/v1/revocation-feed", headers={"Host": "wrong.example"}
+    )
+    assert page.status_code == 200, page.text
+    assert page.headers["cache-control"] == "no-store"
+    assert _claims(page.json(), public) == {
+        "issuer": _ISSUER,
+        "after": "0",
+        "cut": "1",
+        "handles": [handle],
+        "observed_at": "2026-11-29T10:15:00Z",
+    }
+
+    env.app.state.id_tree_clock = lambda: _OBSERVATION + timedelta(seconds=4)
+    idle = await env.client.get("/v1/revocation-feed", params={"after": "1"})
+    assert idle.status_code == 200, idle.text
+    assert _claims(idle.json(), public) == {
+        "issuer": _ISSUER,
+        "after": "1",
+        "cut": "1",
+        "handles": [],
+        "observed_at": "2026-11-29T10:15:04Z",
+    }
+    for after in ("01", "-1", "9223372036854775808", "2"):
+        refused = await env.client.get("/v1/revocation-feed", params={"after": after})
+        assert refused.status_code == 422, refused.text
+
+
+@pytest.fixture
+def no_feed_signing_key(monkeypatch):
+    monkeypatch.delenv("AWID_STANDING_SIGNING_KEY_FILE", raising=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_feed_signing_key")
+async def test_public_feed_without_configured_authority_is_unavailable(controller_app):
+    for path in ("/v1/revocation-feed", "/v1/registry/signing-key"):
+        response = await controller_app.client.get(path)
+        assert response.status_code == 503, response.text
+        assert response.json() == {"detail": "Standing feed unavailable"}
