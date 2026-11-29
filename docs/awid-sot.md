@@ -1192,6 +1192,27 @@ to the certificate, membership, identity, address, or grants. The statement
 attests membership only. Authority-creating acts still get a live decision
 from their respective owners.
 
+#### Acquiring the statement
+
+The member obtains and renews its statement at the existing signed
+`GET /v1/namespaces/{domain}/teams/{name}/certificates/{certificate_id}`.
+Only that exact certificate's member key can authenticate the fetch. A
+successful fetch includes the optional `standing` member containing the
+signed object above when the registry can attest the exact current
+credential. Omit it when the credential is ineligible or issuance is
+unavailable. The existing certificate fields and fetch refusals still
+apply. A response carrying `standing` uses `Cache-Control: no-store`.
+The anonymous certificate status response keeps its four fields.
+
+The member uses its selected registry and verifies the statement's binding
+to its certificate and key. Without a usable statement it has no ordinary
+standing to present. After acquisition it asks again only when its statement
+nears expiry or a server refuses it. This read does not run per request.
+
+At steady state the registry's renewal load is approximately the number
+of active members divided by the statement lifetime. Issuing on this read
+costs one bounded, indexed lookup and one signature regardless of team size.
+
 ### Registry revocation feed
 
 Each registry publishes one public, signed, ordered feed. A position is a
@@ -1234,8 +1255,11 @@ carries `null` and does not renew freshness. If the consumer already has the
 head and no handle has been appended, the same feed read returns a signed
 range with `after` equal to `cut` and an empty handle list. That response can
 renew freshness at the unchanged point. A verifier uses the original signed
-observation time only after it has applied the complete prefix through that
-point. Caches and relays preserve that time.
+observation time only after it has applied the complete range required through
+that point. For a cold consumer, the
+[admission floor](aweb-sot.md#local-membership-evidence-for-standing) sets the
+earliest cut from which statements can be used and the start of the required
+range. Caches and relays preserve the observation time.
 
 For new ordinary effects, the qualified current time must be at or after the
 observation and before both the statement's expiry and the observation plus
