@@ -19,10 +19,18 @@ from messaging_actor_support import (
     send_messaging_mail,
 )
 from test_dashboard_privacy import TEAM, privacy_stack
+from test_mcp_mail_conversation_parity import mail_server  # noqa: F401
+from test_messages_http import _signed_identity_headers
+from test_participant_identity_migration import apply, seed_thread
+
+__all__ = ["mail_server"]
 
 NEIGHBORS = 24
 NEIGHBOR_MAIL = 8
 READER_MAIL = 12
+# Threads outside the reader's scope whose literal participant is still the
+# reader's older key; their mail is addressed to that key.
+OUTSIDE_THREADS = (20, 200)
 
 
 def _nodes(plan):
@@ -41,6 +49,20 @@ def _outline(plan, depth=0):
     line += f" rows={plan.get('Actual Rows')} buffers={_buffers(plan)}"
     return "\n".join(
         [line, *(_outline(child, depth + 1) for child in plan.get("Plans", []))]
+    )
+
+
+def _scanned_rows(plan):
+    """Rows each messages scan produced or discarded, summed over its loops."""
+    return sum(
+        (
+            node.get("Actual Rows", 0)
+            + node.get("Rows Removed by Filter", 0)
+            + node.get("Rows Removed by Index Recheck", 0)
+        )
+        * node.get("Actual Loops", 1)
+        for node in _nodes(plan)
+        if node.get("Relation Name") == "messages"
     )
 
 
@@ -240,3 +262,60 @@ async def test_inbox_reads_select_reader_mail_by_recipient(
                             + _outline(plan)
                         )
         assert not problems, "\n".join(problems)
+
+
+@pytest.mark.asyncio
+async def test_thread_keys_read_only_their_recorded_threads(mail_server, monkeypatch):
+    env, db = mail_server, mail_server.db
+    _, [incoming], _ = await seed_thread(env, "mail")
+    # The reader becomes its global DID; its key stays this thread's evidence.
+    await apply(db)
+    headers = _signed_identity_headers(
+        env.pilot_key, env.pilot_did, env.pilot_stable, b""
+    )
+    reads = {
+        "unread_count": "/v1/messages/unread-count",
+        "inbox": "/v1/messages/inbox?limit=50",
+        "inbox_unread": "/v1/messages/inbox?limit=50&unread_only=true",
+        "conversation_unread": (
+            f"/v1/conversations/unread-counts?participant_did={env.human_stable}"
+        ),
+    }
+    scanned = {}
+    outside = 0
+    for target in OUTSIDE_THREADS:
+        while outside < target:
+            await seed_thread(env, "mail")
+            outside += 1
+        await db.execute("ANALYZE {{tables.messages}}")
+        await db.execute("ANALYZE {{tables.conversation_participants}}")
+        for read, path in reads.items():
+            calls = []
+            with monkeypatch.context() as observe:
+                _record(observe, db, calls)
+                response = await env.client.get(path, headers=headers)
+            assert response.status_code == 200, (read, response.text)
+            body = response.json()
+            if read == "unread_count":
+                assert body == {"unread_count": 1}
+            elif read.startswith("inbox"):
+                assert [m["message_id"] for m in body["messages"]] == [str(incoming)]
+            else:
+                assert body["counts"] == [
+                    {"participant_did": env.human_stable, "unread_count": 1}
+                ]
+            assert calls, f"{read} issued no messages SELECT"
+            for index, (query, args) in enumerate(calls):
+                for mode, plan in (await _plans(db, query, args)).items():
+                    scanned.setdefault((read, index, mode), {})[target] = (
+                        _scanned_rows(plan),
+                        _outline(plan),
+                    )
+
+    few, many = OUTSIDE_THREADS
+    problems = [
+        f"{key} scans {by[few][0]} -> {by[many][0]} messages rows\n{by[many][1]}"
+        for key, by in sorted(scanned.items())
+        if by[many][0] - by[few][0] >= (many - few) // 2
+    ]
+    assert not problems, "\n".join(problems)
