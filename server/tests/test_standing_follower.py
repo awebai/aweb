@@ -187,7 +187,14 @@ async def test_follower_anchors_on_a_statement_and_applies_a_real_removal(
             )
             assert f"/v1/revocation-feed?after={statement.cut}" in reads
 
+            # The signed revoke commits the handle; until its range is
+            # delivered the view still admits, and the committed head moved.
+            head_before = await registry.head()
             await registry.remove(certificate_id)
+            assert await registry.head() == head_before + 1
+            follower.view.admit(
+                statement, now=_qualified_now(), generation=follower.view.generation
+            )
             await follower.sync_once()
             with pytest.raises(StandingRefusal) as refused:
                 follower.view.admit(
