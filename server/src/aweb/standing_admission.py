@@ -19,7 +19,12 @@ The refusals use the existing error shape:
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import ctypes.util
 import logging
+import sys
+import threading
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -40,6 +45,7 @@ from aweb.member_standing import (
     StandingRefusalReason,
     verify_statement,
 )
+from aweb.config import member_standing_key_pins
 from aweb.team_auth import certificate_refusal
 
 
@@ -270,9 +276,64 @@ async def admit_member_standing(
     return AdmittedStanding(checked, statement, view, generation)
 
 
-def qualified_utc_now() -> datetime:
-    """The verifier's UTC clock; the deployment qualifies it against the issuer."""
-    return datetime.now(timezone.utc)
+_TIME_ERROR = 5
+
+
+def kernel_clock_synchronized() -> bool | None:
+    """The kernel's NTP synchronization state: True, False, or None if unknown.
+
+    On Linux, adjtimex() with no modes returns TIME_ERROR while the clock is
+    not synchronized. Elsewhere the state is unknown, which is unqualified.
+    """
+    if sys.platform != "linux":
+        return None
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+        timex = ctypes.create_string_buffer(512)
+        state = libc.adjtimex(ctypes.byref(timex))
+    except (OSError, AttributeError):
+        return None
+    if state < 0:
+        return None
+    return state != _TIME_ERROR
+
+
+class QualifiedClock:
+    """The verifier's UTC time, or None when it cannot be shown sound.
+
+    Fails closed on known synchronization loss (or an unknown sync state)
+    and on a clock step: a change in wall time that the monotonic clock does
+    not show. A step refuses that read and starts a new baseline. The
+    deployment still qualifies the clock against the issuer's UTC.
+    """
+
+    def __init__(
+        self,
+        *,
+        wall: Callable[[], float] = time.time,
+        monotonic: Callable[[], float] = time.monotonic,
+        synchronized: Callable[[], bool | None] = kernel_clock_synchronized,
+        step_tolerance: float = 0.5,
+    ) -> None:
+        self._wall = wall
+        self._monotonic = monotonic
+        self._synchronized = synchronized
+        self._step_tolerance = step_tolerance
+        self._lock = threading.Lock()
+        self._baseline: float | None = None
+
+    def __call__(self) -> datetime | None:
+        if self._synchronized() is not True:
+            return None
+        wall, monotonic = self._wall(), self._monotonic()
+        with self._lock:
+            baseline, self._baseline = self._baseline, wall - monotonic
+        if (
+            baseline is not None
+            and abs((wall - monotonic) - baseline) > self._step_tolerance
+        ):
+            return None
+        return datetime.fromtimestamp(wall, timezone.utc)
 
 
 def build_standing_feeds() -> StandingFeeds:
@@ -284,7 +345,9 @@ def build_standing_feeds() -> StandingFeeds:
         clients.append(client)
         return client
 
-    feeds = StandingFeeds(clock=qualified_utc_now, http_for=http_for)
+    feeds = StandingFeeds(
+        clock=QualifiedClock(), http_for=http_for, pins=member_standing_key_pins()
+    )
     close = feeds.aclose
 
     async def aclose() -> None:

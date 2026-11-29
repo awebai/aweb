@@ -290,6 +290,38 @@ def require_registered_certificates() -> bool:
     return _env_bool("AWEB_REQUIRE_REGISTERED_CERTIFICATES")
 
 
+def member_standing_key_pins() -> dict[str, bytes]:
+    """Configured registry key pins for member standing, by issuer origin.
+
+    ``AWEB_STANDING_KEY_PINS`` is a JSON object mapping a canonical HTTPS
+    registry origin to its Ed25519 did:key. A pin takes precedence over the
+    registry's signing-key route and is never replaced. Invalid configuration
+    refuses startup.
+    """
+    raw = os.environ.get("AWEB_STANDING_KEY_PINS", "").strip()
+    if not raw:
+        return {}
+    from awid.did import public_key_from_did
+    from awid.external_authority import canonical_registry_origin
+
+    try:
+        configured = json.loads(raw)
+        if not isinstance(configured, dict):
+            raise ValueError("not an object")
+        pins = {}
+        for origin, did_key in configured.items():
+            if canonical_registry_origin(origin) != origin or not origin.startswith(
+                "https://"
+            ):
+                raise ValueError("origin is not a canonical HTTPS registry origin")
+            pins[origin] = public_key_from_did(did_key)
+        return pins
+    except (ValueError, TypeError) as exc:
+        raise ValueError(
+            "AWEB_STANDING_KEY_PINS must map canonical HTTPS registry origins to Ed25519 did:key values"
+        ) from exc
+
+
 def require_member_standing() -> bool:
     """The server-wide member standing cutover (docs/team-auth-envelope-v2.md).
 
