@@ -9,7 +9,7 @@ release.
 Application passkeys, exact-act approvals, owner acts and credential/session
 handoffs remain until the application gates move to awsign. Their current
 contracts are [owner acts](owner-act.md), [owner-act delivery](owner-act-delivery.md),
-[human-role holders](design/human-role-holders.md),
+[human-role holders](design/app-approvals/human-role-holders.md),
 [handoff wire](design/handoff-wire.md) and the
 [shared passkey/approval API](https://github.com/awebai/naapp/blob/main/naapp-lib/README.md). Those documents retain the
 application's holding, membership, UV, original-transaction, replay, recovery,
@@ -37,7 +37,7 @@ For a human leaf, the responsible human is the leaf itself.
 
 For app `session` purpose, use the app's own B3 LOGIN and explicit Allow; there
 is no protected-service LOGIN or H-signed intermediary start. The paired wire
-delta is [handoff-wire section 1a at 27169df70](https://github.com/awebai/aweb/blob/27169df70f04aae137d214697ffd1155e11a64e2/docs/design/handoff-wire.md).
+delta is [direct-child handoff](design/handoff-wire.md#1a-a-session-start-by-the-holders-direct-child).
 This changes only session-start admission, not human signing or governance.
 
 A current agent member Q whose freshly verified chain has H as its **direct**
