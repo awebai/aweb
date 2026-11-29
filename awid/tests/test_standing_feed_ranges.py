@@ -2,14 +2,17 @@
 
 import asyncio
 import base64
+import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from nacl.signing import VerifyKey
+from nacl.signing import SigningKey, VerifyKey
 
 from awid.did import generate_keypair, public_key_from_did
+from awid.signing import canonical_json_bytes
 from awid_service import standing_feed
+from conftest import controller_keypair, send_controller_request
 from rotation_race_harness import _blocked_backend
 from test_attestation_record_routes import register_certificate
 from test_standing_feed_transactions import (
@@ -139,7 +142,7 @@ async def test_signed_head_stays_at_the_visible_prefix_while_append_is_held(
 
 @pytest.fixture
 def feed_signing_config(monkeypatch, tmp_path):
-    seed, public = generate_keypair()
+    seed, _ = generate_keypair()
     key_file = tmp_path / "registry-key.pem"
     key_file.write_bytes(
         b"-----BEGIN ED25519 PRIVATE KEY-----\n"
@@ -148,7 +151,7 @@ def feed_signing_config(monkeypatch, tmp_path):
     )
     monkeypatch.setenv("AWID_STANDING_SIGNING_KEY_FILE", str(key_file))
     monkeypatch.setenv("AWID_PUBLIC_ORIGINS", _ISSUER)
-    return public
+    return SigningKey(seed)
 
 
 @pytest.mark.asyncio
@@ -162,7 +165,7 @@ async def test_public_feed_uses_the_configured_registry_key(
     assert key.headers["cache-control"] == "no-store"
     assert set(key.json()) == {"did_key"}
     public = public_key_from_did(key.json()["did_key"])
-    assert public == feed_signing_config
+    assert public == bytes(feed_signing_config.verify_key)
 
     certificate = (await register_certificate(env))["certificate_id"]
     handle = _encoded(await _standing_handle(env.db, certificate))
@@ -193,6 +196,75 @@ async def test_public_feed_uses_the_configured_registry_key(
     for after in ("01", "-1", "9223372036854775808", "2"):
         refused = await env.client.get("/v1/revocation-feed", params={"after": after})
         assert refused.status_code == 422, refused.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("real_change", [True, False], ids=["rekey", "same-key"])
+async def test_signed_feed_covers_unreplaced_old_key_statement(
+    feed_signing_config, controller_app, real_change
+):
+    env = controller_app
+    env.app.state.id_tree_clock = lambda: _OBSERVATION
+    certificate = await register_certificate(env)
+    certificate_id = certificate["certificate_id"]
+    handle = _encoded(await _standing_handle(env.db, certificate_id))
+    blob = base64.urlsafe_b64decode(certificate["certificate"] + "===")
+    # A real registry-signed fixture of the issued statement. Statement
+    # issuance is exercised separately by its owning slice.
+    claims = {
+        "issuer": _ISSUER,
+        "certificate_sha256": hashlib.sha256(
+            canonical_json_bytes(json.loads(blob))
+        ).hexdigest(),
+        "member_did_key": certificate["member_did_key"],
+        "cut": "0",
+        "handle": handle,
+        "expires_at": "2026-11-29T10:45:00Z",
+    }
+    plain = b"aweb.member-standing/1\n" + canonical_json_bytes(claims)
+    signature = feed_signing_config.sign(plain).signature
+    feed_signing_config.verify_key.verify(plain, signature)
+
+    async def rotate(key):
+        return await send_controller_request(
+            env,
+            "POST",
+            "/v1/namespaces/local/teams/base/rotate",
+            {
+                "domain": "local",
+                "operation": "rotate_team_key",
+                "name": "base",
+                "new_team_did_key": key,
+            },
+            {"new_team_did_key": key},
+        )
+
+    new_key = controller_keypair()[1] if real_change else env.team[1]
+    response = await rotate(new_key)
+    assert response.status_code == 200, response.text
+    assert response.json()["key_changed"] is real_change
+    page = await env.client.get("/v1/revocation-feed", params={"after": claims["cut"]})
+    assert page.status_code == 200, page.text
+    observed = _claims(page.json(), bytes(feed_signing_config.verify_key))
+    assert observed["handles"] == ([claims["handle"]] if real_change else [])
+    if real_change:
+        assert (await rotate(env.team[1])).status_code == 200
+        row = await env.db.fetch_one(
+            """
+            SELECT revoked_at, standing_handle, standing_handle_ended
+            FROM {{tables.team_certificates}} WHERE certificate_id = $1
+            """,
+            certificate_id,
+        )
+        assert row["standing_handle_ended"] is True
+        assert _encoded(row["standing_handle"]) == handle
+        assert row["revoked_at"] is None
+        assert (await _revoke(env, certificate_id)).status_code == 200
+        idle = await env.client.get("/v1/revocation-feed", params={"after": "1"})
+        assert idle.status_code == 200, idle.text
+        assert (
+            _claims(idle.json(), bytes(feed_signing_config.verify_key))["handles"] == []
+        )
 
 
 @pytest.fixture
