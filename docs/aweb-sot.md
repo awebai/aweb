@@ -809,6 +809,7 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `local_human_successions`
 - `conversation_participant_successions`
 - `maintenance_leases`
+- `alias_prefix_backfill`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
 Migration `060_maintenance_leases` adds `maintenance_leases`: one row per periodic
