@@ -266,3 +266,85 @@ async def test_room_window_keeps_the_opening_receipt_and_rechecks_standing_each_
     with pytest.raises(HTTPException) as refused:
         await window.ensure(request, env.infra, identity)
     assert refused.value.status_code == 403
+
+
+class _NoRegistry:
+    """Fails any registry use, proving the ordinary request made none."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"ordinary standing admission used the registry: {name}")
+
+
+def _actor_v2_headers(env, actor, *, method, path, body=b"", **overrides):
+    import base64
+    import hashlib
+
+    from awid.signing import canonical_json_bytes, sign_message
+
+    timestamp = _now().isoformat()
+    payload = {
+        "v": 2,
+        "aud": str(env.client.base_url).rstrip("/"),
+        "method": method,
+        "path": path,
+        "body_sha256": hashlib.sha256(body).hexdigest(),
+        "timestamp": timestamp,
+        "team_id": TEAM,
+        **overrides,
+    }
+    canonical = canonical_json_bytes(payload)
+    return {
+        "Authorization": f"DIDKey {actor.did} {sign_message(actor.sk, canonical)}",
+        "X-AWEB-Timestamp": timestamp,
+        "X-AWEB-Signed-Payload": base64.urlsafe_b64encode(canonical)
+        .rstrip(b"=")
+        .decode(),
+        "X-AWID-Team-Certificate": actor.certificate,
+        "User-Agent": "aw/1.36.44 (test/test)",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_global_member_is_admitted_on_its_connect_snapshot_with_no_registry_read(
+    privacy_app, monkeypatch
+):
+    from test_current_member_selector_surfaces import _admit
+
+    env = privacy_app
+    actor = await _admit(env, "gina", global_identity=True)
+    row = await env.db.fetch_one(
+        "SELECT standing_certificate_sha256, standing_issuer, standing_did_aw, "
+        "standing_address, standing_identity_issuer, standing_id_chain_result "
+        "FROM {{tables.agents}} WHERE agent_id=$1",
+        actor.id,
+    )
+    assert row["standing_did_aw"] == actor.stable_id
+    assert row["standing_address"] == actor.address
+    assert row["standing_identity_issuer"] == row["standing_issuer"]
+    assert row["standing_id_chain_result"] is not None
+
+    monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
+    registry = Registry(issuer=row["standing_issuer"])
+    feeds = StandingFeeds(clock=_now)
+    follower = FeedFollower(
+        issuer=registry.issuer, http=None, clock=_now, pinned_key=registry.verify_key
+    )
+    observed = _now().replace(microsecond=0)
+    follower.view.apply(registry.range(0, observed=observed), now=_now())
+    feeds.add(follower)
+    env.app.state.standing_feeds = feeds
+    statement = registry.statement(
+        cut=0,
+        handle=registry.new_handle(),
+        observed=observed,
+        member_did_key=actor.did,
+        fingerprint=row["standing_certificate_sha256"],
+    )
+    monkeypatch.setattr(env.app.state, "awid_registry_client", _NoRegistry())
+    response = await env.client.get(
+        "/v1/team",
+        headers=_actor_v2_headers(
+            env, actor, method="GET", path="/v1/team", standing=[statement]
+        ),
+    )
+    assert response.status_code == 200, response.text
