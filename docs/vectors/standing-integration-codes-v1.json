@@ -24,7 +24,9 @@
     "not_own_workspace",
     "global_identity",
     "team_not_hosted",
-    "no_workspace_credential"
+    "no_workspace_credential",
+    "standing_owner_unavailable",
+    "identity_home_not_standing"
   ],
   "cli_error_classifications": [
     "team_server_record_missing",
@@ -118,5 +120,12 @@
     ],
     "complete_requires_alias_released": true
   },
-  "service_refusal_codes_are_open": true
+  "service_refusal_codes_are_open": true,
+  "standing_edition_additions": {
+    "proposed": {
+      "standing_owner_unavailable": "the command's authority has no reviewed standing owner; refused before any network request or file write",
+      "identity_home_not_standing": "the selected identity home holds aw credentials or links into an aw home; refused before any network request"
+    },
+    "status": "a contract change: both sides approve before it is built"
+  }
 }

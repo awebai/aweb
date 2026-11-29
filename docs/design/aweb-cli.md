@@ -1,8 +1,11 @@
-# aweb, the client for the standing service (B9)
+# The clean client for the standing service (B9)
 
-`aweb` is a separate client binary for the standing service, installed beside
-the released `aw`. It speaks only the standing contract. `aw` stays the client
-of the frozen aweb.ai service and is not changed for this one. The protocol is
+The clean client is a separate binary for the standing service. During the
+build it is installed as `aweb`, beside the released `aw`; `aweb` is a working
+name only. At the cut the clean client becomes `aw`, and the framework binds to
+the name `aw`. It speaks only the standing contract. Until the cut, the
+released `aw` stays the client of the frozen aweb.ai service and is not changed
+for this one. The protocol is
 owned by [standing proof and feed](standing-proof-and-feed.md); this document
 owns the client: its framework contract, onboarding, messaging and team
 operations.
@@ -17,7 +20,7 @@ The approved baseline is framework contract v1, the text and both vectors, at
 (`docs/cli-integration-contract.md`, `docs/vectors/cli-integration-contract-v1.json`,
 `docs/vectors/cli-integration-codes-v1.json`). Pepe's side approved that text
 (release-maintainer, who holds lane:setup and lane:product). It is the
-immutable input: this section applies it to `aweb`, and nothing here changes
+immutable input: this section applies it to the clean client, and nothing here changes
 its shapes, codes or meanings. The frozen `aw` contract and its vectors stay
 as they are. E6.2 (`aweb-adyk.8`) also requires a JSON version answer, wake
 and custody service installation, removal and status, typed release receipts,
@@ -35,17 +38,26 @@ of that interface.
 
 ### 1.1 The machine-readable owner
 
-[`aweb-integration-contract-v1.json`](../vectors/aweb-integration-contract-v1.json)
-is the machine list for `aweb`, and
-[`aweb-integration-codes-v1.json`](../vectors/aweb-integration-codes-v1.json)
-is its code list. The list pins the code list by digest. Both are derived from
-the approved files by one mechanical change:
+[`standing-integration-contract-v1.json`](../vectors/standing-integration-contract-v1.json)
+is the machine list of the standing edition of contract v1, and
+[`standing-integration-codes-v1.json`](../vectors/standing-integration-codes-v1.json)
+is its code list. The list pins the code list by digest. It is a separate
+adapted edition: the frozen digest rule of the approved contract
+(contract:529–540) still holds for the frozen edition. Both are derived from
+the approved files:
 
-- the executable `aw` becomes `aweb` in every argument array, including the
-  version probe;
+- the executable `aw` becomes `CLIENT` in every argument array, including the
+  version probe. `CLIENT` is the exact executable path the probe checked:
+  `aweb` during the build, `aw` after the cut. A validator never runs a bare
+  `aw` during the build, because that is the frozen client;
 - the identity selector rule names the standing selector (section 1.2);
-- three scenarios whose frozen authority has no standing owner carry a
-  `disposition` (section 1.3);
+- two scenarios whose frozen authority has no standing owner become typed
+  unsupported refusals, and hosted member retirement gets its own typed
+  refusal entry beside the exact-retirement one (section 1.3);
+- two proposed codes, `standing_owner_unavailable` and
+  `identity_home_not_standing`, listed under `standing_edition_additions` in
+  the code list. They are a contract change, so both sides approve them before
+  they are built;
 - the code list is the approved edition, with the v1 additions of contract
   section 4 merged in;
 - the released-`aw` appendix (contract section 7) is not carried. It is
@@ -57,9 +69,9 @@ rename of the command tree, and no legacy alias.
 
 ### 1.2 Executable and identity boundary
 
-- OATS binds each seat to the exact `aweb` executable, identity home and
+- OATS binds each seat to the exact clean-client executable, identity home and
   trusted service and issuer configuration before any effect. It probes that
-  executable with `aweb version --json`. The probe runs before identity
+  executable with `CLIENT version --json`. The probe runs before identity
   selection, update checks or network access, and emits one JSON object.
   `version`, `commit`, `commit_repo` and `built` are strings, empty for an
   unstamped field. A stamped `built` is RFC 3339, and `commit_repo` names the
@@ -71,9 +83,13 @@ rename of the command tree, and no legacy alias.
 - Identity selection: an explicit absolute `--identity-home`, then
   `AWEB_STANDING_IDENTITY_HOME`, then `./.aweb-standing`, all through one
   resolver. Keep v1's precedence, its rule that an explicit home is absolute,
-  and creation into an explicitly selected fresh recipient. Prove the home
-  actually resolved, including mixed, partial and linked homes, and that a
-  refusal makes no HTTP request. `aweb`
+  and creation into an explicitly selected fresh recipient. Two cases are kept
+  apart and each is tested. An inherited `AWEB_IDENTITY_HOME`, or a `./.aw`,
+  is never read as a selector: it is ignored, and selection goes on down the
+  standing order. A home that one of the three standing selectors chose, but
+  that holds `aw` credentials or is linked, mixed or partial with an `aw` home,
+  is refused: exit 2, `error.code` `identity_home_not_standing`, no HTTP
+  request. Prove the home actually resolved in each case. The clean client
   has its own config, homes, keys, receipts and trust pins, and refuses `aw`
   homes reached through defaults, flags, environment or indirect paths. A
   failure never changes binary, home, issuer, team or protocol. Service and
@@ -98,7 +114,7 @@ rename of the command tree, and no legacy alias.
 
 The inventory is the 42 command scenarios, the version probe and the promised
 fields of the machine list, with the code list and its v1 additions. Map every
-scenario to a real `aweb` invocation, or to an explicit contract disposition
+scenario to a real clean-client invocation, or to an explicit contract disposition
 that the protocol owner approves. The new executable and the standing home and
 authority are deliberate adaptations. A scenario not yet implemented blocks the
 v1 claim. A runtime refusal fulfils a scenario only where that refusal is itself
@@ -107,12 +123,12 @@ specified. (contract:153–540.)
 | Family | Requirement |
 | --- | --- |
 | Home facts (§3.2) | Carry recorded identity and team status, whoami, doctor and check. Recorded answers describe the selected local evidence and do not establish current standing. Keep the partial-initialization fields and check's result-plus-exit behaviour. |
-| Admission (§3.3) | Carry invite mint, inspect and accept, join-from, connect and the addressed identity through their standing owners, keeping addressed registration and membership independently authorised. Keep issuer and recipient selections separate. Bind the approved creator chain, member key and exact team, and keep the original attempt where a retry is specified. The frozen setup-key global resident (`init_global_resident`) and hosted `--new-account` (`init_new_account`) are unsupported, as their dispositions say, unless the pilot supplies reviewed standing owners. Device approval is not the standing admission effect. |
+| Admission (§3.3) | Carry invite mint, inspect and accept, join-from, connect and the addressed identity through their standing owners, keeping addressed registration and membership independently authorised. Keep issuer and recipient selections separate. Bind the approved creator chain, member key and exact team, and keep the original attempt where a retry is specified. The frozen setup-key global resident (`init_global_resident`) and hosted `--new-account` (`init_new_account`) are typed unsupported refusals: before any network request or file write, exit 2 with `error.code` `standing_owner_unavailable` and no success answer. Their v1 shapes are kept under `when_supported`, which applies only once the pilot supplies a reviewed standing owner and the edition is amended. Device approval is not the standing admission effect. |
 | Team control (§§3.4, 3.6) | Carry controller create, the verified server record read and write, registration and invite, the member list, the display roster and the responsibility read. The roster is display data: it confers no membership and needs no role field. `who` supports the specified `no_human` outcome. |
 | Grants and custody (§3.5) | Carry the scoped resident grant mint, show, list and revoke, and custody status. Keep the exact subject and team checks and the structured unavailable result, with its exit rule. A grant does not acquire its resident's authority or key. |
 | Mail (§3.7) | Carry send with an explicit selected membership, exact message and conversation reads, bounded thread pages and a non-mutating unread count. Keep the verification fields, cursor semantics and recipient binding. Chat adds no v1 promise; it uses the same standing client boundary. |
 | Wake delivery (§3.8) | Carry typed status and per-home readiness. A non-ready verdict is data with exit 0. Register and deregister stay idempotent and exit-only. Keep a saved registration, a live service and a usable delivery binding distinct. |
-| Release (§3.9) | Carry the separate grant-revoke and exact member-retirement commands and their receipts. An unsupported authority or binding refuses with the contract's typed reason. Hosted member retirement keeps refusing with `certificate_binding_unavailable` until its exact target and receipt are proved. |
+| Release (§3.9) | Carry the separate grant-revoke and exact member-retirement commands and their receipts. An unsupported authority or binding refuses with the contract's typed reason. On a hosted team, retirement is its own entry, `retire_member_hosted_refused`: refused before any effect with exit 2, `error.code` `certificate_binding_unavailable` and a `release` whose outcome is `refused`, until its exact target and receipt are proved. `retire_member`, the exact retirement, keeps its promise for a team whose controller key this machine holds. |
 
 ### 1.4 E6.2 acceptance
 
@@ -158,7 +174,7 @@ specified. (contract:153–540.)
 
 ### 1.5 Proof and scale
 
-Use the real built `aweb` and the pinned OATS release, with the matching
+Use the real built clean client and the pinned OATS release, with the matching
 pilot, server and registry. Check success, typed-refusal and retained-result
 shapes against every mapped v1 vector, including nested types, enumerations,
 absent required fields and wrong nested values. Prove that the framework stops
@@ -182,13 +198,16 @@ The 1M harness is used only to answer a measured question.
 ### 1.6 Who decides what remains
 
 Protocol coordination settled the selector, the dispositions and the
-separately versioned service lifecycle (4e9b93bf). What remains before `aweb`
-advertises `integration_contract: 1`:
+separately versioned service lifecycle (4e9b93bf). What remains before the
+clean client advertises `integration_contract: 1`:
 
 - the consumer's approval of this standing edition: oats-integration-coordinator
   takes the exact executable and these vectors to Pepe's OATS consumer;
 - the serving journey, owned by the pilot;
 - every mapped scenario qualified from real runs (section 1.5).
+- approval of the two proposed codes by both sides;
+- the agent-state input and the service lifecycle surface below. Neither is
+  inferred from a version probe that is unstamped or carries no marker.
 
 The offline version milestone goes ahead through its own review.
 
@@ -196,6 +215,6 @@ Open inputs from Pepe's side, recorded at approval:
 
 - With status publishing gone, the MVP's one agent state (working, idle, needs
   you, stopped, lost, failed) has no source. It is open on Pepe's tracker; the
-  spec owner decides whether `aweb` supplies it.
-- The framework release made for `aweb` drops the health publisher, so that
+  spec owner decides whether the clean client supplies it.
+- The framework release made for the clean client drops the health publisher, so that
   frozen health advice is not given against the new client.

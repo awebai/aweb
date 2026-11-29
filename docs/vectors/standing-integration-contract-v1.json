@@ -1,22 +1,24 @@
 {
-  "contract": "aweb-framework",
+  "contract": "aw-framework",
+  "edition": "standing",
   "version": 1,
-  "status": "requirements: the aweb client advertises integration_contract 1 only when every entry holds",
+  "status": "requirements: the clean client advertises integration_contract 1 only when every entry holds and the consumer approves this edition",
   "owner": "docs/design/aweb-cli.md",
+  "executable": "CLIENT is the exact executable path the version probe checked. The clean client is built under the working name aweb and becomes aw at the cut; the framework binds to the name aw.",
   "derived_from": {
     "commit": "ab3e3052c6ae592595deeff33d0c9bae9e12efa7",
     "file": "docs/vectors/cli-integration-contract-v1.json",
     "sha256": "00c59845dfb860f688a57cc986442e76b4d2d67c677fcf7c52e283a41d557682",
-    "change": "executable aw becomes aweb; the standing identity selector; dispositions for three frozen-authority scenarios; the released-aw appendix is not carried"
+    "change": "executable aw becomes CLIENT; the standing identity selector; typed unsupported dispositions for two frozen-authority scenarios; a separate hosted-retirement refusal; two proposed codes; the released-aw appendix is not carried"
   },
   "code_list": {
-    "file": "docs/vectors/aweb-integration-codes-v1.json",
-    "sha256": "8b32a4b54ab27a152b7ecff0ab1f296f35c6fbe2855779e29b1a203f20adcd22"
+    "file": "docs/vectors/standing-integration-codes-v1.json",
+    "sha256": "b58e2796d16a089b0bda483ea8c70c56e6e75aa4ad889363abede8dc370574aa"
   },
   "type_notation": "string | bool | int | null | object | array; {enum}; {nullable: T}; {object: {required, optional}}; {array: T}; forbidden: keys that must be absent; relations: checks between the answer and the request or between fields; controls: failing cases each check must be shown to catch",
   "version_probe": {
     "argv": [
-      "aweb",
+      "CLIENT",
       "version",
       "--json"
     ],
@@ -34,11 +36,26 @@
         "optional": {}
       }
     },
-    "acceptance": "exact; checked at start on the exact aweb executable before any effect; refuse when missing, malformed or not the accepted number"
+    "acceptance": "exact; checked at start on the exact CLIENT executable before any effect; refuse when missing, malformed or not the accepted number"
   },
   "rules": {
     "invocation": "argument array, never a shell; --json on every listed command except output exit-only; secrets on stdin; --flag value and --flag=value are the same",
-    "selector": "--identity-home ABSOLUTE_PATH before the subcommand; then AWEB_STANDING_IDENTITY_HOME; then ./.aweb-standing; one resolver; an unloadable selection fails without fallback; an aw home (.aw, AWEB_IDENTITY_HOME, or a linked, mixed or partial home) is refused with no HTTP request",
+    "selector": {
+      "order": [
+        "--identity-home ABSOLUTE_PATH before the subcommand",
+        "AWEB_STANDING_IDENTITY_HOME",
+        "./.aweb-standing"
+      ],
+      "resolver": "one resolver for every command; an unloadable selection fails without fallback",
+      "inherited_aw_selector": "AWEB_IDENTITY_HOME and ./.aw are never read as selectors: an inherited AWEB_IDENTITY_HOME is ignored",
+      "aw_home_selected": "a home selected by any of the three that holds aw credentials, or is linked, mixed or partial with an aw home, is refused: exit 2, error.code identity_home_not_standing, no HTTP request",
+      "controls": [
+        "an inherited AWEB_IDENTITY_HOME changes the selected home",
+        "an explicit aw home is used",
+        "an HTTP request before the refusal",
+        "a fallback to another home"
+      ]
+    },
     "stdout": "json commands: exactly one JSON document on success; key order, whitespace and the name key are not promised; unlisted keys are ignored",
     "stderr": "not part of the contract",
     "exits": {
@@ -79,12 +96,12 @@
         "alias_conflict",
         "outcome_unknown"
       ],
-      "cli_codes": "aweb-integration-codes-v1.json, version 1 edition, pinned by digest in code_list",
+      "cli_codes": "standing-integration-codes-v1.json, version 1 standing edition, pinned by digest in code_list",
       "command_specific": "listed with their command and owned by its document",
-      "service": "aweb id team register copies the service's open code into error.code and error.reason"
+      "service": "CLIENT id team register copies the service's open code into error.code and error.reason"
     },
     "distinguish": [
-      "aweb could not start",
+      "CLIENT could not start",
       "the caller's timeout",
       "empty, truncated or invalid stdout",
       "the error envelope",
@@ -95,7 +112,7 @@
     {
       "id": "id_status",
       "argv": [
-        "aweb",
+        "CLIENT",
         "--identity-home",
         "H",
         "id",
@@ -160,7 +177,7 @@
     {
       "id": "id_team_list",
       "argv": [
-        "aweb",
+        "CLIENT",
         "--identity-home",
         "H",
         "id",
@@ -203,7 +220,7 @@
     {
       "id": "whoami",
       "argv": [
-        "aweb",
+        "CLIENT",
         "--identity-home",
         "H",
         "whoami",
@@ -239,7 +256,7 @@
     {
       "id": "doctor_identity",
       "argv": [
-        "aweb",
+        "CLIENT",
         "--identity-home",
         "H",
         "doctor",
@@ -313,7 +330,7 @@
     {
       "id": "doctor_registry",
       "argv": [
-        "aweb",
+        "CLIENT",
         "--identity-home",
         "H",
         "doctor",
@@ -386,7 +403,7 @@
     {
       "id": "check_online",
       "argv": [
-        "aweb",
+        "CLIENT",
         "--identity-home",
         "H",
         "check",
@@ -459,7 +476,7 @@
     {
       "id": "invite_mint",
       "argv": [
-        "aweb",
+        "CLIENT",
         "--identity-home",
         "ISSUER",
         "id",
@@ -497,7 +514,7 @@
     {
       "id": "invite_inspect_hosted_active",
       "argv": [
-        "aweb",
+        "CLIENT",
         "team",
         "invite",
         "inspect",
@@ -547,7 +564,7 @@
     {
       "id": "invite_inspect_controller",
       "argv": [
-        "aweb",
+        "CLIENT",
         "team",
         "invite",
         "inspect",
@@ -587,7 +604,7 @@
     {
       "id": "invite_inspect_inactive_preview",
       "argv": [
-        "aweb",
+        "CLIENT",
         "team",
         "invite",
         "inspect",
@@ -662,7 +679,7 @@
     {
       "id": "invite_inspect_refused",
       "argv": [
-        "aweb",
+        "CLIENT",
         "team",
         "invite",
         "inspect",
@@ -711,7 +728,7 @@
     {
       "id": "invite_accept",
       "argv": [
-        "aweb",
+        "CLIENT",
         "--identity-home",
         "FRESH",
         "id",
@@ -759,7 +776,7 @@
     {
       "id": "init_join_from",
       "argv": [
-        "aweb",
+        "CLIENT",
         "--identity-home",
         "FRESH",
         "init",
@@ -825,7 +842,7 @@
     {
       "id": "workspace_connect",
       "argv": [
-        "aweb",
+        "CLIENT",
         "--identity-home",
         "H",
         "workspace",
@@ -872,7 +889,7 @@
     {
       "id": "init_global_resident",
       "argv": [
-        "aweb",
+        "CLIENT",
         "init",
         "--global",
         "--name",
@@ -881,65 +898,116 @@
       ],
       "selector": "the resident's directory",
       "authority": "a setup key",
-      "network": true,
+      "network": false,
       "output": "json",
       "answer": {
         "object": {
           "required": {
-            "status": {
-              "enum": [
-                "connected"
-              ]
-            },
-            "team_id": "string",
-            "alias": "string",
-            "aweb_url": "string",
-            "identity_scope": {
-              "enum": [
-                "global"
-              ]
-            },
-            "stable_id": "string",
-            "address": "string"
-          },
-          "optional": {
-            "workspace_id": "string",
-            "stable_id": "string",
-            "address": "string",
-            "identity_scope": {
-              "enum": [
-                "local",
-                "global"
-              ]
-            },
-            "id_registration": "string",
-            "team_key": "object",
-            "responsibility": "object",
-            "next_steps": {
-              "array": {
-                "object": {
-                  "required": {
-                    "command": "string",
-                    "why": "string"
+            "error": {
+              "object": {
+                "required": {
+                  "code": {
+                    "enum": [
+                      "standing_owner_unavailable"
+                    ]
                   },
-                  "optional": {}
+                  "message": "string"
+                },
+                "optional": {
+                  "http_status": "int",
+                  "detail": "string",
+                  "reason": "string",
+                  "classification": "string"
                 }
               }
-            },
-            "guide": "string"
-          }
+            }
+          },
+          "optional": {}
         }
       },
-      "environment": [
-        "AWEB_URL",
-        "AWEB_API_KEY"
+      "exits": {
+        "2": "refused before any network request or file write"
+      },
+      "codes": [
+        "standing_owner_unavailable"
       ],
-      "disposition": "unsupported: the frozen setup-key authority has no standing owner; supported only when the pilot supplies a reviewed one"
+      "disposition": {
+        "kind": "unsupported",
+        "condition": "the frozen setup-key authority has no reviewed standing owner",
+        "preflight": "before any network request or file write",
+        "exit": 2,
+        "code": "standing_owner_unavailable",
+        "success": false
+      },
+      "relations": [
+        "stdout is the error envelope alone",
+        "no file is written under the selected directory"
+      ],
+      "controls": [
+        "a success answer",
+        "an exit other than 2",
+        "any HTTP request",
+        "a file written before the refusal"
+      ],
+      "when_supported": {
+        "answer": {
+          "object": {
+            "required": {
+              "status": {
+                "enum": [
+                  "connected"
+                ]
+              },
+              "team_id": "string",
+              "alias": "string",
+              "aweb_url": "string",
+              "identity_scope": {
+                "enum": [
+                  "global"
+                ]
+              },
+              "stable_id": "string",
+              "address": "string"
+            },
+            "optional": {
+              "workspace_id": "string",
+              "stable_id": "string",
+              "address": "string",
+              "identity_scope": {
+                "enum": [
+                  "local",
+                  "global"
+                ]
+              },
+              "id_registration": "string",
+              "team_key": "object",
+              "responsibility": "object",
+              "next_steps": {
+                "array": {
+                  "object": {
+                    "required": {
+                      "command": "string",
+                      "why": "string"
+                    },
+                    "optional": {}
+                  }
+                }
+              },
+              "guide": "string"
+            }
+          }
+        },
+        "environment": [
+          "AWEB_URL",
+          "AWEB_API_KEY"
+        ],
+        "requires": "a reviewed standing owner for this authority and an approved edition delta"
+      }
     },
     {
       "id": "id_create_addressed",
       "argv": [
-        "aweb",
+        "CLIENT",
         "--identity-home",
         "FRESH",
         "id",
@@ -987,7 +1055,7 @@
     {
       "id": "init_new_account",
       "argv": [
-        "aweb",
+        "CLIENT",
         "init",
         "--new-account",
         "--username",
@@ -998,63 +1066,114 @@
       ],
       "selector": "the new directory",
       "authority": "the hosted service",
-      "network": true,
+      "network": false,
       "output": "json",
       "answer": {
         "object": {
           "required": {
-            "status": {
-              "enum": [
-                "connected"
-              ]
-            },
-            "team_id": "string",
-            "alias": "string",
-            "aweb_url": "string"
-          },
-          "optional": {
-            "workspace_id": "string",
-            "stable_id": "string",
-            "address": "string",
-            "identity_scope": {
-              "enum": [
-                "local",
-                "global"
-              ]
-            },
-            "id_registration": "string",
-            "team_key": "object",
-            "responsibility": "object",
-            "next_steps": {
-              "array": {
-                "object": {
-                  "required": {
-                    "command": "string",
-                    "why": "string"
+            "error": {
+              "object": {
+                "required": {
+                  "code": {
+                    "enum": [
+                      "standing_owner_unavailable"
+                    ]
                   },
-                  "optional": {}
+                  "message": "string"
+                },
+                "optional": {
+                  "http_status": "int",
+                  "detail": "string",
+                  "reason": "string",
+                  "classification": "string"
                 }
               }
-            },
-            "guide": "string"
-          }
+            }
+          },
+          "optional": {}
         }
       },
-      "environment": [
-        "AWEB_URL"
-      ],
       "exits": {
-        "2": "username_unavailable"
+        "2": "refused before any network request or file write"
       },
       "codes": [
-        "username_unavailable"
+        "standing_owner_unavailable"
       ],
-      "disposition": "unsupported: the frozen hosted account has no standing owner; supported only when the pilot supplies a reviewed one"
+      "disposition": {
+        "kind": "unsupported",
+        "condition": "the frozen hosted account service has no reviewed standing owner",
+        "preflight": "before any network request or file write",
+        "exit": 2,
+        "code": "standing_owner_unavailable",
+        "success": false
+      },
+      "relations": [
+        "stdout is the error envelope alone",
+        "no file is written under the selected directory"
+      ],
+      "controls": [
+        "a success answer",
+        "an exit other than 2",
+        "any HTTP request",
+        "a file written before the refusal"
+      ],
+      "when_supported": {
+        "answer": {
+          "object": {
+            "required": {
+              "status": {
+                "enum": [
+                  "connected"
+                ]
+              },
+              "team_id": "string",
+              "alias": "string",
+              "aweb_url": "string"
+            },
+            "optional": {
+              "workspace_id": "string",
+              "stable_id": "string",
+              "address": "string",
+              "identity_scope": {
+                "enum": [
+                  "local",
+                  "global"
+                ]
+              },
+              "id_registration": "string",
+              "team_key": "object",
+              "responsibility": "object",
+              "next_steps": {
+                "array": {
+                  "object": {
+                    "required": {
+                      "command": "string",
+                      "why": "string"
+                    },
+                    "optional": {}
+                  }
+                }
+              },
+              "guide": "string"
+            }
+          }
+        },
+        "exits": {
+          "2": "username_unavailable"
+        },
+        "codes": [
+          "username_unavailable"
+        ],
+        "environment": [
+          "AWEB_URL"
+        ],
+        "requires": "a reviewed standing owner for this authority and an approved edition delta"
+      }
     },
     {
       "id": "team_create",
       "argv": [
-        "aweb",
+        "CLIENT",
         "id",
         "team",
         "create",
@@ -1093,7 +1212,7 @@
     {
       "id": "team_show_server",
       "argv": [
-        "aweb",
+        "CLIENT",
         "id",
         "team",
         "show-server",
@@ -1130,7 +1249,7 @@
     {
       "id": "team_set_server",
       "argv": [
-        "aweb",
+        "CLIENT",
         "id",
         "team",
         "set-server",
@@ -1168,7 +1287,7 @@
     {
       "id": "team_register",
       "argv": [
-        "aweb",
+        "CLIENT",
         "id",
         "team",
         "register",
@@ -1202,7 +1321,7 @@
     {
       "id": "team_invite_byot",
       "argv": [
-        "aweb",
+        "CLIENT",
         "id",
         "team",
         "invite",
@@ -1239,7 +1358,7 @@
     {
       "id": "grant_mint",
       "argv": [
-        "aweb",
+        "CLIENT",
         "id",
         "grant",
         "mint",
@@ -1309,7 +1428,7 @@
     {
       "id": "grant_show",
       "argv": [
-        "aweb",
+        "CLIENT",
         "id",
         "grant",
         "show",
@@ -1356,7 +1475,7 @@
     {
       "id": "grant_list",
       "argv": [
-        "aweb",
+        "CLIENT",
         "id",
         "grant",
         "list",
@@ -1408,7 +1527,7 @@
     {
       "id": "grant_revoke",
       "argv": [
-        "aweb",
+        "CLIENT",
         "id",
         "grant",
         "revoke",
@@ -1495,7 +1614,7 @@
     {
       "id": "grant_revoke_failed",
       "argv": [
-        "aweb",
+        "CLIENT",
         "id",
         "grant",
         "revoke",
@@ -1593,7 +1712,7 @@
     {
       "id": "custody_status",
       "argv": [
-        "aweb",
+        "CLIENT",
         "custody",
         "status",
         "--json"
@@ -1665,7 +1784,7 @@
     {
       "id": "team_members",
       "argv": [
-        "aweb",
+        "CLIENT",
         "--identity-home",
         "H",
         "id",
@@ -1719,7 +1838,7 @@
     {
       "id": "workspace_status_roster",
       "argv": [
-        "aweb",
+        "CLIENT",
         "--identity-home",
         "H",
         "workspace",
@@ -1769,7 +1888,7 @@
     {
       "id": "who",
       "argv": [
-        "aweb",
+        "CLIENT",
         "--identity-home",
         "H",
         "who",
@@ -1822,7 +1941,7 @@
     {
       "id": "mail_send",
       "argv": [
-        "aweb",
+        "CLIENT",
         "--identity-home",
         "H",
         "--team",
@@ -1857,7 +1976,7 @@
     {
       "id": "mail_show_message",
       "argv": [
-        "aweb",
+        "CLIENT",
         "--identity-home",
         "H",
         "mail",
@@ -1931,7 +2050,7 @@
     {
       "id": "mail_show_conversation",
       "argv": [
-        "aweb",
+        "CLIENT",
         "--identity-home",
         "H",
         "mail",
@@ -2007,7 +2126,7 @@
     {
       "id": "mail_threads",
       "argv": [
-        "aweb",
+        "CLIENT",
         "--identity-home",
         "H",
         "mail",
@@ -2050,7 +2169,7 @@
     {
       "id": "mail_unread_count",
       "argv": [
-        "aweb",
+        "CLIENT",
         "--identity-home",
         "H",
         "mail",
@@ -2075,7 +2194,7 @@
     {
       "id": "wake_status",
       "argv": [
-        "aweb",
+        "CLIENT",
         "wake",
         "status",
         "--json"
@@ -2134,7 +2253,7 @@
     {
       "id": "wake_status_home",
       "argv": [
-        "aweb",
+        "CLIENT",
         "wake",
         "status",
         "--home",
@@ -2195,7 +2314,7 @@
     {
       "id": "wake_register",
       "argv": [
-        "aweb",
+        "CLIENT",
         "wake",
         "register",
         "--registration-json",
@@ -2247,7 +2366,7 @@
     {
       "id": "wake_deregister",
       "argv": [
-        "aweb",
+        "CLIENT",
         "wake",
         "deregister",
         "--home",
@@ -2264,7 +2383,7 @@
     {
       "id": "retire_member",
       "argv": [
-        "aweb",
+        "CLIENT",
         "workspace",
         "delete",
         "WORKSPACE_ID",
@@ -2363,12 +2482,12 @@
         "outcome refused on a retained result fails"
       ],
       "recovery": "unknown: keep the home and retry the same argv in the same way; pending: keep the home and its receipt and hand off to the key holder",
-      "disposition": "on a hosted team, refused with certificate_binding_unavailable until the exact target and receipt are proved"
+      "precondition": "the selected membership's team is not hosted: this machine holds its controller key"
     },
     {
       "id": "retire_member_refused",
       "argv": [
-        "aweb",
+        "CLIENT",
         "workspace",
         "delete",
         "WORKSPACE_ID",
@@ -2457,10 +2576,110 @@
         "release.subject.stable_id is empty exactly when the selected identity is local",
         "any other empty release.team_id or release.subject field only where the selected member's evidence could not be read"
       ]
+    },
+    {
+      "id": "retire_member_hosted_refused",
+      "argv": [
+        "CLIENT",
+        "workspace",
+        "delete",
+        "WORKSPACE_ID",
+        "--retire-member",
+        "--expect-certificate",
+        "CERT",
+        "--json"
+      ],
+      "selector": "the member's own home",
+      "authority": "none: refused before any effect",
+      "network": "no write: refused before any effect",
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "error": {
+              "object": {
+                "required": {
+                  "code": {
+                    "enum": [
+                      "certificate_binding_unavailable"
+                    ]
+                  },
+                  "message": "string"
+                },
+                "optional": {
+                  "http_status": "int",
+                  "detail": "string",
+                  "reason": "string",
+                  "classification": "string"
+                }
+              }
+            },
+            "release": {
+              "object": {
+                "required": {
+                  "effect": {
+                    "enum": [
+                      "retire_member"
+                    ]
+                  },
+                  "team_id": "string",
+                  "subject": {
+                    "object": {
+                      "required": {
+                        "alias": "string",
+                        "did": "string",
+                        "stable_id": "string"
+                      },
+                      "optional": {}
+                    }
+                  },
+                  "target": {
+                    "object": {
+                      "required": {
+                        "workspace_id": "string",
+                        "certificate_id": "string"
+                      },
+                      "optional": {}
+                    }
+                  },
+                  "outcome": {
+                    "enum": [
+                      "refused"
+                    ]
+                  },
+                  "code": "string",
+                  "next_step": "string"
+                },
+                "optional": {}
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "exits": {
+        "2": "refused before any effect: the exact target and receipt are not yet proved for hosted teams"
+      },
+      "codes": [
+        "certificate_binding_unavailable"
+      ],
+      "relations": [
+        "release.target.workspace_id == argv WORKSPACE_ID",
+        "release.target.certificate_id == argv CERT",
+        "release.code == error.code",
+        "no membership, certificate or alias changes"
+      ],
+      "precondition": "the selected membership's team is hosted",
+      "controls": [
+        "exit 0 or 1",
+        "outcome confirmed, pending or unknown",
+        "any write to the service or registry",
+        "a code other than certificate_binding_unavailable"
+      ]
     }
   ],
   "not_in_contract": [
-    "aweb's files (a bounded recorded read is planned outside version 1)",
+    "the client's files (a bounded recorded read is planned outside version 1)",
     "text output, stderr and help text",
     "fallback key names",
     "installing the wake and custody services",
