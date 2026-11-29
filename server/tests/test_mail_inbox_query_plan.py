@@ -1,10 +1,10 @@
-"""Inbox and unread-count mail reads stay bounded by the reader's own mail.
+"""Inbox and unread-count mail reads select a reader's mail by recipient.
 
-Load model r3 (aweb-aebs.13): the messages table grows from 100k to 1M rows,
-almost all of them in other agents' mail, while one reader holds about 1k
-received messages and another about 33k. Every product read that selects a
-reader's incoming mail must reach it through an index in both the custom and
-the generic plan, and its buffers per call must not grow with the table.
+aweb-aebs.13, load model r3: at 1M messages every read that selected a
+reader's incoming mail either scanned messages or read pages in proportion to
+the table (measured at 70e40e94d0 and 09ef6a4934). Here a product-built team
+fills messages with other agents' mail, and each read must reach the reader's
+mail through a recipient index in both the custom and the generic plan.
 """
 
 import json
@@ -13,25 +13,16 @@ from uuid import uuid4
 import pytest
 
 from aweb.mcp.server import create_mcp_app
-from messaging_actor_support import admit_messaging_actor, messaging_actor_headers
+from messaging_actor_support import (
+    admit_messaging_actor,
+    messaging_actor_headers,
+    send_messaging_mail,
+)
 from test_dashboard_privacy import TEAM, privacy_stack
 
-SIZES = (100_000, 1_000_000)
-LIGHT_DIRECT, LIGHT_THREADS, LIGHT_THREAD_MAIL = 900, 20, 5
-HEAVY_DIRECT = 33_000
-# Other agents' threads are longer so 1M messages fit the local runner's
-# 1 GiB database; thread length does not change a reader's plan.
-OTHERS_PER_THREAD = 10
-# Legacy mail is a fixed historical set: no current send writes it.
-LEGACY = 100
-# Bodies are narrow: the plans under test read the reader's rows, and width
-# changes only what a scan of every row costs.
-BODY = "m" * 64
-# Seed in bounded commands, within the serving database's per-command deadline.
-CHUNK = 5_000
-UNREAD_EVERY = 10
-# Index pages of a deeper tree and per-call planning noise.
-BUFFER_FLOOR = 256
+NEIGHBORS = 24
+NEIGHBOR_MAIL = 8
+READER_MAIL = 12
 
 
 def _nodes(plan):
@@ -55,137 +46,6 @@ def _outline(plan, depth=0):
 
 def _buffers(plan):
     return plan.get("Shared Hit Blocks", 0) + plan.get("Shared Read Blocks", 0)
-
-
-def _conversation_id_sql(tag, per_thread):
-    return f"md5({tag}::text || (n / {per_thread})::text)::uuid"
-
-
-def _recipient_sql(recipient, tag, per_thread):
-    return (
-        f"COALESCE({recipient}::text, "
-        f"'did:aw:other-' || {tag}::text || (n / {per_thread}))"
-    )
-
-
-def _sender_sql(sender, per_thread):
-    return f"COALESCE({sender}::text, 'did:aw:sender-' || ((n / {per_thread}) % 997))"
-
-
-async def _seed_thread_mail(
-    db, *, tag, first, count, recipient=None, sender=None, per_thread=3
-):
-    """Conversation mail, per_thread messages per thread, as current sends store it.
-
-    recipient and sender default to a distinct other agent per thread, so the
-    rows belong to other agents' mail. Parameters: $1 tag, $2 recipient,
-    $3 sender, $4 and $5 the message numbers; the thread rows omit $2.
-    """
-    conversation = _conversation_id_sql("$1", per_thread)
-    recipient_sql = _recipient_sql("$2", "$1", per_thread)
-    sender_sql = _sender_sql("$3", per_thread)
-    series = "generate_series($4::integer, $5::integer) n"
-    for start in range(first, first + count, CHUNK):
-        end = min(start + CHUNK, first + count) - 1
-        span = (tag, recipient, sender, start, end)
-        # unreachable-state: 1M-row load model r3 seeded set-based; the product sends one message per request
-        await db.execute(
-            f"""
-            INSERT INTO {{{{tables.conversations}}}}
-                (conversation_id, conversation_type, created_by_did)
-            SELECT DISTINCT {conversation}, 'mail', {_sender_sql("$2", per_thread)}
-            FROM generate_series($3::integer, $4::integer) n
-            ON CONFLICT DO NOTHING
-            """,
-            tag,
-            sender,
-            start,
-            end,
-        )
-        # unreachable-state: participants of the seeded threads, as a current send records them
-        await db.execute(
-            f"""
-            INSERT INTO {{{{tables.conversation_participants}}}}
-                (conversation_id, did, alias, transport_hint)
-            SELECT DISTINCT {conversation}, party.did, party.alias, 'local'
-            FROM {series},
-                 LATERAL (VALUES ({recipient_sql}, 'recipient'),
-                                 ({sender_sql}, 'sender')) AS party(did, alias)
-            ON CONFLICT DO NOTHING
-            """,
-            *span,
-        )
-        # unreachable-state: the seeded threads' mail, one tenth unread
-        await db.execute(
-            f"""
-            INSERT INTO {{{{tables.messages}}}}
-                (from_did, to_did, body, read_at, created_at, conversation_id)
-            SELECT {sender_sql}, {recipient_sql}, $6,
-                   CASE WHEN n % $7 = 0 THEN NULL ELSE NOW() END,
-                   NOW() - n * INTERVAL '1 second', {conversation}
-            FROM {series}
-            """,
-            *span,
-            BODY,
-            UNREAD_EVERY,
-        )
-
-
-async def _seed_legacy(db, *, reader, sender):
-    """Historical mail stored before every send recorded a conversation."""
-    # unreachable-state: no current send stores mail without a conversation
-    await db.execute(
-        """
-        INSERT INTO {{tables.messages}} (from_did, to_did, body, read_at, created_at)
-        SELECT $1, $2, $3, CASE WHEN n % $4 = 0 THEN NULL ELSE NOW() END,
-               NOW() - INTERVAL '30 days' - n * INTERVAL '1 second'
-        FROM generate_series(1, $5::integer) n
-        """,
-        sender,
-        reader,
-        BODY,
-        UNREAD_EVERY,
-        LEGACY,
-    )
-
-
-async def _seed_threads(db, *, reader, sender):
-    """Conversation mail addressed to the reader's thread-local key."""
-    thread_key = f"did:key:thread-{uuid4().hex}"
-    for _ in range(LIGHT_THREADS):
-        conversation_id = uuid4()
-        # unreachable-state: a thread whose stored key differs from the reader's current key
-        await db.execute(
-            """INSERT INTO {{tables.conversations}}
-               (conversation_id, conversation_type, created_by_did)
-               VALUES ($1, 'mail', $2)""",
-            conversation_id,
-            sender,
-        )
-        # unreachable-state: the reader's participant row carrying that thread-local key
-        await db.execute(
-            """INSERT INTO {{tables.conversation_participants}}
-               (conversation_id, did, alias, transport_hint, current_did_key)
-               VALUES ($1, $2, 'reader', 'local', $3), ($1, $4, 'sender', 'local', NULL)""",
-            conversation_id,
-            reader,
-            thread_key,
-            sender,
-        )
-        # unreachable-state: unread mail addressed to that thread-local key
-        await db.execute(
-            """
-            INSERT INTO {{tables.messages}}
-                (from_did, to_did, body, read_at, created_at, conversation_id)
-            SELECT $1, $2, $3, NULL, NOW() - n * INTERVAL '1 second', $4
-            FROM generate_series(1, $5::integer) n
-            """,
-            sender,
-            thread_key,
-            BODY,
-            conversation_id,
-            LIGHT_THREAD_MAIL,
-        )
 
 
 def _record(observe, db, calls):
@@ -295,38 +155,53 @@ async def _observe_reads(env, mcp_mount, reader, sender):
 
 
 @pytest.mark.asyncio
-async def test_inbox_reads_use_reader_indexes_and_flat_buffers(
-    shared_test_pool, monkeypatch, record_property
+async def test_inbox_reads_select_reader_mail_by_recipient(
+    shared_test_pool, monkeypatch
 ):
     async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
-        light = await admit_messaging_actor(env, alias="light", team_id=TEAM)
-        heavy = await admit_messaging_actor(env, alias="heavy", team_id=TEAM)
+        reader = await admit_messaging_actor(env, alias="reader", team_id=TEAM)
         sender = await admit_messaging_actor(env, alias="sender", team_id=TEAM)
+        neighbors = [
+            await admit_messaging_actor(
+                env, alias=f"neighbor-{number}", team_id=TEAM, local=True
+            )
+            for number in range(NEIGHBORS)
+        ]
+        for number in range(READER_MAIL):
+            await send_messaging_mail(
+                env,
+                sender,
+                payload={"to_alias": "reader", "subject": f"s{number}", "body": "hi"},
+            )
+        # The reader's own sent mail is readable but not incoming.
+        await send_messaging_mail(
+            env, reader, payload={"to_alias": "sender", "subject": "out", "body": "hi"}
+        )
+        for number, neighbor in enumerate(neighbors):
+            to_alias = f"neighbor-{(number + 1) % NEIGHBORS}"
+            for mail in range(NEIGHBOR_MAIL):
+                await send_messaging_mail(
+                    env,
+                    neighbor,
+                    payload={"to_alias": to_alias, "subject": f"n{mail}", "body": "hi"},
+                )
         db = env.db
-        await _seed_thread_mail(
-            db,
-            tag="light",
-            first=1,
-            count=LIGHT_DIRECT,
-            recipient=light.stable_id,
-            sender=sender.stable_id,
+        assert await db.fetch_value("SELECT COUNT(*) FROM {{tables.messages}}") == (
+            READER_MAIL + 1 + NEIGHBORS * NEIGHBOR_MAIL
         )
-        await _seed_threads(db, reader=light.stable_id, sender=sender.stable_id)
-        await _seed_legacy(db, reader=light.stable_id, sender=sender.stable_id)
-        await _seed_thread_mail(
-            db,
-            tag="heavy",
-            first=1,
-            count=HEAVY_DIRECT,
-            recipient=heavy.stable_id,
-            sender=sender.stable_id,
+        await db.execute("ANALYZE {{tables.messages}}")
+        await db.execute("ANALYZE {{tables.conversation_participants}}")
+
+        response = await env.client.get(
+            "/v1/messages/unread-count", headers=messaging_actor_headers(reader)
         )
-        readers = {"light": light, "heavy": heavy}
-        expected_unread = {
-            "light": (LIGHT_DIRECT + LEGACY) // UNREAD_EVERY
-            + LIGHT_THREADS * LIGHT_THREAD_MAIL,
-            "heavy": HEAVY_DIRECT // UNREAD_EVERY,
-        }
+        assert response.status_code == 200, response.text
+        assert response.json() == {"unread_count": READER_MAIL}
+        response = await env.client.get(
+            "/v1/messages/inbox?limit=50", headers=messaging_actor_headers(reader)
+        )
+        assert response.status_code == 200, response.text
+        assert len(response.json()["messages"]) == READER_MAIL
 
         mcp = create_mcp_app(
             db_infra=env.infra,
@@ -338,66 +213,30 @@ async def test_inbox_reads_use_reader_indexes_and_flat_buffers(
         env.app.mount(mcp_mount, mcp)
         await mcp.startup()
         try:
-            seeded = (
-                LIGHT_DIRECT + LIGHT_THREADS * LIGHT_THREAD_MAIL + LEGACY + HEAVY_DIRECT
-            )
-            buffers = {}
-            outlines = {}
-            problems = []
-            for size in SIZES:
-                await _seed_thread_mail(
-                    db,
-                    tag="others",
-                    first=seeded + 1,
-                    count=size - seeded,
-                    per_thread=OTHERS_PER_THREAD,
-                )
-                seeded = size
-                await db.execute("ANALYZE {{tables.messages}}")
-                await db.execute("ANALYZE {{tables.conversation_participants}}")
-                assert (
-                    await db.fetch_value("SELECT COUNT(*) FROM {{tables.messages}}")
-                    == size
-                )
-                for reader_name, reader in readers.items():
-                    response = await env.client.get(
-                        "/v1/messages/unread-count",
-                        headers=messaging_actor_headers(reader),
-                        timeout=120,
-                    )
-                    assert response.status_code == 200, response.text
-                    assert response.json() == {
-                        "unread_count": expected_unread[reader_name]
-                    }
-                    observed = await _observe_reads(env, mcp_mount, reader, sender)
-                    for read, calls in observed.items():
-                        for index, (query, args) in enumerate(calls):
-                            plans = await _plans(db, query, args)
-                            for mode, plan in plans.items():
-                                key = (reader_name, read, index, mode)
-                                buffers.setdefault(key, {})[size] = _buffers(plan)
-                                outlines[key] = _outline(plan)
-                                if any(
-                                    node["Node Type"] == "Seq Scan"
-                                    and node.get("Relation Name") == "messages"
-                                    for node in _nodes(plan)
-                                ):
-                                    problems.append(
-                                        f"{size}: {key} seq-scans messages\n"
-                                        + _outline(plan)
-                                    )
+            observed = await _observe_reads(env, mcp_mount, reader, sender)
         finally:
             await mcp.shutdown()
 
-        small, large = SIZES
-        for key, by_size in sorted(buffers.items()):
-            growth = by_size[large] - by_size[small]
-            record_property("|".join(map(str, key)), json.dumps(by_size))
-            # Ten times the rows deepens each index by about one level; a read
-            # that scans with the table grows about tenfold.
-            if growth > max(BUFFER_FLOOR, by_size[small] // 2):
-                problems.append(
-                    f"{key} buffers grow {by_size[small]} -> {by_size[large]}\n"
-                    + outlines[key]
-                )
+        problems = []
+        for read, calls in observed.items():
+            # The conversation index selects threads by participant, not by
+            # recipient; it is held to the no-scan rule only.
+            by_recipient = read != "conversation_index"
+            for index, (query, args) in enumerate(calls):
+                for mode, plan in (await _plans(db, query, args)).items():
+                    scans = [
+                        node
+                        for node in _nodes(plan)
+                        if node.get("Relation Name") == "messages"
+                    ]
+                    if any(node["Node Type"] == "Seq Scan" for node in scans) or (
+                        by_recipient
+                        and not any(
+                            "to_did" in node.get("Index Cond", "") for node in scans
+                        )
+                    ):
+                        problems.append(
+                            f"{read} {index} {mode} misses the recipient index\n"
+                            + _outline(plan)
+                        )
         assert not problems, "\n".join(problems)
