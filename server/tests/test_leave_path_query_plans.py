@@ -6,9 +6,9 @@ workspace, a chat session and a grant's liveness row. At each size the test
 observes the statements the product issues for an agent's leave (the
 lifecycle cascade), the roster and the workspace activity read, then
 explains each with ANALYZE in custom and generic plan mode. The rows read
-from the filtered table per execution must not grow from the first size to
-the second, and the plan must reach that table through an index condition
-on the filtered column.
+from the filtered table must not grow from the first size to the second (per
+listed workspace, for the roster's join), and the plan must reach that table
+through an index condition on the filtered column.
 """
 
 import json
@@ -42,7 +42,8 @@ def _flat(sql: str) -> str:
 
 
 # Each selective statement, recognised in its whitespace-free source text, with
-# the table it filters and the column an index condition must name.
+# the table it filters, the column an index condition must name, and whether
+# its rows are counted per statement or per listed workspace.
 STATEMENTS = {
     "leave: an agent's workspaces": (
         lambda q: (
@@ -52,6 +53,7 @@ STATEMENTS = {
         ),
         "workspaces",
         "agent_id",
+        "statement",
     ),
     "leave: removed workspaces holding claims": (
         lambda q: (
@@ -60,6 +62,7 @@ STATEMENTS = {
         ),
         "workspaces",
         "agent_id",
+        "statement",
     ),
     "leave: workspace presence": (
         lambda q: q.startswith(
@@ -67,6 +70,7 @@ STATEMENTS = {
         ),
         "workspaces",
         "agent_id",
+        "statement",
     ),
     "leave: chat waits the agent started": (
         lambda q: (
@@ -75,6 +79,7 @@ STATEMENTS = {
         ),
         "chat_sessions",
         "wait_started_by",
+        "statement",
     ),
     "roster: grant liveness per workspace": (
         lambda q: (
@@ -82,6 +87,7 @@ STATEMENTS = {
         ),
         "identity_grant_liveness",
         "workspace_id",
+        "workspace",
     ),
     "activity: grant liveness of listed workspaces": (
         lambda q: (
@@ -90,6 +96,7 @@ STATEMENTS = {
         ),
         "identity_grant_liveness",
         "workspace_id",
+        "statement",
     ),
 }
 
@@ -100,11 +107,13 @@ def _nodes(plan):
         yield from _nodes(child)
 
 
-def _work(plan, *, table: str, indexes: set[str], column: str) -> dict:
-    """Rows the plan reads from the table per execution, and how it gets them.
+def _work(plan, *, table: str, indexes: set[str], column: str, per: str) -> dict:
+    """Rows the plan reads from the table, and how it gets them.
 
     A node's rows read are those it returned plus those its filter or recheck
-    removed, over all its loops.
+    removed, over all its loops. Per "statement" they are the whole
+    statement's; per "workspace" they are divided by the loops of the
+    table's node, for a join that runs once for each workspace it lists.
     """
     condition = re.compile(rf"\b{column} = ")
     rows, executions, seq_scan, indexed = 0.0, 0, False, False
@@ -125,7 +134,7 @@ def _work(plan, *, table: str, indexes: set[str], column: str) -> dict:
         ):
             indexed = True
     return {
-        "rows_per_execution": rows / executions if executions else 0.0,
+        "rows": rows / executions if per == "workspace" and executions else rows,
         "seq_scan": seq_scan,
         "indexed": indexed,
         "nodes": [
@@ -250,7 +259,7 @@ async def _observe(env, monkeypatch, *, leaver, sample: list[str]) -> dict:
     def observe(original):
         async def call(manager, query, *args, **kwargs):
             flat = _flat(query)
-            for name, (matches, _, _) in STATEMENTS.items():
+            for name, (matches, *_) in STATEMENTS.items():
                 if name not in observed and matches(flat):
                     observed[name] = (query, args)
             return await original(manager, query, *args, **kwargs)
@@ -315,21 +324,21 @@ async def test_leave_roster_and_activity_reads_do_not_grow_with_the_world(
                 sample = [str(row["workspace_id"]) for row in rows]
             observed = await _observe(env, monkeypatch, leaver=leaver, sample=sample)
             for name, (query, args) in observed.items():
-                _, table, column = STATEMENTS[name]
+                _, table, column, per = STATEMENTS[name]
                 indexes = await _table_indexes(db, table)
                 for mode, plan in (await _analyzed_plans(db, query, args)).items():
                     work.setdefault(f"{name} ({mode})", {})[size] = _work(
-                        plan, table=table, indexes=indexes, column=column
+                        plan, table=table, indexes=indexes, column=column, per=per
                     )
         print(json.dumps(work, indent=1))
         small, large = SIZES
         problems = []
         for key, by_size in work.items():
-            _, table, column = STATEMENTS[key.rsplit(" (", 1)[0]]
+            _, table, column, _ = STATEMENTS[key.rsplit(" (", 1)[0]]
             if by_size[large]["seq_scan"] or not by_size[large]["indexed"]:
                 problems.append(f"{key}: {table} not reached through {column}")
-            before = by_size[small]["rows_per_execution"]
-            after = by_size[large]["rows_per_execution"]
+            before = by_size[small]["rows"]
+            after = by_size[large]["rows"]
             if after > before:
                 problems.append(
                     f"{key}: rows read from {table} grew {before} -> {after}"
