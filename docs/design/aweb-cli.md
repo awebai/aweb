@@ -441,6 +441,48 @@ with the joined homes deliberately polled, at an explicit cadence with keyed
 reads. The 1M harness is used only for an open measured question. No E6
 implementation begins before the coordinator's real-pilot entry condition.
 
+## 3. Identity commands for B10
+
+B9 owns the command surface. The B10 implementer builds it for the machine
+and seat journeys in `docs/design/oats-machine-identity.md` at
+`ef2443698d1b453b75fc2f7f474aa31f8f15a452` (§3 and §4). Protocol coordination
+reviews the identity authority. These invocations use the existing identity
+certificate and registration contracts. Team admission remains O4.
+
+All commands use the resolver in §1.2. In the examples, `H` is an absolute
+standing home, `D` is the invitation's exact domain, and `R` must agree
+with the selected registry authority. Each create requires an explicit fresh
+`--identity-home H` and resumes only its original bound attempt. The local
+create does no registry write. Machine genesis registers the machine's key
+without claiming an address or a team. Keep the existing create result fields,
+including `did_key`, `did_aw` and `registry_status`.
+
+| Invocation | Result or effect |
+| --- | --- |
+| `aweb --identity-home H id create --no-address --domain D --registry R --json` | Create and register a machine DID with its own key and read back that binding. |
+| `aweb --identity-home H id create --local --json` | Create the local seat key and return its `did_key`. |
+| `aweb id child invite --kind agent --recipient RECIPIENT [--expires TTL] --json` | Return `invitation_id`, `parent`, `domain`, `kind` and `expires_at`. For a person inviting a B10 machine, `RECIPIENT` is its registered DID. Resolve the current key at the selected registry and retain the exact DID and key in the private invitation. For seats minted locally by a machine, retain the existing private recipient note and exact request binding. |
+| `aweb id parent request --invitation-id ID --parent DID --domain D --out FILE --json` | Write the signed request to a named file. Stdout is one JSON summary with `request_id`, `invitation_id`, `id`, `kind` and `fingerprint`. Keep the terminal fingerprint available for the independent comparison. |
+| `aweb id child receive FILE --json`, `aweb id child pending --json`, `aweb id child show ID --json` | Use the retained request state with the released command's JSON fields. The receive and show views include `request_id`, `state` and `fingerprint`. |
+| `aweb id child refuse ID` | Record the refusal and return the existing exit status. |
+| `aweb id child approve ID --out FILE` | Issue the bound child certificate and write the existing signed response to the file. A person's machine approval requires explicit interactive confirmation of the terminal's independently obtained fingerprint. A machine signs its local seat under its own current verified chain. |
+| `aweb id parent import FILE --domain D [--registry R] --json` | Verify the response against the retained request. For a registered subject, register the byte-identical leaf with its own key and verify the registry's current head before reporting registered success. For a local seat, install its carried chain. Keep `request_id`, `id`, `registration` and the existing optional registration and installation fields. |
+| `aweb who --json [--registry R]` | Verify the selected identity's own chain. Keep `id`, `domain`, `outcome`, `human_id`, `identity_valid`, `kind`, `reason` and the optional verified `chain` of `{id, kind}` links. |
+
+The self-held person selects their own standing person record with the
+persistent flags `--human DID --human-domain D` before the subcommand. Signing
+uses that person's keychain and an interactive terminal. The person issuer
+checks that the retained recipient DID and key match the request and its
+current registry mapping before signing. A machine issuer requires its recorded
+chain to be present and valid before issuing a local seat certificate.
+
+These are B10's identity commands. Received-sender `who` belongs with mail
+and chat. Namespace-root signing and hosted setup are outside this slice.
+A registered B10 import always completes the registration and read-back path.
+Neither the request file nor the response file adds fields to the existing
+certificate exchange in [`id-certificates.md` §6](../id-certificates.md#self-custodial-child-requests-and-re-sign-transport).
+This section adds no framework v1 promise.
+
 ## Appendix A. The released provider's calls into `aw`
 
 The calls shipped oats-aweb v1.49.2 (commit `1c5c972382`) makes, with the
