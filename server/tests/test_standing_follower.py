@@ -246,3 +246,19 @@ async def test_a_pinned_key_is_not_replaced_by_the_registry(privacy_app, signer_
         await follower.sync_once()
         assert follower.registry_key == pinned
         assert "/v1/registry/signing-key" not in reads
+
+
+@pytest.mark.asyncio
+async def test_the_native_app_owns_one_set_of_feed_followers(privacy_app):
+    from aweb.standing_admission import StandingFeeds
+
+    assert isinstance(privacy_app.app.state.standing_feeds, StandingFeeds)
+
+
+def test_member_standing_is_off_until_the_server_wide_control(monkeypatch):
+    from aweb.config import require_member_standing
+
+    monkeypatch.delenv("AWEB_MEMBER_STANDING", raising=False)
+    assert require_member_standing() is False
+    monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
+    assert require_member_standing() is True
