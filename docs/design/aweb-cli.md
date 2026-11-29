@@ -538,14 +538,18 @@ by the working directory, not by a flag.
 
 - The mail reader (`lib/mail-read.mjs`), all through `--identity-home IH`.
   v1.
-  - `whoami --json`: `did`, `stable_id`, `alias`, `address`, and
-    `grant_scopes`, which must include `mail.read`.
+  - `whoami --json` (:303–307): `did` or `stable_id` (one is required),
+    `alias`, `address`, and `grant_scopes`, which must include `mail.read`
+    only when it is an array.
   - `mail threads --limit 50 [--cursor C] --json` (:343–360): `conversations[]`
     (`conversation_id` or `legacy_message_id`, `conversation_type`, which must
     be absent or `mail`, `last_message_at`, `title`, `subject`) and
     `next_cursor`; paging stops at an empty page or no cursor.
   - `mail show --conversation-id ID --limit 500 --json` or `--message-id ID
-    --json` (:198–235): `message_id`, `conversation_id`, `subject`, `body`,
+    --json` (:311–334): the answer must carry a `messages` array; for a
+    conversation, 500 rows mark it partial (oldest first only), apart from the
+    probe's `has_more` and `next_cursor` rule. Each message (:198–235):
+    `message_id`, `conversation_id`, `subject`, `body`,
     `created_at`; the peers' `from_`/`to_alias`, `_address`, `_stable_id` and
     `_did` (a peer's identity is its stable id, else its did); `read_at` (read
     when a nonempty string); the encryption markers `content_mode`
