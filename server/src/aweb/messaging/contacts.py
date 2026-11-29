@@ -357,7 +357,7 @@ async def identity_contact_match(
 ) -> IdentityContactMatch:
     """Read exact active identity bindings, retaining locks in a caller transaction.
 
-    Global And Local Identities (docs/identity-messaging-contract.md:88-91,108-110) excludes
+    Global And Local Identities (docs/identity-messaging-contract.md:98-101,417-423) excludes
     pending/handle/domain
     matches. A legacy address without an identity needs explicit rebinding.
     """

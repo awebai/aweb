@@ -104,8 +104,8 @@ async def _resolve_address_identity(
 ) -> Recipient:
     """Return the exact admitted identity and route for the sender's address.
 
-    Implements Global And Local Identities (docs/identity-messaging-contract.md:116-136) and
-    Strict Cross-Registry Sender Authority (docs/identity-messaging-contract.md:198-214).
+    Implements Global And Local Identities (docs/identity-messaging-contract.md:126-146) and
+    Strict Cross-Registry Sender Authority (docs/identity-messaging-contract.md:208-224).
 
     Local visibility, signed identity binding and strict authority discovery are
     shared by both message kinds. The returned participant is identity-scoped;

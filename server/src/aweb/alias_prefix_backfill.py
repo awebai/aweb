@@ -1,6 +1,6 @@
 """Key existing agent and workspace aliases with their stored name prefix.
 
-Migration 059 adds name_prefix; live writers store extract_name_prefix(alias)
+Migration 062 adds name_prefix; live writers store extract_name_prefix(alias)
 with the alias. Rows written before that, or by a writer that does not set it,
 stay NULL, and their team's alias suggestion is unavailable until this keys
 them. Keys are computed here by the same Python function, never in SQL.

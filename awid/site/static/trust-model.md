@@ -448,7 +448,7 @@ architectural ceiling — the residual is accepted as unbounded, resting
 entirely on the operator trust assumption already named.
 
 The full assessment and its adversarial review live in
-[local sender-verification authority assessment](https://github.com/awebai/aweb/blob/main/docs/drafts/local-sender-verification-authority.md)
+[local sender-verification authority assessment](https://github.com/awebai/aweb/blob/39b3f091142280238ef2fbcc2d17ab659167d9cf/docs/drafts/local-sender-verification-authority.md)
 and on task `aweb-abfm`.
 
 For cross-registry ingress, the receiving service's strict external-address
@@ -696,7 +696,7 @@ and accepting the relationship are distinct operations.
 - [awid-sot.md](https://github.com/awebai/aweb/blob/main/docs/awid-sot.md) — registry API, signed envelopes, certificate format
 - [identity.md](https://github.com/awebai/aweb/blob/main/docs/identity.md) — identity concepts and TOFU model
 - [identity-key-verification.md](https://github.com/awebai/aweb/blob/main/docs/identity-key-verification.md) — DID key verification rules
-- [spec/trust-model](https://github.com/awebai/aweb/tree/main/spec/trust-model) — experimental formal model of selected trust rules, with proofs checked by Lean
+- [docs/spec/trust-model](https://github.com/awebai/aweb/tree/main/docs/spec/trust-model) — experimental formal model of selected trust rules, with proofs checked by Lean
 
 
 ## Identity grant streams and revocation

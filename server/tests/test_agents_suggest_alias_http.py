@@ -331,7 +331,7 @@ async def test_suggest_alias_prefix_visits_a_fixed_number_of_rows_past_one_held_
 async def _held_prefix_plan_rows(conn, rows):
     """Rows the exact suggestion statement visits over one heavily held prefix.
 
-    Disposable relations with migration 059's column and indexes, holding
+    Disposable relations with migration 062's column and indexes, holding
     `rows` live aliases that all hold bob. A plan control, not a product
     write: only the distribution matters, and a world this size cannot be
     built through connect inside a test.
@@ -399,7 +399,7 @@ async def test_suggestion_plan_stops_at_the_first_match_of_a_held_prefix(
 
 
 def _unkeyed_index_sql(table, key):
-    """The agents indexes migration 059 creates, built on a disposable table."""
+    """The agents indexes migration 062 creates, built on a disposable table."""
     del key  # The indexes name their own columns.
     migration = next(
         (Path(aweb.__file__).parent / "migrations" / "aweb").glob(
@@ -423,7 +423,7 @@ def _unkeyed_index_sql(table, key):
 async def _late_batch_rows(conn, keyed, *, unkeyed=5):
     """Rows the exact backfill batch read visits after `keyed` rows were keyed.
 
-    A disposable relation shaped like agents, with migration 059's indexes;
+    A disposable relation shaped like agents, with migration 062's indexes;
     the unkeyed rows sort last, so a read that walks keyed rows visits them all.
     """
     await conn.execute("DROP TABLE IF EXISTS ctl_backfill")
@@ -433,9 +433,7 @@ async def _late_batch_rows(conn, keyed, *, unkeyed=5):
         " deleted_at TIMESTAMPTZ)"
     )
     for statement in _unkeyed_index_sql("ctl_backfill", "agent_id"):
-        await conn.execute(
-            statement
-        )  # nonliteral-call: migration 059's agents index DDL on a disposable table
+        await conn.execute(statement)  # nonliteral-call: migration DDL, temp table
     await conn.execute(
         "INSERT INTO ctl_backfill (agent_id, team_id, alias, name_prefix)"
         " SELECT ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,"
@@ -454,9 +452,7 @@ async def _late_batch_rows(conn, keyed, *, unkeyed=5):
         "{{tables.agents}}", "ctl_backfill"
     )
     explain = "EXPLAIN (ANALYZE, FORMAT JSON) " + query.replace("$1", "500")
-    plan = await conn.fetchval(
-        explain
-    )  # nonliteral-call: the backfill's batch read on a disposable table
+    plan = await conn.fetchval(explain)  # nonliteral-call: batch read, temp table
     parsed = json.loads(plan) if isinstance(plan, str) else plan
     return _visited_rows(parsed, ("ctl_backfill",))
 

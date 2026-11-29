@@ -37,24 +37,9 @@ case "${AWEB_E2E_PHASE:-all}" in
   *) echo "unsupported AWEB_E2E_PHASE: $AWEB_E2E_PHASE" >&2; exit 2 ;;
 esac
 
-canonicalize_dir() {
-  local dir="$1"
-  bash -c 'cd "$1" && pwd -P' _ "$dir"
-}
-
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 source "$REPO_ROOT/scripts/journey-network.sh"
-# Docker resolves a bind source on the daemon's host. Inside the candidate
-# runner the daemon is the host's, and only the run-owned bind root has the same
-# path on both sides, so the journey's files live there when it is set.
-journey_temp_root() {
-  local root="${AWEB_DOCKER_BIND_ROOT:-${TMPDIR:-/tmp}}"
-  if [[ -n "${AWEB_DOCKER_BIND_ROOT:-}" && ( "$root" != /* || ! -d "$root" ) ]]; then
-    echo "FATAL: AWEB_DOCKER_BIND_ROOT must be an existing absolute directory: $root" >&2
-    return 2
-  fi
-  canonicalize_dir "$root"
-}
+source "$REPO_ROOT/scripts/lib/oss-journey.sh"
 TEMP_ROOT="$(journey_temp_root)" || exit 2
 case "$TEMP_ROOT" in
   /|"$REPO_ROOT"|"$REPO_ROOT"/*) echo "FATAL: unsafe journey temp root: $TEMP_ROOT" >&2; exit 2 ;;
@@ -100,39 +85,6 @@ esac
 AWID_E2E_SERVICE_TOKEN="${AWEB_E2E_SERVICE_TOKEN:-$(openssl rand -hex 32)}"
 PROJECT="${AWEB_E2E_PROJECT:-aweb-user-e2e-$RANDOM-$$}"
 PORT_ALLOCATOR=""
-
-allocate_service_ports() {
-  if [[ -n "${CANDIDATE_RUNNER_NAME:-}" ]]; then
-    AWEB_PORT=8000
-    AWID_PORT=8010
-    return 0
-  fi
-  # Replacing a service behind the same published port can leave stale TCP
-  # forwarding tuples on Docker Desktop. Back-to-back journeys must not reuse
-  # fixed ports. Allocate on the daemon, not in the runner's network namespace.
-  if [[ -n "$AWEB_PORT" && -n "$AWID_PORT" ]]; then
-    return 0
-  fi
-  PORT_ALLOCATOR="$PROJECT-ports"
-  docker run -d --name "$PORT_ALLOCATOR" \
-    --label "aweb.e2e.project=$PROJECT" \
-    --memory 32m --pids-limit 16 \
-    -p "${AWEB_PORT:-0}:8000" -p "${AWID_PORT:-0}:8010" \
-    --entrypoint /bin/sleep redis:7-alpine infinity >/dev/null
-  AWEB_PORT="$(docker inspect --format '{{(index (index .NetworkSettings.Ports "8000/tcp") 0).HostPort}}' "$PORT_ALLOCATOR")"
-  AWID_PORT="$(docker inspect --format '{{(index (index .NetworkSettings.Ports "8010/tcp") 0).HostPort}}' "$PORT_ALLOCATOR")"
-  [[ "$AWEB_PORT" =~ ^[0-9]+$ && "$AWID_PORT" =~ ^[0-9]+$ \
-    && "$AWEB_PORT" -gt 0 && "$AWEB_PORT" -le 65535 \
-    && "$AWID_PORT" -gt 0 && "$AWID_PORT" -le 65535 \
-    && "$AWEB_PORT" != "$AWID_PORT" ]]
-}
-
-release_service_ports() {
-  if [[ -n "$PORT_ALLOCATOR" ]]; then
-    docker rm -fv "$PORT_ALLOCATOR" >/dev/null || return
-    PORT_ALLOCATOR=""
-  fi
-}
 
 compose() {
   docker compose -p "$PROJECT" --env-file .env.e2e "$@"
@@ -208,6 +160,7 @@ BOB_DIR="$E2E_CWD/bob"
 CUSTOMER_DIR="$E2E_ROOT/customer-server"
 NO_KEY_DIR="$E2E_CWD/nokey"
 EVE_DIR="$E2E_CWD/eve"
+FRANK_DIR="$E2E_CWD/frank"
 CAROL_DIR="$E2E_CWD/carol"
 DAVE_DIR="$E2E_CWD/dave"
 GSK_DIR="$E2E_CWD/gsk"
@@ -227,11 +180,12 @@ BOOTSTRAP_LEGACY_WORK_DIR="$E2E_CWD/bootstrap-legacy-work"
 REMOTE_ERIN_HOME="$E2E_ROOT/remote-erin-home"
 WRONG_DID_HOME="$E2E_ROOT/wrong-did-home"
 CAROL_NO_PIN_HOME="$E2E_ROOT/carol-no-pin-home"
-mkdir -p "$E2E_HOME" "$ALICE_DIR" "$BOB_DIR" "$NO_KEY_DIR" "$EVE_DIR" "$CAROL_DIR" "$DAVE_DIR" "$GSK_DIR" "$REMOTE_ERIN_DIR" "$WRONG_DID_DIR" "$PARTNER_CONTROLLER_DIR" "$PARTNER_BOB_DIR" "$RECONNECT_DIR" "$WIZARD_BYOD_DIR" "$SERVICE_CONTROLLER_DIR" "$SERVICE_ALPHA_DIR" "$SERVICE_BETA_DIR" "$BOOTSTRAP_PROJECT_DIR" "$BOOTSTRAP_TEMPLATE_DIR" "$BOOTSTRAP_LEGACY_TEMPLATE_DIR" "$BOOTSTRAP_LEGACY_WORK_DIR"
+mkdir -p "$E2E_HOME" "$ALICE_DIR" "$BOB_DIR" "$NO_KEY_DIR" "$EVE_DIR" "$FRANK_DIR" "$CAROL_DIR" "$DAVE_DIR" "$GSK_DIR" "$REMOTE_ERIN_DIR" "$WRONG_DID_DIR" "$PARTNER_CONTROLLER_DIR" "$PARTNER_BOB_DIR" "$RECONNECT_DIR" "$WIZARD_BYOD_DIR" "$SERVICE_CONTROLLER_DIR" "$SERVICE_ALPHA_DIR" "$SERVICE_BETA_DIR" "$BOOTSTRAP_PROJECT_DIR" "$BOOTSTRAP_TEMPLATE_DIR" "$BOOTSTRAP_LEGACY_TEMPLATE_DIR" "$BOOTSTRAP_LEGACY_WORK_DIR"
 mkdir -p "$CAROL_NO_PIN_HOME/.config/aw"
 ALICE_DIR="$(canonicalize_dir "$ALICE_DIR")"
 BOB_DIR="$(canonicalize_dir "$BOB_DIR")"
 EVE_DIR="$(canonicalize_dir "$EVE_DIR")"
+FRANK_DIR="$(canonicalize_dir "$FRANK_DIR")"
 CAROL_DIR="$(canonicalize_dir "$CAROL_DIR")"
 DAVE_DIR="$(canonicalize_dir "$DAVE_DIR")"
 GSK_DIR="$(canonicalize_dir "$GSK_DIR")"
@@ -342,17 +296,6 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
-
-assert_eq() {
-  local label="$1" expected="$2" actual="$3"
-  if [[ "$expected" == "$actual" ]]; then
-    echo "  PASS: $label"
-    pass=$((pass + 1))
-  else
-    echo "  FAIL: $label (expected '$expected', got '$actual')"
-    fail=$((fail + 1))
-  fi
-}
 
 assert_not_empty() {
   local label="$1" value="$2"
@@ -473,103 +416,6 @@ run_aw_in() {
 # Uses the shared E2E_HOME as a neutral working directory.
 run_aw() {
   run_aw_in "$E2E_HOME" "$@"
-}
-
-capture_success() {
-  local output_var="$1" label="$2"
-  shift 2
-  local output status
-  # Successful commands can emit retry/warning diagnostics on stderr. Keep
-  # those in the journey log, outside the machine-readable stdout we parse.
-  if output="$("$@")"; then
-    status=0
-  else
-    status=$?
-  fi
-  assert_eq "$label exit" "0" "$status"
-  if [[ "$status" == "0" ]]; then
-    printf -v "$output_var" "%s" "$output"
-  else
-    printf -v "$output_var" "%s" ""
-    if [[ -n "$output" ]]; then
-      echo "  $label output: ${output:0:240}"
-    fi
-  fi
-  return 0
-}
-
-run_success() {
-  local label="$1"
-  shift
-  local output status
-  if output="$("$@" 2>&1)"; then
-    status=0
-  else
-    status=$?
-  fi
-  assert_eq "$label exit" "0" "$status"
-  if [[ "$status" != "0" && -n "$output" ]]; then
-    echo "  $label output: ${output:0:240}"
-  fi
-  return 0
-}
-
-write_staged_file() {
-  local path="$1" content="$2"
-  printf '%s' "$content" >"$path"
-}
-
-# stage_customer_secrets writes the customer server's credentials. The key map
-# names the key by a path relative to itself. The key and the database URL are
-# given to the image's uid 1001 with mode 0400. The ownership change runs in a
-# container, which sees the directory through the Docker daemon, so it first
-# checks that every staged file is a regular file visible there. What is
-# asserted is that the files are mode 0400 and that uid 1001 actually reads
-# them. The owner is reported, not asserted: Docker Desktop file sharing
-# accepts chown without storing it, and enforces neither owner nor mode
-# between container uids, so this phase makes no claim that other uids cannot
-# read the files. Diagnostics name files, owners and modes, never contents.
-# Returns non-zero after a recorded failure.
-stage_customer_secrets() {
-  local failures_before="$fail" ownership
-  run_success "customer server key staged" \
-    cp "$CUSTOMER_IDENTITY_DIR/.aw/signing.key" "$CUSTOMER_KEYS_DIR/customerteam.key"
-  run_success "customer server key map staged" write_staged_file "$CUSTOMER_KEYS_DIR/member-keys.json" \
-    $'{"customerteam:test.local": "customerteam.key"}\n'
-  run_success "customer server database url staged" write_staged_file "$CUSTOMER_KEYS_DIR/database-url" \
-    $'postgresql://aweb:customer-e2e-test@postgres:5432/aweb\n'
-  run_success "customer postgres secrets directory" mkdir -p "$CUSTOMER_SECRETS_DIR/postgres"
-  run_success "customer postgres password staged" write_staged_file "$CUSTOMER_SECRETS_DIR/postgres/password" \
-    'customer-e2e-test'
-  [[ "$fail" == "$failures_before" ]] || return 1
-  capture_success ownership "customer secrets ownership" \
-    docker run --rm -v "$CUSTOMER_KEYS_DIR:/keys" --entrypoint /bin/sh redis:7-alpine -c '
-      set -e
-      for f in customerteam.key database-url member-keys.json; do
-        if [ ! -f "/keys/$f" ]; then
-          echo "missing in the daemon view of the customer secrets: $f"
-          ls -ln /keys
-          exit 3
-        fi
-      done
-      chown 1001:1001 /keys/customerteam.key /keys/database-url
-      chmod 0400 /keys/customerteam.key /keys/database-url
-      stat -c "%n %u:%g %a" /keys/customerteam.key /keys/database-url'
-  [[ "$fail" == "$failures_before" ]] || return 1
-  echo "$ownership" | while read -r name owner mode; do
-    echo "  customer secrets owner (not asserted): $name $owner"
-  done
-  assert_eq "customer secrets are mode 0400" "400 400" "$(echo "$ownership" | awk '{print $3}' | paste -sd' ' -)"
-  [[ "$fail" == "$failures_before" ]] || return 1
-  run_success "customer secrets are readable by the image user" \
-    docker run --rm --user 1001:1001 -v "$CUSTOMER_KEYS_DIR:/keys:ro" --entrypoint /bin/sh redis:7-alpine -c '
-      for f in customerteam.key database-url; do
-        if ! cat "/keys/$f" >/dev/null; then
-          echo "unreadable by uid 1001: $f"
-          exit 4
-        fi
-      done'
-  [[ "$fail" == "$failures_before" ]]
 }
 
 # assert_who_legacy_local checks `aw who --json` for a local did:key identity
@@ -1106,7 +952,7 @@ run_success "fresh local mail lands after join without setup commands" run_aw_in
   --subject "Join default-connect e2e" \
   --body "invite join check mail works"
 capture_success alice_join_inbox "alice_join_inbox" run_aw_in "$ALICE_DIR" mail inbox --json --show-all
-alice_join_message="$(printf '%s\n' "$alice_join_inbox" | python3 -c "import sys,json; msgs=json.load(sys.stdin)['messages']; print(next((m['body'] for m in msgs if m.get('subject')=='Join default-connect e2e'), ''))")"
+alice_join_message="$(printf '%s\n' "$alice_join_inbox" | inbox_message_body 'Join default-connect e2e')"
 assert_eq "joiner's mail lands in inviter inbox" "invite join check mail works" "$alice_join_message"
 
 # Create a local-only teammate and remove the service-local E2E key row to
@@ -2488,54 +2334,8 @@ fi
 # refusal under test. Earlier attempts must be actual retryable failures.
 printf '%s\n' "$carol_leaked_conversation_out" >"$E2E_ROOT/hidden-conversation.trace"
 printf '%s\n' "$missing_conversation_out" >"$E2E_ROOT/missing-conversation.trace"
-if python3 - "$AWEB_URL/v1/messages" \
-  "$E2E_ROOT/hidden-conversation.trace" "$E2E_ROOT/missing-conversation.trace" <<'PY'
-from pathlib import Path
-import sys
-
-def response(path):
-    requests = Path(path).read_bytes().split(b"AW TRACE request: ")
-    target = b"POST " + sys.argv[1].encode() + b"\n"
-    matches = [request for request in requests if request.startswith(target)]
-    # Keep diagnostics after the temporary trace files are removed. Do not
-    # print signed headers or message bodies, only request/status/retry lines.
-    summary = [line.decode(errors="replace") for line in Path(path).read_bytes().splitlines()
-               if line.startswith((b"AW TRACE request: ", b"AW TRACE response: HTTP ",
-                                   b"service temporarily unavailable, retrying "))]
-    assert matches, f"{Path(path).name}: no mail POST; trace summary: {summary}"
-    assert len(matches) <= 4, f"{Path(path).name}: too many mail POST attempts: {len(matches)}"
-    for index, attempt in enumerate(matches[:-1]):
-        # These are the client's bounded retries, not a second command send.
-        notice = f"service temporarily unavailable, retrying {index + 1}/3 (POST /v1/messages)\n".encode()
-        assert notice in attempt, f"mail POST attempt {index + 1}: missing retry notice"
-        if b"AW TRACE response" not in attempt:
-            # A transport error has no response; the actual client retry
-            # notice is required. A partial HTTP response must not pass here.
-            continue
-        status, _, _ = parse_response(attempt)
-        assert status == 503, f"mail POST attempt {index + 1}: non-retryable HTTP {status}"
-    status, headers, body = parse_response(matches[-1])
-    assert status == 404, f"{Path(path).name}: final mail POST HTTP {status}; trace summary: {summary}"
-    # Only the final JSON refusal is compared as raw wire bytes. An earlier
-    # non-JSON 503 body may have been sanitized by the client's trace writer.
-    length = int(headers[b"Content-Length"])
-    assert length > 0 and body[length:length + 1] == b"\n", "incomplete response trace"
-    return status, body[:length], headers[b"Content-Type"]
-
-def parse_response(attempt):
-    assert attempt.count(b"AW TRACE response: HTTP ") == 1, "missing or ambiguous mail POST response"
-    head, body = attempt.split(b"AW TRACE response: HTTP ", 1)[1].split(
-        b"AW TRACE response body: ", 1)
-    status = int(head.splitlines()[0])
-    prefix = b"AW TRACE response header: "
-    headers = dict(line[len(prefix):].split(b": ", 1)
-                   for line in head.splitlines() if line.startswith(prefix))
-    return status, headers, body
-
-hidden, missing = map(response, sys.argv[2:])
-assert missing[0] == 404, "missing conversation must return 404"
-assert hidden == missing, "hidden and missing conversation wire responses differ"
-PY
+if python3 "$REPO_ROOT/scripts/lib/compare_refusal_traces.py" "$AWEB_URL/v1/messages" \
+  "$E2E_ROOT/hidden-conversation.trace" "$E2E_ROOT/missing-conversation.trace"
 then
   echo "  PASS: leaked and missing conversation_id have identical 404 status, body and content-type"
   pass=$((pass + 1))
@@ -2862,21 +2662,53 @@ assert_contains "beads search names the alternative" "$beads_search_out" "no mai
 echo ""
 
 # ---------------------------------------------------------------------------
-# Phase 17: Revoke bob's membership
+# Phase 17: Revoke frank's membership
 # ---------------------------------------------------------------------------
-echo "=== Phase 17: Revoke bob's membership ==="
+echo "=== Phase 17: Revoke frank's membership ==="
+
+# Frank is the revocation subject: a global member joined exactly as bob was,
+# whose signing key never rotates. Bob's key rotated in Phase 12, so his team
+# certificate and his aweb projection still name the old did:key, and his
+# fresh sends are refused before any request reaches the server.
+capture_success frank_create "frank_create" run_aw_in "$FRANK_DIR" id create \
+  --name frank \
+  --domain test.local \
+  --registry "$AWID_URL" \
+  --skip-dns-verify \
+  --json
+assert_not_empty "frank did_aw" "$(echo "$frank_create" | jq_field did_aw)"
+capture_success frank_invite_out "frank_invite_out" run_aw_in "$ALICE_DIR" id team invite \
+  --team devteam \
+  --namespace test.local \
+  --member-global \
+  --json
+FRANK_INVITE_TOKEN="$(echo "$frank_invite_out" | jq_field token)"
+assert_not_empty "frank invite token" "$FRANK_INVITE_TOKEN"
+capture_success frank_accept "frank_accept" run_aw_in "$FRANK_DIR" id team accept-invite "$FRANK_INVITE_TOKEN" --global \
+  --alias frank \
+  --json
+assert_eq "frank accepted" "accepted" "$(echo "$frank_accept" | jq_field status)"
+run_success "frank init" run_aw_in "$FRANK_DIR" init --url "$AWEB_URL"
+
+# Frank's credential is accepted just before his removal, which also fills the
+# server's cached revocation list, so the window below starts from a warm cache.
+run_success "frank's send is accepted before revocation" run_aw_in "$FRANK_DIR" mail send --plaintext \
+  --to alice --subject "before-revocation" --body "accepted before revocation"
 
 capture_success revoke_out "revoke_out" run_aw_in "$ALICE_DIR" id team remove-member \
   --team devteam \
   --namespace test.local \
-  --member test.local/bob \
+  --member test.local/frank \
   --json
 
 REVOKE_STATUS="$(echo "$revoke_out" | jq_field status)"
 # The certificate primitive reports what it did, not one word for every outcome:
 # revoked when it revoked something, no_active_certificate when the registry
 # stated there was nothing active to revoke.
-assert_eq "bob revoked" "revoked" "$REVOKE_STATUS"
+assert_eq "frank revoked" "revoked" "$REVOKE_STATUS"
+
+# The successful removal anchors the revocation window that Phase 20 checks.
+REVOCATION_ANCHOR_MS="$(python3 -c 'import time; print(time.monotonic_ns() // 1000000)')"
 echo ""
 
 # ---------------------------------------------------------------------------
@@ -2890,7 +2722,7 @@ assert_eq "1 revocation" "1" "$revocation_count"
 
 active_certs="$(curl -sf -H "X-AWID-Service-Token: $AWID_E2E_SERVICE_TOKEN" "$AWID_URL/v1/namespaces/test.local/teams/devteam/certificates?active_only=true" 2>/dev/null || echo '{"certificates":[]}')"
 active_count="$(echo "$active_certs" | python3 -c "import sys,json; print(len(json.load(sys.stdin).get('certificates',[])))" 2>/dev/null || echo "0")"
-assert_eq "5 active certificates (alice, erin, eve, gsk, and nokey)" "5" "$active_count"
+assert_eq "6 active certificates (alice, bob, erin, eve, gsk, and nokey)" "6" "$active_count"
 echo ""
 
 # ---------------------------------------------------------------------------
@@ -2965,11 +2797,11 @@ assert_eq "retirement reported the claim it released" "1" "$retire_claims_releas
 
 nokey_active_certs="$(curl -sf -H "X-AWID-Service-Token: $AWID_E2E_SERVICE_TOKEN" "$AWID_URL/v1/namespaces/test.local/teams/devteam/certificates?active_only=true" 2>/dev/null || echo '{"certificates":[]}')"
 nokey_active_count="$(echo "$nokey_active_certs" | python3 -c "import sys,json; print(len(json.load(sys.stdin).get('certificates',[])))" 2>/dev/null || echo "0")"
-assert_eq "4 active certificates after retiring nokey" "4" "$nokey_active_count"
+assert_eq "5 active certificates after retiring nokey" "5" "$nokey_active_count"
 echo ""
 
 # ---------------------------------------------------------------------------
-# Phase 19: Alice still works after bob's revocation
+# Phase 19: Alice still works after frank's revocation
 # ---------------------------------------------------------------------------
 echo "=== Phase 19: Alice still works ==="
 
@@ -2979,38 +2811,51 @@ assert_eq "alice still connected" "alice" "$alice_alias_check"
 echo ""
 
 # ---------------------------------------------------------------------------
-# Phase 20: Bob's requests fail after cache flush
+# Phase 20: Frank's requests fail after revocation, with no cache flush
 # ---------------------------------------------------------------------------
-echo "=== Phase 20: Bob's requests fail after revocation ==="
+# Frank's sends are polled against the untouched service from the Phase 17
+# anchor. The window is the deployed server's own: one fresh window of its
+# cached revocation list plus the stale-while-revalidate window.
+echo "=== Phase 20: Frank's requests fail after revocation ==="
 
-echo "  Flushing cached team revocations from Redis..."
-revocation_flush_out="$(
-  cd "$SERVER_DIR" && compose exec -T redis sh -lc "
-    keys=\$(redis-cli --scan --pattern 'awid:registry_cache:v1:team_revocations:*')
-    if [ -n \"\$keys\" ]; then
-      printf '%s\n' \"\$keys\" | xargs redis-cli DEL
-    else
-      echo 0
-    fi
-  "
-)"
-echo "$revocation_flush_out"
-
-if bob_mail_out="$(run_aw_in "$BOB_DIR" mail send --plaintext \
-  --to alice --subject "Should fail" --body "should fail" 2>&1)"; then
-  bob_mail_exit=0
-else
-  bob_mail_exit=$?
-fi
-
-if echo "$bob_mail_out" | grep -qi "revoked\|unauthorized\|forbidden\|401\|403\|certificate"; then
-  echo "  PASS: bob's request rejected after revocation"
-  pass=$((pass + 1))
-else
-  echo "  FAIL: bob request should be rejected after revocation cache flush (exit=$bob_mail_exit output=${bob_mail_out:0:120})"
+REVOCATION_WINDOW="$(cd "$SERVER_DIR" && compose exec -T aweb python -c \
+  'from awid import registry; print(registry._TEAM_REVOCATIONS_CACHE_TTL_SECONDS * registry._STALE_MULTIPLIER)')"
+[[ "$REVOCATION_WINDOW" =~ ^[1-9][0-9]*$ ]] || {
+  echo "FATAL: the server reported no revocation window: $REVOCATION_WINDOW" >&2
+  exit 1
+}
+REVOCATION_PROBE="$E2E_ROOT/revocation-probe"
+mkdir -p "$REVOCATION_PROBE"
+revocation_budget_ms=$(((REVOCATION_WINDOW + 5) * 1000))
+if ! revocation_verdict="$(
+  HOME="$E2E_HOME" \
+  AW_CONFIG_PATH="$E2E_HOME/.config/aw/config.yaml" \
+  AWID_REGISTRY_URL="$AWID_URL" \
+  AWID_SKIP_DNS_VERIFY=1 \
+  python3 "$REPO_ROOT/scripts/lib/revocation_probe.py" --dir "$REVOCATION_PROBE" \
+    --anchor-ms "$REVOCATION_ANCHOR_MS" --window "$REVOCATION_WINDOW" --cwd "$FRANK_DIR" -- \
+    "$CLI_DIR/aw" mail send --plaintext --to alice --body "must not arrive" --json --subject
+)"; then
+  echo "  FAIL: frank's sends ended ${revocation_verdict:-without a verdict}, not refused within ${revocation_budget_ms} ms of his removal ($(cat "$REVOCATION_PROBE/elapsed-ms" 2>/dev/null || echo unknown) ms)"
   fail=$((fail + 1))
   exit 1
 fi
+echo "  frank refused $(cat "$REVOCATION_PROBE/elapsed-ms") ms after removal (budget ${revocation_budget_ms} ms)"
+revocation_refusal="$(python3 -c '
+import json, sys
+error = json.load(open(sys.argv[1]))["error"]
+print(error.get("http_status"), error.get("reason"))
+' "$REVOCATION_PROBE/refusal.json" 2>&1)"
+assert_eq "frank's send is refused as a revoked certificate" "401 certificate_revoked" "$revocation_refusal"
+revocation_refused_subject="$(cat "$REVOCATION_PROBE/refused-subject")"
+capture_success alice_inbox_after_revocation "alice inbox after revocation" run_aw_in "$ALICE_DIR" mail inbox --show-all
+if [[ "$alice_inbox_after_revocation" == *"$revocation_refused_subject"* ]]; then
+  echo "  FAIL: frank's refused send $revocation_refused_subject was delivered"
+  fail=$((fail + 1))
+  exit 1
+fi
+echo "  PASS: frank's refused send was not delivered"
+pass=$((pass + 1))
 echo ""
 
 fi

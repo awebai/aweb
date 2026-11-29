@@ -127,7 +127,7 @@ def signed_chat_payload_refusal(*, detail: str) -> DeliveryRefusal:
     """Keep signed chat field failures actionable at every send/retry boundary.
 
     Implements the sender-artifact checks in
-    Direct Address Send Protocol (docs/identity-messaging-contract.md:148-160).
+    Direct Address Send Protocol (docs/identity-messaging-contract.md:158-170).
     """
     return DeliveryRefusal(
         status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
