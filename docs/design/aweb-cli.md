@@ -282,9 +282,16 @@ there. The operator chooses the binding explicitly for each operation
   hosted MCP). For each path, record the client or transport, the home or
   hosted principal, and the issuer it uses. A hosted connector proves its own
   reviewed service and custody lane: a CLI binding does not show that it
-  moved. Crossed bindings refuse before any write, subprocesses keep the same
-  explicit binding, and a failure or reconnect cannot switch lanes or register
-  a second delivery owner.
+  moved. A crossed binding (a home, client or issuer of one lane used with the
+  other) stops before any remote request, in either direction, not only before
+  a write: a credential-bearing read sent to the wrong service is already the
+  failure. For the released client, the refusal is proved at the framework's
+  binding, before that executable is invoked; for the clean client, by
+  section 1.2's no-HTTP control. The valid standing and frozen neighbours keep
+  working, recovery is explicit, and the hosted MCP evidence stays
+  independent (`standing-proof-and-feed.md`:502–509). Subprocesses keep the
+  same explicit binding, and a failure or reconnect cannot switch lanes or
+  register a second delivery owner.
 
 ### 2.2 The provider's jobs: keep, move or drop
 
@@ -416,16 +423,25 @@ implementation begins before the coordinator's real-pilot entry condition.
 
 ## Appendix A. The released provider's calls into `aw`
 
-The calls shipped oats-aweb v1.49.2 makes, with the keys it reads, from its
-source (`oats-package/capabilities/oats-aweb/bin/oats-aweb.mjs`, `lib/`, and the
-tasks capability). It is the current reference for section 2.4 and the
+The calls shipped oats-aweb v1.49.2 (commit `1c5c972382`) makes, with the
+keys it reads, from its source (`oats-package/capabilities/oats-aweb/bin/oats-aweb.mjs`,
+`lib/`, and the tasks capability). It records the released provider's
+evidence; any standing addition it suggests goes through both-side review. It is the current reference for section 2.4 and the
 starting point for each pending surface. A call marked v1 is already in
 section 1; every other row is a surface the clean client has to settle under
-section 2's contract-change rule. Every call clears `AWEB_IDENTITY_HOME`,
-`AWEB_URL`, `AWEB_API_KEY`, `AWEB_ROLE`, `AWEB_ROLE_NAME` and
-`AWID_REGISTRY_URL` and sets `AW_NO_UPDATE_CHECK=1`, adding
-`AWID_REGISTRY_URL` back only for registry calls. The identity is usually
-chosen by the working directory, not by a flag.
+section 2's contract-change rule.
+
+Environment. Every call starts from the provider's environment with the
+ambient selectors removed (`AWEB_IDENTITY_HOME`, `AWEB_URL`, `AWEB_API_KEY`,
+`AWEB_ROLE`, `AWEB_ROLE_NAME`, `AWID_REGISTRY_URL`) and `AW_NO_UPDATE_CHECK=1`
+set, then applies the inputs that call supplies on purpose
+(`lib/aw-child-env.mjs`:1–13, `bin/oats-aweb.mjs`:109–112):
+`AWID_REGISTRY_URL` for registry calls; `AWEB_IDENTITY_HOME` set to the grant
+home for the custody attachment check (`bin/oats-aweb.mjs`:1083); `AWEB_URL`
+and `AWEB_API_KEY` for the API-key bootstrap `aw init` (:4411–4413). The wake
+unit's status read also removes `AW_WAKE_STATE_DIR`, to read the unit's
+default state (`lib/wake-service.mjs`:296–302). The identity is usually chosen
+by the working directory, not by a flag.
 
 ### A.1 Wake
 
@@ -520,15 +536,39 @@ chosen by the working directory, not by a flag.
 
 ### A.5 Mail
 
-- `aw --identity-home IH whoami --json` (`grant_scopes` must include
-  `mail.read`), `mail threads --limit 50 [--cursor C] --json`, and `mail show
-  --conversation-id ID --limit 500 --json` or `--message-id ID --json`. v1.
-  The provider maps `verification_status` to verified, unverified or failed,
-  and detects a refusal and a missing message from the message text, which
-  the standing edition replaces with codes.
-- The delivery probe: `whoami`, `id team list`, `mail send --to A --subject S
-  --body-file F`, and `mail show` in both forms, each with `--team T` where it
-  applies. It reads `signed_payload` and `encrypted_envelope` in full. v1.
+- The mail reader (`lib/mail-read.mjs`), all through `--identity-home IH`.
+  v1.
+  - `whoami --json`: `did`, `stable_id`, `alias`, `address`, and
+    `grant_scopes`, which must include `mail.read`.
+  - `mail threads --limit 50 [--cursor C] --json` (:343–360): `conversations[]`
+    (`conversation_id` or `legacy_message_id`, `conversation_type`, which must
+    be absent or `mail`, `last_message_at`, `title`, `subject`) and
+    `next_cursor`; paging stops at an empty page or no cursor.
+  - `mail show --conversation-id ID --limit 500 --json` or `--message-id ID
+    --json` (:198–235): `message_id`, `conversation_id`, `subject`, `body`,
+    `created_at`; the peers' `from_`/`to_alias`, `_address`, `_stable_id` and
+    `_did` (a peer's identity is its stable id, else its did); `read_at` (read
+    when a nonempty string); the encryption markers `content_mode`
+    (`encrypted_v2`), `message_version` (2) and `encrypted_envelope`
+    (present); `priority`; and `verification_status`, mapped to verified
+    (`verified`, `verified_legacy`, `verified_custodial`), unverified,
+    failed (`failed`, `identity_mismatch`), or unknown for any other value
+    (:184–189).
+  - A refusal and a missing message are detected from the message text,
+    which the standing edition replaces with codes.
+- The delivery probe (`lib/probe.mjs`, `lib/probe-proof.mjs`:10–46): `whoami`,
+  `id team list`, `mail send --to A --subject S --body-file F`, and `mail
+  show` in both forms, each with `--team T` where it applies. v1. It binds the
+  exact message by `message_id` (distinct from the request's), `conversation_id`,
+  `from_did`, `to_did`, `verification_status` `verified`, the nonce in `body`,
+  `type` (absent or `mail`), `content_mode` and `message_version`. Separately
+  it checks one of two envelopes in full: for encrypted mail, the
+  `encrypted_envelope` (`message_version` 2, `envelope_type`
+  `aweb.e2ee.message`, `kind` `mail`, matching ids, `from.did` with no stable
+  id, exactly one recipient by did); for plaintext, `signed_payload`, whose
+  `type` is `mail` and whose `body`, `message_id`, `conversation_id`,
+  `from_did` and `to_did` equal the message's. A conversation page is
+  incomplete at 500 messages, `has_more` or a `next_cursor`.
 - `mail inbox --count-only --json` (`unread_count`). v1.
 - Not called: `aw chat`, `mail ack`, `mail reply`. Seats call them directly.
 
@@ -553,4 +593,3 @@ chosen by the working directory, not by a flag.
   connect`, `id namespace prepare-controller`, `team switch`, the `init`
   forms, and the mail, chat and task commands in briefs. Printed text is not a
   contract, but the briefs and skills move with section 2.2's last row.
-
