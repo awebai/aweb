@@ -523,15 +523,18 @@ def test_floor_never_moves_a_verified_prefix_backward(registry: Registry):
 
 def test_deny_applied_without_a_known_time_is_retained(registry, member_key):
     handle = registry.new_handle()
+    view = _view_at(registry)
+    issued = OBSERVED + timedelta(minutes=20)
     statement = _verify(
         registry,
-        registry.statement(cut=0, handle=handle, member_did_key=member_key),
+        registry.statement(
+            cut=0, handle=handle, observed=issued, member_did_key=member_key
+        ),
         member_key,
     )
-    view = _view_at(registry)
     registry.invalidate(handle)
     registry.invalidate(registry.new_handle())
     view.apply(registry.range(0, observed=None, cut=1), now=None)
-    renewed = statement.expires_at - timedelta(seconds=5)
+    renewed = OBSERVED + timedelta(minutes=35)
     view.apply(registry.range(1, observed=renewed), now=renewed)
     _refused(StandingRefusalReason.DENIED, lambda: view.admit(statement, now=renewed))
