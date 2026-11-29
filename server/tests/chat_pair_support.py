@@ -27,6 +27,7 @@ from aweb.testing import running_server
 from aweb_naapp_testing.network import DnsServer
 from awid.e2ee_keys import build_encryption_key_assertion
 from awid.registry import RegistryClient
+from messaging_actor_support import answer_namespace_authority_from
 from awid.signing import canonical_json_bytes, sign_message
 from awid_service.testing import running_registry
 from test_messages_http import (
@@ -187,6 +188,13 @@ async def route_pair(test_db_factory, monkeypatch):
             node.local = await _actor(node, "local", global_identity=False)
             node.global_actor = await _actor(node, "global", global_identity=True)
             nodes.append(node)
+        # Namespace authority answers from the two node registries; routing
+        # records and delivery stay on the real UDP DNS above.
+        for node in nodes:
+            answer_namespace_authority_from(
+                node.server.app.state.awid_registry_client,
+                *((each.registry, each.registry_origin) for each in nodes),
+            )
         yield SimpleNamespace(source=nodes[0], target=nodes[1], dns=dns_server)
 
 

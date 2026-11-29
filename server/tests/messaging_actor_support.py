@@ -13,6 +13,7 @@ import httpx
 from nacl.signing import SigningKey
 
 from awid.did import did_from_public_key
+from awid.dns_verify import DnsVerificationError, DomainAuthority
 from awid.id_certificates import encode_id_chain_header
 from awid.identity_observation import IdentityKind
 from awid.registry import RegistryClient
@@ -71,6 +72,31 @@ async def register_messaging_team(env: MessagingFixture, *, team_id: str) -> Non
         assert existing.team_did_key == env.team_did
 
 
+def answer_namespace_authority_from(client, *holders: tuple[Registry, str]) -> None:
+    """Answer the app client's namespace authority from the named fixture registries.
+
+    Each holder is a fixture registry and the origin it serves at. A namespace
+    resolves at the one registry that holds it, naming that origin; one held by
+    none of them, or by more than one, refuses. Every other client keeps its
+    production verifier. The same seam the identity-chain tests use."""
+
+    async def verify(domain: str) -> DomainAuthority:
+        answers = []
+        for registry, origin in holders:
+            try:
+                authority = await registry.namespace_authority(domain)
+            except DnsVerificationError:
+                continue
+            answers.append(replace(authority, registry_url=origin))
+        if len(answers) != 1:
+            raise DnsVerificationError(
+                f"{len(answers)} fixture registries hold the namespace {domain}"
+            )
+        return answers[0]
+
+    object.__setattr__(client, "_domain_verifier", verify)
+
+
 def root_agent_chain(domain: str, identity: str) -> dict:
     """The namespace root certifies this agent: the no_human creator chain.
 
@@ -95,8 +121,9 @@ def root_agent_chain(domain: str, identity: str) -> dict:
 async def _root_namespace(env: MessagingFixture) -> str:
     """A namespace whose controller is the vector root, so the root issues chains.
 
-    A fixture that resolves namespaces through its own DNS records (env.dns)
-    publishes the namespace's record at its registry (env.registry_origin)."""
+    A fixture with real routing DNS (env.dns) also publishes the namespace's
+    record there, naming its registry (env.registry_origin), as it does for its
+    routing domains: a federated receiver discovers the sender's tree that way."""
     from test_id_chain_request_auth import ROOT
 
     domain = f"messaging-kind-{uuid4().hex}.test"
