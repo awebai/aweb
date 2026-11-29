@@ -135,6 +135,30 @@ agent signs for it (spec §13).
 The lane adds no wire element: the request, certificate and registration are
 the contract's own (:1202-1262, awid-sot.md:1297-1305).
 
+### 3.3 A permanent agent takes the same exchange
+
+A permanent agent is "declared ahead by a team, with a name" (spec :604). It
+"answers to its owner", the member the team names (:621). "Whoever creates it
+signs for it" (:630). So a permanent agent's parent is its owner, a person, and
+its certificate comes from §3's exchange with the owner as signer, through
+either §3.1 or §3.2.
+
+- **The owner signs once.** The owner's invitation fixes the agent's exact
+  did:aw and current key, and the agent's own request proves that key.
+  Step 4's checks apply in full, and the owner signs only after that.
+- **The agent registers itself.** It registers the byte-identical leaf, which
+  is read back as in step 5 and step 6. Its chain is root → owner → agent,
+  and it reads `nearest_human`, naming the owner.
+- **Membership and address are separate acts.** They come from applying the
+  team's declaration, not from this exchange (spec §7). Identity issuance,
+  membership and address authority stay separate (id-certificates.md:38).
+- **Resident custody and its session grant follow,** under their own
+  contracts. Nothing here instructs the organisation's key.
+- **A change of owner** is a registered re-parent. It keeps the agent's id,
+  key and team certificates (spec :622, :239).
+
+This is the same design with a different subject, not a second one.
+
 ## 4. Starting an agent on the machine
 
 Each step below has its own check, placed before the effect it guards. A step
