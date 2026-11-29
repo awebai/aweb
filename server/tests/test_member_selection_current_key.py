@@ -97,7 +97,9 @@ async def test_every_local_selector_requires_current_membership(
     sender, recipient = _new_member("selectsender"), _new_member("selectrecipient")
     for member in (sender, recipient):
         cert = _certificate(env.team_sk, env.team_did, member, member[2] + "-before")
-        assert (await _connect(env, member, cert)).status_code == 200
+        assert (
+            await _connect(env, member, cert, creator_chain=True)
+        ).status_code == 200
     recipient_id = str((await _row(env, recipient))["agent_id"])
     before = await _send(
         env,
@@ -112,7 +114,10 @@ async def test_every_local_selector_requires_current_membership(
     next_sk, next_did = await _change_key(env)
     assert (
         await _connect(
-            env, sender, _certificate(next_sk, next_did, sender, "sender-after")
+            env,
+            sender,
+            _certificate(next_sk, next_did, sender, "sender-after"),
+            creator_chain=True,
         )
     ).status_code == 200
     refused = await _send(
@@ -154,6 +159,7 @@ async def test_every_local_selector_requires_current_membership(
             env,
             recipient,
             _certificate(next_sk, next_did, recipient, "recipient-after"),
+            creator_chain=True,
         )
     ).status_code == 200
     after = await _send(
@@ -189,7 +195,10 @@ async def test_trusted_proxy_does_not_restore_superseded_actor(pinning):
     member = _new_member("proxyactor")
     assert (
         await _connect(
-            env, member, _certificate(env.team_sk, env.team_did, member, "proxy-before")
+            env,
+            member,
+            _certificate(env.team_sk, env.team_did, member, "proxy-before"),
+            creator_chain=True,
         )
     ).status_code == 200
     actor_id = str((await _row(env, member))["agent_id"])
@@ -208,7 +217,10 @@ async def test_trusted_proxy_does_not_restore_superseded_actor(pinning):
 
     assert (
         await _connect(
-            env, member, _certificate(next_sk, next_did, member, "proxy-after")
+            env,
+            member,
+            _certificate(next_sk, next_did, member, "proxy-after"),
+            creator_chain=True,
         )
     ).status_code == 200
     after = await env.client.get(path, headers=headers)
@@ -226,7 +238,9 @@ async def test_room_rechecks_current_membership_after_request_authentication(pin
     env = pinning
     member = _new_member("roomactor")
     certificate = _certificate(env.team_sk, env.team_did, member, "room-before")
-    assert (await _connect(env, member, certificate)).status_code == 200
+    assert (
+        await _connect(env, member, certificate, creator_chain=True)
+    ).status_code == 200
     headers = _signed_team_headers(member[0], member[1], TEAM, certificate)
     request = Request(
         {
@@ -250,7 +264,10 @@ async def test_room_rechecks_current_membership_after_request_authentication(pin
     assert refused.value.detail == "Room requires current team membership"
     assert (
         await _connect(
-            env, member, _certificate(next_sk, next_did, member, "room-after")
+            env,
+            member,
+            _certificate(next_sk, next_did, member, "room-after"),
+            creator_chain=True,
         )
     ).status_code == 200
     after = await room_metadata(env.infra, actor)
@@ -267,7 +284,9 @@ async def test_public_native_actor_lock_requires_current_member_under_real_rotat
     env = pinning
     member = _new_member("nativeactor")
     certificate = _certificate(env.team_sk, env.team_did, member, "native-before")
-    assert (await _connect(env, member, certificate)).status_code == 200
+    assert (
+        await _connect(env, member, certificate, creator_chain=True)
+    ).status_code == 200
     # The public SDK receives exact actor facts produced by real admission;
     # no host authority hook or authenticated context is substituted here.
     member_row = await _row(env, member)
@@ -292,7 +311,10 @@ async def test_public_native_actor_lock_requires_current_member_under_real_rotat
     )
     assert (
         await _connect(
-            env, member, _certificate(next_sk, next_did, member, "native-after")
+            env,
+            member,
+            _certificate(next_sk, next_did, member, "native-after"),
+            creator_chain=True,
         )
     ).status_code == 200
     assert await read_locked() == (subject,)

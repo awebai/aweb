@@ -183,7 +183,7 @@ async def _admit(env, alias, *, global_identity=False):
         alias=alias,
         team_id=TEAM,
         address=f"example.test/{alias}" if global_identity else "",
-        kind=IdentityKind.UNKNOWN,
+        kind=IdentityKind.AGENT,
         local=not global_identity,
     )
     actor = Actor(
@@ -244,7 +244,9 @@ async def _readmit(env, actor, team_key):
         identity_scope=fields["identity_scope"],
         certificate=certificate,
     )
-    response = await _connect(env, (actor.sk, actor.did, actor.alias), certificate)
+    response = await _connect(
+        env, (actor.sk, actor.did, actor.alias), certificate, creator_chain=True
+    )
     assert response.status_code == 200, response.text
     assert response.json()["agent_id"] == str(actor.id)
     actor.certificate = certificate

@@ -36,6 +36,7 @@ async def test_off_mode_authentication_does_not_read_registration(
             env,
             (actor.sk, actor.did, "alice"),
             actor.certificate,
+            creator_chain=True,
         )
         assert connected.status_code == 200, connected.text
     metric = "aweb_certificate_registration_observations_total"
@@ -47,6 +48,7 @@ async def test_off_mode_authentication_does_not_read_registration(
             env,
             (actor.sk, actor.did, "alice"),
             actor.certificate,
+            creator_chain=True,
         )
     else:
         response = await env.client.get(

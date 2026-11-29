@@ -21,6 +21,8 @@ from aweb.member_team_key import current_membership
 from aweb.messaging.delivery_policy import has_current_shared_team
 from aweb.messaging.participants import messaging_participants_by_aliases
 from aweb.messaging.sender_membership import sender_memberships
+from awid.id_certificates import encode_id_chain_header
+from messaging_actor_support import carried_agent_chain
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app as privacy_app
 from test_identity_grants import _grant_headers, _session_keypair
@@ -64,7 +66,9 @@ def _new_member(alias):
     return sk, did, alias
 
 
-async def _connect(env, member, certificate):
+async def _connect(env, member, certificate, *, creator_chain):
+    """Connect as the member; creator_chain carries a root-issued agent chain
+    for its key, and False connects with none."""
     sk, did, _ = member
     body = json.dumps(
         {
@@ -78,6 +82,10 @@ async def _connect(env, member, certificate):
     ).encode()
     headers = _signed_team_headers(sk, did, TEAM, certificate, body)
     headers["Content-Type"] = "application/json"
+    if creator_chain:
+        headers["X-AWID-ID-Chain"] = encode_id_chain_header(
+            await carried_agent_chain(env, did)
+        )
     response = await env.client.post("/v1/connect", content=body, headers=headers)
     return response
 
@@ -111,7 +119,10 @@ async def _change_key(env):
     await rotate_team_key(env, env.namespace_sk, env.namespace_did, next_did)
     reissued = _new_member("reissued")
     connected = await _connect(
-        env, reissued, _certificate(next_sk, next_did, reissued, "after-change")
+        env,
+        reissued,
+        _certificate(next_sk, next_did, reissued, "after-change"),
+        creator_chain=True,
     )
     assert connected.status_code == 200, connected.text
     pin = await env.db.fetch_value(
@@ -158,7 +169,10 @@ async def test_connect_records_the_team_key_it_accepted_the_certificate_under(pi
     member = _new_member("writer")
 
     connected = await _connect(
-        env, member, _certificate(env.team_sk, env.team_did, member, "writer-1")
+        env,
+        member,
+        _certificate(env.team_sk, env.team_did, member, "writer-1"),
+        creator_chain=True,
     )
 
     assert connected.status_code == 200, connected.text
@@ -177,7 +191,10 @@ async def test_a_request_under_a_new_key_records_it_even_with_the_same_certifica
     member = _new_member("sameid")
     assert (
         await _connect(
-            env, member, _certificate(env.team_sk, env.team_did, member, "same-id")
+            env,
+            member,
+            _certificate(env.team_sk, env.team_did, member, "same-id"),
+            creator_chain=True,
         )
     ).status_code == 200
     next_sk, next_did = await _change_key(env)
@@ -202,7 +219,10 @@ async def test_the_fill_records_the_pin_for_every_existing_member_and_they_keep_
     member = _new_member("existing")
     assert (
         await _connect(
-            env, member, _certificate(env.team_sk, env.team_did, member, "existing-1")
+            env,
+            member,
+            _certificate(env.team_sk, env.team_did, member, "existing-1"),
+            creator_chain=True,
         )
     ).status_code == 200
     alice = env.actors["alice"]
@@ -251,7 +271,9 @@ async def test_a_superseded_certificate_is_refused_with_its_own_code(pinning):
     env = pinning
     member = _new_member("stale")
     certificate = _certificate(env.team_sk, env.team_did, member, "stale-1")
-    assert (await _connect(env, member, certificate)).status_code == 200
+    assert (
+        await _connect(env, member, certificate, creator_chain=True)
+    ).status_code == 200
     await _change_key(env)
 
     roster = await _roster(env, member, certificate)
@@ -268,7 +290,10 @@ async def test_identity_only_membership_ends_with_the_key_and_returns_with_a_new
     member = _new_member("identity")
     assert (
         await _connect(
-            env, member, _certificate(env.team_sk, env.team_did, member, "identity-1")
+            env,
+            member,
+            _certificate(env.team_sk, env.team_did, member, "identity-1"),
+            creator_chain=True,
         )
     ).status_code == 200
     assert (await _identity_membership(env, member))["team_id"] == TEAM
@@ -278,7 +303,10 @@ async def test_identity_only_membership_ends_with_the_key_and_returns_with_a_new
 
     assert (
         await _connect(
-            env, member, _certificate(next_sk, next_did, member, "identity-2")
+            env,
+            member,
+            _certificate(next_sk, next_did, member, "identity-2"),
+            creator_chain=True,
         )
     ).status_code == 200
     assert (await _identity_membership(env, member))["team_id"] == TEAM
@@ -289,7 +317,9 @@ async def test_a_grant_ends_with_its_issuing_certificate_and_does_not_return(pin
     env = pinning
     member = _new_member("granter")
     certificate = _certificate(env.team_sk, env.team_did, member, "granter-1")
-    assert (await _connect(env, member, certificate)).status_code == 200
+    assert (
+        await _connect(env, member, certificate, creator_chain=True)
+    ).status_code == 200
     grant = await _mint_grant(env, member, certificate)
     assert (await _use_grant(env, grant)).status_code == 200
 
@@ -303,7 +333,10 @@ async def test_a_grant_ends_with_its_issuing_certificate_and_does_not_return(pin
 
     assert (
         await _connect(
-            env, member, _certificate(next_sk, next_did, member, "granter-2")
+            env,
+            member,
+            _certificate(next_sk, next_did, member, "granter-2"),
+            creator_chain=True,
         )
     ).status_code == 200
     assert (await _use_grant(env, grant)).status_code == 403
@@ -324,11 +357,13 @@ async def test_a_grant_status_reports_the_superseded_issuer(pinning):
     env = pinning
     member = _new_member("status")
     certificate = _certificate(env.team_sk, env.team_did, member, "status-1")
-    assert (await _connect(env, member, certificate)).status_code == 200
+    assert (
+        await _connect(env, member, certificate, creator_chain=True)
+    ).status_code == 200
     _, _, grant_id = await _mint_grant(env, member, certificate)
     next_sk, next_did = await _change_key(env)
     current = _certificate(next_sk, next_did, member, "status-2")
-    assert (await _connect(env, member, current)).status_code == 200
+    assert (await _connect(env, member, current, creator_chain=True)).status_code == 200
 
     shown = await env.client.get(
         f"/v1/identity-grants/{grant_id}/status",
@@ -345,7 +380,10 @@ async def test_sender_membership_is_inactive_under_a_superseded_key(pinning):
     member = _new_member("sender")
     assert (
         await _connect(
-            env, member, _certificate(env.team_sk, env.team_did, member, "sender-1")
+            env,
+            member,
+            _certificate(env.team_sk, env.team_did, member, "sender-1"),
+            creator_chain=True,
         )
     ).status_code == 200
     agent_id = str((await _row(env, member))["agent_id"])
@@ -371,6 +409,7 @@ async def test_participants_resolve_only_members_under_the_current_key(pinning):
             env,
             member,
             _certificate(env.team_sk, env.team_did, member, "participant-1"),
+            creator_chain=True,
         )
     ).status_code == 200
 
@@ -397,7 +436,10 @@ async def test_same_team_delivery_needs_the_sender_under_the_current_key(pinning
     for member, cert_id in ((sender, "teamsender-1"), (recipient, "teamrecipient-1")):
         assert (
             await _connect(
-                env, member, _certificate(env.team_sk, env.team_did, member, cert_id)
+                env,
+                member,
+                _certificate(env.team_sk, env.team_did, member, cert_id),
+                creator_chain=True,
             )
         ).status_code == 200
 
@@ -416,6 +458,7 @@ async def test_same_team_delivery_needs_the_sender_under_the_current_key(pinning
             env,
             recipient,
             _certificate(next_sk, next_did, recipient, "teamrecipient-2"),
+            creator_chain=True,
         )
     ).status_code == 200
     assert not await same_team()
@@ -456,7 +499,10 @@ async def test_a_member_without_a_certificate_on_file_is_a_member_until_the_key_
 
     assert (
         await _connect(
-            env, member, _certificate(next_sk, next_did, member, "alice-after")
+            env,
+            member,
+            _certificate(next_sk, next_did, member, "alice-after"),
+            creator_chain=True,
         )
     ).status_code == 200
     assert (await _identity_membership(env, member))["team_id"] == TEAM
@@ -475,7 +521,9 @@ async def test_before_enforcement_a_member_under_the_registrys_key_keeps_its_gra
     member = _new_member("tolerated")
     certificate = _certificate(served_sk, served_did, member, "tolerated-1")
 
-    assert (await _connect(env, member, certificate)).status_code == 200
+    assert (
+        await _connect(env, member, certificate, creator_chain=True)
+    ).status_code == 200
     grant = await _mint_grant(env, member, certificate)
 
     assert (await _use_grant(env, grant)).status_code == 200

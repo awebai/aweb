@@ -483,7 +483,7 @@ async def _registered_routing_pair(pair):
             registry=node.registry,
             team_sk=node.team_sk,
             team_did=node.team_did,
-            dns=pair.dns,
+            routing_dns=pair.dns,
             registry_origin=node.registry_origin,
         )
         team_id = f"members:{domain}"

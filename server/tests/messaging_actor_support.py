@@ -121,7 +121,7 @@ def root_agent_chain(domain: str, identity: str) -> dict:
 async def _root_namespace(env: MessagingFixture) -> str:
     """A namespace whose controller is the vector root, so the root issues chains.
 
-    A fixture with real routing DNS (env.dns) also publishes the namespace's
+    A fixture with real routing DNS (env.routing_dns) also publishes the namespace's
     record there, naming its registry (env.registry_origin), as it does for its
     routing domains: a federated receiver discovers the sender's tree that way."""
     from test_id_chain_request_auth import ROOT
@@ -130,12 +130,17 @@ async def _root_namespace(env: MessagingFixture) -> str:
     await env.registry.ensure_namespace(
         domain=domain, controller=bytes.fromhex(ROOT["seed_hex"])
     )
-    dns = getattr(env, "dns", None)
+    dns = getattr(env, "routing_dns", None)
     if dns is not None:
         dns.records[(f"_awid.{domain}", "TXT")] = [
             f'"awid=v1;controller={ROOT["did_key"]};registry={env.registry_origin}"'
         ]
     return domain
+
+
+async def carried_agent_chain(env: MessagingFixture, did_key: str) -> dict:
+    """A root-issued agent chain for a local key, carried at connect: no_human."""
+    return root_agent_chain(await _root_namespace(env), did_key)
 
 
 async def register_creator_chain(
@@ -222,7 +227,7 @@ async def admit_messaging_actor(
         )
     carried_chain = None
     if local and kind is IdentityKind.AGENT:
-        carried_chain = root_agent_chain(await _root_namespace(env), did_key)
+        carried_chain = await carried_agent_chain(env, did_key)
     elif kind is not IdentityKind.UNKNOWN:
         await register_creator_chain(env, kind=kind, stable_id=stable_id, key=key)
     certificate_fields, certificate = issue_team_certificate(

@@ -70,7 +70,9 @@ async def test_grant_liveness_and_request_auth_share_current_issuer_eligibility(
             identity_scope="local",
             certificate=certificate,
         )
-    assert (await _connect(env, member, certificate)).status_code == 200
+    assert (
+        await _connect(env, member, certificate, creator_chain=True)
+    ).status_code == 200
     signing_key, did_key = _session_keypair()
     body = json.dumps(
         {
@@ -124,6 +126,7 @@ async def test_grant_liveness_and_request_auth_share_current_issuer_eligibility(
             env,
             member,
             _certificate(next_sk, next_did, member, "presence-after"),
+            creator_chain=True,
         )
         assert reconnected.status_code == 200, reconnected.text
     refused = await env.client.get(

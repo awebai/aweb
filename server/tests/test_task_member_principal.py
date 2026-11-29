@@ -48,7 +48,9 @@ async def _connected_subject(env, registry, *, projection: SubjectProjection):
             )
         )
     assert (
-        await _connect(env, (actor.sk, actor.did, "bob"), actor.certificate)
+        await _connect(
+            env, (actor.sk, actor.did, "bob"), actor.certificate, creator_chain=True
+        )
     ).status_code == 200
     return expected
 

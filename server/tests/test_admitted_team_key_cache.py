@@ -27,7 +27,7 @@ async def test_cached_key_refresh_admits_only_the_real_controller_rotation(pinni
         try:
             member = _new_member("cachemember")
             original = _certificate(env.team_sk, env.team_did, member, "cache-before")
-            admitted = await _connect(env, member, original)
+            admitted = await _connect(env, member, original, creator_chain=True)
             assert admitted.status_code == 200, admitted.text
             assert (
                 await cached.get_team_public_key("example.test", TEAM.split(":", 1)[0])
@@ -47,7 +47,7 @@ async def test_cached_key_refresh_admits_only_the_real_controller_rotation(pinni
             assert pin["team_did_key"] == next_did
             assert pin["team_key_act_at"] is not None
             reissued = _certificate(next_sk, next_did, member, "cache-after")
-            current = await _connect(env, member, reissued)
+            current = await _connect(env, member, reissued, creator_chain=True)
             assert current.status_code == 200, current.text
             assert (await _row(env, member))["accepted_team_did_key"] == next_did
 

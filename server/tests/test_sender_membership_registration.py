@@ -34,7 +34,12 @@ async def test_sender_membership_uses_registered_certificate_requirement(
     async with registry_listener(env) as (registry, _):
         for actor, alias in ((sender, "alice"), (recipient, "bob")):
             assert (
-                await _connect(env, (actor.sk, actor.did, alias), actor.certificate)
+                await _connect(
+                    env,
+                    (actor.sk, actor.did, alias),
+                    actor.certificate,
+                    creator_chain=True,
+                )
             ).status_code == 200
         # The reader has an actual registered certificate. The writer's valid
         # signed legacy certificate remains deliberately unregistered.

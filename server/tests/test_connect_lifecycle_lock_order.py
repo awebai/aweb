@@ -17,7 +17,7 @@ async def test_reconnect_locks_its_workspace_before_waiting_for_its_member(priva
     env = privacy_app
     actor = env.actors["alice"]
     member = actor.sk, actor.did, "alice"
-    initial = await _connect(env, member, actor.certificate)
+    initial = await _connect(env, member, actor.certificate, creator_chain=True)
     assert initial.status_code == 200, initial.text
     agent_id = UUID(initial.json()["agent_id"])
     workspace_id = UUID(initial.json()["workspace_id"])
