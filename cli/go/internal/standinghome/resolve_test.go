@@ -391,3 +391,38 @@ func TestResolveKeepsTheWorkingDirectoryBytes(t *testing.T) {
 		}
 	}
 }
+
+// A kill inside the shared atomic writer leaves its staging file beside the
+// record. Only that exact name, as a regular file, is accepted.
+func TestResolveAcceptsOnlyTheAtomicWritersStagingName(t *testing.T) {
+	isolate(t)
+	staged := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "staged"))
+	writeFile(t, filepath.Join(staged, ".tmp.1234567890"), "partial")
+	got, err := Resolve(canonicalTempDir(t), &staged)
+	if err != nil || got.State != StateStanding {
+		t.Fatalf("a staging leftover must not block the retry: %+v, %v", got, err)
+	}
+	for _, name := range []string{".tmp.", ".tmp.12a", ".tmp.123.json", "tmp.123", ".tmp.123 "} {
+		home := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "near"))
+		writeFile(t, filepath.Join(home, name), "x")
+		var refusal *NotStandingError
+		if _, err := Resolve(canonicalTempDir(t), &home); !errors.As(err, &refusal) || refusal.Reason != ReasonMixed {
+			t.Fatalf("%q: want mixed refusal, got %v", name, err)
+		}
+	}
+	dirHome := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "dir"))
+	if err := os.Mkdir(filepath.Join(dirHome, ".tmp.42"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var refusal *NotStandingError
+	if _, err := Resolve(canonicalTempDir(t), &dirHome); !errors.As(err, &refusal) || refusal.Reason != ReasonMixed {
+		t.Fatalf("a staging-named directory: want mixed refusal, got %v", err)
+	}
+	linkHome := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "link"))
+	if err := os.Symlink(canonicalTempDir(t), filepath.Join(linkHome, ".tmp.43")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resolve(canonicalTempDir(t), &linkHome); !errors.As(err, &refusal) || refusal.Reason != ReasonLinked {
+		t.Fatalf("a staging-named link: want linked refusal, got %v", err)
+	}
+}

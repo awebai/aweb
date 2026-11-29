@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/awebai/aw/internal/atomicfile"
@@ -42,6 +43,11 @@ var entries = map[string]bool{
 	"invitations":     true,
 	"id-issuance":     true,
 }
+
+// stagingName is the shared atomic writer's same-directory temporary file
+// (os.CreateTemp with ".tmp.*"). A kill inside a top-level write leaves one;
+// it is never read, and create removes it first (B9 §3.1).
+var stagingName = regexp.MustCompile(`^\.tmp\.[0-9]+$`)
 
 // frozenNames identify an aw home; they only refine the refusal's reason.
 var frozenNames = []string{"signing.key", "identity.yaml", "workspace.yaml", "teams.yaml"}
@@ -173,9 +179,19 @@ func classify(root string) (State, error) {
 		return "", &NotStandingError{Root: root, Reason: ReasonUnrecognized, Detail: "it has no valid standing marker"}
 	}
 	for _, name := range names {
-		if !entries[name] {
-			return "", &NotStandingError{Root: root, Reason: ReasonMixed, Detail: "it also holds " + name}
+		if entries[name] {
+			continue
 		}
+		if stagingName.MatchString(name) {
+			info, err := os.Lstat(filepath.Join(root, name))
+			if err != nil {
+				return "", fmt.Errorf("read identity home %s: %w", filepath.ToSlash(root), err)
+			}
+			if info.Mode().IsRegular() {
+				continue
+			}
+		}
+		return "", &NotStandingError{Root: root, Reason: ReasonMixed, Detail: "it also holds " + name}
 	}
 	return StateStanding, nil
 }
