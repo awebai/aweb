@@ -1376,7 +1376,7 @@ async def test_phase_b_shared_team_delivery_requires_both_current_admissions(
 ):
     # Same-team policy requires actual controller certificates and native
     # admission for BOTH identities (Global And Local Identities
-    # (docs/identity-messaging-contract.md:81-99)).
+    # (docs/identity-messaging-contract.md:81-109)).
     world = await _registered_routing_pair(route_pair)
     bob = world.target.actor
     target = world.target.node

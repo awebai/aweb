@@ -98,7 +98,7 @@ async def test_identity_sender_uses_its_single_current_context_not_first_registe
     privacy_app, transport
 ):
     # trust-model.md:186-191 and Receiver-Wide Replay And Contact Compatibility
-    # (docs/identity-messaging-contract.md:374-378).
+    # (docs/identity-messaging-contract.md:384-388).
     # Namespace is a fixture precondition; DID/address creation, native
     # admission and both message transports use real production routes.
     env = privacy_app

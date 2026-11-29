@@ -205,12 +205,16 @@ async def read_member_projection(
     """
     if (did_key is None) == (agent_id is None) or (did_key is not None and not team_id):
         raise ValueError("Select a native member by team and did_key, or by agent_id")
-    selector = "a.agent_id=$1::uuid" if agent_id is not None else "a.did_key=$1"
-    selected = UUID(str(agent_id)) if agent_id is not None else did_key
+    if agent_id is not None:
+        selector = "a.agent_id=$1::uuid AND ($2::text IS NULL OR a.team_id=$2)"
+        selected = UUID(str(agent_id))
+    else:
+        # Key selection always has a team. Keep both equalities indexable
+        # when a prepared statement switches to a generic plan.
+        selector = "a.did_key=$1 AND a.team_id=$2"
+        selected = did_key
     row = await db.fetch_one(
-        _member_projection_select(
-            selector + " AND ($2::text IS NULL OR a.team_id=$2)", read_lock
-        ),
+        _member_projection_select(selector, read_lock),
         selected,
         team_id,
     )
@@ -385,7 +389,7 @@ async def current_member_projections(
     claims are selected through identity_binding, never raw metadata.
     SHARE holds eligible rows through the caller's transaction, preserving
     delivery policy through commit under Global And Local Identities
-    (docs/identity-messaging-contract.md:94-99).
+    (docs/identity-messaging-contract.md:104-109).
     It creates no transaction and adds no lock to the ordinary default read.
     """
     from aweb.identity_binding import verified_key_sql
@@ -442,7 +446,7 @@ async def read_participant_identity_projection(
 ) -> dict[str, Any] | None:
     """Read identity for an already-authorized participant, never a team actor.
 
-    Global And Local Identities (docs/identity-messaging-contract.md:118-136)
+    Global And Local Identities (docs/identity-messaging-contract.md:128-146)
     keeps participation independent
     of current membership. A new first-contact lookup must use the member
     selectors or independently verify its address route instead.
@@ -516,7 +520,7 @@ async def read_certificate_standings(
 ) -> dict[str, CertificateStanding]:
     """Read standing for checked artifacts or previously admitted certificates.
 
-    Global And Local Identities (docs/identity-messaging-contract.md:81-86)
+    Global And Local Identities (docs/identity-messaging-contract.md:93-98)
     gives the same standing rule to request, stream, and delivery membership.
     An authorized caller can supply a fresh registration snapshot it already
     needs; otherwise strict misses use the SDK's bounded refresh owner.
