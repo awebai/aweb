@@ -209,12 +209,7 @@ func newManagedHTTPReplyFixture(t *testing.T, options managedHTTPReplyOptions) *
 	f.gatewayKey = gatewayKey
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		write := func(value any) {
-			// A response to a client that has left, such as a poll the bridge
-			// cancels at shutdown, is not a provider fault: a failed connection
-			// write cancels the request context.
-			if err := json.NewEncoder(w).Encode(value); err != nil && r.Context().Err() == nil {
-				t.Error(err)
-			}
+			f.checkResponseWrite(t, json.NewEncoder(w).Encode(value))
 		}
 		switch {
 		case r.URL.Path == "/runtime/config/gw":
@@ -329,6 +324,7 @@ func newManagedHTTPReplyFixture(t *testing.T, options managedHTTPReplyOptions) *
 	f.gateway = gateway
 	f.server = httptest.NewServer(gateway)
 	t.Cleanup(runtime.bridge.Close)
+	t.Cleanup(func() { f.shuttingDown.Store(true) })
 	t.Cleanup(f.server.Close)
 	return f
 }
