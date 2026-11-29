@@ -319,7 +319,11 @@ them, and the clean client is checked independently.
 
 ### 2.3 Delivered events and agent control
 
-- **Delivered events.** A verified wake carries the bounded event with its
+- **Delivered events.** The shipped provider reads no `trust_status`,
+  `verified` or responsibility field itself; the channel plugin and the pi
+  extension, separate packages that our side now owns, present them, and the
+  provider reads only `verification_status` from `mail show` (appendix A.5).
+  A verified wake carries the bounded event with its
   identifiers, sender and context, and the documented `trust_status`,
   `verified` and responsibility result. Unavailable responsibility evidence and
   withheld or unverified content are handled explicitly. The vector states the
@@ -332,7 +336,10 @@ them, and the clean client is checked independently.
   delivery and grant authority allow. (`channel-core/src/message_presentation.ts`:28–73,
   `cli/go/cmd/aw/wake.go`:65–82, `docs/receiving-events.md` at `e2d7b189ad`.)
 - **Agent control.** Pause, resume and interrupt stay server actions (the
-  E1.2 page keeps them). The caller is authorised for the exact target team
+  E1.2 page keeps them). The shipped provider sends none of them: it only
+  marks, with `controls: true` in the wake registration document, which
+  identity receives control events (appendix A.1). The requirement is new for
+  the cohort, not a port. The caller is authorised for the exact target team
   and agent. The scoped signal's accepted and result fields are kept, and a
   queued signal is distinct from its delivery and effect. Standing
   authorisation, retry scope and event handling are reviewed as one journey.
@@ -364,8 +371,8 @@ cut.
 | Foreground wake service | `aw wake run` | pending | needs review before a spelling is promised |
 | Resident custody service | `aw custody serve` | pending | needs review |
 | Wake and custody manager lifecycle | provider-installed units | separately versioned E6.2 surface | reviewed as a separate surface; spellings pending |
-| Agent control | `aw control pause\|resume\|interrupt --agent A` | pending | needs review |
-| Roster, team and receive calls beyond v1 | the provider's current calls | pending | needs review |
+| Agent control | `aw control pause\|resume\|interrupt --agent A` (the provider sends none) | pending | needs review |
+| Roster, team and receive calls beyond v1 (the registration document, the extra wake status keys, `heartbeat`, frozen `team list` and `team invite`) | the provider's current calls (appendix A) | pending | needs review |
 | Typed delivered-event read | none | pending | needs review |
 
 The framework's own top-level workflow names are decided on the framework
@@ -406,3 +413,144 @@ delivered events, not with a per-process sweep of all teams. Polling grows
 with the joined homes deliberately polled, at an explicit cadence with keyed
 reads. The 1M harness is used only for an open measured question. No E6
 implementation begins before the coordinator's real-pilot entry condition.
+
+## Appendix A. The released provider's calls into `aw`
+
+The calls shipped oats-aweb v1.49.2 makes, with the keys it reads, from its
+source (`oats-package/capabilities/oats-aweb/bin/oats-aweb.mjs`, `lib/`, and the
+tasks capability). It is the current reference for section 2.4 and the
+starting point for each pending surface. A call marked v1 is already in
+section 1; every other row is a surface the clean client has to settle under
+section 2's contract-change rule. Every call clears `AWEB_IDENTITY_HOME`,
+`AWEB_URL`, `AWEB_API_KEY`, `AWEB_ROLE`, `AWEB_ROLE_NAME` and
+`AWID_REGISTRY_URL` and sets `AW_NO_UPDATE_CHECK=1`, adding
+`AWID_REGISTRY_URL` back only for registry calls. The identity is usually
+chosen by the working directory, not by a flag.
+
+### A.1 Wake
+
+- `aw wake register --home H --identity-home IH --delivery session [--backend tmux]`,
+  and `aw wake register --registration-json -` with a document on stdin:
+  `{home, delivery, runtime_delivery, identity_home | primary_identity_home,
+  receive_identities: [{identity_home, label, controls, event_classes}], backend?}`,
+  where `delivery` is `session`, `native-channel` or `native-pi`. Exit status
+  only. v1 lists the first form; the document form is beyond v1.
+- `aw wake deregister --home H`. Exit status only. v1.
+- `aw wake status --json`. v1 lists it; the provider reads more than v1
+  promises: `daemon_running`, `daemon_version_state`, `daemon_version`,
+  `daemon_pid`, `updated_at`; per instance `home`, `paused`, `phase`,
+  `stream_admitted`, `primary_identity_home`, `identity_home`,
+  `runtime_delivery`, `delivery`, `last_error`, `conflict_home`, `last_state`,
+  `last_inspect_at`, `registered_at`; per receive identity `identity_home`,
+  `stream_phase`, `stream_admitted`, `stream_error` (parsed for an HTTP status
+  and a listed `detail`), `stream_cause`, `stream_next_attempt_at`, `team_id`,
+  `label`, `controls`, `event_classes`, `delivery_owner`; and `channel_core`
+  with `running`, `last_error`, `readiness_error`, `paused`,
+  `readiness_paused`, `binding_errors`, `readiness_state`, `last_state`,
+  `readiness_waiting`, `last_input_at`, `last_success_at`.
+- `aw wake run` runs only from the installed unit (A.7).
+
+### A.2 Custody and grants
+
+- `aw custody status --json`, from the custody root, and with
+  `AWEB_IDENTITY_HOME` set to a grant home to prove attachment: `status`,
+  `errors`, `teams[]` (`team_id`, `ready`, `certificate_present`,
+  `grant_status_endpoint_ready`), `keys.signing_ready`,
+  `keys.encryption_ready`, `ops[]` (it requires `sign_plain_message.v1`, the
+  three E2EE operations when E2EE is on, and `grant_never_ttl.v1` for a grant
+  that never expires), `socket_path`, `resident.alias`. v1 lists custody
+  status with fewer keys.
+- `aw id grant mint --team=T --scope=… --ttl=… --label=oats:INSTANCE:SEAT
+  --out=GRANT_HOME --custody-socket=SOCK --json`: `grant_id`, `expires_at`,
+  `team_id`, `out`, `alias`, `address`, `apps[]` (`app_id`, `origin`,
+  `manifest_sha256`, `tools[]`), `skipped_apps[]` (`app_id`, `code`). It then
+  reads `grant.yaml` itself (`grant_id`, `team_id`, `expires_at`,
+  `subject.alias`, `custody.socket_path`), which a standing interface has to
+  replace.
+- `aw id grant show ID --team=T --json`, `aw id grant list --team=T --json`
+  and `aw id grant revoke ID --team=T --json`. v1, with the typed receipt.
+- `aw init --global --name N --do-not-touch-agents-md --json` (now a typed
+  unsupported refusal, section 1.3), `aw whoami --json`, and `aw doctor
+  identity --offline --json` and `aw doctor registry --online --json` for a
+  resident.
+- `aw custody serve` runs only from the installed unit (A.7).
+
+### A.3 Roster and teams
+
+- `aw team list --json` (frozen spelling) and `aw --identity-home IH id team
+  list --json`: memberships with fallback keys for the team id, the
+  certificate id and the registry origin. v1 has `id team list` without the
+  fallbacks.
+- `aw id team members --team-id=T --json`: `members[]` (`alias`,
+  `revoked_at`, `team_id`, `member_did_key`, `certificate_id`,
+  `identity_scope`, `member_address`). v1.
+- `aw workspace status [--limit=200] --json`: `selected_team`, `team[]`
+  (`alias`, `status`, `last_seen`, `hostname`, `role`, `workspace_path`,
+  `context_kind`, `agent_identity_scope`), `team_has_more`, `workspace.alias`,
+  and for a retained seat its `workspace_path`, `hostname` and `alias`. The
+  roster is display data (section 1.3).
+- `aw workspace connect --service=URL --team=T [--role=R]`, with and without
+  `--identity-home` and `--json`. v1 has the `--json` form.
+- `aw workspace delete ALIAS_OR_ID --json`, from the home and through an
+  external identity home: `alias_released`, `alias_released_reason`, and for
+  leave the exact `team_not_hosted` stderr sentence. Retirement in v1 is the
+  exact `--retire-member` form; leave needs its standing effect and receipt
+  (section 2.2).
+- `aw --identity-home IH id team accept-invite --token-stdin --name=A --local
+  [--parent=ROOT/.aw] --json`, `aw team invite --team-id=T [--member-local]
+  --json` (frozen spelling), `aw team invite inspect --json` (token on stdin),
+  `aw id team create`, `show-server`, `register`, `set-server` and `invite`,
+  `aw init --do-not-touch-agents-md` with an API key, and `aw init
+  --new-account` (now a typed unsupported refusal). Most are in v1.
+- `aw heartbeat` for a retained seat (exit status only). Not in v1.
+
+### A.4 Spawn identity
+
+- `aw init --join-from=ROOT --join-team=T --name=INSTANCE --json
+  --do-not-touch-agents-md`, from the new home: the one way a child seat gets
+  its default-team identity, in one process, without the token leaving it.
+  It reads `alias`, `team_id`, and on failure `error.code`
+  (`unknown_or_invalid`, `native_agent_signature_pending`, `alias_conflict`,
+  `http_error` with `reason` `self_custody_reinit_unproven`). v1.
+- `aw --identity-home ROOT/.aw who --json [--registry ORIGIN]`: `outcome`,
+  `id`, `reason`, `human_id`, `chain[].id`. An adopted root makes joined teams
+  pass `--parent`. v1.
+- Joined teams at spawn: `team invite`, then `accept-invite`, then
+  `workspace connect`, from the team's root.
+
+### A.5 Mail
+
+- `aw --identity-home IH whoami --json` (`grant_scopes` must include
+  `mail.read`), `mail threads --limit 50 [--cursor C] --json`, and `mail show
+  --conversation-id ID --limit 500 --json` or `--message-id ID --json`. v1.
+  The provider maps `verification_status` to verified, unverified or failed,
+  and detects a refusal and a missing message from the message text, which
+  the standing edition replaces with codes.
+- The delivery probe: `whoami`, `id team list`, `mail send --to A --subject S
+  --body-file F`, and `mail show` in both forms, each with `--team T` where it
+  applies. It reads `signed_payload` and `encrypted_envelope` in full. v1.
+- `mail inbox --count-only --json` (`unread_count`). v1.
+- Not called: `aw chat`, `mail ack`, `mail reply`. Seats call them directly.
+
+### A.6 Health, version and help
+
+- `status-host set|clear --json` and `status publish --document - --json`:
+  dropped (section 2.5).
+- `aw version` as text (three different parsers), and help reads of `mail
+  send --help`, `mail inbox --help` and `status-host clear --help`: replaced by
+  the version probe of section 1.2. The clean client promises no help text.
+
+### A.7 Installed units and printed commands
+
+- The wake unit runs `[ABS_AW, wake, run]` (launchd `ai.aweb.wake`, systemd
+  `ExecStart=… wake run`), with `PATH`, `AW_WAKE_OATS_BIN` and optionally
+  `AWID_REGISTRY_URL`. The provider recognises its own unit by the binary's
+  basename `aw` and the arguments `wake run`.
+- The custody unit runs `[ABS_AW, custody, serve]` in the resident root
+  (`ai.aweb.custody.NAMESPACE.NAME`).
+- Commands printed for operators include `wake deregister`, `custody stop`,
+  `id grant revoke`, `id team members`, `id team remove-member`, `workspace
+  connect`, `id namespace prepare-controller`, `team switch`, the `init`
+  forms, and the mail, chat and task commands in briefs. Printed text is not a
+  contract, but the briefs and skills move with section 2.2's last row.
+
