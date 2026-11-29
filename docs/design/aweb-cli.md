@@ -486,7 +486,8 @@ and protocol coordination (d9d5d856).
     atomic no-replace rename. A plain rename is never used, because it
     replaces an empty directory. A platform without a no-replace rename
     refuses with `wake_store_init_unsupported`. On failure, an attempt
-    removes only its own stage, and a stage left behind stays inert.
+    removes only its own stage, and a stage left behind stays inert. A
+    stage is never a store, even with a valid marker: selecting one refuses.
     The frozen default `~/.config/aw/wake` is refused
     even before it exists, with `wake_store_not_standing`.
     `AW_WAKE_STATE_DIR` is never read, so the operator gives the two clients
