@@ -528,23 +528,44 @@ existing `awconfig` and `awid` record types are reused where they fit.
   `signing.key`, `identity.yaml` or `workspace.yaml`.
 - **A pending create binds its key and issuer on retry.** The order is:
   1. the marker;
-  2. the key, written exclusively;
-  3. `create.json`, its `did_key` derived from that key;
-  4. for a machine, the registration;
-  5. `identity.json`, once the registry's binding reads back.
+  2. `create.json` as an intent: the mode, `--domain` and `--registry`, and no
+     DID;
+  3. the key, written exclusively;
+  4. `create.json` again, now binding the `did_key` (and, for a machine, the
+     `did_aw`) derived from that key, before any request is dispatched;
+  5. for a machine, the registration;
+  6. `identity.json`, once the registry's binding reads back.
 
   Each crash point has one retry:
-  - **After the marker alone:** the retry writes the key.
-  - **After the key, without `create.json`:** nothing has been sent, so the
-    retry derives `create.json` from the existing key and its own arguments.
-  - **After `create.json`:** a retry must give the same mode, `--domain` and
-    `--registry`. Any other value refuses before any request.
+  - **After the marker alone:** the retry writes the intent from its
+    arguments.
+  - **After the intent:** a retry must give the same mode, `--domain` and
+    `--registry`. Any other value refuses before any request. A matching
+    retry writes the key.
+  - **After the key, before the DID is bound:** nothing has been sent. The
+    retry loads the existing key and binds its DID.
+  - **After the DID is bound:** the retry keeps that DID and its key.
   - **After a registration that wasn't read back:** the retry registers the
-    same key again, which `register_did` answers idempotently (`awid-sot.md`:525-526),
-    then reads it back.
+    same key again. `register_did` answers that idempotently
+    (`awid-sot.md`:525-526). The retry then reads it back.
 
   The key is never replaced. A home holding the marker, with or without the
-  key or `create.json`, is a recognised attempt, never a fresh home.
+  intent or the key, is a recognised attempt, never a fresh home.
+- **Which check runs where.**
+  - **The resolver** checks the selection and the home's own entries,
+    before any network use:
+    - the path is used exactly as given;
+    - no path component is a symbolic link;
+    - the marker is valid;
+    - every top-level name is in this table;
+    - no top-level entry is a symbolic link.
+
+    That covers a linked home and a linked credential (`signing.ed25519`,
+    `id-chain.json`, or a linked record directory). It never reads inside
+    `requests/`, `invitations/` or `id-issuance/`, which grow with every
+    issuance.
+  - **Each record reader** refuses a symbolic link, or a non-regular file,
+    at the record it opens, with the existing `pathpreflight` checks.
 - **The retained invitation fixes the machine's DID and key.**
   - `awid.IDInvitation` gains one optional field, `subject: {id, key}`.
     `child invite --subject-id` sets it from the registry's current mapping.
