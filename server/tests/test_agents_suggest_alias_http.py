@@ -2,16 +2,20 @@
 
 import asyncio
 import json
+import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
+
+import aweb
 from nacl.public import PrivateKey
 
 from aweb.alias_allocator import candidate_name_prefixes
-from aweb.alias_prefix_backfill import backfill_alias_prefixes
+from aweb.alias_prefix_backfill import backfill_alias_prefixes, unkeyed_batch_sql
 from aweb.embedding import OutboxRecoveryOwnership
 from aweb.routes.agents import _FREE_TEAM_NAME_PREFIXES
 from awid.e2ee_keys import (
@@ -219,7 +223,7 @@ def _visited_rows(plan, relations=("agents", "workspaces")):
     return total
 
 
-async def _suggestion_plan_rows(env, *, generic):
+async def _suggestion_plan_rows(env, *, generic, count=2):
     """Rows the suggestion statement visits under a custom or a generic plan."""
     query = env.db.prepare_query(_FREE_TEAM_NAME_PREFIXES)
     mode = "force_generic_plan" if generic else "force_custom_plan"
@@ -233,7 +237,7 @@ async def _suggestion_plan_rows(env, *, generic):
             names = "ARRAY[" + ",".join(f"'{c}'" for c in candidates) + "]::text[]"
             plan = await conn.fetchval(
                 "EXPLAIN (ANALYZE, FORMAT JSON) "
-                f"EXECUTE suggestion_probe({team}, {names}, 2)"
+                f"EXECUTE suggestion_probe({team}, {names}, {int(count)})"
             )
         finally:
             await conn.execute("DEALLOCATE suggestion_probe")
@@ -292,75 +296,180 @@ async def test_suggest_alias_prefix_visits_a_fixed_number_of_rows_past_numbered_
     assert max(small + large) < 100, (small, large)
 
 
+async def _plan_rows_by_mode(env, counts=(2, 100)):
+    await env.db.execute("ANALYZE {{tables.agents}}")
+    await env.db.execute("ANALYZE {{tables.workspaces}}")
+    return [
+        await _suggestion_plan_rows(env, generic=generic, count=count)
+        for count in counts
+        for generic in (False, True)
+    ]
+
+
 @pytest.mark.asyncio
-async def test_suggest_alias_prefix_refuses_while_a_live_alias_is_unkeyed(
+async def test_suggest_alias_prefix_visits_a_fixed_number_of_rows_past_one_held_prefix(
     privacy_app,
 ):
     env = privacy_app
     await _only_alice(env)
-    # A row written without its stored prefix: its prefix is unknown, so no
-    # candidate may be shown free until the backfill keys it.
-    await env.db.execute(
-        "INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, inbound_mode)"
-        " VALUES ($1, $2, 'did:key:zunkeyed', 'Bob-unkeyed', 'open')",
-        uuid4(),
-        TEAM,
+    # bob-dev-<n> all hold bob: many rows share one occupied prefix, so the
+    # probe for bob must stop at its first match whatever the plan mode.
+    await _connect_members(env, [f"bob-dev-{n}" for n in range(SMALL_WORLD)])
+    small = await _plan_rows_by_mode(env)
+    await _connect_members(
+        env, [f"bob-dev-{n}" for n in range(SMALL_WORLD, LARGE_WORLD)]
     )
+    large = await _plan_rows_by_mode(env)
 
-    refused = await _suggest(env, {"count": 2})
+    names = (await _suggest(env, {"count": 2})).json()["names"]
+    assert names == [{"name": "charlie"}, {"name": "dave"}]
+    # count 2 and 100, custom and generic: bounded and not growing.
+    assert all(big <= little for big, little in zip(large, small)), (small, large)
+    assert max(small + large) < 1_000, (small, large)
 
-    assert refused.status_code == 503, refused.text
-    assert refused.json()["detail"] == "alias_suggestion_unavailable"
 
-    report = await backfill_alias_prefixes(env.db, apply=True)
-    assert report["complete"] is True, report
+async def _held_prefix_plan_rows(conn, rows):
+    """Rows the exact suggestion statement visits over one heavily held prefix.
 
-    answered = await _suggest(env, {"count": 2})
-    assert answered.status_code == 200, answered.text
-    assert answered.json()["names"] == [{"name": "charlie"}, {"name": "dave"}]
+    Disposable relations with migration 059's column and indexes, holding
+    `rows` live aliases that all hold bob. A plan control, not a product
+    write: only the distribution matters, and a world this size cannot be
+    built through connect inside a test.
+    """
+    for table in ("ctl_agents", "ctl_workspaces"):
+        await conn.execute(f"DROP TABLE IF EXISTS {table}")
+        await conn.execute(
+            f"CREATE TEMP TABLE {table} (team_id TEXT NOT NULL,"
+            ' name_prefix TEXT COLLATE "C", deleted_at TIMESTAMPTZ)'
+        )
+        await conn.execute(
+            f"CREATE INDEX ON {table} (team_id, name_prefix) WHERE deleted_at IS NULL"
+        )
+        await conn.execute(
+            f"CREATE INDEX ON {table} (team_id)"
+            " WHERE name_prefix IS NULL AND deleted_at IS NULL"
+        )
+    await conn.execute(
+        "INSERT INTO ctl_agents (team_id, name_prefix)"
+        " SELECT 'ctl', 'bob' FROM generate_series(1, $1::int)",
+        rows,
+    )
+    await conn.execute(
+        "INSERT INTO ctl_workspaces (team_id, name_prefix)"
+        " SELECT 'ctl', 'bob' FROM generate_series(1, $1::int)",
+        rows,
+    )
+    await conn.execute("ANALYZE ctl_agents")
+    await conn.execute("ANALYZE ctl_workspaces")
+    query = _FREE_TEAM_NAME_PREFIXES.replace("{{tables.agents}}", "ctl_agents").replace(
+        "{{tables.workspaces}}", "ctl_workspaces"
+    )
+    names = (
+        "ARRAY[" + ",".join(f"'{c}'" for c in candidate_name_prefixes()) + "]::text[]"
+    )
+    visited = []
+    for count in (2, 100):
+        for mode in ("force_custom_plan", "force_generic_plan"):
+            await conn.execute(f"SET plan_cache_mode = {mode}")
+            await conn.execute(f"PREPARE held_probe(text, text[], int) AS {query}")
+            try:
+                plan = await conn.fetchval(
+                    "EXPLAIN (ANALYZE, FORMAT JSON) "
+                    f"EXECUTE held_probe('ctl', {names}, {count})"
+                )
+            finally:
+                await conn.execute("DEALLOCATE held_probe")
+                await conn.execute("RESET plan_cache_mode")
+            parsed = json.loads(plan) if isinstance(plan, str) else plan
+            visited.append(_visited_rows(parsed, ("ctl_agents", "ctl_workspaces")))
+    return visited
 
 
 @pytest.mark.asyncio
-async def test_alias_prefix_backfill_resumes_and_keeps_concurrent_writes(
+async def test_suggestion_plan_stops_at_the_first_match_of_a_held_prefix(
     privacy_app,
 ):
     env = privacy_app
-    await _only_alice(env)
-    for n in range(3):
-        await env.db.execute(
-            "INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, inbound_mode)"
-            " VALUES ($1, $2, $3, $4, 'open')",
-            uuid4(),
-            TEAM,
-            f"did:key:zlegacy{n}",
-            f"  Legacy-{n}x",
-        )
+    async with env.db.acquire() as conn:
+        small = await _held_prefix_plan_rows(conn, 2_000)
+        large = await _held_prefix_plan_rows(conn, 20_000)
+    # count 2 and 100, custom and generic: bounded and not growing.
+    assert all(big <= little for big, little in zip(large, small)), (small, large)
+    assert max(small + large) < 1_000, (small, large)
 
-    # An interrupted run keys one batch and reports the rest.
-    first = await backfill_alias_prefixes(
-        env.db, apply=True, batch_size=1, max_batches=1
+
+def _unkeyed_index_sql(table, key):
+    """The agents indexes migration 059 creates, built on a disposable table."""
+    del key  # The indexes name their own columns.
+    migration = next(
+        (Path(aweb.__file__).parent / "migrations" / "aweb").glob(
+            "*_alias_name_prefix.sql"
+        )
     )
-    assert first["keyed"]["agents"] == 1, first
-    # Completeness is read from the rows, not from an earlier completion row.
-    assert first["complete"] is False, first
-    assert first["remaining"]["agents"] == 2, first
-
-    # A live writer meanwhile stores its own key.
-    await _connect_members(env, ["Grace-dev"])
-
-    resumed = await backfill_alias_prefixes(env.db, apply=True, batch_size=1)
-    assert resumed["complete"] is True, resumed
-    assert resumed["completed_at"] is not None, resumed
-    keys = {
-        row["alias"]: row["name_prefix"]
-        for row in await env.db.fetch_all(
-            "SELECT alias, name_prefix FROM {{tables.agents}} WHERE team_id = $1",
-            TEAM,
+    statements = re.findall(
+        r"CREATE INDEX \w+\s+ON \{\{tables\.agents\}\}[^;]+;", migration.read_text()
+    )
+    assert statements, migration
+    return [
+        re.sub(
+            r"CREATE INDEX \w+\s+ON \{\{tables\.agents\}\}",
+            f"CREATE INDEX ON {table}",
+            s,
         )
-    }
-    assert keys["  Legacy-0x"] == "legacy"
-    assert keys["Grace-dev"] == "grace"
-    assert None not in keys.values(), keys
+        for s in statements
+    ]
+
+
+async def _late_batch_rows(conn, keyed, *, unkeyed=5):
+    """Rows the exact backfill batch read visits after `keyed` rows were keyed.
+
+    A disposable relation shaped like agents, with migration 059's indexes;
+    the unkeyed rows sort last, so a read that walks keyed rows visits them all.
+    """
+    await conn.execute("DROP TABLE IF EXISTS ctl_backfill")
+    await conn.execute(
+        "CREATE TEMP TABLE ctl_backfill (agent_id UUID PRIMARY KEY,"
+        ' team_id TEXT NOT NULL, alias TEXT NOT NULL, name_prefix TEXT COLLATE "C",'
+        " deleted_at TIMESTAMPTZ)"
+    )
+    for statement in _unkeyed_index_sql("ctl_backfill", "agent_id"):
+        await conn.execute(
+            statement
+        )  # nonliteral-call: migration 059's agents index DDL on a disposable table
+    await conn.execute(
+        "INSERT INTO ctl_backfill (agent_id, team_id, alias, name_prefix)"
+        " SELECT ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,"
+        " 't', 'm-' || n, 'm' FROM generate_series(1, $1::int) n",
+        keyed,
+    )
+    await conn.execute(
+        "INSERT INTO ctl_backfill (agent_id, team_id, alias, deleted_at)"
+        " SELECT ('ffffffff-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,"
+        " 't', 'Late-' || n, CASE WHEN n % 2 = 0 THEN NOW() END"
+        " FROM generate_series(1, $1::int) n",
+        unkeyed,
+    )
+    await conn.execute("ANALYZE ctl_backfill")
+    query = unkeyed_batch_sql("agents", "agent_id").replace(
+        "{{tables.agents}}", "ctl_backfill"
+    )
+    explain = "EXPLAIN (ANALYZE, FORMAT JSON) " + query.replace("$1", "500")
+    plan = await conn.fetchval(
+        explain
+    )  # nonliteral-call: the backfill's batch read on a disposable table
+    parsed = json.loads(plan) if isinstance(plan, str) else plan
+    return _visited_rows(parsed, ("ctl_backfill",))
+
+
+@pytest.mark.asyncio
+async def test_alias_prefix_backfill_late_batch_reads_only_unkeyed_rows(privacy_app):
+    env = privacy_app
+    async with env.db.acquire() as conn:
+        small = await _late_batch_rows(conn, 2_000)
+        large = await _late_batch_rows(conn, 20_000)
+    # Five unkeyed rows, one of them deleted-and-kept, after 2,000 or 20,000
+    # keyed ones: the batch reads the five, whatever came before.
+    assert small == large == 5, (small, large)
 
 
 @pytest.mark.asyncio

@@ -27,6 +27,16 @@ CREATE INDEX idx_workspaces_unkeyed_name_prefix
     ON {{tables.workspaces}} (team_id)
     WHERE name_prefix IS NULL AND deleted_at IS NULL;
 
+-- The backfill's batch read: every unkeyed row, deleted ones included, in key
+-- order, without walking rows already keyed.
+CREATE INDEX idx_agents_unkeyed_name_prefix_rows
+    ON {{tables.agents}} (agent_id)
+    WHERE name_prefix IS NULL;
+
+CREATE INDEX idx_workspaces_unkeyed_name_prefix_rows
+    ON {{tables.workspaces}} (workspace_id)
+    WHERE name_prefix IS NULL;
+
 -- One row, written when a backfill pass leaves no NULL key in either table.
 CREATE TABLE {{tables.alias_prefix_backfill}} (
     id           SMALLINT PRIMARY KEY CHECK (id = 1),

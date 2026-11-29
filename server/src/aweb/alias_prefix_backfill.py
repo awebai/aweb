@@ -18,6 +18,18 @@ from aweb.alias_allocator import extract_name_prefix
 _TABLES = (("agents", "agent_id"), ("workspaces", "workspace_id"))
 
 
+def unkeyed_batch_sql(table: str, key: str) -> str:
+    """The next batch of unkeyed rows, deleted ones included, in key order.
+
+    idx_*_unkeyed_name_prefix_rows serves it, so a late batch reads only rows
+    still NULL, never the rows earlier batches keyed.
+    """
+    return (
+        f"SELECT {key} AS id, alias FROM {{{{tables.{table}}}}}"
+        f" WHERE name_prefix IS NULL ORDER BY {key} LIMIT $1"
+    )
+
+
 async def _unkeyed_count(db, table: str) -> int:
     return int(
         await db.fetch_val(
@@ -41,11 +53,7 @@ async def backfill_alias_prefixes(
     if apply:
         for table, key in _TABLES:
             while max_batches is None or batches < max_batches:
-                rows = await db.fetch_all(
-                    f"SELECT {key} AS id, alias FROM {{{{tables.{table}}}}}"
-                    f" WHERE name_prefix IS NULL ORDER BY {key} LIMIT $1",
-                    batch_size,
-                )
+                rows = await db.fetch_all(unkeyed_batch_sql(table, key), batch_size)
                 if not rows:
                     break
                 await db.execute(

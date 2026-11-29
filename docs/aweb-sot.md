@@ -739,6 +739,7 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `room_post_notices`
 - `local_human_successions`
 - `conversation_participant_successions`
+- `alias_prefix_backfill`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
 Migration `046_local_human_succession` adds:

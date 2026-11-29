@@ -343,8 +343,10 @@ async def suggest_alias_prefix(
 # extract_name_prefix, which the writer stores as name_prefix (migration 059).
 # One statement, so one snapshot, answers both whether the team has a live row
 # without that key and which candidates are free: an unkeyed row can never make
-# a prefix look free. Each candidate costs one equality probe per table on
-# idx_*_active_name_prefix, whatever the team's size.
+# a prefix look free. Each candidate reads the first stored prefix at or after
+# it in bytewise order, one ordered probe per table on
+# idx_*_active_name_prefix, and compares it: the read stops at that row however
+# many aliases share the prefix, under custom and generic plans alike.
 _FREE_TEAM_NAME_PREFIXES = """
     WITH unkeyed AS (
         SELECT EXISTS (
@@ -359,16 +361,20 @@ _FREE_TEAM_NAME_PREFIXES = """
     free AS (
         SELECT candidate.name, candidate.position
         FROM unnest($2::text[]) WITH ORDINALITY AS candidate(name, position)
-        WHERE NOT EXISTS (
-            SELECT 1 FROM {{tables.agents}} a
+        WHERE (
+            SELECT a.name_prefix FROM {{tables.agents}} a
             WHERE a.team_id = $1 AND a.deleted_at IS NULL
-              AND a.name_prefix = candidate.name
-        )
-        AND NOT EXISTS (
-            SELECT 1 FROM {{tables.workspaces}} w
+              AND a.name_prefix >= candidate.name
+            ORDER BY a.name_prefix
+            LIMIT 1
+        ) IS DISTINCT FROM candidate.name
+        AND (
+            SELECT w.name_prefix FROM {{tables.workspaces}} w
             WHERE w.team_id = $1 AND w.deleted_at IS NULL
-              AND w.name_prefix = candidate.name
-        )
+              AND w.name_prefix >= candidate.name
+            ORDER BY w.name_prefix
+            LIMIT 1
+        ) IS DISTINCT FROM candidate.name
         ORDER BY candidate.position
         LIMIT $3
     )
