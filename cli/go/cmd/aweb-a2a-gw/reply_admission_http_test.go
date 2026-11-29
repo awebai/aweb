@@ -209,9 +209,7 @@ func newManagedHTTPReplyFixture(t *testing.T, options managedHTTPReplyOptions) *
 	f.gatewayKey = gatewayKey
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		write := func(value any) {
-			if err := json.NewEncoder(w).Encode(value); err != nil {
-				t.Error(err)
-			}
+			f.checkResponseWrite(t, json.NewEncoder(w).Encode(value))
 		}
 		switch {
 		case r.URL.Path == "/runtime/config/gw":
@@ -326,6 +324,7 @@ func newManagedHTTPReplyFixture(t *testing.T, options managedHTTPReplyOptions) *
 	f.gateway = gateway
 	f.server = httptest.NewServer(gateway)
 	t.Cleanup(runtime.bridge.Close)
+	t.Cleanup(func() { f.shuttingDown.Store(true) })
 	t.Cleanup(f.server.Close)
 	return f
 }

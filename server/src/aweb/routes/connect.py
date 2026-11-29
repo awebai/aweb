@@ -6,6 +6,7 @@ verified certificate, creates or updates a workspace.
 
 from __future__ import annotations
 
+from aweb.alias_allocator import extract_name_prefix
 from aweb.member_team_key import current_member_sql
 
 import uuid
@@ -319,8 +320,9 @@ async def _ensure_agent(
                 INSERT INTO {{tables.agents}}
                     (agent_id, team_id, did_key, did_aw, address,
                      alias, identity_scope, human_name, agent_type, role, inbound_mode,
-                     certificate_id, did_aw_verified_key, human_verified_key, accepted_team_did_key)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $13, $11, $12, $14, $15)
+                     certificate_id, did_aw_verified_key, human_verified_key, accepted_team_did_key,
+                     name_prefix)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $13, $11, $12, $14, $15, $16)
                 ON CONFLICT (team_id, did_key) WHERE deleted_at IS NULL DO NOTHING
                 """,
                 agent_id,
@@ -338,6 +340,7 @@ async def _ensure_agent(
                 inbound_mode,
                 human_verified_key,
                 accepted_team_did_key,
+                extract_name_prefix(alias),
             )
     except (QueryError, asyncpg.exceptions.UniqueViolationError) as exc:
         if isinstance(exc, QueryError) and not isinstance(
@@ -504,8 +507,9 @@ async def _ensure_workspace(
                 """
                 INSERT INTO {{tables.workspaces}}
                     (workspace_id, team_id, agent_id, repo_id, alias, human_name,
-                     role, hostname, workspace_path, workspace_type, last_seen_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $11 = 'signed_connect' THEN NOW() END)
+                     role, hostname, workspace_path, workspace_type, last_seen_at,
+                     name_prefix)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $11 = 'signed_connect' THEN NOW() END, $12)
                 RETURNING workspace_id
                 """,
                 workspace_id,
@@ -519,6 +523,7 @@ async def _ensure_workspace(
                 workspace_path,
                 workspace_type,
                 contact.value,
+                extract_name_prefix(alias),
             )
         assert row is not None  # This INSERT always returns the workspace it created.
         return _ConnectedWorkspace(str(row["workspace_id"]), workspace_type)
