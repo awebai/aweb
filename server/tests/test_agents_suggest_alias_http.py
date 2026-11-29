@@ -166,26 +166,8 @@ async def test_suggest_alias_prefix_global_uses_namespace_names_and_user_prefix(
 # The cost of a suggestion must not depend on how many names exist. Each test
 # builds its world through the product at two sizes and requires the rows the
 # route reads to stay the same and small at both.
-SMALL_WORLD = 200
+SMALL_WORLD = 20
 LARGE_WORLD = 2_000
-
-
-def _count_rows(monkeypatch, manager):
-    """Count the rows a database manager returns while the counter is read."""
-    counted = {"rows": 0}
-    for method in ("fetch_all", "fetch_one"):
-        original = getattr(manager, method)
-
-        async def counting(*args, _original=original, **kwargs):
-            result = await _original(*args, **kwargs)
-            if isinstance(result, list):
-                counted["rows"] += len(result)
-            elif result is not None:
-                counted["rows"] += 1
-            return result
-
-        monkeypatch.setattr(manager, method, counting)
-    return counted
 
 
 async def _connect_members(env, aliases):
@@ -217,48 +199,93 @@ async def _connect_members(env, aliases):
         assert response.status_code == 200, response.text
 
 
-async def _suggest_counting(env, counted, payload):
-    await env.db.execute("ANALYZE {{tables.agents}}")
-    await env.db.execute("ANALYZE {{tables.workspaces}}")
-    counted["rows"] = 0
-    response = await _suggest(env, payload)
-    assert response.status_code == 200, response.text
-    return response.json()["names"], counted["rows"]
+def _visited_rows(plan, relations=("agents", "workspaces")):
+    """Rows a plan read from the named tables, kept or filtered, over all loops."""
+    total = 0
+    stack = [plan[0]["Plan"]]
+    while stack:
+        node = stack.pop()
+        if node.get("Relation Name") in relations:
+            per_loop = (
+                node.get("Actual Rows", 0)
+                + node.get("Rows Removed by Filter", 0)
+                + node.get("Rows Removed by Index Recheck", 0)
+            )
+            total += per_loop * node.get("Actual Loops", 1)
+        stack.extend(node.get("Plans", []))
+    return total
+
+
+async def _suggestion_plan_rows(env, *, generic):
+    """Rows the suggestion statement visits under a custom or a generic plan."""
+    query = env.db.prepare_query(_FREE_TEAM_NAME_PREFIXES)
+    mode = "force_generic_plan" if generic else "force_custom_plan"
+    candidates = list(candidate_name_prefixes())
+    async with env.db.acquire() as conn:
+        await conn.execute(f"SET plan_cache_mode = {mode}")
+        await conn.execute(f"PREPARE suggestion_probe(text, text[], int) AS {query}")
+        try:
+            # EXPLAIN EXECUTE takes no bind parameters; these are fixed ASCII.
+            team = "'" + TEAM.replace("'", "''") + "'"
+            names = "ARRAY[" + ",".join(f"'{c}'" for c in candidates) + "]::text[]"
+            plan = await conn.fetchval(
+                "EXPLAIN (ANALYZE, FORMAT JSON) "
+                f"EXECUTE suggestion_probe({team}, {names}, 2)"
+            )
+        finally:
+            await conn.execute("DEALLOCATE suggestion_probe")
+            await conn.execute("RESET plan_cache_mode")
+    return _visited_rows(json.loads(plan) if isinstance(plan, str) else plan)
 
 
 @pytest.mark.asyncio
-async def test_suggest_alias_prefix_team_rows_read_do_not_grow_with_the_team(
-    privacy_app, monkeypatch
+async def test_suggest_alias_prefix_keeps_the_admitted_alias_normalization(
+    privacy_app,
 ):
     env = privacy_app
     await _only_alice(env)
-    # A mixed-case alias still holds its lowercased prefix.
-    await _connect_members(env, ["Bob-dev"])
-    await _connect_members(env, [f"filler-{n}" for n in range(SMALL_WORLD)])
-    counted = _count_rows(monkeypatch, env.db)
-    expected = [{"name": "charlie"}, {"name": "dave"}]
+    # Signed connect admits any non-empty alias and stores it verbatim; the
+    # prefix rule strips and lowercases it in Python, as extract_name_prefix does.
+    await _connect_members(env, ["  Bob-dev", "\u212aate-dev"])
 
-    small_names, small_rows = await _suggest_counting(env, counted, {"count": 2})
-    await _connect_members(
-        env, [f"filler-{n}" for n in range(SMALL_WORLD, LARGE_WORLD)]
-    )
-    large_names, large_rows = await _suggest_counting(env, counted, {"count": 2})
+    response = await _suggest(env, {"count": 3})
 
-    assert small_names == expected
-    assert large_names == expected
-    assert (small_rows, large_rows) == (small_rows, small_rows)
-    assert large_rows < 100, large_rows
-    # Rows returned alone would not show a scan of the team; the plan does.
-    plan = await env.db.fetch_val(
-        "EXPLAIN (FORMAT JSON) " + _FREE_TEAM_NAME_PREFIXES,
-        TEAM,
-        list(candidate_name_prefixes()),
-        2,
-    )
-    plan_text = json.dumps(plan) if not isinstance(plan, str) else plan
-    assert "idx_agents_active_alias_prefix" in plan_text, plan_text
-    assert "idx_workspaces_active_alias_prefix" in plan_text, plan_text
-    assert '"Seq Scan"' not in plan_text, plan_text
+    assert response.status_code == 200, response.text
+    # "  Bob-dev" holds bob; the Kelvin sign lowers to "k", so it holds kate.
+    assert response.json()["names"] == [
+        {"name": "charlie"},
+        {"name": "dave"},
+        {"name": "eve"},
+    ]
+    response = await _suggest(env, {"count": 9, "exclude": ["charlie"]})
+    assert response.status_code == 200, response.text
+    assert "kate" not in [n["name"] for n in response.json()["names"]]
+
+
+@pytest.mark.asyncio
+async def test_suggest_alias_prefix_visits_a_fixed_number_of_rows_past_numbered_aliases(
+    privacy_app,
+):
+    env = privacy_app
+    await _only_alice(env)
+    # bob-<n> aliases hold the numbered prefixes bob-<n>, never bob itself,
+    # so the free candidate bob must not cost a visit per numbered alias.
+    await _connect_members(env, [f"bob-{n}" for n in range(SMALL_WORLD)])
+    await env.db.execute("ANALYZE {{tables.agents}}")
+    await env.db.execute("ANALYZE {{tables.workspaces}}")
+    small = [await _suggestion_plan_rows(env, generic=g) for g in (False, True)]
+    small_names = (await _suggest(env, {"count": 2})).json()["names"]
+
+    await _connect_members(env, [f"bob-{n}" for n in range(SMALL_WORLD, LARGE_WORLD)])
+    await env.db.execute("ANALYZE {{tables.agents}}")
+    await env.db.execute("ANALYZE {{tables.workspaces}}")
+    large = [await _suggestion_plan_rows(env, generic=g) for g in (False, True)]
+    large_names = (await _suggest(env, {"count": 2})).json()["names"]
+
+    assert small_names == large_names == [{"name": "bob"}, {"name": "charlie"}]
+    # Custom and generic plans visit the same few rows at both sizes.
+    assert small == large, (small, large)
+    assert max(large) < 100, large
 
 
 @pytest.mark.asyncio
