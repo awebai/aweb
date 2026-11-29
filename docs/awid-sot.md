@@ -1160,6 +1160,37 @@ Both are administrative events, not routine operations.
 Steps 1-3 are local crypto, no network. Step 4 is a cache lookup
 (revocation list fetched periodically from awid).
 
+### Member standing statements
+
+The registry signs ordinary standing for the exact active team certificate at
+one committed observation. The statement is carried in the existing [team-auth
+v2 payload](team-auth-envelope-v2.md#ordinary-member-standing). Its object contains
+exactly the six claims below and `signature`.
+
+| Claim | Meaning |
+|---|---|
+| `certificate_sha256` | Lowercase SHA-256 hex of the complete verified certificate's canonical JSON, including its signature, as in the checked certificate fingerprint. |
+| `member_did_key` | The certificate's exact member signing key. |
+| `issuer` | The canonical HTTPS origin of the registry attesting this credential. |
+| `cut` | The registry's committed feed position at the observation, in the feed's canonical representation. |
+| `handle` | The opaque invalidation handle bound to this credential, in the feed's canonical representation. |
+| `expires_at` | The original observation plus 30 minutes, expressed in RFC 3339 UTC with `Z` and rounded down to a whole second. The statement is unusable at this deadline. |
+
+The signature is pure Ed25519 over the ASCII string `aweb.member-standing/1`,
+one LF, then canonical UTF-8 JSON of the six claims, with no trailing LF.
+`signature` is canonical unpadded base64url of the 64 signature bytes. Verify
+against the selected registry's independently trusted verification key. The
+request and statement cannot select that key or substitute another registry.
+The feed contract supplies the canonical position and handle encodings.
+
+The registry reads the live certificate binding, handle and cut together from
+committed state. Removal committed before the observation prevents positive
+issuance. An aborted write leaves committed state and the feed unchanged.
+Queued signing retains the original cut and expiry. Issuance makes no change
+to the certificate, membership, identity, address, or grants. The statement
+attests membership only. Authority-creating acts still get a live decision
+from their respective owners.
+
 ### Revocation
 
 When the team controller removes a member:
