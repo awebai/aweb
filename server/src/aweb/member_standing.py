@@ -14,19 +14,26 @@ clock cannot be shown sound, which refuses.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import enum
+import logging
 import re
 import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from nacl.exceptions import BadSignatureError
 
+from awid.did import public_key_from_did
 from awid.signature_wire import verify_bytes
 from awid.signing import canonical_json_bytes
 
+
+logger = logging.getLogger(__name__)
 
 STATEMENT_PURPOSE = b"aweb.member-standing/1\n"
 RANGE_PURPOSE = b"aweb.revocation-feed/1\n"
@@ -335,3 +342,113 @@ class FeedView:
             raise _refuse(
                 StandingRefusalReason.DENIED, "credential standing was invalidated"
             )
+
+
+class FeedFollower:
+    """Follow one registry's feed in the background for one process.
+
+    The registry key comes from a configured pin, or from the issuer's
+    signing-key route; a pin is never replaced. A cold view waits for an
+    anchor (a verified statement's cut) and never pages from position 0 by
+    default. A range that fails its signature re-reads an unpinned key at a
+    bounded rate; a new key starts a cold view, so statements under the old
+    key refuse and members fetch new ones.
+    """
+
+    MAX_PAGES_PER_SYNC = 10_000
+
+    def __init__(
+        self,
+        *,
+        issuer: str,
+        http,
+        clock: Callable[[], datetime | None],
+        pinned_key: bytes | None = None,
+        key_retry: timedelta = timedelta(minutes=1),
+    ) -> None:
+        self.issuer = issuer
+        self._http = http
+        self._clock = clock
+        self._pinned = pinned_key is not None
+        self._key_retry = key_retry
+        self._key_read_at: float | None = None
+        self.registry_key: bytes | None = pinned_key
+        self.view: FeedView | None = (
+            FeedView(issuer=issuer, registry_key=pinned_key) if pinned_key else None
+        )
+
+    async def _read_key(self) -> bytes:
+        response = await self._http.get("/v1/registry/signing-key")
+        response.raise_for_status()
+        did_key = response.json().get("did_key")
+        if not isinstance(did_key, str):
+            raise ValueError("registry signing key response has no did_key")
+        return public_key_from_did(did_key)
+
+    async def _discover_key(self, *, after_failure: bool = False) -> None:
+        if self._pinned or (self.registry_key is not None and not after_failure):
+            return
+        started = time.monotonic()
+        if (
+            self._key_read_at is not None
+            and started - self._key_read_at < self._key_retry.total_seconds()
+        ):
+            return
+        self._key_read_at = started
+        key = await self._read_key()
+        if key != self.registry_key:
+            self.registry_key = key
+            self.view = FeedView(issuer=self.issuer, registry_key=key)
+
+    def anchor(self, statement: Statement) -> None:
+        """Start a cold view at a verified, unexpired statement's cut."""
+        if self.view is not None and statement.issuer == self.issuer:
+            self.view.begin_at_floor(statement.cut)
+
+    async def sync_once(self) -> None:
+        """Read and apply ranges from the applied position through the head."""
+        await self._discover_key()
+        view = self.view
+        if view is None:
+            return
+        after = view.resume_after()
+        for _page in range(self.MAX_PAGES_PER_SYNC):
+            if after is None:
+                return
+            response = await self._http.get(
+                "/v1/revocation-feed", params={"after": str(after)}
+            )
+            response.raise_for_status()
+            signed = response.json()
+            try:
+                view.apply(signed, now=self._clock())
+            except StandingRefusal as exc:
+                cause = exc.__cause__
+                if (
+                    isinstance(cause, StandingRefusal)
+                    and cause.reason is StandingRefusalReason.BAD_SIGNATURE
+                ):
+                    await self._discover_key(after_failure=True)
+                    return
+                raise
+            if isinstance(signed, dict) and signed.get("observed_at") is not None:
+                return
+            following = view.resume_after()
+            if following == after:
+                return
+            after = following
+
+    async def run(self, *, poll_interval: float = 5.0) -> None:
+        """Keep the view fresh until cancelled; errors leave it to go stale."""
+        while True:
+            try:
+                await self.sync_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning(
+                    "Standing feed read failed for %s; ordinary admission refuses once the view is stale",
+                    self.issuer,
+                    exc_info=True,
+                )
+            await asyncio.sleep(poll_interval)
