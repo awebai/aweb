@@ -1,0 +1,287 @@
+package standingwake
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// canonicalTempDir resolves the platform's ambient temp symlinks (macOS
+// /var -> /private/var) so expected paths compare with resolved ones.
+func canonicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func wantRefusal(t *testing.T, err error, code string) *Refusal {
+	t.Helper()
+	var refusal *Refusal
+	if !errors.As(err, &refusal) {
+		t.Fatalf("want refusal %s, got %v", code, err)
+	}
+	if refusal.Code != code {
+		t.Fatalf("want refusal code %s, got %s (%v)", code, refusal.Code, err)
+	}
+	return refusal
+}
+
+func TestSelectOrderIsFlagThenEnvironmentThenFixedDefault(t *testing.T) {
+	home := canonicalTempDir(t)
+	flag := filepath.Join(home, "flag-store")
+	env := filepath.Join(home, "env-store")
+
+	t.Setenv(EnvVar, env)
+	got, err := Select(flag, home)
+	if err != nil || got != flag {
+		t.Fatalf("flag selection: got %q, %v", got, err)
+	}
+	got, err = Select("", home)
+	if err != nil || got != env {
+		t.Fatalf("environment selection: got %q, %v", got, err)
+	}
+	os.Unsetenv(EnvVar)
+	got, err = Select("", home)
+	want := filepath.Join(home, ".config", "aweb-standing", "wake")
+	if err != nil || got != want {
+		t.Fatalf("default selection: got %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestSelectNeverReadsTheFrozenBrokersEnvironment(t *testing.T) {
+	home := canonicalTempDir(t)
+	t.Setenv("AW_WAKE_STATE_DIR", filepath.Join(home, "frozen-store"))
+	os.Unsetenv(EnvVar)
+	got, err := Select("", home)
+	want := filepath.Join(home, ".config", "aweb-standing", "wake")
+	if err != nil || got != want {
+		t.Fatalf("got %q, %v; want the fixed standing default %q", got, err, want)
+	}
+}
+
+func TestSelectRefusesRelativeAndUncleanPaths(t *testing.T) {
+	home := canonicalTempDir(t)
+	sep := string(filepath.Separator)
+	for _, path := range []string{"relative/store", home + sep + "a" + sep + ".." + sep + "store", home + sep + "." + sep + "store", home + sep + sep + "store"} {
+		if _, err := Select(path, home); err == nil {
+			t.Fatalf("Select(%q) accepted an unusable path", path)
+		}
+	}
+}
+
+func TestSelectRefusesTheFrozenDefaultEvenWhenItDoesNotExist(t *testing.T) {
+	home := canonicalTempDir(t)
+	frozen := filepath.Join(home, ".config", "aw", "wake")
+	if _, err := os.Stat(frozen); !os.IsNotExist(err) {
+		t.Fatalf("fixture: %s must not exist yet", frozen)
+	}
+	_, err := Select(frozen, home)
+	wantRefusal(t, err, CodeNotStanding)
+	t.Setenv(EnvVar, frozen)
+	_, err = Select("", home)
+	wantRefusal(t, err, CodeNotStanding)
+}
+
+func TestSelectRefusesTheFrozenDefaultThroughASymlinkedAncestor(t *testing.T) {
+	home := canonicalTempDir(t)
+	if err := os.MkdirAll(filepath.Join(home, ".config", "aw"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(home, "alias")
+	if err := os.Symlink(filepath.Join(home, ".config", "aw"), alias); err != nil {
+		t.Fatal(err)
+	}
+	// alias/wake names ~/.config/aw/wake, which does not exist yet.
+	_, err := Select(filepath.Join(alias, "wake"), home)
+	wantRefusal(t, err, CodeNotStanding)
+}
+
+func TestSelectRefusesAStageEvenWithAValidMarker(t *testing.T) {
+	home := canonicalTempDir(t)
+	stage := filepath.Join(home, ".wake.standing-init-0123456789abcdef")
+	if err := os.Mkdir(stage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeMarker(stage); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Select(stage, home)
+	wantRefusal(t, err, CodeNotStanding)
+	t.Setenv(EnvVar, stage)
+	_, err = Select("", home)
+	wantRefusal(t, err, CodeNotStanding)
+	link := filepath.Join(home, "store-link")
+	if err := os.Symlink(stage, link); err != nil {
+		t.Fatal(err)
+	}
+	os.Unsetenv(EnvVar)
+	_, err = Select(link, home)
+	wantRefusal(t, err, CodeNotStanding)
+}
+
+func TestOpenReportsAMissingStoreWithoutCreatingIt(t *testing.T) {
+	path := filepath.Join(canonicalTempDir(t), "store")
+	exists, err := Open(path)
+	if err != nil || exists {
+		t.Fatalf("Open on a missing store: exists=%v err=%v", exists, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("Open created the store: %v", err)
+	}
+}
+
+func TestOpenRefusesAnExistingUnmarkedDirectory(t *testing.T) {
+	for _, name := range []string{"empty", "frozen-like"} {
+		path := filepath.Join(canonicalTempDir(t), name)
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if name == "frozen-like" {
+			if err := os.WriteFile(filepath.Join(path, "status.json"), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err := Open(path)
+		wantRefusal(t, err, CodeNotStanding)
+	}
+}
+
+func TestInitializePublishesAMarkedStore(t *testing.T) {
+	path := filepath.Join(canonicalTempDir(t), "nested", "store")
+	if err := Initialize(path); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	exists, err := Open(path)
+	if err != nil || !exists {
+		t.Fatalf("Open after Initialize: exists=%v err=%v", exists, err)
+	}
+	leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".store.standing-init-*"))
+	if len(leftovers) != 0 {
+		t.Fatalf("Initialize left its stage behind: %v", leftovers)
+	}
+	// An existing standing store is opened again, not replaced.
+	if err := Initialize(path); err != nil {
+		t.Fatalf("Initialize on an existing store: %v", err)
+	}
+}
+
+func TestInitializeRefusesAPreExistingUnmarkedDirectory(t *testing.T) {
+	path := filepath.Join(canonicalTempDir(t), "store")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, Initialize(path), CodeNotStanding)
+	if _, err := os.Stat(filepath.Join(path, MarkerFile)); !os.IsNotExist(err) {
+		t.Fatal("Initialize blessed an unmarked directory")
+	}
+}
+
+func TestInitializeNeverReplacesADestinationThatAppearsBeforePublication(t *testing.T) {
+	path := filepath.Join(canonicalTempDir(t), "store")
+	t.Cleanup(func() { beforePublish = nil })
+	beforePublish = func(stage, dest string) {
+		// An empty directory appears at the destination after the first check.
+		if err := os.Mkdir(dest, 0o700); err != nil {
+			t.Errorf("fixture mkdir: %v", err)
+		}
+	}
+	wantRefusal(t, Initialize(path), CodeNotStanding)
+	names, err := os.ReadDir(path)
+	if err != nil || len(names) != 0 {
+		t.Fatalf("the late destination was replaced or written: %v %v", names, err)
+	}
+	leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".store.standing-init-*"))
+	if len(leftovers) != 0 {
+		t.Fatalf("the losing attempt left its own stage: %v", leftovers)
+	}
+}
+
+func TestInitializeRefusesWithoutANoReplaceRename(t *testing.T) {
+	path := filepath.Join(canonicalTempDir(t), "store")
+	saved := noReplaceRename
+	t.Cleanup(func() { noReplaceRename = saved })
+	noReplaceRename = func(oldpath, newpath string) error { return errNoReplaceUnsupported }
+	wantRefusal(t, Initialize(path), CodeInitUnsupported)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("a store was published without a no-replace rename: %v", err)
+	}
+}
+
+func TestInitializeLeavesAStoppedAttemptsStageInert(t *testing.T) {
+	parent := canonicalTempDir(t)
+	path := filepath.Join(parent, "store")
+	// Both kill points: a stage without its marker, and one with it.
+	bare := filepath.Join(parent, ".store.standing-init-aaaaaaaaaaaaaaaa")
+	marked := filepath.Join(parent, ".store.standing-init-bbbbbbbbbbbbbbbb")
+	for _, stage := range []string{bare, marked} {
+		if err := os.Mkdir(stage, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeMarker(marked); err != nil {
+		t.Fatal(err)
+	}
+	if err := Initialize(path); err != nil {
+		t.Fatalf("Initialize after stopped attempts: %v", err)
+	}
+	for _, stage := range []string{bare, marked} {
+		if _, err := os.Stat(stage); err != nil {
+			t.Fatalf("another attempt's stage %s was touched: %v", stage, err)
+		}
+	}
+	exists, err := Open(path)
+	if err != nil || !exists {
+		t.Fatalf("the retry did not publish its own store: exists=%v err=%v", exists, err)
+	}
+}
+
+func TestInitializePausedAfterStagingLosesToAConcurrentRegister(t *testing.T) {
+	path := filepath.Join(canonicalTempDir(t), "store")
+	release := make(chan struct{})
+	paused := make(chan string, 1)
+	t.Cleanup(func() { afterStage = nil })
+	var once sync.Once
+	afterStage = func(stage string) {
+		once.Do(func() {
+			paused <- stage
+			<-release
+		})
+	}
+	first := make(chan error, 1)
+	go func() { first <- Initialize(path) }()
+	stage := <-paused
+	afterStage = nil
+	// A second register completes while the first is paused right after mkdir.
+	if err := Initialize(path); err != nil {
+		t.Fatalf("the concurrent register: %v", err)
+	}
+	if _, err := os.Stat(stage); err != nil {
+		t.Fatalf("the paused attempt's live stage was touched: %v", err)
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatalf("the paused register after losing the rename: %v", err)
+	}
+	if _, err := os.Stat(stage); !os.IsNotExist(err) {
+		t.Fatalf("the losing attempt kept its own stage: %v", err)
+	}
+	exists, err := Open(path)
+	if err != nil || !exists {
+		t.Fatalf("the published store: exists=%v err=%v", exists, err)
+	}
+}
+
+func TestStageNamesUseTheStorePathsLeaf(t *testing.T) {
+	if !strings.HasPrefix(stageName("wake"), ".wake.standing-init-") {
+		t.Fatalf("stage name %q", stageName("wake"))
+	}
+	if !isStageName(stageName("wake")) || isStageName("wake") {
+		t.Fatal("isStageName does not recognise exactly the stage pattern")
+	}
+}

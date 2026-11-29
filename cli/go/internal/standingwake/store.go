@@ -1,0 +1,264 @@
+// Package standingwake selects, checks and initializes the clean client's
+// wake broker store. The frozen aw broker's store is never read or written:
+// a standing store is a directory that holds this package's marker, published
+// whole by a no-replace rename, and nothing else is accepted (B9 §2.7; the
+// adyx.25 step 0 proposal, §4.2).
+package standingwake
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+const (
+	// EnvVar selects the store when no --state-dir is given.
+	EnvVar = "AWEB_STANDING_WAKE_STATE_DIR"
+	// MarkerFile identifies a standing store. It is written in the stage
+	// before the stage is published.
+	MarkerFile = "standing-wake-store.json"
+
+	// CodeNotStanding refuses a selection that is not a standing store.
+	CodeNotStanding = "wake_store_not_standing"
+	// CodeInitUnsupported refuses to initialize where no no-replace rename
+	// exists.
+	CodeInitUnsupported = "wake_store_init_unsupported"
+
+	markerType     = "aweb-standing-wake-store"
+	markerVersion  = 1
+	maxMarkerBytes = 1024
+	stageInfix     = ".standing-init-"
+)
+
+// defaultRel is the fixed default under the user's home. It is never derived
+// from the executable's name, so a clean client renamed aw still never
+// selects the frozen broker's store.
+var defaultRel = filepath.Join(".config", "aweb-standing", "wake")
+
+// frozenRel is the frozen aw broker's default store. It is refused even
+// before the frozen client first creates it.
+var frozenRel = filepath.Join(".config", "aw", "wake")
+
+var stagePattern = regexp.MustCompile(`^\..+` + regexp.QuoteMeta(stageInfix) + `[0-9a-f]{16}$`)
+
+// Refusal is a typed refusal of a store selection or initialization.
+type Refusal struct {
+	Code   string
+	Path   string
+	Detail string
+}
+
+func (r *Refusal) Error() string {
+	return fmt.Sprintf("%s: %s: %s", r.Code, filepath.ToSlash(r.Path), r.Detail)
+}
+
+type marker struct {
+	Type    string `json:"type"`
+	Version int    `json:"version"`
+}
+
+// Test hooks: afterStage runs after the stage directory is created, and
+// beforePublish runs after its marker is written, before the rename.
+var (
+	afterStage    func(stage string)
+	beforePublish func(stage, dest string)
+)
+
+// Select returns the store path: the flag when it is non-empty, then EnvVar
+// when it is set, then the fixed default under userHome. AW_WAKE_STATE_DIR
+// and the frozen default are never selected. A selection must be an absolute
+// clean path, and is refused when it resolves to the frozen default or to a
+// stage, whether or not it exists.
+func Select(flag, userHome string) (string, error) {
+	path, source := flag, "--state-dir"
+	if path == "" {
+		if value, ok := os.LookupEnv(EnvVar); ok {
+			path, source = value, EnvVar
+		} else {
+			path, source = filepath.Join(userHome, defaultRel), "the default store"
+		}
+	}
+	if strings.TrimSpace(path) == "" {
+		return "", fmt.Errorf("%s is empty", source)
+	}
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%s must be an absolute path", source)
+	}
+	if trimmed := strings.TrimRight(path, string(filepath.Separator)); trimmed != "" {
+		path = trimmed
+	}
+	if path != filepath.Clean(path) {
+		return "", fmt.Errorf("%s %q must be a clean path, without . or .. components", source, path)
+	}
+	resolved, err := resolveExisting(path)
+	if err != nil {
+		return "", err
+	}
+	frozen, err := resolveExisting(filepath.Join(userHome, frozenRel))
+	if err != nil {
+		return "", err
+	}
+	if resolved == frozen {
+		return "", &Refusal{Code: CodeNotStanding, Path: path, Detail: "it names the frozen aw broker's store"}
+	}
+	if isStageName(filepath.Base(resolved)) {
+		return "", &Refusal{Code: CodeNotStanding, Path: path, Detail: "it names an initialization stage, which is never a store"}
+	}
+	return path, nil
+}
+
+// Open checks an existing store. A missing store is reported, not created.
+// An existing directory without a valid marker is refused, never blessed.
+func Open(path string) (bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() {
+		return false, &Refusal{Code: CodeNotStanding, Path: path, Detail: "it is not a directory"}
+	}
+	if !hasValidMarker(path) {
+		return false, &Refusal{Code: CodeNotStanding, Path: path, Detail: "it holds no standing store marker"}
+	}
+	return true, nil
+}
+
+// Initialize opens the store, or publishes a fresh one. Only wake register
+// calls it. The store is built in this attempt's own private stage beside
+// the destination and published by a no-replace rename, so the destination
+// never appears without its marker. A failed or losing attempt removes only
+// its own stage, then checks the destination again. A stage left by a
+// stopped attempt is inert: never read, published or removed here.
+func Initialize(path string) error {
+	if exists, err := Open(path); err != nil || exists {
+		return err
+	}
+	parent := filepath.Dir(path)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return err
+	}
+	stage := filepath.Join(parent, stageName(filepath.Base(path)))
+	if err := os.Mkdir(stage, 0o700); err != nil {
+		return err
+	}
+	if hook := afterStage; hook != nil {
+		hook(stage)
+	}
+	if err := writeMarker(stage); err != nil {
+		_ = os.RemoveAll(stage)
+		return err
+	}
+	if hook := beforePublish; hook != nil {
+		hook(stage, path)
+	}
+	err := noReplaceRename(stage, path)
+	if err == nil {
+		return syncDir(parent)
+	}
+	_ = os.RemoveAll(stage)
+	if errors.Is(err, errNoReplaceUnsupported) {
+		return &Refusal{Code: CodeInitUnsupported, Path: path, Detail: "this platform or filesystem has no no-replace rename"}
+	}
+	if !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	// Another register published first, or something else appeared.
+	exists, openErr := Open(path)
+	if openErr != nil {
+		return openErr
+	}
+	if !exists {
+		return fmt.Errorf("store %s vanished after a refused publication", filepath.ToSlash(path))
+	}
+	return nil
+}
+
+func stageName(leaf string) string {
+	var random [8]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		panic(err)
+	}
+	return "." + leaf + stageInfix + hex.EncodeToString(random[:])
+}
+
+func isStageName(name string) bool {
+	return stagePattern.MatchString(name)
+}
+
+// resolveExisting follows symlinks in the longest existing prefix of path and
+// appends the rest, so a selection naming a store that does not exist yet
+// still compares by what it would name.
+func resolveExisting(path string) (string, error) {
+	existing, rest := path, ""
+	for {
+		resolved, err := filepath.EvalSymlinks(existing)
+		if err == nil {
+			return filepath.Join(resolved, rest), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			return path, nil
+		}
+		rest = filepath.Join(filepath.Base(existing), rest)
+		existing = parent
+	}
+}
+
+func writeMarker(dir string) error {
+	data, err := json.Marshal(marker{Type: markerType, Version: markerVersion})
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, MarkerFile), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return syncDir(dir)
+}
+
+func hasValidMarker(dir string) bool {
+	path := filepath.Join(dir, MarkerFile)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxMarkerBytes {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxMarkerBytes+1))
+	if err != nil || len(data) > maxMarkerBytes {
+		return false
+	}
+	var m marker
+	if err := json.Unmarshal(data, &m); err != nil {
+		return false
+	}
+	return m.Type == markerType && m.Version == markerVersion
+}
