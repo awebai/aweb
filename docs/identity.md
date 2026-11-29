@@ -330,7 +330,8 @@ For a new local agent, `--join-from` completes the existing parent
 request/approve/import exchange when a hosted invite names the selected
 self-custodial source as its ID parent. The source may be a workspace directory
 or an explicit identity home; its verified ancestry is installed in the child
-before connection. A chainless source retains the ordinary unknown ancestry.
+before connection. A chainless source retains the ordinary unknown ancestry; a hosted service
+then refuses the chainless child's admission (`member_chain_required`).
 Hosted invite acceptance on another machine uses the printed parent exchange
 before retrying the same invite.
 A global acceptor with its own current valid chain joins by membership only,
@@ -713,7 +714,13 @@ in-process Python value, never a header, request body or certificate field.
 Hosts must not construct it from claims or rewrite verification flags. The OSS
 request verifier returns it as the internal `cert_info["identity_binding"]`
 result, and `/v1/connect` obtains that result through its own fresh verification.
-Claimless local connects need no observation.
+Claimless local connects need no binding observation. Every member creation,
+and every acceptance of a changed certificate or team key, also needs the
+shared verifier's exact-subject chain observation under the service's
+member-admission policy: a hosted (library-mode) service requires a verified
+agent chain for every team, and a standalone server exempts only teams in the
+reserved namespace `local`
+([id-certificates.md, Member admission](id-certificates.md#member-admission-new-product-service)).
 Identity-only and grant authentication apply the same check to their identity
 or grant subject; a grant session key does not become the subject's root key.
 

@@ -1007,6 +1007,49 @@ information; human_name stays display-only. Routing changes must preserve the
 released legacy-human journeys without treating their labels as chain-backed
 authority. This does not convert existing member_person booleans into IDs.
 
+### Member admission (new-product service)
+
+Admission is not a request. The disposition table above governs a member's
+ordinary requests; it does not decide who becomes a member. The aweb server
+fixes a member-admission policy when it is constructed (`aweb.api.create_app`,
+`aweb.member_admission`):
+
+- **CREATOR_CHAIN**: always the policy of a library-mode (hosted) service,
+  including every `aweb.embedding.embedded_aweb` mount, for every team. No
+  argument selects anything else there.
+- **IMPLICIT_LOCAL**: the default of a standalone server. It is CREATOR_CHAIN
+  except for teams in the exact reserved namespace `local`, which keep genuine
+  implicit local onboarding (`aw init --new-team` against a localhost
+  registry) chainless.
+
+Under the policy, these member writes need the shared verifier's result for
+the exact member (its did_key and did_aw) to be `identity_valid=true` with
+kind agent (`no_human` or `nearest_human`). A verified person keeps its own
+eligibility checks (`for_human`, personhood) unchanged.
+
+- creating a member (`POST /v1/connect`, and `connect_agent` with a generation
+  or controller-import proof);
+- accepting a changed certificate or team key for an existing member, on
+  connect or on any certificate-authenticated request.
+
+An unchanged reconnect or request (the same key, with the certificate and team
+key the member already holds) keeps the ordinary disposition above. The check
+runs inside the writer's transaction after its last lock wait, and rechecks
+the evidence's elapsed age (source age plus time held) against the 60-second
+bound, so evidence that aged out during a wait is unavailable. A direct
+writer call defaults to CREATOR_CHAIN.
+
+| Verifier result for the member | Member write |
+|---|---|
+| nearest_human or no_human, kind agent | admit |
+| verified person | admit, subject to the person's own checks |
+| unknown / legacy_no_chain or unregistered_identity | refuse 403 `member_chain_required` (terminal) |
+| any other invalid result, or a chain for another subject | refuse 403 with the verifier's reason (terminal) |
+| unavailable, evidence aged out, or fallback evidence | refuse 503 `member_chain_unavailable` (retry) |
+
+A refusal writes no team, member or workspace row and leaves an existing
+member's accepted certificate unchanged.
+
 ## 6. Invitations, adoption and migration
 
 ### Creator and membership
