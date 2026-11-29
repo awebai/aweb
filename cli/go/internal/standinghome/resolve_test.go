@@ -134,15 +134,15 @@ func TestResolveRefusesHomesThatAreNotStanding(t *testing.T) {
 	}
 
 	linkedEntry := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "linked-entry"))
-	if err := os.Symlink(filepath.Join(linkTarget, "signing.key"), filepath.Join(linkedEntry, "chain.json")); err != nil {
+	if err := os.Symlink(filepath.Join(linkTarget, "signing.key"), filepath.Join(linkedEntry, "id-chain.json")); err != nil {
 		t.Fatal(err)
 	}
 
 	linkedNested := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "linked-nested"))
-	if err := os.Mkdir(filepath.Join(linkedNested, "issuance"), 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(linkedNested, "id-issuance"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(linkTarget, "identity.yaml"), filepath.Join(linkedNested, "issuance", "entry.json")); err != nil {
+	if err := os.Symlink(filepath.Join(linkTarget, "identity.yaml"), filepath.Join(linkedNested, "id-issuance", "entry.json")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -254,5 +254,29 @@ func TestResolveKeepsARecognizedCreateAttempt(t *testing.T) {
 	}
 	if got.State != StateStanding || got.Root != root {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestResolveAcceptsEveryLayoutEntry(t *testing.T) {
+	isolate(t)
+	root := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "full"))
+	for _, name := range []string{CreateAttemptFile, "signing.ed25519", "identity.json", "id-chain.json"} {
+		writeFile(t, filepath.Join(root, name), "{}")
+	}
+	for _, dir := range []string{"requests", "invitations", "id-issuance"} {
+		writeFile(t, filepath.Join(root, dir, "entry.json"), "{}")
+	}
+	got, err := Resolve(canonicalTempDir(t), root)
+	if err != nil || got.State != StateStanding {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	for _, name := range []string{"received", "chain.json", "home.lock", "issuance"} {
+		extra := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "extra"))
+		writeFile(t, filepath.Join(extra, name), "{}")
+		_, err := Resolve(canonicalTempDir(t), extra)
+		var refusal *NotStandingError
+		if !errors.As(err, &refusal) || refusal.Reason != ReasonMixed {
+			t.Fatalf("%s: want mixed refusal, got %v", name, err)
+		}
 	}
 }

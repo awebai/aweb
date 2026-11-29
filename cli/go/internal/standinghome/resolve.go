@@ -30,23 +30,21 @@ const (
 	markerVersion = 1
 )
 
-// entries are the only names a standing home holds. Anything else makes the
-// home mixed or unrecognized.
+// entries are the only names a standing home holds (B9 §3.1). Anything else
+// makes the home mixed.
 var entries = map[string]bool{
 	MarkerFile:        true,
 	CreateAttemptFile: true,
 	"signing.ed25519": true,
 	"identity.json":   true,
-	"chain.json":      true,
-	"invitations":     true,
+	"id-chain.json":   true,
 	"requests":        true,
-	"received":        true,
-	"issuance":        true,
-	"home.lock":       true,
+	"invitations":     true,
+	"id-issuance":     true,
 }
 
 // frozenNames identify an aw home; they only refine the refusal's reason.
-var frozenNames = []string{"signing.key", "identity.yaml", "workspace.yaml", "teams.yaml", "id-chain.json"}
+var frozenNames = []string{"signing.key", "identity.yaml", "workspace.yaml", "teams.yaml"}
 
 type Source string
 
