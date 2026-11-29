@@ -6,6 +6,8 @@ membership evidence remains a failure, never an offline observation.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 import logging
@@ -61,6 +63,23 @@ class NativeMaintenanceError(RuntimeError):
         )
 
 
+@asynccontextmanager
+async def maintenance_stage_ownership(db, *, name: str) -> AsyncIterator[bool]:
+    """Yield whether this process holds the stage for the whole body.
+
+    A transaction-scoped advisory lock in the deployment's database: Postgres
+    releases it when the body ends, when it is canceled and when the connection
+    is lost, and it stays correct behind a transaction pooler. The transaction
+    writes nothing; it holds one pool connection while the body runs.
+    """
+    async with db.transaction() as tx:
+        owned = await tx.fetch_value(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))",
+            f"aweb.maintenance.{name}",
+        )
+        yield owned is True
+
+
 # A claim covers most of an interval, not all of it: a fixed-rate host's next
 # on-time tick, which can land a little before a full interval has passed on
 # the database clock, still finds it passed. Processes still run the stage at
@@ -105,8 +124,9 @@ async def run_native_maintenance(
     never selects a shadow client, skips authority checks or publishes offline.
     Hosts invoke this at their existing outbox_recovery interval and pass it as
     interval_seconds; NATIVE-owned resources use the same function. Presence is
-    reconciled by one process of the deployment per interval: the others report
-    presence as None. No connections are constructed or closed.
+    reconciled by one process of the deployment per interval, and never by two at
+    once: the others report presence as None. No connections are constructed or
+    closed.
     """
     failures = []
     completed = set()
@@ -128,14 +148,16 @@ async def run_native_maintenance(
     try:
         if registry_client is None:
             raise RegistryClientUnavailable()
-        if await claim_maintenance_interval(
-            db_infra.get_manager("aweb"),
-            name=NativeMaintenanceStage.PRESENCE_RECONCILIATION.value,
-            seconds=interval_seconds * _INTERVAL_CLAIM_FRACTION,
-        ):
-            presence = await reconcile_presence(
-                db_infra, redis, registry_client=registry_client
-            )
+        db = db_infra.get_manager("aweb")
+        stage = NativeMaintenanceStage.PRESENCE_RECONCILIATION.value
+        # Ownership keeps a slow sweep exclusive; the claim keeps the cadence.
+        async with maintenance_stage_ownership(db, name=stage) as owned:
+            if owned and await claim_maintenance_interval(
+                db, name=stage, seconds=interval_seconds * _INTERVAL_CLAIM_FRACTION
+            ):
+                presence = await reconcile_presence(
+                    db_infra, redis, registry_client=registry_client
+                )
         completed.add(NativeMaintenanceStage.PRESENCE_RECONCILIATION)
     except Exception as exc:
         logger.exception("Native maintenance presence reconciliation failed")
