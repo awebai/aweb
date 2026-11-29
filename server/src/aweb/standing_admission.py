@@ -279,32 +279,45 @@ async def admit_member_standing(
 _TIME_ERROR = 5
 
 
-def kernel_clock_synchronized() -> bool | None:
+class KernelClockSync:
     """The kernel's NTP synchronization state: True, False, or None if unknown.
 
     On Linux, adjtimex() with no modes returns TIME_ERROR while the clock is
-    not synchronized. Elsewhere the state is unknown, which is unqualified.
+    not synchronized. The libc handle is resolved once, here, so a read on
+    the request path does only the clock check. Elsewhere the state is
+    unknown, which is unqualified.
     """
-    if sys.platform != "linux":
-        return None
-    try:
-        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+
+    def __init__(self) -> None:
+        self._adjtimex = None
+        if sys.platform == "linux":
+            try:
+                libc = ctypes.CDLL(
+                    ctypes.util.find_library("c") or "libc.so.6", use_errno=True
+                )
+                self._adjtimex = libc.adjtimex
+            except (OSError, AttributeError):
+                self._adjtimex = None
+
+    def __call__(self) -> bool | None:
+        if self._adjtimex is None:
+            return None
         timex = ctypes.create_string_buffer(512)
-        state = libc.adjtimex(ctypes.byref(timex))
-    except (OSError, AttributeError):
-        return None
-    if state < 0:
-        return None
-    return state != _TIME_ERROR
+        state = self._adjtimex(ctypes.byref(timex))
+        if state < 0:
+            return None
+        return state != _TIME_ERROR
 
 
 class QualifiedClock:
     """The verifier's UTC time, or None when it cannot be shown sound.
 
-    Fails closed on known synchronization loss (or an unknown sync state)
-    and on a clock step: a change in wall time that the monotonic clock does
-    not show. A step refuses that read and starts a new baseline. The
-    deployment still qualifies the clock against the issuer's UTC.
+    A known synchronization loss, an unknown sync state, or a step (wall time
+    moving apart from the monotonic clock beyond the tolerance) is a fault.
+    A fault stays in effect until the deployment's qualification reports a
+    requalification after it (``qualified_since`` returns the monotonic time
+    of the latest one); steady reads alone establish no UTC error bound.
+    Without a qualification source a fault holds until restart.
     """
 
     def __init__(
@@ -312,27 +325,43 @@ class QualifiedClock:
         *,
         wall: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
-        synchronized: Callable[[], bool | None] = kernel_clock_synchronized,
+        synchronized: Callable[[], bool | None] | None = None,
+        qualified_since: Callable[[], float | None] = lambda: None,
         step_tolerance: float = 0.5,
     ) -> None:
         self._wall = wall
         self._monotonic = monotonic
-        self._synchronized = synchronized
+        self._synchronized = (
+            synchronized if synchronized is not None else KernelClockSync()
+        )
+        self._qualified_since = qualified_since
         self._step_tolerance = step_tolerance
         self._lock = threading.Lock()
         self._baseline: float | None = None
+        self._fault_at: float | None = None
 
     def __call__(self) -> datetime | None:
-        if self._synchronized() is not True:
-            return None
+        synchronized = self._synchronized()
         wall, monotonic = self._wall(), self._monotonic()
+        offset = wall - monotonic
         with self._lock:
-            baseline, self._baseline = self._baseline, wall - monotonic
-        if (
-            baseline is not None
-            and abs((wall - monotonic) - baseline) > self._step_tolerance
-        ):
-            return None
+            if synchronized is not True:
+                self._fault_at = monotonic
+                return None
+            if (
+                self._fault_at is None
+                and self._baseline is not None
+                and abs(offset - self._baseline) > self._step_tolerance
+            ):
+                self._fault_at = monotonic
+            if self._fault_at is not None:
+                qualified = self._qualified_since()
+                if qualified is None or qualified < self._fault_at:
+                    return None
+                self._fault_at = None
+                self._baseline = offset
+            if self._baseline is None:
+                self._baseline = offset
         return datetime.fromtimestamp(wall, timezone.utc)
 
 

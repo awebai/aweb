@@ -475,3 +475,15 @@ async def test_a_configured_origin_pin_reaches_the_production_follower(monkeypat
         assert follower.registry_key == bytes(key.verify_key)
     finally:
         await feeds.aclose()
+
+
+def test_the_kernel_sync_probe_answers_on_linux_and_is_unknown_elsewhere():
+    import sys
+
+    from aweb.standing_admission import KernelClockSync
+
+    state = KernelClockSync()()
+    if sys.platform == "linux":
+        assert state in (True, False)
+    else:
+        assert state is None
