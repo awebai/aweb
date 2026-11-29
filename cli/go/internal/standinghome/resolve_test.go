@@ -1,0 +1,258 @@
+package standinghome
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// canonicalTempDir resolves the platform's ambient temp symlinks (macOS
+// /var -> /private/var) so expected roots compare with resolved ones.
+func canonicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func makeStandingHome(t *testing.T, root string) string {
+	t.Helper()
+	if err := WriteMarker(root); err != nil {
+		t.Fatalf("write marker: %v", err)
+	}
+	return root
+}
+
+func makeFrozenHome(t *testing.T, root string) string {
+	t.Helper()
+	writeFile(t, filepath.Join(root, "signing.key"), "frozen key")
+	writeFile(t, filepath.Join(root, "identity.yaml"), "did: did:key:z6Mk\n")
+	return root
+}
+
+// isolate clears both selectors so a test sees only what it sets.
+func isolate(t *testing.T) {
+	t.Helper()
+	t.Setenv(EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+}
+
+func TestResolvePrecedence(t *testing.T) {
+	isolate(t)
+	work := canonicalTempDir(t)
+	flagHome := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "flag-home"))
+	envHome := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "env-home"))
+	defaultHome := makeStandingHome(t, filepath.Join(work, DefaultDirName))
+
+	t.Setenv(EnvVar, envHome)
+	got, err := Resolve(work, flagHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Root != flagHome || got.Source != SourceFlag || got.State != StateStanding {
+		t.Fatalf("flag: got %+v", got)
+	}
+
+	got, err = Resolve(work, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Root != envHome || got.Source != SourceEnvironment || got.State != StateStanding {
+		t.Fatalf("environment: got %+v", got)
+	}
+
+	t.Setenv(EnvVar, "")
+	got, err = Resolve(work, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Root != defaultHome || got.Source != SourceDefault || got.State != StateStanding {
+		t.Fatalf("default: got %+v", got)
+	}
+}
+
+func TestResolveIgnoresInheritedFrozenSelectors(t *testing.T) {
+	isolate(t)
+	work := canonicalTempDir(t)
+	makeFrozenHome(t, filepath.Join(work, ".aw"))
+	inherited := makeFrozenHome(t, filepath.Join(canonicalTempDir(t), "inherited"))
+	t.Setenv("AWEB_IDENTITY_HOME", inherited)
+
+	got, err := Resolve(work, "")
+	if err != nil {
+		t.Fatalf("an inherited frozen selector must be ignored: %v", err)
+	}
+	want := filepath.Join(work, DefaultDirName)
+	if got.Root != want || got.Source != SourceDefault || got.State != StateFresh {
+		t.Fatalf("got %+v, want fresh default %s", got, want)
+	}
+}
+
+func TestResolveFreshHomes(t *testing.T) {
+	isolate(t)
+	work := canonicalTempDir(t)
+	absent := filepath.Join(canonicalTempDir(t), "absent")
+	empty := filepath.Join(canonicalTempDir(t), "empty")
+	if err := os.Mkdir(empty, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{absent, empty} {
+		got, err := Resolve(work, root)
+		if err != nil {
+			t.Fatalf("%s: %v", root, err)
+		}
+		if got.Root != root || got.State != StateFresh {
+			t.Fatalf("%s: got %+v", root, got)
+		}
+	}
+}
+
+func TestResolveRefusesHomesThatAreNotStanding(t *testing.T) {
+	isolate(t)
+	frozen := makeFrozenHome(t, filepath.Join(canonicalTempDir(t), "frozen"))
+
+	mixed := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "mixed"))
+	writeFile(t, filepath.Join(mixed, "signing.key"), "frozen key")
+
+	linkTarget := makeFrozenHome(t, filepath.Join(canonicalTempDir(t), "link-target"))
+	linkedHome := filepath.Join(canonicalTempDir(t), "linked-home")
+	if err := os.Symlink(linkTarget, linkedHome); err != nil {
+		t.Fatal(err)
+	}
+
+	linkedEntry := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "linked-entry"))
+	if err := os.Symlink(filepath.Join(linkTarget, "signing.key"), filepath.Join(linkedEntry, "chain.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	linkedNested := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "linked-nested"))
+	if err := os.Mkdir(filepath.Join(linkedNested, "issuance"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(linkTarget, "identity.yaml"), filepath.Join(linkedNested, "issuance", "entry.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	unrecognized := filepath.Join(canonicalTempDir(t), "unrecognized")
+	writeFile(t, filepath.Join(unrecognized, "notes.txt"), "partial")
+
+	malformed := filepath.Join(canonicalTempDir(t), "malformed")
+	writeFile(t, filepath.Join(malformed, MarkerFile), `{"type":"aweb-standing-home","version":2}`)
+
+	for _, tc := range []struct {
+		name   string
+		root   string
+		reason Reason
+	}{
+		{"frozen", frozen, ReasonFrozen},
+		{"mixed", mixed, ReasonMixed},
+		{"linked home", linkedHome, ReasonLinked},
+		{"linked entry", linkedEntry, ReasonLinked},
+		{"linked nested entry", linkedNested, ReasonLinked},
+		{"unrecognized partial", unrecognized, ReasonUnrecognized},
+		{"malformed marker", malformed, ReasonUnrecognized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, selector := range []string{"flag", "environment", "default"} {
+				work := canonicalTempDir(t)
+				explicit := ""
+				t.Setenv(EnvVar, "")
+				switch selector {
+				case "flag":
+					explicit = tc.root
+				case "environment":
+					t.Setenv(EnvVar, tc.root)
+				case "default":
+					if err := os.Symlink(tc.root, filepath.Join(work, DefaultDirName)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				_, err := Resolve(work, explicit)
+				var refusal *NotStandingError
+				if !errors.As(err, &refusal) {
+					t.Fatalf("%s: want NotStandingError, got %v", selector, err)
+				}
+				wantReason := tc.reason
+				if selector == "default" {
+					// The default path is itself a link to the home under test.
+					wantReason = ReasonLinked
+				}
+				if refusal.Reason != wantReason {
+					t.Fatalf("%s: reason %q, want %q", selector, refusal.Reason, wantReason)
+				}
+				if refusal.Code() != "identity_home_not_standing" {
+					t.Fatalf("%s: code %q", selector, refusal.Code())
+				}
+			}
+		})
+	}
+}
+
+func TestResolveRefusesFrozenDefaultInPlace(t *testing.T) {
+	isolate(t)
+	work := canonicalTempDir(t)
+	makeFrozenHome(t, filepath.Join(work, DefaultDirName))
+	_, err := Resolve(work, "")
+	var refusal *NotStandingError
+	if !errors.As(err, &refusal) || refusal.Reason != ReasonFrozen {
+		t.Fatalf("want frozen refusal, got %v", err)
+	}
+}
+
+func TestResolveUnusableSelectionHasNoFallback(t *testing.T) {
+	isolate(t)
+	work := canonicalTempDir(t)
+	// A usable default exists, so any fallback would be visible.
+	makeStandingHome(t, filepath.Join(work, DefaultDirName))
+	regularFile := filepath.Join(canonicalTempDir(t), "file")
+	writeFile(t, regularFile, "not a directory")
+
+	for _, tc := range []struct {
+		name     string
+		explicit string
+		env      string
+	}{
+		{"relative flag", "relative/home", ""},
+		{"flag names a file", regularFile, ""},
+		{"relative environment", "", "relative/home"},
+		{"environment names a file", "", regularFile},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(EnvVar, tc.env)
+			got, err := Resolve(work, tc.explicit)
+			if err == nil {
+				t.Fatalf("want an error, got %+v", got)
+			}
+			var refusal *NotStandingError
+			if errors.As(err, &refusal) {
+				t.Fatalf("an unusable selection is a usage error, not %v", err)
+			}
+		})
+	}
+}
+
+func TestResolveKeepsARecognizedCreateAttempt(t *testing.T) {
+	isolate(t)
+	root := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "attempt"))
+	writeFile(t, filepath.Join(root, CreateAttemptFile), `{}`)
+	got, err := Resolve(canonicalTempDir(t), root)
+	if err != nil {
+		t.Fatalf("a standing create attempt must resolve for resumption: %v", err)
+	}
+	if got.State != StateStanding || got.Root != root {
+		t.Fatalf("got %+v", got)
+	}
+}
