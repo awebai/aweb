@@ -571,8 +571,10 @@ existing `awconfig` and `awid` record types are reused where they fit.
     `child invite --subject-id` sets it from the registry's current mapping.
   - `awid.ReceiveIDChildRequest` refuses a request whose `id` or
     `subject_key` differs from a set `subject`, and binds nothing.
-  - `approve` resolves the DID again and refuses with nothing signed if its
-    current key moved.
+  - `approve` rechecks the exact retained `{id, key}` tuple against the bound
+    request under the existing invitation lock. It then re-reads the selected
+    registry's current mapping for that DID, and refuses with nothing signed
+    if the key moved.
   - The field is absent on every invitation `aw` writes, so the released
     behaviour is unchanged. This is the one change to a shared type, and it
     is not wire.
