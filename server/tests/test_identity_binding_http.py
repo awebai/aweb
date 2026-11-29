@@ -15,7 +15,11 @@ from awid.did import stable_id_from_did_key
 from awid.registry import CachedRegistryClient
 from awid.signing import canonical_json_bytes, sign_message
 from awid.team_certificate import decode_team_certificate
+from nacl.signing import SigningKey
 from messaging_actor_support import (
+    admit_fixture_member,
+    answer_namespace_authority_from,
+    register_creator_chain,
     admit_messaging_actor,
     privacy_actor,
     register_messaging_team,
@@ -69,8 +73,14 @@ def certificate(env, actor, did_aw="", address=""):
     )
 
 
-async def register(env, registry, actor, name="bob"):
+async def register(env, registry, actor, name="bob", *, kind):
+    """Register the actor's DID and address; kind is its explicit creator chain,
+    as in admit_messaging_actor (AGENT registers the root-issued chain)."""
     identity = await registry.register_did(actor.did, actor.sk)
+    if kind is not IdentityKind.UNKNOWN:
+        await register_creator_chain(
+            env, kind=kind, stable_id=identity.did_aw, key=SigningKey(actor.sk)
+        )
     # Namespace/address provisioning is fixture data; all resolution and DID
     # registration/rotation run through the actual AWID HTTP service.
     namespace = await env.registry_db.fetch_one(
@@ -94,8 +104,8 @@ async def test_connect_refuses_inconsistent_identity_claims_without_writes(
 ):
     env = privacy_app
     bob, alice = env.actors["bob"], env.actors["alice"]
-    async with registry_listener(env) as (registry, _):
-        stable, address = await register(env, registry, alice)
+    async with registry_listener(env, answer_from=env.registry) as (registry, _):
+        stable, address = await register(env, registry, alice, kind=IdentityKind.AGENT)
         if claim == "other_address":
             stable = (await registry.register_did(bob.did, bob.sk)).did_aw
         before = await env.db.fetch_all(
@@ -120,8 +130,9 @@ async def test_connect_refuses_inconsistent_identity_claims_without_writes(
 async def test_verified_identity_connects_and_receives_mail(privacy_app):
     env = privacy_app
     bob, alice = env.actors["bob"], env.actors["alice"]
-    async with registry_listener(env) as (registry, _):
-        stable, address = await register(env, registry, bob)
+    async with registry_listener(env, answer_from=env.registry) as (registry, _):
+        await admit_fixture_member(env, alice, team_id=TEAM)
+        stable, address = await register(env, registry, bob, kind=IdentityKind.AGENT)
         bob.certificate = certificate(env, bob, stable, address)
         connected = await request(env, bob, "POST", "/v1/connect", {})
         assert connected.status_code == 200, connected.text
@@ -152,7 +163,7 @@ async def test_self_derived_identity_requires_definitive_registry_absence(privac
     env = privacy_app
     bob = env.actors["bob"]
     stable = stable_id_from_did_key(bob.did)
-    async with registry_listener(env):
+    async with registry_listener(env, answer_from=env.registry):
         bob.certificate = certificate(env, bob, stable)
         connected = await request(env, bob, "POST", "/v1/connect", {})
         assert connected.status_code == 200, connected.text
@@ -183,7 +194,7 @@ async def test_rotation_requires_current_key_and_preserves_multi_team_identity(
 ):
     env = privacy_app
     bob = env.actors["bob"]
-    async with registry_listener(env) as (registry, _):
+    async with registry_listener(env, answer_from=env.registry) as (registry, _):
         stable = (await registry.register_did(bob.did, bob.sk)).did_aw
         new_sk, _, new_did = _make_keypair()
         await registry.rotate_key(stable, new_did, bob.sk, new_sk)
@@ -198,6 +209,9 @@ async def test_rotation_requires_current_key_and_preserves_multi_team_identity(
         )
         assert refused.status_code == 403, refused.text
         bob.sk, bob.did = new_sk, new_did
+        await register_creator_chain(
+            env, kind=IdentityKind.AGENT, stable_id=stable, key=SigningKey(new_sk)
+        )
         bob.certificate = certificate(env, bob, stable)
         # A fresh current-key projection may join the same identity in each
         # team, while the old key projection cannot acquire current authority.
@@ -268,8 +282,8 @@ async def test_old_projections_require_verification_before_stable_resolution(
 
     env = privacy_app
     bob = env.actors["bob"]
-    async with registry_listener(env) as (registry, _):
-        stable, address = await register(env, registry, bob)
+    async with registry_listener(env, answer_from=env.registry) as (registry, _):
+        stable, address = await register(env, registry, bob, kind=IdentityKind.AGENT)
         await env.db.execute(
             "UPDATE {{tables.agents}} SET did_aw=$1,address=$2 WHERE agent_id=$3",
             stable,
@@ -343,7 +357,7 @@ async def test_old_projections_require_verification_before_stable_resolution(
 async def test_registry_outage_does_not_provision_or_use_self_derivation(privacy_app):
     env = privacy_app
     bob = env.actors["bob"]
-    async with registry_listener(env) as (_, origin):
+    async with registry_listener(env, answer_from=env.registry) as (_, origin):
         cached = CachedRegistryClient(origin, env.redis)
         await cached.get_team_public_key("example.test", TEAM.split(":")[0])
         await cached.get_team_revocations("example.test", TEAM.split(":")[0])
@@ -377,8 +391,9 @@ async def test_registry_outage_does_not_provision_or_use_self_derivation(privacy
 async def test_identity_and_grant_auth_recheck_the_subject_binding(privacy_app):
     env = privacy_app
     bob = env.actors["bob"]
-    async with registry_listener(env) as (registry, _):
-        stable, address = await register(env, registry, bob)
+    async with registry_listener(env, answer_from=env.registry) as (registry, _):
+        await admit_fixture_member(env, env.actors["alice"], team_id=TEAM)
+        stable, address = await register(env, registry, bob, kind=IdentityKind.AGENT)
         bob.certificate = certificate(env, bob, stable, address)
         connected = await request(env, bob, "POST", "/v1/connect", {})
         assert connected.status_code == 200, connected.text
@@ -460,8 +475,11 @@ async def test_observing_rotated_identity_excludes_prior_key_projections(privacy
 
     env = privacy_app
     bob = env.actors["bob"]
-    async with registry_listener(env) as (registry, _):
+    async with registry_listener(env, answer_from=env.registry) as (registry, _):
         stable = (await registry.register_did(bob.did, bob.sk)).did_aw
+        await register_creator_chain(
+            env, kind=IdentityKind.AGENT, stable_id=stable, key=SigningKey(bob.sk)
+        )
         bob.certificate = certificate(env, bob, stable)
         admitted = await request(env, bob, "POST", "/v1/connect", {})
         assert admitted.status_code == 200, admitted.text
@@ -500,8 +518,11 @@ async def test_cached_prior_key_cannot_change_routing_markers(privacy_app):
 
     env = privacy_app
     bob = env.actors["bob"]
-    async with registry_listener(env) as (registry, _):
+    async with registry_listener(env, answer_from=env.registry) as (registry, _):
         stable = (await registry.register_did(bob.did, bob.sk)).did_aw
+        await register_creator_chain(
+            env, kind=IdentityKind.AGENT, stable_id=stable, key=SigningKey(bob.sk)
+        )
         bob.certificate = certificate(env, bob, stable)
         assert (await request(env, bob, "POST", "/v1/connect", {})).status_code == 200
         old_cache = OrderedDict(env.app.state.identity_binding_cache)
@@ -553,8 +574,8 @@ async def test_operator_verification_restores_only_bound_projections(privacy_app
 
     env = privacy_app
     bob, alice, carol = (env.actors[name] for name in ("bob", "alice", "carol"))
-    async with registry_listener(env) as (registry, origin):
-        stable, address = await register(env, registry, bob)
+    async with registry_listener(env, answer_from=env.registry) as (registry, origin):
+        stable, address = await register(env, registry, bob, kind=IdentityKind.AGENT)
         self_derived = stable_id_from_did_key(carol.did)
         for actor, claim, claimed_address in (
             (bob, stable, address),
@@ -643,7 +664,7 @@ async def test_operator_verification_preserves_rows_on_registry_error(privacy_ap
     await env.db.execute(
         "UPDATE {{tables.agents}} SET identity_scope='local',did_aw=NULL,address=NULL,did_aw_verified_key=NULL"
     )
-    async with registry_listener(env) as (registry, origin):
+    async with registry_listener(env, answer_from=env.registry) as (registry, origin):
         stable = (await registry.register_did(bob.did, bob.sk)).did_aw
         await env.db.execute(
             "UPDATE {{tables.agents}} SET identity_scope='global',did_aw=$2 WHERE agent_id=$1",
@@ -678,8 +699,8 @@ async def test_verified_proxy_context_rechecks_subject_binding(
     bob, alice = env.actors["bob"], env.actors["alice"]
     monkeypatch.setenv("AWEB_TRUST_PROXY_HEADERS", "1")
     monkeypatch.setenv("AWEB_INTERNAL_AUTH_SECRET", "binding-test-disposable-secret")
-    async with registry_listener(env) as (registry, _):
-        stable, address = await register(env, registry, bob)
+    async with registry_listener(env, answer_from=env.registry) as (registry, _):
+        stable, address = await register(env, registry, bob, kind=IdentityKind.AGENT)
         admitted = await request(
             env,
             bob,
@@ -780,7 +801,7 @@ async def test_stored_mail_and_chat_routes_keep_recipient_policy(
     env = recipient_policy_world
     sender, recipient = env.actors["alice"], env.actors["bob"]
     await assert_policy_admissions(env, sender, recipient)
-    async with registry_listener(env) as (registry, _):
+    async with registry_listener(env, answer_from=env.registry) as (registry, _):
 
         async def signed(actor, method, path, payload=None):
             body = json.dumps(payload).encode() if payload is not None else b""
@@ -906,7 +927,7 @@ async def test_retired_group_member_does_not_relax_live_member_policy(
     env = recipient_policy_world
     sender, bob, retired = (env.actors[name] for name in ("alice", "bob", "carol"))
     await assert_policy_admissions(env, sender, bob, retired)
-    async with registry_listener(env) as (registry, _):
+    async with registry_listener(env, answer_from=env.registry) as (registry, _):
 
         async def signed(actor, method, path, payload=None):
             body = json.dumps(payload).encode() if payload is not None else b""
@@ -1027,8 +1048,11 @@ async def test_signed_continuation_after_rotation_keeps_stored_route(
     alice, bob = env.actors["alice"], env.actors["bob"]
     async with AsyncExitStack() as stack:
         listener = await stack.enter_async_context(AsyncExitStack())
-        registry, origin = await listener.enter_async_context(registry_listener(env))
-        stable, address = await register(env, registry, bob)
+        registry, origin = await listener.enter_async_context(
+            registry_listener(env, answer_from=env.registry)
+        )
+        await admit_fixture_member(env, alice, team_id=TEAM)
+        stable, address = await register(env, registry, bob, kind=IdentityKind.AGENT)
         bob.certificate = certificate(env, bob, stable, address)
         assert (await request(env, bob, "POST", "/v1/connect", {})).status_code == 200
         opened = await request(
@@ -1194,14 +1218,15 @@ async def test_federation_target_refreshes_stale_binding_before_refusal(
     async with AsyncExitStack() as stack:
         listener = await stack.enter_async_context(AsyncExitStack())
         registry, registry_origin = await listener.enter_async_context(
-            registry_listener(env)
+            registry_listener(env, answer_from=env.registry)
         )
-        stable, address = await register(env, registry, bob)
+        stable, address = await register(env, registry, bob, kind=IdentityKind.AGENT)
         if change == "origin":
             await registry.update_namespace_delivery_origin(
                 "identity.test", env.team_sk, "https://previous.identity.test"
             )
         cached = CachedRegistryClient(registry_origin, env.redis)
+        answer_namespace_authority_from(cached, (env.registry, registry_origin))
         stack.push_async_callback(cached.aclose)
         env.app.state.awid_registry_client = cached
         bob.certificate = certificate(env, bob, stable, address)
@@ -1300,17 +1325,23 @@ async def test_public_connect_requires_matching_fresh_observation(
     from types import SimpleNamespace
     from aweb.identity_binding import observe_identity_binding
     from aweb.routes.connect import connect_agent
+    from awid.identity_observation import observe_identity_kind
 
     env = privacy_app
     signing_key, _, did_key = _make_keypair()
     actor = SimpleNamespace(sk=signing_key, did=did_key)
     async with AsyncExitStack() as stack:
         listener = await stack.enter_async_context(AsyncExitStack())
-        registry, _ = await listener.enter_async_context(registry_listener(env))
-        stable, address = await register(env, registry, actor, name="hosted")
+        registry, _ = await listener.enter_async_context(
+            registry_listener(env, answer_from=env.registry)
+        )
+        stable, address = await register(
+            env, registry, actor, name="hosted", kind=IdentityKind.AGENT
+        )
         binding = await observe_identity_binding(
             registry, did_key=did_key, did_aw=stable, address=address
         )
+        member_chain = await observe_identity_kind(registry, binding)
         cert_info = dict(
             team_id=TEAM,
             alias="hosted",
@@ -1357,6 +1388,7 @@ async def test_public_connect_requires_matching_fresh_observation(
                 role="agent",
                 human_name="",
                 agent_type="agent",
+                member_chain=member_chain,
             )
             if observation != "missing":
                 kwargs["identity_binding"] = supplied
@@ -1390,7 +1422,7 @@ async def test_public_connect_requires_matching_fresh_observation(
 async def test_http_connect_cannot_supply_binding_observation(privacy_app, carrier):
     env = privacy_app
     alice, bob = env.actors["alice"], env.actors["bob"]
-    async with registry_listener(env) as (registry, _):
+    async with registry_listener(env, answer_from=env.registry) as (registry, _):
         stable = (await registry.register_did(alice.did, alice.sk)).did_aw
         forged = certificate(env, bob, stable)
         evidence = dict(

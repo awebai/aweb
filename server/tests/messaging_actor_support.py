@@ -143,6 +143,26 @@ async def carried_agent_chain(env: MessagingFixture, did_key: str) -> dict:
     return root_agent_chain(await _root_namespace(env), did_key)
 
 
+async def admit_fixture_member(env: MessagingFixture, actor, *, team_id: str) -> None:
+    """Admit an existing fixture member under its own certificate, carrying a
+    root-issued agent chain for its key; a fixture row holds no certificate."""
+    raw = json.dumps({"agent_type": "agent"}).encode()
+    response = await env.client.post(
+        "/v1/connect",
+        content=raw,
+        headers={
+            **_signed_team_headers(
+                actor.sk, actor.did, team_id, actor.certificate, raw
+            ),
+            "X-AWID-ID-Chain": encode_id_chain_header(
+                await carried_agent_chain(env, actor.did)
+            ),
+            "Content-Type": "application/json",
+        },
+    )
+    assert response.status_code == 200, response.text
+
+
 async def register_creator_chain(
     env: MessagingFixture,
     *,
