@@ -95,3 +95,32 @@ async def test_the_applied_deny_refuses_and_an_undelivered_revocation_does_not(
     denied = await _roster(env, standing=statement)
     assert denied.status_code == 403, denied.text
     assert denied.json()["detail"]["code"] == "standing_denied"
+
+
+@pytest.mark.asyncio
+async def test_grant_mint_keeps_its_live_lane_without_a_statement(
+    registered_privacy_app, monkeypatch
+):
+    import json
+
+    from test_messages_http import _make_keypair
+
+    env = registered_privacy_app
+    await _standing_setup(env, monkeypatch)
+    _sk, _pk, grant_did_key = _make_keypair()
+    body = json.dumps(
+        {"grant_did_key": grant_did_key, "scopes": ["chat.read"], "ttl_seconds": 600}
+    ).encode()
+    minted = await env.client.post(
+        "/v1/identity-grants",
+        content=body,
+        headers={
+            **v2_headers(
+                env, "certificate", method="POST", path="/v1/identity-grants", body=body
+            ),
+            "Content-Type": "application/json",
+        },
+    )
+    assert minted.status_code == 200, minted.text
+    ordinary = await _roster(env)
+    assert ordinary.json()["detail"]["code"] == "standing_required"
