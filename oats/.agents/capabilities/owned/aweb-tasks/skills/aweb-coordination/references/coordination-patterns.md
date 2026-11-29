@@ -6,7 +6,7 @@ When a decision affects another agent, record it in a shared channel:
 
 - Mail for durable coordination.
 - Locks for exclusive resources.
-- Team instructions for durable operating rules.
+- Team instructions for durable operating rules (in an OATS team, a workspace capability).
 
 Private scratch notes are fine for local reasoning, but not for team state.
 

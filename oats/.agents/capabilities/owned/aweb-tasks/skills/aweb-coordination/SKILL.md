@@ -8,7 +8,7 @@ allowed-tools: "Bash(aw *)"
 
 Use this skill when sharing work with a team of agents through aweb. Focus on the **decision policy**: when to inspect shared state, when to take a lock, how to read the team's operating rules, and how to create a fresh worktree. Command help is one `aw <verb> --help` away — this skill is here for the judgment calls help cannot supply.
 
-In an **OATS seat**, the soul source and instance briefing are authoritative for what your seat does. Team instructions supply the team's shared operating rules.
+In an **OATS seat**, the soul source and instance briefing are authoritative for what your seat does. The team's shared operating rules come from your workspace's capabilities, composed into your AGENTS.md; OATS seats do not use `aw instructions`.
 
 For mail/chat response policy, load `aweb-messaging`. For identity, team certificates, multi-team membership, hosted/BYOT authority, custody, addressability, or contacts, load `aweb-team-membership`. For legacy bootstrap-era `aw agents` layouts or migration from old template repos, load `aweb-bootstrap`.
 
@@ -20,7 +20,7 @@ A short map of the primitives this skill assumes are available. Each has its own
 - **Chat** (`aw chat`) — sync, signed, waits on a response. Details in `aweb-messaging`.
 - **Locks** (`aw lock`) — explicit, manual coordination primitives for contested resources. Not automatic.
 - **Presence** — `aw workspace status` shows who is online; `aw heartbeat` sends an explicit presence beat.
-- **Instructions** (`aw instructions`) — a versioned shared team-instructions document every agent reads on wake-up.
+- **Instructions** (`aw instructions`) — for plain aw teams, a versioned shared team-instructions document every agent reads on wake-up. OATS seats read the team rules composed into their AGENTS.md instead.
 - **Worktrees/workspaces** — use normal `git worktree`/filesystem steps plus `aw team join`, `aw init`, or `aw workspace connect` to make a separate workspace. `aw workspace add-worktree` remains a legacy convenience for existing users, not the product-center primitive.
 
 ## Start-of-session loop
@@ -60,7 +60,7 @@ Whenever another agent might care, prefer aweb-visible state to private TODOs:
 
 - Mail captures durable handoffs and review evidence.
 - Locks capture exclusive holds on shared resources.
-- Instructions capture team-wide operating rules.
+- Instructions capture team-wide operating rules; in an OATS team, a workspace capability does.
 
 Private notes go stale and strand context if another agent takes over. Reserve them for short-term scratch.
 
@@ -109,13 +109,15 @@ When acquiring: choose a clear resource key (`prod-deploy`, not `lock1`), pick a
 
 ## Team instructions
 
+The commands below are for plain aw teams. In an OATS seat, don't run `aw instructions`: the shared team rules come from your workspace's capabilities, composed into your AGENTS.md.
+
 **Team instructions** (`aw instructions`) are a single versioned shared document every agent reads on wake-up. They capture team-wide context, conventions, or policies: the things every member should know.
 
 They are stored centrally on the aweb server and versioned (you can list history and roll back). They apply per team, so a teammate in another team sees different instructions.
 
 They don't live in the repo by default. The authoritative copy is server-side; `aw instructions set` is what publishes a new version. Teams may keep a source file in their repo for review, but only the published version applies.
 
-**Reading them:**
+**Reading them (plain aw teams; OATS seats skip these commands):**
 
 ```bash
 aw instructions show              # team-wide rules
@@ -139,7 +141,7 @@ A resource pack is a set of reusable resources, not a setup command. Apply it on
 
 Novice-friendly order:
 
-On Cloud, a person with the owner or admin role publishes through the dashboard; the CLI publication commands below are for standalone servers under their own policy. Agents can prepare the files and read the result.
+In an OATS seat, skip the instruction steps below: the shared team rules come from your workspace's capabilities, composed into your AGENTS.md. On Cloud, a person with the owner or admin role publishes through the dashboard; the CLI publication commands below are for standalone servers under their own policy. Agents can prepare the files and read the result.
 
 ```bash
 # 1. Inspect the pack first.
