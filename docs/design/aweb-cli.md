@@ -49,7 +49,10 @@ the approved files:
 - the executable `aw` becomes `CLIENT` in every argument array, including the
   version probe. `CLIENT` is the exact executable path the probe checked:
   `aweb` during the build, `aw` after the cut. A validator never runs a bare
-  `aw` during the build, because that is the frozen client;
+  `aw` during the build, because that is the frozen client. The edition and
+  executable are trusted through the provider's reviewed binding record
+  (section 1.2), never through the integer marker or the basename: both
+  editions may report `integration_contract: 1` and both may be named `aw`;
 - the identity selector rule names the standing selector (section 1.2);
 - two scenarios whose frozen authority has no standing owner become typed
   unsupported refusals, and hosted member retirement gets its own typed
@@ -79,6 +82,13 @@ rename of the command tree, and no legacy alias.
   `integration_contract: 1` only after it keeps every v1 promise. The
   framework rejects an absent, malformed, older or newer value before any
   effect, and after an upgrade re-probes or keeps the checked executable.
+  The marker says which contract a binary keeps, not which binary it is.
+  Which edition and executable a seat uses is established independently, by
+  the provider's reviewed binding record: the exact absolute path, the
+  edition, the home, and the service and issuer. Both editions may report the
+  integer 1 and both may have the basename `aw`, so neither identifies the
+  selected binary. Proof: a crossed executable that reports the same marker is
+  refused before use.
   (contract:21–48, 65–106, 529–540.)
 - Identity selection: an explicit absolute `--identity-home`, then
   `AWEB_STANDING_IDENTITY_HOME`, then `./.aweb-standing`, all through one
@@ -271,6 +281,9 @@ there. The operator chooses the binding explicitly for each operation
   applies, the trusted service and issuer coordinates, and the delivery
   selection, in a reviewed, versioned form. Its argument array and binding
   schema are documented before any claim about interoperability.
+- The binding record, not the version marker, identifies the executable and
+  its edition (section 1.2); a crossed executable with an equal marker is
+  exercised and refused before use.
 - Standing calls use the standing resolver (section 1.2). Legacy environment
   and home values never select the standing identity. The standing handshake
   applies only to the standing executable.

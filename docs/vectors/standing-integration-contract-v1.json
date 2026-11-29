@@ -5,6 +5,11 @@
   "status": "requirements: the clean client advertises integration_contract 1 only when every entry holds and the consumer approves this edition",
   "owner": "docs/design/aweb-cli.md",
   "executable": "CLIENT is the exact executable path the version probe checked. The clean client is built under the working name aweb and becomes aw at the cut; the framework binds to the name aw.",
+  "binding": "the trusted edition and executable are bound by the provider's reviewed binding record (exact absolute path, edition, home, service and issuer), established independently of integration_contract: both editions may report the integer 1 and the basename aw, so neither identifies the selected binary",
+  "binding_controls": [
+    "a crossed executable reporting the same integer marker is used",
+    "selection by basename or marker alone"
+  ],
   "derived_from": {
     "commit": "ab3e3052c6ae592595deeff33d0c9bae9e12efa7",
     "file": "docs/vectors/cli-integration-contract-v1.json",
@@ -2591,7 +2596,7 @@
       ],
       "selector": "the member's own home",
       "authority": "none: refused before any effect",
-      "network": "no write: refused before any effect",
+      "network": true,
       "output": "json",
       "answer": {
         "object": {
@@ -2667,6 +2672,7 @@
         "release.target.workspace_id == argv WORKSPACE_ID",
         "release.target.certificate_id == argv CERT",
         "release.code == error.code",
+        "no write request to the service or registry: read-only network work only",
         "no membership, certificate or alias changes"
       ],
       "precondition": "the selected membership's team is hosted",
