@@ -52,6 +52,17 @@ def _outline(plan, depth=0):
     )
 
 
+def _messages_nodes(plan):
+    """The plan's reads of messages: heap scans and their bitmap index scans."""
+    return [
+        node
+        for node in _nodes(plan)
+        if node.get("Relation Name") == "messages"
+        or node.get("Index Name", "").startswith("idx_messages_")
+        or node.get("Index Name") == "messages_pkey"
+    ]
+
+
 def _scanned_rows(plan):
     """Rows each messages scan produced or discarded, summed over its loops."""
     return sum(
@@ -98,10 +109,12 @@ async def _literal(db, value):
     return await db.fetch_value("SELECT quote_literal($1::text)", str(value))
 
 
-async def _plans(db, query, args):
+async def _plans(db, query, args, *, index_paths_only=False):
     async with db.transaction() as tx:
         # Use the same SSD page costs for both plan modes.
         await tx.execute("SET LOCAL random_page_cost = 1")
+        if index_paths_only:
+            await tx.execute("SET LOCAL enable_seqscan = off")
         await tx.execute("SET LOCAL plan_cache_mode = force_custom_plan")
         custom = (
             await tx.fetch_one(  # nonliteral-call: EXPLAIN of an observed inbox SELECT
@@ -246,11 +259,7 @@ async def test_inbox_reads_select_reader_mail_by_recipient(
             by_recipient = read != "conversation_index"
             for index, (query, args) in enumerate(calls):
                 for mode, plan in (await _plans(db, query, args)).items():
-                    scans = [
-                        node
-                        for node in _nodes(plan)
-                        if node.get("Relation Name") == "messages"
-                    ]
+                    scans = _messages_nodes(plan)
                     if any(node["Node Type"] == "Seq Scan" for node in scans) or (
                         by_recipient
                         and not any(
@@ -306,7 +315,10 @@ async def test_thread_keys_read_only_their_recorded_threads(mail_server, monkeyp
                 ]
             assert calls, f"{read} issued no messages SELECT"
             for index, (query, args) in enumerate(calls):
-                for mode, plan in (await _plans(db, query, args)).items():
+                # A table this small is cheapest to scan whole; index paths
+                # only, so the rows counted are what the recipient probes read.
+                plans = await _plans(db, query, args, index_paths_only=True)
+                for mode, plan in plans.items():
                     scanned.setdefault((read, index, mode), {})[target] = (
                         _scanned_rows(plan),
                         _outline(plan),
