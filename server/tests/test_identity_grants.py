@@ -67,6 +67,7 @@ from aweb.team_auth_deps import (
     get_team_identity,
     team_identity_with_grant_scope,
 )
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -235,7 +236,9 @@ async def _fixture(env, *, real_handlers=False, register_issuer=True):
         actor = SimpleNamespace(
             sk=bytes.fromhex(vector["seed_hex"]), did=vector["did_key"]
         )
-        stable = await register_global_identity(env, actor, "acme.com/" + alias)
+        stable = await register_global_identity(
+            env, actor, "acme.com/" + alias, kind=IdentityKind.AGENT
+        )
         assert stable == vector["did_aw"]
         cert = _make_certificate(
             env.team_sk,

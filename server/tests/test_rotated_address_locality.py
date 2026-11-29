@@ -22,6 +22,7 @@ from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
 from identity_binding_support import register_global_identity
 from test_identity_binding_http import certificate, request
 from test_messages_http import _signed_identity_headers
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -41,7 +42,9 @@ async def test_fresh_address_delivery_after_cli_rotation_is_local(
     alice, bob = env.actors["alice"], env.actors["bob"]
     address = "example.test/bob"
     async with registry_listener(env) as (registry, origin):
-        stable = await register_global_identity(env, bob, address)
+        stable = await register_global_identity(
+            env, bob, address, kind=IdentityKind.AGENT
+        )
         # A published namespace route must not turn this resident into a
         # federated recipient when its old key projection is invalidated.
         await env.registry_db.execute(

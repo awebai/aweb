@@ -16,6 +16,7 @@ from test_addressless_sender_cli import _registry_http
 from test_cli_human_reply import _pem
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
 from test_messages_http import _make_certificate
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -30,7 +31,9 @@ async def test_cli_can_start_mail_beside_an_empty_human_binding_conversation(
     for name in ("alice", "bob"):
         actor = env.actors[name]
         address = f"example.test/{name}"
-        stable[name] = await register_global_identity(env, actor, address)
+        stable[name] = await register_global_identity(
+            env, actor, address, kind=IdentityKind.AGENT
+        )
         await env.db.execute(
             "UPDATE {{tables.agents}} SET did_aw=$1,address=$2,identity_scope='global' WHERE agent_id=$3",
             stable[name],

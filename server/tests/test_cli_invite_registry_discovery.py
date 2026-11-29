@@ -19,6 +19,7 @@ from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import TEAM, TEAM_NAME
 from test_dashboard_privacy import privacy_app as privacy_app
 from test_identity_binding_http import certificate, request
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -72,7 +73,9 @@ async def test_global_inviter_without_registry_pins_uses_real_discovery(
 
     monkeypatch.setattr(env, "registry_app", ObservedRegistry())
     async with registry_listener(env) as (registry, registry_origin):
-        stable = await register_global_identity(env, actor, "example.test/bob")
+        stable = await register_global_identity(
+            env, actor, "example.test/bob", kind=IdentityKind.AGENT
+        )
         actor.certificate = certificate(env, actor, stable, "example.test/bob")
         admitted = await request(env, actor, "POST", "/v1/connect", {})
         assert admitted.status_code == 200, admitted.text

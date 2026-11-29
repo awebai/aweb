@@ -26,6 +26,7 @@ from httpx import ASGITransport
 from nacl.signing import SigningKey
 from starlette.requests import Request
 from test_dashboard_privacy import privacy_app as privacy_app
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -215,7 +216,9 @@ class TestResolveTeamIdentity:
         bob = env.actors["bob"]
         address = "example.test/bob"
         async with registry_listener(env) as (registry, _):
-            stable = await register_global_identity(env, bob, address)
+            stable = await register_global_identity(
+                env, bob, address, kind=IdentityKind.AGENT
+            )
             binding = await observe_identity_binding(
                 registry, did_key=bob.did, did_aw=stable, address=address
             )
@@ -1065,7 +1068,9 @@ async def test_team_and_messaging_dependencies_use_registered_identity(privacy_a
     actor = SimpleNamespace(sk=signing_key, did=did_key)
     address = "example.test/raw-manager"
     async with registry_listener(env) as (registry, _):
-        stable = await register_global_identity(env, actor, address)
+        stable = await register_global_identity(
+            env, actor, address, kind=IdentityKind.AGENT
+        )
         document = _make_certificate(
             env.team_sk,
             env.team_did,

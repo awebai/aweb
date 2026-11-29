@@ -11,6 +11,7 @@ from identity_binding_support import register_global_identity
 from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
 from test_messages_http import _signed_team_headers
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -19,7 +20,9 @@ __all__ = ["privacy_app"]
 async def _authority(env, monkeypatch):
     monkeypatch.setenv("APP_ENV", "development")
     monkeypatch.setenv("AWID_ALLOW_INSECURE_DELIVERY_ORIGIN", "1")
-    await register_global_identity(env, env.actors["bob"], "foreign.test/bob")
+    await register_global_identity(
+        env, env.actors["bob"], "foreign.test/bob", kind=IdentityKind.AGENT
+    )
     origin = str(env.client.base_url).rstrip("/")
     controller = await env.registry.ensure_namespace(domain="foreign.test")
     await env.app.state.awid_registry_client.update_namespace_delivery_origin(

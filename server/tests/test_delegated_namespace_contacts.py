@@ -26,6 +26,7 @@ from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
 from test_federation_preactivation_harness import _RecordedDNS
 from test_messages_http import _make_certificate, _encode_certificate, _make_keypair
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -59,7 +60,9 @@ async def test_delegated_namespace_authority(
     actor = env.actors["bob"]
     target = env.actors["carol"]
     async with registry_listener(env) as (registry, registry_origin):
-        owner_did = await register_global_identity(env, actor, "example.test/bob")
+        owner_did = await register_global_identity(
+            env, actor, "example.test/bob", kind=IdentityKind.AGENT
+        )
         await env.registry.ensure_namespace(
             domain="example.com", controller=env.namespace_sk
         )
@@ -71,7 +74,9 @@ async def test_delegated_namespace_authority(
             default_delivery_origin="https://sender.example.test",
         )
         await env.registry.ensure_namespace(domain=domain, controller=child_sk)
-        target_did = await register_global_identity(env, target, address)
+        target_did = await register_global_identity(
+            env, target, address, kind=IdentityKind.AGENT
+        )
         await env.db.execute(
             "UPDATE {{tables.agents}} SET did_aw=$1, did_aw_verified_key=did_key, "
             "address='example.test/bob', identity_scope='global' WHERE agent_id=$2",

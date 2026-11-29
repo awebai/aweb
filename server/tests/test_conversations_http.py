@@ -23,6 +23,7 @@ from aweb.identity_auth_deps import (
     get_messaging_auth,
 )
 from aweb.routes.conversations import router as conversations_router
+from awid.identity_observation import IdentityKind
 
 
 @pytest_asyncio.fixture
@@ -31,7 +32,10 @@ async def aweb_cloud_db(privacy_app):
     env.stable = {}
     for alias, actor in env.actors.items():
         env.stable[alias] = await register_global_identity(
-            env, actor, "acme.com/" + alias
+            env,
+            actor,
+            "acme.com/" + alias,
+            kind=IdentityKind.AGENT,
         )
     return SimpleNamespace(aweb_db=env.db, env=env)
 

@@ -10,6 +10,7 @@ from test_multi_membership_address import addressed_human  # noqa: F401
 from test_messages_http import _signed_identity_headers
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
 from test_mcp_mail_conversation_parity import mail_server  # noqa: F401
+from awid.identity_observation import IdentityKind
 
 __all__ = ["addressed_human", "mail_server", "privacy_app"]
 
@@ -37,7 +38,7 @@ async def test_retired_identity_continuation_refuses_new_alias_mail_reaches_repl
         env.actors["carol"].id,
     )
     replacement = env.actors["carol"]
-    stable = await register_global_identity(env, replacement)
+    stable = await register_global_identity(env, replacement, kind=IdentityKind.AGENT)
     resolution = await env.app.state.awid_registry_client.resolve_key_fresh(stable)
     assert resolution.current_did_key == replacement.did
     await env.db.execute(

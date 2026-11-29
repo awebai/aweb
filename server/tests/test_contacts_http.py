@@ -30,6 +30,7 @@ from test_federation_preactivation_harness import (
     _TLSRegistry,
     _identity_registry_responses,
 )
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -95,7 +96,7 @@ async def _contact_authority(env, monkeypatch):
 async def test_contact_add_unregistered_cross_namespace_target(privacy_app, missing):
     env = privacy_app
     owner = env.actors["bob"]
-    owner_stable = await register_global_identity(env, owner)
+    owner_stable = await register_global_identity(env, owner, kind=IdentityKind.AGENT)
     db, app = env.db, env.app
     # External missing-evidence controls retain the signed conformance-vector
     # responses; the authenticated owner uses the real serving registry.
@@ -180,7 +181,7 @@ async def test_contact_add_unregistered_cross_namespace_target(privacy_app, miss
 async def test_contacts_routes_accept_equivalent_identity_owner_did(privacy_app):
     env = privacy_app
     bob = env.actors["bob"]
-    stable = await register_global_identity(env, bob)
+    stable = await register_global_identity(env, bob, kind=IdentityKind.AGENT)
     contact_id = await env.db.fetch_val(
         """INSERT INTO {{tables.contacts}} (owner_did, contact_address, label)
         VALUES ($1, 'acme.com/alice', 'Alice') RETURNING contact_id""",
@@ -208,8 +209,11 @@ async def test_contacts_route_normalizes_hosted_handle_address(
 ):
     env = privacy_app
     alice, target = env.actors["alice"], env.actors["carol"]
-    stable = await register_global_identity(env, alice)
-    target_stable = await register_global_identity(env, target, "jane.aweb.ai/c3po")
+    # Identity-authenticated contact writes admit no member: neither needs a chain.
+    stable = await register_global_identity(env, alice, kind=IdentityKind.UNKNOWN)
+    target_stable = await register_global_identity(
+        env, target, "jane.aweb.ai/c3po", kind=IdentityKind.UNKNOWN
+    )
     controller = await env.registry.ensure_namespace(domain="jane.aweb.ai")
     await env.app.state.awid_registry_client.update_namespace_delivery_origin(
         "jane.aweb.ai", bytes(controller), "https://aweb.jane.example"

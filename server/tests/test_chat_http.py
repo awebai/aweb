@@ -2254,8 +2254,12 @@ async def test_create_chat_session_accepts_identity_auth_and_to_did(
     async with privacy_stack(shared_test_pool, monkeypatch) as env:
         registry = application_registry_client(env.app.state)
         alice, bob = env.actors["alice"], env.actors["bob"]
-        alice_stable = await register_global_identity(env, alice, "acme.com/alice")
-        bob_stable = await register_global_identity(env, bob, "otherco.com/bob")
+        alice_stable = await register_global_identity(
+            env, alice, "acme.com/alice", kind=IdentityKind.AGENT
+        )
+        bob_stable = await register_global_identity(
+            env, bob, "otherco.com/bob", kind=IdentityKind.AGENT
+        )
         other_team_sk, _, other_team_did = _make_keypair()
         controller = await env.registry.ensure_namespace(domain="otherco.com")
         await registry.register_team(
@@ -2899,7 +2903,9 @@ async def test_create_chat_session_external_address_without_delivery_origin_fail
 
         target_sk, _, target_key = _make_keypair()
         target = SimpleNamespace(sk=target_sk, did=target_key)
-        await register_global_identity(env, target, "otherco.com/bob")
+        await register_global_identity(
+            env, target, "otherco.com/bob", kind=IdentityKind.AGENT
+        )
         registry = application_registry_client(env.app.state)
         resolved = await registry.resolve_address_fresh(
             *"otherco.com/bob".split("/", 1)
@@ -2956,7 +2962,9 @@ async def test_create_chat_session_hosted_handle_without_delivery_origin_fails_c
 
         target_sk, _, target_key = _make_keypair()
         target = SimpleNamespace(sk=target_sk, did=target_key)
-        await register_global_identity(env, target, "jane.aweb.ai/c3po")
+        await register_global_identity(
+            env, target, "jane.aweb.ai/c3po", kind=IdentityKind.AGENT
+        )
         registry = application_registry_client(env.app.state)
         resolved = await registry.resolve_address_fresh(
             *"jane.aweb.ai/c3po".split("/", 1)

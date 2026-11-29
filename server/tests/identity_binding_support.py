@@ -25,14 +25,26 @@ def seed_verified_bindings(app, *bindings):
             )
 
 
-async def register_global_identity(env, actor, address=""):
+async def register_global_identity(env, actor, address="", *, kind):
     """Write DID/address evidence using the shared namespace owner's custody.
 
     Registry.ensure_namespace owns the independent controller and external DNS
     answer. A team key never supplies namespace authority by implication.
+    kind is the caller's explicit creator chain, as in admit_messaging_actor:
+    AGENT or HUMAN registers the root-issued chain, UNKNOWN none.
     """
+    from awid.identity_observation import IdentityKind
+    from messaging_actor_support import register_creator_chain
+    from nacl.signing import SigningKey
+
+    if not isinstance(kind, IdentityKind):
+        raise TypeError("Pass a named IdentityKind before registering an identity.")
     registry = env.app.state.awid_registry_client
     identity = await registry.register_did(actor.did, actor.sk)
+    if kind is not IdentityKind.UNKNOWN:
+        await register_creator_chain(
+            env, kind=kind, stable_id=identity.did_aw, key=SigningKey(actor.sk)
+        )
     if not address:
         return identity.did_aw
     domain, name = address.split("/", 1)

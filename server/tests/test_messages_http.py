@@ -7788,7 +7788,9 @@ async def test_messages_inbox_and_ack_accept_persistent_cert_auth(
 
     async with privacy_stack(shared_test_pool, monkeypatch) as env:
         alice, bob = env.actors["alice"], env.actors["bob"]
-        stable = await register_global_identity(env, alice, "example.test/alice")
+        stable = await register_global_identity(
+            env, alice, "example.test/alice", kind=IdentityKind.AGENT
+        )
         cert = _encode_certificate(
             _make_certificate(
                 env.team_sk,

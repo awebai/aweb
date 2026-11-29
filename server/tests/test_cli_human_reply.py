@@ -34,6 +34,7 @@ from aweb.e2ee_messages import (
     generate_x25519_keypair,
 )
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -67,7 +68,12 @@ async def test_custodial_human_receives_encrypted_cli_reply(
         address = "example.test/bob" if global_resident and name == "bob" else ""
         stable_id = stable_id_from_did_key(actor.did) if address else ""
         if address:
-            assert await register_global_identity(env, actor, address) == stable_id
+            assert (
+                await register_global_identity(
+                    env, actor, address, kind=IdentityKind.AGENT
+                )
+                == stable_id
+            )
             await env.db.execute(
                 "UPDATE {{tables.agents}} SET identity_scope = 'global', did_aw = $1, address = $2 WHERE agent_id = $3",
                 stable_id,

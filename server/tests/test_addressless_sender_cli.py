@@ -25,6 +25,7 @@ from aweb.e2ee_messages import (
 from test_cli_human_reply import _cli, _pem, _reply_context
 from test_messages_http import _make_keypair, _make_certificate, _signed_team_headers
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -73,7 +74,12 @@ async def test_addressless_global_sender_verified(
             stable_id_from_did_key(actor.did) if address or name == "alice" else ""
         )
         if stable_id:
-            assert await register_global_identity(env, actor, address) == stable_id
+            assert (
+                await register_global_identity(
+                    env, actor, address, kind=IdentityKind.AGENT
+                )
+                == stable_id
+            )
             await env.db.execute(
                 "UPDATE {{tables.agents}} SET identity_scope = 'global', did_aw = $1, address = $2, did_aw_verified_key=did_key WHERE agent_id = $3",
                 stable_id,

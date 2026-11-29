@@ -48,6 +48,7 @@ from test_messages_http import (
     _signed_team_headers,
     _signed_identity_headers,
 )
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -108,7 +109,11 @@ async def same_origin(privacy_app, monkeypatch, same_origin_registry_socket):
         registry,
         registry_origin,
     ):
-        stable = await register_global_identity(env, target, address)
+        # The recipient row is written directly, never admitted; a human
+        # recipient registers its own person chain below.
+        stable = await register_global_identity(
+            env, target, address, kind=IdentityKind.UNKNOWN
+        )
         recipient_namespace_key = await env.registry.ensure_namespace(
             domain="recipient.test"
         )
@@ -255,7 +260,12 @@ async def same_origin(privacy_app, monkeypatch, same_origin_registry_socket):
                 sender_address = continuation.signed["from"]
             elif sender_kind != "local":
                 sender_stable = await register_global_identity(
-                    env, actor, sender_address
+                    env,
+                    actor,
+                    sender_address,
+                    kind=IdentityKind.UNKNOWN
+                    if sender_kind == "human"
+                    else IdentityKind.AGENT,
                 )
                 await env.registry_db.execute(
                     "UPDATE {{tables.dns_namespaces}} SET default_delivery_origin=$1 "

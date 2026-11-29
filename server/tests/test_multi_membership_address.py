@@ -16,6 +16,7 @@ from test_addressless_sender_cli import _registry_http
 from test_cli_human_reply import _cli, _pem
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
 from test_messages_http import _make_certificate, _signed_identity_headers
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -27,7 +28,9 @@ async def addressed_human(privacy_app, tmp_path):
     for name in ("alice", "bob"):
         actor = env.actors[name]
         address = f"example.test/{name}"
-        stable[name] = await register_global_identity(env, actor, address)
+        stable[name] = await register_global_identity(
+            env, actor, address, kind=IdentityKind.AGENT
+        )
         key = await env.app.state.awid_registry_client.resolve_key_fresh(stable[name])
         assert key.current_did_key == actor.did
         await env.db.execute(

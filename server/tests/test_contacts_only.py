@@ -339,8 +339,12 @@ async def test_unmarked_global_recipient_keeps_strict_policy(privacy_app, raw_di
 
     env = privacy_app
     sender, recipient = env.actors["alice"], env.actors["bob"]
-    sender_id = await register_global_identity(env, sender, "example.test/alice")
-    recipient_id = await register_global_identity(env, recipient, "example.test/bob")
+    sender_id = await register_global_identity(
+        env, sender, "example.test/alice", kind=IdentityKind.AGENT
+    )
+    recipient_id = await register_global_identity(
+        env, recipient, "example.test/bob", kind=IdentityKind.AGENT
+    )
     sender.certificate = _encode_certificate(
         _make_certificate(
             env.team_sk,
@@ -428,7 +432,7 @@ async def test_unverified_caller_cannot_change_another_identity_policy(privacy_a
         env.actors["bob"],
         env.actors["alice"],
     )
-    victim_id = await register_global_identity(env, recipient)
+    victim_id = await register_global_identity(env, recipient, kind=IdentityKind.AGENT)
     await env.db.execute(
         """
         UPDATE {{tables.agents}} SET identity_scope='global', did_aw=$1,

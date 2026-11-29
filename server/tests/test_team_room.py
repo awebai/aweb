@@ -17,6 +17,7 @@ from test_messages_http import (
     _make_certificate,
     _encode_certificate,
 )
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -495,7 +496,9 @@ async def test_hosted_mcp_room_signs_as_actor_and_reads_shared_history(
     if global_actor:
         from identity_binding_support import register_global_identity
 
-        stable = await register_global_identity(env, actor, "example.test/alice")
+        stable = await register_global_identity(
+            env, actor, "example.test/alice", kind=IdentityKind.AGENT
+        )
         await env.db.execute(
             "UPDATE {{tables.agents}} SET did_aw=$1,address='example.test/alice',identity_scope='global' WHERE agent_id=$2",
             stable,
@@ -642,7 +645,9 @@ async def test_global_member_room_uses_real_awid_binding(privacy_app, address):
 
     env = privacy_app
     actor = env.actors["alice"]
-    stable = await register_global_identity(env, actor, address)
+    stable = await register_global_identity(
+        env, actor, address, kind=IdentityKind.AGENT
+    )
     await env.db.execute(
         "UPDATE {{tables.agents}} SET did_aw=$1,address=$2,identity_scope='global' WHERE agent_id=$3",
         stable,
