@@ -802,9 +802,14 @@ POST   /v1/namespaces/{domain}/teams/{name}/certificates
        member. If member_address is present, awid validates that it
        resolves to member_did_aw before recording the certificate.
        Response: { "registered": true, "certificate_id": "uuid" }
-       The certificate is verified under, and inserted while holding, the
-       team row's current key (the lock rotate takes); a key change that
-       commits meanwhile refuses it 409 team_key_not_current.
+       Registration locks the observed live namespace before the exact team
+       row and holds both through insertion. Namespace retirement takes its
+       conflicting lock before checking for active certificates. These write
+       transactions use READ COMMITTED so the guard sees registrations that
+       committed while retirement waited for the namespace lock. Registration
+       returns 404 if its observed namespace or team has retired, and
+       409 team_key_not_current if the key tenure changed while the request
+       was checked. Uninterrupted same-key re-attestation preserves tenure.
 
 GET    /v1/namespaces/{domain}/teams/{name}/certificates
        List issued certificates (active and revoked).
@@ -1674,6 +1679,8 @@ Current ordered effects are:
     controller key for ancestor delegation.
 17. `017_team_key_acts.sql` adds the namespace controller's `rotate_team_key`
     acts, kept exactly as signed.
+19. `019_team_key_tenure.sql` adds a per-team tenure counter for the certificate
+    registration transaction. A real key change advances it under the team lock.
 
 The following inventory is exhaustive for current **AWID application tables
 declared by** that ordered component chain. It intentionally excludes pgdbm's
