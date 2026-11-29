@@ -259,3 +259,21 @@ async def test_recheck_after_a_lock_wait_applies_a_deny_that_arrived_meanwhile(
         403,
         "standing_denied",
     )
+
+
+@pytest.mark.asyncio
+async def test_a_stream_ends_once_its_admitted_standing_no_longer_holds(
+    feeds, registry, clock
+):
+    from starlette.requests import Request
+
+    from aweb.grant_streams import standing_stream_terminal_reason
+
+    member = Member(registry)
+    admitted = await _admit(feeds, member)
+    request = Request({"type": "http", "state": {}})
+    assert standing_stream_terminal_reason(request) == "team_membership_not_current"
+    request.state.member_standing = (feeds, admitted)
+    assert standing_stream_terminal_reason(request) is None
+    clock.now = OBSERVED + timedelta(seconds=30)
+    assert standing_stream_terminal_reason(request) == "team_membership_not_current"

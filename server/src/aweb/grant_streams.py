@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import HTTPException, Request
 
 from aweb.application_state import application_registry_client
+from aweb.config import require_member_standing
 from aweb.auth_context import (
     MessagingAuth,
     TeamIdentity,
@@ -24,6 +25,7 @@ from aweb.member_team_key import (
     member_key_columns_sql,
     read_member_projection,
 )
+from aweb.standing_admission import recheck_member_standing
 from aweb.team_auth_deps import admitted_member_projection
 from aweb.team_registry import native_database_manager
 
@@ -89,6 +91,23 @@ async def require_valid_stream_grant(
         raise HTTPException(status_code=403, detail=GRANT_TERMINAL_DETAILS[reason])
 
 
+def standing_stream_terminal_reason(request: Request) -> str | None:
+    """At the standing cutover, a stream's ongoing member check.
+
+    It re-decides the statement that admitted this request against the
+    applied feed: a deny, stale feed or expired statement ends the stream and
+    the member renews and reconnects. No registry read.
+    """
+    admitted = getattr(request.state, "member_standing", None)
+    if admitted is None:
+        return "team_membership_not_current"
+    try:
+        recheck_member_standing(*admitted)
+    except HTTPException:
+        return "team_membership_not_current"
+    return None
+
+
 async def _certificate_terminal_reason(
     request: Request,
     identity: StreamIdentity,
@@ -104,6 +123,8 @@ async def _certificate_terminal_reason(
         or not current_member(row, checked_key=checked_key)
     ):
         return "team_membership_not_current"
+    if require_member_standing():
+        return standing_stream_terminal_reason(request)
     registry = application_registry_client(request.app.state)
     try:
         member = await current_membership(
