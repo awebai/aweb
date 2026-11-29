@@ -279,6 +279,24 @@ async def test_thread_keys_read_only_their_recorded_threads(mail_server, monkeyp
     _, [incoming], _ = await seed_thread(env, "mail")
     # The reader becomes its global DID; its key stays this thread's evidence.
     await apply(db)
+    # Other agents' mail, so recipient statistics are not all the reader's key.
+    neighbors = [
+        await admit_messaging_actor(
+            env.fixture, alias=f"neighbor-{number}", team_id="ops:acme.com", local=True
+        )
+        for number in range(NEIGHBORS)
+    ]
+    for number, neighbor in enumerate(neighbors):
+        for mail in range(NEIGHBOR_MAIL):
+            await send_messaging_mail(
+                env.fixture,
+                neighbor,
+                payload={
+                    "to_alias": f"neighbor-{(number + 1) % NEIGHBORS}",
+                    "subject": f"n{mail}",
+                    "body": "hi",
+                },
+            )
     headers = _signed_identity_headers(
         env.pilot_key, env.pilot_did, env.pilot_stable, b""
     )
