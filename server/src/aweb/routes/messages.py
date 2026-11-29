@@ -7,7 +7,11 @@ from aweb.messaging.kinds import ContentMode
 from aweb.messaging.mail_models import SendMessageRequest as SendMessageRequest
 from aweb.client_address import request_client_address
 from aweb.agent_wake import agent_wake_publisher
-from aweb.messaging.mail_attribution import incoming_mail_sql, readable_mail_sql
+from aweb.messaging.mail_attribution import (
+    incoming_mail_sql,
+    readable_mail_sql,
+    recipient_identifiers_sql,
+)
 
 from aweb.identity_auth_deps import participant_dids
 from aweb.attachment_service import (
@@ -468,7 +472,7 @@ async def get_inbox(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    where_clause = f"WHERE {incoming_mail_sql('$1')}"
+    where_clause = f"m.to_did = reader.to_did AND {incoming_mail_sql('$1')}"
     params: list = [inbox_dids]
     if exact_message_id is not None:
         params.append(exact_message_id)
@@ -506,9 +510,16 @@ async def get_inbox(
                sender.certificate_id AS sender_certificate_id,
                sender.accepted_team_did_key AS sender_accepted_team_did_key,
                {current_team_key_sql("sender")} AS sender_current_team_did_key
-        FROM {{{{tables.messages}}}} m
+        FROM unnest({recipient_identifiers_sql("$1")}) AS reader(to_did)
+        -- Each recipient identifier reads its own idx_messages_recipient range
+        -- newest first, so a page reads at most one page per identifier.
+        CROSS JOIN LATERAL (
+            SELECT m.* FROM {{{{tables.messages}}}} m
+            WHERE {where_clause}
+            ORDER BY m.created_at DESC, m.message_id DESC
+            LIMIT ${len(params) + 1}
+        ) m
         LEFT JOIN {{{{tables.agents}}}} sender ON sender.agent_id = m.from_agent_id
-        {where_clause}
         ORDER BY m.created_at DESC, m.message_id DESC
         LIMIT ${len(params) + 1}
         """,

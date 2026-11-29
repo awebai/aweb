@@ -296,7 +296,7 @@ async def _observe_reads(env, mcp_mount, reader, sender):
 
 @pytest.mark.asyncio
 async def test_inbox_reads_use_reader_indexes_and_flat_buffers(
-    shared_test_pool, monkeypatch
+    shared_test_pool, monkeypatch, record_property
 ):
     async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
         light = await admit_messaging_actor(env, alias="light", team_id=TEAM)
@@ -392,7 +392,7 @@ async def test_inbox_reads_use_reader_indexes_and_flat_buffers(
         small, large = SIZES
         for key, by_size in sorted(buffers.items()):
             growth = by_size[large] - by_size[small]
-            print(key, by_size)
+            record_property("|".join(map(str, key)), json.dumps(by_size))
             # Ten times the rows deepens each index by about one level; a read
             # that scans with the table grows about tenfold.
             if growth > max(BUFFER_FLOOR, by_size[small] // 2):
