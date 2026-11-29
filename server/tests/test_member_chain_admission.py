@@ -420,10 +420,11 @@ async def _admitted_member(env, monkeypatch, writer, domain):
             )
         )
 
-    def headers(certificate_id, body=b""):
+    def headers(certificate_id, body=b"", *, with_chain=True):
         signed = _signed_request(agent_sk, agent_did_key, team_id, body)
         signed["X-AWID-Team-Certificate"] = certificate(certificate_id)
-        signed["X-AWID-ID-Chain"] = chain
+        if with_chain:
+            signed["X-AWID-ID-Chain"] = chain
         signed["Content-Type"] = "application/json"
         return signed
 
@@ -543,3 +544,27 @@ async def test_a_global_member_without_live_evidence_is_not_admitted(
         response = await env.client.post("/v1/connect", content=BODY, headers=signed)
     assert response.status_code == 503, response.text
     assert await member_rows(env, team_id) == {"teams": 0, "agents": 0, "workspaces": 0}
+
+
+@pytest.mark.asyncio
+async def test_an_admitted_member_is_not_readmitted_on_ordinary_requests(
+    hosted_app, monkeypatch
+):
+    """Admission is a past verification: the admitted member's unchanged
+    requests take the ordinary disposition, where omitting a local chain
+    continues; only a changed certificate is an admission again."""
+    env = hosted_app
+    async with chain_registry(env, monkeypatch) as (writer, domain):
+        team_id, did_key, headers = await _admitted_member(
+            env, monkeypatch, writer, domain
+        )
+        ordinary = await env.client.get(
+            "/v1/agents", headers=headers("cert-first", with_chain=False)
+        )
+        assert ordinary.status_code == 200, ordinary.text
+        readmission = await env.client.get(
+            "/v1/agents", headers=headers("cert-second", with_chain=False)
+        )
+    assert readmission.status_code == 403, readmission.text
+    assert readmission.json()["detail"] == "member_chain_required"
+    assert await _accepted_certificate(env, team_id, did_key) == "cert-first"

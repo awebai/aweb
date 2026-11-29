@@ -1033,7 +1033,12 @@ eligibility checks (`for_human`, personhood) unchanged.
   connect or on any certificate-authenticated request.
 
 An unchanged reconnect or request (the same key, with the certificate and team
-key the member already holds) keeps the ordinary disposition above. The check
+key the member already holds) keeps the ordinary disposition above. Admission
+records a past verification, not live ancestor authority: after it, a local
+member's later chain revocation stays advisory against omission and membership
+revocation is the offboarding control, while an operation that relies on a
+live creator or ancestor needs its own current leaf, ancestor and epoch
+evidence. The check
 runs inside the writer's transaction after its last lock wait, and rechecks
 the evidence's elapsed age (source age plus time held) against the 60-second
 bound, so evidence that aged out during a wait is unavailable. A direct
