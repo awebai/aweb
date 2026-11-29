@@ -48,18 +48,19 @@ async def register_namespace_controller(env, did: str) -> None:
 
 
 async def rotate_team_key(
-    env, controller_sk, controller_did, new_team_did: str
+    env, controller_sk, controller_did, expected_team_did: str, new_team_did: str
 ) -> None:
+    keys = {
+        "expected_team_did_key": expected_team_did,
+        "new_team_did_key": new_team_did,
+    }
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=env.registry_app),
         base_url="http://registry.test",
     ) as registry_http:
         rotated = await registry_http.post(
             f"/v1/namespaces/example.test/teams/{TEAM_NAME}/rotate",
-            json={
-                "expected_team_did_key": env.team_did,
-                "new_team_did_key": new_team_did,
-            },
+            json=keys,
             headers=_controller_headers(
                 controller_sk,
                 controller_did,
@@ -67,8 +68,7 @@ async def rotate_team_key(
                     "domain": "example.test",
                     "operation": "rotate_team_key",
                     "name": TEAM_NAME,
-                    "expected_team_did_key": env.team_did,
-                    "new_team_did_key": new_team_did,
+                    **keys,
                 },
             ),
         )
@@ -186,7 +186,9 @@ async def test_rotation_signed_by_the_dns_controller_moves_the_pin(pinning):
     env = pinning
     await register_namespace_controller(env, env.namespace_did)
     next_sk, _, next_did = _make_keypair()
-    await rotate_team_key(env, env.namespace_sk, env.namespace_did, next_did)
+    await rotate_team_key(
+        env, env.namespace_sk, env.namespace_did, env.team_did, next_did
+    )
 
     rotated_member = _member(next_sk, next_did, "dave")
     connected = await _connect(env, rotated_member)
@@ -215,7 +217,7 @@ async def test_rotation_by_a_controller_dns_does_not_name_is_refused(pinning):
         registry_did,
     )
     next_sk, _, next_did = _make_keypair()
-    await rotate_team_key(env, registry_sk, registry_did, next_did)
+    await rotate_team_key(env, registry_sk, registry_did, env.team_did, next_did)
 
     response = await _connect(env, _member(next_sk, next_did, "mallory"))
 
@@ -232,7 +234,9 @@ async def test_an_older_act_cannot_roll_the_pin_back(pinning):
     env = pinning
     await register_namespace_controller(env, env.namespace_did)
     first_sk, _, first_did = _make_keypair()
-    await rotate_team_key(env, env.namespace_sk, env.namespace_did, first_did)
+    await rotate_team_key(
+        env, env.namespace_sk, env.namespace_did, env.team_did, first_did
+    )
     assert (
         await _connect(env, _member(first_sk, first_did, "erin"))
     ).status_code == 200
@@ -241,7 +245,9 @@ async def test_an_older_act_cannot_roll_the_pin_back(pinning):
         first_did,
     )
     second_sk, _, second_did = _make_keypair()
-    await rotate_team_key(env, env.namespace_sk, env.namespace_did, second_did)
+    await rotate_team_key(
+        env, env.namespace_sk, env.namespace_did, first_did, second_did
+    )
     assert (
         await _connect(env, _member(second_sk, second_did, "frank"))
     ).status_code == 200
@@ -300,7 +306,9 @@ async def test_a_served_key_the_act_does_not_name_keeps_the_pin_with_one_act_rea
     monkeypatch.setenv("AWEB_ENFORCE_TEAM_KEY_PINS", enforce)
     await register_namespace_controller(env, env.namespace_did)
     current_sk, _, current_did = _make_keypair()
-    await rotate_team_key(env, env.namespace_sk, env.namespace_did, current_did)
+    await rotate_team_key(
+        env, env.namespace_sk, env.namespace_did, env.team_did, current_did
+    )
     member = _member(current_sk, current_did, "steady")
     assert (await _connect(env, member)).status_code == 200
     # The registry serves another key beside its genuine latest act, whose
@@ -363,7 +371,9 @@ async def test_a_warm_old_key_request_refuses_after_another_worker_moves_the_pin
         assert (await _roster(env, member)).status_code == 200
         await register_namespace_controller(env, env.namespace_did)
         next_sk, _, next_did = _make_keypair()
-        await rotate_team_key(env, env.namespace_sk, env.namespace_did, next_did)
+        await rotate_team_key(
+            env, env.namespace_sk, env.namespace_did, env.team_did, next_did
+        )
 
         # This worker starts after rotation and shares the serving database.
         worker_app = create_app()
