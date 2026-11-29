@@ -51,8 +51,10 @@ Juan decides.
    in the `aweb-coordination` skill before claiming work. Its repository copy
    is `skills/aweb-coordination/SKILL.md` (in `./work` on a worktree, in the
    member clone otherwise). If a copied Start Here block disagrees with the
-   skill, the skill wins and the copy is stale. Report the conflict rather than choosing
-   silently.
+   skill, the skill wins and the copy is stale. Report the conflict rather
+   than choosing silently. The team rules composed into this file govern.
+   Where the aweb-coordination skill says to run `aw instructions`, use them
+   instead.
 2. Consult your knowledge node, then the nodes you read (`okf.json` beside this
    file names them), with `oats okf index`, `cat` and `search`. Recorded
    decisions and lessons are binding context. An unrecorded decision is a bug:

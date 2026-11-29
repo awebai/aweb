@@ -114,8 +114,10 @@ You are the only agent that spawns or retires aweb instances. Run every
 - The canonical source for the start-of-session order is the
   `aweb-coordination` skill; its repository copy is
   `skills/aweb-coordination/SKILL.md` in the member clone. If a copied Start
-  Here block disagrees with the skill, the skill wins and the copy is stale. Report the conflict rather than
-  choosing silently.
+  Here block disagrees with the skill, the skill wins and the copy is stale.
+  Report the conflict rather than choosing silently. The team rules composed
+  into this file govern. Where the aweb-coordination skill says to run
+  `aw instructions`, use them instead.
 
 ## How you operate here
 
