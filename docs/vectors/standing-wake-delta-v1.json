@@ -96,7 +96,8 @@
         "an inherited service or registry locator is used"
       ]
     },
-    "exit_only_refusals": "an exit-only command refuses with exit 2 and one error envelope on stdout"
+    "exit_only_refusals": "an exit-only command refuses with exit 2 and one error envelope on stdout",
+    "register_codes": "both registration forms, v1's wake_register document form and wake_register_flags, refuse with identity_home_not_standing, wake_store_not_standing, or wake_store_init_unsupported on a fresh store; no other command initializes a store, so no other command produces wake_store_init_unsupported"
   },
   "commands": [
     {
@@ -135,6 +136,9 @@
         "0": "presentation into H is paused; durable across a broker restart",
         "2": "refused or a usage error"
       },
+      "codes": [
+        "wake_store_not_standing"
+      ],
       "relations": [
         "the stream and server read state are unchanged"
       ],
@@ -179,6 +183,9 @@
         "0": "presentation into H resumes",
         "2": "refused or a usage error"
       },
+      "codes": [
+        "wake_store_not_standing"
+      ],
       "relations": [
         "the stream and server read state are unchanged"
       ],
@@ -227,6 +234,11 @@
         "0": "saved; registering the same binding again is idempotent",
         "2": "refused or a usage error"
       },
+      "codes": [
+        "identity_home_not_standing",
+        "wake_store_not_standing",
+        "wake_store_init_unsupported"
+      ],
       "relations": [
         "DELIVERY is session, native-channel or native-pi",
         "optional --runtime-delivery R, --primary-identity-home P, repeatable --receive-identity-json J, --backend tmux|herdr",
@@ -420,9 +432,7 @@
         "E_WAKE_STOP_UNSUPPORTED",
         "E_WAKE_STOP_INCOMPLETE",
         "E_WAKE_STOP_UNKNOWN",
-        "identity_home_not_standing",
-        "wake_store_not_standing",
-        "wake_store_init_unsupported"
+        "wake_store_not_standing"
       ],
       "relations": [
         "--home equals receiver.registration.home",
