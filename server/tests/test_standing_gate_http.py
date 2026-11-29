@@ -124,3 +124,79 @@ async def test_grant_mint_keeps_its_live_lane_without_a_statement(
     assert minted.status_code == 200, minted.text
     ordinary = await _roster(env)
     assert ordinary.json()["detail"]["code"] == "standing_required"
+
+
+async def _admitted_receipt(env, statement):
+    from starlette.requests import Request
+
+    from aweb.standing_admission import admit_member_standing
+
+    actor = env.actors["alice"]
+    row = await env.db.fetch_one(
+        "SELECT agent_id, accepted_team_did_key, standing_certificate_sha256, standing_issuer "
+        "FROM {{tables.agents}} WHERE team_id=$1 AND did_key=$2 AND deleted_at IS NULL",
+        TEAM,
+        actor.did,
+    )
+    feeds = env.app.state.standing_feeds
+    admitted = await admit_member_standing(
+        feeds,
+        payload={"standing": [statement]},
+        cert_header=actor.certificate,
+        did_key=actor.did,
+        row=dict(row),
+    )
+    request = Request({"type": "http", "state": {}})
+    request.state.member_standing = (feeds, admitted)
+    return request, row["agent_id"]
+
+
+@pytest.mark.asyncio
+async def test_after_a_wait_the_row_must_still_bind_this_credential(
+    registered_privacy_app, monkeypatch
+):
+    from fastapi import HTTPException
+
+    from aweb.team_auth_deps import recheck_request_standing
+
+    env = registered_privacy_app
+    _registry, _follower, _handle, statement = await _standing_setup(env, monkeypatch)
+    request, agent_id = await _admitted_receipt(env, statement)
+    await recheck_request_standing(request, env.db, agent_id=agent_id)
+
+    # A same-key replacement committed during the wait rebinds the row.
+    await env.db.execute(
+        "UPDATE {{tables.agents}} SET standing_certificate_sha256 = $2 WHERE agent_id = $1",
+        agent_id,
+        "e" * 64,
+    )
+    with pytest.raises(HTTPException) as refused:
+        await recheck_request_standing(request, env.db, agent_id=agent_id)
+    assert (refused.value.status_code, refused.value.detail["code"]) == (
+        403,
+        "standing_denied",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_stream_ends_when_its_row_no_longer_binds_the_credential(
+    registered_privacy_app, monkeypatch
+):
+    from aweb.grant_streams import standing_stream_terminal_reason
+
+    env = registered_privacy_app
+    _registry, _follower, _handle, statement = await _standing_setup(env, monkeypatch)
+    request, agent_id = await _admitted_receipt(env, statement)
+    assert (
+        await standing_stream_terminal_reason(request, env.db, agent_id=agent_id)
+        is None
+    )
+    await env.db.execute(
+        "UPDATE {{tables.agents}} SET standing_certificate_sha256 = NULL, "
+        "standing_issuer = NULL WHERE agent_id = $1",
+        agent_id,
+    )
+    assert (
+        await standing_stream_terminal_reason(request, env.db, agent_id=agent_id)
+        == "team_membership_not_current"
+    )
