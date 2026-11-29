@@ -739,7 +739,13 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `room_post_notices`
 - `local_human_successions`
 - `conversation_participant_successions`
+- `maintenance_leases`
 <!-- END SOURCE INVENTORY: aweb-tables -->
+
+Migration `060_maintenance_leases` adds `maintenance_leases`: one row per periodic
+maintenance stage. A serving process runs the stage only after it claims the
+row's passed interval, so the processes of one deployment run it once per
+interval between them.
 
 Migration `046_local_human_succession` adds:
 
