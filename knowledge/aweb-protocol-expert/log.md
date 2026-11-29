@@ -1,5 +1,9 @@
 # Knowledge log
 
+## 2026-11-29
+* **Harvest**: OKF proposal from aweb-protocol-expert/aweb-protocol-expert-aw-tests-1 with two backing notes, about the member-standing consumer.
+* **Creation**: decisions [member-standing consumer rulings](/aweb-protocol-expert/decisions/member-standing-consumer-rulings.md) and [member standing replaces membership checks only](/aweb-protocol-expert/decisions/member-standing-replaces-membership-only.md), ruled by the spec owner and source-reported, with the implementation in review and not landed; lesson [bound a deny's retention by the qualified time at apply](/aweb-protocol-expert/lessons/bound-deny-retention-by-qualified-apply-time.md), checked against commit ecb2362593 on a review branch.
+
 ## 2026-11-06
 * **Fix**: review of the db-access proposal on npm gitHead, PubSub release and stream checkouts: hosted specifics in [stream bodies leave the request connection scope](/aweb-protocol-expert/lessons/stream-bodies-leave-the-request-connection-scope.md) and [an npm tarball publish records no gitHead](/aweb-protocol-expert/lessons/npm-tarball-publish-records-no-githead.md) are stated generically or dropped, as the OSS and Cloud boundary requires.
 * **Update**: [SSE cleanup is cancelled on client disconnect](/aweb-protocol-expert/lessons/sse-cleanup-is-cancelled-on-disconnect.md) and [a PubSub release survives any cancellation](/aweb-protocol-expert/decisions/pubsub-release-survives-any-cancellation.md) link each other: the AnyIO shield covers Starlette's disconnect, not native task cancellation.
