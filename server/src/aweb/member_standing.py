@@ -33,6 +33,7 @@ RANGE_PURPOSE = b"aweb.revocation-feed/1\n"
 STATEMENT_LIFETIME = timedelta(minutes=30)
 FRESHNESS = timedelta(seconds=30)
 MAX_POSITION = (1 << 63) - 1
+_RETAIN_WITHOUT_BOUND = datetime.max.replace(tzinfo=timezone.utc)
 
 _STATEMENT_CLAIMS = frozenset(
     {"certificate_sha256", "member_did_key", "issuer", "cut", "handle", "expires_at"}
@@ -260,13 +261,16 @@ class FeedView:
                 return
             if self._applied is None:
                 self._floor = 0
-            # Every handle here committed by its range's observation, or by
-            # now for a page that ends before the head. A matching statement
-            # was observed no later, so it expires within 30 minutes of that.
-            committed_by = max(
-                moment for moment in (observed_at, now, self._observed_at) if moment
+            # Each handle committed before this read reached us, so before the
+            # qualified now; the range's observation can precede the snapshot.
+            # A matching statement was observed before that commit and expires
+            # within 30 minutes of it. Without a qualified now the commit is
+            # unbounded, and so is the deny.
+            retain_until = (
+                max(now, observed_at or now) + STATEMENT_LIFETIME
+                if now is not None
+                else _RETAIN_WITHOUT_BOUND
             )
-            retain_until = committed_by + STATEMENT_LIFETIME
             for handle in handles:
                 self._denies[handle] = max(
                     self._denies.get(handle, retain_until), retain_until
