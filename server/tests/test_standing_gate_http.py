@@ -8,7 +8,7 @@ registry revocation the feed has not delivered does not refuse, and the
 applied deny does.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import pytest
 from test_dashboard_privacy import TEAM, registered_privacy_app  # noqa: F401
@@ -90,7 +90,7 @@ async def test_the_applied_deny_refuses_and_an_undelivered_revocation_does_not(
     assert still.status_code == 200, still.text
 
     registry.invalidate(handle)
-    later = _now().replace(microsecond=0) + timedelta(seconds=1)
+    later = _now().replace(microsecond=0)
     follower.view.apply(registry.range(0, observed=later), now=later)
     denied = await _roster(env, standing=statement)
     assert denied.status_code == 403, denied.text

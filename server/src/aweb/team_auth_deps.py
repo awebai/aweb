@@ -66,6 +66,12 @@ from aweb.service_errors import (
     IdentityBindingCode,
     IdentityBindingError,
 )
+from aweb.config import require_member_standing
+from aweb.standing_admission import (
+    admit_member_standing,
+    recheck_member_standing,
+    standing_unavailable,
+)
 from aweb.team_auth import certificate_refusal, project_verified_team_certificate
 from aweb.team_auth_envelope import team_auth_signature_payload
 from aweb.team_key_pins import AdmittedTeamKeys
@@ -573,6 +579,8 @@ async def resolve_team_membership(
                 identity_evidence=identity_evidence,
             )
             row = snapshot._require_current_member()
+            # The UPDATE lock may have waited: re-decide standing at its end.
+            recheck_request_standing(request)
             update_certificate = _changes_certificate(
                 row, presented_certificate_id, verified_team_did_key
             )
@@ -663,8 +671,15 @@ async def verify_request_certificate(
     *,
     fresh: bool = False,
     identity_evidence: IdentityEvidencePolicy = IdentityEvidencePolicy.ENFORCE,
+    ordinary_member: bool = False,
 ) -> dict:
     """Verify a request's DIDKey signature and team certificate.
+
+    An ordinary member request (``ordinary_member``) at the standing cutover
+    (config.require_member_standing) is admitted by its standing statement
+    and the member's live-connect row instead of steps 4-5: no team-key
+    read and no registry certificate standing check. Identity evidence keeps
+    its own checks.
 
     Steps 1-5 of the auth pipeline:
     1. Parse Authorization: DIDKey <did:key> <signature>
@@ -744,14 +759,24 @@ async def verify_request_certificate(
     except ValueError:
         raise HTTPException(status_code=401, detail="Invalid DIDKey signature")
 
-    cert_info, team_did_key = await _verify_admitting_certificate(
-        request,
-        db=db,
-        cert_team_id=cert_team_id,
-        cert_header=cert_header,
-        cert_data=cert_data,
-        did_key=did_key,
-    )
+    if ordinary_member and require_member_standing():
+        cert_info, team_did_key = await _admit_by_standing(
+            request,
+            db=db,
+            cert_team_id=cert_team_id,
+            cert_header=cert_header,
+            did_key=did_key,
+            payload=envelope.payload,
+        )
+    else:
+        cert_info, team_did_key = await _verify_admitting_certificate(
+            request,
+            db=db,
+            cert_team_id=cert_team_id,
+            cert_header=cert_header,
+            cert_data=cert_data,
+            did_key=did_key,
+        )
 
     if identity_evidence is IdentityEvidencePolicy.PREFER_LIVE:
         deadline = (
@@ -798,6 +823,48 @@ async def verify_request_certificate(
         ),
     )
     return cert_info
+
+
+async def _admit_by_standing(
+    request: Request,
+    *,
+    db,
+    cert_team_id: str,
+    cert_header: str,
+    did_key: str,
+    payload: dict,
+) -> tuple[dict, str]:
+    """Admit the member by its statement, the live-connect row and the feed."""
+    row = await _aweb_db(db).fetch_one(
+        """
+        SELECT accepted_team_did_key, standing_certificate_sha256, standing_issuer
+        FROM {{tables.agents}}
+        WHERE team_id = $1 AND did_key = $2 AND deleted_at IS NULL
+        """,
+        cert_team_id,
+        did_key,
+    )
+    feeds = getattr(request.app.state, "standing_feeds", None)
+    if feeds is None:
+        raise standing_unavailable("this server is not following a standing feed")
+    admitted = await admit_member_standing(
+        feeds,
+        payload=payload,
+        cert_header=cert_header,
+        did_key=did_key,
+        row=None if row is None else dict(row),
+    )
+    request.state.member_standing = (feeds, admitted)
+    cert_info = project_verified_team_certificate(admitted.certificate.claims)
+    cert_info["certificate_fingerprint"] = admitted.certificate.fingerprint
+    return cert_info, row["accepted_team_did_key"]
+
+
+def recheck_request_standing(request: Request | None) -> None:
+    """Re-decide standing admission for this request after a lock wait."""
+    admitted = getattr(getattr(request, "state", None), "member_standing", None)
+    if admitted is not None:
+        recheck_member_standing(*admitted)
 
 
 async def _verify_admitting_certificate(
@@ -920,7 +987,7 @@ async def resolve_team_identity_with_grant_scope(
             request, db, required_scope=grant_scope
         )
 
-    cert_info = await verify_request_certificate(request, db)
+    cert_info = await verify_request_certificate(request, db, ordinary_member=True)
 
     aweb_db = _aweb_db(db)
     try:

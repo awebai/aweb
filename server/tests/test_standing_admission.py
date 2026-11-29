@@ -113,8 +113,8 @@ async def _refusal(coroutine) -> HTTPException:
 @pytest.mark.asyncio
 async def test_matching_row_statement_and_fresh_feed_admit(feeds, registry):
     member = Member(registry)
-    checked = await _admit(feeds, member)
-    assert checked.fingerprint == member.fingerprint
+    admitted = await _admit(feeds, member)
+    assert admitted.certificate.fingerprint == member.fingerprint
 
 
 @pytest.mark.asyncio
@@ -236,3 +236,26 @@ async def test_cold_view_anchors_on_the_statement_and_is_unavailable(registry, c
         "standing_unavailable",
     )
     assert follower.view.resume_after() == registry.head
+
+
+@pytest.mark.asyncio
+async def test_recheck_after_a_lock_wait_applies_a_deny_that_arrived_meanwhile(
+    feeds, registry, clock
+):
+    from aweb.standing_admission import recheck_member_standing
+
+    member = Member(registry)
+    admitted = await _admit(feeds, member)
+    recheck_member_standing(feeds, admitted)
+    registry.invalidate(member.handle)
+    later = OBSERVED + timedelta(seconds=5)
+    feeds.follower(registry.issuer).view.apply(
+        registry.range(0, observed=later), now=later
+    )
+    clock.now = later
+    with pytest.raises(HTTPException) as refused:
+        recheck_member_standing(feeds, admitted)
+    assert (refused.value.status_code, refused.value.detail["code"]) == (
+        403,
+        "standing_denied",
+    )

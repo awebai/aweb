@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import httpx
@@ -33,6 +34,7 @@ from fastapi import HTTPException
 
 from aweb.member_standing import (
     FeedFollower,
+    Statement,
     StandingRefusal,
     StandingRefusalReason,
     verify_statement,
@@ -162,6 +164,30 @@ def _checked_certificate(
         raise certificate_refusal(exc) from None
 
 
+@dataclass(frozen=True)
+class AdmittedStanding:
+    """The request's checked certificate and the statement that admitted it."""
+
+    certificate: CheckedTeamCertificate
+    statement: Statement
+    follower: FeedFollower
+
+
+def standing_unavailable(detail: str) -> HTTPException:
+    return _unavailable(detail)
+
+
+def recheck_member_standing(feeds: StandingFeeds, admitted: AdmittedStanding) -> None:
+    """Re-decide admission against the applied view, e.g. after a lock wait."""
+    view = admitted.follower.view
+    if view is None:
+        raise _unavailable("the registry key changed")
+    try:
+        view.admit(admitted.statement, now=feeds.clock())
+    except StandingRefusal as refusal:
+        raise _statement_refusal(refusal) from None
+
+
 async def admit_member_standing(
     feeds: StandingFeeds,
     *,
@@ -169,7 +195,7 @@ async def admit_member_standing(
     cert_header: str,
     did_key: str,
     row: Mapping | None,
-) -> CheckedTeamCertificate:
+) -> AdmittedStanding:
     """Admit the request's new ordinary effect, or raise its refusal."""
     if row is None or not row.get("standing_issuer"):
         raise _denied("no live-connect row binds this credential")
@@ -201,7 +227,7 @@ async def admit_member_standing(
         follower.view.admit(statement, now=now)
     except StandingRefusal as refusal:
         raise _statement_refusal(refusal) from None
-    return checked
+    return AdmittedStanding(checked, statement, follower)
 
 
 def qualified_utc_now() -> datetime:
