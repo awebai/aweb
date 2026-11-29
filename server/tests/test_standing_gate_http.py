@@ -11,14 +11,14 @@ applied deny does.
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from test_dashboard_privacy import TEAM, registered_privacy_app  # noqa: F401
+from test_dashboard_privacy import TEAM, privacy_app, registered_privacy_app  # noqa: F401
 from test_member_standing import Registry
 from test_request_auth_v2_http import v2_headers
 
 from aweb.member_standing import FeedFollower
 from aweb.standing_admission import StandingFeeds
 
-__all__ = ["registered_privacy_app"]
+__all__ = ["privacy_app", "registered_privacy_app"]
 
 
 def _now() -> datetime:
@@ -218,7 +218,9 @@ async def test_a_stream_ends_when_its_row_no_longer_binds_the_credential(
     feeds.clock = current
     await env.db.execute(
         "UPDATE {{tables.agents}} SET standing_certificate_sha256 = NULL, "
-        "standing_issuer = NULL WHERE agent_id = $1",
+        "standing_issuer = NULL, standing_did_aw = NULL, standing_address = NULL, "
+        "standing_identity_issuer = NULL, standing_id_chain = NULL, "
+        "standing_id_chain_result = NULL WHERE agent_id = $1",
         agent_id,
     )
     assert (
@@ -318,7 +320,7 @@ async def test_a_global_member_is_admitted_on_its_connect_snapshot_with_no_regis
         "FROM {{tables.agents}} WHERE agent_id=$1",
         actor.id,
     )
-    assert row["standing_did_aw"] == actor.stable_id
+    assert row["standing_did_aw"] == actor.stable
     assert row["standing_address"] == actor.address
     assert row["standing_identity_issuer"] == row["standing_issuer"]
     assert row["standing_id_chain_result"] is not None

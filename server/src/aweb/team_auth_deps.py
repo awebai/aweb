@@ -8,6 +8,7 @@ a TeamIdentity from the request's certificate headers.
 from __future__ import annotations
 
 import asyncio
+from types import MappingProxyType
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -39,7 +40,12 @@ from aweb.auth_metrics import count_legacy_request_auth
 from aweb.certificate_evidence import EvidenceMode
 from aweb.connection_scope import request_memo
 from aweb.deps import get_db
-from aweb.id_chain_auth import authenticate_id_chain, read_id_chain_header
+from awid.identity_observation import IdentityKindObservation
+from aweb.id_chain_auth import (
+    authenticate_id_chain,
+    read_id_chain_header,
+    stored_id_chain,
+)
 from aweb.identity_address import AddressResolution, AddressResolutionState
 from aweb.identity_binding import (
     BindingFallback,
@@ -597,7 +603,10 @@ async def resolve_team_membership(
                     # An ordinary request cannot fill standing evidence; the
                     # replacement credential needs a live connect.
                     "UPDATE {{tables.agents}} SET certificate_id = $2, accepted_team_did_key = $3, "
-                    "standing_certificate_sha256 = NULL, standing_issuer = NULL WHERE agent_id = $1",
+                    "standing_certificate_sha256 = NULL, standing_issuer = NULL, "
+                    "standing_did_aw = NULL, standing_address = NULL, "
+                    "standing_identity_issuer = NULL, standing_id_chain = NULL, "
+                    "standing_id_chain_result = NULL WHERE agent_id = $1",
                     row["agent_id"],
                     presented_certificate_id,
                     verified_team_did_key,
@@ -760,8 +769,9 @@ async def verify_request_certificate(
     except ValueError:
         raise HTTPException(status_code=401, detail="Invalid DIDKey signature")
 
+    standing_identity = None
     if ordinary_member and require_member_standing():
-        cert_info, team_did_key = await _admit_by_standing(
+        cert_info, team_did_key, standing_identity = await _admit_by_standing(
             request,
             db=db,
             cert_team_id=cert_team_id,
@@ -779,7 +789,12 @@ async def verify_request_certificate(
             did_key=did_key,
         )
 
-    if identity_evidence is IdentityEvidencePolicy.PREFER_LIVE:
+    if standing_identity is not None:
+        # The identity evidence verified at this credential's live connect,
+        # covered by the issuer's feed: no live binding or chain read
+        # (docs/awid-sot.md, the commit rule).
+        binding = _reuse_standing_identity(request, did_key, standing_identity)
+    elif identity_evidence is IdentityEvidencePolicy.PREFER_LIVE:
         deadline = (
             asyncio.get_running_loop().time() + _OPTIONAL_IDENTITY_EVIDENCE_SECONDS
         )
@@ -838,7 +853,9 @@ async def _admit_by_standing(
     """Admit the member by its statement, the live-connect row and the feed."""
     row = await _aweb_db(db).fetch_one(
         """
-        SELECT accepted_team_did_key, standing_certificate_sha256, standing_issuer
+        SELECT accepted_team_did_key, standing_certificate_sha256, standing_issuer,
+               standing_did_aw, standing_address, standing_identity_issuer,
+               standing_id_chain, standing_id_chain_result
         FROM {{tables.agents}}
         WHERE team_id = $1 AND did_key = $2 AND deleted_at IS NULL
         """,
@@ -858,7 +875,44 @@ async def _admit_by_standing(
     request.state.member_standing = (feeds, admitted)
     cert_info = project_verified_team_certificate(admitted.certificate.claims)
     cert_info["certificate_fingerprint"] = admitted.certificate.fingerprint
-    return cert_info, row["accepted_team_did_key"]
+    return cert_info, row["accepted_team_did_key"], _reusable_identity(row, cert_info)
+
+
+def _reusable_identity(row, cert_info: dict) -> dict | None:
+    """The row's live-connect identity evidence, where its issuer covers it.
+
+    Reused only for a local identity or one whose own registry is the team's
+    standing issuer, and only when the certificate claims that identity. An
+    identity committed by another registry keeps its live checks.
+    """
+    result = stored_id_chain(row["standing_id_chain_result"])
+    if result is None:
+        return None
+    did_aw = row["standing_did_aw"] or ""
+    if (cert_info.get("member_did_aw") or "") != did_aw:
+        return None
+    if did_aw and row["standing_identity_issuer"] != row["standing_issuer"]:
+        return None
+    return {
+        "did_aw": did_aw,
+        "address": row["standing_address"] or "",
+        "id_chain": stored_id_chain(row["standing_id_chain"]),
+        "id_chain_result": result,
+    }
+
+
+def _reuse_standing_identity(request: Request, did_key: str, evidence: dict):
+    request.state.id_chain = evidence["id_chain"]
+    request.state.id_chain_result = evidence["id_chain_result"]
+    request.state.identity_kind = IdentityKindObservation(
+        did_key, evidence["did_aw"], MappingProxyType(dict(evidence["id_chain_result"]))
+    )
+    return IdentityBinding(
+        did_aw=evidence["did_aw"],
+        address=evidence["address"],
+        fresh_observation=False,
+        did_key=did_key,
+    )
 
 
 async def recheck_request_standing(request: Request | None, db, *, agent_id) -> None:

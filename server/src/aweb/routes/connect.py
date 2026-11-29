@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from aweb.member_team_key import current_member_sql
 
+import json
 import logging
 import uuid
 from dataclasses import dataclass
@@ -214,6 +215,50 @@ class AliasConflictError(ValueError):
         self.code = code
 
 
+@dataclass(frozen=True)
+class StandingIdentityEvidence:
+    """Identity evidence a live connect verified, kept for standing reuse.
+
+    ``issuer`` is the registry selected for the identity's own domain; the
+    server reuses this evidence for ordinary admission only where that
+    registry is the team's standing issuer (docs/awid-sot.md, the commit
+    rule). ``id_chain`` and ``id_chain_result`` are the verified chain and
+    the verifier's result, including the nearest human.
+    """
+
+    did_aw: str | None
+    address: str | None
+    issuer: str | None
+    id_chain: Any
+    id_chain_result: dict | None
+
+
+@dataclass(frozen=True)
+class _StandingRow:
+    fingerprint: str
+    issuer: str
+    identity: StandingIdentityEvidence | None
+
+
+def _standing_columns(standing: _StandingRow | None) -> tuple:
+    if standing is None:
+        return (None,) * 7
+    identity = standing.identity or StandingIdentityEvidence(
+        None, None, None, None, None
+    )
+    return (
+        standing.fingerprint,
+        standing.issuer,
+        identity.did_aw or None,
+        identity.address or None,
+        identity.issuer,
+        None if identity.id_chain is None else json.dumps(identity.id_chain),
+        None
+        if identity.id_chain_result is None
+        else json.dumps(identity.id_chain_result),
+    )
+
+
 async def _ensure_agent(
     db: AsyncDatabaseManager | TransactionManager,
     team_id: str,
@@ -231,7 +276,7 @@ async def _ensure_agent(
     planned_agent_id: uuid.UUID | None = None,
     profile_update: _ProfileUpdate = _ProfileUpdate.RECONNECT,
     identity_kind: IdentityKindObservation | None = None,
-    standing_credential: tuple[str, str] | None = None,
+    standing_credential: _StandingRow | None = None,
 ) -> str:
     """Find or create the agent row. Returns agent_id as string.
 
@@ -244,9 +289,9 @@ async def _ensure_agent(
         if profile_update is _ProfileUpdate.IMPORT
         else (certificate_id or "").strip() or None
     )
-    # (fingerprint, issuer) of the live-checked credential, or neither: a
-    # write without both leaves no earlier credential's standing binding.
-    standing_fingerprint, standing_issuer = standing_credential or (None, None)
+    # The live-checked credential and identity evidence, or none: a write
+    # without them leaves no earlier credential's standing binding.
+    standing_values = _standing_columns(standing_credential)
 
     async def _update_existing_agent(existing_agent) -> str:
         _require_planned_id(existing_agent["agent_id"], planned_agent_id)
@@ -275,7 +320,9 @@ async def _ensure_agent(
             SET did_aw = $1, address = $2, identity_scope = $3, human_name = $4,
                 agent_type = $5, role = $6, status = 'active', certificate_id = $8, did_aw_verified_key = $9, human_verified_key = $10,
                 accepted_team_did_key = $11, standing_certificate_sha256 = $12,
-                standing_issuer = $13
+                standing_issuer = $13, standing_did_aw = $14, standing_address = $15,
+                standing_identity_issuer = $16, standing_id_chain = $17::jsonb,
+                standing_id_chain_result = $18::jsonb
             WHERE agent_id = $7
             """,
             did_aw or None,
@@ -289,8 +336,7 @@ async def _ensure_agent(
             did_key if did_aw else None,
             effective_human_key,
             accepted_team_did_key,
-            standing_fingerprint,
-            standing_issuer,
+            *standing_values,
         )
         return str(existing_agent["agent_id"])
 
@@ -333,8 +379,11 @@ async def _ensure_agent(
                     (agent_id, team_id, did_key, did_aw, address,
                      alias, identity_scope, human_name, agent_type, role, inbound_mode,
                      certificate_id, did_aw_verified_key, human_verified_key, accepted_team_did_key,
-                     standing_certificate_sha256, standing_issuer)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $13, $11, $12, $14, $15, $16, $17)
+                     standing_certificate_sha256, standing_issuer, standing_did_aw,
+                     standing_address, standing_identity_issuer, standing_id_chain,
+                     standing_id_chain_result)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $13, $11, $12, $14, $15,
+                        $16, $17, $18, $19, $20, $21::jsonb, $22::jsonb)
                 ON CONFLICT (team_id, did_key) WHERE deleted_at IS NULL DO NOTHING
                 """,
                 agent_id,
@@ -352,8 +401,7 @@ async def _ensure_agent(
                 inbound_mode,
                 human_verified_key,
                 accepted_team_did_key,
-                standing_fingerprint,
-                standing_issuer,
+                *standing_values,
             )
     except (QueryError, asyncpg.exceptions.UniqueViolationError) as exc:
         if isinstance(exc, QueryError) and not isinstance(
@@ -592,6 +640,7 @@ async def connect_agent(
     workspace_profile: WorkspaceProfile | None = None,
     contact: WorkspaceContact = WorkspaceContact.NONE,
     standing_issuer: str | None = None,
+    standing_identity: StandingIdentityEvidence | None = None,
 ) -> dict[str, Any]:
     """Auto-provision team + agent + workspace from certificate info.
 
@@ -700,7 +749,7 @@ async def connect_agent(
     else:
         checked_fingerprint = None
     standing_credential = (
-        (checked_fingerprint, standing_issuer)
+        _StandingRow(checked_fingerprint, standing_issuer, standing_identity)
         if checked_fingerprint and standing_issuer
         else None
     )
@@ -850,6 +899,45 @@ async def connect_agent(
 # ---------------------------------------------------------------------------
 
 
+async def _verified_standing_identity(
+    request: Request, cert_info: dict
+) -> StandingIdentityEvidence | None:
+    """The identity evidence this live connect verified, with its registry.
+
+    A local identity has no global evidence. A global one records the
+    registry selected for its enrollment (or address) domain; without it the
+    row carries no identity evidence and ordinary admission keeps its live
+    identity checks.
+    """
+    binding = cert_info.get("identity_binding")
+    result = getattr(request.state, "id_chain_result", None)
+    chain = getattr(request.state, "id_chain", None)
+    did_aw = getattr(binding, "did_aw", "") or ""
+    if not did_aw:
+        return StandingIdentityEvidence(None, None, None, chain, result)
+    enrollment = getattr(binding, "id_tree", None)
+    address = getattr(binding, "address", "") or ""
+    domain = (
+        enrollment.domain
+        if enrollment is not None and getattr(enrollment, "enrolled", False)
+        else address.split("/", 1)[0]
+    )
+    if not domain:
+        return None
+    try:
+        issuer = await application_registry_client(request.app.state).registry_audience(
+            domain
+        )
+    except RegistryError:
+        logger.warning(
+            "Identity issuer selection failed for %s; no standing identity evidence",
+            did_aw,
+            exc_info=True,
+        )
+        return None
+    return StandingIdentityEvidence(did_aw, address or None, issuer, chain, result)
+
+
 async def _selected_registry_origin(request: Request, team_id: str) -> str | None:
     """The registry selected for the team's domain during this live connect.
 
@@ -895,6 +983,7 @@ async def connect_endpoint(
     # Use the registry-resolved team key (verified by verify_request_certificate)
     team_did_key = cert_info.get("verified_team_did_key", "")
     standing_issuer = await _selected_registry_origin(request, cert_info["team_id"])
+    standing_identity = await _verified_standing_identity(request, cert_info)
 
     try:
         result = await connect_agent(
@@ -911,6 +1000,7 @@ async def connect_endpoint(
             agent_type=payload.agent_type,
             contact=WorkspaceContact.SIGNED_CONNECT,
             standing_issuer=standing_issuer,
+            standing_identity=standing_identity,
         )
     except AliasConflictError as exc:
         raise HTTPException(
