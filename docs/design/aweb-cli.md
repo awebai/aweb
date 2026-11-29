@@ -576,6 +576,10 @@ existing `awconfig` and `awid` record types are reused where they fit.
   - The field is absent on every invitation `aw` writes, so the released
     behaviour is unchanged. This is the one change to a shared type, and it
     is not wire.
+  - An absent or malformed required pin refuses only the person→machine
+    lane, where `--subject-id` is required. The released path and the local
+    seat path keep their existing record rules (`id-certificates.md`:1238-1242,
+    1252-1255, 1275-1276, 1334-1343).
 - **The receipt and chain survive interruption.**
   - On the issuer's side, `approve` already records the response in the
     invitation before the issuance log, and both before any output. A retry
