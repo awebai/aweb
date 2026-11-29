@@ -205,9 +205,14 @@ async def admit_member_standing(
     checked = _checked_certificate(cert_header, did_key=did_key, row=row)
     if row.get("standing_certificate_sha256") != checked.fingerprint:
         raise _denied("the connected row binds another certificate")
-    raw = payload.get("standing")
-    if raw is None:
+    standing = payload.get("standing")
+    if standing is None:
         raise standing_required()
+    # The cohort carries exactly [team_statement]
+    # (docs/team-auth-envelope-v2.md, "Ordinary member standing").
+    if not isinstance(standing, list) or len(standing) != 1:
+        raise _invalid("standing must be an array of one team statement")
+    raw = standing[0]
     issuer = row["standing_issuer"]
     follower = feeds.follower(issuer)
     if follower is None or follower.registry_key is None or follower.view is None:
