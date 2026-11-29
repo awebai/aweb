@@ -1209,12 +1209,14 @@ inclusive `cut` and ordered `handles`. Each handle advances one position, so
 there are exactly `cut - after` handles. The range also carries `issuer` and
 `observed_at`. These fields and `signature` are the whole response object.
 
-The registry has one Ed25519 key for member standing and its feed. Existing
-issuer selection identifies the registry origin. A verifier obtains the
-registry's public key from its operator's trusted configuration for that exact
-origin before accepting its evidence. Discovery of another origin does not
-select an unconfigured key. Neither a request nor a statement or feed response
-can supply the verification key. Missing or mismatched trust refuses.
+The registry uses one Ed25519 key for member standing and its feed. The
+verifier reads the current public key from the registry origin selected for
+the team certificate's domain, over the authenticated channel it trusts for
+registry answers. A configured key pin for the origin takes precedence. Neither a
+request, a statement nor a feed response can supply the verification key.
+An unpinned verifier re-reads the key after a signature failure at a bounded
+rate outside request verification. Once it learns a change, it refuses
+statements under the old key and members fetch a new statement.
 
 The feed signature uses the same canonical JSON and signature encoding as the
 statement, over the ASCII string `aweb.revocation-feed/1`, one LF and the
