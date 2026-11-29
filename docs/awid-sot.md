@@ -1160,6 +1160,92 @@ Both are administrative events, not routine operations.
 Steps 1-3 are local crypto, no network. Step 4 is a cache lookup
 (revocation list fetched periodically from awid).
 
+### Member standing statements
+
+The registry signs ordinary standing for the exact active team certificate at
+one committed observation. The statement is carried in the existing [team-auth
+v2 payload](team-auth-envelope-v2.md#ordinary-member-standing). Its object contains
+exactly the six claims below and `signature`.
+
+| Claim | Meaning |
+|---|---|
+| `certificate_sha256` | Lowercase SHA-256 hex of the complete verified certificate's canonical JSON, including its signature, as in the checked certificate fingerprint. |
+| `member_did_key` | The certificate's exact member signing key. |
+| `issuer` | The canonical HTTPS origin of the registry attesting this credential. |
+| `cut` | The registry's committed feed position at the observation, in the feed's canonical representation. |
+| `handle` | The opaque invalidation handle bound to this credential, in the feed's canonical representation. |
+| `expires_at` | The original observation plus 30 minutes, expressed in RFC 3339 UTC with `Z` and rounded down to a whole second. The statement is unusable at this deadline. |
+
+The signature is pure Ed25519 over the ASCII string `aweb.member-standing/1`,
+one LF, then canonical UTF-8 JSON of the six claims, with no trailing LF.
+`signature` is canonical unpadded base64url of the 64 signature bytes. Verify
+against the selected registry's independently trusted verification key. The
+request and statement cannot select that key or substitute another registry.
+Use the [revocation feed](#registry-revocation-feed) position and handle
+encodings below.
+
+The registry reads the live certificate binding, handle and cut together from
+committed state. Removal committed before the observation prevents positive
+issuance. An aborted write leaves committed state and the feed unchanged.
+Queued signing retains the original cut and expiry. Issuance makes no change
+to the certificate, membership, identity, address, or grants. The statement
+attests membership only. Authority-creating acts still get a live decision
+from their respective owners.
+
+### Registry revocation feed
+
+Each registry publishes one public, signed, ordered feed. A position is a
+canonical decimal string in the range 0 through 9223372036854775807, without
+leading zeroes. `0` names the empty prefix. A handle is 16 cryptographically random bytes in
+canonical unpadded base64url. The issuer binds it to the exact credential it
+attests, and a replacement credential gets a different handle. Public entries
+contain only these opaque handles. They disclose their order and the count
+of invalidations. They carry no identity, team or certificate ID.
+
+An effect that terminates a credential and all its corresponding handles
+commit together. An aborted write advances nothing. Positions are consecutive
+and persist across restarts. A range names its exclusive `after` position,
+inclusive `cut` and ordered `handles`. Each handle advances one position, so
+there are exactly `cut - after` handles. The range also carries `issuer` and
+`observed_at`. These fields and `signature` are the whole response object.
+
+The registry uses one Ed25519 key for member standing and its feed. The
+verifier reads the current public key from the registry origin selected for
+the team certificate's domain, over the authenticated channel it trusts for
+registry answers. A configured key pin for the origin takes precedence. Neither a
+request, a statement nor a feed response can supply the verification key.
+An unpinned verifier re-reads the key after a signature failure at a bounded
+rate outside request verification. Once it learns a change, it refuses
+statements under the old key and members fetch a new statement.
+
+The feed signature uses the same canonical JSON and signature encoding as the
+statement, over the ASCII string `aweb.revocation-feed/1`, one LF and the
+canonical JSON of the response without `signature`. Verify the signature and
+issuer, then apply only a complete consecutive extension of the local prefix.
+A gap forces resync before new ordinary effects. Do not regress the applied
+point or clear an applicable deny during recovery. An applied deny remains
+effective through all the matching statements' possible expiries.
+
+**Freshness at the head.** A response ending at the complete committed head
+carries `observed_at` in the same UTC whole-second format as `expires_at`.
+The registry takes that time at or before selecting the head snapshot and
+signs the time and point together. A page that ends before that observed head
+carries `null` and does not renew freshness. If the consumer already has the
+head and no handle has been appended, the same feed read returns a signed
+range with `after` equal to `cut` and an empty handle list. That response can
+renew freshness at the unchanged point. A verifier uses the original signed
+observation time only after it has applied the complete prefix through that
+point. Caches and relays preserve that time.
+
+For new ordinary effects, the qualified current time must be at or after the
+observation and before both the statement's expiry and the observation plus
+30 seconds. An unprovable time,
+unapplied or stale observation, or unresolved gap refuses. Fetching or
+following the feed happens outside ordinary request verification. Already
+admitted work may finish. The same feed response establishes idle freshness
+and carries invalidations. Recovery and positive local rows use authoritative
+evidence before the consumer resumes admission.
+
 ### Revocation
 
 When the team controller removes a member:
@@ -1499,7 +1585,7 @@ when that pin is the public default. Their prerequisite reads and cache
 invalidation use that same pin. `RegistryClient.registry_audience(domain)`
 remains the domain-selected **read** origin; it does not select an
 administrative write destination. This follows
-[`identity-messaging-contract.md`:249-256](identity-messaging-contract.md)
+[`identity-messaging-contract.md`:251-258](identity-messaging-contract.md)
 and coordinator ruling 126dd058-8f9f-4a83-b9a9-2b1e7e936a1a.
 
 ### Child request exchange

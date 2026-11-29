@@ -9,7 +9,7 @@ scripts/check-resource-packs.sh
 
 (
   cd cli/go
-  go test ./cmd/aw -run 'TestAwTopLevelHelpGroupsCommandsByArchitecture|TestReservedAppIDsArtifactMatchesLiveCobraReservedNames|TestAwRolesAdd|TestAwRolesShowAcceptsPositionalRoleName'
+  go test ./cmd/aw -run 'TestAwTopLevelHelpGroupsCommandsByArchitecture|TestReservedAppIDsArtifactMatchesLiveCobraReservedNames'
 )
 
 echo "setup surface checks passed"

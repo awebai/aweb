@@ -45,14 +45,17 @@ type mailHTTPFixture struct {
 	lastNotice   string
 	inbox        map[string][]awid.InboxMessage
 	corrections  []awid.SendMessageRequest
-	targetKey    ed25519.PrivateKey
-	targetDID    string
-	targetStable string
-	gatewayDID   string
-	gatewayKey   ed25519.PrivateKey
-	notices      atomic.Int32
-	failNotice   atomic.Bool
-	resolutions  atomic.Int32
+	// storedCorrections are correction rows the managed provider stored
+	// without showing them in a conversation read yet.
+	storedCorrections []awid.InboxMessage
+	targetKey         ed25519.PrivateKey
+	targetDID         string
+	targetStable      string
+	gatewayDID        string
+	gatewayKey        ed25519.PrivateKey
+	notices           atomic.Int32
+	failNotice        atomic.Bool
+	resolutions       atomic.Int32
 }
 
 type httpRPCResult struct {

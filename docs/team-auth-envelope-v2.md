@@ -86,6 +86,33 @@ or hash an embedding host's `request.state.cached_body` bytes. A host must cache
 the actual request bytes before authentication. The bodyless default is the
 empty-body hash; it is not a substitute for a nonempty cached body.
 
+## Ordinary member standing
+
+At the standing cutover, the server requires `standing` in the existing v2
+signed payload on every ordinary team-certificate-authenticated member request
+and refuses before the effect if it is absent or unusable. The cutover is one
+server-wide transition for that traffic. Teams and routes do not retain separate
+switches or a fallback to the old standing check.
+
+`standing` is the complete [registry-signed statement](awid-sot.md#member-standing-statements).
+The member's signature over the whole v2 payload covers it. The headers and the
+audience, method, external raw target, body, team and timestamp checks above
+continue to apply. The team certificate remains in `X-AWID-Team-Certificate`.
+The verifier checks both signatures, matches the statement to the exact checked
+certificate, signer and independently selected registry, and uses its fresh,
+complete applied feed and positive local rows. Expiry or an applied matching
+invalidation defeats the statement. Ordinary admission makes no registry call.
+
+This covers existing ordinary coordination and team-scoped routes when they
+use team-certificate auth, such as heartbeat and event-stream requests. It
+also covers a team-scoped messaging request made with that auth. Identity-only mail and chat, identity-grant requests, public
+reads, dashboard and other operator authentication, app event credentials, and
+AWID controller requests keep their own checks and carry no statement. An act
+that creates authority, including connect, grant mint, app installation or
+approval, uses its existing request contract and a live check with the owners
+of the facts it relies on at each decision. It carries no standing statement
+for that check, even when its request is signed with team-auth v2.
+
 ## Compatibility: compact v1
 
 Version 2 above is the current protocol for new clients. When

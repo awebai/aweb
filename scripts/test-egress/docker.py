@@ -29,6 +29,7 @@ _image_spec = importlib.util.spec_from_file_location(
 _image_module = importlib.util.module_from_spec(_image_spec)
 _image_spec.loader.exec_module(_image_module)
 prepare_image = _image_module.prepare_image
+read_package_receipts = _image_module.read_package_receipts
 
 
 # One runner's memory: the suite's processes plus one more GiB for each
@@ -45,6 +46,10 @@ def runner_args(token, dns_ip, image, server_workers=0, name="runner"):
     """One suite runner: its memory and pids bounded, its CPU Docker's default."""
     worker_env = (
         ["-e", f"AWEB_SERVER_TEST_WORKERS={server_workers}"] if server_workers else []
+    )
+    postgres_env = {"PGUSER": "postgres", "PGPASSWORD": "postgres"}
+    _worker_module.bind_postgres_environment(
+        environ=postgres_env, port=service_plan(server_workers)[0]["postgres_port"]
     )
     return [
         "run",
@@ -68,12 +73,11 @@ def runner_args(token, dns_ip, image, server_workers=0, name="runner"):
         f"{runner_memory_mib(server_workers)}m",
         "--pids-limit",
         "2048",
-        "-e",
-        "PGHOST=127.0.0.1",
-        "-e",
-        "PGUSER=postgres",
-        "-e",
-        "PGPASSWORD=postgres",
+        *(
+            arg
+            for name, value in postgres_env.items()
+            for arg in ("-e", f"{name}={value}")
+        ),
         "-e",
         "REDIS_URL=redis://127.0.0.1:6379/0",
         *worker_env,
@@ -96,7 +100,6 @@ def postgres_args(runner, port=5432, parallel=False):
         if parallel and port != 5432
         else f"{_worker_module.PRIMARY_POSTGRES_MIB}m"
     )
-    port_args = ["-c", f"port={port}"] if parallel else []
     return [
         "run",
         "-d",
@@ -119,7 +122,8 @@ def postgres_args(runner, port=5432, parallel=False):
         "max_wal_size=128MB",
         "-c",
         "min_wal_size=32MB",
-        *port_args,
+        "-c",
+        f"port={port}",
     ]
 
 
@@ -594,6 +598,8 @@ def run_suite(args):
             prepare_image(
                 ROOT, evidence, image, base=os.environ.get("CANDIDATE_GATE_IMAGE")
             )
+            # The build's own proof, read back before anything uses the image.
+            read_package_receipts(ROOT, evidence, image)
         # Pull service images before entering isolation.
         for service in ("postgres:17", "redis:7"):
             subprocess.run(
