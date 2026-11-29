@@ -128,6 +128,16 @@ def _work(plan, *, table: str, indexes: set[str], column: str) -> dict:
         "rows_per_execution": rows / executions if executions else 0.0,
         "seq_scan": seq_scan,
         "indexed": indexed,
+        "nodes": [
+            [
+                node["Node Type"],
+                node.get("Relation Name") or node.get("Index Name"),
+                node.get("Index Cond", ""),
+                node.get("Actual Rows"),
+                node.get("Actual Loops"),
+            ]
+            for node in _nodes(plan)
+        ],
     }
 
 
