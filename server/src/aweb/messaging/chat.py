@@ -386,11 +386,14 @@ async def get_pending_conversations(
               )
         ) unread ON TRUE
         LEFT JOIN LATERAL (
+            -- Only a session with a wait has extensions, and only messages since
+            -- the wait began extend it: a range of the (session_id, created_at) index.
             SELECT COALESCE(SUM($2::int), 0)::int AS total_seconds
             FROM {{tables.chat_messages}} m
-            WHERE m.session_id = s.session_id
+            WHERE s.wait_started_at IS NOT NULL
+              AND m.session_id = s.session_id
+              AND m.created_at >= s.wait_started_at
               AND m.hang_on = TRUE
-              AND (s.wait_started_at IS NULL OR m.created_at >= s.wait_started_at)
         ) wait_ext ON TRUE
         WHERE COALESCE(unread.cnt, 0) > 0
             OR (
