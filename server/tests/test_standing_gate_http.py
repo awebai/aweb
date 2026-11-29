@@ -8,7 +8,7 @@ registry revocation the feed has not delivered does not refuse, and the
 applied deny does.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from test_dashboard_privacy import TEAM, registered_privacy_app  # noqa: F401
@@ -187,10 +187,25 @@ async def test_a_stream_ends_when_its_row_no_longer_binds_the_credential(
     env = registered_privacy_app
     _registry, _follower, _handle, statement = await _standing_setup(env, monkeypatch)
     request, agent_id = await _admitted_receipt(env, statement)
+    from starlette.requests import Request
+
+    unreceipted = Request({"type": "http", "state": {}})
+    assert (
+        await standing_stream_terminal_reason(unreceipted, env.db, agent_id=agent_id)
+        == "team_membership_not_current"
+    )
     assert (
         await standing_stream_terminal_reason(request, env.db, agent_id=agent_id)
         is None
     )
+    feeds = env.app.state.standing_feeds
+    current = feeds.clock
+    feeds.clock = lambda: current() + timedelta(seconds=31)
+    assert (
+        await standing_stream_terminal_reason(request, env.db, agent_id=agent_id)
+        == "team_membership_not_current"
+    )
+    feeds.clock = current
     await env.db.execute(
         "UPDATE {{tables.agents}} SET standing_certificate_sha256 = NULL, "
         "standing_issuer = NULL WHERE agent_id = $1",

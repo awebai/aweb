@@ -181,6 +181,28 @@ def standing_unavailable(detail: str) -> HTTPException:
     return _unavailable(detail)
 
 
+async def require_bound_row(db, *, agent_id, admitted: AdmittedStanding) -> None:
+    """Refuse unless the member's row still binds this request's credential.
+
+    A same-key replacement or a cleared binding committed while this request
+    waited moves the row to another credential: refuse with no write.
+    """
+    row = await db.fetch_one(
+        """
+        SELECT standing_certificate_sha256, standing_issuer
+        FROM {{tables.agents}}
+        WHERE agent_id = $1 AND deleted_at IS NULL
+        """,
+        agent_id,
+    )
+    if (
+        row is None
+        or row["standing_certificate_sha256"] != admitted.certificate.fingerprint
+        or row["standing_issuer"] != admitted.statement.issuer
+    ):
+        raise _denied("the connected row no longer binds this credential")
+
+
 def recheck_member_standing(feeds: StandingFeeds, admitted: AdmittedStanding) -> None:
     """Re-decide admission against the applied view, e.g. after a lock wait."""
     try:

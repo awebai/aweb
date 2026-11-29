@@ -70,6 +70,7 @@ from aweb.config import require_member_standing
 from aweb.standing_admission import (
     admit_member_standing,
     recheck_member_standing,
+    require_bound_row,
     standing_unavailable,
 )
 from aweb.team_auth import certificate_refusal, project_verified_team_certificate
@@ -580,7 +581,7 @@ async def resolve_team_membership(
             )
             row = snapshot._require_current_member()
             # The UPDATE lock may have waited: re-decide standing at its end.
-            recheck_request_standing(request)
+            await recheck_request_standing(request, tx, agent_id=row["agent_id"])
             update_certificate = _changes_certificate(
                 row, presented_certificate_id, verified_team_did_key
             )
@@ -860,11 +861,18 @@ async def _admit_by_standing(
     return cert_info, row["accepted_team_did_key"]
 
 
-def recheck_request_standing(request: Request | None) -> None:
-    """Re-decide standing admission for this request after a lock wait."""
+async def recheck_request_standing(request: Request | None, db, *, agent_id) -> None:
+    """Re-decide standing for this request after a lock wait.
+
+    The member's row must still bind the exact admitted credential, and the
+    statement must still admit against the applied feed.
+    """
     admitted = getattr(getattr(request, "state", None), "member_standing", None)
-    if admitted is not None:
-        recheck_member_standing(*admitted)
+    if admitted is None:
+        return
+    feeds, receipt = admitted
+    await require_bound_row(db, agent_id=agent_id, admitted=receipt)
+    recheck_member_standing(feeds, receipt)
 
 
 async def _verify_admitting_certificate(
