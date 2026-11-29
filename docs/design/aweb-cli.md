@@ -458,10 +458,15 @@ create does no registry write. Machine genesis registers the machine's key
 without claiming an address or a team. Keep the existing create result fields,
 including `did_key`, `did_aw` and `registry_status`.
 
-What is not carried from `aw`: hosted creation, API keys, `--org`,
-`--root-parent`, `--human-parent`, `--resign` and every `--as-root` flag. A
+The B10 invocations below carry none of `aw`'s hosted creation, API keys,
+`--org`, `--root-parent`, `--human-parent`, `--resign` or `--as-root`. A
 namespace root or person key held in pilot custody is never acted as by the
-clean client. `--registry R` sets a fresh home's issuer pin; on a home that
+clean client. That scope is B10's alone. O0's first admin still makes a
+subject-side request whose parent is the namespace (`{kind: namespace, id: D}`,
+`id-certificates.md`:1091–1095), and imports the response, with the person's
+own key. Pilot custody relies on that lane (aweb-cloud `725d365`:1853–1860,
+1930). Its flags follow the O0 onboarding contract, not this section, and
+signing as the namespace root stays outside the clean client. `--registry R` sets a fresh home's issuer pin; on a home that
 already has one, another origin is refused before any request. A domain whose
 `_awid` record names `api.awid.ai` is frozen, and the clean client refuses it
 rather than treating it as naming no registry.
@@ -470,12 +475,12 @@ rather than treating it as naming no registry.
 | --- | --- |
 | `aweb --identity-home H id create --no-address --domain D --registry R --json` | Create and register a machine DID with its own key and read back that binding. |
 | `aweb --identity-home H id create --local --json` | Create the local seat key and return its `did_key`. |
-| `aweb id child invite --kind agent [--subject-id DID] [--recipient NOTE] [--expires TTL] --json` | Return `invitation_id`, `parent`, `domain`, `kind` and `expires_at`. For a person inviting a B10 machine, `--subject-id` is the machine's registered DID: resolve its current key at the selected registry, and retain the exact DID and key in the private invitation. A request for another ID or key is refused with nothing signed. `--recipient` keeps `aw`'s meaning, a private note that grants nothing and is never exported. For seats minted locally by a machine, the first valid request binds as in `aw`. |
+| `aweb id child invite --kind agent [--subject-id DID] [--recipient NOTE] [--expires TTL] --json` | Return `invitation_id`, `parent`, `domain`, `kind` and `expires_at`. A person's invitation for a B10 machine requires `--subject-id`, the machine's registered DID; without it, that lane is refused. Before any file is exchanged, the issuer resolves the DID's current key at the selected registry, and retains the exact DID and key in the private invitation. A request for another ID or key is refused with nothing signed. `--recipient` keeps `aw`'s meaning, a private note that grants nothing and is never exported. On the local-seat path, the first valid request binds under the machine's exact private invitation, as in `aw`. |
 | `aweb id parent request --invitation-id ID --parent DID --domain D --out FILE --json` | Write the signed request to a named file. Stdout is one JSON summary with `request_id`, `invitation_id`, `id`, `kind` and `fingerprint`. Keep the terminal fingerprint available for the independent comparison. |
 | `aweb id child receive FILE --json`, `aweb id child pending --json`, `aweb id child show ID --json` | Use the retained request state with the released command's JSON fields. The receive and show views include `request_id`, `state` and `fingerprint`. |
 | `aweb id child refuse ID` | Record the refusal and return the existing exit status. |
-| `aweb id child approve ID --out FILE` | Issue the bound child certificate and write the existing signed response to the file. A person's machine approval requires explicit interactive confirmation of the terminal's independently obtained fingerprint. A machine signs its local seat under its own current verified chain. |
-| `aweb id parent import FILE --domain D [--registry R] --json` | Verify the response against the retained request. For a registered subject, register the byte-identical leaf with its own key and verify the registry's current head before reporting registered success. For a local seat, install its carried chain. Keep `request_id`, `id`, `registration` and the existing optional registration and installation fields. |
+| `aweb id child approve ID --out FILE` | Issue the bound child certificate and write the existing signed response to the file. For a person approving a B10 machine, the person's own ID must already be registered and valid (`id-certificates.md`:1127–1129). The person then confirms, at an interactive terminal, the exact retained request and the fingerprint obtained independently from the machine's terminal. This is B10's scoped machine confirmation, not a general rule for agent issuance (B10 §3 step 4 and §3.1; `id-certificates.md`:1238–1242, 1248–1255). A machine signs its local seat under its own current verified chain (:1331–1348). |
+| `aweb id parent import FILE --domain D [--registry R] --json` | Verify the response against the retained request. For a registered subject, register the byte-identical leaf with its own key (`awid-sot.md`:1300–1305). Report registered success only when the current head is registered and valid for the exact subject, key and person parent, and its registered certificate is byte-identical to the issued leaf. A valid head with a different leaf does not settle this attempt (B10 §3 steps 5–6). For a local seat, install its carried chain. Keep `request_id`, `id`, `registration` and the existing optional registration and installation fields. |
 | `aweb who --json [--registry R]` | Verify the selected identity's own chain. Keep `id`, `domain`, `outcome`, `human_id`, `identity_valid`, `kind`, `reason` and the optional verified `chain` of `{id, kind}` links. |
 
 The self-held person selects their own standing person record with the
@@ -490,8 +495,11 @@ and chat. Namespace-root signing and hosted setup are outside this slice.
 A registered B10 import always completes the registration and read-back path.
 Neither the request file nor the response file adds fields to the existing
 certificate exchange in [`id-certificates.md` §6](../id-certificates.md#self-custodial-child-requests-and-re-sign-transport).
-This section adds no framework v1 promise: only `who` is in v1, and it matches
-v1's `who` entry. The calls the provider makes for the seat path (B10 §7) are a
+This section adds no framework v1 promise. The `who` invocation above is
+already in v1, and it matches v1's `who` entry. The separately addressed
+`id create --name N --domain D` also stays v1
+(`ab3e3052c6:docs/cli-integration-contract.md`:289–299). The local and
+no-address forms add no v1 promise. The calls the provider makes for the seat path (B10 §7) are a
 proposed standing-edition delta. They need protocol review and the consumer's
 approval before the provider relies on them, but that does not stop the client
 commands from being built.
