@@ -248,9 +248,22 @@ lifetime when selected. If the required range is unavailable, refuse.
 Recovery reads no positive rosters.
 
 On the next ordinary request, verify the retained positive row locally against
-the exact statement and the recovered feed. A missing or unusable row refuses.
-The member can establish it through live connect. Applying a deny preserves
-message history and the ownership of runtime projections.
+each required statement and its recovered feed. A missing or unusable row
+refuses. The member can establish it through live connect. Applying a deny
+preserves message history and the ownership of runtime projections.
+
+Qualify [cross-issuer standing](team-auth-envelope-v2.md#ordinary-member-standing)
+with two registries. Admit the identity to a team under the other issuer and
+complete an ordinary request. Revoke the identity's parent at its own issuer.
+Once that feed range is applied, the next ordinary request refuses without a
+reconnect or a registry read, and a live reconnect refuses on the revoked
+chain. Loss of freshness at the identity issuer leaves a member whose
+required feeds are fresh able to act. For a binding change that leaves the ID
+certificate in place, the new handle refuses against the old row and is
+accepted after live reconnect. If the binding changes between the signed
+connect request and the live read, an applied deny refuses the old handle.
+An ID statement with a wrong digest or signature also fails to set the
+handle. A same-issuer connect sets no identity handle.
 
 ### Alias vs Address
 
