@@ -102,9 +102,8 @@ services:
     network_mode: service:aweb
     mem_limit: "1g"
     pids_limit: 512
-    build:
-      context: .
-      dockerfile: naapp/folio/Dockerfile
+    # The released Folio (folio-v0.1.0, awebai/naapp revision ee3666aa).
+    image: ghcr.io/awebai/folio@sha256:760aef35a57ea750aa027ea9adb01e78644d5f307242199aae5bfaa5bf44d230
     environment:
       FOLIO_DATABASE_URL: postgresql://aweb:aweb@postgres:5432/library
       FOLIO_AWID_REGISTRY_URL: http://awid:8010

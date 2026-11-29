@@ -6,7 +6,7 @@ encrypted-message E2E protocol. Library is unnecessary for basic communication,
 identity/team membership, or encrypted-v2 interoperability.
 
 The self-hosted integration stack the optional Library integration runs against. It
-brings up, from source, on one Docker network:
+brings up, on one Docker network:
 
 | Service  | Source            | Host port (default) | In-container |
 |----------|-------------------|---------------------|--------------|
@@ -14,7 +14,7 @@ brings up, from source, on one Docker network:
 | redis    | `redis:7`         | (internal only)     | 6379         |
 | awid     | `awid/Dockerfile` | 18010               | 8010         |
 | aweb     | `server/Dockerfile` | 18000             | 8000         |
-| library  | `naapp/library/Dockerfile` | 18765      | 8765         |
+| library  | `ghcr.io/awebai/library` by digest | 18765 | 8765    |
 
 It then **seeds** the current `aweb.team` catalog blueprint into Library over
 real AWID team-certificate auth, so the suite reads the real
@@ -27,12 +27,12 @@ compose or prerequisites for using it.
 
 ## Versioned inputs
 
-The harness builds Library from `naapp/library/Dockerfile` with the repository
-root as its context (`context: .`), like awid and aweb, because Library depends
-on the in-repo awid and naapp-lib. It seeds the committed
-`naapp/library/test-vectors/blueprints/team` aweb.team fixture. The local
-release gate therefore records one clean exact source SHA for the complete
-journey.
+The harness builds awid and aweb from this checkout and runs the released
+Library image (library-v0.1.0 from
+[awebai/naapp](https://github.com/awebai/naapp)) that `docker-compose.e2e.yml`
+pins by digest. It seeds the committed `test-vectors/blueprints/team` aweb.team
+fixture. The local release gate therefore records one clean exact source SHA
+for the complete journey.
 
 `LIBRARY_E2E_BLUEPRINT_SRC` remains an explicit maintainer override for testing
 another checked-out blueprint. A release gate requires it to remain inside a
