@@ -390,6 +390,12 @@ Each item pairs a sentence about the model with one about the real system.
 | README, rows 75–78 | Admission, expiry, removal bound and authority creation | result | The theorems named in the rows. |
 | README, `LiveAuthorityAdmits` | A separately classified authority-creating request uses the owner's live decision for that exact signed request | definition, source | The predicate's body. Product spec Appendix I specifies the live path for connection, grant mint, app install and approval. |
 | README | New effects check admission. Already admitted work can finish. | source | The standing launch scope ruling dated 28 November 2026. |
+| README, `StandingCases.lean` module doc | The example registry, its aborted twin, the statement and the request | definition | `standingCaseRegistry`, `standingCaseAbortedRegistry`, `standingCaseStatement`, `standingCaseVerifier`, `standingCaseRequest`, `standingCaseIdleVerifier`, `standingCaseCreation`; cut `c` at time `100 * c`; expiry 2100 is cut 3's time plus 1800 |
+| README, rows 79–88 | Each refused neighbour changes one input of its admitted case and fails one premise | result, process | The theorems named in the rows. Replacing any one premise of `StandingIssued`, `StandingAdmits`, `StandingFresh` or `LiveAuthorityAdmits` with a true or weaker one, with the standing layer's own proofs left open, fails at least one case. Checked for `2400a8bfe0` with Lean 4.36.0 and not part of the build |
+| README, row 85 | The resync neighbour changes the verifier's applied view: its applied cut, observation and clock | definition | `standing_case_resynced_admits` |
+| README, row 87 | The deny neighbour applies cut 5 and its deny to the idle verifier, with unreconciled rows, so only the deny decides | definition | `standing_case_committed_deny_refused` |
+| README, row 88 | The owner's live decision is the exact request binding by a member at the decision's cut | definition | `standingCaseOwnerAt` |
+| README, paired cases | Cases that need the real registry transaction, the request target or a wire form are the integration suites' | source | The standing model handoff of 29 November 2026 |
 
 ## TrustWeb/Decide.lean, Run.lean, Emit.lean and the README's running section
 

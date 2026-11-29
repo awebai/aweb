@@ -7,6 +7,7 @@ import TrustWeb.Spheres
 import TrustWeb.SphereApprovals
 import TrustWeb.SphereAdmins
 import TrustWeb.Standing
+import TrustWeb.StandingCases
 import TrustWeb.Decide
 import TrustWeb.Run
 import TrustWeb.Emit
@@ -119,6 +120,7 @@ elab "#doc_names_resolve " files:str* : command => do
   "TrustWeb/Properties.lean" "TrustWeb/Abilities.lean" "TrustWeb/Operations.lean"
   "TrustWeb/Core.lean" "TrustWeb/Evidence.lean" "TrustWeb/SphereActs.lean" "TrustWeb/Spheres.lean"
   "TrustWeb/SphereApprovals.lean" "TrustWeb/SphereAdmins.lean" "TrustWeb/Standing.lean"
+  "TrustWeb/StandingCases.lean"
   "TrustWeb/Decide.lean" "TrustWeb/Run.lean" "TrustWeb/Emit.lean"
 
 end TrustWeb.DocNames

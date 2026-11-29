@@ -195,6 +195,33 @@ Existing membership, delegation and approval rules supply the owner's check.
 Connect, grant mint, app install and approval follow the live path. The model
 covers the admission decision for new effects. Already admitted work can finish.
 
+### Paired standing cases
+
+`StandingCases.lean` gives each changed standing decision an admitted case and
+refused neighbours. A refused neighbour changes one input of its admitted case
+and fails one premise. Most cases are checked by evaluating the decision. The
+others rest on rows 75 and 77. The example registry has issuer
+7. Its member credential is committed at cut 2 and ended at cut 5, and cut `c`
+commits at time `100 * c`. Its aborted twin keeps the member and publishes no
+handle. The statement is issued at cut 3 with the original 1800-second deadline
+and expires at 2100. These are model cases. Cases that need the real registry
+transaction, the request target or a wire form belong to the integration suites
+once their contracts land. The generated case file of the running section stays
+as it is.
+
+| # | In plain words | Lean name |
+|---|---|---|
+| 79 | Issuance binds the selected issuer, the exact live credential and its handle at one committed cut, with the original deadline. One second past the deadline, a cut before the commit, another issuer or another handle is not issued | `standing_case_issued`, `standing_case_issued_at_commit`, `standing_case_issued_past_deadline_refused`, `standing_case_issued_before_commit_refused`, `standing_case_issued_other_issuer_refused`, `standing_case_issued_other_handle_refused` |
+| 80 | The member's ordinary request is admitted, with rows reconciled at the applied cut and a sound observation | `standing_case_admits`, `standing_case_rows_applied`, `standing_case_observation_sound` |
+| 81 | Another issuer, an invalid request signature or an invalid statement signature refuses | `standing_case_other_issuer_refused`, `standing_case_request_signature_refused`, `standing_case_statement_signature_refused` |
+| 82 | A request whose certificate differs from the statement's, in its number, team, organisation or member key, refuses, and so does a signer other than the member | `standing_case_other_certificate_refused`, `standing_case_other_team_refused`, `standing_case_other_organisation_refused`, `standing_case_other_member_refused`, `standing_case_other_signer_refused` |
+| 83 | With a fresh observation, the statement admits one second before its expiry and refuses at it | `standing_case_before_expiry_admits`, `standing_case_at_expiry_refused` |
+| 84 | While the feed is idle at cut 3, an observation admits at 29 seconds and refuses at 30. A new authenticated observation of the unchanged cut admits again. An observation later than the verifier's clock refuses | `standing_case_idle_last_second_admits`, `standing_case_idle_stale_refused`, `standing_case_idle_renewed_admits`, `standing_case_observation_ahead_refused` |
+| 85 | An incomplete prefix refuses. A statement from a cut beyond the applied one refuses until a complete resync applies that cut, with its rows reconciled | `standing_case_lost_prefix_refused`, `standing_case_statement_ahead_refused`, `standing_case_resynced_admits`, `standing_case_resynced_rows_applied` |
+| 86 | Without the member's positive row the request refuses. The row added at cut 2 admits. With reconciled rows, every statement refuses before cut 2 and from the removal at cut 5 | `standing_case_row_missing_refused`, `standing_case_row_added_admits`, `standing_case_row_added_rows_applied`, `standing_case_before_row_refused`, `standing_case_row_removed_refused` |
+| 87 | An aborted revoke leaves no change and no handle, so an idle verifier at cut 3 observed at time 520 is sound and admits. For the committed removal that observation is not sound, and every sound verifier with its denies applied refuses from 30 seconds after the removal. With the deny applied, the request refuses | `standing_case_aborted_revoke_admits`, `standing_case_aborted_revoke_premises`, `standing_case_committed_feed_complete`, `standing_case_committed_unsound_late_observation`, `standing_case_committed_removal_refused`, `standing_case_committed_deny_refused` |
+| 88 | The owner's live decision at cut 3 admits the member's authority-creating request. From the removal at cut 5 the same request refuses, as do another request binding, an invalid signature and an ordinary request. The unexpired statement does not admit the authority-creating request | `standing_case_live_member_admits`, `standing_case_live_after_removal_refused`, `standing_case_live_other_request_refused`, `standing_case_live_signature_refused`, `standing_case_live_ordinary_refused`, `standing_case_statement_cannot_create` |
+
 ## Running the model (test cases for the code)
 
 `Decide.lean` gives a decision for every condition the acts check, each proved to agree with the model's definition. `Run.lean` makes the model runnable. A request is who asks, with which approvals, for which act (`Act`). `run` returns the record after the act, or the name of the first premise that fails. Each act is a list of named checks, in the order its `Step` constructor states them (`Act.checks`), and an effect (`Act.effect`). Where one premise only makes sense when another holds, its check holds vacuously otherwise: whether a member issued a certificate is a check of its own, and the checks about that member hold when the root issued it. The kind the issuer is valid as may issue the certificate whenever the issuer is valid. All the checks together are exactly the constructor's premises (row 92), and each fails alone. `Emit.lean` is the case generator: `lake exe trust-web-cases` followed by the model commit prints test cases for the runner in the aweb server's tests, written to `docs/vectors/trust-web-cases-model-v2.json` (format `aweb.trust-web-cases/2`).
