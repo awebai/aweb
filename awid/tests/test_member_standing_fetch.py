@@ -12,6 +12,7 @@ from conftest import controller_keypair, send_controller_request
 from rotation_race_harness import _blocked_backend
 from test_attestation_record_routes import BASE, register_certificate
 from test_controller_request_v2_http import certificate_body
+from test_namespaces import _register_certificate, _revoke_certificate
 from test_standing_feed_ranges import _ISSUER, _OBSERVATION
 from test_standing_feed_ranges import feed_signing_config as feed_signing_config
 from test_standing_feed_transactions import (
@@ -202,6 +203,36 @@ async def test_historical_revocation_survives_team_recreation(
         cut="1",
     )
     assert "standing" not in retained.json()
+
+
+@pytest.mark.asyncio
+async def test_another_teams_revocation_does_not_end_standing(
+    feed_signing_config, controller_app
+):
+    env = controller_app
+    env.app.state.id_tree_clock = lambda: _OBSERVATION
+    cert, member = await _registered_member(env)
+    cert_id = cert["certificate_id"]
+    handle = await _standing_handle(env.db, cert_id)
+    ns_key, ns_did = env.controller
+    team_key, team_did = env.team
+    await _create_team_with_key(env.client, ns_key, ns_did, "local", "peer", team_did)
+    await _register_certificate(
+        env.client, team_key, team_did, "local", "peer", cert_id
+    )
+    await _revoke_certificate(env.client, team_key, team_did, "local", "peer", cert_id)
+    peer = await env.client.get(
+        f"/v1/namespaces/local/teams/peer/certificates/{cert_id}/status"
+    )
+    assert peer.status_code == 200, peer.text
+    assert peer.json()["status"] == "revoked"
+
+    base = await env.client.get(f"{BASE}/certificates/{cert_id}/status")
+    assert base.status_code == 200, base.text
+    assert base.json()["status"] == "active"
+    _assert_statement(
+        await _fetch(env, cert, member), cert, feed_signing_config, handle, cut="1"
+    )
 
 
 @pytest.mark.asyncio

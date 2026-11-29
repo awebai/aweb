@@ -1567,14 +1567,8 @@ async def certificate_status(
     db = db_infra.get_manager("aweb")
     row = await db.fetch_one(
         """
-        SELECT t.team_did_key, tc.revoked_at,
-               (SELECT MIN(history.revoked_at)
-                FROM {{tables.team_certificates}} history
-                WHERE history.certificate_id = $3
-                  AND history.revoked_at IS NOT NULL
-                  AND history.team_uuid IN (
-                      SELECT team_uuid FROM {{tables.teams}} WHERE domain = $1 AND name = $2
-                  )) AS first_revoked_at
+        SELECT t.team_did_key,
+               {{tables.first_team_certificate_revocation}}($1, $2, $3) AS first_revoked_at
         FROM {{tables.team_certificates}} tc
         JOIN {{tables.teams}} t ON t.team_uuid = tc.team_uuid
         WHERE t.domain = $1 AND t.name = $2 AND t.deleted_at IS NULL
@@ -1785,14 +1779,17 @@ async def fetch_certificate(
     signer: StandingSigner | None = request.app.state.standing_signer
     observed = clock() if signer is not None else None
 
-    # The lookup and feed head share one primary statement snapshot.
+    # Credential, permanent revocation and feed head share one snapshot.
     row = await db.fetch_one(
         """
         SELECT tc.certificate_id, tc.member_did_key, tc.member_did_aw,
                tc.member_address, tc.alias, tc.identity_scope, tc.issued_at,
                tc.revoked_at, tc.certificate, t.domain, t.name, t.team_did_key,
                tc.standing_handle, tc.standing_handle_ended,
-               feed.position AS standing_cut
+               feed.position AS standing_cut,
+               CASE WHEN $4 THEN
+                   {{tables.first_team_certificate_revocation}}($1, $2, $3)
+               END AS first_revoked_at
         FROM {{tables.team_certificates}} tc
         JOIN {{tables.teams}} t ON t.team_uuid = tc.team_uuid
         LEFT JOIN {{tables.standing_feed_head}} feed ON feed.singleton
@@ -1805,6 +1802,7 @@ async def fetch_certificate(
         domain,
         name,
         certificate_id,
+        signer is not None,
     )
     if row is None:
         raise HTTPException(status_code=404, detail="Certificate not found")
@@ -1847,7 +1845,12 @@ def _fetched_member_standing(
 ) -> MemberStandingStatement | None:
     handle = row["standing_handle"]
     cut = row["standing_cut"]
-    if handle is None or row["standing_handle_ended"] or cut is None:
+    if (
+        handle is None
+        or row["standing_handle_ended"]
+        or cut is None
+        or row["first_revoked_at"] is not None
+    ):
         return None
     try:
         checked = verify_team_certificate_claims(
