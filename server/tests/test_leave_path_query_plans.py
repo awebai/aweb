@@ -144,6 +144,9 @@ def _work(plan, *, table: str, indexes: set[str], column: str, per: str) -> dict
                 node.get("Index Cond", ""),
                 node.get("Actual Rows"),
                 node.get("Actual Loops"),
+                node.get("Plan Rows"),
+                node.get("Total Cost"),
+                node.get("Filter", ""),
             ]
             for node in _nodes(plan)
         ],
