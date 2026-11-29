@@ -8,9 +8,9 @@ lifecycle cascade), and the roster and the workspace activity read run. Each
 selective statement is explained as the product issues it, in its own
 transaction and against the state at that moment, in custom and generic plan
 mode: a read with ANALYZE, the wait-clearing write only planned. At the
-second size each must reach its table through an index, never a sequential
-scan; a read must not read more of the table than at the first size; the
-leaver's live workspace and the listed liveness are found; and the real leave
+second size each must reach its table through an index condition on the
+filtered column, never a sequential scan; a read must not read more of the
+table than at the first size; the leaver's live workspace and the listed liveness are found; and the real leave
 clears the wait the leaver started.
 """
 
@@ -114,6 +114,51 @@ STATEMENTS = {
 
 
 INDEX_ACCESS = {"Index Scan", "Index Only Scan", "Bitmap Heap Scan"}
+# The one disclosed exception: the removed-claims read may drive from
+# task_claims (empty in this world) and reach workspaces by primary key.
+ALTERNATE_ACCESS = {"leave: removed workspaces holding claims"}
+
+
+def _reached(name: str, measured: dict) -> bool:
+    """An index condition on the filtered column, never a sequential scan."""
+    if measured["seq_scan"]:
+        return False
+    return measured["indexed"] or (name in ALTERNATE_ACCESS and measured["by_index"])
+
+
+def test_a_team_wide_index_walk_does_not_count_as_reaching_the_column():
+    # The wait UPDATE's generic plan with only a team index: the column is a
+    # filter, so every open wait in the team is walked.
+    plan = {
+        "Node Type": "ModifyTable",
+        "Relation Name": "chat_sessions",
+        "Plans": [
+            {
+                "Node Type": "Index Scan",
+                "Relation Name": "chat_sessions",
+                "Index Name": "idx_chat_sessions_team",
+                "Index Cond": "(team_id = $2)",
+                "Filter": "(wait_started_by = ANY ($1))",
+            }
+        ],
+    }
+    measured = _work(
+        plan,
+        table="chat_sessions",
+        indexes={"idx_chat_sessions_team"},
+        column="wait_started_by",
+        per="statement",
+    )
+    assert not _reached("leave: chat waits the agent started", measured)
+    plan["Plans"][0]["Index Cond"] = "(wait_started_by = ANY ($1))"
+    measured = _work(
+        plan,
+        table="chat_sessions",
+        indexes={"idx_chat_sessions_team"},
+        column="wait_started_by",
+        per="statement",
+    )
+    assert _reached("leave: chat waits the agent started", measured)
 
 
 def _nodes(plan):
@@ -412,14 +457,9 @@ async def test_leave_roster_and_activity_reads_do_not_grow_with_the_world(
         problems = []
         for key, by_size in work.items():
             _, table, column, _, (_, expect) = STATEMENTS[key.rsplit(" (", 1)[0]]
-            # The filtered column's index, or another index when the planner
-            # drives from a smaller table (the removed-workspaces read from an
-            # empty task_claims); never a sequential scan, never more rows.
             large_plan = by_size[large]
-            if large_plan["seq_scan"] or not (
-                large_plan["indexed"] or large_plan["by_index"]
-            ):
-                problems.append(f"{key}: {table} not reached through an index")
+            if not _reached(key.rsplit(" (", 1)[0], large_plan):
+                problems.append(f"{key}: {table} not reached through {column}")
             for size, measured in by_size.items():
                 if expect == "returns rows" and not measured["returned"]:
                     problems.append(f"{key}: found nothing at {size} members")
