@@ -1192,11 +1192,15 @@ to the certificate, membership, identity, address, or grants. A team
 certificate's statement attests membership only. Authority-creating acts
 still get a live decision from their respective owners.
 
-When the member's registered ID certificate and team certificate select
-different registries, the identity registry attests the ID certificate's
-standing. It uses the same six claims and signing bytes. For
+The ID statement attests the member's nearest registered identity in the
+verified chain. This is the member itself when registered, or its nearest
+registered ancestor, such as the machine identity of a local seat. This
+identity selects the registry compared with the team certificate's registry.
+When the two differ, the identity registry attests that ID certificate's
+standing with the same six claims and signing bytes. For
 `certificate_sha256`, hash the canonical JSON of the complete checked signed
-ID certificate, including its signature. The identity registry owns the
+ID certificate, including its signature. `member_did_key` is the verified
+signing key of that registered identity. The identity registry owns the
 handle for the exact identity binding, including its key, address evidence
 and chain standing. Renewal of an unchanged binding keeps its handle. The
 registry retires that handle in the commit that ends the binding. Any new
@@ -1224,16 +1228,18 @@ At steady state the registry's renewal load is approximately the number
 of active members divided by the statement lifetime. Issuing on this read
 costs one bounded, indexed lookup and one signature regardless of team size.
 
-For cross-issuer standing, the member obtains its ID statement from the
-existing holder-authenticated `GET /v1/did/{did_aw}/full` at its independently
-selected identity registry. The registry checks the request signer against the
-current DID key and reads the exact live ID binding, handle and cut from the
-same committed snapshot. A successful mapping read returns optional
-`standing` for the exact current registered ID certificate when the binding
-is eligible and issuance is available. A response carrying it uses
+For cross-issuer standing, the holder of the nearest registered identity
+obtains the ID statement from the existing holder-authenticated
+`GET /v1/did/{did_aw}/full` at that identity's independently selected
+registry. The registry checks the request signer against the current DID
+key and reads the exact live ID binding, handle and cut from the same
+committed snapshot. A successful mapping read returns optional `standing`
+for the exact current registered ID certificate when the binding is
+eligible and issuance is available. A response carrying it uses
 `Cache-Control: no-store`. The holder checks the statement against its
-signed ID certificate and renews near expiry or on refusal. The public ID
-certificate status read retains its existing response.
+signed ID certificate and renews near expiry or on refusal. The local
+member presents that statement with its own team certificate proof.
+The public ID certificate status read retains its existing response.
 
 ### Registry revocation feed
 

@@ -265,6 +265,13 @@ connect request and the live read, an applied deny refuses the old handle.
 An ID statement with a wrong digest or signature also fails to set the
 handle. A same-issuer connect sets no identity handle.
 
+Also admit a local seat whose nearest registered identity is its machine
+at the other registry. The seat signs with its own key, and connect checks
+the carried chain from the machine to the seat. Revoke the machine at its
+own registry and apply its deny. The seat's next ordinary request refuses.
+A same-issuer ordinary request carries the team statement in a one-element
+array.
+
 ### Alias vs Address
 
 An **alias** is the routing name for a local identity:
