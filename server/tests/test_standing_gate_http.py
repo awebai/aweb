@@ -146,7 +146,17 @@ async def _admitted_receipt(env, statement):
         did_key=actor.did,
         row=dict(row),
     )
-    request = Request({"type": "http", "state": {}})
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/v1/events/stream",
+            "query_string": b"",
+            "headers": [],
+            "app": env.app,
+            "state": {},
+        }
+    )
     request.state.member_standing = (feeds, admitted)
     return request, row["agent_id"]
 
@@ -215,3 +225,44 @@ async def test_a_stream_ends_when_its_row_no_longer_binds_the_credential(
         await standing_stream_terminal_reason(request, env.db, agent_id=agent_id)
         == "team_membership_not_current"
     )
+
+
+@pytest.mark.asyncio
+async def test_room_window_keeps_the_opening_receipt_and_rechecks_standing_each_call(
+    registered_privacy_app, monkeypatch
+):
+    from fastapi import HTTPException
+
+    from aweb.auth_context import TeamIdentity
+    from aweb.messaging.room_notices import RoomAuthorityWindow
+
+    env = registered_privacy_app
+    registry, follower, handle, statement = await _standing_setup(env, monkeypatch)
+    request, agent_id = await _admitted_receipt(env, statement)
+    actor = env.actors["alice"]
+    row = await env.db.fetch_one(
+        "SELECT alias, certificate_id, accepted_team_did_key FROM {{tables.agents}} WHERE agent_id=$1",
+        agent_id,
+    )
+    identity = TeamIdentity(
+        team_id=TEAM,
+        alias=row["alias"],
+        did_key=actor.did,
+        did_aw="",
+        address="",
+        agent_id=str(agent_id),
+        identity_scope="local",
+        certificate_id=row["certificate_id"],
+        verified_team_did_key=row["accepted_team_did_key"],
+        certificate_verified=True,
+    )
+    window = RoomAuthorityWindow()
+    await window.ensure(request, env.infra, identity)
+    assert window.fresh()
+
+    registry.invalidate(handle)
+    later = _now().replace(microsecond=0)
+    follower.view.apply(registry.range(0, observed=later), now=later)
+    with pytest.raises(HTTPException) as refused:
+        await window.ensure(request, env.infra, identity)
+    assert refused.value.status_code == 403
