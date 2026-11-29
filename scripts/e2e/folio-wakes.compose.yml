@@ -1,4 +1,6 @@
 # Disposable real Folio/AWID/aweb acceptance stack. Run with --project-directory repository root.
+# The released Folio (folio-v0.1.0, awebai/naapp revision ee3666aa).
+x-folio-image: &folio-image ghcr.io/awebai/folio@sha256:760aef35a57ea750aa027ea9adb01e78644d5f307242199aae5bfaa5bf44d230
 services:
   postgres:
     mem_limit: "1g"
@@ -102,8 +104,7 @@ services:
     network_mode: service:aweb
     mem_limit: "1g"
     pids_limit: 512
-    # The released Folio (folio-v0.1.0, awebai/naapp revision ee3666aa).
-    image: ghcr.io/awebai/folio@sha256:760aef35a57ea750aa027ea9adb01e78644d5f307242199aae5bfaa5bf44d230
+    image: *folio-image
     environment:
       FOLIO_DATABASE_URL: postgresql://aweb:aweb@postgres:5432/library
       FOLIO_AWID_REGISTRY_URL: http://awid:8010
@@ -136,6 +137,7 @@ services:
       AW_BIN: /usr/local/bin/aw
       FOLIO_WAKES_ORIGIN: https://folio-wakes.test:8765
       FOLIO_WAKES_MANIFEST: /folio-template/aweb-app.json
+      FOLIO_WAKES_FOLIO_IMAGE: *folio-image
       FOLIO_WAKES_APP_KEY_FILES: '{}'
       SSL_CERT_FILE: /fixture/tls/ca.pem
     volumes:

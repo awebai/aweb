@@ -22,6 +22,7 @@ REGISTRY = "http://awid:8010"
 SERVER = "http://127.0.0.1:38000"
 FOLIO = os.environ["FOLIO_WAKES_ORIGIN"]
 PROJECT = os.environ.get("FOLIO_WAKES_PROJECT", "abrm-folio")
+FOLIO_IMAGE = os.environ["FOLIO_WAKES_FOLIO_IMAGE"]
 COMPOSE = [
     "docker",
     "compose",
@@ -56,7 +57,7 @@ def configure_manifest(version, events=True, manifest_version=1, extra_emitter=N
         PROJECT + "-fixture:/fixture:ro",
         "-e",
         "FOLIO_WAKES_ORIGIN",
-        PROJECT + "-folio",
+        FOLIO_IMAGE,
         "/fixture/e2e/folio_wakes_manifest.py",
         version,
         "true" if events else "false",
