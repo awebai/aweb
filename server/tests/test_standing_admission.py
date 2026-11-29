@@ -70,7 +70,7 @@ class Member:
             fingerprint=self.fingerprint,
             **statement_changes,
         )
-        return {"v": 2, "team_id": TEAM, "standing": statement}
+        return {"v": 2, "team_id": TEAM, "standing": [statement]}
 
 
 @pytest.fixture
@@ -157,7 +157,7 @@ async def test_certificate_not_signed_by_the_rows_team_key_refuses(feeds, regist
 async def test_invalid_statement_is_standing_invalid(feeds, registry):
     member = Member(registry)
     payload = member.payload()
-    payload["standing"]["cut"] = "7"
+    payload["standing"][0]["cut"] = "7"
     refusal = await _refusal(_admit(feeds, member, payload=payload))
     assert (refusal.status_code, refusal.detail["code"]) == (401, "standing_invalid")
 
@@ -323,4 +323,16 @@ async def test_a_pinned_bad_signature_is_invalid(registry, clock):
     )
     feeds.add(follower)
     refusal = await _refusal(_admit(feeds, member))
+    assert (refusal.status_code, refusal.detail["code"]) == (401, "standing_invalid")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["object", "two", "empty"])
+async def test_standing_is_exactly_one_team_statement(feeds, registry, shape):
+    member = Member(registry)
+    statement = member.payload()["standing"][0]
+    standing = {"object": statement, "two": [statement, statement], "empty": []}[shape]
+    refusal = await _refusal(
+        _admit(feeds, member, payload={"v": 2, "team_id": TEAM, "standing": standing})
+    )
     assert (refusal.status_code, refusal.detail["code"]) == (401, "standing_invalid")

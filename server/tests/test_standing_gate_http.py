@@ -69,7 +69,7 @@ async def test_standing_admits_and_a_missing_statement_refuses(
 ):
     env = registered_privacy_app
     _registry, _follower, _handle, statement = await _standing_setup(env, monkeypatch)
-    admitted = await _roster(env, standing=statement)
+    admitted = await _roster(env, standing=[statement])
     assert admitted.status_code == 200, admitted.text
     refused = await _roster(env)
     assert refused.status_code == 401, refused.text
@@ -86,13 +86,13 @@ async def test_the_applied_deny_refuses_and_an_undelivered_revocation_does_not(
         "UPDATE {{tables.team_certificates}} SET revoked_at = now() WHERE certificate_id = $1",
         env.standing_certificate_id,
     )
-    still = await _roster(env, standing=statement)
+    still = await _roster(env, standing=[statement])
     assert still.status_code == 200, still.text
 
     registry.invalidate(handle)
     later = _now().replace(microsecond=0)
     follower.view.apply(registry.range(0, observed=later), now=later)
-    denied = await _roster(env, standing=statement)
+    denied = await _roster(env, standing=[statement])
     assert denied.status_code == 403, denied.text
     assert denied.json()["detail"]["code"] == "standing_denied"
 
