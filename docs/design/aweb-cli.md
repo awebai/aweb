@@ -22,8 +22,9 @@ executable, identity selection, readiness and recovery path.
 
 The approved baseline is framework contract v1, the text and both vectors, at
 `ab3e3052c6`, on `agents/aweb-expert-aw-contract-one-org`
-(`docs/cli-integration-contract.md`, `docs/vectors/cli-integration-contract-v1.json`,
-`docs/vectors/cli-integration-codes-v1.json`). Pepe's side approved that text
+(`ab3e3052c6:docs/cli-integration-contract.md`,
+`ab3e3052c6:docs/vectors/cli-integration-contract-v1.json`,
+`ab3e3052c6:docs/vectors/cli-integration-codes-v1.json`). Pepe's side approved that text
 (release-maintainer, who holds lane:setup and lane:product). It is the
 immutable input: this section applies it to the clean client, and nothing here changes
 its shapes, codes or meanings. The frozen `aw` contract and its vectors stay
