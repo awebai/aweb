@@ -20,7 +20,10 @@ from awid.controller_signing import (
 )
 from awid.did import did_key_from_signing_key, stable_id_from_did_key
 from awid.id_tree_requests import covering_payload
-from awid.organisation_record import verify_organisation_record
+from awid.organisation_record import (
+    validate_organisation_record,
+    verify_organisation_record,
+)
 from awid.registry import RegistryClient, RegistryError
 
 DOMAIN = "example.com"
@@ -132,6 +135,64 @@ async def test_signature_covers_the_explicit_applied_person_rule(record):
     signed["record"]["every_agent_answers_to_a_person"] = True
     with pytest.raises(ValueError):
         _verify(signed)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rule", [True, False])
+async def test_admin_team_with_only_an_ownerless_declared_permanent_agent(record, rule):
+    record["definition_commit"] = None
+    record["every_agent_answers_to_a_person"] = rule
+    record["admitted_people"] = []
+    admin = record["teams"][0]
+    record["teams"] = [admin]
+    admin["people"] = []
+    admin["machine_ids"] = []
+    del admin["permanent_agents"][0]["owner_did_aw"]
+
+    request = parse_controller_object(
+        {"operation": "organisation_record_sign", "domain": DOMAIN, "record": record}
+    )
+    signed = await sign_controller_object(
+        request, controller=CONTROLLER, signer=_sign, registry_origin=ORIGIN
+    )
+    assert _verify(signed) == record
+    assert json.loads(
+        controller_http_plan(_update(organisation_record=signed)).body
+    ) == {"organisation_record": signed}
+
+
+@pytest.mark.parametrize("rule", [True, False])
+def test_admin_team_needs_a_person_or_permanent_agent(record, rule):
+    record["every_agent_answers_to_a_person"] = rule
+    record["teams"][0]["people"] = []
+    record["teams"][0]["permanent_agents"] = []
+    with pytest.raises(ValueError, match="admin team has no members"):
+        validate_organisation_record(record, domain=DOMAIN)
+
+
+@pytest.mark.parametrize("rule", [True, False])
+def test_permanent_agent_can_name_an_agent_declared_in_another_team(record, rule):
+    record["every_agent_answers_to_a_person"] = rule
+    owner = stable_id_from_did_key(CONTROLLER_KEY)
+    record["teams"][0]["permanent_agents"][0]["owner_did_aw"] = owner
+    record["teams"][1]["permanent_agents"] = [{"did_aw": owner}]
+    assert validate_organisation_record(record, domain=DOMAIN) == record
+
+
+def test_permanent_agent_owner_must_be_declared_or_admitted(record):
+    record["teams"][0]["permanent_agents"][0]["owner_did_aw"] = stable_id_from_did_key(
+        CONTROLLER_KEY
+    )
+    with pytest.raises(
+        ValueError, match="permanent agent owner is absent from the record"
+    ):
+        validate_organisation_record(record, domain=DOMAIN)
+
+
+def test_present_permanent_agent_owner_must_be_an_identity(record):
+    record["teams"][0]["permanent_agents"][0]["owner_did_aw"] = None
+    with pytest.raises(ValueError, match="invalid organisation record did:aw"):
+        validate_organisation_record(record, domain=DOMAIN)
 
 
 @pytest.mark.parametrize("value", [None, 0, "false"])

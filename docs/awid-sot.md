@@ -338,12 +338,13 @@ The selected registry publishes the organisation's signed, applied record for
 its DNS-backed namespace. Anyone can read and verify it without access to the
 definition repository. The record carries identifiers, never display names or
 addresses. For a short name mapped to a `did:aw` in `aweb-humans.yaml`, it
-publishes only the `did:aw`. The teams and their members are those in the
-applied definition: the people placed in each team and the machines and
-permanent agents declared for it. Started agents stay out of the definition
-and record even when they hold a team certificate. Record size follows
-definition size. An admitted identity can come from any issuer. Team keys
-and team-signed certificates still govern exact membership.
+publishes only the `did:aw`. The record lists the teams in the applied
+definition, with the people placed in each team and its declared machines and
+permanent agents. A team's members in the record are its people and declared
+permanent agents. Started agents stay out of the definition and record even
+when they hold a team certificate. Record size follows definition size. An
+admitted identity can come from any issuer. Team keys and team-signed
+certificates still govern exact membership.
 
 The namespace controller signs the organisation record under the current
 namespace authority. Hosted and self-hosted organisations use the same record
@@ -375,7 +376,7 @@ in either object or its nested objects.
 | `domain` | Exact canonical DNS namespace |
 | `issuer` | Canonical origin of the selected registry |
 | `definition_commit` | Full lowercase Git object ID (40 or 64 hex digits), or `null` before a commit is applied |
-| `every_agent_answers_to_a_person` | Boolean for the applied rule. Publish `true` by default. An applied `false` allows an organisation of agents only. |
+| `every_agent_answers_to_a_person` | Boolean giving the applied configuration. The definition defaults to `true`. Registry validation does not depend on its value. |
 | `admin_team_id` | Canonical `name:domain` ID of a team in `teams` |
 | `admitted_people` | Array of admitted `did:aw` IDs |
 | `teams` | Array of objects containing exactly `team_id`, `people`, `machine_ids`, `permanent_agents` and `operations` |
@@ -384,10 +385,17 @@ Each `team_id` is canonical and in the record's namespace. The `people`
 array contains IDs in `admitted_people`. Machine IDs are opaque declaration
 identifiers matching `[a-z0-9][a-z0-9_-]{0,127}`. Include only machine
 IDs declared for that team in the applied definition. Each permanent agent is an
-object containing its `did_aw` and its `owner_did_aw`. The owner must be in
-`admitted_people`. Each array has unique IDs, using `team_id` for teams
-and `did_aw` for permanent agents. Array order is retained in the
+object containing its `did_aw` and, when declared, its `owner_did_aw`. An
+`owner_did_aw` names an ID in `admitted_people` or a permanent agent declared
+in any team in the record. Each array has unique IDs, using `team_id` for
+teams and `did_aw` for permanent agents. Array order is retained in the
 signed bytes.
+
+The admin team has at least one person or declared permanent agent. An
+agent-headed organisation declares its first admin in the admin team's
+`permanent_agents` array. `aw org check`, `plan` and `apply` enforce the
+configured rule from the definition, and the service's creation lanes enforce
+the applied rule.
 
 `operations` contains the operation names assigned to that team in the
 applied definition. The array is empty when the team has no explicit

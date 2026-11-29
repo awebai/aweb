@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, TypedDict, cast
+from typing import Any, NotRequired, TypedDict, cast
 
 from awid.did import validate_stable_id
 from awid.id_certificates import verify_ed25519
@@ -14,7 +14,7 @@ from awid.signing import canonical_json_bytes
 
 class PermanentAgent(TypedDict):
     did_aw: str
-    owner_did_aw: str
+    owner_did_aw: NotRequired[str]
 
 
 class OrganisationTeam(TypedDict):
@@ -53,8 +53,10 @@ def validate_organisation_domain(domain: str) -> None:
         raise ValueError("invalid organisation domain")
 
 
-def _object(value: Any, fields: set[str]) -> dict[str, Any]:
-    if type(value) is not dict or value.keys() != fields:
+def _object(
+    value: Any, fields: set[str], *, optional: frozenset[str] = frozenset()
+) -> dict[str, Any]:
+    if type(value) is not dict or not fields <= value.keys() <= fields | optional:
         raise ValueError("invalid organisation record fields")
     return value
 
@@ -123,12 +125,15 @@ def validate_organisation_record(value: Any, *, domain: str) -> OrganisationReco
     )
     teams = []
     operations: list[str] = []
+    declared_agents: set[str] = set()
+    owners: set[str] = set()
     for value in _items(record["teams"]):
         team = _object(
             value,
             {"team_id", "people", "machine_ids", "permanent_agents", "operations"},
         )
-        teams.append(_team_id(team["team_id"], domain))
+        team_id = _team_id(team["team_id"], domain)
+        teams.append(team_id)
         operations.extend(
             _identifier(operation, _OPERATION)
             for operation in _items(team["operations"])
@@ -144,13 +149,17 @@ def validate_organisation_record(value: Any, *, domain: str) -> OrganisationReco
         )
         agents = []
         for value in _items(team["permanent_agents"]):
-            agent = _object(value, {"did_aw", "owner_did_aw"})
+            agent = _object(value, {"did_aw"}, optional=frozenset({"owner_did_aw"}))
             agents.append(_did_aw(agent["did_aw"]))
-            if _did_aw(agent["owner_did_aw"]) not in admitted:
-                raise ValueError("organisation permanent agent owner was not admitted")
-        _unique(agents)
+            if "owner_did_aw" in agent:
+                owners.add(_did_aw(agent["owner_did_aw"]))
+        declared_agents.update(_unique(agents))
+        if team_id == admin and not (people or agents):
+            raise ValueError("organisation admin team has no members")
     if admin not in _unique(teams):
         raise ValueError("organisation admin team is missing")
+    if not owners <= admitted | declared_agents:
+        raise ValueError("organisation permanent agent owner is absent from the record")
     _unique(operations)
     return cast(OrganisationRecord, record)
 
