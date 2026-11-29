@@ -47,25 +47,31 @@ class StandingFeedUnavailableError(RuntimeError):
     """A complete committed feed point cannot be written or read."""
 
 
-async def append_invalidation(tx, handle: bytes) -> None:
+async def append_invalidations(tx, handles: list[bytes]) -> None:
     """Append under the existing mutation transaction, after its object locks."""
+    if not handles:
+        return
+    count = len(handles)
     position = await tx.fetch_value(
         """
         UPDATE {{tables.standing_feed_head}}
-        SET position = position + 1
-        WHERE singleton AND position < 9223372036854775807
+        SET position = position + $1
+        WHERE singleton AND position <= $2
         RETURNING position
-        """
+        """,
+        count,
+        _MAX_POSITION - count,
     )
     if position is None:
         raise StandingFeedUnavailableError("Cannot allocate a standing feed position")
     await tx.execute(
         """
         INSERT INTO {{tables.standing_feed_entries}} (position, handle)
-        VALUES ($1, $2)
+        SELECT $1::bigint + inputs.ordinal, inputs.handle
+        FROM unnest($2::bytea[]) WITH ORDINALITY AS inputs(handle, ordinal)
         """,
-        position,
-        handle,
+        position - count,
+        handles,
     )
 
 

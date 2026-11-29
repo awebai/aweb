@@ -1206,7 +1206,10 @@ contain only these opaque handles. They disclose their order and the count
 of invalidations. They carry no identity, team or certificate ID.
 
 An effect that terminates a credential and all its corresponding handles
-commit together. An aborted write advances nothing. Positions are consecutive
+commit together. A real team key change ends the standing of retained
+old-key certificates as well as explicitly replaced certificates. A same-key
+re-attestation preserves the handle of each credential it leaves live.
+An aborted write advances nothing. Positions are consecutive
 and persist across restarts. A range names its exclusive `after` position,
 inclusive `cut` and ordered `handles`. Each handle advances one position, so
 there are exactly `cut - after` handles. The range also carries `issuer` and

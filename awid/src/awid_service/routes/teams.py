@@ -61,7 +61,7 @@ from awid_service.delivery_origin import validate_delivery_origin
 from awid_service.deps import get_db
 from awid_service.standing_feed import (
     StandingFeedUnavailableError,
-    append_invalidation,
+    append_invalidations,
     new_handle,
 )
 
@@ -1060,7 +1060,7 @@ async def _replace_member_certificates(
         old = await tx.fetch_one(
             """
             SELECT member_did_key, member_did_aw, member_address, alias, identity_scope,
-                   standing_handle
+                   standing_handle, standing_handle_ended
             FROM {{tables.team_certificates}}
             WHERE team_uuid = $1 AND certificate_id = $2 AND revoked_at IS NULL
             FOR UPDATE
@@ -1133,7 +1133,7 @@ async def _replace_member_certificates(
             person=change.person,
             now=now,
         )
-        if old["standing_handle"] is not None:
+        if old["standing_handle"] is not None and not old["standing_handle_ended"]:
             ended_handles.append(old["standing_handle"])
     return ended_handles
 
@@ -1192,12 +1192,31 @@ async def rotate_team_key(
             name,
             body.new_team_did_key,
         )
-        ended_handles = await _replace_member_certificates(
-            tx,
-            team_uuid=old_row["team_uuid"],
-            team_id=build_team_id(domain, name),
-            new_team_did_key=body.new_team_did_key,
-            changes=body.member_certificates,
+        ended_handles: list[bytes] = []
+        if key_changed:
+            # Retained registrations signed under the old key lose standing.
+            # Keep their handles and legacy revocation state for exact readback.
+            omitted = await tx.fetch_all(
+                """
+                UPDATE {{tables.team_certificates}}
+                SET standing_handle_ended = TRUE
+                WHERE team_uuid = $1 AND revoked_at IS NULL
+                  AND standing_handle IS NOT NULL AND NOT standing_handle_ended
+                  AND NOT (certificate_id = ANY($2::text[]))
+                RETURNING standing_handle
+                """,
+                old_row["team_uuid"],
+                [change.old_certificate_id for change in body.member_certificates],
+            )
+            ended_handles.extend(member["standing_handle"] for member in omitted)
+        ended_handles.extend(
+            await _replace_member_certificates(
+                tx,
+                team_uuid=old_row["team_uuid"],
+                team_id=build_team_id(domain, name),
+                new_team_did_key=body.new_team_did_key,
+                changes=body.member_certificates,
+            )
         )
         proof = verified_controller_proof(request)
         await tx.execute(
@@ -1214,8 +1233,7 @@ async def rotate_team_key(
         )
         # Take the feed head only after all certificate and record locks.
         try:
-            for handle in ended_handles:
-                await append_invalidation(tx, handle)
+            await append_invalidations(tx, ended_handles)
         except StandingFeedUnavailableError as exc:
             raise HTTPException(
                 status_code=503, detail="Standing feed position unavailable"
@@ -1826,7 +1844,8 @@ async def revoke_certificate(
                 UPDATE {{tables.team_certificates}}
                 SET revoked_at = NOW()
                 WHERE team_uuid = $1 AND certificate_id = $2 AND revoked_at IS NULL
-                RETURNING standing_handle
+                RETURNING CASE WHEN NOT standing_handle_ended THEN standing_handle END
+                    AS standing_handle
                 """,
                 team_row["team_uuid"],
                 body.certificate_id,
@@ -1846,7 +1865,7 @@ async def revoke_certificate(
                     )
                 raise HTTPException(status_code=404, detail="Certificate not found")
             if row["standing_handle"] is not None:
-                await append_invalidation(tx, row["standing_handle"])
+                await append_invalidations(tx, [row["standing_handle"]])
     except StandingFeedUnavailableError as exc:
         raise HTTPException(
             status_code=503, detail="Standing feed position unavailable"
