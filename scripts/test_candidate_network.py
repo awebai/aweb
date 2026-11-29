@@ -122,7 +122,7 @@ class HostnameTests(unittest.TestCase):
     def test_all_compose_services_with_longest_gate_project(self):
         inventory = compose_service_inventory()
         self.assertIn("scripts/e2e-cross-registry-messaging.sh", inventory)
-        self.assertIn("library", inventory["docker-compose.e2e.yml"])
+        self.assertIn("aweb", inventory["docker-compose.e2e.yml"])
         self.assertTrue(
             {"aweb-alpha", "aweb-beta", "cli"}
             <= inventory["scripts/e2e-oss-federation.sh"]
@@ -132,7 +132,7 @@ class HostnameTests(unittest.TestCase):
             (ROOT / "scripts/candidate-docker-gate.sh").read_text(),
             flags=re.MULTILINE,
         )
-        self.assertIn("library", suffixes)
+        self.assertIn("cli", suffixes)
         project = (
             "aweb-candidate-" + "f" * 12 + "-" + "f" * 6 + "-" + max(suffixes, key=len)
         )
@@ -319,7 +319,7 @@ class EndpointTests(unittest.TestCase):
             "scripts/e2e-oss-user-journey.sh",
             "scripts/e2e-a2a-gateway-docker.sh",
             "scripts/e2e-oss-federation.sh",
-            "scripts/e2e-library-stack.sh",
+            "scripts/e2e-cli-stack.sh",
             "scripts/e2e-cross-registry-messaging.sh",
             "cli/scripts/e2e.sh",
         ]

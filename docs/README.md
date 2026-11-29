@@ -245,8 +245,8 @@ The live REST route inventory is the FastAPI `/docs` OpenAPI viewer produced by
   AWID, self-hosted/BYOT release and rollback controls.
 - [E2E messaging rollout runbook](e2e-release-rollout-runbook.md) — generic OSS
   compatibility, readiness, evidence, and rollback procedure.
-- [Optional Library integration test stack](e2e-library-stack.md) — advanced
-  cross-repository maintainer harness; unrelated to encrypted messaging.
+- [CLI real-stack e2e](e2e-cli-stack.md) — the aw binary against live awid and
+  aweb; unrelated to encrypted messaging.
 - [This repository in an OATS workspace](oats-workspace.md) — the maintainers'
   agent souls and knowledge base kept here, and the standalone view for
   contributors who cannot read the workspace host.

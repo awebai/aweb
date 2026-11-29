@@ -31,7 +31,7 @@ PUBLIC_E2E_DOCS = [
     REPO_ROOT / "docs" / "e2e-operational-metadata.md",
     REPO_ROOT / "docs" / "e2e-legacy-plaintext-policy.md",
     REPO_ROOT / "docs" / "e2e-release-rollout-runbook.md",
-    REPO_ROOT / "docs" / "e2e-library-stack.md",
+    REPO_ROOT / "docs" / "e2e-cli-stack.md",
 ]
 
 PRIVATE_CUSTODIAL_TRANSITION_SOURCE = (

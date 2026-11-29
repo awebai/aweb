@@ -5,7 +5,7 @@
 # every run - the build time that, with the sequential health waits, can
 # approach the job timeout (default-aabq.33).
 #
-# This overlay is applied ONLY in CI, via LIBRARY_E2E_COMPOSE_OVERLAY in the
+# This overlay is applied ONLY in CI, via CLI_E2E_COMPOSE_OVERLAY in the
 # stack script. It MUST NOT be used for local runs: type=gha requires the GitHub
 # Actions cache backend (ACTIONS_CACHE_URL/RUNTIME_TOKEN) and a buildx builder,
 # neither of which exists locally. Per-service cache scope keeps the two

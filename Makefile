@@ -7,7 +7,6 @@ SERVER_PYTEST_PARALLEL = $(if $(filter-out 0,$(SERVER_TEST_WORKERS)),-n $(SERVER
 
 .PHONY: help clean test test-shipping production-awid-sync test-server test-awid test-awid-pooler test-key-holder test-hermes-platform test-hermes-platform-source test-cli test-cli-auth-v2 test-node-deps test-channel test-channel-core test-wake-channel-core-bundle test-channel-core-process-guard test-pi-extension candidate-gate test-candidate-ledger release-candidate release-publish release test-sot-source-inventories test-vector-provenance test-federation-error-reference regenerate-federation-error-reference test-cli-reference regenerate-cli-reference test-mcp-tools-reference prepare-oats-test-root check-oats-launch-environment-contract check-oats-pi-launch-order test-oats test-oats-proof-helpers test-tmux-guard test-a2a test-e2e test-federation-harness test-federation-e2e test-a2a-gateway-e2e check-a2a-copy-guardrails build \
 	freshness check-go-vulnerability-audit check-node-audit test-go-vulnerability-audit \
-	e2e-library-stack e2e-library-stack-up e2e-library-stack-seed e2e-library-stack-down \
 	awid-prod-verify awid-prod-dump awid-prod-restore awid-prod-migrate \
 	check-aw-commit-repo-stamp check-cli-go-tidy check-cli-release-vcs-stamps \
 	test-channel-integration \
@@ -81,8 +80,6 @@ help:
 	@echo "  test-federation-e2e Run the direct/non-ingress historical topology and OSS federation journeys (requires Docker)"
 	@echo "  test-a2a-gateway-e2e Run the A2A gateway Docker journey against real aweb+awid"
 	@echo "  check-a2a-copy-guardrails Block premature A2A trust/E2EE copy"
-	@echo "  e2e-library-stack             Bring up awid+aweb+Library, seed aweb.team, verify, tear down (requires Docker + ../library + ../blueprints)"
-	@echo "  e2e-library-stack-up / -seed / -down  Drive the combined stack step by step"
 	@echo ""
 	@echo "  awid-prod-verify    Print awid prod table row counts"
 	@echo "  awid-prod-dump      Dump awid prod data to /tmp (--column-inserts)"
@@ -533,21 +530,6 @@ test-a2a-gateway-e2e:
 check-a2a-copy-guardrails:
 	./scripts/check-a2a-copy-guardrails.sh
 
-# ---- combined e2e stack: awid + aweb + Library, seeded ----------------------
-# Requires Docker and sibling ../library + ../blueprints checkouts.
-# See docs/e2e-library-stack.md.
-e2e-library-stack:
-	./scripts/e2e-library-stack.sh all
-
-e2e-library-stack-up:
-	./scripts/e2e-library-stack.sh up
-
-e2e-library-stack-seed:
-	./scripts/e2e-library-stack.sh seed
-
-e2e-library-stack-down:
-	./scripts/e2e-library-stack.sh down
-
 # ---- awid production DB lifecycle (Neon) ------------------------------------
 # All targets default to ./.env.awid-production. Override with ENV_FILE=...
 # Override the dump destination with DUMP=... where applicable.
@@ -742,9 +724,9 @@ _candidate-artifact-a2a-image:
 		--output type=oci,dest=/tmp/aweb-candidate-gate/a2a-gateway.oci.tar cli/go
 	test -s /tmp/aweb-candidate-gate/a2a-gateway.oci.tar
 
-# Real-stack CLI/Library journey retained in the fixed local release gate.
+# Real-stack CLI journey retained in the fixed local release gate.
 cli-e2e:
-	COMPOSE_BAKE="$${LIBRARY_E2E_COMPOSE_BAKE:-}" $(MAKE) -C cli e2e
+	COMPOSE_BAKE="$${CLI_E2E_COMPOSE_BAKE:-}" $(MAKE) -C cli e2e
 
 # Turns on the repository's hooks: .githooks/pre-commit formats staged Python
 # and Go at every commit. Run once per clone.

@@ -1,17 +1,11 @@
-name: CLI e2e (profile/team/Library)
+name: CLI e2e
 
-# Real-stack profile/team/Library e2e net (default-aabq.4, part 2). Brings up the
-# awid + aweb docker-compose stack from source with the Library image it pins
-# by digest, seeds the current
-# aweb.team catalog blueprint, and runs the AW_E2E suite driving the REAL aw
-# binary against the live services. This is the blocking gate that catches the
-# materialize/team/Library regressions hermetic unit tests miss (the class of
-# P0s that shipped on
-# green-plus-reviewer-ACK).
-#
-# It needs one sibling checkout, which the seed publishes:
-#   awebai/blueprints   (public) -> the aweb.team blueprint
-# It is public, so the default GITHUB_TOKEN can clone it.
+# Real-stack CLI e2e net (default-aabq.4, part 2). Brings up the awid + aweb
+# docker-compose stack from source and runs the AW_E2E suite driving the REAL
+# aw binary against the live services. This is the blocking gate that catches
+# the regressions hermetic unit tests miss (the class of P0s that shipped on
+# green-plus-reviewer-ACK). The aw/AWID/Library interop runs in awebai/naapp's
+# e2e-library.
 
 on:
   pull_request:
@@ -19,7 +13,7 @@ on:
       - "cli/**"
       - "docker-compose.e2e.yml"
       - "docker-compose.e2e.cache.yml"
-      - "scripts/e2e-library-stack.sh"
+      - "scripts/e2e-cli-stack.sh"
       - "scripts/e2e/**"
       - "awid/**"
       - "server/**"
@@ -41,12 +35,6 @@ jobs:
         uses: actions/checkout@v7
         with:
           path: aweb
-
-      - name: Checkout blueprints
-        uses: actions/checkout@v7
-        with:
-          repository: awebai/blueprints
-          path: blueprints
 
       - name: Set up Go
         uses: actions/setup-go@v6
@@ -94,14 +82,11 @@ jobs:
       - name: Run CLI real-stack e2e
         working-directory: aweb
         env:
-          # The full aweb.team blueprint is checked out under an explicit path,
-          # so point at it directly.
-          LIBRARY_E2E_BLUEPRINT_SRC: ${{ github.workspace }}/blueprints/team
           # Route `compose up --build` through buildx bake so the overlay's
           # type=gha cache_from/cache_to are honored, and apply that CI-only
           # overlay so awid/aweb builds use the GHA layer cache.
           COMPOSE_BAKE: "true"
-          LIBRARY_E2E_COMPOSE_OVERLAY: ${{ github.workspace }}/aweb/docker-compose.e2e.cache.yml
+          CLI_E2E_COMPOSE_OVERLAY: ${{ github.workspace }}/aweb/docker-compose.e2e.cache.yml
           # Pin the bake build to the buildx (docker-container) builder; the
           # default docker driver cannot export a cache, so compose+bake must
           # target this builder explicitly rather than the default.

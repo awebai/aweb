@@ -22,7 +22,7 @@ from fixture_repo import init_fixture_repo, run_fixture
 
 
 @contextmanager
-def held_library_default():
+def held_stack_postgres_default():
     with socket.socket() as held:
         try:
             held.bind(("127.0.0.1", 55432))
@@ -360,10 +360,7 @@ def main() -> None:
         (repo / "candidate-gate/proof.Dockerfile").write_text(
             'FROM busybox:1.37\nRUN test "$((6*7))" = 42\n'
         )
-        (repo / "test-vectors/blueprints/team").mkdir(parents=True)
-        (repo / "test-vectors/blueprints/team/proof").write_text("fixture\n")
         shutil.copy2(ROOT / "docker-compose.e2e.yml", repo / "docker-compose.e2e.yml")
-        shutil.copytree(ROOT / "scripts/e2e/initdb", repo / "scripts/e2e/initdb")
         # The real wrapper's host preflight must execute the real probe from
         # this committed fixture checkout, just as it does for a candidate.
         shutil.copy2(
@@ -410,9 +407,9 @@ _candidate-artifact-server:
 \t@docker run --rm "$$AWEB_CANDIDATE_RESOURCE_LABEL-proof" sh -c 'test "$$(echo 42)" = 42'
 \t@test "$$(cat .lane-setup.log)" = "$$(printf 'node\\ncli')"
 cli-e2e:
-\t@set -eu; trap 'docker compose -p "$$LIBRARY_E2E_PROJECT" -f docker-compose.e2e.yml down -v --remove-orphans' EXIT; \
-\t  docker compose -p "$$LIBRARY_E2E_PROJECT" -f docker-compose.e2e.yml up -d --wait postgres; \
-\t  docker compose -p "$$LIBRARY_E2E_PROJECT" -f docker-compose.e2e.yml exec -T postgres pg_isready -U aweb
+\t@set -eu; trap 'docker compose -p "$$CLI_E2E_PROJECT" -f docker-compose.e2e.yml down -v --remove-orphans' EXIT; \
+\t  docker compose -p "$$CLI_E2E_PROJECT" -f docker-compose.e2e.yml up -d --wait postgres; \
+\t  docker compose -p "$$CLI_E2E_PROJECT" -f docker-compose.e2e.yml exec -T postgres pg_isready -U aweb
 freshness:
 \t@echo "$$BUILDX_BUILDER" > "$$CANDIDATE_LOG_DIR/builder-integration"
 \t@test "$$(redis-cli -u "$$REDIS_URL" PING)" = PONG
@@ -432,7 +429,7 @@ candidate-gate:
             for key, value in os.environ.items()
             if key in {"AWEB_GATE_MIN_FREE_GB", "AWEB_GATE_RESERVE_GB"}
             or not key.startswith(
-                ("AWEB_CANDIDATE_", "AWEB_GATE_", "CANDIDATE_", "GATE_", "LIBRARY_E2E_")
+                ("AWEB_CANDIDATE_", "AWEB_GATE_", "CANDIDATE_", "GATE_", "CLI_E2E_")
             )
         }
         env.update(
@@ -459,20 +456,13 @@ candidate-gate:
 
         gate = ("bash", "scripts/candidate-docker-gate.sh")
         ledger = evidence / "ledger.tsv"
-        # Library is the image docker-compose.e2e.yml pins; a Library source
-        # is not an input, so naming one is refused, not ignored.
-        env["LIBRARY_E2E_LIBRARY_CONTEXT"] = str(repo / "library")
-        refused_library = invoke(
-            "library-context", *gate, stages="checks", success=False
-        )
-        assert "LIBRARY_E2E_LIBRARY_CONTEXT" in refused_library and not ledger.exists()
-        del env["LIBRARY_E2E_LIBRARY_CONTEXT"]
         invoke("first-checks", *gate, stages="checks")
         rows = ledger.read_text().splitlines()
         assert [row[1:3] for row in stage_rows(rows)] == [["checks", "passed"]]
-        # Exercise the real gate allocation/runner environment and Library's
-        # actual Compose Postgres service while its old host port is occupied.
-        with held_library_default():
+        # Exercise the real gate allocation/runner environment and the CLI
+        # stack's actual Compose Postgres service while its default host port
+        # is occupied.
+        with held_stack_postgres_default():
             output = invoke("missing-only", "make", "candidate-gate")
         # Artifacts and integration build with the run's one builder.
         run_logs = Path(re.findall(r"logs: (\S+)", output)[-1])

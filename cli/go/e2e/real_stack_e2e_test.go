@@ -1,7 +1,7 @@
 //go:build e2e
 
 // Real-stack end-to-end tests: they drive the exact selected `aw` binary via
-// os/exec against the live awid + aweb + Library stack (docker-compose.e2e.yml).
+// os/exec against the live awid + aweb stack (docker-compose.e2e.yml).
 // The ordinary target builds it; release-skew cells supply staged/published bytes.
 // There are no httptest servers and no injected mocks here - that is the whole
 // point of this suite. It exercises the same code paths a human's `aw` runs.
@@ -11,7 +11,7 @@
 //   - runtime env `AW_E2E=1` (skips otherwise, so a stray `-tags e2e` is safe)
 //
 // Bring the stack up and run it with `make -C cli e2e`, which sets AW_E2E=1 and
-// the stack URLs. See docs/e2e-library-stack.md.
+// the stack URLs. See docs/e2e-cli-stack.md.
 package e2e
 
 import (
@@ -38,11 +38,8 @@ func envOr(key, fallback string) string {
 }
 
 // Stack endpoints, defaulting to docker-compose.e2e.yml's published ports.
-func awebURL() string    { return envOr("AWEB_URL", "http://127.0.0.1:18000") }
-func awidURL() string    { return envOr("AWID_REGISTRY_URL", "http://127.0.0.1:18010") }
-func libraryURL() string { return envOr("LIBRARY_E2E_LIBRARY_URL", "http://127.0.0.1:18765") }
-
-const seededBlueprintRef = "aweb.team"
+func awebURL() string { return envOr("AWEB_URL", "http://127.0.0.1:18000") }
+func awidURL() string { return envOr("AWID_REGISTRY_URL", "http://127.0.0.1:18010") }
 
 // awBinary resolves the selected aw binary: AW_BIN if set, else cli/go/aw
 // (one directory up from this package).
@@ -131,7 +128,7 @@ func (tm *e2eTeam) runJSON(t *testing.T, args ...string) map[string]any {
 
 // newThrowawayTeam provisions a fresh identity + team against the real awid and
 // binds it into a fresh workspace so `aw id request --team-auth` produces a
-// valid team certificate. Mirrors Library's own e2e provisioning flow.
+// valid team certificate.
 func newThrowawayTeam(t *testing.T) *e2eTeam {
 	t.Helper()
 	bin := awBinary(t)
@@ -195,58 +192,10 @@ func newThrowawayTeam(t *testing.T) *e2eTeam {
 }
 
 // idRequest drives `aw id request <method> <url> --team-auth --raw`, the real
-// signed-request path the Library expects. There is no anonymous id request -
-// even public reads are signed - so the suite always team-auths. Returns the
-// response body from stdout (the `HTTP <code>` line goes to stderr).
+// signed-request path. Returns the response body from stdout (the `HTTP <code>`
+// line goes to stderr).
 func (tm *e2eTeam) idRequest(method, url string) (body, stderr string, err error) {
 	return tm.exec("id", "request", method, url, "--team-auth", "--raw")
-}
-
-// TestRealStackTeamAuthReachesLibrary proves the built aw binary, a real AWID
-// team certificate, and the real Library agree end to end: a team-scoped read
-// authenticates and returns the empty proposals list for a fresh team.
-func TestRealStackTeamAuthReachesLibrary(t *testing.T) {
-	requireE2E(t)
-	tm := newThrowawayTeam(t)
-
-	body, stderr, err := tm.idRequest("GET", libraryURL()+"/v1/proposals")
-	if err != nil {
-		t.Fatalf("authenticated GET /v1/proposals failed: %v\nstdout:\n%s\nstderr:\n%s", err, body, stderr)
-	}
-	if got := strings.TrimSpace(body); got != "[]" {
-		t.Fatalf("fresh team proposals = %q, want []", got)
-	}
-}
-
-// TestRealStackSeededBlueprintVisible proves the stack is seeded: the public
-// catalog, fetched through the real binary, contains the seeded aweb.team
-// blueprint.
-func TestRealStackSeededBlueprintVisible(t *testing.T) {
-	requireE2E(t)
-	tm := newThrowawayTeam(t)
-
-	body, stderr, err := tm.idRequest("GET", libraryURL()+"/v1/blueprints")
-	if err != nil {
-		t.Fatalf("GET /v1/blueprints failed: %v\nstdout:\n%s\nstderr:\n%s", err, body, stderr)
-	}
-	var catalog []map[string]any
-	if err := json.Unmarshal([]byte(strings.TrimSpace(body)), &catalog); err != nil {
-		t.Fatalf("GET /v1/blueprints did not return a JSON array: %v\noutput:\n%s", err, body)
-	}
-	found := false
-	for _, bp := range catalog {
-		if ref, _ := bp["blueprint_ref"].(string); ref == seededBlueprintRef {
-			found = true
-			// Assert it is versioned, not a specific version: the catalog source
-			// evolves independently, so pinning a version here is brittle.
-			if v, _ := bp["version"].(string); strings.TrimSpace(v) == "" {
-				t.Errorf("%s has empty version", seededBlueprintRef)
-			}
-		}
-	}
-	if !found {
-		t.Fatalf("%s not found in catalog; got %d blueprints", seededBlueprintRef, len(catalog))
-	}
 }
 
 func TestRealStackWorkspacePresenceAndLocksUseDistinctIdentifiers(t *testing.T) {
@@ -254,7 +203,7 @@ func TestRealStackWorkspacePresenceAndLocksUseDistinctIdentifiers(t *testing.T) 
 	tm := newThrowawayTeam(t)
 
 	if err := os.Remove(filepath.Join(tm.workspace, ".aw", "workspace.yaml")); err != nil {
-		t.Fatalf("remove library-only workspace binding: %v", err)
+		t.Fatalf("remove the throwaway team's workspace binding: %v", err)
 	}
 	tm.run(t, "workspace", "connect", "--service", awebURL(), "--team", tm.teamID)
 	tm.run(t, "heartbeat")

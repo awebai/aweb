@@ -280,11 +280,11 @@ ports 28180 and 28110, so all three ports below must be free. The addresses keep
 the stack on loopback:
 
 ```bash
-export LIBRARY_E2E_AWEB_PORT=127.0.0.1:28180
-export LIBRARY_E2E_AWID_PORT=127.0.0.1:28110
-export LIBRARY_E2E_POSTGRES_PORT=127.0.0.1:55483
-export LIBRARY_E2E_AWEB_PUBLIC_ORIGIN=http://127.0.0.1:28180
-export LIBRARY_E2E_AWID_PUBLIC_REGISTRY_URL=http://127.0.0.1:28110
+export CLI_E2E_AWEB_PORT=127.0.0.1:28180
+export CLI_E2E_AWID_PORT=127.0.0.1:28110
+export CLI_E2E_POSTGRES_PORT=127.0.0.1:55483
+export CLI_E2E_AWEB_PUBLIC_ORIGIN=http://127.0.0.1:28180
+export CLI_E2E_AWID_PUBLIC_REGISTRY_URL=http://127.0.0.1:28110
 COMPOSE_PARALLEL_LIMIT=1 docker compose -p hermes-acft1 -f docker-compose.e2e.yml \
   -f packages/hermes-aweb-platform/tests/fixture-local-registry.compose.yml build awid aweb
 COMPOSE_PARALLEL_LIMIT=1 docker compose -p hermes-acft1 -f docker-compose.e2e.yml \

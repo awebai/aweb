@@ -1,16 +1,11 @@
-# Combined local end-to-end stack: awid + aweb + Library on one network.
+# Local end-to-end stack for the CLI real-stack e2e: awid + aweb on one network.
 #
-# Brings up the services the profile/team/Library flow exercises:
-#   postgres (tmpfs, ephemeral) + redis + awid + aweb + library
+# Brings up postgres (tmpfs, ephemeral) + redis + awid + aweb, all built from
+# this repo (context `.`).
 #
-# awid and aweb build from this repo (context `.`). Library is the released
-# image from awebai/naapp, pinned by digest (library-v0.1.0, revision 681ad969).
-# Its committed aweb.team fixture is selected by the e2e stack script and stays
-# overridable via LIBRARY_E2E_BLUEPRINT_SRC.
-#
-# Rate limiting is disabled and DNS verification skipped (like folio's
-# docker-compose.e2e.yml) so a freshly created test team works offline.
-# Postgres data lives on tmpfs, so `down -v` leaves no state behind.
+# Rate limiting is disabled and DNS verification skipped so a freshly created
+# test team works offline. Postgres data lives on tmpfs, so `down -v` leaves no
+# state behind.
 
 services:
   postgres:
@@ -20,11 +15,7 @@ services:
       POSTGRES_PASSWORD: aweb
       POSTGRES_DB: aweb
     ports:
-      - "${LIBRARY_E2E_POSTGRES_PORT:-55432}:5432"
-    # Create the separate `library` database alongside `aweb` on first init.
-    # With tmpfs every `up` is a fresh init, so this always runs.
-    volumes:
-      - ./scripts/e2e/initdb:/docker-entrypoint-initdb.d:ro
+      - "${CLI_E2E_POSTGRES_PORT:-55432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U aweb -d aweb"]
       interval: 2s
@@ -54,11 +45,11 @@ services:
       AWID_LOG_JSON: "false"
       AWID_RATE_LIMIT_BACKEND: redis
       AWID_RATE_LIMIT_DISABLED: "true"
-      AWID_SERVICE_TOKEN: library-e2e-service-token-with-at-least-32-bytes
+      AWID_SERVICE_TOKEN: cli-e2e-service-token-with-at-least-32-bytes
       AWID_SKIP_DNS_VERIFY: "1"
-      AWID_PUBLIC_ORIGINS: http://awid:8010,${LIBRARY_E2E_AWID_PUBLIC_REGISTRY_URL:-http://127.0.0.1:18010}
+      AWID_PUBLIC_ORIGINS: http://awid:8010,${CLI_E2E_AWID_PUBLIC_REGISTRY_URL:-http://127.0.0.1:18010}
     ports:
-      - "${LIBRARY_E2E_AWID_PORT:-18010}:8010"
+      - "${CLI_E2E_AWID_PORT:-18010}:8010"
     depends_on:
       postgres:
         condition: service_healthy
@@ -80,14 +71,14 @@ services:
       AWEB_REDIS_URL: redis://redis:6379/0
       AWEB_HOST: 0.0.0.0
       AWEB_PORT: 8000
-      AWEB_PUBLIC_ORIGIN: ${LIBRARY_E2E_AWEB_PUBLIC_ORIGIN:-http://127.0.0.1:18000}
+      AWEB_PUBLIC_ORIGIN: ${CLI_E2E_AWEB_PUBLIC_ORIGIN:-http://127.0.0.1:18000}
       APP_ENV: development
       AWEB_LOG_JSON: "false"
       AWID_REGISTRY_URL: http://awid:8010
-      AWID_SERVICE_TOKEN: library-e2e-service-token-with-at-least-32-bytes
-      AWID_PUBLIC_REGISTRY_URL: ${LIBRARY_E2E_AWID_PUBLIC_REGISTRY_URL:-http://127.0.0.1:18010}
+      AWID_SERVICE_TOKEN: cli-e2e-service-token-with-at-least-32-bytes
+      AWID_PUBLIC_REGISTRY_URL: ${CLI_E2E_AWID_PUBLIC_REGISTRY_URL:-http://127.0.0.1:18010}
     ports:
-      - "${LIBRARY_E2E_AWEB_PORT:-18000}:8000"
+      - "${CLI_E2E_AWEB_PORT:-18000}:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -101,46 +92,3 @@ services:
       timeout: 5s
       start_period: 5s
       retries: 30
-
-  library:
-    image: ghcr.io/awebai/library@sha256:194ec13ced052f32f587898ac3667e3f42f7d9cf144dc4fabe8c57efd24ba631
-    environment:
-      LIBRARY_DATABASE_URL: postgresql://aweb:aweb@postgres:5432/library
-      LIBRARY_AWID_REGISTRY_URL: http://awid:8010
-      LIBRARY_AWID_SERVICE_TOKEN: library-e2e-service-token-with-at-least-32-bytes
-      # Clients sign the team-auth audience (aud) as scheme://host of the URL
-      # they POST to. The seed posts to this host:port, so the audience library
-      # enforces must match the seed's target origin exactly.
-      LIBRARY_PUBLIC_ORIGIN: ${LIBRARY_E2E_LIBRARY_PUBLIC_ORIGIN:-http://127.0.0.1:18765}
-      LIBRARY_AUTH_CACHE_TTL_SECONDS: "2"
-      # The installation grant-read key the released Library requires: a
-      # disposable test seed, delivered as a Compose config rather than a bind
-      # mount, so a gate runner inside a container can start it too.
-      LIBRARY_APP_KEY_FILES: '{"library:grant-read-1": "/run/library-keys/grant-read.hex"}'
-      PORT: "8765"
-    configs:
-      - source: library-grant-read-key
-        target: /run/library-keys/grant-read.hex
-        mode: 0444
-    ports:
-      - "${LIBRARY_E2E_LIBRARY_PORT:-18765}:8765"
-    depends_on:
-      postgres:
-        condition: service_healthy
-      awid:
-        condition: service_healthy
-    healthcheck:
-      test:
-        - "CMD"
-        - "python3"
-        - "-c"
-        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8765/ready').status==200 else 1)"
-      interval: 2s
-      timeout: 5s
-      start_period: 5s
-      retries: 30
-
-configs:
-  library-grant-read-key:
-    content: |
-      0202020202020202020202020202020202020202020202020202020202020202
