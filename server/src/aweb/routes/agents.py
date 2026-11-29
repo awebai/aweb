@@ -313,18 +313,19 @@ async def suggest_alias_prefix(
     request_payload = payload or SuggestAliasPrefixRequest()
     aweb_db = db.get_manager("aweb")
     if request_payload.scope == "global":
-        existing = await _global_namespace_names(request, identity)
-        user_prefix = _identity_global_name_prefix(identity)
-        names = _suggest_scoped_names(
-            existing,
-            request_payload.exclude,
+        names = await _free_global_names(
+            request,
+            identity,
+            user_prefix=_identity_global_name_prefix(identity),
+            exclude=request_payload.exclude,
             count=request_payload.count,
-            user_prefix=user_prefix,
         )
     else:
-        existing = await _local_team_aliases(aweb_db, identity.team_id)
-        names = _suggest_scoped_names(
-            existing, request_payload.exclude, count=request_payload.count
+        names = await _free_team_name_prefixes(
+            aweb_db,
+            identity.team_id,
+            exclude=request_payload.exclude,
+            count=request_payload.count,
         )
     if not names:
         raise HTTPException(status_code=409, detail="alias_exhausted")
@@ -337,72 +338,95 @@ async def suggest_alias_prefix(
     )
 
 
-async def _local_team_aliases(aweb_db, team_id: str) -> list[str]:
-    rows = await aweb_db.fetch_all(
-        """
-        SELECT alias
-        FROM (
-            SELECT alias
-            FROM {{tables.workspaces}}
-            WHERE team_id = $1 AND deleted_at IS NULL
-            UNION
-            SELECT alias
-            FROM {{tables.agents}}
-            WHERE team_id = $1 AND deleted_at IS NULL
-        ) aliases
-        ORDER BY alias
-        """,
-        team_id,
+# A candidate is held when a live alias has it as its prefix
+# (alias_allocator.extract_name_prefix), compared lowercased: the alias equals
+# it, or starts with it and a dash. A bare name is not held by an alias whose
+# next segment is a number, since that alias's prefix is the numbered name.
+# Each probe is a range read on idx_*_active_alias_prefix, so a call reads at
+# most two probes per candidate, whatever the team's size.
+_FREE_TEAM_NAME_PREFIXES = """
+    SELECT candidate.name
+    FROM unnest($2::text[]) WITH ORDINALITY AS candidate(name, position)
+    WHERE NOT EXISTS (
+        SELECT 1 FROM {{tables.agents}} a
+        WHERE a.team_id = $1 AND a.deleted_at IS NULL
+          AND (
+              lower(a.alias) = candidate.name
+              OR (
+                  lower(a.alias) ~>=~ (candidate.name || '-')
+                  AND lower(a.alias) ~<~ (candidate.name || '.')
+                  AND (
+                      candidate.name LIKE '%-%'
+                      OR split_part(lower(a.alias), '-', 2) !~ '^[0-9]+$'
+                  )
+              )
+          )
     )
-    return [str(r.get("alias") or "") for r in rows]
+    AND NOT EXISTS (
+        SELECT 1 FROM {{tables.workspaces}} w
+        WHERE w.team_id = $1 AND w.deleted_at IS NULL
+          AND (
+              lower(w.alias) = candidate.name
+              OR (
+                  lower(w.alias) ~>=~ (candidate.name || '-')
+                  AND lower(w.alias) ~<~ (candidate.name || '.')
+                  AND (
+                      candidate.name LIKE '%-%'
+                      OR split_part(lower(w.alias), '-', 2) !~ '^[0-9]+$'
+                  )
+              )
+          )
+    )
+    ORDER BY candidate.position
+    LIMIT $3
+"""
 
 
-async def _global_namespace_names(
-    request: Request, identity: TeamIdentity
+async def _free_team_name_prefixes(
+    aweb_db, team_id: str, *, exclude: list[str], count: int
 ) -> list[str]:
+    """The first free candidate prefixes, in candidate order, for one team."""
+    excluded = used_name_prefixes(exclude)
+    candidates = [c for c in candidate_name_prefixes() if c not in excluded]
+    rows = await aweb_db.fetch_all(_FREE_TEAM_NAME_PREFIXES, team_id, candidates, count)
+    return [str(row["name"]) for row in rows]
+
+
+async def _free_global_names(
+    request: Request,
+    identity: TeamIdentity,
+    *,
+    user_prefix: str,
+    exclude: list[str],
+    count: int,
+) -> list[str]:
+    """The first free `<user prefix>-<candidate>` names in the namespace.
+
+    Each candidate is one registry point read by namespace and name, so a call
+    costs the names returned plus the names this user already holds, whatever
+    the namespace's size. Registry names match exactly, as the registry stores
+    them.
+    """
     namespace, _team_name = parse_team_id(identity.team_id)
     registry_client = application_registry_client(request.app.state)
-    try:
-        addresses = await registry_client.list_addresses(namespace)
-    except Exception as exc:
-        raise HTTPException(
-            status_code=503, detail="awid_registry_unavailable"
-        ) from exc
-    names = []
-    for address in addresses or []:
-        if isinstance(address, dict):
-            domain = str(address.get("domain") or "").strip().lower()
-            name = str(address.get("name") or "").strip()
-        else:
-            domain = str(getattr(address, "domain", "") or "").strip().lower()
-            name = str(getattr(address, "name", "") or "").strip()
-        if domain == namespace and name:
-            names.append(name)
-    return names
-
-
-def _suggest_scoped_names(
-    existing_names: list[str],
-    exclude: list[str],
-    *,
-    count: int,
-    user_prefix: str | None = None,
-) -> list[str]:
-    if user_prefix:
-        used = _used_global_names(existing_names, exclude, user_prefix=user_prefix)
-    else:
-        used = used_name_prefixes([*existing_names, *exclude])
-    out: list[str] = []
+    used = _used_global_names([], exclude, user_prefix=user_prefix)
+    names: list[str] = []
     for candidate in candidate_name_prefixes():
-        name = f"{user_prefix}-{candidate}" if user_prefix else candidate
-        key = name.lower() if user_prefix else candidate
-        if key in used:
+        name = f"{user_prefix}-{candidate}"
+        if name.lower() in used:
             continue
-        used.add(key)
-        out.append(name)
-        if len(out) >= count:
-            return out
-    return out
+        try:
+            held = await registry_client.resolve_address(namespace, name)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503, detail="awid_registry_unavailable"
+            ) from exc
+        if held is not None:
+            continue
+        names.append(name)
+        if len(names) >= count:
+            break
+    return names
 
 
 def _used_global_names(
