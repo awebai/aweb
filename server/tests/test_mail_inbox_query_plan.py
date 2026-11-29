@@ -355,7 +355,7 @@ async def test_thread_keys_read_only_their_recorded_threads(mail_server, monkeyp
 
 @pytest.mark.asyncio
 async def test_exact_message_read_stays_one_probe_as_recorded_threads_grow(
-    mail_server, monkeypatch
+    mail_server, monkeypatch, record_property
 ):
     env, db = mail_server, mail_server.db
     # The message is addressed to the reader's key in its own recorded thread,
@@ -396,6 +396,8 @@ async def test_exact_message_read_stays_one_probe_as_recorded_threads_grow(
             measured.setdefault(mode, {})[target] = (_buffers(plan), _outline(plan))
 
     few, many = RECORDED_THREADS
+    for mode, by in measured.items():
+        record_property(mode, json.dumps({size: by[size][0] for size in by}))
     problems = [
         f"{mode} buffers {by[few][0]} -> {by[many][0]}\n{by[many][1]}"
         for mode, by in sorted(measured.items())
