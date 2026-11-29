@@ -7,7 +7,7 @@
     "commit": "ab3e3052c6ae592595deeff33d0c9bae9e12efa7",
     "file": "docs/vectors/cli-integration-contract-v1.json",
     "sha256": "00c59845dfb860f688a57cc986442e76b4d2d67c677fcf7c52e283a41d557682",
-    "change": "executable aw becomes aweb; the identity selector awaits review; the released-aw appendix is not carried"
+    "change": "executable aw becomes aweb; the standing identity selector; dispositions for three frozen-authority scenarios; the released-aw appendix is not carried"
   },
   "code_list": {
     "file": "docs/vectors/aweb-integration-codes-v1.json",
@@ -38,7 +38,7 @@
   },
   "rules": {
     "invocation": "argument array, never a shell; --json on every listed command except output exit-only; secrets on stdin; --flag value and --flag=value are the same",
-    "selector": "--identity-home ABSOLUTE_PATH before the subcommand; then the standing environment selector; then the standing worktree default (both named by review, neither an aw home); an unloadable selection fails without fallback",
+    "selector": "--identity-home ABSOLUTE_PATH before the subcommand; then AWEB_STANDING_IDENTITY_HOME; then ./.aweb-standing; one resolver; an unloadable selection fails without fallback; an aw home (.aw, AWEB_IDENTITY_HOME, or a linked, mixed or partial home) is refused with no HTTP request",
     "stdout": "json commands: exactly one JSON document on success; key order, whitespace and the name key are not promised; unlisted keys are ignored",
     "stderr": "not part of the contract",
     "exits": {
@@ -934,7 +934,8 @@
       "environment": [
         "AWEB_URL",
         "AWEB_API_KEY"
-      ]
+      ],
+      "disposition": "unsupported: the frozen setup-key authority has no standing owner; supported only when the pilot supplies a reviewed one"
     },
     {
       "id": "id_create_addressed",
@@ -1048,7 +1049,8 @@
       },
       "codes": [
         "username_unavailable"
-      ]
+      ],
+      "disposition": "unsupported: the frozen hosted account has no standing owner; supported only when the pilot supplies a reviewed one"
     },
     {
       "id": "team_create",
@@ -2361,7 +2363,8 @@
         "wrong or missing target fails",
         "outcome refused on a retained result fails"
       ],
-      "recovery": "unknown: keep the home and retry the same argv in the same way; pending: keep the home and its receipt and hand off to the key holder"
+      "recovery": "unknown: keep the home and retry the same argv in the same way; pending: keep the home and its receipt and hand off to the key holder",
+      "disposition": "on a hosted team, refused with certificate_binding_unavailable until the exact target and receipt are proved"
     },
     {
       "id": "retire_member_refused",
@@ -2465,8 +2468,8 @@
     "the workspace roster as authority",
     "--preflight on invitation minting"
   ],
+  "advertisement": "integration_contract 1 only after every entry holds and the consumer (Pepe's side) approves this edition",
   "pending_requirements": [
-    "wake and custody service install, remove and status (E6.2): an owner-approved command and vector delta before any framework reliance",
-    "the standing identity selector: environment variable and worktree default, and refusal of aw homes through flags, environment and defaults"
+    "wake and custody service install, remove and status (E6.2): a separately versioned surface with its own probe and vectors"
   ]
 }

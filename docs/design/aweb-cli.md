@@ -43,8 +43,9 @@ the approved files by one mechanical change:
 
 - the executable `aw` becomes `aweb` in every argument array, including the
   version probe;
-- the identity selector rule names the standing selector, which awaits review
-  (section 1.5);
+- the identity selector rule names the standing selector (section 1.2);
+- three scenarios whose frozen authority has no standing owner carry a
+  `disposition` (section 1.3);
 - the code list is the approved edition, with the v1 additions of contract
   section 4 merged in;
 - the released-`aw` appendix (contract section 7) is not carried. It is
@@ -67,11 +68,12 @@ rename of the command tree, and no legacy alias.
   framework rejects an absent, malformed, older or newer value before any
   effect, and after an upgrade re-probes or keeps the checked executable.
   (contract:21–48, 65–106, 529–540.)
-- Identity selection: the explicit `--identity-home` flag, then the standing
-  environment selector, then the standing worktree default, all through one
+- Identity selection: an explicit absolute `--identity-home`, then
+  `AWEB_STANDING_IDENTITY_HOME`, then `./.aweb-standing`, all through one
   resolver. Keep v1's precedence, its rule that an explicit home is absolute,
-  and creation into an explicitly selected fresh recipient. The derived vector
-  names the exact standing selector and paths once they are reviewed. `aweb`
+  and creation into an explicitly selected fresh recipient. Prove the home
+  actually resolved, including mixed, partial and linked homes, and that a
+  refusal makes no HTTP request. `aweb`
   has its own config, homes, keys, receipts and trust pins, and refuses `aw`
   homes reached through defaults, flags, environment or indirect paths. A
   failure never changes binary, home, issuer, team or protocol. Service and
@@ -105,12 +107,12 @@ specified. (contract:153–540.)
 | Family | Requirement |
 | --- | --- |
 | Home facts (§3.2) | Carry recorded identity and team status, whoami, doctor and check. Recorded answers describe the selected local evidence and do not establish current standing. Keep the partial-initialization fields and check's result-plus-exit behaviour. |
-| Admission (§3.3) | Carry invite mint, inspect and accept, join-from, connect, global resident, addressed identity and new-account scenarios through their standing owners. Keep issuer and recipient selections separate. Bind the approved creator chain, member key and exact team, and keep the original attempt where a retry is specified. Review the setup-key and hosted-account vectors against the new authority model before declaring them supported. Device approval is not the standing admission effect. |
+| Admission (§3.3) | Carry invite mint, inspect and accept, join-from, connect and the addressed identity through their standing owners, keeping addressed registration and membership independently authorised. Keep issuer and recipient selections separate. Bind the approved creator chain, member key and exact team, and keep the original attempt where a retry is specified. The frozen setup-key global resident (`init_global_resident`) and hosted `--new-account` (`init_new_account`) are unsupported, as their dispositions say, unless the pilot supplies reviewed standing owners. Device approval is not the standing admission effect. |
 | Team control (§§3.4, 3.6) | Carry controller create, the verified server record read and write, registration and invite, the member list, the display roster and the responsibility read. The roster is display data: it confers no membership and needs no role field. `who` supports the specified `no_human` outcome. |
 | Grants and custody (§3.5) | Carry the scoped resident grant mint, show, list and revoke, and custody status. Keep the exact subject and team checks and the structured unavailable result, with its exit rule. A grant does not acquire its resident's authority or key. |
 | Mail (§3.7) | Carry send with an explicit selected membership, exact message and conversation reads, bounded thread pages and a non-mutating unread count. Keep the verification fields, cursor semantics and recipient binding. Chat adds no v1 promise; it uses the same standing client boundary. |
 | Wake delivery (§3.8) | Carry typed status and per-home readiness. A non-ready verdict is data with exit 0. Register and deregister stay idempotent and exit-only. Keep a saved registration, a live service and a usable delivery binding distinct. |
-| Release (§3.9) | Carry the separate grant-revoke and exact member-retirement commands and their receipts. An unsupported authority or binding refuses with the contract's typed reason. |
+| Release (§3.9) | Carry the separate grant-revoke and exact member-retirement commands and their receipts. An unsupported authority or binding refuses with the contract's typed reason. Hosted member retirement keeps refusing with `certificate_binding_unavailable` until its exact target and receipt are proved. |
 
 ### 1.4 E6.2 acceptance
 
@@ -126,9 +128,10 @@ specified. (contract:153–540.)
    repeated removal, refusal for a wrong user or an unavailable manager, and
    that other services and identities are untouched. A saved file alone never
    shows success. Approved v1 section 5 places service installation outside
-   v1, so the exact spellings, status fields and refusal codes need an
-   owner-approved command and vector delta, and a framework consumer relies on
-   the lifecycle only once it is pinned. (contract:336–342, 386–407, 503–527,
+   v1, so the lifecycle is a separately versioned E6.2 surface with its own
+   probe and vectors, and a framework consumer relies on it only once that
+   surface is pinned. B9 owns the launchd and systemd fixtures, with the gate
+   owners. (contract:336–342, 386–407, 503–527,
    755–781.)
 3. **Typed release.** One `release` object: effect, team, subject, exact
    target, outcome, code and a human next step. Grant revoke binds the
@@ -176,18 +179,18 @@ truncated result. Validate the selected-team roster cost with evidence, and
 take any pagination it needs to protocol coordination as a contract decision.
 The 1M harness is used only to answer a measured question.
 
-### 1.6 Decisions before the contract is claimed
+### 1.6 Who decides what remains
 
-These gate the v1 claim. The offline version milestone goes ahead through its
-own review.
+Protocol coordination settled the selector, the dispositions and the
+separately versioned service lifecycle (4e9b93bf). What remains before `aweb`
+advertises `integration_contract: 1`:
 
-- The standing identity selector (environment variable and worktree default)
-  and the vectors that reject candidate `aw` homes.
-- The dispositions for the global-resident, setup-key, new-account and hosted
-  retirement scenarios under the standing authority model.
-- Whether the service lifecycle gets its own pinned surface or joins a
-  numbered contract edition.
-- The owners of the launchd and systemd fixture and of the OATS consumer run.
+- the consumer's approval of this standing edition: oats-integration-coordinator
+  takes the exact executable and these vectors to Pepe's OATS consumer;
+- the serving journey, owned by the pilot;
+- every mapped scenario qualified from real runs (section 1.5).
+
+The offline version milestone goes ahead through its own review.
 
 Open inputs from Pepe's side, recorded at approval:
 
