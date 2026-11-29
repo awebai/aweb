@@ -1,15 +1,10 @@
 # Owner-act delivery for app acts
 
-Status: **specified; built in this repository** (see "Work this contract
-creates"). Owner: the aweb OSS hooks lane
-(aweb-acgh.16.38, with the [human-role holders](design/app-approvals/human-role-holders.md)
-contract). This document is the source of truth for how a client
-delivers an app's human-role owner act (`human-role.designate`,
-`human-role.revoke`, `human-credential.replace` and
-`human-credential.cap-set`, defined in
-[the owner-act contract](owner-act.md)) to the naapp that verifies it, with no
-per-app code in the client. Its vector is
-`docs/vectors/owner-act-delivery-v1.json`.
+A client delivers an app's [human-role owner act](design/app-approvals/human-role-holders.md)
+to the app that verifies it. The [owner-act contract](owner-act.md) defines
+`human-role.designate`, `human-role.revoke`, `human-credential.replace` and
+`human-credential.cap-set`. The [delivery vector](vectors/owner-act-delivery-v1.json)
+exercises the shared client contract.
 
 The owner-act contract fixes the signed artifact and its verification. This
 contract adds what that one leaves to the transport:

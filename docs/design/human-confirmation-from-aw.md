@@ -1,41 +1,22 @@
 # Human confirmation started from `aw`
 
-Status: **decided** (aweb-acwd.4, gap G-B for the LF demo epic aweb-acwd).
-Juan ruled every item below. This is a contract; implementation tasks are
-filed from [Work this creates](#work-this-creates).
-
-With it, a human finishes every protected naapp operation that `aw` starts:
+A human finishes each protected app operation that `aw` starts:
 
 - confirming a frozen request;
 - entering a value or the 1Password service-account token;
 - receiving a runner's registration code;
 - signing in as a logs reader.
 
-The default gesture is a passkey ceremony in a browser that `aw` opens on the
-app's human origin. Touch ID, Windows Hello, a phone or a password manager's
-passkey all qualify, and a browser used only for that gesture is enough. A
-security key used from the terminal is an
-[optional profile](#optional-a-security-key-from-the-terminal). Nothing
-requires it, and the default never accepts its credentials.
+By default, `aw` opens the app's human origin in a browser for a passkey
+ceremony. Each app's human origin is its own WebAuthn relying party. Touch ID,
+Windows Hello, a phone or a password manager's passkey can complete the gesture.
+A holder can use a terminal security key under the
+[optional profile](#optional-a-security-key-from-the-terminal) when the holding
+is bound to that profile.
 
-The existing B2 and B3 machinery carries all of this. The holder is bound by
-[human-role acts](app-approvals/human-role-holders.md) (aweb-acgh.16.38). There is no
-approval service, credential architecture or token profile beyond what is
-here. A plain human-key signature is not an approval and is not offered as
-one.
-
-Requirement: Bookshelf `kb/concepts/customer-agent-servers.md` at `5c83ed85`,
-lines 127-145, 157 and 173.
-
-## Rulings
-
-| Item | State | Main tradeoff |
-| --- | --- | --- |
-| Browser passkey by default, opened by `aw` | Ruled | Each app origin is its own relying party, so a human creates one passkey per app origin. Synced passkeys make that one gesture each. |
-| A security key from the terminal | Ruled optional | It is accepted only for a holding bound under it, never by default. |
-| A plain human-key signature as an approval | Ruled out | Not offered. |
-| N3. How an approver finds a pending request | Ruled: the console lists them | With no approval email for a human role, the console's own list of the approver's pending approvals is how it finds them. |
-| N4. Terminal input and output | Ruled: offered beside the console | Typing a value, or receiving the runner code, in the terminal keeps them out of the browser. It is a local barrier, not gesture evidence. |
+[Human-role acts](app-approvals/human-role-holders.md) bind the holding. The
+[shared approval and passkey runtime](../../naapp-lib/README.md#approvals-and-passkeys)
+verifies the user-verified WebAuthn assertion for each approval.
 
 ## Trust
 
@@ -58,12 +39,10 @@ lines 127-145, 157 and 173.
 
 ## The handoff
 
-One mechanism connects `aw` to a browser ceremony. It is L6's planned device
-flow (aweb-acgh.16.24), specified here once for every naapp. It spans the
-installation's two pinned origins: the app origin (the manifest's `origin`,
-the agent origin where member-signed tools are served) and the human origin
-(`owner_acts.origin`). The human origin never accepts team-auth: a request
-carrying `Authorization`, `X-AWEB-*` or `X-AWID-*` is refused there with
+The handoff connects `aw` to a browser ceremony across the installation's
+two pinned origins. The app origin is the manifest's `origin`, which serves
+member-signed tools. The human origin is `owner_acts.origin`.
+The human origin refuses requests carrying `Authorization`, `X-AWEB-*` or `X-AWID-*` is refused there with
 `403 team_auth_refused` before any route
 (`naapp-lib/src/aweb_naapp/runtime/origins.py`). So the team-auth-signed
 start runs on the app origin, and the browser page and the result run on the
@@ -77,12 +56,12 @@ human origin:
 | Session requests | human origin | the console's routes | the session id, signed by the ephemeral key in the console headers | the human origin |
 | Owner-act delivery | human origin | `POST /.well-known/aweb-owner-act` | the act alone, unchanged | the human origin |
 
-The console headers are `X-Console-Key`, `X-Console-Signature`,
-`X-Console-Timestamp` and `X-Console-Signed-Payload`, and the handoff wire
-design (aweb-acwd.4.6) defines their signed bytes; none is a team-auth
-header, so the human origin admits them. The handoff id ties the steps
-together; both origins are one service with shared state. By default the result comes back to `aw` through a loopback
-redirect on the same machine, as RFC 8252 describes for native apps:
+The [handoff wire contract](handoff-wire.md#encodings) defines the signed
+bytes for `X-Console-Key`, `X-Console-Signature`, `X-Console-Timestamp` and
+`X-Console-Signed-Payload`. The human origin admits those console headers.
+The handoff id ties the steps together. Both origins share the service's
+state. By default, the result comes back to `aw` through a loopback redirect
+on the same machine, as RFC 8252 describes for native apps:
 
 1. `aw` makes an ephemeral key, held only in memory, listens on
    `127.0.0.1:<random port>`, and makes a random verifier. It calls
@@ -321,16 +300,15 @@ Completion is what each kind already defines:
     `session` handoff and confirms there. On a lost reply, `aw` reads the change set's state and
     never confirms twice; a code lost with the reply is not recovered.
   - **Console journey.** An unmarked change set is confirmed on the
-    console, and the browser shows its result, as on main.
+    console, and the browser shows its result.
 - **Reconciliation:** as secrets §11.4 defines.
 
-**N3: finding the request.** A human role has no approval email: its
-contact is notice-only ([app role declaration](app-approvals/human-role-holders.md#declaration)). The console
-therefore lists the pending approvals for which the signed-in approver is a
-candidate: approval id, kind and the page to open, with no terms. N3
-applies only to an app with B2 approvals. Logs has none
-(`naapp/logs/src/aweb_logs` uses no B2 approval), so its console exposes no
-pending list or link provider; its holder-scope `session` handoff stays.
+**Finding a pending approval.** The [app role contact](app-approvals/human-role-holders.md#declaration)
+is notice-only. The console lists the pending approvals for which the
+signed-in approver is a candidate, with each approval id, kind and page.
+The list omits the approval terms. Apps with B2 approvals expose this list
+and its link provider. Logs uses the reader
+[session handoff](#logs-reader-sessions).
 
 The existing pages open an approval only through the candidate's personal
 link token (`naapp-lib/src/aweb_naapp/runtime/approvals/service.py:467-504`),
@@ -358,7 +336,7 @@ not. Login or an approval id never replaces the link or either assertion.
 For a human role, B2 delivers no link at request time. Emailed links stay for
 contact roles.
 
-## N4. Terminal input and the runner code
+## Terminal input and the runner code
 
 In the approved journey, a value reaches secrets either from the human's
 terminal through `aw`, as below, or from the team's vault by reference, with
@@ -476,7 +454,7 @@ An action is a tool object of version 2 with these differences:
   index of an array. Only a `confirm` action may declare it.
 
 **Protected input.** `aw` reads each protected field from the controlling
-terminal with echo off, as in [N4](#n4-terminal-input-and-the-runner-code),
+terminal with echo off, under the [terminal input rules](#terminal-input-and-the-runner-code),
 and never from a flag, the environment, a pipe or a file: a protected field
 has no flag. With no controlling terminal, or under an agent-runtime marker,
 `aw` refuses with `protected_input_unavailable` before it opens a handoff.
@@ -545,12 +523,12 @@ The app's own refusals pass through with their status and `detail`, such as
 A native secret value is declared the same way, its value protected, on the
 route that stages it.
 
-## L6: the `aw logs` reader
+## Logs reader sessions
 
-`aw logs` signs in through a `session` handoff on logs' origin, with the
-reader's holding. Logs issues the short-lived session bound to the ephemeral
-key, as L6 plans. The reader is a human-role holder, `logs.reader`, bound by
-its owner act. There is no second reader CLI.
+[Logs reader access](audit-substrate.md#b5-owner-gated-reads) uses a
+`logs.reader` holding. A `session` handoff starts on the app origin,
+authenticates the holder on the console origin and binds the short-lived
+session to the ephemeral key.
 
 ## Optional: a security key from the terminal
 
@@ -590,70 +568,7 @@ The challenge preimages, their lifetimes, sign-count handling,
 `candidate_subject_type` `app_local` and the hook-payload commitment are
 unchanged in both profiles.
 
-## Work this creates
+## Conformance
 
-Each item is filed after review, and each is one reviewed change.
-
-- **`aweb_naapp`:** the handoff routes and page, on B3's registration and
-  login, with the loopback rule and the signed session requests; the
-  human-kind check at use. Tests:
-  - a handoff registering a non-loopback redirect URI is refused;
-  - a result requested without the loopback code is refused;
-  - a replayed session request, an expired session and a request with a bad
-    signature each get the same `401 console_session_required`;
-  - a `session` start by a holder whose holding has no credential that can
-    log in (a replace in cooling-off) gets `401 console_session_required`,
-    and a start for a scope with no current holding gets
-    `403 role_not_held`;
-  - a team-auth-signed `POST /handoffs` reaches the handoff service on the
-    app origin, and the same request, or any request carrying `Authorization`,
-    `X-AWEB-*` or `X-AWID-*`, sent to the human origin is still refused with
-    `403 team_auth_refused`;
-  - membership evidence: a certificate for another principal, team or key, a
-    revoked certificate, one signed under a rotated team key, and none
-    presented or retained each refuse with `403 principal_not_member`; a
-    `credential` handoff leaves no state; unreadable status
-    gives `503 principal_status_unavailable`; a refreshed certificate
-    presented in a session for another holding refuses and changes nothing;
-    retaining a certificate does not extend a session; a valid certificate
-    whose AWID row has no stored blob passes; ordinary team-auth requests are
-    unchanged.
-- **B2 (`aweb_naapp`):** the session-issued link, with tests:
-  - a non-candidate session is refused;
-  - an ineligible session is refused;
-  - a link for a different request hash is refused;
-  - a second issue revokes the first.
-- **Consoles:** the `session` handoff for secrets and logs; for secrets, the
-  N3 pending list, opening each entry through a session-issued link. Logs has
-  no B2 approvals and gets no N3 entry.
-- **secrets change sets:** the confirm mark, set only by a draft in a
-  key-bound session, and the browser's `confirm_in_aw` refusal. Tests, for a
-  marked change set that creates a runner:
-  - the browser's confirm is refused and returns no code;
-  - `aw`'s confirm applies it once and alone receives the code;
-  - a confirm from a second key-bound session of the same decider succeeds
-    once;
-  - a repeated confirm does not apply it again.
-
-  And a team-auth-drafted change set stays confirmable on the console.
-- **Manifest readers** (Go `cli/go/internal/appmanifest`, `aweb_naapp.manifest`):
-  `owner_acts.session_actions`, against the `manifest` cases of
-  `docs/vectors/owner-act-delivery-v1.json`.
-- **`aw`:** opening the browser, the loopback listener and the handoff, and
-  `--no-browser`; `aw app human` driving the declared
-  [session actions](#session-actions-what-aw-drives), with N4's terminal
-  input and output, their exclusion from tracing, and a confirm's
-  completion and lost-reply rules. Tests include the sequence: confirm sent,
-  reply lost, `401` on the next read, fresh handoff, read still `ready`
-  while the first confirm commits; `aw` reports and never sends a second
-  confirm. Predicates compare by JSON type.
-- **secrets:** the `session_actions` declaration.
-- **The runner:** the registration runbook for the protected journey (the
-  operator types the code at the runner's existing terminal prompt), and a
-  test that the private-stdin path still reads one line.
-- **L6:** the `session` handoff on logs' origin.
-- **The optional security key**, a separate item that blocks none of the
-  above: the `aweb:` relying party and evidence rule
-  in B3; CTAP2 creation and assertion in `aw`; a test that a redirect from
-  one app's route to another's is refused and no assertion is made; the
-  measured authenticator list.
+The [owner-act delivery vector](../vectors/owner-act-delivery-v1.json)
+covers the manifest's `owner_acts.session_actions` declaration.
