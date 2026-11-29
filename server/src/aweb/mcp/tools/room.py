@@ -148,5 +148,6 @@ async def room_post(
             payload,
             id_chain=getattr(auth.request.state, "id_chain", None),
             on_mutation=current_mutation_callback(),
+            request=auth.request,
         )
     return json.dumps(await present_room(db, auth.request, output))

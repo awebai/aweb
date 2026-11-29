@@ -25,6 +25,7 @@ from aweb.id_chain_auth import stored_id_chain
 from aweb.identity_address import require_address_evidence
 from aweb.member_team_key import current_member_sql
 from aweb.messaging.sender_membership import sender_memberships
+from aweb.team_auth_deps import recheck_request_standing
 from aweb.service_errors import (
     ConflictError,
     CurrentMembershipRefusal,
@@ -273,8 +274,13 @@ async def post_room_message(
     *,
     id_chain=None,
     on_mutation: MutationCallback | None = None,
+    request=None,
 ):
-    """Verify and commit a signed team room post, emitting one callback only for a new commit."""
+    """Verify and commit a signed team room post, emitting one callback only for a new commit.
+
+    ``request`` carries an ordinary member's standing receipt: after the room
+    and recipient lock waits, standing is re-decided before commit.
+    """
     require_address_evidence(actor)
     if post.e2ee:
         raise ValidationError("room_e2ee_unsupported")
@@ -387,6 +393,7 @@ async def post_room_message(
             actor.team_id,
             UUID(actor.agent_id),
         )
+        await recheck_request_standing(request, tx, agent_id=UUID(actor.agent_id))
         record_agent_wake(team_room_wake_key(actor.team_id), "room")
         output = _post_dict(row, actor.team_id)
     await fire_mutation_callback(

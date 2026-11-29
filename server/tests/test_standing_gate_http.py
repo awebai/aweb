@@ -10,6 +10,8 @@ applied deny does.
 
 from datetime import datetime, timedelta, timezone
 
+from uuid import uuid4
+
 import pytest
 from test_dashboard_privacy import TEAM, privacy_app, registered_privacy_app  # noqa: F401
 from test_member_standing import Registry
@@ -484,3 +486,154 @@ async def test_a_room_stream_ends_at_delivery_once_the_deny_applies(
         await response.aclose()
     finally:
         renewing.cancel()
+
+
+async def _acquire_while_the_row_is_held(env, monkeypatch, *, deny: bool):
+    import asyncio
+    import json as jsonlib
+
+    registry, follower, handle, statement = await _standing_setup(env, monkeypatch)
+    actor = env.actors["alice"]
+    resource = "standing-" + uuid4().hex[:8]
+
+    async def acquire():
+        body = jsonlib.dumps({"resource_key": resource, "ttl_seconds": 60}).encode()
+        return await env.client.post(
+            "/v1/reservations",
+            content=body,
+            headers={
+                **_actor_v2_headers(
+                    env,
+                    actor,
+                    method="POST",
+                    path="/v1/reservations",
+                    body=body,
+                    standing=[statement],
+                ),
+                "Content-Type": "application/json",
+            },
+        )
+
+    first = await acquire()
+    assert first.status_code == 200, first.text
+    before = await env.db.fetch_one(
+        "SELECT acquired_at FROM {{tables.reservations}} WHERE team_id=$1 AND resource_key=$2",
+        TEAM,
+        resource,
+    )
+    async with env.db.transaction() as holder:
+        await holder.fetch_one(
+            "SELECT 1 FROM {{tables.reservations}} WHERE team_id=$1 AND resource_key=$2 FOR UPDATE",
+            TEAM,
+            resource,
+        )
+        waiting = asyncio.create_task(acquire())
+        await asyncio.sleep(0.5)
+        assert not waiting.done(), "the acquire must be waiting on the held row"
+        if deny:
+            registry.invalidate(handle)
+            moment = _now().replace(microsecond=0)
+            follower.view.apply(registry.range(0, observed=moment), now=_now())
+    response = await waiting
+    after = await env.db.fetch_one(
+        "SELECT acquired_at FROM {{tables.reservations}} WHERE team_id=$1 AND resource_key=$2",
+        TEAM,
+        resource,
+    )
+    return response, before["acquired_at"], after["acquired_at"]
+
+
+@pytest.mark.asyncio
+async def test_a_deny_applied_while_a_reservation_waits_refuses_with_no_write(
+    registered_privacy_app, monkeypatch
+):
+    env = registered_privacy_app
+    response, before, after = await _acquire_while_the_row_is_held(
+        env, monkeypatch, deny=True
+    )
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"]["code"] == "standing_denied"
+    assert after == before
+
+
+@pytest.mark.asyncio
+async def test_a_reservation_that_waited_with_standing_unchanged_commits(
+    registered_privacy_app, monkeypatch
+):
+    env = registered_privacy_app
+    response, before, after = await _acquire_while_the_row_is_held(
+        env, monkeypatch, deny=False
+    )
+    assert response.status_code == 200, response.text
+    assert after > before
+
+
+async def _room_post_while_the_room_is_held(env, monkeypatch, *, deny: bool):
+    import asyncio
+    import json as jsonlib
+
+    from test_team_room import metadata, post_payload
+
+    room = await metadata(env)
+    registry, follower, handle, statement = await _standing_setup(env, monkeypatch)
+    payload = post_payload(env, room, actor="alice", text="held")
+    message_id = jsonlib.loads(payload["signed_payload"])["message_id"]
+    body = jsonlib.dumps(payload).encode()
+
+    async def post():
+        return await env.client.post(
+            "/v1/room/messages",
+            content=body,
+            headers={
+                **_actor_v2_headers(
+                    env,
+                    env.actors["alice"],
+                    method="POST",
+                    path="/v1/room/messages",
+                    body=body,
+                    standing=[statement],
+                ),
+                "Content-Type": "application/json",
+            },
+        )
+
+    async with env.db.transaction() as holder:
+        await holder.fetch_one(
+            "SELECT 1 FROM {{tables.team_rooms}} WHERE room_id=$1 FOR UPDATE",
+            room["room_id"],
+        )
+        waiting = asyncio.create_task(post())
+        await asyncio.sleep(0.5)
+        assert not waiting.done(), "the post must be waiting on the held room"
+        if deny:
+            registry.invalidate(handle)
+            moment = _now().replace(microsecond=0)
+            follower.view.apply(registry.range(0, observed=moment), now=_now())
+    response = await waiting
+    stored = await env.db.fetch_val(
+        "SELECT count(*) FROM {{tables.room_messages}} WHERE message_id=$1",
+        message_id,
+    )
+    return response, stored
+
+
+@pytest.mark.asyncio
+async def test_a_deny_applied_while_a_room_post_waits_refuses_with_no_insert(
+    registered_privacy_app, monkeypatch
+):
+    response, stored = await _room_post_while_the_room_is_held(
+        registered_privacy_app, monkeypatch, deny=True
+    )
+    assert response.status_code == 403, response.text
+    assert stored == 0
+
+
+@pytest.mark.asyncio
+async def test_a_room_post_that_waited_with_standing_unchanged_commits(
+    registered_privacy_app, monkeypatch
+):
+    response, stored = await _room_post_while_the_room_is_held(
+        registered_privacy_app, monkeypatch, deny=False
+    )
+    assert response.status_code == 200, response.text
+    assert stored == 1
