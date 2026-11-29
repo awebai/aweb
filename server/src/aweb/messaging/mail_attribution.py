@@ -80,13 +80,39 @@ def mail_identity_sql(field: str, dids_parameter: str) -> str:
     )"""
 
 
+def recipient_identifiers_sql(dids_parameter: str) -> str:
+    """Every to_did value the recipient branches of mail_identity_sql can accept.
+
+    The reader's own DIDs, its thread-local keys and its recorded
+    predecessors' DIDs and keys. Selecting messages by this set reaches a
+    reader's incoming mail through the recipient index; the exact predicate
+    still decides which of those rows are incoming.
+    """
+    return f"""ARRAY(
+        SELECT unnest({dids_parameter}::text[])
+        UNION
+        SELECT NULLIF(own.current_did_key, '')
+        FROM {{{{tables.conversation_participants}}}} own
+        WHERE own.did = ANY({dids_parameter}::text[])
+        UNION
+        SELECT identifier
+        FROM {{{{tables.local_human_successions}}}} succession,
+             LATERAL (VALUES (succession.predecessor_did),
+                             (succession.predecessor_did_key)) AS v(identifier)
+        WHERE succession.successor_did = ANY({dids_parameter}::text[])
+    )"""
+
+
 def incoming_mail_sql(dids_parameter: str) -> str:
     """Require read authority before interpreting historical incoming keys."""
     incoming = _incoming_mail_predicate(
         recipient=mail_identity_sql("to_did", dids_parameter),
         sender=mail_identity_sql("from_did", dids_parameter),
     )
-    return f"({readable_mail_sql(dids_parameter)} AND {incoming})"
+    return (
+        f"(m.to_did = ANY({recipient_identifiers_sql(dids_parameter)})"
+        f" AND {readable_mail_sql(dids_parameter)} AND {incoming})"
+    )
 
 
 def readable_mail_sql(dids_parameter: str) -> str:
