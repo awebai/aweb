@@ -398,8 +398,10 @@ class FeedFollower:
         clock: Callable[[], datetime | None],
         pinned_key: bytes | None = None,
         key_retry: timedelta = timedelta(minutes=1),
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.issuer = issuer
+        self._monotonic = monotonic
         self._http = http
         self._clock = clock
         self._pinned = pinned_key is not None
@@ -419,15 +421,16 @@ class FeedFollower:
             raise ValueError("registry signing key response has no did_key")
         return public_key_from_did(did_key)
 
-    async def _discover_key(self, *, after_failure: bool = False) -> None:
+    async def _discover_key(self, *, after_failure: bool = False) -> bool:
+        """Read the key when needed and allowed; True once a read has run."""
         if self._pinned or (self.registry_key is not None and not after_failure):
-            return
-        started = time.monotonic()
+            return True
+        started = self._monotonic()
         if (
             self._key_read_at is not None
             and started - self._key_read_at < self._key_retry.total_seconds()
         ):
-            return
+            return False
         self._key_read_at = started
         key = await self._read_key()
         if key != self.registry_key:
@@ -436,6 +439,7 @@ class FeedFollower:
                 self.view = FeedView(issuer=self.issuer, registry_key=key)
             else:
                 self.view.rekey(key)
+        return True
 
     @property
     def pinned(self) -> bool:
@@ -453,8 +457,10 @@ class FeedFollower:
 
     async def sync_once(self) -> None:
         """Read and apply ranges from the applied position through the head."""
-        refresh, self._key_refresh_requested = self._key_refresh_requested, False
-        await self._discover_key(after_failure=refresh)
+        # A requested refresh stays pending through the cooldown until the
+        # bounded read actually runs.
+        if await self._discover_key(after_failure=self._key_refresh_requested):
+            self._key_refresh_requested = False
         view = self.view
         if view is None:
             return
@@ -475,7 +481,8 @@ class FeedFollower:
                     isinstance(cause, StandingRefusal)
                     and cause.reason is StandingRefusalReason.BAD_SIGNATURE
                 ):
-                    await self._discover_key(after_failure=True)
+                    if not await self._discover_key(after_failure=True):
+                        self._key_refresh_requested = True
                     return
                 raise
             if isinstance(signed, dict) and signed.get("observed_at") is not None:
