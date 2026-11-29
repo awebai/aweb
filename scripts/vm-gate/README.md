@@ -55,6 +55,26 @@ and the exact `dpkg` inventory string. Start with the operator's verified base
 receipt. Empty hashes or an unverified base are refused. Package/binary identity
 and source-derived requirements are checked again on every VM.
 
+## Landing check
+
+Run the reviewed gate tooling from any host with Git and a POSIX shell.
+Set `TOOLING` to an aweb checkout containing this checker and `REPO` to the
+checkout whose proposed landing you are inspecting.
+
+```sh
+"$TOOLING/scripts/vm-gate/check-landing.sh" "$REPO" "$REF"
+```
+
+Use this check for landings to aweb `one-organisation` and pilot `main`.
+Supply the proposed commit SHA or a ref that resolves to it. The checker
+fetches `origin`, resolves the ref to a commit and reports matching paths and
+line numbers from that commit's tree. It returns 0 with no matches, 1 when
+there are findings for landing review, and 2 when it cannot complete the
+check.
+
+The three pattern groups live in [landing-patterns.txt](landing-patterns.txt).
+Change them through a reviewed tooling change.
+
 ## Run
 
 ```sh

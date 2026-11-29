@@ -1,0 +1,4 @@
+# Landing check patterns. One extended regular expression per group.
+citations=standing-proof-and-feed|standing-organisation-records|hardware-backed-personhood|hosted-service-design|120979b179|517a942f4b|draft 12
+older-wording=first version|for now|later change|if it is ever wanted|not built in|person of D|OUTSIDE_THE_DOMAIN
+removed-mechanisms=incarnation|organisation-opening|issuer-personhood|human-hardware-backing|standing-key-set|feed_barrier|era_transition|current-standing-request|X-AWEB-Standing
