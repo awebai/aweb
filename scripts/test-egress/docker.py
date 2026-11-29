@@ -458,7 +458,6 @@ def run_isolated_suite(name, plan, args, token, dns_ip, image, evidence, owned):
     xdist = workers if workers > 1 else 0
     started = time.monotonic()
     timing = evidence / "timing.tsv"
-    mark_timing(timing, "unit-suite", name, "begin", f"workers={workers}")
     runner, _, containers = start_runner(
         token, dns_ip, image, xdist, name, xdist, directory
     )
@@ -503,7 +502,6 @@ def run_isolated_suite(name, plan, args, token, dns_ip, image, evidence, owned):
         )
     except (OSError, subprocess.CalledProcessError) as error:
         print(f"candidate timing copy unavailable for {name}: {error}", flush=True)
-    mark_timing(timing, "unit-suite", name, "end", f"exit={status}")
     print(
         f"unit suite {name}: exit {status} in {time.monotonic() - started:.0f}s"
         f" ({workers} workers)",
@@ -518,17 +516,22 @@ def run_concurrent_suites(args, token, dns_ip, image, evidence, owned):
     (evidence / "unit-plan.json").write_text(json.dumps(plan, indent=2) + "\n")
     print(f"unit plan: {json.dumps(plan, sort_keys=True)}", flush=True)
     capacity, requests = unit_requests(plan, args.suites)
+    timing = evidence / "timing.tsv"
     for name, workers in requests.items():
-        mark_timing(
-            evidence / "timing.tsv", "unit-suite", name, "queued", f"workers={workers}"
-        )
-    results = _budget.run_within(
-        capacity,
-        requests,
-        lambda name: run_isolated_suite(
-            name, plan, args, token, dns_ip, image, evidence, owned
-        ),
-    )
+        mark_timing(timing, "unit-suite", name, "queued", f"workers={workers}")
+
+    def run_worker(name):
+        mark_timing(timing, "unit-suite", name, "begin", f"workers={requests[name]}")
+        status = 70
+        try:
+            status = run_isolated_suite(
+                name, plan, args, token, dns_ip, image, evidence, owned
+            )
+            return status
+        finally:
+            mark_timing(timing, "unit-suite", name, "end", f"exit={status}")
+
+    results = _budget.run_within(capacity, requests, run_worker)
     status = 0
     with (evidence / "summary.tsv").open("w") as combined:
         for name in args.suites:
@@ -537,9 +540,6 @@ def run_concurrent_suites(args, token, dns_ip, image, evidence, owned):
                 # A suite that cannot start fails the stage.
                 print(f"unit suite {name}: could not run: {result!r}", flush=True)
                 result = 70
-                mark_timing(
-                    evidence / "timing.tsv", "unit-suite", name, "end", "exit=70"
-                )
             summary = evidence / name / "summary.tsv"
             if summary.is_file():
                 combined.write(summary.read_text())

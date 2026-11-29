@@ -463,6 +463,73 @@ run_candidate() {
                     (logs / "summary.tsv").read_bytes(),
                 )
 
+    def test_timing_copy_error_leaves_passing_unit_proof_intact(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            logs = root / "logs"
+            suite = logs / "test-egress/test-awid"
+            suite.mkdir(parents=True)
+            (logs / "run-id").write_text("test-run\n")
+            (logs / "unit.log").write_text("completed unit stage\n")
+            (logs / "wrapper-verdict.log").write_text("candidate gate cleanup PASSED\n")
+            (logs / "gate-timing.tsv").write_text("phase\tcandidate\tend\texit=0\n")
+            (logs / "summary.tsv").write_text(
+                "unit/test-awid\tPASSED\ttest-egress/test-awid/suite.log\t1s\t\n"
+                "unit\tPASSED\tunit.log\t2s\t\n"
+            )
+            (suite / "suite.log").write_text("1 passed\n")
+            ledger = root / "ledger.tsv"
+            ledger.touch()
+            result = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    """
+source "$ROOT/scripts/candidate-record.sh"
+cp() {
+  if [[ "$1" == "$LOG_DIR/gate-timing.tsv" ]]; then
+    printf 'planted timing copy error\n' >&2
+    return 1
+  fi
+  command cp "$@"
+}
+candidate_child_status=0
+finalize_candidate "$candidate_child_status"
+verdict=$?
+printf 'raw exit %s\n' "$candidate_child_status"
+exit "$verdict"
+""",
+                ],
+                env=dict(
+                    os.environ,
+                    ROOT=str(ROOT),
+                    LOG_DIR=str(logs),
+                    LEDGER_LOGS=str(root),
+                    LEDGER=str(ledger),
+                    KEY="tree-inputs",
+                    SOURCE_SHA="a" * 40,
+                    OWNER="control",
+                    pending="unit",
+                    started="start",
+                    run_id="test-run",
+                ),
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertIn("planted timing copy error", result.stderr)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("raw exit 0", result.stdout)
+            self.assertCountEqual(
+                [row.split("\t")[1:3] for row in ledger.read_text().splitlines()],
+                [["unit", "passed"], ["unit/test-awid", "passed"]],
+            )
+            retained = root / "tree-inputs-evidence-test-run"
+            for path in ("summary.tsv", "test-egress/test-awid/suite.log"):
+                self.assertEqual(
+                    (retained / path).read_bytes(), (logs / path).read_bytes()
+                )
+
     def test_reused_artifacts_still_prepare_integration_inputs(self):
         # First retain the actual interrupted artifacts row; the resumed suite
         # starts in a fresh directory with none of its disposable outputs.
