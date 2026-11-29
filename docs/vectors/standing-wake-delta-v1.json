@@ -45,8 +45,7 @@
         "identity_home",
         "primary_identity_home",
         "receive_identities[].identity_home",
-        "each --receive-identity-json identity_home",
-        "presence_identities[].identity_home"
+        "each --receive-identity-json identity_home"
       ],
       "rule": "the standing resolver runs on each field's unmodified value, before the released normalization; a frozen, mixed, linked or partial home refuses with identity_home_not_standing, exit 2, before any request and before anything is stored; a stored registration is resolved again when it is loaded, and one that no longer resolves is not streamed and is reported with the typed refusal",
       "controls": [
@@ -87,11 +86,12 @@
       ]
     },
     "receive_bindings": {
-      "rule": "home, team and issuer are confirmed from the selected standing home's verified binding and certificate before the binding is stored and again when it is loaded; team_id, delivery_owner and controls in the document are claims checked against those facts; one delivery owner per receive binding, as in aw. Presence bindings (presence_identities[], heartbeat targets with no receive or delivery authority) get the same checks: their identity_home through the resolver and their team_id from the home's verified facts, before storing and on load. Which presence bindings are admitted at all is protocol coordination's choice",
+      "rule": "home, team and issuer are confirmed from the selected standing home's verified binding and certificate before the binding is stored and again when it is loaded; team_id, delivery_owner and controls in the document are claims checked against those facts; one delivery owner per receive binding, as in aw",
+      "presence": "not admitted in this delta: the released provider declares no presence_identities (oats-aweb 1c5c972382), and v1's wake_register input has none. A document carrying presence_identities is refused, exit 2, before anything is stored or any request is made, and status and the guarded receipt never carry it. Admitting presence later is its own input delta, with a heartbeat for the exact verified standing home, service, issuer and its own team only, the released no-overlap and no-duplicate rules, a recheck on load, and two-side review",
       "service": "never from an inherited AWID_REGISTRY_URL or AWEB_URL, or from a locator in a response",
       "controls": [
         "a team, issuer or controls claim the home's facts do not back is stored",
-        "a presence identity whose home is not standing, or whose team the home's facts do not back, is stored or heartbeated",
+        "a document carrying presence_identities is stored, or produces a heartbeat",
         "a second delivery owner for one receive binding is registered",
         "an inherited service or registry locator is used"
       ]
@@ -299,19 +299,11 @@
                           }
                         }
                       }
-                    },
-                    "presence_identities": {
-                      "array": {
-                        "object": {
-                          "required": {
-                            "identity_home": "string",
-                            "team_id": "string"
-                          },
-                          "optional": {}
-                        }
-                      }
                     }
-                  }
+                  },
+                  "forbidden": [
+                    "presence_identities"
+                  ]
                 }
               },
               "generation": "int",
@@ -367,19 +359,11 @@
                               }
                             }
                           }
-                        },
-                        "presence_identities": {
-                          "array": {
-                            "object": {
-                              "required": {
-                                "identity_home": "string",
-                                "team_id": "string"
-                              },
-                              "optional": {}
-                            }
-                          }
                         }
-                      }
+                      },
+                      "forbidden": [
+                        "presence_identities"
+                      ]
                     }
                   },
                   "generation": "int",
@@ -580,19 +564,11 @@
                                 }
                               }
                             }
-                          },
-                          "presence_identities": {
-                            "array": {
-                              "object": {
-                                "required": {
-                                  "identity_home": "string",
-                                  "team_id": "string"
-                                },
-                                "optional": {}
-                              }
-                            }
                           }
-                        }
+                        },
+                        "forbidden": [
+                          "presence_identities"
+                        ]
                       }
                     },
                     "generation": "int",
@@ -602,7 +578,10 @@
                 }
               },
               "registration_pending": "bool"
-            }
+            },
+            "forbidden": [
+              "presence_identities"
+            ]
           }
         }
       }
