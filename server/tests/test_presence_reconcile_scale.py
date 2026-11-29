@@ -74,3 +74,31 @@ async def test_an_on_time_tick_reconciles_presence_again(scale_app):
     assert (await tick()).presence is not None
     await asyncio.sleep(interval * 0.95)
     assert (await tick()).presence is not None
+
+
+@pytest.mark.asyncio
+async def test_a_tick_does_not_start_a_walk_while_another_is_running(scale_app):
+    """A sweep that outlasts its interval keeps the stage; the next tick does not walk."""
+    env = scale_app
+    await _admit_idle_teams(env, 1, domain=f"presence-{uuid4().hex[:12]}.test")
+    interval = 0.5
+
+    async def tick():
+        return await run_native_maintenance(
+            db_infra=env.infra,
+            redis=env.redis,
+            registry_client=env.app.state.awid_registry_client,
+            on_mutation=None,
+            interval_seconds=interval,
+        )
+
+    async with env.infra.get_manager("aweb").transaction() as blocker:
+        # Hold the first sweep at its team scan past the end of its interval.
+        await blocker.execute("LOCK TABLE {{tables.teams}} IN ACCESS EXCLUSIVE MODE")
+        first = asyncio.create_task(tick())
+        await asyncio.sleep(interval * 2)
+        assert not first.done()
+        second = await asyncio.wait_for(tick(), timeout=5)
+        assert second.presence is None
+        assert not first.done()
+    assert (await asyncio.wait_for(first, timeout=10)).presence is not None
