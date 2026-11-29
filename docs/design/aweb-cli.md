@@ -562,9 +562,20 @@ existing `awconfig` and `awid` record types are reused where they fit.
     such file. The resolver accepts a top-level regular file whose whole name
     matches `^\.tmp\.[0-9]+$`. It accepts nothing looser, and never a link
     or a directory. Nothing reads these files.
-  - `create` removes them as its first step, before it reads or writes
-    anything else. A leftover from the exclusive key write can be a second
-    name for the key, and this removes it.
+  - **One writer at a time.** Every command that writes in a home holds an
+    exclusive advisory lock on `standing-home.json` for its whole write
+    (`awconfig.TryLockExistingExclusive`). Create first writes the marker
+    exclusively if it is absent, so concurrent creates converge on one
+    marker. The marker is never rewritten, so the lock always names the same
+    file. A busy lock refuses instead of waiting. No new entry is needed.
+  - `create` removes these leftovers as its first step under that lock,
+    before it reads or writes anything else. A leftover from the exclusive
+    key write can be a second name for the key, and this removes it. A
+    leftover from a later record stays until then. It is harmless, because
+    nothing reads it.
+  - The kill test takes the leftover's name from the real writer, not from a
+    literal. A change to the toolchain's temporary-name suffix then fails
+    that test rather than a user's retry.
   - A kill inside the key write is tested with a real process kill, beside
     the between-step controls.
 - **Which check runs where.**
