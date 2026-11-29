@@ -342,6 +342,7 @@ async def test_inbox_reads_use_reader_indexes_and_flat_buffers(
                 LIGHT_DIRECT + LIGHT_THREADS * LIGHT_THREAD_MAIL + LEGACY + HEAVY_DIRECT
             )
             buffers = {}
+            outlines = {}
             problems = []
             for size in SIZES:
                 await _seed_thread_mail(
@@ -375,6 +376,7 @@ async def test_inbox_reads_use_reader_indexes_and_flat_buffers(
                             for mode, plan in plans.items():
                                 key = (reader_name, read, index, mode)
                                 buffers.setdefault(key, {})[size] = _buffers(plan)
+                                outlines[key] = _outline(plan)
                                 if any(
                                     node["Node Type"] == "Seq Scan"
                                     and node.get("Relation Name") == "messages"
@@ -391,8 +393,11 @@ async def test_inbox_reads_use_reader_indexes_and_flat_buffers(
         for key, by_size in sorted(buffers.items()):
             growth = by_size[large] - by_size[small]
             print(key, by_size)
-            if growth > max(BUFFER_FLOOR, by_size[small] // 10):
+            # Ten times the rows deepens each index by about one level; a read
+            # that scans with the table grows about tenfold.
+            if growth > max(BUFFER_FLOOR, by_size[small] // 2):
                 problems.append(
-                    f"{key} buffers grow {by_size[small]} -> {by_size[large]}"
+                    f"{key} buffers grow {by_size[small]} -> {by_size[large]}\n"
+                    + outlines[key]
                 )
         assert not problems, "\n".join(problems)
