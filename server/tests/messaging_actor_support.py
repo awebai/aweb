@@ -149,11 +149,15 @@ async def register_creator_chain(
     kind: IdentityKind,
     stable_id: str,
     key: SigningKey,
+    namespace: str | None = None,
 ) -> None:
-    """Enroll the subject's own signed kind (docs/id-certificates.md:238-245)."""
+    """Enroll the subject's own signed kind (docs/id-certificates.md:238-245).
+
+    namespace names an existing root-controlled namespace to issue in; by
+    default a new one is registered."""
     from test_id_chain_request_auth import _signed_fixture_certificate
 
-    domain = await _root_namespace(env)
+    domain = namespace or await _root_namespace(env)
     if kind is IdentityKind.HUMAN:
         certificate = _signed_fixture_certificate(
             "alice",

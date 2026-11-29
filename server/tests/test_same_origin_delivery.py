@@ -22,6 +22,7 @@ from nacl.signing import SigningKey
 
 from awid.did import did_key_from_signing_key
 from awid.dns_verify import DomainAuthority
+from awid.id_certificates import encode_id_chain_header
 from awid.external_authority import DNSLookup
 from awid.registry import CachedRegistryClient
 from awid_service.deps import get_domain_verifier
@@ -49,6 +50,7 @@ from test_messages_http import (
     _signed_identity_headers,
 )
 from awid.identity_observation import IdentityKind
+from messaging_actor_support import root_agent_chain
 
 __all__ = ["privacy_app"]
 
@@ -168,7 +170,8 @@ async def same_origin(privacy_app, monkeypatch, same_origin_registry_socket):
         )
         env.app.state.awid_registry_client = cached
 
-        async def verify_human(actor, did_aw, db, *, registry_client=None):
+        async def root_namespace():
+            """The fixture's root-controlled tree, which issues every creator chain."""
             nonlocal human_namespace_registered
             if not human_namespace_registered:
                 await registry.register_namespace(
@@ -177,6 +180,10 @@ async def same_origin(privacy_app, monkeypatch, same_origin_registry_socket):
                     bytes.fromhex(ROOT["seed_hex"]),
                 )
                 human_namespace_registered = True
+            return human_domain
+
+        async def verify_human(actor, did_aw, db, *, registry_client=None):
+            await root_namespace()
             certificate = _signed_fixture_certificate(
                 "alice",
                 domain=human_domain,
@@ -266,6 +273,7 @@ async def same_origin(privacy_app, monkeypatch, same_origin_registry_socket):
                     kind=IdentityKind.UNKNOWN
                     if sender_kind == "human"
                     else IdentityKind.AGENT,
+                    namespace=await root_namespace(),
                 )
                 await env.registry_db.execute(
                     "UPDATE {{tables.dns_namespaces}} SET default_delivery_origin=$1 "
@@ -373,6 +381,11 @@ async def same_origin(privacy_app, monkeypatch, same_origin_registry_socket):
                 _encode_certificate(certificate),
                 raw,
             )
+            if not sender_stable:
+                # A local sender carries its root-issued agent chain.
+                headers["X-AWID-ID-Chain"] = encode_id_chain_header(
+                    root_agent_chain(await root_namespace(), actor.did)
+                )
             response = await env.client.post(
                 path,
                 content=raw,
@@ -408,11 +421,33 @@ async def same_origin(privacy_app, monkeypatch, same_origin_registry_socket):
                 for table in tables
             }
 
+        async def admit(actor, certificate):
+            """Admit the actor under this certificate with its root-issued chain."""
+            admission = json.dumps({"agent_type": "agent"}).encode()
+            admitted = await env.client.post(
+                "/v1/connect",
+                content=admission,
+                headers={
+                    **_signed_team_headers(
+                        actor.sk, actor.did, TEAM, certificate, admission
+                    ),
+                    "X-AWID-ID-Chain": encode_id_chain_header(
+                        root_agent_chain(await root_namespace(), actor.did)
+                    ),
+                    "Content-Type": "application/json",
+                },
+            )
+            assert admitted.status_code == 200, admitted.text
+
+        # The privacy fixture's alice holds no certificate on file.
+        await admit(env.actors["alice"], env.actors["alice"].certificate)
+
         try:
             yield SimpleNamespace(
                 env=env,
                 resident=resident,
                 send=send_message,
+                admit=admit,
                 dns=SimpleNamespace(lookup_txt=lookup_txt),
                 ingress=ingress,
                 effects=effects,
@@ -822,6 +857,8 @@ async def test_real_cli_address_delivery(
     for field in ("signature", "member_did_aw", "member_address"):
         cert.pop(field)
     cert["signature"] = sign_message(env.team_sk, canonical_json_bytes(cert))
+    # Released aw carries no chain on team requests: admission precedes its use.
+    await same_origin.admit(actor, _encode_certificate(cert))
     identity_home = tmp_path / "sender" / ".aw"
     identity_home.mkdir(parents=True, mode=0o700)
     _pem(identity_home / "signing.key", "ED25519 PRIVATE KEY", actor.sk)
