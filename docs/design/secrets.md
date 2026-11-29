@@ -1692,7 +1692,7 @@ same outcome vocabulary.
   This act is the installation's root of trust (boundary T11). The act binds
   the credential itself, so no enrolment link is sent; when the owner who
   signs is not the holder, trust on first use rests on the fingerprint
-  comparison ([human-role holders](human-role-holders.md#what-the-owners-client-shows-and-signs)).
+  comparison ([human-role holders](app-approvals/human-role-holders.md#what-the-owners-client-shows-and-signs)).
 - **Owner lockout is protected (mandatory).** Revoking an owner's passkey or
   contact through team-auth alone, the narrowing path in §12, is refused if it
   would leave no owner with an enrolled passkey and a verified contact

@@ -19,7 +19,7 @@ security key used from the terminal is an
 requires it, and the default never accepts its credentials.
 
 The existing B2 and B3 machinery carries all of this. The holder is bound by
-[human-role acts](human-role-holders.md) (aweb-acgh.16.38). There is no
+[human-role acts](app-approvals/human-role-holders.md) (aweb-acgh.16.38). There is no
 approval service, credential architecture or token profile beyond what is
 here. A plain human-key signature is not an approval and is not offered as
 one.
@@ -140,7 +140,7 @@ that releases the result, so the owner sees it; a handoff whose event cannot
 be admitted releases nothing. The `credential` purpose may use either path,
 because it grants nothing: a phished registration gives the attacker only a
 public key, and binding still needs the owner's act and the
-[fingerprint comparison](human-role-holders.md#what-the-owners-client-shows-and-signs).
+[fingerprint comparison](app-approvals/human-role-holders.md#what-the-owners-client-shows-and-signs).
 
 `aw` sends these requests only to the installation's two pinned origins,
 each step to its own, and follows no redirects. The app rate-limits handoffs as it rate-limits login.
@@ -158,7 +158,7 @@ is needed. Like every start refusal, it is not renewed.
   and a single-use challenge bound to the handoff. B3 verifies the
   registration as it verifies an enrolment (`verify_registration`), including
   the origin and the user-verification flag. The result is the public credential, for a
-  [human-role act](human-role-holders.md#three-acts) to bind. Until an act
+  [human-role act](app-approvals/human-role-holders.md#three-acts) to bind. Until an act
   binds it, it authorizes nothing.
 - **`session`.** The page runs the existing console login for the holder's
   scope, then asks the human to allow `aw` with that user code. The result is
@@ -173,7 +173,7 @@ is needed. Like every start refusal, it is not renewed.
   timestamp outside the window, a nonce already seen) is
   `401 console_session_required`, the console's existing code, and it does
   not say which check failed. Each request re-checks that the principal is a
-  current human member ([Use](human-role-holders.md#use)), from the session's
+  current human member ([Use](app-approvals/human-role-holders.md#use)), from the session's
   retained certificate ([Membership evidence](#membership-evidence)), and
   refuses with `403 principal_not_member`, `403 principal_not_human` or
   `503 principal_status_unavailable`. When the session's holding has been
@@ -186,7 +186,7 @@ is needed. Like every start refusal, it is not renewed.
   restores a holding, so `aw` never renews on it. A `human-credential.replace`
   retires the session's login credential at once and freezes the holder's
   approvals and the widening changes they gate until its cooling-off ends
-  ([effects](human-role-holders.md#delivery-body-and-stage-3)). The principal still holds the
+  ([effects](app-approvals/human-role-holders.md#delivery-body-and-stage-3)). The principal still holds the
   role, so a session that logged in with the retired credential is refused
   with `401 console_session_required`, not `role_not_held`. During the
   cooling-off no credential of the holding can log in, so the app refuses the
@@ -325,7 +325,7 @@ Completion is what each kind already defines:
 - **Reconciliation:** as secrets §11.4 defines.
 
 **N3: finding the request.** A human role has no approval email: its
-contact is notice-only ([H3](human-role-holders.md#rulings)). The console
+contact is notice-only ([app role declaration](app-approvals/human-role-holders.md#declaration)). The console
 therefore lists the pending approvals for which the signed-in approver is a
 candidate: approval id, kind and the page to open, with no terms. N3
 applies only to an app with B2 approvals. Logs has none
@@ -561,7 +561,7 @@ and use it from `aw`, with no browser. It is never required.
   one per human identity. `aweb:` is not a hostname, so no web page can ask a
   browser for an assertion under it.
 - **Binding.** A human-role act binds it with rp.id `aweb:` in its credential
-  hash ([Three acts](human-role-holders.md#three-acts)). The default is the
+  hash ([Three acts](app-approvals/human-role-holders.md#three-acts)). The default is the
   origin's hostname. An installation accepts an `aweb:` assertion only for a
   holding bound under `aweb:`, and a hostname assertion only for one bound
   under the hostname. The authenticator puts the rp.id hash in every
