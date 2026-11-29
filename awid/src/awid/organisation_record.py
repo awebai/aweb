@@ -30,6 +30,7 @@ class OrganisationRecord(TypedDict):
     domain: str
     issuer: str
     definition_commit: str | None
+    every_agent_answers_to_a_person: bool
     admin_team_id: str
     admitted_people: list[str]
     teams: list[OrganisationTeam]
@@ -100,6 +101,7 @@ def validate_organisation_record(value: Any, *, domain: str) -> OrganisationReco
             "domain",
             "issuer",
             "definition_commit",
+            "every_agent_answers_to_a_person",
             "admin_team_id",
             "admitted_people",
             "teams",
@@ -113,6 +115,8 @@ def validate_organisation_record(value: Any, *, domain: str) -> OrganisationReco
     require_canonical_server_origin(record["issuer"])
     if record["definition_commit"] is not None:
         _identifier(record["definition_commit"], _COMMIT)
+    if type(record["every_agent_answers_to_a_person"]) is not bool:
+        raise ValueError("invalid organisation record person rule")
     admin = _team_id(record["admin_team_id"], domain)
     admitted = _unique(
         [_did_aw(person) for person in _items(record["admitted_people"])]

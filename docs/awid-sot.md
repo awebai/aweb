@@ -375,6 +375,7 @@ in either object or its nested objects.
 | `domain` | Exact canonical DNS namespace |
 | `issuer` | Canonical origin of the selected registry |
 | `definition_commit` | Full lowercase Git object ID (40 or 64 hex digits), or `null` before a commit is applied |
+| `every_agent_answers_to_a_person` | Boolean for the applied rule. Publish `true` by default. An applied `false` allows an organisation of agents only. |
 | `admin_team_id` | Canonical `name:domain` ID of a team in `teams` |
 | `admitted_people` | Array of admitted `did:aw` IDs |
 | `teams` | Array of objects containing exactly `team_id`, `people`, `machine_ids`, `permanent_agents` and `operations` |

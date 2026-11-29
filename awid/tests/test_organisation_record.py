@@ -42,6 +42,7 @@ def record():
         "domain": DOMAIN,
         "issuer": ORIGIN,
         "definition_commit": "c" * 40,
+        "every_agent_answers_to_a_person": True,
         "admin_team_id": f"admin:{DOMAIN}",
         "admitted_people": [PERSON],
         "teams": [
@@ -116,6 +117,37 @@ async def test_signing_and_verification_bind_origin_controller_and_content(
     signed_record["record"]["definition_commit"] = "b" * 40
     with pytest.raises(ValueError):
         _verify(signed_record)
+
+
+@pytest.mark.asyncio
+async def test_signature_covers_the_explicit_applied_person_rule(record):
+    record["every_agent_answers_to_a_person"] = False
+    request = parse_controller_object(
+        {"operation": "organisation_record_sign", "domain": DOMAIN, "record": record}
+    )
+    signed = await sign_controller_object(
+        request, controller=CONTROLLER, signer=_sign, registry_origin=ORIGIN
+    )
+    assert _verify(signed)["every_agent_answers_to_a_person"] is False
+    signed["record"]["every_agent_answers_to_a_person"] = True
+    with pytest.raises(ValueError):
+        _verify(signed)
+
+
+@pytest.mark.parametrize("value", [None, 0, "false"])
+def test_person_rule_must_be_an_explicit_boolean(record, value):
+    if value is None:
+        del record["every_agent_answers_to_a_person"]
+    else:
+        record["every_agent_answers_to_a_person"] = value
+    with pytest.raises(ControllerSigningError):
+        parse_controller_object(
+            {
+                "operation": "organisation_record_sign",
+                "domain": DOMAIN,
+                "record": record,
+            }
+        )
 
 
 @pytest.mark.parametrize(
