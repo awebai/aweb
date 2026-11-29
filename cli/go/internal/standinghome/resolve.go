@@ -89,30 +89,32 @@ func (e *NotStandingError) Error() string {
 	return fmt.Sprintf("identity home %s is not a standing home (%s): %s", filepath.ToSlash(e.Root), e.Reason, e.Detail)
 }
 
-func (e *NotStandingError) Code() string { return "identity_home_not_standing" }
-
 type marker struct {
 	Type    string `json:"type"`
 	Version int    `json:"version"`
 }
 
-// Resolve selects the home: an explicit absolute path, then EnvVar, then
-// DefaultDirName under workingDir. AWEB_IDENTITY_HOME and ./.aw are never
-// read. An unusable explicit or environment selection fails without falling
-// back to the next selector.
-func Resolve(workingDir, explicit string) (Home, error) {
-	source := SourceDefault
-	root := ""
-	if value := strings.TrimSpace(explicit); value != "" {
-		source, root = SourceFlag, value
-	} else if value := strings.TrimSpace(os.Getenv(EnvVar)); value != "" {
+// Resolve selects the home: an explicit path (explicit non-nil), then EnvVar
+// when it is set, then DefaultDirName under workingDir. AWEB_IDENTITY_HOME and
+// ./.aw are never read. A selection is used byte for byte: an empty, relative
+// or unusable explicit or environment value fails without falling back to
+// the next selector.
+func Resolve(workingDir string, explicit *string) (Home, error) {
+	var source Source
+	var root string
+	if explicit != nil {
+		source, root = SourceFlag, *explicit
+	} else if value, ok := os.LookupEnv(EnvVar); ok {
 		source, root = SourceEnvironment, value
 	} else {
 		dir, err := canonicalWorkingDir(workingDir)
 		if err != nil {
 			return Home{}, err
 		}
-		root = filepath.Join(dir, DefaultDirName)
+		source, root = SourceDefault, filepath.Join(dir, DefaultDirName)
+	}
+	if strings.TrimSpace(root) == "" {
+		return Home{}, fmt.Errorf("%s is empty", sourceName(source))
 	}
 	if !filepath.IsAbs(root) {
 		return Home{}, fmt.Errorf("%s must be an absolute path", sourceName(source))
@@ -149,10 +151,10 @@ func classify(root string) (State, error) {
 	if len(names) == 0 {
 		return StateFresh, nil
 	}
-	if link, err := findLink(root); err != nil {
+	if link, err := findLink(root, names); err != nil {
 		return "", err
 	} else if link != "" {
-		return "", &NotStandingError{Root: root, Reason: ReasonLinked, Detail: "it holds a symbolic link at " + filepath.ToSlash(link)}
+		return "", &NotStandingError{Root: root, Reason: ReasonLinked, Detail: "its entry " + link + " is a symbolic link"}
 	}
 	frozen := frozenEntry(names)
 	if !hasValidMarker(root) {
@@ -207,22 +209,20 @@ func readNames(root string) ([]string, error) {
 	return names, nil
 }
 
-func findLink(root string) (string, error) {
-	found := ""
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+// findLink checks the home's own entries, not the records inside its
+// directories: those grow with every issuance, and each record reader checks
+// the record it opens.
+func findLink(root string, names []string) (string, error) {
+	for _, name := range names {
+		info, err := os.Lstat(filepath.Join(root, name))
 		if err != nil {
-			return err
+			return "", fmt.Errorf("read identity home %s: %w", filepath.ToSlash(root), err)
 		}
-		if entry.Type()&fs.ModeSymlink != 0 {
-			found = path
-			return filepath.SkipAll
+		if info.Mode()&os.ModeSymlink != 0 {
+			return name, nil
 		}
-		return nil
-	})
-	if err != nil {
-		return "", fmt.Errorf("read identity home %s: %w", filepath.ToSlash(root), err)
 	}
-	return found, nil
+	return "", nil
 }
 
 func frozenEntry(names []string) string {
