@@ -463,7 +463,8 @@ and protocol coordination (d9d5d856).
   - `wake pause` and `wake resume`;
   - the flag form of `wake register`;
   - `wake deregister --home H --require-managed-stop --expect-registration FILE --json`,
-    with its receipt and five typed refusals. A lost response is
+    with its receipt and five typed refusals. The receipt's receiver must
+    equal the expected registration, generation and owner exactly. A lost response is
     `E_WAKE_STOP_UNKNOWN`. After an unconfirmed stop the caller never falls
     back to the ordinary deregister.
 - **Status keys.** The `instances` keys the provider reads are promoted from
@@ -484,8 +485,8 @@ and protocol coordination (d9d5d856).
     builds the store in a locked sibling staging directory, then publishes it
     with a no-replace rename. A plain rename is never used, because it
     replaces an empty directory. A platform without a no-replace rename
-    refuses with `wake_store_init_unsupported`. Cleanup removes only stages
-    whose lock is free. The frozen default `~/.config/aw/wake` is refused
+    refuses with `wake_store_init_unsupported`. No register deletes or
+    publishes a stage it did not create, and a leftover stage stays inert. The frozen default `~/.config/aw/wake` is refused
     even before it exists, with `wake_store_not_standing`.
     `AW_WAKE_STATE_DIR` is never read, so the operator gives the two clients
     disjoint custom paths;

@@ -65,7 +65,7 @@
       "default": "a fixed path, never derived from the executable's name",
       "rule": "the selection must be a standing store, holding the store marker, before any registration is read, any state is written or its control socket is touched; otherwise exit 2, error.code wake_store_not_standing, with no fall-through to another location",
       "frozen": "the frozen default ~/.config/aw/wake, and any path naming it through a symlink of an existing ancestor, is refused whether or not it exists yet. AW_WAKE_STATE_DIR is never read, so a custom path is not recognised by that variable: an existing unmarked store is refused like any other, and the operator gives the two clients disjoint custom paths",
-      "initialize": "only wake register initializes a store. It builds it in a sibling staging directory .<leaf>.standing-init-<random> in the same parent, takes an exclusive lock on a lock file inside that stage and holds it until publication, writes and syncs the marker, then publishes the stage onto the selected path with a no-replace rename: renameat2 RENAME_NOREPLACE on Linux, renamex_np RENAME_EXCL on macOS, MoveFileExW without MOVEFILE_REPLACE_EXISTING on Windows. A plain rename is never used, because it replaces an empty directory. A platform or filesystem without a no-replace rename refuses with wake_store_init_unsupported. The selected path either does not exist or holds the marker. A register that loses the publish race removes its own stage and re-checks the destination: a marked store is used, anything else is refused. A stage is abandoned only when its lock can be taken without waiting; cleanup removes only abandoned stages of the exact pattern, under their lock. A staging directory is never read as a store. The lock file is a store entry once published. Status, pause, resume and deregister never create a store and report nothing registered on a missing one",
+      "initialize": "only wake register initializes a store. It builds it in a sibling staging directory .<leaf>.standing-init-<random> in the same parent, takes an exclusive lock on a lock file inside that stage and holds it until publication, writes and syncs the marker, then publishes the stage onto the selected path with a no-replace rename: renameat2 RENAME_NOREPLACE on Linux, renamex_np RENAME_EXCL on macOS, MoveFileExW without MOVEFILE_REPLACE_EXISTING on Windows. A plain rename is never used, because it replaces an empty directory. A platform or filesystem without a no-replace rename refuses with wake_store_init_unsupported. The selected path either does not exist or holds the marker. A register that loses the publish race removes its own stage and re-checks the destination: a marked store is used, anything else is refused. No register deletes another stage: a leftover stage stays inert, is never read as a store and is never published, because a lock taken after mkdir cannot prove ownership or liveness. A staging directory is never read as a store. The lock file is a store entry once published. Status, pause, resume and deregister never create a store and report nothing registered on a missing one",
       "controls": [
         "a crossed existing store is used, directly, through a symlink or through the environment",
         "the frozen default is claimed while it does not exist",
@@ -75,8 +75,9 @@
         "an empty directory created at the selected path between the check and publication is replaced",
         "of two concurrent registers on one fresh path, both publish, or one touches the other's live stage, or a pre-existing destination changes",
         "a plain rename used where no no-replace rename exists",
-        "a kill after the stage is created and before the marker leaves anything but an abandoned stage",
-        "a kill after the marker and before publication leaves anything but an abandoned stage",
+        "a kill after the stage is created and before the marker leaves anything but an inert stage",
+        "a kill after the marker and before publication leaves anything but an inert stage",
+        "a register deletes or publishes a stage it did not create",
         "a command other than register creates a store",
         "the client run under the name aw reads AW_WAKE_STATE_DIR or ~/.config/aw/wake"
       ]
@@ -424,11 +425,13 @@
         "--require-managed-stop and --expect-registration go together",
         "the receipt certifies the worker joined, not that accepted input completed",
         "after E_WAKE_STOP_INCOMPLETE or E_WAKE_STOP_UNKNOWN the caller has no confirmation and never falls back to the ordinary deregister",
-        "a lost response, or a missing or mismatched receipt, is E_WAKE_STOP_UNKNOWN"
+        "a lost response, or a missing or mismatched receipt, is E_WAKE_STOP_UNKNOWN",
+        "the receipt's receiver equals the expected registration, generation and owner_id exactly; any difference is E_WAKE_STOP_UNKNOWN"
       ],
       "controls": [
         "a lost response read as success",
         "a fallback to wake_deregister after an unconfirmed stop",
+        "a receipt whose receiver differs in registration, generation or owner_id accepted",
         "--home differing from the receiver's home accepted",
         "one of the two guard flags alone accepted"
       ]
