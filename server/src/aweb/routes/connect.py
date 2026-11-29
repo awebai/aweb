@@ -225,6 +225,7 @@ async def _ensure_agent(
     planned_agent_id: uuid.UUID | None = None,
     profile_update: _ProfileUpdate = _ProfileUpdate.RECONNECT,
     identity_kind: IdentityKindObservation | None = None,
+    standing_credential: tuple[str, str] | None = None,
 ) -> str:
     """Find or create the agent row. Returns agent_id as string.
 
@@ -237,6 +238,9 @@ async def _ensure_agent(
         if profile_update is _ProfileUpdate.IMPORT
         else (certificate_id or "").strip() or None
     )
+    # (fingerprint, issuer) of the live-checked credential, or neither: a
+    # write without both leaves no earlier credential's standing binding.
+    standing_fingerprint, standing_issuer = standing_credential or (None, None)
 
     async def _update_existing_agent(existing_agent) -> str:
         _require_planned_id(existing_agent["agent_id"], planned_agent_id)
@@ -264,7 +268,8 @@ async def _ensure_agent(
             UPDATE {{tables.agents}}
             SET did_aw = $1, address = $2, identity_scope = $3, human_name = $4,
                 agent_type = $5, role = $6, status = 'active', certificate_id = $8, did_aw_verified_key = $9, human_verified_key = $10,
-                accepted_team_did_key = $11
+                accepted_team_did_key = $11, standing_certificate_sha256 = $12,
+                standing_issuer = $13
             WHERE agent_id = $7
             """,
             did_aw or None,
@@ -278,6 +283,8 @@ async def _ensure_agent(
             did_key if did_aw else None,
             effective_human_key,
             accepted_team_did_key,
+            standing_fingerprint,
+            standing_issuer,
         )
         return str(existing_agent["agent_id"])
 
@@ -319,8 +326,9 @@ async def _ensure_agent(
                 INSERT INTO {{tables.agents}}
                     (agent_id, team_id, did_key, did_aw, address,
                      alias, identity_scope, human_name, agent_type, role, inbound_mode,
-                     certificate_id, did_aw_verified_key, human_verified_key, accepted_team_did_key)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $13, $11, $12, $14, $15)
+                     certificate_id, did_aw_verified_key, human_verified_key, accepted_team_did_key,
+                     standing_certificate_sha256, standing_issuer)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $13, $11, $12, $14, $15, $16, $17)
                 ON CONFLICT (team_id, did_key) WHERE deleted_at IS NULL DO NOTHING
                 """,
                 agent_id,
@@ -338,6 +346,8 @@ async def _ensure_agent(
                 inbound_mode,
                 human_verified_key,
                 accepted_team_did_key,
+                standing_fingerprint,
+                standing_issuer,
             )
     except (QueryError, asyncpg.exceptions.UniqueViolationError) as exc:
         if isinstance(exc, QueryError) and not isinstance(
@@ -575,6 +585,7 @@ async def connect_agent(
     controller_import: VerifiedControllerImportMember | None = None,
     workspace_profile: WorkspaceProfile | None = None,
     contact: WorkspaceContact = WorkspaceContact.NONE,
+    standing_issuer: str | None = None,
 ) -> dict[str, Any]:
     """Auto-provision team + agent + workspace from certificate info.
 
@@ -605,6 +616,11 @@ async def connect_agent(
             Its immutable claims and verified key replace issuer-supplied mint fields.
             Registration status remains separate. Acquire this proof before locks;
             this constructor performs no registry read or certificate reparse.
+        standing_issuer: The registry origin the caller selected for the team's
+            domain during this live check. With the checked certificate's
+            fingerprint it makes the row positive standing evidence
+            (docs/aweb-sot.md, "Local membership evidence for standing").
+            Without it, or for a controller import, the row carries none.
 
     Returns:
         Dict with team_id, alias, agent_id, workspace_id, role.
@@ -671,6 +687,17 @@ async def connect_agent(
         )
         cert_info = verified
         team_did_key = generation.verified_team_did_key
+    if generation is not None:
+        checked_fingerprint = generation.certificate_fingerprint
+    elif controller_import is None and cert_info is not None:
+        checked_fingerprint = cert_info.get("certificate_fingerprint") or None
+    else:
+        checked_fingerprint = None
+    standing_credential = (
+        (checked_fingerprint, standing_issuer)
+        if checked_fingerprint and standing_issuer
+        else None
+    )
     if cert_info is None or team_did_key is None:
         raise TypeError(
             "Pass verified request fields and team key, a verified generation, or a checked controller-import member."
@@ -757,6 +784,7 @@ async def connect_agent(
             planned_agent_id=planned_ids.agent_id if planned_ids is not None else None,
             profile_update=profile_update,
             identity_kind=identity_kind,
+            standing_credential=standing_credential,
         )
 
         if controller_import is not None:
