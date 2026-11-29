@@ -59,6 +59,11 @@ from awid_service.attestation_rotation import (
 )
 from awid_service.delivery_origin import validate_delivery_origin
 from awid_service.deps import get_db
+from awid_service.standing_feed import (
+    StandingFeedUnavailableError,
+    append_invalidation,
+    new_handle,
+)
 
 _TEAM_NAME_PATTERN = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
 
@@ -1045,15 +1050,17 @@ async def _replace_member_certificates(
     team_id: str,
     new_team_did_key: str,
     changes: list[MemberCertificateChange],
-) -> None:
+) -> list[bytes]:
     """In the rotation's transaction, revoke each named active certificate and
     register its replacement: the same member, alias and identity scope,
     signed by the new key. Then record the member's records for it."""
     now = datetime.now(timezone.utc)
+    ended_handles: list[bytes] = []
     for change in changes:
         old = await tx.fetch_one(
             """
-            SELECT member_did_key, member_did_aw, member_address, alias, identity_scope
+            SELECT member_did_key, member_did_aw, member_address, alias, identity_scope,
+                   standing_handle
             FROM {{tables.team_certificates}}
             WHERE team_uuid = $1 AND certificate_id = $2 AND revoked_at IS NULL
             FOR UPDATE
@@ -1102,8 +1109,8 @@ async def _replace_member_certificates(
             """
             INSERT INTO {{tables.team_certificates}}
                 (team_uuid, certificate_id, member_did_key, member_did_aw,
-                 member_address, alias, identity_scope, certificate)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                 member_address, alias, identity_scope, certificate, standing_handle)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
             """,
             team_uuid,
             replacement.certificate_id,
@@ -1113,6 +1120,7 @@ async def _replace_member_certificates(
             replacement.alias,
             replacement.identity_scope,
             change.certificate,
+            new_handle(),
         )
         await record_member_records(
             tx,
@@ -1125,6 +1133,9 @@ async def _replace_member_certificates(
             person=change.person,
             now=now,
         )
+        if old["standing_handle"] is not None:
+            ended_handles.append(old["standing_handle"])
+    return ended_handles
 
 
 @router.post(
@@ -1181,7 +1192,7 @@ async def rotate_team_key(
             name,
             body.new_team_did_key,
         )
-        await _replace_member_certificates(
+        ended_handles = await _replace_member_certificates(
             tx,
             team_uuid=old_row["team_uuid"],
             team_id=build_team_id(domain, name),
@@ -1201,6 +1212,14 @@ async def rotate_team_key(
             base64.urlsafe_b64encode(proof.signed_payload).rstrip(b"=").decode("ascii"),
             proof.signature,
         )
+        # Take the feed head only after all certificate and record locks.
+        try:
+            for handle in ended_handles:
+                await append_invalidation(tx, handle)
+        except StandingFeedUnavailableError as exc:
+            raise HTTPException(
+                status_code=503, detail="Standing feed position unavailable"
+            ) from exc
 
     resp = _team_response(row)
     return TeamRotateResponse(
@@ -1254,8 +1273,8 @@ async def register_certificate(
                 """
                 INSERT INTO {{tables.team_certificates}}
                     (team_uuid, certificate_id, member_did_key, member_did_aw,
-                     member_address, alias, identity_scope, certificate)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                     member_address, alias, identity_scope, certificate, standing_handle)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
                 """,
                 team_row["team_uuid"],
                 body.certificate_id,
@@ -1265,6 +1284,7 @@ async def register_certificate(
                 body.alias,
                 body.identity_scope,
                 body.certificate,
+                new_handle(),
             )
     except (QueryError, asyncpg.UniqueViolationError) as exc:
         # A transaction's connection raises asyncpg's error unwrapped.
@@ -1799,26 +1819,38 @@ async def revoke_certificate(
         certificate_id=body.certificate_id,
     )
 
-    row = await db.fetch_one(
-        """
-        UPDATE {{tables.team_certificates}}
-        SET revoked_at = NOW()
-        WHERE team_uuid = $1 AND certificate_id = $2 AND revoked_at IS NULL
-        RETURNING certificate_id
-        """,
-        team_row["team_uuid"],
-        body.certificate_id,
-    )
-    if row is None:
-        # Distinguish between not found and already revoked
-        exists = await db.fetch_one(
-            "SELECT 1 FROM {{tables.team_certificates}} WHERE team_uuid = $1 AND certificate_id = $2",
-            team_row["team_uuid"],
-            body.certificate_id,
-        )
-        if exists is not None:
-            raise HTTPException(status_code=409, detail="Certificate already revoked")
-        raise HTTPException(status_code=404, detail="Certificate not found")
+    try:
+        async with db.transaction() as tx:
+            row = await tx.fetch_one(
+                """
+                UPDATE {{tables.team_certificates}}
+                SET revoked_at = NOW()
+                WHERE team_uuid = $1 AND certificate_id = $2 AND revoked_at IS NULL
+                RETURNING standing_handle
+                """,
+                team_row["team_uuid"],
+                body.certificate_id,
+            )
+            if row is None:
+                exists = await tx.fetch_one(
+                    """
+                    SELECT 1 FROM {{tables.team_certificates}}
+                    WHERE team_uuid = $1 AND certificate_id = $2
+                    """,
+                    team_row["team_uuid"],
+                    body.certificate_id,
+                )
+                if exists is not None:
+                    raise HTTPException(
+                        status_code=409, detail="Certificate already revoked"
+                    )
+                raise HTTPException(status_code=404, detail="Certificate not found")
+            if row["standing_handle"] is not None:
+                await append_invalidation(tx, row["standing_handle"])
+    except StandingFeedUnavailableError as exc:
+        raise HTTPException(
+            status_code=503, detail="Standing feed position unavailable"
+        ) from exc
 
     return CertificateRevokeResponse(revoked=True, certificate_id=body.certificate_id)
 

@@ -1678,6 +1678,8 @@ full ordered SQL, not a copied `001` snapshot.
 - `id_certificates`
 - `id_namespace_epochs`
 - `team_key_acts`
+- `standing_feed_head`
+- `standing_feed_entries`
 <!-- END SOURCE INVENTORY: awid-tables -->
 
 ---
