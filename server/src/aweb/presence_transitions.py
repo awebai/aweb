@@ -14,6 +14,7 @@ import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+import asyncpg
 from awid.registry import RegistryClient
 from redis.asyncio import Redis
 from redis.exceptions import WatchError
@@ -146,6 +147,14 @@ async def _publish_transition(
     raise RuntimeError("Presence transition contention did not converge")
 
 
+async def _connection_usable(db) -> bool:
+    try:
+        await db.fetch_value("SELECT 1")
+    except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
+        return False
+    return True
+
+
 async def reconcile_presence(
     db_infra,
     redis: Redis,
@@ -167,13 +176,16 @@ async def reconcile_presence(
         team_id = team["team_id"]
         observed_at = datetime.now(UTC)
         try:
-            aliases = await team_online_aliases(
-                db,
-                redis,
-                team_id=team_id,
-                registry_client=registry_client,
-                failure_policy=GrantLivenessFailurePolicy.REQUIRE_KNOWN,
-            )
+            # A savepoint inside a caller's transaction: one team's database
+            # error leaves the other teams' statements usable.
+            async with db.transaction() as team_db:
+                aliases = await team_online_aliases(
+                    team_db,
+                    redis,
+                    team_id=team_id,
+                    registry_client=registry_client,
+                    failure_policy=GrantLivenessFailurePolicy.REQUIRE_KNOWN,
+                )
             count = await _publish_transition(
                 redis,
                 team_id=team_id,
@@ -190,6 +202,10 @@ async def reconcile_presence(
                 exc_info=True,
             )
             failures.append(PresenceReconciliationFailure(team_id, exc))
+            if not await _connection_usable(db):
+                # The connection is gone: a maintenance owner has lost its
+                # stage. Start no further team; the next owner walks them.
+                raise
     if failures:
         raise PresenceReconciliationError(tuple(failures))
     return PresenceReconciliationResult(len(teams), changed, published)

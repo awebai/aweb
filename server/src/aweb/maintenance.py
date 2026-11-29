@@ -9,14 +9,16 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from awid.registry import RegistryClient
 from redis.asyncio import Redis
 
 from aweb.application_state import RegistryClientUnavailable
+from aweb.db import TransactionInfra
 from aweb.hooks import MutationCallback
 from aweb.outbox_recovery import OUTBOX_RECOVERY_INTERVAL_SECONDS, recover_outboxes
 from aweb.presence_transitions import PresenceReconciliationResult, reconcile_presence
@@ -64,48 +66,65 @@ class NativeMaintenanceError(RuntimeError):
 
 
 @asynccontextmanager
-async def maintenance_stage_ownership(db, *, name: str) -> AsyncIterator[bool]:
-    """Yield whether this process holds the stage for the whole body.
+async def maintenance_stage_ownership(db, *, name: str) -> AsyncIterator[Any | None]:
+    """Yield the transaction that owns the stage for this deployment, or None.
 
-    A transaction-scoped advisory lock in the deployment's database: Postgres
-    releases it when the body ends, when it is canceled and when the connection
-    is lost, and it stays correct behind a transaction pooler. The transaction
-    writes nothing; it holds one pool connection while the body runs.
+    The owner is a transaction holding a transaction-scoped advisory lock in the
+    deployment's database. Run the stage's statements on it: the stage then needs
+    only that one connection, and if the connection is lost the stage's next
+    statement fails, so a sweep cannot outlive its ownership. Postgres releases
+    the lock when the body ends, on cancellation and on connection loss, and
+    transaction scope stays correct behind a transaction pooler.
     """
     async with db.transaction() as tx:
         owned = await tx.fetch_value(
             "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))",
             f"aweb.maintenance.{name}",
         )
-        yield owned is True
+        yield tx if owned is True else None
 
 
-# A claim covers most of an interval, not all of it: a fixed-rate host's next
-# on-time tick, which can land a little before a full interval has passed on
-# the database clock, still finds it passed. Processes still run the stage at
-# most once per 90% of the interval between them.
+# A recorded interval covers most of the tick, not all of it: a fixed-rate
+# host's next on-time tick, which can land a little before a full interval has
+# passed on the database clock, still finds it passed. Processes still run the
+# stage at most once per 90% of the interval between them.
 _INTERVAL_CLAIM_FRACTION = 0.9
 
 
-async def claim_maintenance_interval(db, *, name: str, seconds: float) -> bool:
-    """Claim one interval of a maintenance stage for this deployment.
+async def maintenance_interval_started(owner, *, name: str) -> datetime | None:
+    """Return the database time if the stage's previous interval has passed.
 
-    The claim succeeds only when the stage's previous interval has passed, so of
-    the processes that share the deployment's database exactly one runs the stage
-    per interval. One statement; the row is never released early.
+    Read-only, on the owning transaction: under ownership no other process can
+    decide the same interval, and the transaction takes no ID until the
+    interval is recorded at the end of the work.
     """
-    claimed = await db.fetch_value(
+    row = await owner.fetch_one(
         """
-        INSERT INTO {{tables.maintenance_leases}} AS lease (name, expires_at)
-        VALUES ($1, clock_timestamp() + make_interval(secs => $2::double precision))
-        ON CONFLICT (name) DO UPDATE SET expires_at = EXCLUDED.expires_at
-        WHERE lease.expires_at <= clock_timestamp()
-        RETURNING true
+        SELECT clock_timestamp() AS now,
+               (SELECT expires_at FROM {{tables.maintenance_leases}} WHERE name = $1)
+                   AS expires_at
         """,
         name,
+    )
+    if row["expires_at"] is not None and row["expires_at"] > row["now"]:
+        return None
+    return row["now"]
+
+
+async def record_maintenance_interval(
+    owner, *, name: str, started_at: datetime, seconds: float
+) -> None:
+    """Record that the stage ran, so the next run waits for its interval."""
+    await owner.execute(
+        """
+        INSERT INTO {{tables.maintenance_leases}} AS lease (name, expires_at)
+        VALUES ($1, $2::timestamptz + make_interval(secs => $3::double precision))
+        ON CONFLICT (name) DO UPDATE SET expires_at = EXCLUDED.expires_at
+        """,
+        name,
+        started_at,
         seconds,
     )
-    return claimed is True
 
 
 async def run_native_maintenance(
@@ -148,15 +167,28 @@ async def run_native_maintenance(
     try:
         if registry_client is None:
             raise RegistryClientUnavailable()
-        db = db_infra.get_manager("aweb")
         stage = NativeMaintenanceStage.PRESENCE_RECONCILIATION.value
-        # Ownership keeps a slow sweep exclusive; the claim keeps the cadence.
-        async with maintenance_stage_ownership(db, name=stage) as owned:
-            if owned and await claim_maintenance_interval(
-                db, name=stage, seconds=interval_seconds * _INTERVAL_CLAIM_FRACTION
-            ):
+        # Ownership keeps a sweep exclusive for as long as it runs; the recorded
+        # interval keeps the cadence. Both use the owner's one connection.
+        async with maintenance_stage_ownership(
+            db_infra.get_manager("aweb"), name=stage
+        ) as owner:
+            started_at = (
+                await maintenance_interval_started(owner, name=stage)
+                if owner is not None
+                else None
+            )
+            if started_at is not None:
                 presence = await reconcile_presence(
-                    db_infra, redis, registry_client=registry_client
+                    TransactionInfra(db_infra, owner),
+                    redis,
+                    registry_client=registry_client,
+                )
+                await record_maintenance_interval(
+                    owner,
+                    name=stage,
+                    started_at=started_at,
+                    seconds=interval_seconds * _INTERVAL_CLAIM_FRACTION,
                 )
         completed.add(NativeMaintenanceStage.PRESENCE_RECONCILIATION)
     except Exception as exc:
