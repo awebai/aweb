@@ -332,6 +332,32 @@ registration signed by the child and the new parent; see
 [id-certificates.md](id-certificates.md#namespace-continuity-and-replacement).
 This does not revoke team credentials or every stored-controller registry write.
 
+### Public organisation record
+
+The selected registry publishes the organisation's signed, applied record for
+its DNS-backed namespace. Anyone can read and verify it without access to the
+definition repository. It binds the namespace and issuer, the matching definition commit when one
+has been applied, the admin team, which IDs are admitted, which teams exist
+and their members, the teams' machines and permanent agents, and each
+permanent agent's owner. An admitted identity can have another issuer. Team keys and team-signed
+certificates retain their existing authority over exact membership.
+
+The namespace controller signs the organisation record under the current
+namespace authority. Hosted and self-hosted organisations use the same record
+and verification rule. The verifier selects the registry through existing
+issuer selection, obtains the current record over its authenticated channel,
+and checks the namespace, issuer and controller signature. A cached signed
+copy alone does not establish that it is still the current applied record.
+
+`aw org create` establishes the initial public state. `aw org apply`, run by
+an admin or an automation authorised by the admin team, applies the reviewed
+definition with the existing controller and team authorities. The registry
+reports a commit as matching only once its authorised changes are applied,
+and makes the signed record and the matching commit visible together. A merged
+file, incomplete apply or unauthorised request cannot advance that commit.
+Readers that use the record for membership also verify the matching certificates
+and current invalidation evidence under the applicable membership contract.
+
 ## Addresses
 
 Identity handles within namespaces. `acme.com/alice`.
