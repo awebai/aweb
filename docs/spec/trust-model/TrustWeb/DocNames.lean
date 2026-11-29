@@ -46,15 +46,15 @@ def modelTypes : List Name :=
    `Rule, `Grant, `Invite, `Message, `State, `Person, `Valid, `ChainToRoot,
    `AnswersFor, `Step, `Reachable, `CoreStep, `CoreReachable, `Enrolment,
    `Assertion, `AdminTeamLocked, `Steps, `Secret, `World, `WStep, `WReachable,
-   `Flows, `Occupant, `StepVia, `AStep, `AReachable, `NamedStep, `Attack, `Fact, `Purpose, `Statement, `Registry, `Bounds,
-   `Verifier, `Request, `Act, `Check, `CertChain, `AskDecidable, `DocNames]
+   `Flows, `Occupant, `StepVia, `AStep, `AReachable, `NamedStep, `Attack, `StandingCredential,
+   `StandingStatement, `StandingRegistry, `StandingVerifier, `StandingRequest, `Act, `Check, `CertChain, `AskDecidable, `DocNames]
 
 /-- The model's inductive types: a leading-dot name must be a constructor of
 one of them. -/
 def inductives : List Name :=
   [`Kind, `Issuer, `Team, `OrgKey, `Party, `ActKind, `Approver, `Person, `Valid,
    `ChainToRoot, `AnswersFor, `Step, `Reachable, `CoreStep, `CoreReachable,
-   `Steps, `Enrolment, `Secret, `WStep, `WReachable, `Flows, `Occupant, `StepVia, `AStep, `AReachable, `NamedStep, `Attack, `Fact, `Purpose, `Act, `CertChain]
+   `Steps, `Enrolment, `Secret, `WStep, `WReachable, `Flows, `Occupant, `StepVia, `AStep, `AReachable, `NamedStep, `Attack, `Act, `CertChain]
 
 def resolvesInModel (env : Environment) (n : Name) : Bool :=
   n == `TrustWeb || env.contains (`TrustWeb ++ n) || modelTypes.any fun t => env.contains (`TrustWeb ++ t ++ n)
