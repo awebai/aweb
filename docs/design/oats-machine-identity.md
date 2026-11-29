@@ -154,8 +154,16 @@ either §3.1 or §3.2.
   membership and address authority stay separate (id-certificates.md:38).
 - **Resident custody and its session grant follow,** under their own
   contracts. Nothing here instructs the organisation's key.
-- **A change of owner** is a registered re-parent. It keeps the agent's id,
-  key and team certificates (spec :622, :239).
+- **A change of owner** is a registered re-parent, on the same-domain path
+  only. It needs the new owner's signature, the agent's key proof and the
+  expected-head check. It keeps the agent's id, key and team certificates
+  (id-certificates.md:554-560; spec :622, :239).
+  - A team may admit a member from another domain. That member's role is never
+    authority to move the agent's fixed chain domain (R2 and R3, :217-225).
+  - A different-domain owner is refused before anything is signed, and is
+    never reported as an applied change.
+  - The owner confirmation and the checked request of §3 apply in either
+    custody lane.
 
 This is the same design with a different subject, not a second one.
 
