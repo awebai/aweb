@@ -30,6 +30,7 @@ from test_messages_http import (
     _signed_identity_headers,
     _signed_team_headers,
 )
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -755,7 +756,9 @@ async def recipient_policy_world(shared_test_pool, monkeypatch):
         outside = "outside:example.test"
         await register_messaging_team(env, team_id=outside)
         for alias, team in (("alice", outside), ("bob", TEAM), ("carol", TEAM)):
-            member = await admit_messaging_actor(env, alias=alias, team_id=team)
+            member = await admit_messaging_actor(
+                env, alias=alias, team_id=team, kind=IdentityKind.AGENT
+            )
             env.actors[alias] = privacy_actor(member)
         yield env
 

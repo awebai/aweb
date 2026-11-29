@@ -13,6 +13,7 @@ import httpx
 from nacl.signing import SigningKey
 
 from awid.did import did_from_public_key
+from awid.id_certificates import encode_id_chain_header
 from awid.identity_observation import IdentityKind
 from awid.registry import RegistryClient
 from awid.team_certificate import issue_team_certificate
@@ -70,7 +71,47 @@ async def register_messaging_team(env: MessagingFixture, *, team_id: str) -> Non
         assert existing.team_did_key == env.team_did
 
 
-async def _certify_kind(
+def root_agent_chain(domain: str, identity: str) -> dict:
+    """The namespace root certifies this agent: the no_human creator chain.
+
+    identity is the agent's did:aw, or its did:key for a local agent."""
+    from test_id_chain_request_auth import _signed_fixture_certificate
+
+    return {
+        "v": 1,
+        "type": "aweb.id-chain",
+        "certificates": [
+            _signed_fixture_certificate(
+                "root-agent",
+                domain=domain,
+                identity=identity,
+                parent={"kind": "namespace", "id": domain},
+                issuer="root",
+            )
+        ],
+    }
+
+
+async def _root_namespace(env: MessagingFixture) -> str:
+    """A namespace whose controller is the vector root, so the root issues chains.
+
+    A fixture that resolves namespaces through its own DNS records (env.dns)
+    publishes the namespace's record at its registry (env.registry_origin)."""
+    from test_id_chain_request_auth import ROOT
+
+    domain = f"messaging-kind-{uuid4().hex}.test"
+    await env.registry.ensure_namespace(
+        domain=domain, controller=bytes.fromhex(ROOT["seed_hex"])
+    )
+    dns = getattr(env, "dns", None)
+    if dns is not None:
+        dns.records[(f"_awid.{domain}", "TXT")] = [
+            f'"awid=v1;controller={ROOT["did_key"]};registry={env.registry_origin}"'
+        ]
+    return domain
+
+
+async def register_creator_chain(
     env: MessagingFixture,
     *,
     kind: IdentityKind,
@@ -78,22 +119,23 @@ async def _certify_kind(
     key: SigningKey,
 ) -> None:
     """Enroll the subject's own signed kind (docs/id-certificates.md:238-245)."""
-    from test_id_chain_request_auth import ROOT, _signed_fixture_certificate
+    from test_id_chain_request_auth import _signed_fixture_certificate
 
-    domain = f"messaging-kind-{uuid4().hex}.test"
-    await env.registry.ensure_namespace(
-        domain=domain, controller=bytes.fromhex(ROOT["seed_hex"])
-    )
-    certificate = _signed_fixture_certificate(
-        "alice" if kind is IdentityKind.HUMAN else "root-agent",
-        domain=domain,
-        identity=stable_id,
-        parent={"kind": "namespace", "id": domain},
-        issuer="root",
-    )
+    domain = await _root_namespace(env)
+    if kind is IdentityKind.HUMAN:
+        certificate = _signed_fixture_certificate(
+            "alice",
+            domain=domain,
+            identity=stable_id,
+            parent={"kind": "namespace", "id": domain},
+            issuer="root",
+        )
+        chain = {"v": 1, "type": "aweb.id-chain", "certificates": [certificate]}
+    else:
+        chain = root_agent_chain(domain, stable_id)
     registry = application_registry_client(env.app.state)
     await registry.register_id_certificate(
-        {"v": 1, "type": "aweb.id-chain", "certificates": [certificate]},
+        chain,
         signer=lambda payload: (
             did_from_public_key(bytes(key.verify_key)),
             key.sign(payload).signature,
@@ -109,7 +151,7 @@ async def admit_messaging_actor(
     alias: str,
     team_id: str,
     address: str = "",
-    kind: IdentityKind = IdentityKind.UNKNOWN,
+    kind: IdentityKind,
     signing_key: bytes | None = None,
     local: bool = False,
     existing_identity: RegisteredMessagingActor | None = None,
@@ -117,7 +159,11 @@ async def admit_messaging_actor(
     """Register identity facts, then verify a certificate at native connect.
 
     docs/identity.md:97-99 makes the controller certificate membership authority;
-    no row or cached observation is supplied as a substitute.
+    no row or cached observation is supplied as a substitute. kind is the
+    caller's explicit choice of creator chain: AGENT is a root-issued agent
+    (no_human), HUMAN a root-issued person, and UNKNOWN no chain, which only a
+    standalone service's reserved local namespace admits. A global identity
+    registers its chain with the registry; a local agent carries it at connect.
     """
     if not isinstance(kind, IdentityKind):
         raise TypeError("Pass a named IdentityKind before admitting a messaging actor.")
@@ -131,9 +177,9 @@ async def admit_messaging_actor(
     key = SigningKey(signing_key) if signing_key is not None else SigningKey.generate()
     did_key = did_from_public_key(bytes(key.verify_key))
     registry = application_registry_client(env.app.state)
-    if local and (address or kind is not IdentityKind.UNKNOWN):
+    if local and (address or kind is IdentityKind.HUMAN):
         raise ValueError(
-            "Admit a local actor without a global address or ID-tree kind."
+            "Admit a local actor without a global address or a person's kind."
         )
     if existing_identity is not None:
         stable_id = existing_identity.stable_id
@@ -147,8 +193,11 @@ async def admit_messaging_actor(
         await registry.register_address(
             domain, name, stable_id, controller, current_did_key=did_key
         )
-    if kind is not IdentityKind.UNKNOWN:
-        await _certify_kind(env, kind=kind, stable_id=stable_id, key=key)
+    carried_chain = None
+    if local and kind is IdentityKind.AGENT:
+        carried_chain = root_agent_chain(await _root_namespace(env), did_key)
+    elif kind is not IdentityKind.UNKNOWN:
+        await register_creator_chain(env, kind=kind, stable_id=stable_id, key=key)
     certificate_fields, certificate = issue_team_certificate(
         team_id=team_id,
         team_signing_key=env.team_sk,
@@ -178,6 +227,11 @@ async def admit_messaging_actor(
         content=raw,
         headers={
             **_signed_team_headers(bytes(key), did_key, team_id, certificate, raw),
+            **(
+                {"X-AWID-ID-Chain": encode_id_chain_header(carried_chain)}
+                if carried_chain is not None
+                else {}
+            ),
             "Content-Type": "application/json",
         },
     )
@@ -281,7 +335,7 @@ def record_registry_requests(env):
 
 
 async def register_messaging_actors(
-    env, *, team_id, aliases, local=False, addressed=True
+    env, *, team_id, aliases, kind, local=False, addressed=True
 ):
     """Create the named test members through registry writes and signed connect."""
     await register_messaging_team(env, team_id=team_id)
@@ -293,6 +347,7 @@ async def register_messaging_actors(
             team_id=team_id,
             address="" if local or not addressed else f"{domain}/{alias}",
             local=local,
+            kind=kind,
         )
         for alias in aliases
     }
@@ -400,7 +455,7 @@ async def admit_privacy_actor(
     *,
     team_id=None,
     address="",
-    kind=IdentityKind.UNKNOWN,
+    kind,
     local=False,
     new_identity=False,
     existing_identity=None,

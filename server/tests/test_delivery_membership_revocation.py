@@ -16,6 +16,7 @@ from test_current_member_selector_surfaces import _admit, _http
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app as privacy_app
 from test_team_key_pinning import pinning as pinning
+from awid.identity_observation import IdentityKind
 
 __all__ = ["pinning"]
 
@@ -52,7 +53,11 @@ async def test_same_team_delivery_requires_unrevoked_membership(
             certificate=sender.certificate,
         )
         other = await admit_messaging_actor(
-            env, alias="remainingmember", team_id=other_team, existing_identity=existing
+            env,
+            alias="remainingmember",
+            team_id=other_team,
+            existing_identity=existing,
+            kind=IdentityKind.AGENT,
         )
         assert other.stable_id == sender.stable and other.agent_id != str(sender.id)
         subject = sender

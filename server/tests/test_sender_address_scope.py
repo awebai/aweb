@@ -7,6 +7,7 @@ from messaging_actor_support import admit_privacy_actor
 import pytest
 from aweb.messaging.alias_targets import derive_team_address
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -18,9 +19,13 @@ __all__ = ["privacy_app"]
 async def test_sender_address_preserves_team_context(privacy_app, scope, address):
     env = privacy_app
     actor = await admit_privacy_actor(
-        env, "alice", address=address, local=scope == "local"
+        env,
+        "alice",
+        address=address,
+        local=scope == "local",
+        kind=IdentityKind.AGENT,
     )
-    await admit_privacy_actor(env, "bob", local=True)
+    await admit_privacy_actor(env, "bob", local=True, kind=IdentityKind.AGENT)
     stable = actor.stable_id or None
     expected = address or (
         derive_team_address(TEAM, "alice") if scope == "local" else None
@@ -91,7 +96,11 @@ async def test_mcp_sender_scope_from_authenticated_projection(
 
     env = privacy_app
     actor = await admit_privacy_actor(
-        env, "alice", address=address, local=scope == "local"
+        env,
+        "alice",
+        address=address,
+        local=scope == "local",
+        kind=IdentityKind.AGENT,
     )
     headers = _signed_identity_headers(actor.sk, actor.did, "", b"")
     request = Request(

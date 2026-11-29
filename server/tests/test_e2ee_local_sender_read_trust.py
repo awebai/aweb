@@ -123,6 +123,7 @@ async def _local_sender_mail(
         "bob",
         address="example.test/bob" if global_resident else "",
         local=not global_resident,
+        kind=IdentityKind.AGENT,
     )
     identities = {}
     for name in ("alice", "bob"):

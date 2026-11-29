@@ -14,6 +14,7 @@ from messaging_actor_support import (
     register_messaging_team,
 )
 from test_dashboard_privacy import TEAM, privacy_stack
+from awid.identity_observation import IdentityKind
 
 
 def _agent_scans(plan):
@@ -28,7 +29,9 @@ async def test_member_projection_uses_key_and_team_in_both_plans(
     shared_test_pool, monkeypatch
 ):
     async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
-        target = await admit_messaging_actor(env, alias="target", team_id=TEAM)
+        target = await admit_messaging_actor(
+            env, alias="target", team_id=TEAM, kind=IdentityKind.AGENT
+        )
         agent_ids = [UUID(target.agent_id)]
         registry = application_registry_client(env.app.state)
 
@@ -55,11 +58,19 @@ async def test_member_projection_uses_key_and_team_in_both_plans(
         other_team = f"other-{TEAM}"
         await register_messaging_team(env, team_id=other_team)
         other = await admit_messaging_actor(
-            env, alias="other", team_id=other_team, existing_identity=target
+            env,
+            alias="other",
+            team_id=other_team,
+            existing_identity=target,
+            kind=IdentityKind.AGENT,
         )
         for number in range(96):
             await admit_messaging_actor(
-                env, alias=f"neighbor-{number}", team_id=TEAM, local=True
+                env,
+                alias=f"neighbor-{number}",
+                team_id=TEAM,
+                local=True,
+                kind=IdentityKind.AGENT,
             )
 
         db = env.db

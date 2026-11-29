@@ -23,6 +23,7 @@ from awid.registry import RegistryError
 from messaging_actor_support import admit_messaging_actor
 from test_dashboard_privacy import TEAM, TEAM_NAME
 from test_dashboard_privacy import privacy_app as privacy_app
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -39,7 +40,11 @@ CURRENT_KEY = {
 
 async def _registered_member(env, *, alias="revocable"):
     actor = await admit_messaging_actor(
-        env, alias=alias, team_id=TEAM, address="example.test/" + alias
+        env,
+        alias=alias,
+        team_id=TEAM,
+        address="example.test/" + alias,
+        kind=IdentityKind.AGENT,
     )
     row = await read_member_projection(env.db, team_id=TEAM, did_key=actor.did_key)
     assert row["certificate_id"]

@@ -30,6 +30,7 @@ from test_messages_http import (
     _encode_certificate,
     _signed_team_headers,
 )
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -59,8 +60,11 @@ async def test_contacts_only_real_delivery(
         team_id=sender_team,
         address="example.test/alice",
         new_identity=outside,
+        kind=IdentityKind.AGENT,
     )
-    recipient = await admit_privacy_actor(env, "bob", address="example.test/bob")
+    recipient = await admit_privacy_actor(
+        env, "bob", address="example.test/bob", kind=IdentityKind.AGENT
+    )
     async with registry_listener(env) as (_registry, registry_origin):
         identities = {"alice": sender.stable_id, "bob": recipient.stable_id}
         for name, actor in (("alice", sender), ("bob", recipient)):
@@ -141,6 +145,7 @@ async def test_contacts_only_real_delivery(
                 alias=name,
                 team_id=team,
                 existing_identity=recipient.registered,
+                kind=IdentityKind.AGENT,
             )
 
         if multiple == "initial":
@@ -294,6 +299,7 @@ async def test_contacts_only_real_delivery(
                 alias="bob",
                 team_id=joined_team,
                 existing_identity=recipient.registered,
+                kind=IdentityKind.AGENT,
             )
             from types import SimpleNamespace
 
@@ -536,8 +542,11 @@ async def test_contact_creation_paths_bind_identity_before_delivery(
         team_id=outside,
         address="example.test/alice",
         new_identity=True,
+        kind=IdentityKind.AGENT,
     )
-    bob = await admit_privacy_actor(env, "bob", address="example.test/bob")
+    bob = await admit_privacy_actor(
+        env, "bob", address="example.test/bob", kind=IdentityKind.AGENT
+    )
     await set_messaging_inbound_mode(env, bob.registered, mode=mode)
     async with registry_listener(env) as (registry, registry_origin):
         identities = {"alice": alice.stable_id, "bob": bob.stable_id}

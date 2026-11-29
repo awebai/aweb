@@ -29,6 +29,7 @@ from messaging_actor_support import (
 )
 from tests.test_dashboard_privacy import TEAM, privacy_stack
 from tests.test_messages_http import _signed_identity_headers
+from awid.identity_observation import IdentityKind
 
 
 @pytest_asyncio.fixture
@@ -59,7 +60,9 @@ def identity_request(env, actor):
 
 
 async def prepare_actor(env, name, *, address):
-    member = await admit_messaging_actor(env, alias=name, team_id=TEAM, address=address)
+    member = await admit_messaging_actor(
+        env, alias=name, team_id=TEAM, address=address, kind=IdentityKind.AGENT
+    )
     actor = privacy_actor(member)
     # These are actual observations, not seeded positive cache entries. Do not
     # warm reverse enumeration: the subsequent failure must reach the registry.
@@ -222,7 +225,11 @@ async def test_successful_empty_reverse_read_is_distinct_from_unknown(address_wo
     env = address_world
     actor = await prepare_actor(env, "bob", address="")
     recipient = await admit_messaging_actor(
-        env, alias="carol", team_id=TEAM, local=True
+        env,
+        alias="carol",
+        team_id=TEAM,
+        local=True,
+        kind=IdentityKind.AGENT,
     )
     identity = await resolve_identity_auth(identity_request(env, actor))
     assert identity.address is None
@@ -339,7 +346,9 @@ async def test_conflicting_verified_stored_addresses_refuse_during_outage_before
     env = address_world
     with slow_setup_key_read(env):
         actor = await prepare_actor(env, "alice", address="example.test/alice")
-    recipient = await admit_messaging_actor(env, alias="bob", team_id=TEAM, local=True)
+    recipient = await admit_messaging_actor(
+        env, alias="bob", team_id=TEAM, local=True, kind=IdentityKind.AGENT
+    )
     other_domain = "second-member.test"
     other_address = f"{other_domain}/alice"
     other_team_id = f"second:{other_domain}"
@@ -358,6 +367,7 @@ async def test_conflicting_verified_stored_addresses_refuse_during_outage_before
         alias="alice",
         team_id=other_team_id,
         existing_identity=replace(actor.registered, address=other_address),
+        kind=IdentityKind.AGENT,
     )
     await assert_registered_identity_membership(
         env, privacy_actor(second), team_id=other_team_id

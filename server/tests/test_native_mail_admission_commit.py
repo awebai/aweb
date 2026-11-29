@@ -17,6 +17,7 @@ from messaging_actor_support import admit_messaging_actor, set_messaging_inbound
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
 from test_messages_http import _signed_team_headers
 from test_delivery_contract_regressions import _send
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -50,7 +51,11 @@ async def connect_policy_members(env):
 async def prepare_test_policy_members(env):
     await connect_policy_members(env)
     bob = await admit_messaging_actor(
-        env, alias="bob", team_id=TEAM, signing_key=env.actors["bob"].sk
+        env,
+        alias="bob",
+        team_id=TEAM,
+        signing_key=env.actors["bob"].sk,
+        kind=IdentityKind.AGENT,
     )
     await set_messaging_inbound_mode(env, bob, "team_and_contacts")
     return bob

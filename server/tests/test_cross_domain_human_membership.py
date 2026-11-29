@@ -30,6 +30,7 @@ from test_messages_http import (
     _make_certificate,
     _signed_team_headers,
 )
+from awid.identity_observation import IdentityKind
 
 
 @dataclass(frozen=True)
@@ -164,7 +165,11 @@ async def test_two_human_ids_from_other_domains_can_act_in_one_team(
     async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
         registry = env.app.state.awid_registry_client
         receiver = await admit_messaging_actor(
-            env, alias="reader", team_id=TEAM, address="example.test/reader"
+            env,
+            alias="reader",
+            team_id=TEAM,
+            address="example.test/reader",
+            kind=IdentityKind.AGENT,
         )
         await set_messaging_inbound_mode(env, receiver, "open")
 

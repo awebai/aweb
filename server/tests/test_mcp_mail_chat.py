@@ -43,6 +43,7 @@ from test_dashboard_privacy import TEAM as PRIVACY_TEAM
 from test_dashboard_privacy import privacy_app as privacy_app
 import test_mcp_mutation_hook_parity as proxy_fixtures
 from test_mcp_mutation_hook_parity import TEAM as PROXY_TEAM
+from awid.identity_observation import IdentityKind
 
 
 proxy_server = proxy_fixtures.server
@@ -326,6 +327,7 @@ async def test_mcp_auth_retains_the_shared_identity_member_context(privacy_app):
         alias="shared-context",
         team_id=PRIVACY_TEAM,
         local=True,
+        kind=IdentityKind.AGENT,
     )
     request = _request_with_headers(
         _signed_identity_headers(actor.signing_key, actor.did_key, "")

@@ -304,6 +304,7 @@ async def test_liveness_batches_twenty_two_live_issuers_by_team(
                 team_id=team,
                 alias=f"budget-{index}",
                 local=True,
+                kind=IdentityKind.AGENT,
             )
             grants[team][actor.workspace_id] = await _publish_grant_liveness(env, actor)
             certificate_ids[team].add(

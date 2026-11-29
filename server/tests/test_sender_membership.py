@@ -144,7 +144,7 @@ async def test_sender_membership_mail_and_chat_is_current_and_participant_scoped
     env = privacy_app
     sender = await admit_privacy_actor(env, "alice", kind=IdentityKind.HUMAN)
     stable_id = sender.stable_id
-    await admit_privacy_actor(env, "bob", local=True)
+    await admit_privacy_actor(env, "bob", local=True, kind=IdentityKind.AGENT)
     mail_id = await _seed_mail(env)
     chat = await _request(
         env,
@@ -203,8 +203,10 @@ async def test_sender_membership_mail_and_chat_is_current_and_participant_scoped
 @pytest.mark.asyncio
 async def test_sender_membership_revocation_without_archiving(privacy_app):
     env = privacy_app
-    sender = await admit_privacy_actor(env, "alice", local=True)
-    await admit_privacy_actor(env, "bob", local=True)
+    sender = await admit_privacy_actor(
+        env, "alice", local=True, kind=IdentityKind.AGENT
+    )
+    await admit_privacy_actor(env, "bob", local=True, kind=IdentityKind.AGENT)
     mail_id = await _seed_mail(env)
     certificate_id = json.loads(base64.b64decode(sender.certificate))["certificate_id"]
     await env.app.state.awid_registry_client.revoke_team_certificate(
@@ -221,7 +223,9 @@ async def test_sender_membership_revocation_without_archiving(privacy_app):
 @pytest.mark.asyncio
 async def test_missing_sender_certificate_provenance_is_unknown(privacy_app):
     env = privacy_app
-    sender = await admit_privacy_actor(env, "alice", local=True)
+    sender = await admit_privacy_actor(
+        env, "alice", local=True, kind=IdentityKind.AGENT
+    )
     row = await env.db.fetch_one(
         """SELECT a.agent_id, a.team_id, a.did_aw, a.status, a.deleted_at,
                   a.accepted_team_did_key, t.team_did_key AS current_team_did_key

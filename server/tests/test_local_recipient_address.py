@@ -21,6 +21,7 @@ from awid.team_certificate import decode_team_certificate
 from messaging_actor_support import privacy_actor, register_messaging_actors
 from test_dashboard_privacy import privacy_stack
 from test_messages_http import _signed_team_headers
+from awid.identity_observation import IdentityKind
 
 
 @pytest_asyncio.fixture
@@ -36,7 +37,11 @@ async def local_mail(local_mail_world, monkeypatch):
     for domain, names in (("local", ("alice", "bob")), ("company.test", ("carol",))):
         team = f"default:{domain}"
         registered = await register_messaging_actors(
-            env, team_id=team, aliases=names, local=True
+            env,
+            team_id=team,
+            aliases=names,
+            local=True,
+            kind=IdentityKind.AGENT,
         )
         for name, member in registered.items():
             actors[name] = (privacy_actor(member), team, member.certificate)

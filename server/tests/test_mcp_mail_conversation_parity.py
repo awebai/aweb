@@ -33,6 +33,7 @@ from test_messages_http import (
     _signed_identity_headers,
     _signed_team_headers,
 )
+from awid.identity_observation import IdentityKind
 
 REGISTRY_ORIGIN = "https://registry.test"
 
@@ -317,6 +318,7 @@ async def test_mcp_new_conversation_does_not_bypass_recipient_policy(mail_server
         alias="human",
         team_id="ops:otherco.com",
         signing_key=server.human_key,
+        kind=IdentityKind.AGENT,
     )
     from aweb.member_team_key import MemberStatus
 
@@ -533,6 +535,7 @@ async def test_mcp_address_mail_keeps_the_selected_membership(mail_server):
         team_id="partner:partner.test",
         address="partner.test/human",
         signing_key=server.human_key,
+        kind=IdentityKind.AGENT,
     )
     await server.db.execute(
         "UPDATE {{tables.agents}} SET created_at=NOW()+INTERVAL '1 second' WHERE agent_id=$1",
@@ -647,6 +650,7 @@ async def test_an_address_send_records_the_senders_contact_through_both_adapters
         alias="bob",
         team_id="ops:acme.com",
         address="acme.com/bob",
+        kind=IdentityKind.AGENT,
     )
     from_mcp = await server.mcp_mail(to="acme.com/bob", plaintext=True)
     assert "error" not in from_mcp, from_mcp
@@ -747,7 +751,10 @@ async def test_mcp_handle_address_outside_the_senders_team_needs_its_registry_bi
     server = mail_server
     await register_messaging_team(server.fixture, team_id="home:jane.aweb.ai")
     c3po = await admit_messaging_actor(
-        server.fixture, alias="c3po", team_id="home:jane.aweb.ai"
+        server.fixture,
+        alias="c3po",
+        team_id="home:jane.aweb.ai",
+        kind=IdentityKind.AGENT,
     )
     # An admitted member's unbound stored address claim supplies no registry authority.
     await server.db.execute(
@@ -795,6 +802,7 @@ async def test_mcp_mail_reaches_another_team_of_the_senders_organization_by_alia
         alias="zed",
         team_id="eng:acme.com",
         address="acme.com/zed",
+        kind=IdentityKind.AGENT,
     )
     sent = await server.mcp_mail(to="eng~zed", plaintext=True)
     assert "error" not in sent, sent

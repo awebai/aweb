@@ -15,6 +15,7 @@ from messaging_actor_support import (
 from test_dashboard_privacy import privacy_stack
 from test_messages_http import _signed_identity_headers
 from tests.product_migration_support import stage_aweb_upgrade
+from awid.identity_observation import IdentityKind
 
 MIGRATION = "056_inbound_mode_default.sql"
 NAME_PREFIX_MIGRATION = "063_alias_name_prefix.sql"
@@ -37,7 +38,11 @@ async def test_migrated_global_recipient_keeps_noncontacts_refused(
             shared_test_pool, monkeypatch, database=upgrade.infra
         ) as env:
             senders = await register_messaging_actors(
-                env, team_id="ops:acme.com", aliases=("alice",), local=False
+                env,
+                team_id="ops:acme.com",
+                aliases=("alice",),
+                local=False,
+                kind=IdentityKind.AGENT,
             )
             alice = senders["alice"]
             recipients = await register_messaging_actors(
@@ -45,6 +50,7 @@ async def test_migrated_global_recipient_keeps_noncontacts_refused(
                 team_id="ops:otherco.com",
                 aliases=("bob-migration", "bob-restricted"),
                 local=False,
+                kind=IdentityKind.AGENT,
             )
             bob, restricted = (
                 recipients[name] for name in ("bob-migration", "bob-restricted")

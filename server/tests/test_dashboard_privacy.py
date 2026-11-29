@@ -46,7 +46,12 @@ from awid_service.db import AwidDatabaseInfra
 from awid_service.main import create_app as create_registry_app
 from awid_service.testing import Registry, ServiceTransport
 from dashboard_test_support import _JWT_SECRET, _make_jwt
-from messaging_actor_support import privacy_actor, register_messaging_actors
+from messaging_actor_support import (
+    privacy_actor,
+    register_creator_chain,
+    register_messaging_actors,
+)
+from nacl.signing import SigningKey
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
@@ -54,6 +59,7 @@ from test_messages_http import (
     _signed_identity_headers,
     _signed_team_headers,
 )
+from awid.identity_observation import IdentityKind
 
 # Avoid channel/key collisions when sharing the gate Redis with other runs.
 TEAM_NAME = f"privacy-{uuid4().hex[:12]}"
@@ -78,7 +84,11 @@ async def privacy_app(shared_test_pool, monkeypatch, request):
 async def registered_privacy_app(shared_test_pool, monkeypatch):
     async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
         actors = await register_messaging_actors(
-            env, team_id=TEAM, aliases=("alice", "bob", "carol"), local=True
+            env,
+            team_id=TEAM,
+            aliases=("alice", "bob", "carol"),
+            local=True,
+            kind=IdentityKind.AGENT,
         )
         env.actors.update(
             {alias: privacy_actor(actor) for alias, actor in actors.items()}
@@ -198,19 +208,14 @@ async def privacy_stack(
             for alias in aliases:
                 sk, _, did = _make_keypair()
                 agent_id, workspace_id = uuid4(), uuid4()
-                # Already-admitted members: each row holds the certificate
-                # below as accepted, so their requests are not admissions.
                 await manager.execute(
                     "INSERT INTO {{tables.agents}} "
-                    "(agent_id, team_id, did_key, alias, identity_scope, inbound_mode, "
-                    "certificate_id, accepted_team_did_key) "
-                    "VALUES ($1, $2, $3, $4, 'local', 'open', $5, $6)",
+                    "(agent_id, team_id, did_key, alias, identity_scope, inbound_mode) "
+                    "VALUES ($1, $2, $3, $4, 'local', 'open')",
                     agent_id,
                     TEAM,
                     did,
                     alias,
-                    f"privacy-{alias}",
-                    team_did,
                 )
                 extras = (workspace_counts or {}).get(alias, 1) - 1
                 workspace_ids = [workspace_id, *(uuid4() for _ in range(extras))]
@@ -794,7 +799,9 @@ async def test_embedded_public_status_reader_never_gets_messaging(
 
 
 @pytest.mark.asyncio
-async def test_agent_roster_masks_keys_bound_to_unverified_stable_identity(privacy_app):
+async def test_agent_roster_masks_keys_bound_to_unverified_stable_identity(
+    registered_privacy_app,
+):
     """An unrelated global row must not invalidate a local caller's roster."""
     from awid.e2ee_keys import (
         build_encryption_key_assertion,
@@ -802,9 +809,15 @@ async def test_agent_roster_masks_keys_bound_to_unverified_stable_identity(priva
     )
     from aweb.e2ee_messages import generate_x25519_keypair
 
-    env = privacy_app
+    env = registered_privacy_app
     bob = env.actors["bob"]
     registered = await env.app.state.awid_registry_client.register_did(bob.did, bob.sk)
+    await register_creator_chain(
+        env,
+        kind=IdentityKind.AGENT,
+        stable_id=registered.did_aw,
+        key=SigningKey(bob.sk),
+    )
     await env.db.execute(
         "UPDATE {{tables.agents}} SET did_aw=$1, identity_scope='global' WHERE agent_id=$2",
         registered.did_aw,

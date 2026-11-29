@@ -57,6 +57,7 @@ from test_messages_http import (
     _mirror_retained_local_history,
     _store_retained_local_origin,
 )
+from awid.identity_observation import IdentityKind
 
 __all__ = ["registered_mail_actors"]
 
@@ -2723,10 +2724,18 @@ async def test_create_chat_session_accepts_cross_team_to_address(
         await register_messaging_team(env, team_id="backend:acme.com")
         await register_messaging_team(env, team_id="ops:otherco.com")
         alice = await admit_messaging_actor(
-            env, alias="alice", team_id="backend:acme.com", address="acme.com/alice"
+            env,
+            alias="alice",
+            team_id="backend:acme.com",
+            address="acme.com/alice",
+            kind=IdentityKind.AGENT,
         )
         bob = await admit_messaging_actor(
-            env, alias="bob", team_id="ops:otherco.com", address="otherco.com/bob"
+            env,
+            alias="bob",
+            team_id="ops:otherco.com",
+            address="otherco.com/bob",
+            kind=IdentityKind.AGENT,
         )
 
         raw = json.dumps(
@@ -2780,10 +2789,18 @@ async def test_cross_team_same_registry_chat_creates_bound_contact_from_resolved
         await register_messaging_team(env, team_id="backend:acme.com")
         await register_messaging_team(env, team_id="ops:otherco.com")
         alice = await admit_messaging_actor(
-            env, alias="alice", team_id="backend:acme.com", address="acme.com/alice"
+            env,
+            alias="alice",
+            team_id="backend:acme.com",
+            address="acme.com/alice",
+            kind=IdentityKind.AGENT,
         )
         bob = await admit_messaging_actor(
-            env, alias="bob", team_id="ops:otherco.com", address="otherco.com/bob"
+            env,
+            alias="bob",
+            team_id="ops:otherco.com",
+            address="otherco.com/bob",
+            kind=IdentityKind.AGENT,
         )
 
         session_id, message_id = str(uuid4()), str(uuid4())
@@ -2870,7 +2887,11 @@ async def test_create_chat_session_external_address_without_delivery_origin_fail
     async with privacy_stack(shared_test_pool, monkeypatch) as env:
         await register_messaging_team(env, team_id="backend:acme.com")
         alice = await admit_messaging_actor(
-            env, alias="alice", team_id="backend:acme.com", address="acme.com/alice"
+            env,
+            alias="alice",
+            team_id="backend:acme.com",
+            address="acme.com/alice",
+            kind=IdentityKind.AGENT,
         )
 
         from identity_binding_support import register_global_identity
@@ -2923,7 +2944,11 @@ async def test_create_chat_session_hosted_handle_without_delivery_origin_fails_c
     async with privacy_stack(shared_test_pool, monkeypatch) as env:
         await register_messaging_team(env, team_id="backend:acme.com")
         alice = await admit_messaging_actor(
-            env, alias="alice", team_id="backend:acme.com", address="acme.com/alice"
+            env,
+            alias="alice",
+            team_id="backend:acme.com",
+            address="acme.com/alice",
+            kind=IdentityKind.AGENT,
         )
 
         from identity_binding_support import register_global_identity
@@ -3075,7 +3100,11 @@ async def test_create_chat_session_rejects_to_address_self_chat(
     async with privacy_stack(shared_test_pool, monkeypatch) as env:
         await register_messaging_team(env, team_id="backend:acme.com")
         alice = await admit_messaging_actor(
-            env, alias="alice", team_id="backend:acme.com", address="acme.com/alice"
+            env,
+            alias="alice",
+            team_id="backend:acme.com",
+            address="acme.com/alice",
+            kind=IdentityKind.AGENT,
         )
 
         raw = json.dumps({"to_addresses": [alice.address], "message": "self"}).encode()
@@ -3111,7 +3140,11 @@ async def test_create_chat_session_to_external_did_first_contact_fails_closed(
     async with privacy_stack(shared_test_pool, monkeypatch) as env:
         await register_messaging_team(env, team_id="backend:acme.com")
         alice = await admit_messaging_actor(
-            env, alias="alice", team_id="backend:acme.com", address="acme.com/alice"
+            env,
+            alias="alice",
+            team_id="backend:acme.com",
+            address="acme.com/alice",
+            kind=IdentityKind.AGENT,
         )
 
         from aweb.application_state import application_registry_client
@@ -3330,7 +3363,11 @@ async def test_create_chat_session_mutation_context_includes_from_did_aw(
     env, actors = registered_mail_actors
     alice, bob = (actors["alice"], actors["bob"])
     others = await register_messaging_actors(
-        env, team_id="ops:otherco.com", aliases=("bob",), local=False
+        env,
+        team_id="ops:otherco.com",
+        aliases=("bob",),
+        local=False,
+        kind=IdentityKind.AGENT,
     )
     bob = others["bob"]
     await set_messaging_inbound_mode(env, bob, mode="open")
@@ -3373,7 +3410,11 @@ async def test_create_chat_session_to_did_does_not_create_unresolved_identity_co
     env, actors = registered_mail_actors
     alice, bob = (actors["alice"], actors["bob"])
     others = await register_messaging_actors(
-        env, team_id="ops:otherco.com", aliases=("bob",), local=False
+        env,
+        team_id="ops:otherco.com",
+        aliases=("bob",),
+        local=False,
+        kind=IdentityKind.AGENT,
     )
     bob = others["bob"]
     await set_messaging_inbound_mode(env, bob, mode="open")
@@ -3442,7 +3483,11 @@ async def test_create_chat_session_to_address_local_ephemeral_without_route_is_n
     env, actors = registered_mail_actors
     alice = actors["alice"]
     others = await register_messaging_actors(
-        env, team_id="ops:otherco.com", aliases=("bob",), local=True
+        env,
+        team_id="ops:otherco.com",
+        aliases=("bob",),
+        local=True,
+        kind=IdentityKind.AGENT,
     )
     _ = others["bob"]
     app = env.app
@@ -3500,6 +3545,7 @@ async def test_create_chat_session_to_address_does_not_fall_back_to_local_persis
         team_id="ops:otherco.com",
         address="otherco.com/bob",
         signing_key=bob.signing_key,
+        kind=IdentityKind.AGENT,
     )
     controller = await env.registry.ensure_namespace(domain="otherco.com")
     registry = env.app.state.awid_registry_client
@@ -3605,6 +3651,7 @@ async def test_create_chat_session_to_address_rejects_cross_team_local_persisten
         team_id="ops:otherco.com",
         address="otherco.com/bob",
         signing_key=bob.signing_key,
+        kind=IdentityKind.AGENT,
     )
     controller = await env.registry.ensure_namespace(domain="otherco.com")
     registry = env.app.state.awid_registry_client
@@ -3698,7 +3745,11 @@ async def test_create_chat_session_to_private_address_uses_client_recipient_bind
     env, actors = registered_mail_actors
     alice, bob = (actors["alice"], actors["bob"])
     sender_actors = await register_messaging_actors(
-        env, team_id="sender:acme.com", aliases=("alice",), addressed=False
+        env,
+        team_id="sender:acme.com",
+        aliases=("alice",),
+        addressed=False,
+        kind=IdentityKind.AGENT,
     )
     alice = sender_actors["alice"]
     others = await register_messaging_actors(
@@ -3706,6 +3757,7 @@ async def test_create_chat_session_to_private_address_uses_client_recipient_bind
         team_id="ops:otherco.com",
         aliases=("bob",),
         local=recipient_identity_scope == "local",
+        kind=IdentityKind.AGENT,
     )
     bob = others["bob"]
     if recipient_identity_scope == "local":
@@ -3791,6 +3843,7 @@ async def test_create_chat_session_to_private_address_rejects_unverified_client_
         team_id="ops:otherco.com",
         address="otherco.com/bob",
         signing_key=bob.signing_key,
+        kind=IdentityKind.AGENT,
     )
     controller = await env.registry.ensure_namespace(domain="otherco.com")
     registry = env.app.state.awid_registry_client

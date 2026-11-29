@@ -34,6 +34,8 @@ from test_connect_http import (
 )
 from test_dashboard_privacy import privacy_app as privacy_app
 from test_dashboard_privacy import privacy_stack
+from awid.identity_observation import IdentityKind
+from messaging_actor_support import privacy_actor, register_messaging_actors
 from test_id_chain_request_auth import (
     ALICE,
     ROOT,
@@ -252,38 +254,67 @@ async def test_unavailable_chain_evidence_is_retryable_and_writes_nothing(
 
 
 @pytest.mark.asyncio
-async def test_a_changed_certificate_of_a_chainless_member_is_not_accepted(
+async def test_a_legacy_member_without_a_certificate_is_not_admitted_without_the_chain(
     hosted_app,
 ):
-    """privacy_stack's members were inserted without a chain; a new certificate
-    for one of them is a changed-certificate acceptance, which needs the chain."""
+    """privacy_stack's raw rows hold no certificate; accepting a first one for
+    such a member is an admission, which needs the chain."""
     env = hosted_app
     bob = env.actors["bob"]
-    team_id = await env.db.fetch_val(
-        "SELECT team_id FROM {{tables.agents}} WHERE agent_id = $1", bob.id
+    refused = await _request_as(env, bob, bob.certificate)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"] == "member_chain_required"
+    assert (
+        await env.db.fetch_val(
+            "SELECT certificate_id FROM {{tables.agents}} WHERE agent_id = $1", bob.id
+        )
+        is None
     )
-    unchanged = await _request_as(env, bob, bob.certificate)
+
+
+@pytest.mark.asyncio
+async def test_a_changed_certificate_of_an_admitted_member_needs_the_chain(
+    hosted_app,
+):
+    """A member admitted with its carried chain presents a reissued certificate
+    without one: the changed certificate is not accepted."""
+    env = hosted_app
+    team_id = f"backend-{uuid4().hex[:8]}:example.test"
+    bob = (
+        await register_messaging_actors(
+            env,
+            team_id=team_id,
+            aliases=("bob",),
+            kind=IdentityKind.AGENT,
+            local=True,
+        )
+    )["bob"]
+    actor = privacy_actor(bob)
+    unchanged = await _request_as(env, actor, bob.certificate)
     assert unchanged.status_code == 200, unchanged.text
+    admitted = await env.db.fetch_val(
+        "SELECT certificate_id FROM {{tables.agents}} WHERE agent_id = $1", actor.id
+    )
 
     reissued = _encode_certificate(
         _make_certificate(
             env.team_sk,
             env.team_did,
-            bob.did,
+            bob.did_key,
             team_id=team_id,
             alias="bob",
             identity_scope="local",
-            certificate_id="privacy-bob-reissued",
+            certificate_id=f"{admitted}-reissued",
         )
     )
-    changed = await _request_as(env, bob, reissued)
+    changed = await _request_as(env, actor, reissued)
     assert changed.status_code == 403, changed.text
     assert changed.json()["detail"] == "member_chain_required"
     assert (
         await env.db.fetch_val(
-            "SELECT certificate_id FROM {{tables.agents}} WHERE agent_id = $1", bob.id
+            "SELECT certificate_id FROM {{tables.agents}} WHERE agent_id = $1", actor.id
         )
-        == "privacy-bob"
+        == admitted
     )
 
 

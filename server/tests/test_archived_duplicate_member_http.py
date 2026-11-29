@@ -14,6 +14,7 @@ from messaging_actor_support import (
 )
 from test_certificate_preferred_identity_http import mount_policy
 from test_dashboard_privacy import TEAM, privacy_app
+from awid.identity_observation import IdentityKind
 
 
 __all__ = ["privacy_app"]
@@ -22,16 +23,28 @@ __all__ = ["privacy_app"]
 @pytest.mark.asyncio
 @pytest.mark.parametrize("policy", ["enforce", "prefer-live"])
 async def test_reconnected_member_is_admitted_beside_its_archived_row(
-    privacy_app, monkeypatch, policy,
+    privacy_app,
+    monkeypatch,
+    policy,
 ):
     env = privacy_app
     registry = application_registry_client(env.app.state)
     archived = await admit_messaging_actor(
-        env, alias="returning", team_id=TEAM, address="returning.test/returning"
+        env,
+        alias="returning",
+        team_id=TEAM,
+        address="returning.test/returning",
+        kind=IdentityKind.AGENT,
     )
-    receiver = await admit_messaging_actor(env, alias="receiver", team_id=TEAM, local=True)
+    receiver = await admit_messaging_actor(
+        env, alias="receiver", team_id=TEAM, local=True, kind=IdentityKind.AGENT
+    )
     await archive_messaging_actor(
-        env.db, env.redis, team_id=TEAM, agent_id=archived.agent_id, registry_client=registry,
+        env.db,
+        env.redis,
+        team_id=TEAM,
+        agent_id=archived.agent_id,
+        registry_client=registry,
     )
     # The same identity reconnects with its certificate: connect inserts a
     # new live row beside the archived one.
@@ -66,12 +79,15 @@ async def test_reconnected_member_is_admitted_beside_its_archived_row(
         "/v1/messages", content=body, headers=messaging_actor_headers(sender, body=body)
     )
     assert sent.status_code == 200, sent.text
-    inbox = await env.client.get("/v1/messages/inbox", headers=messaging_actor_headers(sender))
+    inbox = await env.client.get(
+        "/v1/messages/inbox", headers=messaging_actor_headers(sender)
+    )
     assert inbox.status_code == 200, inbox.text
     tasks = await env.client.get("/v1/tasks", headers=messaging_actor_headers(sender))
     assert tasks.status_code == 200, tasks.text
     received = await env.client.get(
-        f"/v1/messages/{sent.json()['message_id']}", headers=messaging_actor_headers(receiver)
+        f"/v1/messages/{sent.json()['message_id']}",
+        headers=messaging_actor_headers(receiver),
     )
     assert received.status_code == 200, received.text
     assert received.json()["from_stable_id"] == sender.stable_id

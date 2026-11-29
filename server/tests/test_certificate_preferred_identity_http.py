@@ -45,6 +45,7 @@ from messaging_actor_support import (
 )
 from test_dashboard_privacy import TEAM, privacy_app
 from test_id_chain_request_auth import ROOT, _signed_fixture_certificate
+from awid.identity_observation import IdentityKind
 
 
 __all__ = ["privacy_app"]
@@ -290,10 +291,18 @@ async def test_preferred_live_certificate_sender_preserves_authority_and_deliver
     # can withdraw its address without touching the valid team certificate.
     domain = f"sender-address-{uuid4().hex[:8]}.test"
     sender = await admit_messaging_actor(
-        env, alias="global-sender", team_id=TEAM, address=f"{domain}/sender"
+        env,
+        alias="global-sender",
+        team_id=TEAM,
+        address=f"{domain}/sender",
+        kind=IdentityKind.AGENT,
     )
     receiver = await admit_messaging_actor(
-        env, alias="receiver", team_id=TEAM, local=scenario != "outage"
+        env,
+        alias="receiver",
+        team_id=TEAM,
+        local=scenario != "outage",
+        kind=IdentityKind.AGENT,
     )
     if scenario == "outage":
         await set_messaging_inbound_mode(env, receiver, "contacts_only")
@@ -308,7 +317,9 @@ async def test_preferred_live_certificate_sender_preserves_authority_and_deliver
         change=scenario if superseded else None,
     )
     if scenario == "chain-hung-wrong-subject":
-        other = await admit_messaging_actor(env, alias="other-sender", team_id=TEAM)
+        other = await admit_messaging_actor(
+            env, alias="other-sender", team_id=TEAM, kind=IdentityKind.AGENT
+        )
         chain = await registered_chain(env, registry, other, domain=issuer_domain)
     controller = await env.registry.ensure_namespace(domain=domain)
     if scenario == "withdrawn":
@@ -540,7 +551,11 @@ async def test_preferred_live_binding_timeout_backoff_and_recovery(
     writer = application_registry_client(env.app.state)
     domain = f"binding-timeout-{uuid4().hex[:8]}.test"
     actor = await admit_messaging_actor(
-        env, alias="reader", team_id=TEAM, address=f"{domain}/reader"
+        env,
+        alias="reader",
+        team_id=TEAM,
+        address=f"{domain}/reader",
+        kind=IdentityKind.AGENT,
     )
     clock = [100.0]
     monkeypatch.setattr(identity_binding, "monotonic", lambda: clock[0])
@@ -624,7 +639,11 @@ async def test_preferred_live_reuses_withdrawn_address_across_mounted_routes(
     registry = application_registry_client(env.app.state)
     domain = f"binding-withdrawn-{uuid4().hex[:8]}.test"
     actor = await admit_messaging_actor(
-        env, alias="reader", team_id=TEAM, address=f"{domain}/reader"
+        env,
+        alias="reader",
+        team_id=TEAM,
+        address=f"{domain}/reader",
+        kind=IdentityKind.AGENT,
     )
     controller = await env.registry.ensure_namespace(domain=domain)
     await registry.delete_address(domain, "reader", controller)
@@ -672,7 +691,9 @@ async def test_preferred_live_inflight_outage_cannot_mask_an_observed_rotation(
 ):
     env = privacy_app
     writer = application_registry_client(env.app.state)
-    actor = await admit_messaging_actor(env, alias="reader", team_id=TEAM)
+    actor = await admit_messaging_actor(
+        env, alias="reader", team_id=TEAM, kind=IdentityKind.AGENT
+    )
     identity_binding_cache(env.app.state).clear()
     mount_policy(env, monkeypatch, include_reads=True)
     transport = env.registry.transport
@@ -722,10 +743,18 @@ async def test_preferred_live_preserves_stale_issuer_disposition(
     env = privacy_app
     registry = application_registry_client(env.app.state)
     sender = await admit_messaging_actor(
-        env, alias="stale-issuer", team_id=TEAM, local=local
+        env,
+        alias="stale-issuer",
+        team_id=TEAM,
+        local=local,
+        kind=IdentityKind.AGENT,
     )
     receiver = await admit_messaging_actor(
-        env, alias="receiver", team_id=TEAM, local=True
+        env,
+        alias="receiver",
+        team_id=TEAM,
+        local=True,
+        kind=IdentityKind.AGENT,
     )
     chain = await registered_chain(
         env,
@@ -781,10 +810,18 @@ async def test_preferred_live_cannot_adopt_an_unverified_stable_did(
     env = privacy_app
     registry = application_registry_client(env.app.state)
     sender = await admit_messaging_actor(
-        env, alias="unbound-sender", team_id=TEAM, local=True
+        env,
+        alias="unbound-sender",
+        team_id=TEAM,
+        local=True,
+        kind=IdentityKind.AGENT,
     )
     receiver = await admit_messaging_actor(
-        env, alias="local-receiver", team_id=TEAM, local=True
+        env,
+        alias="local-receiver",
+        team_id=TEAM,
+        local=True,
+        kind=IdentityKind.AGENT,
     )
     domain = f"unbound-address-{uuid4().hex[:8]}.test"
     new_certificate = await issue_global_certificate_to_local_member(

@@ -16,6 +16,7 @@ from aweb.embedding import OutboxRecoveryOwnership
 from aweb.maintenance import NativeMaintenanceError, run_native_maintenance
 from messaging_actor_support import admit_messaging_actor, register_messaging_team
 from test_dashboard_privacy import privacy_stack
+from awid.identity_observation import IdentityKind
 
 
 @pytest_asyncio.fixture
@@ -38,7 +39,9 @@ async def _admit_idle_teams(env, count, *, domain):
     for _ in range(count):
         team_id = f"idle-{uuid4().hex[:12]}:{domain}"
         await register_messaging_team(env, team_id=team_id)
-        await admit_messaging_actor(env, alias="idle", team_id=team_id)
+        await admit_messaging_actor(
+            env, alias="idle", team_id=team_id, kind=IdentityKind.AGENT
+        )
         team_ids.append(team_id)
     return team_ids
 

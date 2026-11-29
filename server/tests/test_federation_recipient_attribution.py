@@ -17,6 +17,7 @@ from aweb.lifecycle import (
 from chat_pair_support import route_pair as route_pair
 from messaging_actor_support import admit_messaging_actor, register_messaging_team
 from test_messages_http import _federated_mail_payload, _registered_routing_pair
+from awid.identity_observation import IdentityKind
 
 __all__ = ["route_pair"]
 
@@ -65,6 +66,7 @@ async def test_inbound_identity_keeps_local_attribution_and_delivers_its_event(
             alias="rotation-observer",
             team_id=bob.team_id,
             local=True,
+            kind=IdentityKind.AGENT,
         )
         row = await target.db.fetch_one(
             "SELECT a.accepted_team_did_key, t.team_did_key FROM {{tables.agents}} a "
@@ -165,6 +167,7 @@ async def test_continuation_keeps_original_participant_attribution(
                 alias="replacement",
                 team_id=team_id,
                 existing_identity=bob,
+                kind=IdentityKind.AGENT,
             )
         )
     archived = await apply_lifecycle_cascade(

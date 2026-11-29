@@ -23,6 +23,7 @@ from test_same_origin_delivery import (
     same_origin as same_origin,
     same_origin_registry_socket as same_origin_registry_socket,
 )
+from awid.identity_observation import IdentityKind
 
 __all__ = ["foreign_receiver", "same_origin"]
 
@@ -48,6 +49,7 @@ async def test_remote_human_refusal_keeps_typed_body_through_source(
         team_id=TEAM,
         address="example.test/alice",
         signing_key=bytes(env.actors["alice"].sk),
+        kind=IdentityKind.AGENT,
     )
     source_registry = application_registry_client(env.app.state)
     target = same_origin.target
@@ -72,6 +74,7 @@ async def test_remote_human_refusal_keeps_typed_body_through_source(
             team_id=receiver_team,
             address=same_origin.target_address,
             signing_key=bytes(target.sk),
+            kind=IdentityKind.AGENT,
         )
 
     kind_lookups = []

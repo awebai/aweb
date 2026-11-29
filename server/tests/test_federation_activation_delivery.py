@@ -26,6 +26,7 @@ from did_key_fixtures import named_did_key
 from chat_pair_support import route_pair as route_pair
 from messaging_actor_support import admit_messaging_actor, set_messaging_inbound_mode
 from test_messages_http import _federated_mail_payload, _registered_routing_pair
+from awid.identity_observation import IdentityKind
 
 __all__ = ["route_pair"]
 
@@ -1385,6 +1386,7 @@ async def test_phase_b_shared_team_delivery_requires_both_current_admissions(
         alias="shared-sender",
         team_id=bob.team_id,
         address=bob.address.rsplit("/", 1)[0] + "/shared-sender",
+        kind=IdentityKind.AGENT,
     )
     await set_messaging_inbound_mode(world.target.env, bob, mode="team_and_contacts")
     if _AdmissionKey.SUPERSEDED in (sender_key, recipient_key):
@@ -1407,6 +1409,7 @@ async def test_phase_b_shared_team_delivery_requires_both_current_admissions(
             alias="rotation-observer",
             team_id=bob.team_id,
             local=True,
+            kind=IdentityKind.AGENT,
         )
         for alias, actor, key_state in (
             ("bob", bob, recipient_key),
@@ -1425,6 +1428,7 @@ async def test_phase_b_shared_team_delivery_requires_both_current_admissions(
                     alias=alias,
                     team_id=bob.team_id,
                     existing_identity=actor,
+                    kind=IdentityKind.AGENT,
                 )
                 assert readmitted.agent_id == actor.agent_id
     for actor, key_state in ((alice, sender_key), (bob, recipient_key)):

@@ -228,7 +228,9 @@ async def memberships(env, tmp_path, registry_url, *, missing):
         )
     )
     bob = privacy_actor(
-        await admit_messaging_actor(env, alias="bob", team_id=TEAM, local=True)
+        await admit_messaging_actor(
+            env, alias="bob", team_id=TEAM, local=True, kind=IdentityKind.AGENT
+        )
     )
     carol = privacy_actor(
         await admit_messaging_actor(
@@ -236,6 +238,7 @@ async def memberships(env, tmp_path, registry_url, *, missing):
             alias="reviewer",
             team_id=beta,
             local=True,
+            kind=IdentityKind.AGENT,
         )
     )
     env.actors.update(alice=alice, bob=bob, carol=carol)
