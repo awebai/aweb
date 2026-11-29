@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -69,6 +70,24 @@ async def _snapshot(env):
         )
         result[table] = sorted(row["row"] for row in rows)
     return result
+
+
+_READ_STATE = (
+    "read_through_seq",
+    "last_incoming_seq",
+    "last_activity",
+    "wait_deadline",
+)
+
+
+def _membership(rows):
+    return sorted(
+        json.dumps(
+            {k: v for k, v in json.loads(row).items() if k not in _READ_STATE},
+            sort_keys=True,
+        )
+        for row in rows
+    )
 
 
 async def _chat(env, sender, recipients, **fields):
@@ -142,8 +161,12 @@ async def test_participant_reuse_does_not_add_or_update_create_participants(
     response = await _chat(env, "alice", ["bob", "carol"], session_id=thread)
     assert response.status_code == 200, response.text
     after = await _snapshot(env)
-    for table in ("conversation_participants", "chat_participants"):
-        assert after[table] == before[table]
+    assert after["conversation_participants"] == before["conversation_participants"]
+    # The reuse sends a message, which moves each participant's read state
+    # (migration 059); membership is everything else on the row.
+    assert _membership(after["chat_participants"]) == _membership(
+        before["chat_participants"]
+    )
     assert (
         await _request(env, "carol", "GET", f"/v1/messages/conversations/{thread}")
     ).status_code == 404

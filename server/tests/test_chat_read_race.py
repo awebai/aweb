@@ -215,10 +215,20 @@ async def test_mark_read_records_only_the_presented_message_ids(aweb_cloud_db):
 
     rows = await aweb_cloud_db.aweb_db.fetch_all(
         """
-        SELECT message_id::text AS message_id
-        FROM {{tables.chat_message_reads}}
-        WHERE session_id = $1 AND did = $2
-        ORDER BY message_id
+        SELECT m.message_id::text AS message_id
+        FROM {{tables.chat_messages}} m
+        JOIN {{tables.chat_participants}} p ON p.session_id = m.session_id AND p.did = $2
+        WHERE m.session_id = $1
+          AND (
+              m.seq <= p.read_through_seq
+              OR EXISTS (
+                  SELECT 1 FROM {{tables.chat_message_reads}} r
+                  WHERE r.session_id = m.session_id AND r.did = p.did
+                    AND r.message_id = m.message_id
+              )
+          )
+          AND m.from_did <> p.did
+        ORDER BY m.message_id
         """,
         session_id,
         bob["did_aw"],
@@ -268,10 +278,20 @@ async def test_watermark_and_exact_ids_produce_equivalent_read_state(aweb_cloud_
     )
     legacy_rows = await aweb_cloud_db.aweb_db.fetch_all(
         """
-        SELECT message_id::text AS message_id
-        FROM {{tables.chat_message_reads}}
-        WHERE session_id = $1 AND did = $2
-        ORDER BY message_id
+        SELECT m.message_id::text AS message_id
+        FROM {{tables.chat_messages}} m
+        JOIN {{tables.chat_participants}} p ON p.session_id = m.session_id AND p.did = $2
+        WHERE m.session_id = $1
+          AND (
+              m.seq <= p.read_through_seq
+              OR EXISTS (
+                  SELECT 1 FROM {{tables.chat_message_reads}} r
+                  WHERE r.session_id = m.session_id AND r.did = p.did
+                    AND r.message_id = m.message_id
+              )
+          )
+          AND m.from_did <> p.did
+        ORDER BY m.message_id
         """,
         session_id,
         bob["did_aw"],
@@ -285,6 +305,12 @@ async def test_watermark_and_exact_ids_produce_equivalent_read_state(aweb_cloud_
 
     await aweb_cloud_db.aweb_db.execute(
         "DELETE FROM {{tables.chat_message_reads}} WHERE session_id = $1 AND did = $2",
+        session_id,
+        bob["did_aw"],
+    )
+    # unreachable-state: read state cleared to replay the same reads as exact ids (migration 059)
+    await aweb_cloud_db.aweb_db.execute(
+        "UPDATE {{tables.chat_participants}} SET read_through_seq = 0 WHERE session_id = $1 AND did = $2",
         session_id,
         bob["did_aw"],
     )
@@ -303,10 +329,20 @@ async def test_watermark_and_exact_ids_produce_equivalent_read_state(aweb_cloud_
     )
     exact_rows = await aweb_cloud_db.aweb_db.fetch_all(
         """
-        SELECT message_id::text AS message_id
-        FROM {{tables.chat_message_reads}}
-        WHERE session_id = $1 AND did = $2
-        ORDER BY message_id
+        SELECT m.message_id::text AS message_id
+        FROM {{tables.chat_messages}} m
+        JOIN {{tables.chat_participants}} p ON p.session_id = m.session_id AND p.did = $2
+        WHERE m.session_id = $1
+          AND (
+              m.seq <= p.read_through_seq
+              OR EXISTS (
+                  SELECT 1 FROM {{tables.chat_message_reads}} r
+                  WHERE r.session_id = m.session_id AND r.did = p.did
+                    AND r.message_id = m.message_id
+              )
+          )
+          AND m.from_did <> p.did
+        ORDER BY m.message_id
         """,
         session_id,
         bob["did_aw"],
