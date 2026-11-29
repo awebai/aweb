@@ -481,12 +481,13 @@ and protocol coordination (d9d5d856).
     includes `presence_identities[]`;
   - the broker store is a marked standing store, selected by `--state-dir`,
     then `AWEB_STANDING_WAKE_STATE_DIR`, then the fixed
-    `~/.config/aweb-standing/wake`. Only `wake register` creates it. It
-    builds the store in a locked sibling staging directory, then publishes it
-    with an atomic no-replace rename. A plain rename is never used, because it
+    `~/.config/aweb-standing/wake`. Only `wake register` creates it. Each
+    attempt builds its own fresh private stage, then publishes it with an
+    atomic no-replace rename. A plain rename is never used, because it
     replaces an empty directory. A platform without a no-replace rename
-    refuses with `wake_store_init_unsupported`. No register deletes or
-    publishes a stage it did not create, and a leftover stage stays inert. The frozen default `~/.config/aw/wake` is refused
+    refuses with `wake_store_init_unsupported`. On failure, an attempt
+    removes only its own stage, and a stage left behind stays inert.
+    The frozen default `~/.config/aw/wake` is refused
     even before it exists, with `wake_store_not_standing`.
     `AW_WAKE_STATE_DIR` is never read, so the operator gives the two clients
     disjoint custom paths;
