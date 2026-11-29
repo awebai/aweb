@@ -5,10 +5,15 @@ build it is installed as `aweb`, beside the released `aw`; `aweb` is a working
 name only. At the cut the clean client becomes `aw`, and the framework binds to
 the name `aw`. It speaks only the standing contract. Until the cut, the
 released `aw` stays the client of the frozen aweb.ai service and is not changed
-for this one. The protocol is
-owned by [standing proof and feed](standing-proof-and-feed.md); this document
-owns the client: its framework contract, onboarding, messaging and team
-operations.
+for this one. The protocol is owned by the normative text: [ordinary member
+standing](../team-auth-envelope-v2.md#ordinary-member-standing) in the team-auth
+v2 envelope, and the [member standing
+statements](../awid-sot.md#member-standing-statements) and [registry revocation
+feed](../awid-sot.md#registry-revocation-feed) in the AWID source of truth.
+Fresh cohort identities in independent clients and homes is Juan's
+28 November decision, recorded on aweb-adyx.10, .11, .22 and .25. This
+document owns the client: its framework contract, onboarding, messaging and
+team operations.
 
 ## 1. Framework contract requirements
 
@@ -108,7 +113,8 @@ rename of the command tree, and no legacy alias.
   identity to the frozen service. Calls use argument arrays; invite and
   registration secrets go on stdin where the contract says so; a flag's value
   may follow it or be joined to it with `=`. (contract:65–86, 140–151;
-  `standing-proof-and-feed.md`:365–385, 492–513 at `e2d7b189ad`.)
+  `awid-sot.md`:1182–1183, 1212–1216 at `453771f6b1`; the 28 November
+  decision on aweb-adyx.11.)
 - The interface is typed stdout and exit status. Success emits one JSON
   document, except v1's exit-only wake registration commands. Exit 0 is
   success, 1 failure, 2 usage error or refusal. A nonzero exit can follow a
@@ -193,7 +199,7 @@ an unaccepted higher version, and that the accepted executable runs the
 normal cohort journey. Use isolated real service managers for the service
 lifecycle. Frozen-side controls use released `aw` with its own service and
 home fixtures. Advertise v1 only after every approved scenario is qualified.
-(contract:529–540; `standing-proof-and-feed.md`:985–989 at `e2d7b189ad`.)
+(contract:529–540; the 28 November decision on aweb-adyx.11.)
 
 Record HTTP calls and database and registry work per command. Version makes no
 remote call; offline home checks touch only the selected home; manager
@@ -274,7 +280,7 @@ released `aw`, the seat's existing frozen home and its trusted routes). The
 standing binding serves the new service. The frozen binding reaches
 customers, the hosted product, Pepe's side and aweb.ai identities that stay
 there. The operator chooses the binding explicitly for each operation
-(`standing-proof-and-feed.md`:492–516 at `e2d7b189ad`).
+(the 28 November decision on aweb-adyx.10 and .11).
 
 - The provider passes every consumer that needs it the exact absolute
   executable and home, the contract family, the selected team where it
@@ -302,7 +308,7 @@ there. The operator chooses the binding explicitly for each operation
   binding, before that executable is invoked; for the clean client, by
   section 1.2's no-HTTP control. The valid standing and frozen neighbours keep
   working, recovery is explicit, and the hosted MCP evidence stays
-  independent (`standing-proof-and-feed.md`:502–509). Subprocesses keep the
+  independent (the 28 November decision on aweb-adyx.11). Subprocesses keep the
   same explicit binding, and a failure or reconnect cannot switch lanes or
   register a second delivery owner.
 
