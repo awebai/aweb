@@ -891,7 +891,10 @@ def _reusable_identity(row, cert_info: dict) -> dict | None:
     did_aw = row["standing_did_aw"] or ""
     if (cert_info.get("member_did_aw") or "") != did_aw:
         return None
-    if did_aw and row["standing_identity_issuer"] != row["standing_issuer"]:
+    # Any global fact, or a chain a local seat carries, must be committed by
+    # the team's standing issuer (docs/awid-sot.md, the commit rule).
+    has_facts = bool(did_aw or row["standing_address"] or row["standing_id_chain"])
+    if has_facts and row["standing_identity_issuer"] != row["standing_issuer"]:
         return None
     return {
         "did_aw": did_aw,
