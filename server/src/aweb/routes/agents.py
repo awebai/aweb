@@ -313,12 +313,13 @@ async def suggest_alias_prefix(
     request_payload = payload or SuggestAliasPrefixRequest()
     aweb_db = db.get_manager("aweb")
     if request_payload.scope == "global":
-        names = await _free_global_names(
-            request,
-            identity,
-            user_prefix=_identity_global_name_prefix(identity),
-            exclude=request_payload.exclude,
+        existing = await _global_namespace_names(request, identity)
+        user_prefix = _identity_global_name_prefix(identity)
+        names = _suggest_scoped_names(
+            existing,
+            request_payload.exclude,
             count=request_payload.count,
+            user_prefix=user_prefix,
         )
     else:
         names = await _free_team_name_prefixes(
@@ -392,41 +393,52 @@ async def _free_team_name_prefixes(
     return [str(row["name"]) for row in rows]
 
 
-async def _free_global_names(
-    request: Request,
-    identity: TeamIdentity,
-    *,
-    user_prefix: str,
-    exclude: list[str],
-    count: int,
+async def _global_namespace_names(
+    request: Request, identity: TeamIdentity
 ) -> list[str]:
-    """The first free `<user prefix>-<candidate>` names in the namespace.
-
-    Each candidate is one registry point read by namespace and name, so a call
-    costs the names returned plus the names this user already holds, whatever
-    the namespace's size. Registry names match exactly, as the registry stores
-    them.
-    """
     namespace, _team_name = parse_team_id(identity.team_id)
     registry_client = application_registry_client(request.app.state)
-    used = _used_global_names([], exclude, user_prefix=user_prefix)
-    names: list[str] = []
-    for candidate in candidate_name_prefixes():
-        name = f"{user_prefix}-{candidate}"
-        if name.lower() in used:
-            continue
-        try:
-            held = await registry_client.resolve_address(namespace, name)
-        except Exception as exc:
-            raise HTTPException(
-                status_code=503, detail="awid_registry_unavailable"
-            ) from exc
-        if held is not None:
-            continue
-        names.append(name)
-        if len(names) >= count:
-            break
+    try:
+        addresses = await registry_client.list_addresses(namespace)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail="awid_registry_unavailable"
+        ) from exc
+    names = []
+    for address in addresses or []:
+        if isinstance(address, dict):
+            domain = str(address.get("domain") or "").strip().lower()
+            name = str(address.get("name") or "").strip()
+        else:
+            domain = str(getattr(address, "domain", "") or "").strip().lower()
+            name = str(getattr(address, "name", "") or "").strip()
+        if domain == namespace and name:
+            names.append(name)
     return names
+
+
+def _suggest_scoped_names(
+    existing_names: list[str],
+    exclude: list[str],
+    *,
+    count: int,
+    user_prefix: str | None = None,
+) -> list[str]:
+    if user_prefix:
+        used = _used_global_names(existing_names, exclude, user_prefix=user_prefix)
+    else:
+        used = used_name_prefixes([*existing_names, *exclude])
+    out: list[str] = []
+    for candidate in candidate_name_prefixes():
+        name = f"{user_prefix}-{candidate}" if user_prefix else candidate
+        key = name.lower() if user_prefix else candidate
+        if key in used:
+            continue
+        used.add(key)
+        out.append(name)
+        if len(out) >= count:
+            return out
+    return out
 
 
 def _used_global_names(

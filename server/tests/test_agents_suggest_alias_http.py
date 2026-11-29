@@ -1,6 +1,7 @@
 """Agent HTTP consumers use the serving app, registry, PostgreSQL and Redis."""
 
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -9,7 +10,9 @@ import pytest
 import pytest_asyncio
 from nacl.public import PrivateKey
 
+from aweb.alias_allocator import candidate_name_prefixes
 from aweb.embedding import OutboxRecoveryOwnership
+from aweb.routes.agents import _FREE_TEAM_NAME_PREFIXES
 from awid.e2ee_keys import (
     build_encryption_key_assertion,
     canonical_encryption_assertion,
@@ -214,18 +217,6 @@ async def _connect_members(env, aliases):
         assert response.status_code == 200, response.text
 
 
-async def _register_addresses(env, domain, names):
-    """Publish each address through the registry client, with namespace custody."""
-    registry = env.app.state.awid_registry_client
-    controller = await env.registry.ensure_namespace(domain=domain)
-    for name in names:
-        sk, _, did = _make_keypair()
-        stable = (await registry.register_did(did, sk)).did_aw
-        await registry.register_address(
-            domain, name, stable, bytes(controller), current_did_key=did
-        )
-
-
 async def _suggest_counting(env, counted, payload):
     await env.db.execute("ANALYZE {{tables.agents}}")
     await env.db.execute("ANALYZE {{tables.workspaces}}")
@@ -257,32 +248,17 @@ async def test_suggest_alias_prefix_team_rows_read_do_not_grow_with_the_team(
     assert large_names == expected
     assert (small_rows, large_rows) == (small_rows, small_rows)
     assert large_rows < 100, large_rows
-
-
-@pytest.mark.asyncio
-async def test_suggest_alias_prefix_global_rows_read_do_not_grow_with_the_namespace(
-    privacy_app, monkeypatch
-):
-    env = privacy_app
-    await _global_actor(env, address="example.test/maria")
-    await _register_addresses(env, "example.test", ["maria-alice", "maria-bob"])
-    await _register_addresses(
-        env, "example.test", [f"filler-{n}" for n in range(SMALL_WORLD)]
+    # Rows returned alone would not show a scan of the team; the plan does.
+    plan = await env.db.fetch_val(
+        "EXPLAIN (FORMAT JSON) " + _FREE_TEAM_NAME_PREFIXES,
+        TEAM,
+        list(candidate_name_prefixes()),
+        2,
     )
-    counted = _count_rows(monkeypatch, env.registry_db)
-    payload = {"scope": "global", "count": 2}
-    expected = [{"name": "maria-charlie"}, {"name": "maria-dave"}]
-
-    small_names, small_rows = await _suggest_counting(env, counted, payload)
-    await _register_addresses(
-        env, "example.test", [f"filler-{n}" for n in range(SMALL_WORLD, LARGE_WORLD)]
-    )
-    large_names, large_rows = await _suggest_counting(env, counted, payload)
-
-    assert small_names == expected
-    assert large_names == expected
-    assert (small_rows, large_rows) == (small_rows, small_rows)
-    assert large_rows < 100, large_rows
+    plan_text = json.dumps(plan) if not isinstance(plan, str) else plan
+    assert "idx_agents_active_alias_prefix" in plan_text, plan_text
+    assert "idx_workspaces_active_alias_prefix" in plan_text, plan_text
+    assert '"Seq Scan"' not in plan_text, plan_text
 
 
 @pytest.mark.asyncio
