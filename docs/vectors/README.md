@@ -156,6 +156,17 @@ same bytes for the same call.
 
 These fixtures govern shipped non-A2A protocol behavior.
 
+### `aweb-integration-contract-v1.json` and `aweb-integration-codes-v1.json`
+
+The machine list and code list of the `aweb` client's contract with the
+framework, version 1: the requirements the client is built to. They are
+derived from the approved `aw` contract v1 at `ab3e3052c6` by renaming the
+executable, leaving the identity selector for review, merging the v1 code
+additions and dropping the released-`aw` appendix. The list pins the code list
+by digest. See [the aweb client](../design/aweb-cli.md#1-framework-contract-requirements).
+They have no consumer yet: the test that checks every listed answer from a
+real `aweb` run lands with the client.
+
 ### `cli-integration-codes-v1.json`
 
 CLI error codes and classifications, invite cancellation and inspection states, and wake
@@ -914,6 +925,8 @@ reference duplication are mutation-tested failures.
 | `a2a-v1.json` | Go A2A `card_test.go`; Go gateway `gateway_rpc_test.go`; Go shared `conformance_test.go` |
 | `canonical-json-v1.json` | Python AWID `test_canonical_json_vectors.py`; Go AWID `canonical_json_vector_test.go`; Go A2A `card_test.go`; TypeScript channel-core `canonical_json_vector.test.ts` |
 | `cli-integration-codes-v1.json` | Go CLI `team_invite_issuance_test.go` |
+| `aweb-integration-contract-v1.json` | none yet (requirements; its shape test lands with the aweb client) |
+| `aweb-integration-codes-v1.json` | none yet (requirements; its shape test lands with the aweb client) |
 | `atomic-address-claim-conflict-codes-v1.json` | Python AWID `test_atomic_claim_route.py`; Go AWID `atomic_address_claim_test.go` |
 | `atomic-address-claim-v1.json` | Python AWID `test_atomic_claim.py`; Go AWID `atomic_address_claim_test.go` |
 | `dns-txt-v1.json` | Python AWID `test_conformance_vectors.py`; Python aweb `test_identity_conformance_vectors.py`; TypeScript channel-core `registry.test.ts` |
