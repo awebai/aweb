@@ -255,7 +255,7 @@ transformation hidden outside the manifest contract.
 
 ## Worked example — folio (every current cert-authed verb)
 
-Grounded in the public example app at `naapp/folio/src/folio/api.py`:
+Grounded in the public example app at [`naapp/folio/src/folio/api.py`](https://github.com/awebai/naapp/blob/main/naapp/folio/src/folio/api.py):
 
 | verb | method | path | body | mutation |
 |---|---|---|---|---|

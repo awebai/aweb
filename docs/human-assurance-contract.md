@@ -11,7 +11,7 @@ handoffs remain until the application gates move to awsign. Their current
 contracts are [owner acts](owner-act.md), [owner-act delivery](owner-act-delivery.md),
 [human-role holders](design/human-role-holders.md),
 [handoff wire](design/handoff-wire.md) and the
-[shared passkey/approval API](../naapp-lib/README.md). Those documents retain the
+[shared passkey/approval API](https://github.com/awebai/naapp/blob/main/naapp-lib/README.md). Those documents retain the
 application's holding, membership, UV, original-transaction, replay, recovery,
 notification and credential-retirement requirements. This transition file does
 not provide a signer API or a second approval-service protocol.

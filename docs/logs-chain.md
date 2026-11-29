@@ -4,8 +4,8 @@ Status: **experimental public contract**. Owner: the aweb OSS hooks lane
 (aweb-acgh.16.21). Anything unmarked is on main; a part that is not carries its
 release status and task id. This document is the source of truth for the bytes
 logs commits to and signs. Its vector is `docs/vectors/logs-chain-v1.json`. The
-Python implementation in `naapp/logs/src/aweb_logs/chain.py` and `verify.py`
-regenerates it byte for byte, and `naapp/logs/src/aweb_logs/ledger.py` stores
+Python implementation in [`naapp/logs/src/aweb_logs/chain.py`](https://github.com/awebai/naapp/blob/main/naapp/logs/src/aweb_logs/chain.py) and `verify.py`
+regenerates it byte for byte, and [`naapp/logs/src/aweb_logs/ledger.py`](https://github.com/awebai/naapp/blob/main/naapp/logs/src/aweb_logs/ledger.py) stores
 the chain. The Go verifier in `cli/go/internal/logschain`, which `aw audit verify
 --bundle` runs, passes it. **In flight (aweb-acgh.16.24):** `aw logs query`,
 `tail` and `export`. The design and its rationale are in
@@ -132,7 +132,7 @@ of an empty epoch has `team_seq` 0 and the epoch's `genesis_hash`.
 `previous_checkpoint_sha256` is the SHA-256 of the signing bytes of the
 epoch's previous checkpoint; the first checkpoint of an epoch has none. Logs
 issues checkpoints periodically while events arrive
-(`naapp/logs/src/aweb_logs/app.py`, `run_checkpoints`), and an export carries
+([`naapp/logs/src/aweb_logs/app.py`](https://github.com/awebai/naapp/blob/main/naapp/logs/src/aweb_logs/app.py), `run_checkpoints`), and an export carries
 them. **Open (aweb-acgh.16.22):** checkpoints on demand.
 
 The receipt and checkpoint prefixes are unique to logs, so neither verifies as
@@ -243,7 +243,7 @@ which explains a gap left by a revoked binding.
 ## Exporting a team's log: `aweb.logs-export/1`
 
 Logs writes an export with `export_bundle`
-(`naapp/logs/src/aweb_logs/export.py`). A designated reader downloads it from
+([`naapp/logs/src/aweb_logs/export.py`](https://github.com/awebai/naapp/blob/main/naapp/logs/src/aweb_logs/export.py)). A designated reader downloads it from
 logs' console origin as `GET /v1/export` (`application/jsonl`, streamed), in
 its passkey session, where the viewer links to it from its integrity page, or
 in the key-bound session its aw collects through the handoff. This section
