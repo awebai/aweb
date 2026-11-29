@@ -2,18 +2,22 @@
 world grows.
 
 The world is built through the product at two sizes: members, each with a
-workspace, a chat session and a grant's liveness row. At each size the test
-observes the statements the product issues for an agent's leave (the
-lifecycle cascade), the roster and the workspace activity read, then
-explains each with ANALYZE in custom and generic plan mode. The rows read
-from the filtered table must not grow from the first size to the second (per
-listed workspace, for the roster's join), and at the second size the plan must
-reach that table through an index, never a sequential scan.
+workspace, a chat it started with alice and is waiting on, and a grant's
+liveness row. At each size an agent that has also started a wait leaves (the
+lifecycle cascade), and the roster and the workspace activity read run. Each
+selective statement is explained as the product issues it, in its own
+transaction and against the state at that moment, in custom and generic plan
+mode: a read with ANALYZE, the wait-clearing write only planned. At the
+second size each must reach its table through an index, never a sequential
+scan; a read must not read more of the table than at the first size; the
+leaver's live workspace and the listed liveness are found; and the real leave
+clears the wait the leaver started.
 """
 
 import json
 import re
-from uuid import uuid4
+from contextvars import ContextVar
+from uuid import UUID, uuid4
 
 import pytest
 from pgdbm import AsyncDatabaseManager, TransactionManager
@@ -29,7 +33,7 @@ from messaging_actor_support import (
     messaging_actor_headers,
 )
 from test_agent_roster_activity_budget import roster
-from test_dashboard_privacy import TEAM, _request, privacy_stack
+from test_dashboard_privacy import TEAM, privacy_stack
 from test_identity_grants import _grant_headers, _session_keypair
 from test_workspace_liveness_http import GrantHeartbeatRoute
 
@@ -42,8 +46,9 @@ def _flat(sql: str) -> str:
 
 
 # Each selective statement, recognised in its whitespace-free source text, with
-# the table it filters, the column an index condition must name, and whether
-# its rows are counted per statement or per listed workspace.
+# the table it filters, the column an index condition must name, whether its
+# rows are counted per statement or per listed workspace, and how it is
+# explained (executed, or a write only planned) with what it must find.
 STATEMENTS = {
     "leave: an agent's workspaces": (
         lambda q: (
@@ -54,6 +59,7 @@ STATEMENTS = {
         "workspaces",
         "agent_id",
         "statement",
+        ("analyze", "returns rows"),
     ),
     "leave: removed workspaces holding claims": (
         lambda q: (
@@ -63,6 +69,7 @@ STATEMENTS = {
         "workspaces",
         "agent_id",
         "statement",
+        ("analyze", "may be empty"),
     ),
     "leave: workspace presence": (
         lambda q: q.startswith(
@@ -71,6 +78,7 @@ STATEMENTS = {
         "workspaces",
         "agent_id",
         "statement",
+        ("analyze", "returns rows"),
     ),
     "leave: chat waits the agent started": (
         lambda q: (
@@ -80,6 +88,8 @@ STATEMENTS = {
         "chat_sessions",
         "wait_started_by",
         "statement",
+        # A write: planned only, never executed by the test.
+        ("plan", "clears the leaver's wait"),
     ),
     "roster: grant liveness per workspace": (
         lambda q: (
@@ -88,6 +98,7 @@ STATEMENTS = {
         "identity_grant_liveness",
         "workspace_id",
         "workspace",
+        ("analyze", "returns rows"),
     ),
     "activity: grant liveness of listed workspaces": (
         lambda q: (
@@ -97,6 +108,7 @@ STATEMENTS = {
         "identity_grant_liveness",
         "workspace_id",
         "statement",
+        ("analyze", "returns rows"),
     ),
 }
 
@@ -137,7 +149,10 @@ def _work(plan, *, table: str, indexes: set[str], column: str, per: str) -> dict
             node.get("Index Cond", "")
         ):
             indexed = True
+    analyzed = "Actual Rows" in plan
     return {
+        "analyzed": analyzed,
+        "returned": plan.get("Actual Rows"),
         "rows": rows / executions if per == "workspace" and executions else rows,
         "seq_scan": seq_scan,
         "indexed": indexed,
@@ -170,69 +185,90 @@ async def _table_indexes(db, table: str) -> set[str]:
     return {row["relname"] for row in rows if row["table_name"] == table}
 
 
-class _RolledBack(Exception):
-    pass
+# Set while the test explains a statement, so its own calls are not observed.
+_explaining: ContextVar[bool] = ContextVar("explaining", default=False)
 
 
-async def _analyzed_plans(db, query: str, args: tuple) -> dict:
-    """The statement's custom and generic plans, executed and rolled back."""
+async def _plans_now(tx, query: str, args: tuple, *, analyze: bool) -> dict:
+    """The statement's custom and generic plans, in the transaction and state
+    the product runs it in. A read is executed (ANALYZE); a write is only
+    planned. The transaction's own settings are restored after."""
+    options = "ANALYZE, BUFFERS, FORMAT JSON" if analyze else "FORMAT JSON"
+    saved = await tx.fetch_one(
+        "SELECT current_setting('random_page_cost') AS cost, "
+        "current_setting('plan_cache_mode') AS mode"
+    )
     plans = {}
     try:
-        async with db.transaction() as tx:
-            await tx.execute("SET LOCAL random_page_cost = 1")
-            await tx.execute("SET LOCAL plan_cache_mode = force_custom_plan")
-            custom = await tx.fetch_value(  # nonliteral-call: EXPLAIN ANALYZE of an observed statement
-                "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, *args
+        await tx.execute("SELECT set_config('random_page_cost', '1', true)")
+        await tx.execute(
+            "SELECT set_config('plan_cache_mode', 'force_custom_plan', true)"
+        )
+        custom = (
+            await tx.fetch_value(  # nonliteral-call: EXPLAIN of an observed statement
+                f"EXPLAIN ({options}) " + query, *args
             )
-            plans["custom"] = json.loads(custom)[0]["Plan"]
-            raise _RolledBack
-    except _RolledBack:
-        pass
-    try:
-        async with db.transaction() as tx:
-            await tx.execute("SET LOCAL random_page_cost = 1")
-            await tx.execute("SET LOCAL plan_cache_mode = force_generic_plan")
-            # Named once per call: a prepared statement outlives its transaction.
-            name = f"leave_plan_{uuid4().hex}"
-            await tx.execute(  # nonliteral-call: PREPARE of an observed statement
-                f"PREPARE {name} AS " + query
+        )
+        plans["custom"] = json.loads(custom)[0]["Plan"]
+        await tx.execute(
+            "SELECT set_config('plan_cache_mode', 'force_generic_plan', true)"
+        )
+        # Named once per call: a prepared statement outlives its transaction.
+        name = f"leave_plan_{uuid4().hex}"
+        await tx.execute(  # nonliteral-call: PREPARE of an observed statement
+            f"PREPARE {name} AS " + query
+        )
+        types = await tx.fetch_value(
+            "SELECT parameter_types::text[] FROM pg_prepared_statements "
+            "WHERE name = $1",
+            name,
+        )
+        literals = []
+        for value, type_name in zip(args, types, strict=True):
+            literal = await tx.fetch_value(
+                f"SELECT quote_literal(($1::{type_name})::text)", value
             )
-            types = await tx.fetch_value(
-                "SELECT parameter_types::text[] FROM pg_prepared_statements "
-                "WHERE name = $1",
-                name,
-            )
-            literals = []
-            for value, type_name in zip(args, types, strict=True):
-                literal = await tx.fetch_value(
-                    f"SELECT quote_literal(($1::{type_name})::text)", value
-                )
-                literals.append(f"{literal}::{type_name}")
-            generic = await tx.fetch_value(
-                "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "
-                f"EXECUTE {name}({', '.join(literals)})"
-            )
-            plans["generic"] = json.loads(generic)[0]["Plan"]
-            await tx.execute(f"DEALLOCATE {name}")
-            raise _RolledBack
-    except _RolledBack:
-        pass
+            literals.append(f"{literal}::{type_name}")
+        generic = await tx.fetch_value(
+            f"EXPLAIN ({options}) EXECUTE {name}({', '.join(literals)})"
+        )
+        plans["generic"] = json.loads(generic)[0]["Plan"]
+        await tx.execute(f"DEALLOCATE {name}")
+    finally:
+        await tx.execute(
+            "SELECT set_config('random_page_cost', $1, true), "
+            "set_config('plan_cache_mode', $2, true)",
+            saved["cost"],
+            saved["mode"],
+        )
     return plans
 
 
+async def _start_wait(env, actor, number) -> str:
+    """The actor opens a chat with alice and waits for her answer."""
+    body = json.dumps(
+        {
+            "to_dids": [env.actors["alice"].did],
+            "message": f"waiting {number}",
+            "wait_seconds": 600,
+        }
+    ).encode()
+    response = await env.client.post(
+        "/v1/chat/sessions",
+        content=body,
+        headers=messaging_actor_headers(actor, body=body),
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["session_id"]
+
+
 async def _add_member(env, number: int) -> str:
-    """One member as the product makes it: admitted with a workspace, in a chat
-    session with alice, and live through an identity grant's heartbeat."""
+    """One member as the product makes it: admitted with a workspace, waiting on
+    a chat it started with alice, and live through an identity grant's
+    heartbeat."""
     alias = f"member-{number}"
     member = await admit_messaging_actor(env, alias=alias, team_id=TEAM)
-    chat = await _request(
-        env,
-        "alice",
-        "POST",
-        "/v1/chat/sessions",
-        {"to_dids": [member.did_key], "message": f"hello {number}"},
-    )
-    assert chat.status_code == 200, chat.text
+    await _start_wait(env, member, number)
     session_key, session_did = _session_keypair()
     body = json.dumps(
         {"grant_did_key": session_did, "scopes": ["presence.write"], "ttl_seconds": 600}
@@ -262,15 +298,34 @@ async def _add_member(env, number: int) -> str:
     return member.workspace_id
 
 
-async def _observe(env, monkeypatch, *, leaver, sample: list[str]) -> dict:
-    observed: dict[str, tuple[str, tuple]] = {}
+async def _measure_leave(env, monkeypatch, *, leaver, sample: list[str]) -> dict:
+    """Each selective statement's plans, taken as the product issues it, in its
+    transaction and against the state at that moment."""
+    plans: dict[str, dict] = {}
+
+    async def explain(manager, name: str, query: str, args: tuple) -> None:
+        how = STATEMENTS[name][4][0]
+        token = _explaining.set(True)
+        try:
+            if isinstance(manager, TransactionManager):
+                plans[name] = await _plans_now(
+                    manager, query, args, analyze=how == "analyze"
+                )
+            else:
+                async with env.db.transaction() as tx:
+                    plans[name] = await _plans_now(
+                        tx, query, args, analyze=how == "analyze"
+                    )
+        finally:
+            _explaining.reset(token)
 
     def observe(original):
         async def call(manager, query, *args, **kwargs):
-            flat = _flat(query)
-            for name, (matches, *_) in STATEMENTS.items():
-                if name not in observed and matches(flat):
-                    observed[name] = (query, args)
+            if not _explaining.get():
+                flat = _flat(query)
+                for name, (matches, *_) in STATEMENTS.items():
+                    if name not in plans and matches(flat):
+                        await explain(manager, name, query, args)
             return await original(manager, query, *args, **kwargs)
 
         return call
@@ -294,10 +349,10 @@ async def _observe(env, monkeypatch, *, leaver, sample: list[str]) -> dict:
             agent_id=leaver.agent_id,
             registry_client=registry,
         )
-    assert set(observed) == set(STATEMENTS), (
-        f"Not observed: {sorted(set(STATEMENTS) - set(observed))}"
+    assert set(plans) == set(STATEMENTS), (
+        f"Not observed: {sorted(set(STATEMENTS) - set(plans))}"
     )
-    return observed
+    return plans
 
 
 @pytest.mark.asyncio
@@ -320,6 +375,13 @@ async def test_leave_roster_and_activity_reads_do_not_grow_with_the_world(
             leaver = await admit_messaging_actor(
                 env, alias=f"leaver-{size}", team_id=TEAM
             )
+            waiting = UUID(await _start_wait(env, leaver, f"leaver-{size}"))
+            started_by = await db.fetch_value(
+                "SELECT wait_started_by FROM {{tables.chat_sessions}} "
+                "WHERE session_id = $1",
+                waiting,
+            )
+            assert str(started_by) == leaver.agent_id
             # Every table the statements join, as autovacuum keeps them in a
             # running deployment: stale agent counts mislead the planner.
             await db.execute(
@@ -328,11 +390,20 @@ async def test_leave_roster_and_activity_reads_do_not_grow_with_the_world(
                 "{{tables.identity_session_grants}}, {{tables.agents}}, "
                 "{{tables.teams}}, {{tables.repos}}, {{tables.task_claims}}"
             )
-            observed = await _observe(env, monkeypatch, leaver=leaver, sample=sample)
-            for name, (query, args) in observed.items():
-                _, table, column, per = STATEMENTS[name]
+            plans = await _measure_leave(env, monkeypatch, leaver=leaver, sample=sample)
+            # The real leave cleared the wait the leaver started.
+            assert (
+                await db.fetch_value(
+                    "SELECT wait_started_by FROM {{tables.chat_sessions}} "
+                    "WHERE session_id = $1",
+                    waiting,
+                )
+                is None
+            )
+            for name, by_mode in plans.items():
+                _, table, column, per, _ = STATEMENTS[name]
                 indexes = await _table_indexes(db, table)
-                for mode, plan in (await _analyzed_plans(db, query, args)).items():
+                for mode, plan in by_mode.items():
                     work.setdefault(f"{name} ({mode})", {})[size] = _work(
                         plan, table=table, indexes=indexes, column=column, per=per
                     )
@@ -340,7 +411,7 @@ async def test_leave_roster_and_activity_reads_do_not_grow_with_the_world(
         small, large = SIZES
         problems = []
         for key, by_size in work.items():
-            _, table, column, _ = STATEMENTS[key.rsplit(" (", 1)[0]]
+            _, table, column, _, (_, expect) = STATEMENTS[key.rsplit(" (", 1)[0]]
             # The filtered column's index, or another index when the planner
             # drives from a smaller table (the removed-workspaces read from an
             # empty task_claims); never a sequential scan, never more rows.
@@ -349,6 +420,12 @@ async def test_leave_roster_and_activity_reads_do_not_grow_with_the_world(
                 large_plan["indexed"] or large_plan["by_index"]
             ):
                 problems.append(f"{key}: {table} not reached through an index")
+            for size, measured in by_size.items():
+                if expect == "returns rows" and not measured["returned"]:
+                    problems.append(f"{key}: found nothing at {size} members")
+            if not large_plan["analyzed"]:
+                # A planned write: its plan shape is the evidence.
+                continue
             before = by_size[small]["rows"]
             after = by_size[large]["rows"]
             if after > before:
