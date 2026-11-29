@@ -118,7 +118,10 @@ agent signs for it (spec §13).
 - **Its instruction:** that signed-in person's act of adding this exact
   machine, in their own session. They see the machine's did:aw and key
   fingerprint and approve them. The request file arrives through that
-  session.
+  session. Before approving, the person reads the machine's key fingerprint on
+  that machine's own terminal, and compares it with what the session shows. A
+  fingerprint that reached them in the same message as the request file is not
+  a check.
 - **Its subject:** a did:aw whose own device key signed the request. Custody
   never holds or generates the machine's key.
 - **Its checks:** step 4's checks, in full, before signing. Step 6's readback
