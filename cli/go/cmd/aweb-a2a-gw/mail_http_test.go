@@ -92,7 +92,10 @@ func newMailHTTPFixture(t *testing.T, options mailHTTPOptions) *mailHTTPFixture 
 	f.targetKey, f.targetDID, f.targetStable = targetKey, targetDID, targetStable
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		write := func(value any) {
-			if err := json.NewEncoder(w).Encode(value); err != nil {
+			// A response to a client that has left, such as a poll the bridge
+			// cancels at shutdown, is not a provider fault: a failed connection
+			// write cancels the request context.
+			if err := json.NewEncoder(w).Encode(value); err != nil && r.Context().Err() == nil {
 				t.Error(err)
 			}
 		}
