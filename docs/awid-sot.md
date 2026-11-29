@@ -1234,8 +1234,11 @@ carries `null` and does not renew freshness. If the consumer already has the
 head and no handle has been appended, the same feed read returns a signed
 range with `after` equal to `cut` and an empty handle list. That response can
 renew freshness at the unchanged point. A verifier uses the original signed
-observation time only after it has applied the complete prefix through that
-point. Caches and relays preserve that time.
+observation time only after it has applied the complete range required through
+that point. For a cold consumer, the
+[admission floor](aweb-sot.md#local-membership-evidence-for-standing) sets the
+earliest cut from which statements can be used and the start of the required
+range. Caches and relays preserve the observation time.
 
 For new ordinary effects, the qualified current time must be at or after the
 observation and before both the statement's expiry and the observation plus

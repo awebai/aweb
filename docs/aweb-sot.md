@@ -207,6 +207,51 @@ member connects. Hosted or self-hosted operators may orchestrate the same
 public AWID and connect primitives, but the aweb server does not receive a
 namespace/team controller private key or gain certificate-signing authority.
 
+#### Local membership evidence for standing
+
+A standing consumer keeps positive rows for the teams it serves. A new member
+establishes a row through the existing live `/v1/connect` check. A replacement
+credential goes through that same check. The row binds the selected registry,
+team and verified team key to the exact checked credential. A public record
+change does not notify the service or trigger a reload. There is no timer over
+teams or members.
+
+The [revocation feed](awid-sot.md#registry-revocation-feed) carries opaque
+handles. When a verified statement matches an existing positive row, the
+consumer can associate the statement's handle with it. Applying a matching
+deny retires that credential's local eligibility. Retain the deny even when its
+row or statement has never been seen. A later positive row cannot override a
+retained deny. The replacement has its own credential and handle.
+
+After a gap, retain the verified applied prefix and the denies that can still
+defeat a live statement. Replay the signed missing ranges through a fresh
+complete head before accepting new ordinary effects. The work for one observed
+head is at most its position minus the retained prefix position in handles,
+read in bounded pages.
+
+Without a verified prefix and deny state, establish an admission floor. Use
+the cut of an independently verified fresh complete head observation if one
+is available. The range read pages from a supplied position and has no
+separate head lookup. Otherwise, a verified unexpired statement from the
+selected issuer supplies a starting cut. Fetch and apply the complete signed
+suffix after that cut through a fresh head in the background. Refuse while
+the floor or suffix is unverified. Keep the floor with the applied cut and
+deny state. A statement below the floor refuses and the member can renew it.
+Do not move a verified applied position backward or clear an applicable deny.
+
+Issuance attests a credential live at its cut. Any later termination
+advances the feed strictly past that cut, so the verified suffix covers
+every deny for a statement at or above the floor. A complete head at the
+floor needs no history. Starting from a statement reads at most the
+invalidations since its observation, bounded in age by its 30-minute
+lifetime when selected. If the required range is unavailable, refuse.
+Recovery reads no positive rosters.
+
+On the next ordinary request, verify the retained positive row locally against
+the exact statement and the recovered feed. A missing or unusable row refuses.
+The member can establish it through live connect. Applying a deny preserves
+message history and the ownership of runtime projections.
+
 ### Alias vs Address
 
 An **alias** is the routing name for a local identity:
