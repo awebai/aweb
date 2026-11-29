@@ -279,6 +279,7 @@ async def test_leave_roster_and_activity_reads_do_not_grow_with_the_world(
     async with privacy_stack(shared_test_pool, monkeypatch) as env:
         db = env.db
         work: dict[str, dict] = {}
+        sample: list[str] = []
         added = 0
         for size in SIZES:
             while added < size:
@@ -291,14 +292,17 @@ async def test_leave_roster_and_activity_reads_do_not_grow_with_the_world(
                 "ANALYZE {{tables.workspaces}}, {{tables.chat_sessions}}, "
                 "{{tables.identity_grant_liveness}}"
             )
-            rows = await db.fetch_all(
-                "SELECT workspace_id FROM {{tables.workspaces}} "
-                "WHERE team_id = $1 AND deleted_at IS NULL "
-                "ORDER BY workspace_id LIMIT $2",
-                TEAM,
-                SAMPLE,
-            )
-            sample = [str(row["workspace_id"]) for row in rows]
+            if not sample:
+                # The same workspaces at both sizes, so the activity read
+                # returns the same rows and only the world around them grows.
+                rows = await db.fetch_all(
+                    "SELECT workspace_id FROM {{tables.workspaces}} "
+                    "WHERE team_id = $1 AND deleted_at IS NULL "
+                    "ORDER BY workspace_id LIMIT $2",
+                    TEAM,
+                    SAMPLE,
+                )
+                sample = [str(row["workspace_id"]) for row in rows]
             observed = await _observe(env, monkeypatch, leaver=leaver, sample=sample)
             for name, (query, args) in observed.items():
                 _, table, column = STATEMENTS[name]
