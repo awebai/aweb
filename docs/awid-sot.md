@@ -1230,6 +1230,21 @@ inclusive `cut` and ordered `handles`. Each handle advances one position, so
 there are exactly `cut - after` handles. The range also carries `issuer` and
 `observed_at`. These fields and `signature` are the whole response object.
 
+For the commit rule, a credential's standing ends when any fact it relies
+on ends. This includes its membership and the identity evidence bound to it
+at live connect. Revoking the identity or any ancestor in its verified chain,
+replacing the identity's bound key, or reassigning its bound address ends the
+affected credentials' standing. The registry uses indexed bindings from the
+subject identity and its affected descendants to find those credentials.
+A change reads the affected bindings and appends their handles, without
+scanning unrelated team rosters or members.
+
+A server can reuse the key, address, chain and nearest human verified at
+live connect for ordinary admission while that exact credential has
+standing, provided the selected registry commits changes to those
+dependencies with the corresponding invalidations. An independently
+committed dependency requires separate evidence of current authority.
+
 The registry uses one Ed25519 key for member standing and its feed. The
 verifier reads the current public key from the registry origin selected for
 the team certificate's domain, over the authenticated channel it trusts for
