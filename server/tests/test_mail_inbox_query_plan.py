@@ -31,6 +31,8 @@ READER_MAIL = 12
 # Threads outside the reader's scope whose literal participant is still the
 # reader's older key; their mail is addressed to that key.
 OUTSIDE_THREADS = (20, 200)
+# The reader's own recorded threads, each keeping its key as thread evidence.
+RECORDED_THREADS = (20, 200)
 
 
 def _nodes(plan):
@@ -347,5 +349,56 @@ async def test_thread_keys_read_only_their_recorded_threads(mail_server, monkeyp
         f"{key} scans {by[few][0]} -> {by[many][0]} messages rows\n{by[many][1]}"
         for key, by in sorted(scanned.items())
         if by[many][0] - by[few][0] >= (many - few) // 2
+    ]
+    assert not problems, "\n".join(problems)
+
+
+@pytest.mark.asyncio
+async def test_exact_message_read_stays_one_probe_as_recorded_threads_grow(
+    mail_server, monkeypatch
+):
+    env, db = mail_server, mail_server.db
+    # The message is addressed to the reader's key in its own recorded thread,
+    # so the exact read must still attribute it through that thread's key.
+    _, [incoming], _ = await seed_thread(env, "mail")
+    await apply(db)
+    headers = _signed_identity_headers(
+        env.pilot_key, env.pilot_did, env.pilot_stable, b""
+    )
+    path = f"/v1/messages/inbox?message_id={incoming}"
+    measured = {}
+    recorded = 1
+    for target in RECORDED_THREADS:
+        while recorded < target:
+            await seed_thread(env, "mail")
+            recorded += 1
+        # Normalize the new threads to the reader, as the first one was.
+        await apply(db)
+        assert (
+            await db.fetch_value(
+                "SELECT count(*) FROM {{tables.conversation_participants}}"
+                " WHERE did = $1 AND current_did_key = $2",
+                env.pilot_stable,
+                env.pilot_did,
+            )
+            == target
+        )
+        await db.execute("ANALYZE {{tables.messages}}")
+        await db.execute("ANALYZE {{tables.conversation_participants}}")
+        calls = []
+        with monkeypatch.context() as observe:
+            _record(observe, db, calls)
+            response = await env.client.get(path, headers=headers)
+        assert response.status_code == 200, response.text
+        assert [m["message_id"] for m in response.json()["messages"]] == [str(incoming)]
+        [(query, args)] = calls
+        for mode, plan in (await _plans(db, query, args)).items():
+            measured.setdefault(mode, {})[target] = (_buffers(plan), _outline(plan))
+
+    few, many = RECORDED_THREADS
+    problems = [
+        f"{mode} buffers {by[few][0]} -> {by[many][0]}\n{by[many][1]}"
+        for mode, by in sorted(measured.items())
+        if by[many][0] - by[few][0] >= many - few
     ]
     assert not problems, "\n".join(problems)
