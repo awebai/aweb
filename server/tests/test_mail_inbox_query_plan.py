@@ -54,33 +54,45 @@ def _buffers(plan):
     return plan.get("Shared Hit Blocks", 0) + plan.get("Shared Read Blocks", 0)
 
 
-def _conversation_id_sql(number):
-    return f"md5($1::text || ({number})::text)::uuid"
+def _conversation_id_sql(tag):
+    return f"md5({tag}::text || (n / 3)::text)::uuid"
+
+
+def _recipient_sql(recipient, tag):
+    return f"COALESCE({recipient}::text, 'did:aw:other-' || {tag}::text || (n / 3))"
+
+
+def _sender_sql(sender):
+    return f"COALESCE({sender}::text, 'did:aw:sender-' || ((n / 3) % 997))"
 
 
 async def _seed_thread_mail(db, *, tag, first, count, recipient=None, sender=None):
     """Conversation mail, three messages per thread, as current sends store it.
 
     recipient and sender default to a distinct other agent per thread, so the
-    rows belong to other agents' mail.
+    rows belong to other agents' mail. Parameters: $1 tag, $2 recipient,
+    $3 sender, $4 and $5 the message numbers; the thread rows omit $2.
     """
-    conversation = _conversation_id_sql("n / 3")
-    recipient_sql = "COALESCE($2::text, 'did:aw:other-' || $1::text || (n / 3))"
-    sender_sql = "COALESCE($3::text, 'did:aw:sender-' || ((n / 3) % 997))"
+    conversation = _conversation_id_sql("$1")
+    recipient_sql = _recipient_sql("$2", "$1")
+    sender_sql = _sender_sql("$3")
+    series = "generate_series($4::integer, $5::integer) n"
     for start in range(first, first + count, CHUNK):
         end = min(start + CHUNK, first + count) - 1
         span = (tag, recipient, sender, start, end)
-        series = "generate_series($4::integer, $5::integer) n"
         # unreachable-state: 1M-row load model r3 seeded set-based; the product sends one message per request
         await db.execute(
             f"""
             INSERT INTO {{{{tables.conversations}}}}
                 (conversation_id, conversation_type, created_by_did)
-            SELECT DISTINCT {conversation}, 'mail', {sender_sql}
-            FROM {series}
+            SELECT DISTINCT {conversation}, 'mail', {_sender_sql("$2")}
+            FROM generate_series($3::integer, $4::integer) n
             ON CONFLICT DO NOTHING
             """,
-            *span,
+            tag,
+            sender,
+            start,
+            end,
         )
         # unreachable-state: participants of the seeded threads, as a current send records them
         await db.execute(
