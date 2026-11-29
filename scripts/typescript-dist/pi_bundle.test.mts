@@ -148,14 +148,25 @@ test("Pi's settled backoff sleeps leave no listener on the session signal", asyn
   });
   try {
     await eventually(() => session.streams.length === 1, "the bundle never opened the event stream");
-    // Each refused attempt backs off by at most 15 s; one-second steps keep
-    // advancing whichever sleep is pending.
-    for (let step = 0; session.streams.length < 8; step += 1) {
-      assert.ok(step < 200, `the bundle stopped retrying after ${session.streams.length} attempts`);
-      const seen = session.streams.length;
-      t.mock.timers.tick(1_000);
-      await pause(5);
-      if (session.streams.length > seen) await pause(5);
+    for (let attempt = 1; attempt < 8; attempt += 1) {
+      // While a refused attempt is in flight, its own listener is on the
+      // session signal. Finishing the attempt replaces it with the backoff
+      // sleep's listener, in one synchronous step. So the bundle is asleep once
+      // the listeners differ from those seen when the attempt arrived, at the
+      // same count. Only then does advancing the fake clock fire the sleep,
+      // however long the refused round trip took in real time.
+      const arrived = session.streams[attempt - 1].sessionAbortListeners;
+      await eventually(() => {
+        const now = session.sessionAbortListeners();
+        return now.length === arrived.length && now.some((listener) => !arrived.includes(listener));
+      }, `the bundle did not back off after attempt ${attempt}`, 10_000);
+      // A refused attempt backs off by at most 15 s.
+      t.mock.timers.tick(15_000);
+      await eventually(
+        () => session.streams.length === attempt + 1,
+        `the bundle did not retry after backing off from attempt ${attempt}`,
+        10_000,
+      );
     }
     const counts = session.streams.map((stream) => stream.sessionListeners);
     assert.ok(counts.every((count) => count > 0), `the session signal was not observed: ${counts}`);

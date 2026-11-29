@@ -61,6 +61,8 @@ export interface StreamRequest {
   closed: boolean;
   /** Listeners on the session AbortSignal when the request arrived. */
   sessionListeners: number;
+  /** Those listeners themselves, so a test can tell when the attempt's own listener is replaced. */
+  sessionAbortListeners: readonly unknown[];
 }
 
 export type StreamAnswer = (request: StreamRequest, incoming: IncomingMessage) => void;
@@ -116,6 +118,7 @@ export async function startPiSession(
       response,
       closed: false,
       sessionListeners: sessionSignal ? getEventListeners(sessionSignal, "abort").length : -1,
+      sessionAbortListeners: sessionSignal ? getEventListeners(sessionSignal, "abort") : [],
     };
     response.on("close", () => { request.closed = true; });
     streams.push(request);
@@ -181,7 +184,8 @@ export async function startPiSession(
     throw error;
   }
 
-  return { streams, statuses, logs, identityHome, close };
+  const sessionAbortListeners = (): readonly unknown[] => (sessionSignal ? getEventListeners(sessionSignal, "abort") : []);
+  return { streams, statuses, logs, identityHome, sessionAbortListeners, close };
 }
 
 /** The receive receipt's heartbeat time, written when the bundle reads stream bytes. */
