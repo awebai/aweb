@@ -8,7 +8,7 @@ fail() {
 }
 
 [ "$#" -eq 2 ] || fail "usage: check-landing.sh <repo-dir> <ref>"
-repo=$1
+repo=$(git -C "$1" rev-parse --show-toplevel) || fail "cannot resolve checkout root for $1"
 ref=$2
 tool_dir=$(CDPATH= cd -P "$(dirname "$0")" && pwd) || fail "cannot locate gate tooling"
 rules="$tool_dir/landing-patterns.txt"
@@ -30,7 +30,7 @@ citations=$(load_group citations)
 older_wording=$(load_group older-wording)
 removed_mechanisms=$(load_group removed-mechanisms)
 
-git -C "$repo" fetch -q origin || fail "cannot fetch origin in $repo"
+git -C "$repo" fetch -q --prune origin || fail "cannot fetch origin in $repo"
 commit=$(git -C "$repo" rev-parse --verify --end-of-options "$ref^{commit}") ||
     fail "cannot resolve $ref to a commit in $repo"
 

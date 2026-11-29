@@ -67,10 +67,10 @@ checkout whose proposed landing you are inspecting.
 
 Use this check for landings to aweb `one-organisation` and pilot `main`.
 Supply the proposed commit SHA or a ref that resolves to it. The checker
-fetches `origin`, resolves the ref to a commit and reports matching paths and
-line numbers from that commit's tree. It returns 0 with no matches, 1 when
-there are findings for landing review, and 2 when it cannot complete the
-check.
+finds the checkout root, fetches `origin` with pruning, and resolves the ref to
+a commit. It reports matching paths and line numbers from that commit's tree.
+Exit 0 means no matches, 1 means there are findings for landing review, and 2
+means the checker could not complete the scan.
 
 The three pattern groups live in [landing-patterns.txt](landing-patterns.txt).
 Change them through a reviewed tooling change.

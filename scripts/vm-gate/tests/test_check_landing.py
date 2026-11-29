@@ -48,9 +48,9 @@ class CheckLandingTests(unittest.TestCase):
             "landing check fixture",
         )
 
-    def check(self, ref="refs/remotes/origin/main"):
+    def check(self, ref="refs/remotes/origin/main", *, repo=None):
         return subprocess.run(
-            [str(CHECKER), str(self.repo), ref], capture_output=True, text=True
+            [str(CHECKER), str(repo or self.repo), ref], capture_output=True, text=True
         )
 
     def test_clean_ref_ignores_the_pattern_catalog(self):
@@ -93,6 +93,29 @@ class CheckLandingTests(unittest.TestCase):
         result = self.check("no-such-ref")
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("cannot resolve", result.stderr)
+
+    def test_a_subdirectory_checks_the_whole_checkout(self):
+        self.commit("docs/drift.md", "FOR " + "NOW\n")
+        subdirectory = self.repo / "unrelated directory"
+        subdirectory.mkdir()
+
+        result = self.check(repo=subdirectory)
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(":docs/drift.md:1:", result.stdout)
+
+    def test_deleted_remote_branch_is_an_error_after_a_successful_fetch(self):
+        ref = "refs/remotes/origin/candidate"
+        self.git("-C", str(self.origin), "branch", "candidate")
+        initial = self.check(ref)
+        self.assertEqual(initial.returncode, 0, initial.stdout + initial.stderr)
+        self.git("-C", str(self.origin), "branch", "-D", "candidate")
+
+        result = self.check(ref)
+
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn(f"cannot resolve {ref}", result.stderr)
+        self.assertNotIn("cannot fetch", result.stderr)
 
     def test_failed_fetch_does_not_scan_a_stale_remote_ref(self):
         self.origin.rename(self.origin.with_name("unavailable"))
