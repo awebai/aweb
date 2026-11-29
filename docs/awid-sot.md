@@ -1194,6 +1194,9 @@ from their respective owners.
 
 ### Registry revocation feed
 
+`GET /v1/revocation-feed?after=0` returns the signed range of up to 200 handles after the canonical decimal position, which defaults to `0`.
+`GET /v1/registry/signing-key` returns `{"did_key":"did:key:…"}` for the single Ed25519 key configured by `AWID_STANDING_SIGNING_KEY_FILE` (seed PEM) and one canonical HTTPS `AWID_PUBLIC_ORIGINS` issuer.
+
 Each registry publishes one public, signed, ordered feed. A position is a
 canonical decimal string in the range 0 through 9223372036854775807, without
 leading zeroes. `0` names the empty prefix. A handle is 16 cryptographically random bytes in

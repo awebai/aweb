@@ -2,17 +2,41 @@
 
 import base64
 import secrets
+from dataclasses import dataclass, field
 from datetime import timezone
+from pathlib import Path
 
+from awid.did import did_key_from_signing_key
 from awid.external_authority import canonical_registry_origin
 from awid.signature_wire import sign_bytes
-from awid.signing import canonical_json_bytes
+from awid.signing import canonical_json_bytes, load_signing_key_pem
 
 from awid_service.id_tree_clock import Clock, system_clock
 
 
 _MAX_POSITION = (1 << 63) - 1
 _RANGE_PURPOSE = b"aweb.revocation-feed/1\n"
+
+
+@dataclass(frozen=True)
+class StandingSigner:
+    issuer: str
+    seed: bytes = field(repr=False)
+    did_key: str
+
+
+def load_standing_signer(
+    key_file: str | None, public_origins: tuple[str, ...]
+) -> StandingSigner | None:
+    if not key_file:
+        return None
+    if len(public_origins) != 1:
+        raise ValueError("The standing signer requires one AWID_PUBLIC_ORIGINS issuer")
+    issuer = public_origins[0]
+    if not issuer.startswith("https://") or canonical_registry_origin(issuer) != issuer:
+        raise ValueError("The standing signer requires a canonical HTTPS issuer")
+    seed = load_signing_key_pem(Path(key_file).read_bytes())
+    return StandingSigner(issuer, seed, did_key_from_signing_key(seed))
 
 
 def new_handle() -> bytes:
@@ -63,7 +87,7 @@ async def read_signed_range(
         raise ValueError("Invalid after position")
     if type(limit) is not int or limit <= 0:
         raise ValueError("Feed range limit must be positive")
-    if canonical_registry_origin(issuer) != issuer:
+    if not issuer.startswith("https://") or canonical_registry_origin(issuer) != issuer:
         raise ValueError("Issuer must be a canonical registry origin")
 
     async with db.transaction() as tx:
