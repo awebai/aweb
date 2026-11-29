@@ -551,6 +551,22 @@ existing `awconfig` and `awid` record types are reused where they fit.
 
   The key is never replaced. A home holding the marker, with or without the
   intent or the key, is a recognised attempt, never a fresh home.
+- **A kill inside a write leaves only a recognised staging name.**
+  - Every top-level record is written by the shared atomic writer
+    (`internal/atomicfile`): the key, `create.json`, `identity.json` and
+    `id-chain.json`. The writer stages each one in a same-directory temporary
+    file named `.tmp.` followed by decimal digits (`os.CreateTemp`'s
+    `.tmp.*`). It then links or renames that file into place, and removes it
+    when done.
+  - A kill before that step, or between the link and the removal, leaves one
+    such file. The resolver accepts a top-level regular file whose whole name
+    matches `^\.tmp\.[0-9]+$`. It accepts nothing looser, and never a link
+    or a directory. Nothing reads these files.
+  - `create` removes them as its first step, before it reads or writes
+    anything else. A leftover from the exclusive key write can be a second
+    name for the key, and this removes it.
+  - A kill inside the key write is tested with a real process kill, beside
+    the between-step controls.
 - **Which check runs where.**
   - **The resolver** checks the selection and the home's own entries,
     before any network use:
@@ -571,10 +587,11 @@ existing `awconfig` and `awid` record types are reused where they fit.
     `child invite --subject-id` sets it from the registry's current mapping.
   - `awid.ReceiveIDChildRequest` refuses a request whose `id` or
     `subject_key` differs from a set `subject`, and binds nothing.
-  - `approve` rechecks the exact retained `{id, key}` tuple against the bound
-    request under the existing invitation lock. It then re-reads the selected
-    registry's current mapping for that DID, and refuses with nothing signed
-    if the key moved.
+  - `approve` fetches the selected registry's current mapping for that DID
+    before it takes the invitation lock. Under the lock, it rechecks the exact
+    retained `{id, key}` tuple against the bound request and against that
+    fetched evidence. It refuses with nothing signed if either differs. No
+    network request is made while the lock is held (`id-certificates.md`:1334-1343).
   - The field is absent on every invitation `aw` writes, so the released
     behaviour is unchanged. This is the one change to a shared type, and it
     is not wire.
