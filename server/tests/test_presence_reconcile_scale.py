@@ -5,10 +5,13 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from awid.db_config import build_database_config
 from awid.ratelimit import NoOpRateLimiter
+from pgdbm import AsyncDatabaseManager
 
+from aweb.db import DatabaseInfra
 from aweb.embedding import OutboxRecoveryOwnership
-from aweb.maintenance import run_native_maintenance
+from aweb.maintenance import NativeMaintenanceError, run_native_maintenance
 from messaging_actor_support import admit_messaging_actor, register_messaging_team
 from test_dashboard_privacy import privacy_stack
 
@@ -102,3 +105,81 @@ async def test_a_tick_does_not_start_a_walk_while_another_is_running(scale_app):
         assert second.presence is None
         assert not first.done()
     assert (await asyncio.wait_for(first, timeout=10)).presence is not None
+
+
+@pytest.mark.asyncio
+async def test_presence_maintenance_progresses_on_a_one_connection_pool(
+    scale_app, shared_test_database
+):
+    """A host may lend a pool of one connection; the stage still reconciles."""
+    env = scale_app
+    await _admit_idle_teams(env, 1, domain=f"presence-{uuid4().hex[:12]}.test")
+    pool = await AsyncDatabaseManager.create_shared_pool(
+        build_database_config(
+            connection_string=shared_test_database.config.get_dsn(),
+            min_connections=1,
+            max_connections=1,
+        )
+    )
+    try:
+        infra = DatabaseInfra()
+        await infra.initialize(shared_pool=pool, run_migrations=False)
+        result = await asyncio.wait_for(
+            run_native_maintenance(
+                db_infra=infra,
+                redis=env.redis,
+                registry_client=env.app.state.awid_registry_client,
+                on_mutation=None,
+            ),
+            timeout=10,
+        )
+        assert result.presence is not None
+    finally:
+        await pool.close()
+
+
+_PENDING_TEAM_SCANS = """
+    SELECT count(*) FROM pg_locks
+    WHERE NOT granted AND relation = '{{tables.teams}}'::regclass
+"""
+
+
+@pytest.mark.asyncio
+async def test_losing_the_stage_stops_the_old_sweep(scale_app):
+    """When the owner's connection is lost, its sweep stops; only the next owner walks."""
+    env = scale_app
+    await _admit_idle_teams(env, 1, domain=f"presence-{uuid4().hex[:12]}.test")
+    db = env.infra.get_manager("aweb")
+    interval = 0.5
+
+    async def tick():
+        return await run_native_maintenance(
+            db_infra=env.infra,
+            redis=env.redis,
+            registry_client=env.app.state.awid_registry_client,
+            on_mutation=None,
+            interval_seconds=interval,
+        )
+
+    async with db.transaction() as blocker:
+        await blocker.execute("LOCK TABLE {{tables.teams}} IN ACCESS EXCLUSIVE MODE")
+        first = asyncio.create_task(tick())
+        async with asyncio.timeout(5):
+            while await db.fetch_value(_PENDING_TEAM_SCANS) < 1:
+                await asyncio.sleep(0.05)
+        owner = await db.fetch_value(
+            """
+            SELECT pid FROM pg_locks
+            WHERE locktype = 'advisory' AND granted
+              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+            """
+        )
+        assert owner is not None
+        assert await db.fetch_value("SELECT pg_terminate_backend($1)", owner)
+        await asyncio.sleep(interval)
+        second = asyncio.create_task(tick())
+        await asyncio.sleep(interval)
+        assert await db.fetch_value(_PENDING_TEAM_SCANS) == 1
+    with pytest.raises(NativeMaintenanceError):
+        await asyncio.wait_for(first, timeout=10)
+    assert (await asyncio.wait_for(second, timeout=10)).presence is not None
