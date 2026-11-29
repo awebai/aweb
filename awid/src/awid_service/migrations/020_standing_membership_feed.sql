@@ -1,5 +1,6 @@
--- New standing membership versions have an opaque handle. Existing rows
--- have no standing version until issuance establishes one under its row lock.
+-- New credentials have an opaque handle. Rows without a handle are
+-- ineligible for standing, and issuance leaves them unchanged.
+-- A retained old-key credential can have an ended handle without a revoke.
 ALTER TABLE {{tables.team_certificates}}
     ADD COLUMN standing_handle BYTEA UNIQUE CHECK (octet_length(standing_handle) = 16),
     ADD COLUMN standing_handle_ended BOOLEAN NOT NULL DEFAULT FALSE;
