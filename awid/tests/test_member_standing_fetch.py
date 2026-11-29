@@ -120,6 +120,8 @@ async def test_only_exact_holder_acquires_statement(
     assert set(status.json()) == {"team_id", "team_did_key", "status", "revoked_at"}
 
     handle = await _standing_handle(env.db, cert["certificate_id"])
+    readings = iter([_OBSERVATION, _OBSERVATION + timedelta(seconds=5)])
+    env.app.state.id_tree_clock = lambda: next(readings)
     _assert_statement(
         await _fetch(env, cert, member), cert, feed_signing_config, handle, cut="1"
     )
@@ -199,7 +201,8 @@ async def test_unavailable_standing_keeps_successful_certificate_fetch(
     elif unavailable == "head":
         await env.db.execute("DELETE FROM {{tables.standing_feed_head}}")
     else:
-        readings = iter([_OBSERVATION, _OBSERVATION + timedelta(minutes=30)])
+        deadline = _OBSERVATION.replace(microsecond=0) + timedelta(minutes=30)
+        readings = iter([_OBSERVATION, deadline])
         env.app.state.id_tree_clock = lambda: next(readings)
 
     response = await _fetch(env, cert, member)
