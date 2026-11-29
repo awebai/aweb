@@ -63,6 +63,8 @@ func run() int {
 		},
 	})
 
+	root.AddCommand(newWhoCmd())
+
 	if err := root.Execute(); err != nil {
 		if errors.Is(err, errVersionOutput) {
 			fmt.Fprintln(root.ErrOrStderr(), err)
