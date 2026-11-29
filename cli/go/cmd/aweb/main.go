@@ -1,0 +1,105 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/spf13/cobra"
+)
+
+// Build stamps are empty when the build did not supply them.
+var (
+	version    string
+	commit     string
+	commitRepo string
+	date       string
+)
+
+type versionAnswer struct {
+	Version    string `json:"version"`
+	Commit     string `json:"commit"`
+	CommitRepo string `json:"commit_repo"`
+	Built      string `json:"built"`
+}
+
+var errVersionOutput = errors.New("write version output")
+
+func main() {
+	os.Exit(run())
+}
+
+func run() int {
+	var jsonOutput bool
+	root := &cobra.Command{
+		Use:           "aweb",
+		Short:         "aweb CLI for the standing service",
+		SilenceErrors: true,
+		SilenceUsage:  true,
+	}
+	root.PersistentFlags().BoolVar(&jsonOutput, "json", false, "Output as JSON")
+	root.PersistentFlags().String("identity-home", "", "Use this absolute identity directory for commands that select an identity")
+	root.AddCommand(&cobra.Command{
+		Use:   "version",
+		Short: "Print version information",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			// Probe the binary before loading identity state or contacting a service.
+			var err error
+			if jsonOutput {
+				// The full v1 implementation will add integration_contract.
+				err = json.NewEncoder(cmd.OutOrStdout()).Encode(versionAnswer{
+					Version: version, Commit: commit, CommitRepo: commitRepo, Built: date,
+				})
+			} else {
+				_, err = fmt.Fprint(cmd.OutOrStdout(), versionReport())
+			}
+			if err != nil {
+				return fmt.Errorf("%w: %w", errVersionOutput, err)
+			}
+			return nil
+		},
+	})
+
+	if err := root.Execute(); err != nil {
+		if errors.Is(err, errVersionOutput) {
+			fmt.Fprintln(root.ErrOrStderr(), err)
+			return 1
+		}
+		if jsonOutput {
+			if err := json.NewEncoder(root.OutOrStdout()).Encode(map[string]map[string]string{
+				"error": {"code": "error", "message": err.Error()},
+			}); err != nil {
+				fmt.Fprintln(root.ErrOrStderr(), err)
+				return 1
+			}
+		} else {
+			fmt.Fprintln(root.ErrOrStderr(), err)
+		}
+		return 2
+	}
+	return 0
+}
+
+// The human-readable report names the repository where a build's commit resolves.
+func versionReport() string {
+	var report strings.Builder
+	displayVersion := version
+	if displayVersion == "" {
+		displayVersion = "dev"
+	}
+	fmt.Fprintf(&report, "aweb %s\n", displayVersion)
+	if commit != "" {
+		fmt.Fprintf(&report, "  commit: %s", commit)
+		if commitRepo != "" {
+			fmt.Fprintf(&report, " (%s)", commitRepo)
+		}
+		fmt.Fprintln(&report)
+	}
+	if date != "" {
+		fmt.Fprintf(&report, "  built:  %s\n", date)
+	}
+	return report.String()
+}
