@@ -118,6 +118,12 @@ async def test_live_connect_binds_the_row_and_an_ordinary_replacement_clears_it(
                 "standing_issuer": await reader.registry_audience("example.test"),
             }
 
+            await writer.revoke_team_certificate(
+                "example.test",
+                name,
+                team_controller_signing_key=env.team_sk,
+                certificate_id=cert["certificate_id"],
+            )
             replacement, replacement_header = await _register(
                 env, writer, name, team_id, did_key
             )

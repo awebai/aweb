@@ -850,7 +850,6 @@ async def connect_agent(
 # ---------------------------------------------------------------------------
 
 
-@router.post("/connect", response_model=ConnectResponse)
 async def _selected_registry_origin(request: Request, team_id: str) -> str | None:
     """The registry selected for the team's domain during this live connect.
 
@@ -871,6 +870,7 @@ async def _selected_registry_origin(request: Request, team_id: str) -> str | Non
         return None
 
 
+@router.post("/connect", response_model=ConnectResponse)
 async def connect_endpoint(
     request: Request, payload: ConnectRequest, db=Depends(get_db)
 ) -> ConnectResponse | JSONResponse:
