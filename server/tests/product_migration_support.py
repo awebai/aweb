@@ -27,13 +27,20 @@ class StagedAwebUpgrade:
 
 
 @asynccontextmanager
-async def stage_aweb_upgrade(shared_pool, staged: Path, target: str):
+async def stage_aweb_upgrade(
+    shared_pool, staged: Path, target: str, *, ahead: tuple[str, ...] = ()
+):
+    """Apply every migration before target, plus the named later ones.
+
+    A test that drives today's writers on the staged schema names, in ahead,
+    the later migrations those writers' columns come from.
+    """
     infra = DatabaseInfra()
     await infra.initialize(shared_pool=shared_pool, run_migrations=False)
     try:
         staged.mkdir()
         for migration in sorted(MIGRATIONS.glob("*.sql")):
-            if migration.name < target:
+            if migration.name < target or migration.name in ahead:
                 copyfile(migration, staged / migration.name)
         manager = AsyncMigrationManager(
             infra.get_manager(), migrations_path=str(staged), module_name="aweb-aweb"
