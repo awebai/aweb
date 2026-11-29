@@ -1192,6 +1192,27 @@ to the certificate, membership, identity, address, or grants. The statement
 attests membership only. Authority-creating acts still get a live decision
 from their respective owners.
 
+#### Acquiring the statement
+
+The member obtains and renews its statement at the existing signed
+`GET /v1/namespaces/{domain}/teams/{name}/certificates/{certificate_id}`.
+Only that exact certificate's member key can authenticate the fetch. A
+successful fetch includes the optional `standing` member containing the
+signed object above when the registry can attest the exact current
+credential. Omit it when the credential is ineligible or issuance is
+unavailable. The existing certificate fields and fetch refusals still
+apply. A response carrying `standing` uses `Cache-Control: no-store`.
+The anonymous certificate status response keeps its four fields.
+
+The member uses its selected registry and verifies the statement's binding
+to its certificate and key. Without a usable statement it has no ordinary
+standing to present. After acquisition it asks again only when its statement
+nears expiry or a server refuses it. This read does not run per request.
+
+At steady state the registry's renewal load is approximately the number
+of active members divided by the statement lifetime. Issuing on this read
+costs one bounded, indexed lookup and one signature regardless of team size.
+
 ### Registry revocation feed
 
 `GET /v1/revocation-feed?after=0` returns the signed range of up to 200 handles after the canonical decimal position, which defaults to `0`.
