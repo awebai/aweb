@@ -110,6 +110,7 @@ async def privacy_stack(
     workspace_counts=None,
     registry_rate_limiter=None,
     run_migrations=True,
+    member_admission=None,
 ):
     """The real apps behind one HTTP server; tls is (host, Certificates covering
     host) to serve over TLS, so the server's public origin is https."""
@@ -159,6 +160,7 @@ async def privacy_stack(
                 host_runs_outbox_recovery=outbox_recovery
                 is OutboxRecoveryOwnership.HOST,
                 proxy_verification=proxy_verification,
+                member_admission=member_admission,
             )
             # Externally provisioned resources, exactly as an embedding host
             # supplies them; lifecycle startup would create different ones.
@@ -196,14 +198,19 @@ async def privacy_stack(
             for alias in aliases:
                 sk, _, did = _make_keypair()
                 agent_id, workspace_id = uuid4(), uuid4()
+                # Already-admitted members: each row holds the certificate
+                # below as accepted, so their requests are not admissions.
                 await manager.execute(
                     "INSERT INTO {{tables.agents}} "
-                    "(agent_id, team_id, did_key, alias, identity_scope, inbound_mode) "
-                    "VALUES ($1, $2, $3, $4, 'local', 'open')",
+                    "(agent_id, team_id, did_key, alias, identity_scope, inbound_mode, "
+                    "certificate_id, accepted_team_did_key) "
+                    "VALUES ($1, $2, $3, $4, 'local', 'open', $5, $6)",
                     agent_id,
                     TEAM,
                     did,
                     alias,
+                    f"privacy-{alias}",
+                    team_did,
                 )
                 extras = (workspace_counts or {}).get(alias, 1) - 1
                 workspace_ids = [workspace_id, *(uuid4() for _ in range(extras))]

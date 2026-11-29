@@ -13,10 +13,15 @@ from __future__ import annotations
 import logging
 import time
 from enum import StrEnum
+from types import MappingProxyType
 from typing import NoReturn
 
 from awid.id_certificates import status_cache_mode
-from awid.identity_observation import IdentityKind, IdentityKindObservation
+from awid.identity_observation import (
+    IdentityKind,
+    IdentityKindObservation,
+    unverified_kind,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -104,3 +109,14 @@ def _refuse(status_code: int, code: str, team_id: str, reason: str) -> NoReturn:
         "Member admission refused: team=%s code=%s reason=%s", team_id, code, reason
     )
     raise MemberChainRefusal(status_code, code)
+
+
+def unavailable_observation(did_key: str, did_aw: str) -> IdentityKindObservation:
+    """The verifier's result when its evidence could not be obtained."""
+    return IdentityKindObservation(
+        did_key,
+        did_aw or "",
+        MappingProxyType(unverified_kind("evidence_unavailable")),
+        None,
+        time.monotonic(),
+    )

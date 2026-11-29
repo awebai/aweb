@@ -38,6 +38,7 @@ from .federation.errors import authority_error_body
 from .install_admins import install_admin_setup_message
 from .internal_auth import ProxyVerificationConfig
 from .mcp.server import NormalizeMountedMCPPathMiddleware
+from .member_admission import MemberAdmission
 from .messaging.chat_policy import HumanChatRefused
 from .outbox_recovery import OutboxRecoveryStarter
 from .request_compression import RequestDecompressionFastAPI
@@ -340,6 +341,7 @@ def create_app(
     domain_verifier: DomainVerifier | None = None,
     host_runs_outbox_recovery: bool = False,
     proxy_verification: ProxyVerificationConfig | None = None,
+    member_admission: MemberAdmission | None = None,
 ) -> FastAPI:
     """Create the aweb coordination FastAPI application.
 
@@ -357,6 +359,11 @@ def create_app(
         domain_verifier: The `_awid` DNS lookup the AWID registry client uses
                         for namespace authority (library mode only), such as
                         a host's in-process AWID's own; real DNS otherwise.
+        member_admission: Which member writes need a verified creator chain
+                        (aweb.member_admission). Library mode, the hosted
+                        construction, always requires it, for every team.
+                        Standalone mode defaults to IMPLICIT_LOCAL: chainless
+                        members only in the reserved namespace local.
         host_runs_outbox_recovery: The host runs aweb.outbox_recovery's
                         recover_outboxes on its own scheduler. Otherwise an app
                         that receives no lifespan (a mount) starts the recovery
@@ -402,6 +409,19 @@ def create_app(
         )
 
     library_mode = db_infra is not None
+    if member_admission is None:
+        member_admission = (
+            MemberAdmission.CREATOR_CHAIN
+            if library_mode
+            else MemberAdmission.IMPLICIT_LOCAL
+        )
+    if type(member_admission) is not MemberAdmission:
+        raise ValueError("member_admission must be a MemberAdmission")
+    if library_mode and member_admission is not MemberAdmission.CREATOR_CHAIN:
+        raise ValueError(
+            "library mode always requires a verified member chain; "
+            "implicit local onboarding is standalone only"
+        )
     if awid_transport is not None and not library_mode:
         raise ValueError("awid_transport is available in library mode only")
     if domain_verifier is not None and not library_mode:
@@ -434,6 +454,8 @@ def create_app(
         title="aweb coordination core", version="0.1.0", lifespan=lifespan
     )
     proxy_configuration.install(app)
+    app.state.member_admission = member_admission
+    logger.info("Member admission policy: %s", member_admission.value)
     app.state.attachment_backend = attachment_backend
     # DNS names the namespace controller whose act may move a pinned team key
     # (aweb.team_key_pins); an embedding host may replace the resolver.

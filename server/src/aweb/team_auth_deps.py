@@ -16,6 +16,7 @@ from typing import Any, NamedTuple
 
 from awid.dns_auth import enforce_timestamp_skew, parse_didkey_auth, require_timestamp
 from awid.id_certificates import IDCertificateError, verify_id_chain
+from awid.identity_observation import IdentityKindObservation
 from awid.signing import verify_did_key_signature
 from awid.team_certificate import (
     TeamCertificateError,
@@ -48,6 +49,12 @@ from aweb.identity_binding import (
     verify_identity_binding,
 )
 from aweb.identity_scope import normalize_identity_scope
+from aweb.member_admission import (
+    MemberAdmission,
+    MemberChainRefusal,
+    require_member_chain,
+    unavailable_observation,
+)
 from aweb.member_team_key import (
     CURRENT_MEMBERSHIP_REQUIRED_DETAIL,
     CertificateStanding,
@@ -378,6 +385,33 @@ def _changes_certificate(
     )
 
 
+def _member_admission(
+    request: Request | None, admission: MemberAdmission | None
+) -> MemberAdmission:
+    if admission is not None:
+        return admission
+    if request is None:
+        return MemberAdmission.CREATOR_CHAIN
+    return getattr(request.app.state, "member_admission", MemberAdmission.CREATOR_CHAIN)
+
+
+def _member_chain_observation(
+    request: Request | None,
+    cert_info: dict,
+    fallback,
+    did_key: str,
+    did_aw: str,
+) -> IdentityKindObservation | None:
+    """The verifier's latest result for this request's subject."""
+    if fallback is not None:
+        return unavailable_observation(did_key, did_aw)
+    if request is not None:
+        observed = getattr(request.state, "member_chain_observation", None)
+        if observed is not None:
+            return observed
+    return cert_info.get("member_chain_observation")
+
+
 async def resolve_team_identity(
     db: AsyncDatabaseManager,
     cert_info: dict,
@@ -395,6 +429,7 @@ async def resolve_team_membership(
     request: Request | None = None,
     snapshot: TeamMemberSnapshot | None = None,
     before_write: Callable[[TeamMemberSnapshot], None] | None = None,
+    admission: MemberAdmission | None = None,
 ) -> ResolvedTeamMembership:
     """Resolve a TeamIdentity and member snapshot from verified certificate info.
 
@@ -407,6 +442,9 @@ async def resolve_team_membership(
         snapshot: Native member snapshot for this credential in the same ASGI request.
             When supplied, pass a database manager outside any transaction.
         before_write: Host policy check on the UPDATE reread, without I/O.
+        admission: The member-admission policy. Omitted, it is the serving
+            app's construction-fixed policy, or CREATOR_CHAIN with no request.
+            Accepting a changed certificate or team key requires it.
 
     Returns:
         The accepted identity and the native snapshot it used.
@@ -415,6 +453,7 @@ async def resolve_team_membership(
         CurrentMembershipRequired: If the native member is absent, deleted,
             inactive, or the certificate's verified team key is no longer current.
     """
+    admission = _member_admission(request, admission)
     credential = _snapshot_credential(cert_info)
     identity_evidence = cert_info.get(
         "_identity_evidence", IdentityEvidencePolicy.ENFORCE
@@ -580,6 +619,17 @@ async def resolve_team_membership(
                 binding.fresh_observation or update_certificate
             ):
                 before_write(snapshot)
+            if update_certificate:
+                # After the locked reread, the last wait before this write.
+                require_member_chain(
+                    admission,
+                    _member_chain_observation(
+                        request, cert_info, fallback, did_key, binding.did_aw
+                    ),
+                    team_id=team_id,
+                    did_key=did_key,
+                    did_aw=binding.did_aw,
+                )
             await refresh_projection_binding(
                 tx, agent_id=row["agent_id"], did_key=did_key, binding=binding
             )
@@ -595,6 +645,15 @@ async def resolve_team_membership(
                 assert row is not None  # The UPDATE lock still holds the row.
                 snapshot = replace(snapshot, member=row)
 
+    if binding_refusal is not None and changed:
+        # Fallback evidence never accepts a changed certificate or team key.
+        require_member_chain(
+            admission,
+            unavailable_observation(did_key, binding_did_aw),
+            team_id=team_id,
+            did_key=did_key,
+            did_aw=binding_did_aw,
+        )
     did_aw, address = binding.did_aw, binding.address
     address_resolution = AddressResolution()
     if binding_refusal is not None:
@@ -775,6 +834,11 @@ async def verify_request_certificate(
         await authenticate_id_chain(request, binding)
     cert_info["_identity_evidence"] = identity_evidence
     cert_info["identity_kind"] = getattr(request.state, "identity_kind", None)
+    cert_info["member_chain_observation"] = (
+        unavailable_observation(did_key, cert_info.get("member_did_aw") or "")
+        if cert_info.get("_identity_evidence_fallback") is not None
+        else getattr(request.state, "member_chain_observation", None)
+    )
     cert_info["identity_binding"] = binding
     cert_info["identity_binding_fresh"] = binding.fresh_observation
     cert_info["verified_member_did_aw"] = binding.did_aw
@@ -921,6 +985,8 @@ async def resolve_team_identity_with_grant_scope(
     aweb_db = _aweb_db(db)
     try:
         return await resolve_team_identity(aweb_db, cert_info, request=request)
+    except MemberChainRefusal as e:
+        raise HTTPException(status_code=e.status_code, detail=e.code) from e
     except CurrentMembershipRequired as e:
         logger.warning("Native membership refusal: %s", e)
         if membership_refusal_detail is not None:

@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import pytest
+import pytest_asyncio
 from aweb.api import _build_awid_registry_client, create_app
 from aweb.member_admission import MemberAdmission
 from aweb.routes.connect import connect_agent
@@ -32,6 +33,7 @@ from test_connect_http import (
     _signed_request,
 )
 from test_dashboard_privacy import privacy_app as privacy_app
+from test_dashboard_privacy import privacy_stack
 from test_id_chain_request_auth import (
     ALICE,
     ROOT,
@@ -40,6 +42,18 @@ from test_id_chain_request_auth import (
 )
 
 __all__ = ["privacy_app"]
+
+
+@pytest_asyncio.fixture
+async def hosted_app(shared_test_pool, monkeypatch):
+    """The real stack under the hosted service's policy."""
+    async with privacy_stack(
+        shared_test_pool,
+        monkeypatch,
+        member_admission=MemberAdmission.CREATOR_CHAIN,
+    ) as env:
+        yield env
+
 
 BODY = json.dumps(
     {"hostname": "Mac.local", "workspace_path": "/tmp/repo", "role": "developer"}
@@ -154,7 +168,8 @@ def test_the_construction_fixes_the_admission_policy():
 
 @pytest.mark.asyncio
 async def test_a_library_mode_service_requires_the_chain(privacy_app):
-    assert privacy_app.app.state.member_admission is MemberAdmission.CREATOR_CHAIN
+    library = create_app(db_infra=privacy_app.infra, redis=privacy_app.redis)
+    assert library.state.member_admission is MemberAdmission.CREATOR_CHAIN
     with pytest.raises(ValueError, match="library mode"):
         create_app(
             db_infra=privacy_app.infra,
@@ -165,12 +180,12 @@ async def test_a_library_mode_service_requires_the_chain(privacy_app):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("team_id", ["backend:acme.com", "default:local"])
-async def test_a_chainless_raw_client_is_not_admitted(privacy_app, team_id):
+async def test_a_hosted_service_admits_no_chainless_raw_client(hosted_app, team_id):
     team_id = team_id.replace(":", f"-{uuid4().hex[:8]}:", 1)
-    response = await raw_connect(privacy_app, team_id)
+    response = await raw_connect(hosted_app, team_id)
     assert response.status_code == 403, response.text
     assert response.json()["detail"] == "member_chain_required"
-    assert await member_rows(privacy_app, team_id) == {
+    assert await member_rows(hosted_app, team_id) == {
         "teams": 0,
         "agents": 0,
         "workspaces": 0,
@@ -179,18 +194,18 @@ async def test_a_chainless_raw_client_is_not_admitted(privacy_app, team_id):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("issuer", ["root", "person"])
-async def test_a_verified_agent_chain_is_admitted(privacy_app, monkeypatch, issuer):
+async def test_a_verified_agent_chain_is_admitted(hosted_app, monkeypatch, issuer):
     team_id = f"backend-{uuid4().hex[:8]}:acme.com"
     key = _make_keypair()
-    async with chain_registry(privacy_app, monkeypatch) as (writer, domain):
+    async with chain_registry(hosted_app, monkeypatch) as (writer, domain):
         chain = (
             root_agent_chain(domain, key[2])
             if issuer == "root"
             else await person_agent_chain(writer, domain, key[2])
         )
-        response = await raw_connect(privacy_app, team_id, chain=chain, key=key)
+        response = await raw_connect(hosted_app, team_id, chain=chain, key=key)
     assert response.status_code == 200, response.text
-    assert await member_rows(privacy_app, team_id) == {
+    assert await member_rows(hosted_app, team_id) == {
         "teams": 1,
         "agents": 1,
         "workspaces": 1,
@@ -198,25 +213,25 @@ async def test_a_verified_agent_chain_is_admitted(privacy_app, monkeypatch, issu
 
 
 @pytest.mark.asyncio
-async def test_a_chain_for_another_key_is_refused(privacy_app, monkeypatch):
+async def test_a_chain_for_another_key_is_refused(hosted_app, monkeypatch):
     team_id = f"backend-{uuid4().hex[:8]}:acme.com"
     _, _, other_did_key = _make_keypair()
-    async with chain_registry(privacy_app, monkeypatch) as (_, domain):
+    async with chain_registry(hosted_app, monkeypatch) as (_, domain):
         response = await raw_connect(
-            privacy_app, team_id, chain=root_agent_chain(domain, other_did_key)
+            hosted_app, team_id, chain=root_agent_chain(domain, other_did_key)
         )
     assert response.status_code == 403, response.text
     assert response.json()["detail"] != "member_chain_required"
-    assert (await member_rows(privacy_app, team_id))["agents"] == 0
+    assert (await member_rows(hosted_app, team_id))["agents"] == 0
 
 
 @pytest.mark.asyncio
 async def test_unavailable_chain_evidence_is_retryable_and_writes_nothing(
-    privacy_app, monkeypatch
+    hosted_app, monkeypatch
 ):
     team_id = f"backend-{uuid4().hex[:8]}:acme.com"
     key = _make_keypair()
-    async with chain_registry(privacy_app, monkeypatch) as (_, domain):
+    async with chain_registry(hosted_app, monkeypatch) as (_, domain):
 
         async def evidence_unavailable(self, *args, **kwargs):
             raise RuntimeError("registry unreachable")
@@ -225,11 +240,11 @@ async def test_unavailable_chain_evidence_is_retryable_and_writes_nothing(
             CachedRegistryClient, "id_chain_evidence", evidence_unavailable
         )
         response = await raw_connect(
-            privacy_app, team_id, chain=root_agent_chain(domain, key[2]), key=key
+            hosted_app, team_id, chain=root_agent_chain(domain, key[2]), key=key
         )
     assert response.status_code == 503, response.text
     assert response.json()["detail"] == "member_chain_unavailable"
-    assert await member_rows(privacy_app, team_id) == {
+    assert await member_rows(hosted_app, team_id) == {
         "teams": 0,
         "agents": 0,
         "workspaces": 0,
@@ -238,11 +253,11 @@ async def test_unavailable_chain_evidence_is_retryable_and_writes_nothing(
 
 @pytest.mark.asyncio
 async def test_a_changed_certificate_of_a_chainless_member_is_not_accepted(
-    privacy_app,
+    hosted_app,
 ):
     """privacy_stack's members were inserted without a chain; a new certificate
     for one of them is a changed-certificate acceptance, which needs the chain."""
-    env = privacy_app
+    env = hosted_app
     bob = env.actors["bob"]
     team_id = await env.db.fetch_val(
         "SELECT team_id FROM {{tables.agents}} WHERE agent_id = $1", bob.id
@@ -279,6 +294,20 @@ async def _request_as(env, actor, certificate):
     headers = _signed_request(actor.sk, actor.did, team_id)
     headers["X-AWID-Team-Certificate"] = certificate
     return await env.client.get("/v1/agents", headers=headers)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "team_id, status", [("default:local", 200), ("backend:acme.com", 403)]
+)
+async def test_a_standalone_service_admits_chainless_only_in_local(
+    privacy_app, team_id, status
+):
+    assert privacy_app.app.state.member_admission is MemberAdmission.IMPLICIT_LOCAL
+    team_id = team_id.replace(":", f"-{uuid4().hex[:8]}:", 1)
+    response = await raw_connect(privacy_app, team_id)
+    assert response.status_code == status, response.text
+    assert (await member_rows(privacy_app, team_id))["agents"] == (status == 200)
 
 
 @pytest.mark.asyncio
