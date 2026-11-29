@@ -1,5 +1,6 @@
 """Real pgdbm upgrade of both retired signers, including configurable schemas."""
 
+from importlib.resources import files
 from pathlib import Path
 from shutil import copyfile
 
@@ -7,6 +8,8 @@ import pytest
 from pgdbm import AsyncDatabaseManager, AsyncMigrationManager
 
 ROOT = Path(__file__).resolve().parents[2]
+# The installed aweb-naapp's passkeys migrations, which the server applies.
+PASSKEYS_MIGRATIONS = Path(str(files("aweb_naapp.runtime.passkeys") / "migrations"))
 ARCHIVE = Path(__file__).parent / "fixtures/retired_signer_migrations"
 SERVER_TABLES = (
     "protected_authorizer_bindings",
@@ -25,8 +28,7 @@ OLD_MODULES = {
 CLEANUPS = (
     (ROOT / "server/src/aweb/migrations/aweb/053_drop_retired_signer.sql", "aweb-aweb"),
     (
-        ROOT
-        / "naapp-lib/src/aweb_naapp/runtime/passkeys/migrations/007_drop_retired_signer.sql",
+        PASSKEYS_MIGRATIONS / "007_drop_retired_signer.sql",
         "aweb_naapp_passkeys",
     ),
 )
@@ -114,7 +116,7 @@ async def test_upgrade_discards_only_signer_proof_contexts(
 ):
     old = tmp_path / "old_passkeys"
     old.mkdir()
-    migrations = ROOT / "naapp-lib/src/aweb_naapp/runtime/passkeys/migrations"
+    migrations = PASSKEYS_MIGRATIONS
     for path in migrations.glob("*.sql"):
         if int(path.name.split("_", 1)[0]) <= 6:
             copyfile(path, old / path.name)
