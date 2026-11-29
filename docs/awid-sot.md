@@ -1220,6 +1220,9 @@ costs one bounded, indexed lookup and one signature regardless of team size.
 
 ### Registry revocation feed
 
+`GET /v1/revocation-feed?after=0` returns the signed range of up to 200 handles after the canonical decimal position, which defaults to `0`.
+`GET /v1/registry/signing-key` returns `{"did_key":"did:key:…"}` for the single Ed25519 key configured by `AWID_STANDING_SIGNING_KEY_FILE` (seed PEM) and one canonical HTTPS `AWID_PUBLIC_ORIGINS` issuer.
+
 Each registry publishes one public, signed, ordered feed. A position is a
 canonical decimal string in the range 0 through 9223372036854775807, without
 leading zeroes. `0` names the empty prefix. A handle is 16 cryptographically random bytes in
@@ -1229,7 +1232,10 @@ contain only these opaque handles. They disclose their order and the count
 of invalidations. They carry no identity, team or certificate ID.
 
 An effect that terminates a credential and all its corresponding handles
-commit together. An aborted write advances nothing. Positions are consecutive
+commit together. A real team key change ends the standing of retained
+old-key certificates as well as explicitly replaced certificates. A same-key
+re-attestation preserves the handle of each credential it leaves live.
+An aborted write advances nothing. Positions are consecutive
 and persist across restarts. A range names its exclusive `after` position,
 inclusive `cut` and ordered `handles`. Each handle advances one position, so
 there are exactly `cut - after` handles. The range also carries `issuer` and
@@ -1709,6 +1715,8 @@ full ordered SQL, not a copied `001` snapshot.
 - `id_certificates`
 - `id_namespace_epochs`
 - `team_key_acts`
+- `standing_feed_head`
+- `standing_feed_entries`
 <!-- END SOURCE INVENTORY: awid-tables -->
 
 ---
