@@ -322,9 +322,11 @@ async def suggest_alias_prefix(
             user_prefix=user_prefix,
         )
     else:
-        existing = await _local_team_aliases(aweb_db, identity.team_id)
-        names = _suggest_scoped_names(
-            existing, request_payload.exclude, count=request_payload.count
+        names = await _free_team_name_prefixes(
+            aweb_db,
+            identity.team_id,
+            exclude=request_payload.exclude,
+            count=request_payload.count,
         )
     if not names:
         raise HTTPException(status_code=409, detail="alias_exhausted")
@@ -337,24 +339,65 @@ async def suggest_alias_prefix(
     )
 
 
-async def _local_team_aliases(aweb_db, team_id: str) -> list[str]:
-    rows = await aweb_db.fetch_all(
-        """
-        SELECT alias
-        FROM (
-            SELECT alias
-            FROM {{tables.workspaces}}
-            WHERE team_id = $1 AND deleted_at IS NULL
-            UNION
-            SELECT alias
-            FROM {{tables.agents}}
-            WHERE team_id = $1 AND deleted_at IS NULL
-        ) aliases
-        ORDER BY alias
-        """,
-        team_id,
+# A candidate is held when a live agent or workspace alias has it as its
+# extract_name_prefix, which the writer stores as name_prefix (migration 063).
+# One statement, so one snapshot, answers both whether the team has a live row
+# without that key and which candidates are free: an unkeyed row can never make
+# a prefix look free. Each candidate reads the first stored prefix at or after
+# it in bytewise order, one ordered probe per table on
+# idx_*_active_name_prefix, and compares it: the read stops at that row however
+# many aliases share the prefix, under custom and generic plans alike.
+_FREE_TEAM_NAME_PREFIXES = """
+    WITH unkeyed AS (
+        SELECT EXISTS (
+                   SELECT 1 FROM {{tables.agents}}
+                   WHERE team_id = $1 AND deleted_at IS NULL AND name_prefix IS NULL
+               )
+            OR EXISTS (
+                   SELECT 1 FROM {{tables.workspaces}}
+                   WHERE team_id = $1 AND deleted_at IS NULL AND name_prefix IS NULL
+               ) AS incomplete
+    ),
+    free AS (
+        SELECT candidate.name, candidate.position
+        FROM unnest($2::text[]) WITH ORDINALITY AS candidate(name, position)
+        WHERE (
+            SELECT a.name_prefix FROM {{tables.agents}} a
+            WHERE a.team_id = $1 AND a.deleted_at IS NULL
+              AND a.name_prefix >= candidate.name
+            ORDER BY a.name_prefix
+            LIMIT 1
+        ) IS DISTINCT FROM candidate.name
+        AND (
+            SELECT w.name_prefix FROM {{tables.workspaces}} w
+            WHERE w.team_id = $1 AND w.deleted_at IS NULL
+              AND w.name_prefix >= candidate.name
+            ORDER BY w.name_prefix
+            LIMIT 1
+        ) IS DISTINCT FROM candidate.name
+        ORDER BY candidate.position
+        LIMIT $3
     )
-    return [str(r.get("alias") or "") for r in rows]
+    SELECT unkeyed.incomplete, free.name
+    FROM unkeyed LEFT JOIN free ON true
+    ORDER BY free.position
+"""
+
+
+async def _free_team_name_prefixes(
+    aweb_db, team_id: str, *, exclude: list[str], count: int
+) -> list[str]:
+    """The first free candidate prefixes, in candidate order, for one team.
+
+    Refuses with 503 while any live alias in the team has no stored prefix:
+    its prefix is unknown, so no candidate can be shown free.
+    """
+    excluded = used_name_prefixes(exclude)
+    candidates = [c for c in candidate_name_prefixes() if c not in excluded]
+    rows = await aweb_db.fetch_all(_FREE_TEAM_NAME_PREFIXES, team_id, candidates, count)
+    if rows and rows[0]["incomplete"]:
+        raise HTTPException(status_code=503, detail="alias_suggestion_unavailable")
+    return [str(row["name"]) for row in rows if row["name"] is not None]
 
 
 async def _global_namespace_names(
