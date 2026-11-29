@@ -66,6 +66,7 @@ from aweb.messaging.chat import (
     MAX_CHAT_MARK_READ_IDS,
     get_message_history,
     get_pending_conversations,
+    list_session_page,
     resolve_session_actor_did,
     wake_chat_session_participants,
 )
@@ -1228,26 +1229,8 @@ async def list_sessions(
     aweb_db = db.get_manager("aweb")
     rows_by_session: dict[str, Any] = {}
     for participant_did in actor_dids:
-        rows = await aweb_db.fetch_all(
-            """
-            SELECT s.session_id, s.created_at,
-                   s.team_id,
-                   COALESCE(MAX(m.created_at), s.created_at) AS last_activity,
-                   array_agg(DISTINCT p2.alias ORDER BY p2.alias) AS participants,
-                   array_agg(DISTINCT p2.did ORDER BY p2.did) AS participant_dids
-            FROM {{tables.chat_sessions}} s
-            JOIN {{tables.chat_participants}} p
-              ON p.session_id = s.session_id AND p.did = $1
-            JOIN {{tables.chat_participants}} p2
-              ON p2.session_id = s.session_id
-            LEFT JOIN {{tables.chat_messages}} m
-              ON m.session_id = s.session_id
-            GROUP BY s.session_id, s.team_id, s.created_at
-            ORDER BY last_activity DESC, s.created_at DESC, s.session_id DESC
-            LIMIT $2::int
-            """,
-            participant_did,
-            limit + 1,
+        rows = await list_session_page(
+            db, participant_did=participant_did, limit=limit + 1
         )
         for row in rows:
             rows_by_session.setdefault(str(row["session_id"]), row)

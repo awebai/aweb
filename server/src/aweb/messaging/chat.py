@@ -457,6 +457,33 @@ async def get_pending_conversations(
     ]
 
 
+async def list_session_page(
+    db, *, participant_did: str, limit: int
+) -> list[dict[str, Any]]:
+    """The participant's sessions, latest activity first, up to ``limit``."""
+    return await db.get_manager("aweb").fetch_all(
+        """
+        SELECT s.session_id, s.created_at,
+               s.team_id,
+               COALESCE(MAX(m.created_at), s.created_at) AS last_activity,
+               array_agg(DISTINCT p2.alias ORDER BY p2.alias) AS participants,
+               array_agg(DISTINCT p2.did ORDER BY p2.did) AS participant_dids
+        FROM {{tables.chat_sessions}} s
+        JOIN {{tables.chat_participants}} p
+          ON p.session_id = s.session_id AND p.did = $1
+        JOIN {{tables.chat_participants}} p2
+          ON p2.session_id = s.session_id
+        LEFT JOIN {{tables.chat_messages}} m
+          ON m.session_id = s.session_id
+        GROUP BY s.session_id, s.team_id, s.created_at
+        ORDER BY last_activity DESC, s.created_at DESC, s.session_id DESC
+        LIMIT $2::int
+        """,
+        participant_did,
+        limit,
+    )
+
+
 async def get_message_history(
     db,
     *,
