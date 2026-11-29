@@ -125,6 +125,12 @@
   its event-stream listening record. Migration 058 drops the `agent_status`
   and `agent_status_hosts` tables. A released `aw` that calls the removed
   routes gets 404.
+- The in-process test helpers `aweb.testing.running_server` and
+  `awid_service.testing.running_registry` open smaller database pools, 1 to 5
+  connections where pgdbm's defaults gave 10 to 20, named
+  `aweb_testing_running_server` and `awid_testing_running_registry` in
+  `pg_stat_activity`. That reduces the connections these two helpers hold on
+  a shared Postgres; other test pools still use pgdbm's defaults.
 
 - awid-service reads `AWID_DATABASE_MIN_CONNECTIONS` and
   `AWID_DATABASE_MAX_CONNECTIONS` to size its database pool, apart from
