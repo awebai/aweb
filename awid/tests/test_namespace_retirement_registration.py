@@ -41,12 +41,33 @@ async def _retire_namespace(env):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "registration_first", [True, False], ids=["register-first", "retire-first"]
+    ("registration_first", "repeatable_read"),
+    [
+        pytest.param(True, False, id="register-first"),
+        pytest.param(False, False, id="retire-first"),
+        pytest.param(True, True, id="register-first-repeatable-read-default"),
+        pytest.param(False, True, id="retire-first-repeatable-read-default"),
+    ],
 )
 async def test_namespace_retirement_orders_certificate_registration(
-    controller_app, registration_first
+    controller_app, shared_test_pool, registration_first, repeatable_read
 ):
     env = controller_app
+    if repeatable_read:
+        # Reconnect only this test's disposable pool so
+        # both actual route transactions inherit the new default.
+        shared_test_pool.set_connect_args(
+            env.db.config.get_dsn(),
+            server_settings={
+                **env.db.config.get_server_settings(),
+                "default_transaction_isolation": "repeatable read",
+            },
+        )
+        await shared_test_pool.expire_connections()
+        assert (
+            await env.db.fetch_value("SHOW transaction_isolation") == "repeatable read"
+        )
+
     body = certificate_body(env)
     certificate_id = body["certificate_id"]
     namespace = await env.db.fetch_value(
@@ -195,9 +216,10 @@ async def test_registration_rechecks_the_observed_key_tenure(
             assert waiter["wait_event"] == "relation", waiter
             assert "public_addresses" in waiter["query"], waiter
 
-            if key_return:
-                assert await _rotate(env, controller_keypair()[1]) is True
-            assert await _rotate(env, env.team[1]) is key_return
+            async with asyncio.timeout(10):
+                if key_return:
+                    assert await _rotate(env, controller_keypair()[1]) is True
+                assert await _rotate(env, env.team[1]) is key_return
 
     result = registration.result()
     stored = await env.db.fetch_value(
