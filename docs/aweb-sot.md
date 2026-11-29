@@ -718,6 +718,16 @@ each table whole. Writes to the three tables can wait while the indexes build.
 The migration limits lock acquisition to two seconds and the whole statement to
 five, as 057 does. The indexes change query plans and nothing else.
 
+**Migration 062 (`062_messages_recipient_index.sql`).** The ordinary
+transactional build adds `idx_messages_recipient` on
+`messages (to_did, created_at)` for every message. `idx_messages_inbox` covers
+only unread mail, so this is the index that reads a reader's whole mailbox by
+recipient. It uses the same two-second lock and five-second statement bounds as
+migration 057, with the same rollback and retry. Because it covers the whole
+table, a deployment with a large existing messages table should expect the
+build to need its own window. The index changes query plans without rewriting
+messages or changing the mail API.
+
 ### Current table inventory
 
 The following list is exhaustive for current **aweb application tables declared
