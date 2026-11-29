@@ -61,6 +61,13 @@ class NativeMaintenanceError(RuntimeError):
         )
 
 
+# A claim covers most of an interval, not all of it: a fixed-rate host's next
+# on-time tick, which can land a little before a full interval has passed on
+# the database clock, still finds it passed. Processes still run the stage at
+# most once per 90% of the interval between them.
+_INTERVAL_CLAIM_FRACTION = 0.9
+
+
 async def claim_maintenance_interval(db, *, name: str, seconds: float) -> bool:
     """Claim one interval of a maintenance stage for this deployment.
 
@@ -124,7 +131,7 @@ async def run_native_maintenance(
         if await claim_maintenance_interval(
             db_infra.get_manager("aweb"),
             name=NativeMaintenanceStage.PRESENCE_RECONCILIATION.value,
-            seconds=interval_seconds,
+            seconds=interval_seconds * _INTERVAL_CLAIM_FRACTION,
         ):
             presence = await reconcile_presence(
                 db_infra, redis, registry_client=registry_client
