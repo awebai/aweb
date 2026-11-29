@@ -199,6 +199,38 @@ async def test_public_feed_uses_the_configured_registry_key(
 
 
 @pytest.mark.asyncio
+async def test_public_feed_bounds_each_range_and_withholds_partial_freshness(
+    feed_signing_config, controller_app
+):
+    env = controller_app
+    env.app.state.id_tree_clock = lambda: _OBSERVATION
+    handles = [standing_feed.new_handle() for _ in range(201)]
+    # Seed a committed feed using its actual transactional batch writer.
+    async with env.db.transaction() as tx:
+        await standing_feed.append_invalidations(tx, handles)
+    public = bytes(feed_signing_config.verify_key)
+
+    first = await env.client.get("/v1/revocation-feed")
+    assert first.status_code == 200, first.text
+    assert _claims(first.json(), public) == {
+        "issuer": _ISSUER,
+        "after": "0",
+        "cut": "200",
+        "handles": [_encoded(handle) for handle in handles[:200]],
+        "observed_at": None,
+    }
+    tail = await env.client.get("/v1/revocation-feed", params={"after": "200"})
+    assert tail.status_code == 200, tail.text
+    assert _claims(tail.json(), public) == {
+        "issuer": _ISSUER,
+        "after": "200",
+        "cut": "201",
+        "handles": [_encoded(handles[200])],
+        "observed_at": "2026-11-29T10:15:00Z",
+    }
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("real_change", [True, False], ids=["rekey", "same-key"])
 async def test_signed_feed_covers_unreplaced_old_key_statement(
     feed_signing_config, controller_app, real_change
