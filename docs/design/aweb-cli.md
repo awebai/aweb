@@ -504,6 +504,64 @@ proposed standing-edition delta. They need protocol review and the consumer's
 approval before the provider relies on them, but that does not stop the client
 commands from being built.
 
+### 3.1 The standing home's private layout
+
+These file names and formats are private to the clean client: no other program
+reads them, and none of them is wire. Each effect has one owner, and the
+existing `awconfig` and `awid` record types are reused where they fit.
+
+| Name in `H` | Holds | Owner |
+| --- | --- | --- |
+| `standing-home.json` | `{"type":"aweb-standing-home","version":1}`, written first by a create | the §1.2 resolver (`internal/standinghome`) |
+| `create.json` | The pending create: its mode (`no_address` or `local`), `did_key`, and for a machine `did_aw`, `domain` and the issuer pin `registry` | create |
+| `signing.ed25519` | The home's private key, mode 0600, written exclusively once | create (`awid.SaveSigningKeyExclusive`) |
+| `identity.json` | The completed identity: `did_key`, optional `did_aw`, `domain`, `registry`, `registry_status` | create |
+| `id-chain.json` | The installed chain | import (`awconfig.SaveInstalledIDChain`) |
+| `requests/` | One `awconfig.IDOutgoingRequest` per request this home sent | parent request and import |
+| `invitations/` | One `awid.IDInvitation` per invitation this home issued, holding its one bound request and response | child invite, receive, approve, refuse |
+| `id-issuance/` | The issuance log | approve (`awconfig.IDIssuanceFileStore`) |
+
+- **The home type is known before any network use.** The resolver accepts a
+  home only when its marker is valid and every entry is in this table. Any
+  other entry, any symbolic link, or a missing marker refuses with
+  `identity_home_not_standing`. Nothing here shares a name with an `aw` home's
+  `signing.key`, `identity.yaml` or `workspace.yaml`.
+- **A pending create binds its key and issuer on retry.** The order is:
+  1. the marker;
+  2. `create.json`;
+  3. the key.
+
+  For a machine, registration follows. Read back from the registry, the
+  binding moves `create.json` to `identity.json`. A retry with the same mode,
+  `--domain` and `--registry` reuses the recorded key and resumes at the first
+  incomplete step. A retry with any other value refuses before any request.
+  A home holding only the marker and `create.json` is a recognised attempt,
+  never a fresh home.
+- **The retained invitation fixes the machine's DID and key.**
+  - `awid.IDInvitation` gains one optional field, `subject: {id, key}`.
+    `child invite --subject-id` sets it from the registry's current mapping.
+  - `awid.ReceiveIDChildRequest` refuses a request whose `id` or
+    `subject_key` differs from a set `subject`, and binds nothing.
+  - `approve` resolves the DID again and refuses with nothing signed if its
+    current key moved.
+  - The field is absent on every invitation `aw` writes, so the released
+    behaviour is unchanged. This is the one change to a shared type, and it
+    is not wire.
+- **The receipt and chain survive interruption.**
+  - On the issuer's side, `approve` already records the response in the
+    invitation before the issuance log, and both before any output. A retry
+    returns the same bytes without signing again.
+  - On the subject's side, `import` follows a fixed order:
+    1. It records the verified response in its `requests/` record.
+    2. For a did:aw, it registers the byte-identical leaf and records
+       `registration: registered` only after the current-head read-back.
+    3. It installs `id-chain.json`.
+    4. It marks the request `imported`.
+
+    A retry resumes from the recorded response, never from a new file, and
+    AWID answers a byte-identical retry of the registration with its original
+    digest and registration time (`id-certificates.md`:541).
+
 ## Appendix A. The released provider's calls into `aw`
 
 The calls shipped oats-aweb v1.49.2 (commit `1c5c972382`) makes, with the
