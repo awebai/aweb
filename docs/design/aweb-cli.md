@@ -562,12 +562,22 @@ existing `awconfig` and `awid` record types are reused where they fit.
     such file. The resolver accepts a top-level regular file whose whole name
     matches `^\.tmp\.[0-9]+$`. It accepts nothing looser, and never a link
     or a directory. Nothing reads these files.
-  - **One writer at a time.** Every command that writes in a home holds an
-    exclusive advisory lock on `standing-home.json` for its whole write
-    (`awconfig.TryLockExistingExclusive`). Create first writes the marker
-    exclusively if it is absent, so concurrent creates converge on one
-    marker. The marker is never rewritten, so the lock always names the same
-    file. A busy lock refuses instead of waiting. No new entry is needed.
+  - **One writer at a time, and never across the network.** Every command
+    that writes in a home takes an exclusive advisory lock on
+    `standing-home.json` (`awconfig.TryLockExistingExclusive`) for each
+    local read-modify-write phase.
+    - Create first writes the marker exclusively if it is absent, so
+      concurrent creates converge on one marker. The marker is never
+      rewritten, so the lock always names the same file.
+    - A busy lock refuses instead of waiting. No new entry is needed.
+    - The home lock is a local record lock, and so is the invitation lock.
+      No network request is made under either (`id-certificates.md`:1337-1340).
+      A command releases the home lock before each registry call: create's
+      registration, import's registration and read-back, and approve's
+      mapping fetch. It then re-takes the lock and rechecks the local facts
+      it relies on before writing.
+    - A concurrent exact retry during that gap repeats the same idempotent
+      registration, and finds the same records.
   - `create` removes these leftovers as its first step under that lock,
     before it reads or writes anything else. A leftover from the exclusive
     key write can be a second name for the key, and this removes it. A
