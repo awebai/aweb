@@ -1,0 +1,204 @@
+"""Admit an ordinary member request by its standing statement (aeal.5.4).
+
+At the standing cutover every ordinary team-certificate request carries the
+registry-signed statement in its v2 payload (docs/team-auth-envelope-v2.md,
+"Ordinary member standing"). Admission makes no registry call: the
+certificate is checked with the accepted team key of the member's
+live-connect row, the statement with the row's issuer and this process's
+applied feed (docs/aweb-sot.md, "Local membership evidence for standing").
+
+The refusals use the existing error shape:
+- 401 standing_required: the payload carries no statement;
+- 401 standing_invalid: the statement does not prove standing; renew it;
+- 403 standing_denied: the credential's standing ended, or this server has
+  no live-connect row for it; connect again;
+- 503 standing_unavailable: the clock, registry key or feed evidence is not
+  available yet; retry.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable, Mapping
+from datetime import datetime
+
+import httpx
+from awid.team_certificate import (
+    CheckedTeamCertificate,
+    TeamCertificateError,
+    verify_team_certificate_claims,
+)
+from fastapi import HTTPException
+
+from aweb.member_standing import (
+    FeedFollower,
+    StandingRefusal,
+    StandingRefusalReason,
+    verify_statement,
+)
+from aweb.team_auth import certificate_refusal
+
+
+logger = logging.getLogger(__name__)
+
+RETRY_AFTER_SECONDS = "5"
+
+_UNAVAILABLE = frozenset(
+    {
+        StandingRefusalReason.STALE,
+        StandingRefusalReason.INCOMPLETE,
+        StandingRefusalReason.AHEAD,
+        StandingRefusalReason.CLOCK_UNQUALIFIED,
+        StandingRefusalReason.BAD_RANGE,
+    }
+)
+
+
+def standing_required() -> HTTPException:
+    return HTTPException(
+        status_code=401,
+        detail={
+            "code": "standing_required",
+            "message": "This request needs a member standing statement. Fetch your team certificate from the registry to obtain one, then retry.",
+        },
+    )
+
+
+def _invalid(detail: str) -> HTTPException:
+    return HTTPException(
+        status_code=401,
+        detail={
+            "code": "standing_invalid",
+            "message": f"The member standing statement was not accepted ({detail}). Fetch a new one with your team certificate, then retry.",
+        },
+    )
+
+
+def _denied(detail: str) -> HTTPException:
+    return HTTPException(
+        status_code=403,
+        detail={
+            "code": "standing_denied",
+            "message": f"Member standing is not established here ({detail}). Run aw connect with your current team certificate, then retry.",
+        },
+    )
+
+
+def _unavailable(detail: str) -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail={
+            "code": "standing_unavailable",
+            "message": f"Member standing cannot be checked right now ({detail}). Retry shortly.",
+        },
+        headers={"Retry-After": RETRY_AFTER_SECONDS},
+    )
+
+
+def _statement_refusal(refusal: StandingRefusal) -> HTTPException:
+    if refusal.reason is StandingRefusalReason.DENIED:
+        return _denied(refusal.detail)
+    if refusal.reason in _UNAVAILABLE:
+        return _unavailable(refusal.detail)
+    return _invalid(refusal.detail)
+
+
+class StandingFeeds:
+    """This process's feed followers, one per registry issuer."""
+
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], datetime | None],
+        http_for: Callable[[str], httpx.AsyncClient] | None = None,
+        pins: Mapping[str, bytes] | None = None,
+        poll_interval: float = 5.0,
+    ) -> None:
+        self.clock = clock
+        self._http_for = http_for
+        self._pins = dict(pins or {})
+        self._poll_interval = poll_interval
+        self._followers: dict[str, FeedFollower] = {}
+        self._tasks: dict[str, asyncio.Task] = {}
+
+    def add(self, follower: FeedFollower) -> None:
+        self._followers[follower.issuer] = follower
+
+    def follower(self, issuer: str) -> FeedFollower | None:
+        """The issuer's follower, starting one in the background if none."""
+        follower = self._followers.get(issuer)
+        if follower is None and self._http_for is not None:
+            follower = FeedFollower(
+                issuer=issuer,
+                http=self._http_for(issuer),
+                clock=self.clock,
+                pinned_key=self._pins.get(issuer),
+            )
+            self._followers[issuer] = follower
+            self._tasks[issuer] = asyncio.get_running_loop().create_task(
+                follower.run(poll_interval=self._poll_interval)
+            )
+        return follower
+
+    async def aclose(self) -> None:
+        tasks = list(self._tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self._tasks.clear()
+
+
+def _checked_certificate(
+    cert_header: str, *, did_key: str, row: Mapping
+) -> CheckedTeamCertificate:
+    try:
+        return verify_team_certificate_claims(
+            cert_header,
+            subject_did_key=did_key,
+            team_did_key=row["accepted_team_did_key"],
+        )
+    except TeamCertificateError as exc:
+        raise certificate_refusal(exc) from None
+
+
+async def admit_member_standing(
+    feeds: StandingFeeds,
+    *,
+    payload: Mapping,
+    cert_header: str,
+    did_key: str,
+    row: Mapping | None,
+) -> CheckedTeamCertificate:
+    """Admit the request's new ordinary effect, or raise its refusal."""
+    if row is None or not row.get("standing_issuer"):
+        raise _denied("no live-connect row binds this credential")
+    checked = _checked_certificate(cert_header, did_key=did_key, row=row)
+    if row.get("standing_certificate_sha256") != checked.fingerprint:
+        raise _denied("the connected row binds another certificate")
+    raw = payload.get("standing")
+    if raw is None:
+        raise standing_required()
+    issuer = row["standing_issuer"]
+    follower = feeds.follower(issuer)
+    if follower is None or follower.registry_key is None or follower.view is None:
+        raise _unavailable("the registry key is not known yet")
+    try:
+        statement = verify_statement(
+            raw,
+            issuer=issuer,
+            registry_key=follower.registry_key,
+            certificate_fingerprint=checked.fingerprint,
+            member_did_key=did_key,
+        )
+        now = feeds.clock()
+        if (
+            follower.view.resume_after() is None
+            and now is not None
+            and now < statement.expires_at
+        ):
+            follower.anchor(statement)
+        follower.view.admit(statement, now=now)
+    except StandingRefusal as refusal:
+        raise _statement_refusal(refusal) from None
+    return checked
