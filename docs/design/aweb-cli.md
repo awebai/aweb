@@ -578,6 +578,12 @@ existing `awconfig` and `awid` record types are reused where they fit.
       it relies on before writing.
     - A concurrent exact retry during that gap repeats the same idempotent
       registration, and finds the same records.
+  - **A kill inside the very first write, the marker's.** It leaves only
+    staging files and no marker. The resolver treats a home holding nothing
+    but such regular files as fresh, and anything beside them still refuses.
+    The marker is created with the exclusive writer. A valid existing marker
+    converges, and an invalid one refuses. Create's retry writes the marker,
+    takes its lock, and only then removes the leftovers.
   - `create` removes these leftovers as its first step under that lock,
     before it reads or writes anything else. A leftover from the exclusive
     key write can be a second name for the key, and this removes it. A
