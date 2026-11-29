@@ -1,0 +1,522 @@
+"""Member standing statements and the registry feed view (aeal.5.4).
+
+The cases follow the trust model's paired standing cases
+(docs/spec/trust-model/README.md, rows 80-87): each admitted case has refused
+neighbours that change one input. Statements and feed ranges are signed here
+with the registry's real Ed25519 key in the normative wire forms
+(docs/awid-sot.md, "Member standing statements" and "Registry revocation
+feed").
+"""
+
+import base64
+import secrets
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from nacl.signing import SigningKey
+
+from awid.did import did_key_from_signing_key
+from awid.signing import canonical_json_bytes
+
+from aweb.member_standing import (
+    FeedView,
+    StandingRefusal,
+    StandingRefusalReason,
+    verify_statement,
+)
+
+
+ISSUER = "https://registry.example"
+OTHER_ISSUER = "https://other-registry.example"
+FINGERPRINT = "a" * 64
+OBSERVED = datetime(2026, 11, 29, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _utc(moment: datetime) -> str:
+    return (
+        moment.astimezone(timezone.utc)
+        .isoformat(timespec="seconds")
+        .replace("+00:00", "Z")
+    )
+
+
+def _sign(key: SigningKey, purpose: bytes, claims: dict) -> dict:
+    signature = key.sign(purpose + canonical_json_bytes(claims)).signature
+    return {**claims, "signature": _b64url(signature)}
+
+
+class Registry:
+    """A registry key and committed feed, signed in the wire forms."""
+
+    def __init__(self, issuer: str = ISSUER) -> None:
+        self.issuer = issuer
+        self.key = SigningKey.generate()
+        self.handles: list[str] = []
+
+    @property
+    def verify_key(self) -> bytes:
+        return bytes(self.key.verify_key)
+
+    def new_handle(self) -> str:
+        return _b64url(secrets.token_bytes(16))
+
+    def invalidate(self, handle: str) -> int:
+        self.handles.append(handle)
+        return len(self.handles)
+
+    @property
+    def head(self) -> int:
+        return len(self.handles)
+
+    def statement(
+        self,
+        *,
+        cut: int,
+        handle: str,
+        observed: datetime = OBSERVED,
+        member_did_key: str,
+        fingerprint: str = FINGERPRINT,
+        **overrides,
+    ) -> dict:
+        claims = {
+            "certificate_sha256": fingerprint,
+            "member_did_key": member_did_key,
+            "issuer": self.issuer,
+            "cut": str(cut),
+            "handle": handle,
+            "expires_at": _utc(observed + timedelta(minutes=30)),
+        }
+        claims.update(overrides)
+        return _sign(self.key, b"aweb.member-standing/1\n", claims)
+
+    def range(
+        self, after: int, *, observed: datetime | None, cut: int | None = None
+    ) -> dict:
+        cut = self.head if cut is None else cut
+        claims = {
+            "issuer": self.issuer,
+            "after": str(after),
+            "cut": str(cut),
+            "handles": self.handles[after:cut],
+            "observed_at": None
+            if observed is None or cut != self.head
+            else _utc(observed),
+        }
+        return _sign(self.key, b"aweb.revocation-feed/1\n", claims)
+
+
+@pytest.fixture
+def registry() -> Registry:
+    return Registry()
+
+
+@pytest.fixture
+def member_key() -> str:
+    return did_key_from_signing_key(bytes(SigningKey.generate()))
+
+
+def _verify(registry: Registry, raw: dict, member_key: str, **overrides):
+    arguments = {
+        "issuer": registry.issuer,
+        "registry_key": registry.verify_key,
+        "certificate_fingerprint": FINGERPRINT,
+        "member_did_key": member_key,
+    }
+    arguments.update(overrides)
+    return verify_statement(raw, **arguments)
+
+
+def _refused(reason: StandingRefusalReason, action) -> None:
+    with pytest.raises(StandingRefusal) as refused:
+        action()
+    assert refused.value.reason is reason
+
+
+def _view_at(registry: Registry, *, observed: datetime = OBSERVED) -> FeedView:
+    view = FeedView(issuer=registry.issuer, registry_key=registry.verify_key)
+    view.apply(registry.range(0, observed=observed), now=observed)
+    return view
+
+
+# Row 81 and 82: the statement's signature, issuer and exact binding.
+
+
+def test_statement_binds_issuer_certificate_and_member(registry, member_key):
+    handle = registry.new_handle()
+    statement = _verify(
+        registry,
+        registry.statement(cut=0, handle=handle, member_did_key=member_key),
+        member_key,
+    )
+    assert (statement.cut, statement.handle) == (0, handle)
+    assert statement.expires_at == OBSERVED + timedelta(minutes=30)
+
+
+def test_statement_signed_by_another_registry_refused(registry, member_key):
+    raw = Registry().statement(
+        cut=0, handle=registry.new_handle(), member_did_key=member_key
+    )
+    _refused(
+        StandingRefusalReason.BAD_SIGNATURE, lambda: _verify(registry, raw, member_key)
+    )
+
+
+def test_statement_from_another_issuer_refused(registry, member_key):
+    raw = registry.statement(
+        cut=0,
+        handle=registry.new_handle(),
+        member_did_key=member_key,
+        issuer=OTHER_ISSUER,
+    )
+    _refused(
+        StandingRefusalReason.OTHER_ISSUER, lambda: _verify(registry, raw, member_key)
+    )
+
+
+def test_statement_for_another_certificate_refused(registry, member_key):
+    raw = registry.statement(
+        cut=0,
+        handle=registry.new_handle(),
+        member_did_key=member_key,
+        fingerprint="b" * 64,
+    )
+    _refused(
+        StandingRefusalReason.OTHER_CREDENTIAL,
+        lambda: _verify(registry, raw, member_key),
+    )
+
+
+def test_statement_for_another_signer_refused(registry, member_key):
+    raw = registry.statement(
+        cut=0, handle=registry.new_handle(), member_did_key=member_key
+    )
+    other_signer = did_key_from_signing_key(bytes(SigningKey.generate()))
+    _refused(
+        StandingRefusalReason.OTHER_CREDENTIAL,
+        lambda: _verify(registry, raw, member_key, member_did_key=other_signer),
+    )
+
+
+def test_tampered_statement_refused(registry, member_key):
+    raw = registry.statement(
+        cut=0, handle=registry.new_handle(), member_did_key=member_key
+    )
+    raw["cut"] = "1"
+    _refused(
+        StandingRefusalReason.BAD_SIGNATURE, lambda: _verify(registry, raw, member_key)
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"cut": "01"},
+        {"cut": "-1"},
+        {"cut": "9223372036854775808"},
+        {"handle": _b64url(b"x" * 15)},
+        {"handle": _b64url(b"x" * 16) + "="},
+        {"expires_at": "2026-11-29T12:30:00+00:00"},
+        {"expires_at": "2026-11-29T12:30:00.5Z"},
+        {"certificate_sha256": "A" * 64},
+        {"extra": "claim"},
+    ],
+)
+def test_non_canonical_statement_refused(registry, member_key, change):
+    raw = registry.statement(
+        cut=0, handle=registry.new_handle(), member_did_key=member_key, **change
+    )
+    _refused(
+        StandingRefusalReason.MALFORMED, lambda: _verify(registry, raw, member_key)
+    )
+
+
+def test_statement_missing_a_claim_refused(registry, member_key):
+    raw = registry.statement(
+        cut=0, handle=registry.new_handle(), member_did_key=member_key
+    )
+    del raw["handle"]
+    _refused(
+        StandingRefusalReason.MALFORMED, lambda: _verify(registry, raw, member_key)
+    )
+
+
+# Rows 80, 83 and 84: expiry and freshness at the head.
+
+
+def test_fresh_statement_admits(registry, member_key):
+    statement = _verify(
+        registry,
+        registry.statement(
+            cut=0, handle=registry.new_handle(), member_did_key=member_key
+        ),
+        member_key,
+    )
+    _view_at(registry).admit(statement, now=OBSERVED + timedelta(seconds=1))
+
+
+def test_statement_admits_one_second_before_expiry_and_refuses_at_it(
+    registry, member_key
+):
+    statement = _verify(
+        registry,
+        registry.statement(
+            cut=0, handle=registry.new_handle(), member_did_key=member_key
+        ),
+        member_key,
+    )
+    deadline = OBSERVED + timedelta(minutes=30)
+    view = _view_at(registry, observed=deadline - timedelta(seconds=10))
+    view.admit(statement, now=deadline - timedelta(seconds=1))
+    _refused(StandingRefusalReason.EXPIRED, lambda: view.admit(statement, now=deadline))
+
+
+def test_idle_observation_admits_at_29_seconds_and_refuses_at_30(registry, member_key):
+    statement = _verify(
+        registry,
+        registry.statement(
+            cut=0, handle=registry.new_handle(), member_did_key=member_key
+        ),
+        member_key,
+    )
+    view = _view_at(registry)
+    view.admit(statement, now=OBSERVED + timedelta(seconds=29))
+    _refused(
+        StandingRefusalReason.STALE,
+        lambda: view.admit(statement, now=OBSERVED + timedelta(seconds=30)),
+    )
+
+
+def test_idle_renewal_at_the_unchanged_cut_admits_again(registry, member_key):
+    statement = _verify(
+        registry,
+        registry.statement(
+            cut=0, handle=registry.new_handle(), member_did_key=member_key
+        ),
+        member_key,
+    )
+    view = _view_at(registry)
+    renewed = OBSERVED + timedelta(seconds=40)
+    view.apply(registry.range(0, observed=renewed), now=renewed)
+    view.admit(statement, now=renewed + timedelta(seconds=1))
+
+
+def test_observation_ahead_of_the_clock_refused(registry, member_key):
+    statement = _verify(
+        registry,
+        registry.statement(
+            cut=0, handle=registry.new_handle(), member_did_key=member_key
+        ),
+        member_key,
+    )
+    view = _view_at(registry)
+    _refused(
+        StandingRefusalReason.STALE,
+        lambda: view.admit(statement, now=OBSERVED - timedelta(seconds=1)),
+    )
+
+
+def test_unqualified_clock_refuses(registry, member_key):
+    statement = _verify(
+        registry,
+        registry.statement(
+            cut=0, handle=registry.new_handle(), member_did_key=member_key
+        ),
+        member_key,
+    )
+    view = _view_at(registry)
+    _refused(
+        StandingRefusalReason.CLOCK_UNQUALIFIED, lambda: view.admit(statement, now=None)
+    )
+
+
+def test_page_ending_before_the_head_does_not_renew_freshness(registry, member_key):
+    first, second = registry.new_handle(), registry.new_handle()
+    registry.invalidate(first)
+    registry.invalidate(second)
+    view = FeedView(issuer=registry.issuer, registry_key=registry.verify_key)
+    view.apply(registry.range(0, observed=OBSERVED, cut=1), now=OBSERVED)
+    statement = _verify(
+        registry,
+        registry.statement(
+            cut=1, handle=registry.new_handle(), member_did_key=member_key
+        ),
+        member_key,
+    )
+    _refused(StandingRefusalReason.STALE, lambda: view.admit(statement, now=OBSERVED))
+
+
+# Row 85: an incomplete prefix, a statement ahead of the applied cut, resync.
+
+
+def test_no_applied_prefix_refused(registry, member_key):
+    statement = _verify(
+        registry,
+        registry.statement(
+            cut=0, handle=registry.new_handle(), member_did_key=member_key
+        ),
+        member_key,
+    )
+    view = FeedView(issuer=registry.issuer, registry_key=registry.verify_key)
+    _refused(
+        StandingRefusalReason.INCOMPLETE, lambda: view.admit(statement, now=OBSERVED)
+    )
+
+
+def test_gap_leaves_the_prefix_incomplete_until_resync(registry, member_key):
+    registry.invalidate(registry.new_handle())
+    view = _view_at(registry)
+    registry.invalidate(registry.new_handle())
+    registry.invalidate(registry.new_handle())
+    later = OBSERVED + timedelta(seconds=5)
+    view.apply(registry.range(2, observed=later), now=later)
+    statement = _verify(
+        registry,
+        registry.statement(
+            cut=1, handle=registry.new_handle(), member_did_key=member_key
+        ),
+        member_key,
+    )
+    _refused(StandingRefusalReason.INCOMPLETE, lambda: view.admit(statement, now=later))
+    assert view.resume_after() == 1
+    view.apply(registry.range(1, observed=later), now=later)
+    view.admit(statement, now=later)
+
+
+def test_statement_ahead_of_the_applied_cut_refused_until_applied(registry, member_key):
+    view = _view_at(registry)
+    registry.invalidate(registry.new_handle())
+    statement = _verify(
+        registry,
+        registry.statement(
+            cut=1, handle=registry.new_handle(), member_did_key=member_key
+        ),
+        member_key,
+    )
+    _refused(StandingRefusalReason.AHEAD, lambda: view.admit(statement, now=OBSERVED))
+    later = OBSERVED + timedelta(seconds=5)
+    view.apply(registry.range(0, observed=later), now=later)
+    view.admit(statement, now=later)
+
+
+def test_range_that_is_not_an_extension_leaves_the_view_unchanged(registry, member_key):
+    registry.invalidate(registry.new_handle())
+    view = _view_at(registry)
+    stale = registry.range(0, observed=OBSERVED + timedelta(seconds=5), cut=0)
+    view.apply(stale, now=OBSERVED + timedelta(seconds=5))
+    assert view.resume_after() == 1
+
+
+@pytest.mark.parametrize("change", ["signature", "issuer", "count"])
+def test_invalid_range_is_not_applied(registry, change):
+    registry.invalidate(registry.new_handle())
+    signed = registry.range(0, observed=OBSERVED)
+    if change == "signature":
+        signed = Registry().range(0, observed=OBSERVED)
+        signed["issuer"] = registry.issuer
+    elif change == "issuer":
+        signed = Registry(OTHER_ISSUER).range(0, observed=OBSERVED)
+    else:
+        signed = _sign(
+            registry.key,
+            b"aweb.revocation-feed/1\n",
+            {**{k: v for k, v in signed.items() if k != "signature"}, "cut": "2"},
+        )
+    view = FeedView(issuer=registry.issuer, registry_key=registry.verify_key)
+    with pytest.raises(StandingRefusal) as refused:
+        view.apply(signed, now=OBSERVED)
+    assert refused.value.reason is StandingRefusalReason.BAD_RANGE
+    assert view.resume_after() == 0
+
+
+# Row 87: a matching applied deny refuses, whether or not it was seen before.
+
+
+def test_applied_deny_refuses_its_statement(registry, member_key):
+    handle = registry.new_handle()
+    statement = _verify(
+        registry,
+        registry.statement(cut=0, handle=handle, member_did_key=member_key),
+        member_key,
+    )
+    view = _view_at(registry)
+    registry.invalidate(handle)
+    later = OBSERVED + timedelta(seconds=5)
+    view.apply(registry.range(0, observed=later), now=later)
+    _refused(StandingRefusalReason.DENIED, lambda: view.admit(statement, now=later))
+
+
+def test_deny_applied_before_its_statement_is_seen_still_refuses(registry, member_key):
+    handle = registry.new_handle()
+    registry.invalidate(handle)
+    view = _view_at(registry)
+    statement = _verify(
+        registry,
+        registry.statement(cut=0, handle=handle, member_did_key=member_key),
+        member_key,
+    )
+    _refused(StandingRefusalReason.DENIED, lambda: view.admit(statement, now=OBSERVED))
+
+
+def test_deny_is_retained_through_every_matching_statement_expiry(registry, member_key):
+    handle = registry.new_handle()
+    statement = _verify(
+        registry,
+        registry.statement(cut=0, handle=handle, member_did_key=member_key),
+        member_key,
+    )
+    registry.invalidate(handle)
+    view = _view_at(registry)
+    renewed = statement.expires_at - timedelta(seconds=5)
+    view.apply(registry.range(1, observed=renewed), now=renewed)
+    _refused(StandingRefusalReason.DENIED, lambda: view.admit(statement, now=renewed))
+
+
+# The admission floor for a cold consumer (aweb-sot.md, "Local membership
+# evidence for standing").
+
+
+def test_cold_consumer_admits_from_a_statement_floor(registry, member_key):
+    for _ in range(3):
+        registry.invalidate(registry.new_handle())
+    statement = _verify(
+        registry,
+        registry.statement(
+            cut=3, handle=registry.new_handle(), member_did_key=member_key
+        ),
+        member_key,
+    )
+    view = FeedView(issuer=registry.issuer, registry_key=registry.verify_key)
+    view.begin_at_floor(statement.cut)
+    assert view.resume_after() == 3
+    _refused(
+        StandingRefusalReason.INCOMPLETE, lambda: view.admit(statement, now=OBSERVED)
+    )
+    view.apply(registry.range(3, observed=OBSERVED), now=OBSERVED)
+    view.admit(statement, now=OBSERVED)
+
+
+def test_statement_below_the_floor_refused(registry, member_key):
+    for _ in range(3):
+        registry.invalidate(registry.new_handle())
+    older = _verify(
+        registry,
+        registry.statement(
+            cut=1, handle=registry.new_handle(), member_did_key=member_key
+        ),
+        member_key,
+    )
+    view = FeedView(issuer=registry.issuer, registry_key=registry.verify_key)
+    view.begin_at_floor(3)
+    view.apply(registry.range(3, observed=OBSERVED), now=OBSERVED)
+    _refused(StandingRefusalReason.BELOW_FLOOR, lambda: view.admit(older, now=OBSERVED))
+
+
+def test_floor_never_moves_a_verified_prefix_backward(registry: Registry):
+    registry.invalidate(registry.new_handle())
+    view = _view_at(registry)
+    view.begin_at_floor(0)
+    assert view.resume_after() == 1

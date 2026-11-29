@@ -1,0 +1,333 @@
+"""Verify member standing statements against one registry's applied feed.
+
+The statement and the feed are the registry's normative wire forms
+(docs/awid-sot.md, "Member standing statements" and "Registry revocation
+feed"). A FeedView is one process's volatile view of one issuer's feed: its
+admission floor, applied cut, latest head observation and the denies that can
+still defeat a live statement (docs/aweb-sot.md, "Local membership evidence
+for standing"). Losing the view leaves the process cold. Fetching the feed
+happens outside request verification; admission only reads the view.
+
+Every decision takes the verifier's qualified UTC time, or None when the
+clock cannot be shown sound, which refuses.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import enum
+import re
+import threading
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+from nacl.exceptions import BadSignatureError
+
+from awid.signature_wire import verify_bytes
+from awid.signing import canonical_json_bytes
+
+
+STATEMENT_PURPOSE = b"aweb.member-standing/1\n"
+RANGE_PURPOSE = b"aweb.revocation-feed/1\n"
+STATEMENT_LIFETIME = timedelta(minutes=30)
+FRESHNESS = timedelta(seconds=30)
+MAX_POSITION = (1 << 63) - 1
+
+_STATEMENT_CLAIMS = frozenset(
+    {"certificate_sha256", "member_did_key", "issuer", "cut", "handle", "expires_at"}
+)
+_RANGE_CLAIMS = frozenset({"issuer", "after", "cut", "handles", "observed_at"})
+_POSITION = re.compile(r"0|[1-9][0-9]{0,18}")
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+_UTC_SECOND = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+
+
+class StandingRefusalReason(enum.Enum):
+    """Why ordinary standing refuses; the wire code is the caller's mapping."""
+
+    MALFORMED = "malformed"
+    BAD_SIGNATURE = "bad_signature"
+    OTHER_ISSUER = "other_issuer"
+    OTHER_CREDENTIAL = "other_credential"
+    EXPIRED = "expired"
+    BELOW_FLOOR = "below_floor"
+    DENIED = "denied"
+    STALE = "stale"
+    INCOMPLETE = "incomplete"
+    AHEAD = "ahead"
+    CLOCK_UNQUALIFIED = "clock_unqualified"
+    BAD_RANGE = "bad_range"
+
+
+class StandingRefusal(Exception):
+    def __init__(self, reason: StandingRefusalReason, detail: str) -> None:
+        super().__init__(detail)
+        self.reason = reason
+        self.detail = detail
+
+
+@dataclass(frozen=True)
+class Statement:
+    certificate_sha256: str
+    member_did_key: str
+    issuer: str
+    cut: int
+    handle: str
+    expires_at: datetime
+
+
+def _refuse(reason: StandingRefusalReason, detail: str) -> StandingRefusal:
+    return StandingRefusal(reason, detail)
+
+
+def _position(raw: object) -> int:
+    if not isinstance(raw, str) or not _POSITION.fullmatch(raw):
+        raise ValueError("position is not canonical")
+    value = int(raw)
+    if value > MAX_POSITION:
+        raise ValueError("position is out of range")
+    return value
+
+
+def _canonical_base64url(raw: object, length: int) -> bytes:
+    if not isinstance(raw, str) or "=" in raw:
+        raise ValueError("value is not canonical unpadded base64url")
+    try:
+        decoded = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("value is not base64url") from exc
+    if (
+        len(decoded) != length
+        or base64.urlsafe_b64encode(decoded).rstrip(b"=").decode() != raw
+    ):
+        raise ValueError("value is not canonical unpadded base64url")
+    return decoded
+
+
+def _utc_second(raw: object) -> datetime:
+    if not isinstance(raw, str) or not _UTC_SECOND.fullmatch(raw):
+        raise ValueError("time is not RFC 3339 UTC whole seconds")
+    return datetime.strptime(raw, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def _verify_signed(
+    signed: dict, claims: frozenset[str], purpose: bytes, registry_key: bytes
+) -> dict:
+    if set(signed) != claims | {"signature"}:
+        raise ValueError("object does not carry exactly its claims and signature")
+    signature = _canonical_base64url(signed["signature"], 64)
+    body = {name: signed[name] for name in claims}
+    try:
+        verify_bytes(
+            key=registry_key,
+            payload=purpose + canonical_json_bytes(body),
+            signature=signature,
+        )
+    except BadSignatureError as exc:
+        raise _refuse(
+            StandingRefusalReason.BAD_SIGNATURE, "registry signature does not verify"
+        ) from exc
+    return body
+
+
+def verify_statement(
+    raw: object,
+    *,
+    issuer: str,
+    registry_key: bytes,
+    certificate_fingerprint: str,
+    member_did_key: str,
+) -> Statement:
+    """Verify the statement and its binding to the exact checked credential.
+
+    `issuer` and `registry_key` are the registry independently selected for
+    the certificate's domain; the statement cannot choose them. Expiry and
+    feed decisions are FeedView.admit's.
+    """
+    if not isinstance(raw, dict):
+        raise _refuse(StandingRefusalReason.MALFORMED, "standing is not an object")
+    try:
+        claims = _verify_signed(raw, _STATEMENT_CLAIMS, STATEMENT_PURPOSE, registry_key)
+        fingerprint = claims["certificate_sha256"]
+        if not isinstance(fingerprint, str) or not _SHA256_HEX.fullmatch(fingerprint):
+            raise ValueError("certificate_sha256 is not lowercase SHA-256 hex")
+        statement = Statement(
+            certificate_sha256=fingerprint,
+            member_did_key=claims["member_did_key"],
+            issuer=claims["issuer"],
+            cut=_position(claims["cut"]),
+            handle=claims["handle"],
+            expires_at=_utc_second(claims["expires_at"]),
+        )
+        _canonical_base64url(statement.handle, 16)
+        if not isinstance(statement.member_did_key, str) or not isinstance(
+            statement.issuer, str
+        ):
+            raise ValueError("member_did_key and issuer are strings")
+    except ValueError as exc:
+        raise _refuse(
+            StandingRefusalReason.MALFORMED, f"standing is malformed: {exc}"
+        ) from exc
+    if statement.issuer != issuer:
+        raise _refuse(
+            StandingRefusalReason.OTHER_ISSUER, "standing names another registry"
+        )
+    if (
+        statement.certificate_sha256 != certificate_fingerprint
+        or statement.member_did_key != member_did_key
+    ):
+        raise _refuse(
+            StandingRefusalReason.OTHER_CREDENTIAL,
+            "standing does not attest this certificate and signer",
+        )
+    return statement
+
+
+class FeedView:
+    """One issuer's applied feed, published to admission as one coherent view."""
+
+    def __init__(self, *, issuer: str, registry_key: bytes) -> None:
+        self.issuer = issuer
+        self.registry_key = registry_key
+        self._lock = threading.Lock()
+        self._floor: int | None = None
+        self._applied: int | None = None
+        self._complete = False
+        self._observed_cut: int | None = None
+        self._observed_at: datetime | None = None
+        self._denies: dict[str, datetime] = {}
+
+    def resume_after(self) -> int | None:
+        """The position the next range read starts after, or None when cold."""
+        with self._lock:
+            return self._applied
+
+    def begin_at_floor(self, cut: int) -> None:
+        """Anchor a cold view at a verified fresh head or unexpired statement."""
+        with self._lock:
+            if self._applied is not None:
+                return
+            self._floor = cut
+            self._applied = cut
+            self._complete = False
+
+    def apply(self, signed: object, *, now: datetime | None) -> None:
+        """Apply one verified range if it extends the applied prefix."""
+        if not isinstance(signed, dict):
+            raise _refuse(
+                StandingRefusalReason.BAD_RANGE, "feed range is not an object"
+            )
+        try:
+            claims = _verify_signed(
+                signed, _RANGE_CLAIMS, RANGE_PURPOSE, self.registry_key
+            )
+            after, cut = _position(claims["after"]), _position(claims["cut"])
+            handles = claims["handles"]
+            if (
+                not isinstance(handles, list)
+                or cut < after
+                or len(handles) != cut - after
+            ):
+                raise ValueError("range does not carry exactly cut - after handles")
+            for handle in handles:
+                _canonical_base64url(handle, 16)
+            observed_at = (
+                None
+                if claims["observed_at"] is None
+                else _utc_second(claims["observed_at"])
+            )
+        except StandingRefusal as exc:
+            raise _refuse(StandingRefusalReason.BAD_RANGE, exc.detail) from exc
+        except ValueError as exc:
+            raise _refuse(
+                StandingRefusalReason.BAD_RANGE, f"feed range is malformed: {exc}"
+            ) from exc
+        if claims["issuer"] != self.issuer:
+            raise _refuse(
+                StandingRefusalReason.BAD_RANGE, "feed range names another registry"
+            )
+
+        with self._lock:
+            applied = 0 if self._applied is None else self._applied
+            if after > applied:
+                # A gap: keep the prefix and denies, and refuse until replayed.
+                self._complete = False
+                return
+            if after < applied:
+                if cut == applied and observed_at is not None:
+                    self._observe(cut, observed_at)
+                return
+            if self._applied is None:
+                self._floor = 0
+            # Every handle here committed by its range's observation, or by
+            # now for a page that ends before the head. A matching statement
+            # was observed no later, so it expires within 30 minutes of that.
+            committed_by = max(
+                moment for moment in (observed_at, now, self._observed_at) if moment
+            )
+            retain_until = committed_by + STATEMENT_LIFETIME
+            for handle in handles:
+                self._denies[handle] = max(
+                    self._denies.get(handle, retain_until), retain_until
+                )
+            self._applied = cut
+            if observed_at is not None:
+                self._complete = True
+                self._observe(cut, observed_at)
+            if now is not None:
+                self._denies = {
+                    handle: until
+                    for handle, until in self._denies.items()
+                    if until > now
+                }
+
+    def _observe(self, cut: int, observed_at: datetime) -> None:
+        if (
+            self._observed_cut == cut
+            and self._observed_at
+            and self._observed_at >= observed_at
+        ):
+            return
+        self._observed_cut, self._observed_at = cut, observed_at
+
+    def admit(self, statement: Statement, *, now: datetime | None) -> None:
+        """Admit a verified statement for a new ordinary effect, or refuse."""
+        if now is None:
+            raise _refuse(
+                StandingRefusalReason.CLOCK_UNQUALIFIED,
+                "verifier clock is not qualified",
+            )
+        with self._lock:
+            floor, applied, complete = self._floor, self._applied, self._complete
+            observed_cut, observed_at = self._observed_cut, self._observed_at
+            denied_until = self._denies.get(statement.handle)
+        if statement.issuer != self.issuer:
+            raise _refuse(
+                StandingRefusalReason.OTHER_ISSUER, "standing names another registry"
+            )
+        if now >= statement.expires_at:
+            raise _refuse(StandingRefusalReason.EXPIRED, "standing has expired")
+        if applied is None or not complete:
+            raise _refuse(
+                StandingRefusalReason.INCOMPLETE, "feed prefix is not complete"
+            )
+        if floor is not None and statement.cut < floor:
+            raise _refuse(
+                StandingRefusalReason.BELOW_FLOOR,
+                "standing predates the admission floor",
+            )
+        if statement.cut > applied:
+            raise _refuse(
+                StandingRefusalReason.AHEAD, "standing is ahead of the applied feed"
+            )
+        if (
+            observed_cut != applied
+            or observed_at is None
+            or not observed_at <= now < observed_at + FRESHNESS
+        ):
+            raise _refuse(StandingRefusalReason.STALE, "feed observation is not fresh")
+        if denied_until is not None and now < denied_until:
+            raise _refuse(
+                StandingRefusalReason.DENIED, "credential standing was invalidated"
+            )
