@@ -98,6 +98,17 @@ HOSTED_ENDPOINT_BASELINE = {
     "/api/v1/network/directory",
     "/api/v1/network/directory/acme/researcher",
     "/api/v1/a2a/gateway/routes",
+    # Existing hosted coupling unmasked when naapp/ left this repository
+    # (aweb-advk): naapp/secrets/e2e/provision_hosted.py named the bare teams
+    # collection path, which the served-route prefix match read as OSS for every
+    # path below it. aw's hosted creation reads the current team
+    # (hosted_creation.go); it leaves with aw's hosted paths under E1 (aweb-adzb).
+    "/api/v1/teams/current",
+    "/api/v1/teams/shared",
+    "/api/v1/teams/t1/admission-invite",
+    # Folio's document route, served by the Folio app in awebai/naapp (open
+    # source, outside this repository), in an app-manifest interpretation vector.
+    "/api/v1/documents",
 }
 
 # --- baseline: hosted account-model schemas ----------------------------------
@@ -270,7 +281,7 @@ def decodable_text(path: Path) -> str | None:
 # public deployment mounts the aweb server under /api, so /api/v1/messages IS the
 # server's /v1/messages; comparing literally would call every mounted route
 # hosted-only.
-OSS_SERVICE_SOURCES = ("server/src", "awid/src", "naapp")
+OSS_SERVICE_SOURCES = ("server/src", "awid/src")
 
 
 def oss_served_endpoints(root: Path) -> set[str]:
