@@ -304,7 +304,7 @@ it locally.
 ### A3. Registration and owner activation
 
 **Manifest slot (C3), as D1 specifies it** (`agent-pages.md` §5 "Versioned
-hooks slot and invocation contexts" and `agent-pages/contracts.md` "Hook
+hooks slot and invocation contexts" and [`agent-pages/contracts.md`](https://github.com/awebai/naapp/blob/main/docs/design/agent-pages/contracts.md#hook-registration-slot-and-invocation-contexts) "Hook
 registration slot"): the manifest declares
 `hooks: {registration_version: 1, registrations: [{catalog: {id, version},
 hook, tool, scopes}], productions: [{catalog: {id, version}, hook, reads?}]}`.

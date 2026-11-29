@@ -192,7 +192,7 @@ Ordinary page/tool operations do not gain a new custody-proof prerequisite.
 The frozen contract is [`aweb.page/1`](../page-format.md), with its schema,
 vectors and reference validator; where it and this section differ, the
 contract governs. Draft artifacts: [JSON Schema](agent-pages/page.schema.json),
-[wire sketches](agent-pages/contracts.md), and [examples](agent-pages/examples/).
+[wire sketches](https://github.com/awebai/naapp/blob/main/docs/design/agent-pages/contracts.md), and [examples](https://github.com/awebai/naapp/tree/main/docs/design/agent-pages/examples).
 They are review material under `docs/design/`,
 not frozen conformance vectors. C1 promotes reviewed contracts next to
 `docs/app-manifest.md`, schemas and vectors with deliberate version ownership.
@@ -678,13 +678,13 @@ v2; version negotiation uses an explicit discovery catalog of immutable
 manifest variants/digests, not a changed body at one pinned digest. Registry
 install selects one active variant/generation; old v1 callers keep compatible
 tool paths and their snapshot authority, subject to current team grants.
-The [discovery sketch](agent-pages/contracts.md#version-discovery-sketch)
+The [discovery sketch](https://github.com/awebai/naapp/blob/main/docs/design/agent-pages/contracts.md#version-discovery-sketch)
 defines a same-origin variants catalog alongside the legacy endpoint. C3 must
 freeze its vectors before implementation; an old CLI receiving
 v2 gives its existing unsupported-version error and retains its last good v1
 manifest, rather than invalidating its install.
 
-Draft [second-app manifest](agent-pages/examples/fixture-manifest.json):
+Draft [second-app manifest](https://github.com/awebai/naapp/blob/main/docs/design/agent-pages/examples/fixture-manifest.json):
 
 ```json
 {
@@ -1215,9 +1215,9 @@ examples together so agents do not keep relying on a removed rule.
 
 ## 10. Rental examples and first delivery acceptance
 
-[Price proposal](agent-pages/examples/price-proposal.json),
-[guest-reply approval](agent-pages/examples/guest-reply.json), and
-[booking table](agent-pages/examples/bookings.json) are **synthetic fixtures**,
+[Price proposal](https://github.com/awebai/naapp/blob/main/docs/design/agent-pages/examples/price-proposal.json),
+[guest-reply approval](https://github.com/awebai/naapp/blob/main/docs/design/agent-pages/examples/guest-reply.json), and
+[booking table](https://github.com/awebai/naapp/blob/main/docs/design/agent-pages/examples/bookings.json) are **synthetic fixtures**,
 not customer records or confirmed PMS/API capabilities. Chrome is English;
 agent-written content is tagged by the page `locale`. Prices use integer minor currency units, not cross-runtime float
 signatures. PMS is source of truth; page-owned proposals/decisions/annotations
@@ -1234,7 +1234,7 @@ adapter's enforcement. The current brief does not establish cleaning,
 maintenance, keys or payouts; link-local `mark_cleaned` is a generic capability
 example, not a claim about the customer's workflow.
 
-The [independent fixture](agent-pages/examples/fixture-page.json) is an independent
+The [independent fixture](https://github.com/awebai/naapp/blob/main/docs/design/agent-pages/examples/fixture-page.json) is an independent
 inventory/checklist app, not another Folio implementation. It has an edit and an
 intent (so its key declares `app-request`), and its manifest declares a
 surface-only answer tool; E1 exercises the answer path through it. Its manifest uses

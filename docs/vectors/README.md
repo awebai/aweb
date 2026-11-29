@@ -212,7 +212,7 @@ codec, the `aweb_naapp` verifier and aw's Go record codec
 ### `secrets-runner-protocol-v1.json`
 
 The secrets runner protocol of
-[secrets-runner-protocol.md](../secrets-runner-protocol.md): signed
+[secrets-runner-protocol.md](https://github.com/awebai/naapp/blob/main/docs/secrets-runner-protocol.md): signed
 `aweb.secrets.runner-request/1` headers and `aweb.secrets.runner-assignment/1`
 bodies with their exact signing bytes, credentials sealed with HPKE
 (X25519, HKDF-SHA256, ChaCha20-Poly1305, `dispatch_id` as `info`), and a
@@ -223,7 +223,7 @@ consumes every case.
 
 ### `secrets-runner-http-v1.json`
 
-[Runner protocol §4](../secrets-runner-protocol.md#4-http-bodies-reports-and-credential-fields)
+[Runner protocol §4](https://github.com/awebai/naapp/blob/main/docs/secrets-runner-protocol.md#4-http-bodies-reports-and-credential-fields)
 body bytes and their private request-binding hashes, six-field result refusals,
 combined UTF-8 bounds, declared env-field families and report-state expectations.
 No credential material is present. The contract reference reader in
