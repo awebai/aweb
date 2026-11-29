@@ -659,7 +659,7 @@ migration manager after the writer completes or the build can meet its bound.
 The index changes query plans without rewriting messages or changing the
 conversation API.
 
-**Migration 059 (`059_messages_recipient_index.sql`).** The ordinary
+**Migration 062 (`062_messages_recipient_index.sql`).** The ordinary
 transactional build adds `idx_messages_recipient` on
 `messages (to_did, created_at)` for every message. `idx_messages_inbox` covers
 only unread mail, so this is the index that reads a reader's whole mailbox by
