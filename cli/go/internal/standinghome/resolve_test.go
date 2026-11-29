@@ -426,3 +426,77 @@ func TestResolveAcceptsOnlyTheAtomicWritersStagingName(t *testing.T) {
 		t.Fatalf("a staging-named link: want linked refusal, got %v", err)
 	}
 }
+
+// A kill inside the very first write, the marker, leaves only staging files
+// and no marker. That home is still fresh, so create can retry and clean it.
+func TestResolveTreatsAPreMarkerInterruptionAsFresh(t *testing.T) {
+	isolate(t)
+	root := filepath.Join(canonicalTempDir(t), "pre-marker")
+	writeFile(t, filepath.Join(root, ".tmp.987654321"), "partial marker")
+	got, err := Resolve(canonicalTempDir(t), &root)
+	if err != nil || got.State != StateFresh {
+		t.Fatalf("a pre-marker interruption must resolve fresh: %+v, %v", got, err)
+	}
+
+	mixed := filepath.Join(canonicalTempDir(t), "pre-marker-mixed")
+	writeFile(t, filepath.Join(mixed, ".tmp.1"), "partial")
+	writeFile(t, filepath.Join(mixed, "notes.txt"), "other")
+	var refusal *NotStandingError
+	if _, err := Resolve(canonicalTempDir(t), &mixed); !errors.As(err, &refusal) || refusal.Reason != ReasonUnrecognized {
+		t.Fatalf("staging beside another entry: want unrecognized, got %v", err)
+	}
+
+	frozen := makeFrozenHome(t, filepath.Join(canonicalTempDir(t), "pre-marker-frozen"))
+	writeFile(t, filepath.Join(frozen, ".tmp.2"), "partial")
+	if _, err := Resolve(canonicalTempDir(t), &frozen); !errors.As(err, &refusal) || refusal.Reason != ReasonFrozen {
+		t.Fatalf("staging in a frozen home: want frozen, got %v", err)
+	}
+
+	linked := filepath.Join(canonicalTempDir(t), "pre-marker-linked")
+	if err := os.MkdirAll(linked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(canonicalTempDir(t), filepath.Join(linked, ".tmp.3")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resolve(canonicalTempDir(t), &linked); !errors.As(err, &refusal) || refusal.Reason != ReasonLinked {
+		t.Fatalf("a linked staging name: want linked, got %v", err)
+	}
+
+	dir := filepath.Join(canonicalTempDir(t), "pre-marker-dir")
+	if err := os.MkdirAll(filepath.Join(dir, ".tmp.4"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resolve(canonicalTempDir(t), &dir); !errors.As(err, &refusal) || refusal.Reason != ReasonUnrecognized {
+		t.Fatalf("a staging-named directory: want unrecognized, got %v", err)
+	}
+}
+
+// The marker is the home lock's target, so it is written exclusively once and
+// never replaced.
+func TestWriteMarkerIsExclusive(t *testing.T) {
+	root := filepath.Join(canonicalTempDir(t), "home")
+	if err := WriteMarker(root); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(filepath.Join(root, MarkerFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteMarker(root); err != nil {
+		t.Fatalf("a second create on a marked home must converge: %v", err)
+	}
+	after, err := os.Stat(filepath.Join(root, MarkerFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) {
+		t.Fatal("the marker was replaced, so a held lock would name a stale file")
+	}
+
+	invalid := filepath.Join(canonicalTempDir(t), "invalid")
+	writeFile(t, filepath.Join(invalid, MarkerFile), `{"type":"other"}`)
+	if err := WriteMarker(invalid); err == nil {
+		t.Fatal("an existing invalid marker must not be accepted or replaced")
+	}
+}

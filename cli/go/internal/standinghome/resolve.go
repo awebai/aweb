@@ -173,6 +173,14 @@ func classify(root string) (State, error) {
 	}
 	frozen := frozenEntry(names)
 	if !hasValidMarker(root) {
+		// A kill inside the very first write, the marker's, leaves only the
+		// atomic writer's staging files. That home holds nothing yet: create
+		// retries in it and removes them (B9 §3.1).
+		if onlyStaging, err := onlyStagingFiles(root, names); err != nil {
+			return "", err
+		} else if onlyStaging {
+			return StateFresh, nil
+		}
 		if frozen != "" {
 			return "", &NotStandingError{Root: root, Reason: ReasonFrozen, Detail: "it holds aw's " + frozen}
 		}
@@ -206,7 +214,16 @@ func WriteMarker(root string) error {
 	if err != nil {
 		return err
 	}
-	return atomicfile.Write(filepath.Join(root, MarkerFile), append(data, '\n'), 0o600)
+	// The marker is the home lock's target, so it is created once and never
+	// replaced. A concurrent create that already wrote a valid one converges.
+	err = atomicfile.WriteExclusive(filepath.Join(root, MarkerFile), append(data, '\n'), 0o600)
+	if errors.Is(err, os.ErrExist) {
+		if hasValidMarker(root) {
+			return nil
+		}
+		return fmt.Errorf("identity home %s already holds an invalid %s", filepath.ToSlash(root), MarkerFile)
+	}
+	return err
 }
 
 func hasValidMarker(root string) bool {
@@ -232,6 +249,22 @@ func readNames(root string) ([]string, error) {
 		return nil, fmt.Errorf("read identity home %s: %w", filepath.ToSlash(root), err)
 	}
 	return names, nil
+}
+
+func onlyStagingFiles(root string, names []string) (bool, error) {
+	for _, name := range names {
+		if !stagingName.MatchString(name) {
+			return false, nil
+		}
+		info, err := os.Lstat(filepath.Join(root, name))
+		if err != nil {
+			return false, fmt.Errorf("read identity home %s: %w", filepath.ToSlash(root), err)
+		}
+		if !info.Mode().IsRegular() {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // findLink checks the home's own entries, not the records inside its
