@@ -1,5 +1,6 @@
 """Read one participant's ordered conversation page before enriching it."""
 
+from aweb.messaging.chat_read_state import chat_unread_sql
 from aweb.messaging.mail_attribution import incoming_mail_sql
 
 
@@ -137,13 +138,8 @@ LEFT JOIN LATERAL (
 LEFT JOIN LATERAL (
     SELECT lm.from_alias, lm.from_did, LEFT(COALESCE(lm.body, ''), 100) AS preview,
            (SELECT count(*)::int FROM {{{{tables.chat_messages}}}} cm
-            WHERE cm.session_id = p.row_id AND cm.from_did <> own.did
-              AND cm.from_did IS DISTINCT FROM own.current_did_key
-              AND NOT EXISTS (
-                  SELECT 1 FROM {{{{tables.chat_message_reads}}}} mr
-                  WHERE mr.session_id = cm.session_id AND mr.did = own.did
-                    AND mr.message_id = cm.message_id
-              )) AS unread_count,
+            WHERE cm.session_id = p.row_id
+              AND {chat_unread_sql("cm", "own")}) AS unread_count,
            labels.participant_details, labels.participants,
            labels.participant_dids, labels.participant_addresses
     FROM {{{{tables.chat_participants}}}} own

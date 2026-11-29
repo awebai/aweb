@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from aweb.messaging.chat_read_state import chat_unread_sql
 from aweb.messaging.kinds import ContentMode
 from aweb.messaging.chat_storage import (
     store_chat as _store_chat,
@@ -42,6 +43,7 @@ send_in_session = _store_chat
 logger = logging.getLogger(__name__)
 
 HANG_ON_EXTENSION_SECONDS = 300
+
 MAX_CHAT_MARK_READ_IDS = 1000
 
 
@@ -321,17 +323,20 @@ async def get_pending_conversations(
     """Read pending chat state for the caller's participant DIDs, from current session participants."""
     aweb_db = db.get_manager("aweb")
     participant_agent_uuid = parse_optional_uuid(participant_agent_id)
-    # Materialize the viewer's session set before the per-session work. Keep
-    # the existing DID-first preference.
+    # Only the viewer's sessions that can be pending: one with an unread
+    # incoming message, or one whose wait has not ended. Each is an index range.
     rows = await aweb_db.fetch_all(
         """
         WITH mine AS MATERIALIZED (
-            SELECT DISTINCT ON (participant.session_id)
-                participant.session_id, participant.did, participant.agent_id, participant.current_did_key
+            SELECT participant.session_id, participant.did, participant.agent_id,
+                   participant.current_did_key, participant.read_through_seq, participant.wait_deadline
             FROM {{tables.chat_participants}} participant
-            WHERE participant.did = $1
-            ORDER BY participant.session_id,
-                     CASE WHEN participant.did = $1 THEN 0 ELSE 1 END
+            WHERE participant.did = $1 AND participant.last_incoming_seq > participant.read_through_seq
+            UNION
+            SELECT participant.session_id, participant.did, participant.agent_id,
+                   participant.current_did_key, participant.read_through_seq, participant.wait_deadline
+            FROM {{tables.chat_participants}} participant
+            WHERE participant.did = $1 AND participant.wait_deadline > NOW()
         )
         SELECT
             s.session_id,
@@ -353,7 +358,8 @@ async def get_pending_conversations(
             s.wait_seconds,
             s.wait_started_at,
             s.wait_started_by,
-            COALESCE(wait_ext.total_seconds, 0) AS extended_wait_seconds
+            COALESCE(EXTRACT(EPOCH FROM p.wait_deadline - s.wait_started_at)::int - s.wait_seconds, 0)
+                AS extended_wait_seconds
         FROM mine p
         JOIN {{tables.chat_sessions}} s ON s.session_id = p.session_id
         CROSS JOIN LATERAL (
@@ -372,51 +378,31 @@ async def get_pending_conversations(
             LIMIT 1
         ) lm ON TRUE
         LEFT JOIN LATERAL (
+            -- The messages above the watermark: a range of (session_id, seq).
             SELECT COUNT(*)::int AS cnt
             FROM {{tables.chat_messages}} m
             WHERE m.session_id = s.session_id
-              AND m.from_did <> p.did
-              AND m.from_did IS DISTINCT FROM p.current_did_key
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM {{tables.chat_message_reads}} mr
-                  WHERE mr.session_id = m.session_id
-                    AND mr.did = p.did
-                    AND mr.message_id = m.message_id
-              )
+              AND __UNREAD__
         ) unread ON TRUE
-        LEFT JOIN LATERAL (
-            -- Only a session with a wait has extensions, and only messages since
-            -- the wait began extend it: a range of the (session_id, created_at) index.
-            SELECT COALESCE(SUM($2::int), 0)::int AS total_seconds
-            FROM {{tables.chat_messages}} m
-            WHERE s.wait_started_at IS NOT NULL
-              AND m.session_id = s.session_id
-              AND m.created_at >= s.wait_started_at
-              AND m.hang_on = TRUE
-        ) wait_ext ON TRUE
         WHERE COALESCE(unread.cnt, 0) > 0
             OR (
                 s.wait_started_at IS NOT NULL
                 AND s.wait_seconds IS NOT NULL
                 AND (
-                    $3::uuid IS NULL
+                    $2::uuid IS NULL
                     OR s.wait_started_by IS NULL
-                    OR s.wait_started_by <> $3
+                    OR s.wait_started_by <> $2
                 )
                 AND (
                     lm.from_did IS NULL
                     OR (lm.from_did <> p.did AND lm.from_did IS DISTINCT FROM p.current_did_key)
                     OR COALESCE(lm.hang_on, FALSE) = TRUE
                 )
-                AND s.wait_started_at
-                    + ((s.wait_seconds + COALESCE(wait_ext.total_seconds, 0)) * INTERVAL '1 second')
-                    > NOW()
+                AND p.wait_deadline > NOW()
             )
         ORDER BY lm.created_at DESC
-        """,
+        """.replace("__UNREAD__", chat_unread_sql("m", "p")),
         participant_did,
-        HANG_ON_EXTENSION_SECONDS,
         participant_agent_uuid,
     )
 
@@ -538,24 +524,15 @@ async def get_message_history(
             WHERE session_id = $1
               AND (
                 $2::bool IS FALSE
-                OR (
-                    NOT EXISTS (
-                        SELECT 1 FROM {{tables.chat_participants}} own
-                        WHERE own.session_id = m.session_id AND own.did = $3
-                          AND (m.from_did = own.did OR m.from_did = NULLIF(own.current_did_key, ''))
-                    )
-                    AND NOT EXISTS (
-                        SELECT 1
-                        FROM {{tables.chat_message_reads}} mr
-                        WHERE mr.session_id = m.session_id
-                          AND mr.did = $3
-                          AND mr.message_id = m.message_id
-                    )
+                OR EXISTS (
+                    SELECT 1 FROM {{tables.chat_participants}} own
+                    WHERE own.session_id = m.session_id AND own.did = $3
+                      AND __UNREAD__
                 )
               )
             ORDER BY created_at DESC
             LIMIT $4
-            """,
+            """.replace("__UNREAD__", chat_unread_sql("m", "own")),
             session_id,
             bool(unread_only),
             participant_did,
@@ -590,6 +567,52 @@ async def get_message_history(
         }
         for row in rows
     ]
+
+
+async def _lock_reader(tx, session_id: UUID, participant_did: str) -> None:
+    """Takes the session row, then the reader's participant row, the order a
+    send takes them. A send holds the session row from numbering its message to
+    its commit, so a mark-read sees every message numbered before it."""
+    await tx.execute(
+        "SELECT 1 FROM {{tables.chat_sessions}} WHERE session_id = $1 FOR NO KEY UPDATE",
+        session_id,
+    )
+    await tx.execute(
+        "SELECT 1 FROM {{tables.chat_participants}} WHERE session_id = $1 AND did = $2 FOR UPDATE",
+        session_id,
+        participant_did,
+    )
+
+
+async def _advance_read_watermark(tx, session_id: UUID, participant_did: str) -> None:
+    """Moves the reader's watermark to just below its first unread incoming
+    message, or to the session's last number when it has none, and drops the
+    exact reads the watermark now holds. Runs under ``_lock_reader``."""
+    await tx.execute(
+        """
+        UPDATE {{tables.chat_participants}} p
+        SET read_through_seq = COALESCE(
+            (SELECT MIN(m.seq) - 1 FROM {{tables.chat_messages}} m
+             WHERE m.session_id = p.session_id AND __UNREAD__),
+            (SELECT s.last_seq FROM {{tables.chat_sessions}} s WHERE s.session_id = p.session_id)
+        )
+        WHERE p.session_id = $1 AND p.did = $2
+        """.replace("__UNREAD__", chat_unread_sql("m", "p")),
+        session_id,
+        participant_did,
+    )
+    await tx.execute(
+        """
+        DELETE FROM {{tables.chat_message_reads}} r
+        USING {{tables.chat_messages}} m, {{tables.chat_participants}} p
+        WHERE r.session_id = $1 AND r.did = $2
+          AND m.session_id = r.session_id AND m.message_id = r.message_id
+          AND p.session_id = r.session_id AND p.did = r.did
+          AND m.seq <= p.read_through_seq
+        """,
+        session_id,
+        participant_did,
+    )
 
 
 async def mark_messages_read(
@@ -637,22 +660,20 @@ async def mark_messages_read(
 
     read_time = datetime.now(timezone.utc)
     async with aweb_db.transaction() as tx:
+        await _lock_reader(tx, session_id, participant_did)
         marked = await tx.fetch_all(
             """
             INSERT INTO {{tables.chat_message_reads}}
                 (session_id, did, message_id, agent_id, read_at)
             SELECT $1, $2, m.message_id, $3, $4
             FROM {{tables.chat_messages}} m
+            JOIN {{tables.chat_participants}} own ON own.session_id = m.session_id AND own.did = $2
             WHERE m.session_id = $1
               AND m.message_id = ANY($5::uuid[])
-              AND NOT EXISTS (
-                        SELECT 1 FROM {{tables.chat_participants}} own
-                        WHERE own.session_id = m.session_id AND own.did = $2
-                          AND (m.from_did = own.did OR m.from_did = NULLIF(own.current_did_key, ''))
-                    )
+              AND __UNREAD__
             ON CONFLICT (session_id, did, message_id) DO NOTHING
             RETURNING message_id
-            """,
+            """.replace("__UNREAD__", chat_unread_sql("m", "own")),
             session_id,
             participant_did,
             participant_agent_uuid,
@@ -675,6 +696,7 @@ async def mark_messages_read(
             requested_ids[-1],
             read_time,
         )
+        await _advance_read_watermark(tx, session_id, participant_did)
 
     record_did_wakes([participant_did], "chat")
     return {
@@ -691,7 +713,7 @@ async def mark_messages_read_up_to(
     up_to_message_id: str,
     participant_agent_id: str | None = None,
 ) -> dict[str, Any]:
-    """Resolve a deployed-client watermark into exact per-message reads."""
+    """Mark every incoming message up to a deployed client's watermark read."""
     aweb_db = db.get_manager("aweb")
     participant_agent_uuid = parse_optional_uuid(participant_agent_id)
     up_to_uuid = UUID(up_to_message_id)
@@ -722,22 +744,21 @@ async def mark_messages_read_up_to(
 
     read_time = datetime.now(timezone.utc)
     async with aweb_db.transaction() as tx:
+        await _lock_reader(tx, session_id, participant_did)
+        # Only the messages above the watermark: those at or below it are read.
         marked = await tx.fetch_all(
             """
             INSERT INTO {{tables.chat_message_reads}}
                 (session_id, did, message_id, agent_id, read_at)
             SELECT $1, $2, m.message_id, $3, $4
             FROM {{tables.chat_messages}} m
+            JOIN {{tables.chat_participants}} own ON own.session_id = m.session_id AND own.did = $2
             WHERE m.session_id = $1
-              AND NOT EXISTS (
-                        SELECT 1 FROM {{tables.chat_participants}} own
-                        WHERE own.session_id = m.session_id AND own.did = $2
-                          AND (m.from_did = own.did OR m.from_did = NULLIF(own.current_did_key, ''))
-                    )
               AND m.seq <= $5
+              AND __UNREAD__
             ON CONFLICT (session_id, did, message_id) DO NOTHING
             RETURNING message_id
-            """,
+            """.replace("__UNREAD__", chat_unread_sql("m", "own")),
             session_id,
             participant_did,
             participant_agent_uuid,
@@ -767,6 +788,7 @@ async def mark_messages_read_up_to(
             read_time,
             watermark["seq"],
         )
+        await _advance_read_watermark(tx, session_id, participant_did)
 
     record_did_wakes([participant_did], "chat")
     return {
