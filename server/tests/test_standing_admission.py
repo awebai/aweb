@@ -318,3 +318,86 @@ async def test_standing_is_exactly_one_team_statement(feeds, registry, shape):
         _admit(feeds, member, payload={"v": 2, "team_id": TEAM, "standing": standing})
     )
     assert (refusal.status_code, refusal.detail["code"]) == (401, "standing_invalid")
+
+
+# Review return 1, item 5: the production clock seam and configured pins.
+
+
+class Sources:
+    def __init__(self) -> None:
+        self.wall = 1_800_000_000.0
+        self.mono = 100.0
+        self.synchronized = True
+
+
+def _clock(sources: "Sources"):
+    from aweb.standing_admission import QualifiedClock
+
+    return QualifiedClock(
+        wall=lambda: sources.wall,
+        monotonic=lambda: sources.mono,
+        synchronized=lambda: sources.synchronized,
+    )
+
+
+def test_qualified_clock_reads_utc_while_synchronized_and_steady():
+    sources = Sources()
+    clock = _clock(sources)
+    first = clock()
+    sources.wall += 2.0
+    sources.mono += 2.0
+    second = clock()
+    assert first is not None and second is not None
+    assert (second - first).total_seconds() == pytest.approx(2.0)
+    assert second.tzinfo is not None
+
+
+def test_a_clock_step_is_unqualified_until_a_steady_read():
+    sources = Sources()
+    clock = _clock(sources)
+    assert clock() is not None
+    sources.wall += 5.0
+    sources.mono += 1.0
+    assert clock() is None
+    sources.wall += 1.0
+    sources.mono += 1.0
+    assert clock() is not None
+
+
+def test_known_sync_loss_is_unqualified():
+    sources = Sources()
+    clock = _clock(sources)
+    sources.synchronized = False
+    assert clock() is None
+
+
+def test_unknown_sync_state_is_unqualified():
+    from aweb.standing_admission import QualifiedClock
+
+    clock = QualifiedClock(
+        wall=lambda: 1.0, monotonic=lambda: 1.0, synchronized=lambda: None
+    )
+    assert clock() is None
+
+
+@pytest.mark.asyncio
+async def test_a_configured_origin_pin_reaches_the_production_follower(monkeypatch):
+    import json
+
+    from awid.did import did_key_from_signing_key
+    from nacl.signing import SigningKey
+
+    from aweb.standing_admission import build_standing_feeds
+
+    key = SigningKey.generate()
+    monkeypatch.setenv(
+        "AWEB_STANDING_KEY_PINS",
+        json.dumps({"https://registry.example": did_key_from_signing_key(bytes(key))}),
+    )
+    feeds = build_standing_feeds()
+    try:
+        follower = feeds.follower("https://registry.example")
+        assert follower.pinned
+        assert follower.registry_key == bytes(key.verify_key)
+    finally:
+        await feeds.aclose()
