@@ -137,7 +137,15 @@ test("Pi gives up on a stream silent for 75 seconds and reconnects after the ret
 });
 
 test("Pi's settled backoff sleeps leave no listener on the session signal", async (t) => {
-  const session = await startPiSession(t, (request) => json(request.response, 503, { detail: "unavailable" }));
+  // The first refusal arrives after a real-time delay, as one slow round trip
+  // on a loaded gate machine does. Progress must follow the bundle's backoff
+  // sleeps, not a budget of real time.
+  let answered = 0;
+  const session = await startPiSession(t, (request) => {
+    const delay = answered === 0 ? 1_200 : 0;
+    answered += 1;
+    void pause(delay).then(() => json(request.response, 503, { detail: "unavailable" }));
+  });
   try {
     await eventually(() => session.streams.length === 1, "the bundle never opened the event stream");
     // Each refused attempt backs off by at most 15 s; one-second steps keep
