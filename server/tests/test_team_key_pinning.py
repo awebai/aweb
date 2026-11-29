@@ -56,7 +56,10 @@ async def rotate_team_key(
     ) as registry_http:
         rotated = await registry_http.post(
             f"/v1/namespaces/example.test/teams/{TEAM_NAME}/rotate",
-            json={"new_team_did_key": new_team_did},
+            json={
+                "expected_team_did_key": env.team_did,
+                "new_team_did_key": new_team_did,
+            },
             headers=_controller_headers(
                 controller_sk,
                 controller_did,
@@ -64,6 +67,7 @@ async def rotate_team_key(
                     "domain": "example.test",
                     "operation": "rotate_team_key",
                     "name": TEAM_NAME,
+                    "expected_team_did_key": env.team_did,
                     "new_team_did_key": new_team_did,
                 },
             ),

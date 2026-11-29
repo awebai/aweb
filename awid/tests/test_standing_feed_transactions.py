@@ -93,7 +93,12 @@ async def _register_peer(env):
         env,
         "POST",
         root,
-        {"domain": "local", "operation": "create_team", "name": "peer"},
+        {
+            "domain": "local",
+            "operation": "create_team",
+            "name": "peer",
+            "team_did_key": signer[1],
+        },
         {"name": "peer", "team_did_key": signer[1], "visibility": "public"},
     )
     assert created.status_code == 200, created.text

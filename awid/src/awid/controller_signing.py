@@ -188,7 +188,11 @@ _REQUESTS = {
     "namespace_rotate": ("from_seq previous_did_key new_did_key", "", "namespace"),
     "namespace_reset": ("new_controller_did", "parent_domain", "namespace"),
     "team_register": ("name display_name team_did_key visibility", "", "namespace"),
-    "team_rotate": ("name new_team_did_key", "resigned_records", "namespace"),
+    "team_rotate": (
+        "name expected_team_did_key new_team_did_key",
+        "resigned_records",
+        "namespace",
+    ),
     "team_visibility": ("name visibility", "", "team"),
     "team_delete": ("name", "", "namespace"),
     "certificate_register": ("name certificate", "", "team"),
@@ -252,6 +256,7 @@ def _validate(operation, domain, parameters, definitions):
             "previous_did_key",
             "new_did_key",
             "team_did_key",
+            "expected_team_did_key",
             "new_team_did_key",
             "current_did_key",
             "old_did",
@@ -546,10 +551,12 @@ def controller_http_plan(request: ControllerRequest) -> ControllerHTTPPlan:
         )
     elif op == "team_register":
         method, path, wire, body = "POST", base + "/teams", "create_team", p
-        claims = {"name": p["name"]}
+        claims = {"name": p["name"], "team_did_key": p["team_did_key"]}
     elif op == "team_rotate":
         method, path, wire = "POST", team + "/rotate", "rotate_team_key"
-        claims = {"name": p["name"], "new_team_did_key": p["new_team_did_key"]}
+        claims = {
+            k: p[k] for k in ("name", "expected_team_did_key", "new_team_did_key")
+        }
         body = {k: v for k, v in p.items() if k != "name"}
     elif op == "team_visibility":
         method, path, wire = "POST", team + "/visibility", "set_team_visibility"

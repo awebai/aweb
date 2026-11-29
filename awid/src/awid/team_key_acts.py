@@ -89,7 +89,7 @@ def _parse_timestamp(value: Any) -> datetime:
 def verify_team_key_act(
     record: Any, *, domain: str, name: str, team_did_key: str
 ) -> TeamKeyAct:
-    """Check that ``record`` is a ``rotate_team_key`` act for exactly this team
+    """Check that ``record`` is a create or rotate act for exactly this team
     and key, signed by its stated signer. Who the signer must be is the
     caller's DNS question (``verify_team_key_change``)."""
     if not isinstance(record, Mapping):
@@ -110,11 +110,16 @@ def verify_team_key_act(
     ):
         raise TeamKeyActError("malformed", "envelope version")
     signed_at = _parse_timestamp(payload.get("timestamp"))
-    if payload.get("operation") != ROTATE_TEAM_KEY_OPERATION:
+    operation = payload.get("operation")
+    if operation == "create_team":
+        key_claim = "team_did_key"
+    elif operation == ROTATE_TEAM_KEY_OPERATION:
+        key_claim = "new_team_did_key"
+    else:
         raise TeamKeyActError("wrong_operation")
     if payload.get("domain") != domain or payload.get("name") != name:
         raise TeamKeyActError("team_mismatch")
-    if payload.get("new_team_did_key") != team_did_key:
+    if payload.get(key_claim) != team_did_key:
         raise TeamKeyActError("key_mismatch")
     try:
         verify_did_key_signature(did_key=signer, payload=raw, signature_b64=signature)
@@ -153,7 +158,7 @@ async def verify_team_key_change(
     resolver: TXTOutcomeResolver,
 ) -> TeamKeyAct:
     """The act that moves a pinned team key to ``team_did_key``: a valid
-    ``rotate_team_key`` act, newer than ``pinned_at`` (the prior act's
+    team key act, newer than ``pinned_at`` (the prior act's
     signing time, or first admission time), signed by the controller DNS
     names for ``domain``."""
     act = verify_team_key_act(

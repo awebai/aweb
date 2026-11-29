@@ -289,6 +289,7 @@ async def test_public_chain_not_private_team_read_authority(case, tree):
             did_key("root"),
             domain=DOMAIN,
             operation="create_team",
+            team_did_key=did_from_public_key(team_public),
             name="ops",
         ),
     )
