@@ -1,6 +1,8 @@
 """Presence reconciliation across the serving processes of one deployment (D3(b))."""
 
 import asyncio
+import hashlib
+import json
 from uuid import uuid4
 
 import pytest
@@ -32,10 +34,17 @@ async def scale_app(shared_test_pool, monkeypatch):
 
 async def _admit_idle_teams(env, count, *, domain):
     """Teams with one connected member each, built by registry writes and signed connect."""
+    team_ids = []
     for _ in range(count):
         team_id = f"idle-{uuid4().hex[:12]}:{domain}"
         await register_messaging_team(env, team_id=team_id)
         await admit_messaging_actor(env, alias="idle", team_id=team_id)
+        team_ids.append(team_id)
+    return team_ids
+
+
+def _snapshot_key(team_id):
+    return "presence-transitions:" + hashlib.sha256(team_id.encode()).hexdigest()
 
 
 @pytest.mark.asyncio
@@ -183,3 +192,34 @@ async def test_losing_the_stage_stops_the_old_sweep(scale_app):
     with pytest.raises(NativeMaintenanceError):
         await asyncio.wait_for(first, timeout=10)
     assert (await asyncio.wait_for(second, timeout=10)).presence is not None
+
+
+@pytest.mark.asyncio
+async def test_a_partly_failed_sweep_spends_its_interval(scale_app):
+    """One team's failure is reported, and the stage still waits for its next interval."""
+    env = scale_app
+    broken, healthy = await _admit_idle_teams(
+        env, 2, domain=f"presence-{uuid4().hex[:12]}.test"
+    )
+
+    async def tick():
+        return await run_native_maintenance(
+            db_infra=env.infra,
+            redis=env.redis,
+            registry_client=env.app.state.awid_registry_client,
+            on_mutation=None,
+            interval_seconds=30,
+        )
+
+    await env.redis.set(_snapshot_key(broken), "{broken")
+    try:
+        with pytest.raises(NativeMaintenanceError) as failed:
+            await tick()
+        assert [failure.stage.value for failure in failed.value.failures] == [
+            "presence_reconciliation"
+        ]
+        observed = json.loads(await env.redis.get(_snapshot_key(healthy)))
+        assert (await tick()).presence is None
+        assert json.loads(await env.redis.get(_snapshot_key(healthy))) == observed
+    finally:
+        await env.redis.delete(_snapshot_key(broken), _snapshot_key(healthy))
