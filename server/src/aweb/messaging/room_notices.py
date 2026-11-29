@@ -64,6 +64,21 @@ class RoomAuthorityWindow:
         self._checked_at = started_at
 
 
+async def room_delivery_standing_reason(request, db, identity) -> str | None:
+    """The standing decision for delivering a newly selected room batch.
+
+    At the cutover the stream's opening receipt is re-decided against the
+    applied feed before room content is emitted, independently of the
+    room's own 60 s authority window. A reason ends the stream; the member
+    renews and reconnects.
+    """
+    try:
+        await _require_room_standing(request, db, identity)
+    except HTTPException as exc:
+        return str(exc.detail)
+    return None
+
+
 async def _require_room_standing(request, db, identity) -> None:
     if not (
         require_member_standing()

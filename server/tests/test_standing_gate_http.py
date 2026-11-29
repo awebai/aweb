@@ -350,3 +350,124 @@ async def test_a_global_member_is_admitted_on_its_connect_snapshot_with_no_regis
         ),
     )
     assert response.status_code == 200, response.text
+
+
+@pytest.mark.asyncio
+async def test_a_room_stream_ends_at_delivery_once_the_deny_applies(
+    registered_privacy_app, monkeypatch
+):
+    import asyncio
+    import json as jsonlib
+    from urllib.parse import urlencode
+
+    from test_team_room import metadata, post_payload
+
+    env = registered_privacy_app
+    room = await metadata(env)
+    monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
+    statements = {}
+    issuer = None
+    for alias in ("alice", "bob"):
+        row = await env.db.fetch_one(
+            "SELECT standing_certificate_sha256, standing_issuer FROM {{tables.agents}} "
+            "WHERE team_id=$1 AND did_key=$2 AND deleted_at IS NULL",
+            TEAM,
+            env.actors[alias].did,
+        )
+        issuer = row["standing_issuer"]
+        statements[alias] = row["standing_certificate_sha256"]
+    registry = Registry(issuer=issuer)
+    feeds = StandingFeeds(clock=_now)
+    follower = FeedFollower(
+        issuer=registry.issuer, http=None, clock=_now, pinned_key=registry.verify_key
+    )
+    observed = _now().replace(microsecond=0)
+    follower.view.apply(registry.range(0, observed=observed), now=_now())
+    feeds.add(follower)
+    env.app.state.standing_feeds = feeds
+    handles = {alias: registry.new_handle() for alias in statements}
+    standing = {
+        alias: registry.statement(
+            cut=0,
+            handle=handles[alias],
+            observed=observed,
+            member_did_key=env.actors[alias].did,
+            fingerprint=fingerprint,
+        )
+        for alias, fingerprint in statements.items()
+    }
+
+    async def renew():
+        while True:
+            await asyncio.sleep(5)
+            moment = _now().replace(microsecond=0)
+            follower.view.apply(
+                registry.range(registry.head, observed=moment), now=_now()
+            )
+
+    async def post_room(text):
+        payload = post_payload(env, room, actor="alice", text=text)
+        body = jsonlib.dumps(payload).encode()
+        response = await env.client.post(
+            "/v1/room/messages",
+            content=body,
+            headers={
+                **_actor_v2_headers(
+                    env,
+                    env.actors["alice"],
+                    method="POST",
+                    path="/v1/room/messages",
+                    body=body,
+                    standing=[standing["alice"]],
+                ),
+                "Content-Type": "application/json",
+            },
+        )
+        assert response.status_code == 200, response.text
+
+    renewing = asyncio.create_task(renew())
+    try:
+        await post_room("first")
+        deadline = (_now() + timedelta(seconds=40)).isoformat()
+        path = "/v1/events/stream?" + urlencode({"deadline": deadline})
+        stream_request = env.client.build_request(
+            "GET",
+            path,
+            headers=_actor_v2_headers(
+                env,
+                env.actors["bob"],
+                method="GET",
+                path=path,
+                standing=[standing["bob"]],
+            ),
+        )
+        response = await env.client.send(stream_request, stream=True)
+        assert response.status_code == 200
+        seen = []
+        lines = response.aiter_lines()
+
+        async def next_data():
+            async with asyncio.timeout(30):
+                async for line in lines:
+                    if line.startswith("data: "):
+                        return jsonlib.loads(line[6:])
+            raise AssertionError("stream ended")
+
+        while True:
+            event = await next_data()
+            seen.append(event["type"])
+            if event["type"] == "actionable_room_post":
+                break
+        registry.invalidate(handles["bob"])
+        moment = _now().replace(microsecond=0)
+        follower.view.apply(registry.range(0, observed=moment), now=_now())
+        await post_room("second")
+        while True:
+            event = await next_data()
+            if event["type"] == "actionable_room_post":
+                raise AssertionError("room content delivered after the deny applied")
+            if event["type"] == "team_membership_not_current":
+                break
+        await response.aclose()
+    finally:
+        renewing.cancel()
