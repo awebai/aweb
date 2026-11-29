@@ -159,16 +159,30 @@ async def test_verified_identity_connects_and_receives_mail(privacy_app):
 
 
 @pytest.mark.asyncio
-async def test_self_derived_identity_requires_definitive_registry_absence(privacy_app):
+async def test_a_self_derived_identity_is_not_admitted_without_a_creator_chain(
+    privacy_app, caplog
+):
+    """Definitive registry absence establishes a self-derived binding at the
+    identity-binding layer (test_id_chain_request_auth's self_derived binding and
+    verify_pending_identity_bindings' count), but member admission needs a
+    creator chain: the unregistered global identity is refused and nothing is
+    written, including to its seeded row (docs/id-certificates.md:924-937)."""
     env = privacy_app
     bob = env.actors["bob"]
     stable = stable_id_from_did_key(bob.did)
     async with registry_listener(env, answer_from=env.registry):
+        before = await env.db.fetch_all(
+            "SELECT * FROM {{tables.agents}} ORDER BY agent_id"
+        )
         bob.certificate = certificate(env, bob, stable)
-        connected = await request(env, bob, "POST", "/v1/connect", {})
-        assert connected.status_code == 200, connected.text
-        authenticated = await request(env, bob, "GET", "/v1/team")
-        assert authenticated.status_code == 200, authenticated.text
+        with caplog.at_level("WARNING", logger="aweb.member_admission"):
+            refused = await request(env, bob, "POST", "/v1/connect", {})
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["detail"] == "member_chain_required"
+        assert "reason=unregistered_identity" in caplog.text
+        assert before == await env.db.fetch_all(
+            "SELECT * FROM {{tables.agents}} ORDER BY agent_id"
+        )
         other = env.actors["alice"]
         forged = _encode_certificate(
             _make_certificate(
@@ -185,6 +199,9 @@ async def test_self_derived_identity_requires_definitive_registry_absence(privac
             env, other, "POST", "/v1/connect", {}, certificate=forged
         )
         assert refused.status_code == 403, refused.text
+        assert before == await env.db.fetch_all(
+            "SELECT * FROM {{tables.agents}} ORDER BY agent_id"
+        )
 
 
 @pytest.mark.asyncio
@@ -508,6 +525,7 @@ async def test_observing_rotated_identity_excludes_prior_key_projections(privacy
 @pytest.mark.asyncio
 async def test_cached_prior_key_cannot_change_routing_markers(privacy_app):
     from collections import OrderedDict
+    from dataclasses import replace
     from types import SimpleNamespace
     from starlette.requests import Request
     from aweb.identity_binding import (
@@ -553,9 +571,33 @@ async def test_cached_prior_key_cannot_change_routing_markers(privacy_app):
             "SELECT * FROM {{tables.agents}} ORDER BY agent_id"
         )
         # Model the allowed 60-second authentication cache of a different worker.
+        # The enrolled identity's tree names the new key, so the old key is refused.
         env.app.state.identity_binding_cache = old_cache
         cached_auth = await request(env, bob, "GET", "/v1/team")
-        assert cached_auth.status_code == 200, cached_auth.text
+        assert cached_auth.status_code == 403, cached_auth.text
+        assert cached_auth.json()["detail"] == "subject_mismatch"
+        assert before == await env.db.fetch_all(
+            "SELECT * FROM {{tables.agents}} ORDER BY agent_id"
+        )
+        assert (await resolve_agent_by_did(env.infra, stable))["agent_id"] == new_row[
+            "agent_id"
+        ]
+        # The cached binding itself cannot move the marker back to the old key.
+        cached_binding = next(
+            value
+            for (did_aw, did_key, *_), (_, value) in old_cache.items()
+            if did_aw == stable and did_key == bob.did
+        )
+        assert not replace(cached_binding, fresh_observation=False).fresh_observation
+        assert (
+            await refresh_projection_binding(
+                env.db,
+                agent_id=bob.id,
+                did_key=bob.did,
+                binding=replace(cached_binding, fresh_observation=False),
+            )
+            is None
+        )
         assert before == await env.db.fetch_all(
             "SELECT * FROM {{tables.agents}} ORDER BY agent_id"
         )
