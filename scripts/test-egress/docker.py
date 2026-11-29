@@ -16,6 +16,9 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from candidate_timing import mark as mark_timing  # noqa: E402
+
 _worker_spec = importlib.util.spec_from_file_location(
     "server_worker_services", ROOT / "server/tests/worker_services.py"
 )
@@ -454,6 +457,8 @@ def run_isolated_suite(name, plan, args, token, dns_ip, image, evidence, owned):
     workers = plan["workers"].get(name, 1)
     xdist = workers if workers > 1 else 0
     started = time.monotonic()
+    timing = evidence / "timing.tsv"
+    mark_timing(timing, "unit-suite", name, "begin", f"workers={workers}")
     runner, _, containers = start_runner(
         token, dns_ip, image, xdist, name, xdist, directory
     )
@@ -465,6 +470,7 @@ def run_isolated_suite(name, plan, args, token, dns_ip, image, evidence, owned):
         )
         docker("cp", str(args.aw_binary), f"{runner}:{RUNNER_AW}")
         command_env = ["-e", f"AW_TEST_CLI_BINARY={RUNNER_AW}"]
+    mark_timing(timing, "unit-command", name, "begin")
     with (directory / "suite.log").open("w") as log:
         result = subprocess.run(
             [
@@ -483,11 +489,21 @@ def run_isolated_suite(name, plan, args, token, dns_ip, image, evidence, owned):
             stderr=subprocess.STDOUT,
         )
     status = result.returncode
+    mark_timing(timing, "unit-command", name, "end", f"exit={status}")
     try:
         docker("cp", f"{runner}:/tmp/summary.tsv", str(directory / "summary.tsv"))
     except (OSError, subprocess.CalledProcessError) as error:
         print(f"TEST SUMMARY COPY FAILED for {name}: {error}", flush=True)
         status = status or 1
+    try:
+        docker(
+            "cp",
+            f"{runner}:/tmp/summary.tsv.timing.tsv",
+            str(directory / "summary.tsv.timing.tsv"),
+        )
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(f"candidate timing copy unavailable for {name}: {error}", flush=True)
+    mark_timing(timing, "unit-suite", name, "end", f"exit={status}")
     print(
         f"unit suite {name}: exit {status} in {time.monotonic() - started:.0f}s"
         f" ({workers} workers)",
@@ -502,6 +518,10 @@ def run_concurrent_suites(args, token, dns_ip, image, evidence, owned):
     (evidence / "unit-plan.json").write_text(json.dumps(plan, indent=2) + "\n")
     print(f"unit plan: {json.dumps(plan, sort_keys=True)}", flush=True)
     capacity, requests = unit_requests(plan, args.suites)
+    for name, workers in requests.items():
+        mark_timing(
+            evidence / "timing.tsv", "unit-suite", name, "queued", f"workers={workers}"
+        )
     results = _budget.run_within(
         capacity,
         requests,
@@ -517,6 +537,9 @@ def run_concurrent_suites(args, token, dns_ip, image, evidence, owned):
                 # A suite that cannot start fails the stage.
                 print(f"unit suite {name}: could not run: {result!r}", flush=True)
                 result = 70
+                mark_timing(
+                    evidence / "timing.tsv", "unit-suite", name, "end", "exit=70"
+                )
             summary = evidence / name / "summary.tsv"
             if summary.is_file():
                 combined.write(summary.read_text())

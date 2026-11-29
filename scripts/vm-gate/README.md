@@ -124,6 +124,22 @@ B2 uses `aweb-vm-gate.*`; legacy B1 diagnostic labels are separate.
 
 ## Evidence, ledger and spend
 
+Candidate runs keep timing events alongside their verdicts. Each event is a
+tab-separated row with UTC timestamp, monotonic nanoseconds, kind, name,
+event and detail. Subtract monotonic timestamps from the same guest for
+intervals. The controller receipt still supplies the outer VM wall time.
+
+- `gate-timing.tsv` covers disk admission, source and image preparation,
+  lane preparation and execution, and cleanup. A reused lane in a run that
+  executes other lanes carries the original log path.
+- `lanes/*.timing.tsv` contains each lane's stage and target events.
+- `test-egress/timing.tsv` records unit-suite queue and runner boundaries,
+  effective worker counts and command exits. Individual suite folders keep
+  their target timings where the runner could collect them.
+
+A missing end event means the interval did not close in the recorded
+process. Use the original summary and cleanup receipt for the verdict.
+
 `state_root/runs/<run-id>/summary.json` contains SHA/scope, requested work,
 per-stage status/time, exit/classification, server/resources, timestamps, sampled
 host peak and concurrent cgroup memory sum, estimated billed-hour cost and

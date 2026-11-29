@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Sourced by the tree-lock holder. Only this invocation's completed proof is reusable.
 candidate_recorded=0
+mark_gate() {
+  python3 "$ROOT/scripts/candidate_timing.py" "$LOG_DIR/gate-timing.tsv" "$@" ||
+    printf 'candidate timing unavailable for %s\n' "$LOG_DIR" >&2
+}
+
 record_candidate_row() {
   local entry="$1" result="$2" log="$3" note="${4:-}"
   if [[ -n "${GATE_RERUN_REASON:-}" ]]; then
@@ -13,7 +18,9 @@ retain_candidate_evidence() {
   local relative source target="$LEDGER_LOGS/${KEY:0:12}-evidence-$run_id"
   # The stage output contains only the child's tail. Keep its original report
   # beside the ledger on every outcome, before an ephemeral VM is deleted.
-  for source in "$LOG_DIR/summary.tsv" "$LOG_DIR"/test-egress/*/suite.log; do
+  for source in "$LOG_DIR/summary.tsv" "$LOG_DIR/gate-timing.tsv" \
+    "$LOG_DIR"/lanes/*.timing.tsv "$LOG_DIR"/test-egress/timing.tsv \
+    "$LOG_DIR"/test-egress/*/suite.log "$LOG_DIR"/test-egress/*/summary.tsv.timing.tsv; do
     relative="${source#"$LOG_DIR/"}"
     [[ -e "$source" || -L "$source" ]] || continue
     [[ -f "$source" && ! -L "$source" ]] || return 1

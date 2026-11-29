@@ -447,6 +447,13 @@ run_candidate() {
                     (retained / "test-egress/test-server/suite.log").is_file()
                 )
                 self.assertTrue((retained / "summary.tsv").is_file())
+                timing = (retained / "gate-timing.tsv").read_text().splitlines()
+                self.assertTrue(
+                    any(
+                        row.split("\t")[2:5] == ["phase", "candidate", "begin"]
+                        for row in timing
+                    )
+                )
                 self.assertEqual(
                     (retained / "test-egress/test-server/suite.log").read_bytes(),
                     (logs / "test-egress/test-server/suite.log").read_bytes(),
