@@ -30,16 +30,16 @@ func TestVersionJSONWithProductionBinary(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		ldflags string
-		want    map[string]string
+		want    map[string]any
 	}{
 		{
 			name: "unstamped",
-			want: map[string]string{"version": "", "commit": "", "commit_repo": "", "built": ""},
+			want: map[string]any{"version": "", "commit": "", "commit_repo": "", "built": ""},
 		},
 		{
 			name:    "stamped",
 			ldflags: "-X main.version=0.1.0 -X main.commit=abc1234 -X main.commitRepo=github.com/awebai/aweb -X main.date=2026-11-29T00:00:00Z",
-			want: map[string]string{
+			want: map[string]any{
 				"version": "0.1.0", "commit": "abc1234",
 				"commit_repo": "github.com/awebai/aweb", "built": "2026-11-29T00:00:00Z",
 			},
@@ -77,7 +77,8 @@ func TestVersionJSONWithProductionBinary(t *testing.T) {
 				if err != nil || stderr.Len() != 0 {
 					t.Fatalf("%v: exit=%v stdout=%q stderr=%q", args, err, out, stderr.Bytes())
 				}
-				var answer map[string]string
+				// Preserve JSON null so it cannot pass as an empty string.
+				var answer map[string]any
 				if err := json.Unmarshal(out, &answer); err != nil {
 					t.Fatalf("%v: expected one JSON object: %v\n%s", args, err, out)
 				}
