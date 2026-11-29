@@ -659,6 +659,20 @@ migration manager after the writer completes or the build can meet its bound.
 The index changes query plans without rewriting messages or changing the
 conversation API.
 
+**Migration 061 (`061_leave_path_indexes.sql`).** The ordinary transactional
+build adds three indexes:
+- `idx_workspaces_agent` on `workspaces (agent_id)`;
+- `idx_chat_sessions_wait_started_by` on `chat_sessions (wait_started_by)`,
+  for open waits only;
+- `idx_identity_grant_liveness_workspace` on
+  `identity_grant_liveness (workspace_id)`.
+
+They serve an agent's leave (its workspaces and the chat waits it started), the
+roster's grant liveness and the workspace activity read, which otherwise read
+each table whole. Writes to the three tables can wait while the indexes build.
+The migration limits lock acquisition to two seconds and the whole statement to
+five, as 057 does. The indexes change query plans and nothing else.
+
 **Migration 062 (`062_messages_recipient_index.sql`).** The ordinary
 transactional build adds `idx_messages_recipient` on
 `messages (to_did, created_at)` for every message. `idx_messages_inbox` covers
@@ -749,7 +763,13 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `room_post_notices`
 - `local_human_successions`
 - `conversation_participant_successions`
+- `maintenance_leases`
 <!-- END SOURCE INVENTORY: aweb-tables -->
+
+Migration `060_maintenance_leases` adds `maintenance_leases`: one row per periodic
+maintenance stage. A serving process runs the stage only after it claims the
+row's passed interval, so the processes of one deployment run it once per
+interval between them.
 
 Migration `046_local_human_succession` adds:
 

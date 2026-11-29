@@ -66,6 +66,7 @@ async def _run_outbox_recovery(app: Any, interval_seconds: float) -> None:
                 redis=app.state.redis,
                 registry_client=registry,
                 on_mutation=getattr(app.state, "on_mutation", None),
+                interval_seconds=interval_seconds,
             )
         except Exception:
             logger.warning("Native maintenance failed", exc_info=True)
