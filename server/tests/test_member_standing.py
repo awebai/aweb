@@ -226,9 +226,8 @@ def test_tampered_statement_refused(registry, member_key):
     ],
 )
 def test_non_canonical_statement_refused(registry, member_key, change):
-    raw = registry.statement(
-        cut=0, handle=registry.new_handle(), member_did_key=member_key, **change
-    )
+    claims = {"cut": 0, "handle": registry.new_handle(), **change}
+    raw = registry.statement(member_did_key=member_key, **claims)
     _refused(
         StandingRefusalReason.MALFORMED, lambda: _verify(registry, raw, member_key)
     )
@@ -334,19 +333,19 @@ def test_unqualified_clock_refuses(registry, member_key):
 
 
 def test_page_ending_before_the_head_does_not_renew_freshness(registry, member_key):
-    first, second = registry.new_handle(), registry.new_handle()
-    registry.invalidate(first)
-    registry.invalidate(second)
-    view = FeedView(issuer=registry.issuer, registry_key=registry.verify_key)
-    view.apply(registry.range(0, observed=OBSERVED, cut=1), now=OBSERVED)
     statement = _verify(
         registry,
         registry.statement(
-            cut=1, handle=registry.new_handle(), member_did_key=member_key
+            cut=0, handle=registry.new_handle(), member_did_key=member_key
         ),
         member_key,
     )
-    _refused(StandingRefusalReason.STALE, lambda: view.admit(statement, now=OBSERVED))
+    view = _view_at(registry)
+    registry.invalidate(registry.new_handle())
+    registry.invalidate(registry.new_handle())
+    later = OBSERVED + timedelta(seconds=5)
+    view.apply(registry.range(0, observed=later, cut=1), now=later)
+    _refused(StandingRefusalReason.STALE, lambda: view.admit(statement, now=later))
 
 
 # Row 85: an incomplete prefix, a statement ahead of the applied cut, resync.
@@ -429,7 +428,7 @@ def test_invalid_range_is_not_applied(registry, change):
     with pytest.raises(StandingRefusal) as refused:
         view.apply(signed, now=OBSERVED)
     assert refused.value.reason is StandingRefusalReason.BAD_RANGE
-    assert view.resume_after() == 0
+    assert view.resume_after() is None
 
 
 # Row 87: a matching applied deny refuses, whether or not it was seen before.
@@ -520,3 +519,19 @@ def test_floor_never_moves_a_verified_prefix_backward(registry: Registry):
     view = _view_at(registry)
     view.begin_at_floor(0)
     assert view.resume_after() == 1
+
+
+def test_deny_applied_without_a_known_time_is_retained(registry, member_key):
+    handle = registry.new_handle()
+    statement = _verify(
+        registry,
+        registry.statement(cut=0, handle=handle, member_did_key=member_key),
+        member_key,
+    )
+    view = _view_at(registry)
+    registry.invalidate(handle)
+    registry.invalidate(registry.new_handle())
+    view.apply(registry.range(0, observed=None, cut=1), now=None)
+    renewed = statement.expires_at - timedelta(seconds=5)
+    view.apply(registry.range(1, observed=renewed), now=renewed)
+    _refused(StandingRefusalReason.DENIED, lambda: view.admit(statement, now=renewed))
