@@ -659,6 +659,20 @@ migration manager after the writer completes or the build can meet its bound.
 The index changes query plans without rewriting messages or changing the
 conversation API.
 
+**Migration 061 (`061_leave_path_indexes.sql`).** The ordinary transactional
+build adds three indexes:
+- `idx_workspaces_agent` on `workspaces (agent_id)`;
+- `idx_chat_sessions_wait_started_by` on `chat_sessions (wait_started_by)`,
+  for open waits only;
+- `idx_identity_grant_liveness_workspace` on
+  `identity_grant_liveness (workspace_id)`.
+
+They serve an agent's leave (its workspaces and the chat waits it started), the
+roster's grant liveness and the workspace activity read, which otherwise read
+each table whole. Writes to the three tables can wait while the indexes build.
+The migration limits lock acquisition to two seconds and the whole statement to
+five, as 057 does. The indexes change query plans and nothing else.
+
 ### Current table inventory
 
 The following list is exhaustive for current **aweb application tables declared
