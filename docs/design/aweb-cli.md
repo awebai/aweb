@@ -476,7 +476,8 @@ and protocol coordination (d9d5d856).
   - Prose is never parsed for a code.
 - **Standing rules:**
   - every identity-home field goes through the section 1.2 resolver, on its
-    unmodified value, and again when a stored registration is loaded;
+    unmodified value, and again when a stored registration is loaded. That
+    includes `presence_identities[]`;
   - the broker store is a marked standing store, selected by `--state-dir`,
     then `AWEB_STANDING_WAKE_STATE_DIR`, then the fixed
     `~/.config/aweb-standing/wake`. Only `wake register` creates it. It
@@ -484,9 +485,13 @@ and protocol coordination (d9d5d856).
     with a no-replace rename. A plain rename is never used, because it
     replaces an empty directory. A platform without a no-replace rename
     refuses with `wake_store_init_unsupported`. Cleanup removes only stages
-    whose lock is free. The frozen store is refused even before it exists,
-    with `wake_store_not_standing`;
-  - receive bindings are confirmed from the home's verified facts;
+    whose lock is free. The frozen default `~/.config/aw/wake` is refused
+    even before it exists, with `wake_store_not_standing`.
+    `AW_WAKE_STATE_DIR` is never read, so the operator gives the two clients
+    disjoint custom paths;
+  - receive and presence bindings are confirmed from the home's verified
+    facts, both before they are stored and when they are loaded. Which
+    presence bindings are admitted is protocol coordination's choice;
   - an exit-only command refuses with exit 2 and one error envelope on stdout.
 - **The delivered event** is the existing
   `test-vectors/message-presentation-v1.json`, with each adapter's decision kept

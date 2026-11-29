@@ -45,7 +45,8 @@
         "identity_home",
         "primary_identity_home",
         "receive_identities[].identity_home",
-        "each --receive-identity-json identity_home"
+        "each --receive-identity-json identity_home",
+        "presence_identities[].identity_home"
       ],
       "rule": "the standing resolver runs on each field's unmodified value, before the released normalization; a frozen, mixed, linked or partial home refuses with identity_home_not_standing, exit 2, before any request and before anything is stored; a stored registration is resolved again when it is loaded, and one that no longer resolves is not streamed and is reported with the typed refusal",
       "controls": [
@@ -63,7 +64,7 @@
       ],
       "default": "a fixed path, never derived from the executable's name",
       "rule": "the selection must be a standing store, holding the store marker, before any registration is read, any state is written or its control socket is touched; otherwise exit 2, error.code wake_store_not_standing, with no fall-through to another location",
-      "frozen": "~/.config/aw/wake, the value of AW_WAKE_STATE_DIR, and any path naming one of them through a symlink of an existing ancestor are refused, whether or not they exist yet; AW_WAKE_STATE_DIR is never read",
+      "frozen": "the frozen default ~/.config/aw/wake, and any path naming it through a symlink of an existing ancestor, is refused whether or not it exists yet. AW_WAKE_STATE_DIR is never read, so a custom path is not recognised by that variable: an existing unmarked store is refused like any other, and the operator gives the two clients disjoint custom paths",
       "initialize": "only wake register initializes a store. It builds it in a sibling staging directory .<leaf>.standing-init-<random> in the same parent, takes an exclusive lock on a lock file inside that stage and holds it until publication, writes and syncs the marker, then publishes the stage onto the selected path with a no-replace rename: renameat2 RENAME_NOREPLACE on Linux, renamex_np RENAME_EXCL on macOS, MoveFileExW without MOVEFILE_REPLACE_EXISTING on Windows. A plain rename is never used, because it replaces an empty directory. A platform or filesystem without a no-replace rename refuses with wake_store_init_unsupported. The selected path either does not exist or holds the marker. A register that loses the publish race removes its own stage and re-checks the destination: a marked store is used, anything else is refused. A stage is abandoned only when its lock can be taken without waiting; cleanup removes only abandoned stages of the exact pattern, under their lock. A staging directory is never read as a store. The lock file is a store entry once published. Status, pause, resume and deregister never create a store and report nothing registered on a missing one",
       "controls": [
         "a crossed existing store is used, directly, through a symlink or through the environment",
@@ -81,10 +82,11 @@
       ]
     },
     "receive_bindings": {
-      "rule": "home, team and issuer are confirmed from the selected standing home's verified binding and certificate before the binding is stored; team_id, delivery_owner and controls in the document are claims checked against those facts; one delivery owner per receive binding, as in aw",
+      "rule": "home, team and issuer are confirmed from the selected standing home's verified binding and certificate before the binding is stored and again when it is loaded; team_id, delivery_owner and controls in the document are claims checked against those facts; one delivery owner per receive binding, as in aw. Presence bindings (presence_identities[], heartbeat targets with no receive or delivery authority) get the same checks: their identity_home through the resolver and their team_id from the home's verified facts, before storing and on load. Which presence bindings are admitted at all is protocol coordination's choice",
       "service": "never from an inherited AWID_REGISTRY_URL or AWEB_URL, or from a locator in a response",
       "controls": [
         "a team, issuer or controls claim the home's facts do not back is stored",
+        "a presence identity whose home is not standing, or whose team the home's facts do not back, is stored or heartbeated",
         "a second delivery owner for one receive binding is registered",
         "an inherited service or registry locator is used"
       ]
