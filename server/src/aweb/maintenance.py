@@ -21,7 +21,11 @@ from aweb.application_state import RegistryClientUnavailable
 from aweb.db import TransactionInfra
 from aweb.hooks import MutationCallback
 from aweb.outbox_recovery import OUTBOX_RECOVERY_INTERVAL_SECONDS, recover_outboxes
-from aweb.presence_transitions import PresenceReconciliationResult, reconcile_presence
+from aweb.presence_transitions import (
+    PresenceReconciliationError,
+    PresenceReconciliationResult,
+    reconcile_presence,
+)
 
 if TYPE_CHECKING:
     from aweb.embedding import DatabaseInfrastructure
@@ -168,6 +172,7 @@ async def run_native_maintenance(
         if registry_client is None:
             raise RegistryClientUnavailable()
         stage = NativeMaintenanceStage.PRESENCE_RECONCILIATION.value
+        incomplete = None
         # Ownership keeps a sweep exclusive for as long as it runs; the recorded
         # interval keeps the cadence. Both use the owner's one connection.
         async with maintenance_stage_ownership(
@@ -179,17 +184,27 @@ async def run_native_maintenance(
                 else None
             )
             if started_at is not None:
-                presence = await reconcile_presence(
-                    TransactionInfra(db_infra, owner),
-                    redis,
-                    registry_client=registry_client,
-                )
+                try:
+                    presence = await reconcile_presence(
+                        TransactionInfra(db_infra, owner),
+                        redis,
+                        registry_client=registry_client,
+                    )
+                except PresenceReconciliationError as exc:
+                    # Some teams failed and the owner's connection still
+                    # answers: the sweep ran, so it spends the interval and
+                    # reports the failure after the record commits. A lost
+                    # connection raises another error, records nothing and
+                    # leaves the stage to the next owner.
+                    incomplete = exc
                 await record_maintenance_interval(
                     owner,
                     name=stage,
                     started_at=started_at,
                     seconds=interval_seconds * _INTERVAL_CLAIM_FRACTION,
                 )
+        if incomplete is not None:
+            raise incomplete
         completed.add(NativeMaintenanceStage.PRESENCE_RECONCILIATION)
     except Exception as exc:
         logger.exception("Native maintenance presence reconciliation failed")
