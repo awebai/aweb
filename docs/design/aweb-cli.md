@@ -528,15 +528,23 @@ existing `awconfig` and `awid` record types are reused where they fit.
   `signing.key`, `identity.yaml` or `workspace.yaml`.
 - **A pending create binds its key and issuer on retry.** The order is:
   1. the marker;
-  2. `create.json`;
-  3. the key.
+  2. the key, written exclusively;
+  3. `create.json`, its `did_key` derived from that key;
+  4. for a machine, the registration;
+  5. `identity.json`, once the registry's binding reads back.
 
-  For a machine, registration follows. Read back from the registry, the
-  binding moves `create.json` to `identity.json`. A retry with the same mode,
-  `--domain` and `--registry` reuses the recorded key and resumes at the first
-  incomplete step. A retry with any other value refuses before any request.
-  A home holding only the marker and `create.json` is a recognised attempt,
-  never a fresh home.
+  Each crash point has one retry:
+  - **After the marker alone:** the retry writes the key.
+  - **After the key, without `create.json`:** nothing has been sent, so the
+    retry derives `create.json` from the existing key and its own arguments.
+  - **After `create.json`:** a retry must give the same mode, `--domain` and
+    `--registry`. Any other value refuses before any request.
+  - **After a registration that wasn't read back:** the retry registers the
+    same key again, which `register_did` answers idempotently (`awid-sot.md`:525-526),
+    then reads it back.
+
+  The key is never replaced. A home holding the marker, with or without the
+  key or `create.json`, is a recognised attempt, never a fresh home.
 - **The retained invitation fixes the machine's DID and key.**
   - `awid.IDInvitation` gains one optional field, `subject: {id, key}`.
     `child invite --subject-id` sets it from the registry's current mapping.
