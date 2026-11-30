@@ -290,10 +290,9 @@ async def _cascade_agent_deleted(
 
     logger.info(
         "Cascaded agent deletion coordination cleanup "
-        "(agent_id=%s, workspaces=%d, claims_released=%d, post_commit_status=%s)",
+        "(agent_id=%s, workspaces=%d, post_commit_status=%s)",
         agent_id,
         len(result.workspace_changes),
-        result.task_unclaim_count,
         result.post_commit_status,
     )
 

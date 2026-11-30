@@ -425,7 +425,6 @@ class DeleteWorkspaceResponse(BaseModel):
     alias: str
     deleted_at: str
     identity_deleted: bool
-    claims_released: int = 0
     """Task claims this request released. Zero when the request released none."""
 
 
@@ -627,7 +626,6 @@ async def delete_workspace(
             extra={
                 "workspace_id": validated_id,
                 "team_id": team_id,
-                "failed_event_intents": len(cascade_result.failed_event_intents),
                 "presence_cleanup_status": cascade_result.presence_cleanup_status,
             },
         )
@@ -637,7 +635,6 @@ async def delete_workspace(
                 alias=existing["alias"],
                 deleted_at=deleted_at.isoformat(),
                 identity_deleted=cascade_result.identity_deleted,
-                claims_released=cascade_result.task_unclaim_count,
             )
         raise HTTPException(
             status_code=503,
@@ -655,7 +652,6 @@ async def delete_workspace(
         alias=existing["alias"],
         deleted_at=deleted_at.isoformat(),
         identity_deleted=cascade_result.identity_deleted,
-        claims_released=cascade_result.task_unclaim_count,
     )
 
 
