@@ -125,9 +125,12 @@ async def main() -> None:
             os.environ["AW_COMMAND_CONTROLLER"],
         )
         # Real DNS packets pass through the production domain verifier.
-        zone = DnsServer(
-            {("_awid." + domain, "TXT"): [f'"awid=v1; controller={controller};"']}
-        )
+        # AW_COMMAND_DNS_REGISTRY, when set, is published as the record's
+        # explicit registry field; otherwise the record names none.
+        record = f"awid=v1; controller={controller};"
+        if dns_registry := os.environ.get("AW_COMMAND_DNS_REGISTRY"):
+            record += f" registry={dns_registry};"
+        zone = DnsServer({("_awid." + domain, "TXT"): [f'"{record}"']})
         await zone.start()
         resources.callback(zone.close)
         resolver = dns.asyncresolver.Resolver(configure=False)

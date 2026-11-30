@@ -13,10 +13,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/awconfig"
 	"github.com/awebai/aw/awid"
 	"github.com/awebai/aw/internal/standinghome"
 )
@@ -56,7 +58,7 @@ func runAweb(t *testing.T, ctx context.Context, bin, dir, serverURL string, env 
 	t.Helper()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(callerEnvironment(),
 		"HOME="+dir, "USERPROFILE="+dir, "XDG_CONFIG_HOME="+dir, "XDG_STATE_HOME="+dir, "APPDATA="+dir,
 		"AWEB_URL="+serverURL, "AWID_REGISTRY_URL="+serverURL, "AW_NO_UPDATE_CHECK=",
 	)
@@ -74,6 +76,20 @@ func runAweb(t *testing.T, ctx context.Context, bin, dir, serverURL string, env 
 	return awebRun{stdout: stdout.Bytes(), stderr: stderr.Bytes(), exit: exit}
 }
 
+// callerEnvironment is this process's environment without the identity
+// selectors, so each test sets exactly the ones it means.
+func callerEnvironment() []string {
+	var env []string
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if name == "AWEB_IDENTITY_HOME" || name == standinghome.EnvVar {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return env
+}
+
 func canonicalDir(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -81,6 +97,26 @@ func canonicalDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+// writeIdentity writes aw's identity.yaml into a standing home.
+func writeIdentity(t *testing.T, root string, identity awconfig.WorktreeIdentity) {
+	t.Helper()
+	if identity.Custody == "" {
+		identity.Custody = awid.CustodySelf
+	}
+	if identity.IdentityScope == "" {
+		identity.IdentityScope = awid.IdentityModeLocal
+		if identity.StableID != "" {
+			identity.IdentityScope = awid.IdentityModeGlobal
+		}
+	}
+	if identity.CreatedAt == "" {
+		identity.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	if err := awconfig.SaveWorktreeIdentityTo(filepath.Join(root, "identity.yaml"), &identity); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func writeFrozenHome(t *testing.T, root string) {
@@ -163,9 +199,7 @@ func TestWhoAnswersALocalSeatWithoutAChainOffline(t *testing.T) {
 	if err := standinghome.WriteMarker(home); err != nil {
 		t.Fatal(err)
 	}
-	if err := standinghome.SaveIdentity(home, standinghome.Identity{DIDKey: didKey}); err != nil {
-		t.Fatal(err)
-	}
+	writeIdentity(t, home, awconfig.WorktreeIdentity{DID: didKey})
 
 	who := runAweb(t, ctx, bin, canonicalDir(t), server.URL, nil, "--identity-home", home, "who", "--json")
 	if who.exit != 0 {
@@ -194,5 +228,56 @@ func TestWhoAnswersALocalSeatWithoutAChainOffline(t *testing.T) {
 	}
 	if got := requests.Load(); got != 0 {
 		t.Fatalf("%d requests reached the server", got)
+	}
+}
+
+// With no standing selector, an inherited AWEB_IDENTITY_HOME or a present
+// ./.aw refuses the default home and is named, before any request, while
+// version still answers.
+func TestWhoRefusesTheDefaultBesideAFrozenSelector(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	server, requests := countingServer(t)
+
+	for _, tc := range []struct {
+		name, selector string
+		dotAW          bool
+	}{
+		{"inherited AWEB_IDENTITY_HOME", "AWEB_IDENTITY_HOME", false},
+		{"present ./.aw", "./.aw", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := canonicalDir(t)
+			pub, _, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			standing := filepath.Join(dir, standinghome.DefaultDirName)
+			if err := standinghome.WriteMarker(standing); err != nil {
+				t.Fatal(err)
+			}
+			writeIdentity(t, standing, awconfig.WorktreeIdentity{DID: awid.ComputeDIDKey(pub)})
+			var env []string
+			if tc.dotAW {
+				writeFrozenHome(t, filepath.Join(dir, ".aw"))
+			} else {
+				frozen := filepath.Join(canonicalDir(t), "frozen")
+				writeFrozenHome(t, frozen)
+				env = []string{"AWEB_IDENTITY_HOME=" + frozen}
+			}
+			before := requests.Load()
+			who := runAweb(t, ctx, bin, dir, server.URL, env, "who", "--json")
+			if who.exit != 2 || !bytes.Contains(who.stdout, []byte(tc.selector)) {
+				t.Fatalf("who exit %d stdout %s: want exit 2 naming %s", who.exit, who.stdout, tc.selector)
+			}
+			version := runAweb(t, ctx, bin, dir, server.URL, env, "version", "--json")
+			if version.exit != 0 {
+				t.Fatalf("version exit %d", version.exit)
+			}
+			if got := requests.Load() - before; got != 0 {
+				t.Fatalf("%d requests reached the server", got)
+			}
+		})
 	}
 }
