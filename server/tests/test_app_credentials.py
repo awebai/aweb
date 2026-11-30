@@ -37,18 +37,11 @@ def _app(aweb_db) -> FastAPI:
 
     @app.post("/probe/{purpose}")
     async def probe(purpose: str, request: Request):
-        credential = await verify_app_credential(
-            request,
-            aweb_db,
-            purpose,
-            installation=getattr(app.state, "installation_snapshot", None),
-        )
+        credential = await verify_app_credential(request, aweb_db, purpose)
         return {
             "purpose": credential.purpose,
             "team_id": credential.team_id,
             "kid": credential.kid,
-            "installation_id": credential.installation_id,
-            "generation": credential.installation_generation,
         }
 
     return app

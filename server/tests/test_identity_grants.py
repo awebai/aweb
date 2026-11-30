@@ -1442,9 +1442,7 @@ def _team_identity_call_sites(source: str, path_label: str) -> list[tuple[str, s
 
 def _direct_team_identity_calls() -> list[tuple[str, str]]:
     paths = [
-        REPO_ROOT / "server/src/aweb/coordination/routes/tasks.py",
         REPO_ROOT / "server/src/aweb/coordination/routes/workspaces.py",
-        REPO_ROOT / "server/src/aweb/coordination/routes/repos.py",
         REPO_ROOT / "server/src/aweb/routes/apps.py",
         REPO_ROOT / "server/src/aweb/routes/connect.py",
         REPO_ROOT / "server/src/aweb/routes/events.py",

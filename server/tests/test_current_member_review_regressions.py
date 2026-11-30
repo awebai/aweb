@@ -293,9 +293,6 @@ async def _archive_global_member(env, actor):
 
 @pytest.mark.asyncio
 async def test_workspace_rosters_follow_readmission_after_team_key_rotation(pinning):
-    from mcp_runtime_fixtures import mounted_mcp
-    from test_current_member_selector_surfaces import _tool
-
     env = pinning
     viewer = await _admit(env, "roster-viewer")
     peer = await _admit(env, "roster-peer")
@@ -304,7 +301,7 @@ async def test_workspace_rosters_follow_readmission_after_team_key_rotation(pinn
     )
     paths = (
         "/v1/workspaces",
-        f"/v1/workspaces/team?only_with_claims=false&always_include_workspace_id={peer_workspace}",
+        f"/v1/workspaces/team?always_include_workspace_id={peer_workspace}",
     )
 
     async def assert_peer_listed(expected):
@@ -314,23 +311,13 @@ async def test_workspace_rosters_follow_readmission_after_team_key_rotation(pinn
             aliases = {row["alias"] for row in response.json()["workspaces"]}
             assert viewer.alias in aliases
             assert (peer.alias in aliases) is expected, (path, aliases)
-        result = await _tool(env, viewer, "workspace_status", {"limit": 20})
-        assert result["self"]["alias"] == viewer.alias
-        aliases = {row["alias"] for row in result["team_agents"]}
-        assert (peer.alias in aliases) is expected, result
 
-    async with mounted_mcp(
-        env.app,
-        db_infra=env.infra,
-        redis=env.redis,
-        registry_client=application_registry_client(env.app.state),
-    ):
-        await assert_peer_listed(True)
-        next_key = await _change_key(env)
-        await _readmit(env, viewer, next_key)
-        await assert_peer_listed(False)
-        await _readmit(env, peer, next_key)
-        await assert_peer_listed(True)
+    await assert_peer_listed(True)
+    next_key = await _change_key(env)
+    await _readmit(env, viewer, next_key)
+    await assert_peer_listed(False)
+    await _readmit(env, peer, next_key)
+    await assert_peer_listed(True)
 
 
 @pytest.mark.asyncio

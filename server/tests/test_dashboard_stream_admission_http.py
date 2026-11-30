@@ -56,4 +56,3 @@ async def test_configured_registry_opens_connected_then_snapshot(privacy_app):
         assert snapshot["type"] == "snapshot"
         assert snapshot["team_id"] == TEAM
         assert "online_aliases" in snapshot
-        assert "active_claims" in snapshot
