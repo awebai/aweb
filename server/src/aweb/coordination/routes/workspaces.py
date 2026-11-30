@@ -21,8 +21,9 @@ from pydantic import BaseModel, Field, field_validator
 from redis.asyncio import Redis
 
 from aweb.team_auth_deps import (
+    OWN_DELETED_WORKSPACE_RETRY,
     TeamIdentity,
-    get_team_identity,
+    get_workspace_delete_identity,
     team_identity_with_grant_scope,
 )
 
@@ -442,7 +443,7 @@ async def delete_workspace(
     request: Request = None,
     db: DatabaseInfra = Depends(get_db_infra),
     redis: Redis = Depends(get_redis),
-    identity: TeamIdentity = Depends(get_team_identity),
+    identity: TeamIdentity = Depends(get_workspace_delete_identity),
 ) -> DeleteWorkspaceResponse:
     """Soft-delete a local workspace and its bound identity.
 
@@ -495,6 +496,14 @@ async def delete_workspace(
                 recommended_next_step="Confirm the workspace id and that it belongs to this team before treating it as cleaned.",
             ),
         )
+
+    # An identity admitted only to retry its own committed delete is served
+    # from the deleted branch below and nowhere else.
+    retry_of = request.scope.get("state", {}).get(OWN_DELETED_WORKSPACE_RETRY)
+    if retry_of is not None and (
+        retry_of != validated_id or existing["deleted_at"] is None
+    ):
+        raise HTTPException(status_code=403, detail="Agent not connected")
 
     if existing["deleted_at"] is not None:
         if str(existing.get("agent_identity_scope") or "").strip():
