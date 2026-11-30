@@ -20,6 +20,7 @@ import pytest
 import uvicorn
 from aweb_naapp_testing.network import DnsServer
 from awid.dns_verify import DomainAuthority, awid_txt_value
+from awid.id_certificates import encode_id_chain_header
 from awid.registry import RegistryClient
 from awid_service.deps import get_domain_verifier
 from awid_service.main import create_app as create_registry_app
@@ -27,6 +28,11 @@ from awid_service.testing import TXTAnswers
 from certificate_read_support import scheduled_certificate_readers
 from dashboard_test_support import _JWT_SECRET, _make_jwt
 from redis.asyncio import Redis
+from messaging_actor_support import (
+    carried_chain_header,
+    root_agent_chain,
+    stack_root_namespace,
+)
 from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import TEAM, TEAM_NAME, privacy_app  # noqa: F401
 from test_id_chain_request_auth import (
@@ -114,11 +120,15 @@ async def _local_admissions(env, monkeypatch):
     monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", "true")
     transport = _CountLists()
     domain = "example.test"
+    chain_domain = await stack_root_namespace(env)
     async with registry_listener(env) as (writer, origin):
 
         async def exact_dns(selected):
-            assert selected == domain
-            return DomainAuthority(env.namespace_did, origin, "_awid." + domain)
+            # The team's namespace, and the root namespace that issues each
+            # member's carried creator chain.
+            assert selected in {domain, chain_domain}
+            controller = env.namespace_did if selected == domain else ROOT["did_key"]
+            return DomainAuthority(controller, origin, "_awid." + selected)
 
         env.registry_app.dependency_overrides[get_domain_verifier] = lambda: exact_dns
         monkeypatch.setenv("AWID_REGISTRY_URL", origin)
@@ -200,7 +210,11 @@ async def _local_admissions(env, monkeypatch):
                 response = await env.client.post(
                     "/v1/connect",
                     content=body,
-                    headers={**headers, "Content-Type": "application/json"},
+                    headers={
+                        **headers,
+                        "X-AWID-ID-Chain": await carried_chain_header(env, did),
+                        "Content-Type": "application/json",
+                    },
                     timeout=15,
                 )
                 assert response.status_code == status, response.text
@@ -561,7 +575,14 @@ async def test_newly_admitted_global_human_connects_behind_warm_strict_list(
         agent = await client.post(
             "/v1/connect",
             content=agent_body,
-            headers={**agent_headers, "Content-Type": "application/json"},
+            headers={
+                **agent_headers,
+                # The namespace root certifies the local agent's key.
+                "X-AWID-ID-Chain": encode_id_chain_header(
+                    root_agent_chain(domain, agent_did)
+                ),
+                "Content-Type": "application/json",
+            },
         )
         assert agent.status_code == 200, agent.text
 
