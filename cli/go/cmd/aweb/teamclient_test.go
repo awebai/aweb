@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -137,5 +138,67 @@ func TestTeamClientRefusesAnUnboundHome(t *testing.T) {
 	root := memberHome(t, "https://api.awdid.org", "crew:example.org", "alice", newKey(t), nil)
 	if _, _, err := newTeamClient(ctx, resolvedHome(t, root), ""); err == nil {
 		t.Fatal("built a client for a home with no service binding")
+	}
+}
+
+// A membership changed after the binding was checked is refused: the client
+// uses only credentials whose binding still matches the checked service and
+// registry.
+func TestTeamClientRefusesACredentialChangedAfterTheCheck(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	w := newTeamWorld(t, ctx)
+	server, requests := countingServer(t)
+	key := newKey(t)
+	home := boundMember(t, w, "alice", key, w.admit(t, ctx, "alice", key), w.stack.ServerURL)
+	afterBindingRead = func() {
+		state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.Memberships[0].AwebURL = server.URL
+		if err := awconfig.SaveTeamStateToIdentityHome(home.Root, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterBindingRead = nil })
+	if _, _, err := newTeamClient(ctx, home, ""); err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Fatalf("a membership changed after the check: %v", err)
+	}
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("%d requests reached the other service", got)
+	}
+}
+
+// The home's recorded DID must be its signing key's: an identity record for
+// another key is refused before any request.
+func TestTeamClientRefusesAnIdentityRecordForAnotherKey(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	w := newTeamWorld(t, ctx)
+	key := newKey(t)
+	home := boundMember(t, w, "alice", key, w.admit(t, ctx, "alice", key), w.stack.ServerURL)
+	writeIdentity(t, home.Root, awconfig.WorktreeIdentity{DID: didOf(newKey(t))})
+	if _, _, err := newTeamClient(ctx, home, ""); err == nil || !strings.Contains(err.Error(), "identity") {
+		t.Fatalf("an identity record for another key: %v", err)
+	}
+}
+
+// The installed chain is read through the standing record reader: a link in
+// its place is refused, never read as no chain.
+func TestTeamClientRefusesALinkedChain(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	w := newTeamWorld(t, ctx)
+	key := newKey(t)
+	home := boundMember(t, w, "alice", key, w.admit(t, ctx, "alice", key), w.stack.ServerURL)
+	if err := os.Symlink(filepath.Join(canonicalDir(t), "missing.json"), filepath.Join(home.Root, standinghome.InstalledChainFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := newTeamClient(ctx, home, ""); err == nil {
+		t.Fatal("built a client with a linked chain")
 	}
 }

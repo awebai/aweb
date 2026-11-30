@@ -30,6 +30,9 @@ func newTeamClient(ctx context.Context, home standinghome.Home, team string) (*a
 	if err != nil {
 		return nil, standinghome.Service{}, err
 	}
+	if afterBindingRead != nil {
+		afterBindingRead()
+	}
 	teams, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
 	if err != nil {
 		return nil, standinghome.Service{}, fmt.Errorf("read the teams of %s: %w", filepath.ToSlash(home.Root), err)
@@ -37,6 +40,17 @@ func newTeamClient(ctx context.Context, home standinghome.Home, team string) (*a
 	membership := teams.Membership(service.Team)
 	if membership == nil {
 		return nil, standinghome.Service{}, fmt.Errorf("%s is not a member of team %q", filepath.ToSlash(home.Root), service.Team)
+	}
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
+	if err != nil {
+		return nil, standinghome.Service{}, fmt.Errorf("read the identity of %s: %w", filepath.ToSlash(home.Root), err)
+	}
+	// The credentials used are the ones whose binding was checked: the
+	// membership and identity read here must still name the checked service
+	// and registries.
+	if membership.AwebURL != service.Base || membership.RegistryURL != service.RecordedTeamRegistry ||
+		identity.RegistryURL != service.RecordedIdentityRegistry {
+		return nil, standinghome.Service{}, fmt.Errorf("the binding of %s changed after it was checked; run the command again", filepath.ToSlash(home.Root))
 	}
 	certPath, err := awconfig.IdentityHomeStoredPath(awconfig.IdentityHome{Root: home.Root}, membership.CertPath)
 	if err != nil {
@@ -53,8 +67,12 @@ func newTeamClient(ctx context.Context, home standinghome.Home, team string) (*a
 	if err != nil {
 		return nil, standinghome.Service{}, fmt.Errorf("team certificate found but signing key missing: %w", err)
 	}
-	if member := awid.ComputeDIDKey(signingKey.Public().(ed25519.PublicKey)); member != cert.MemberDIDKey {
+	signingDID := awid.ComputeDIDKey(signingKey.Public().(ed25519.PublicKey))
+	if signingDID != cert.MemberDIDKey {
 		return nil, standinghome.Service{}, fmt.Errorf("the certificate recorded for team %s is for another key than this home's", service.Team)
+	}
+	if strings.TrimSpace(identity.DID) != signingDID {
+		return nil, standinghome.Service{}, fmt.Errorf("the identity recorded in %s is for another key than this home's signing key", filepath.ToSlash(home.Root))
 	}
 	if err := recheckUnconfirmedTeamKey(ctx, home, membership, service.Registry, cert); err != nil {
 		return nil, standinghome.Service{}, err
@@ -63,10 +81,6 @@ func newTeamClient(ctx context.Context, home standinghome.Home, team string) (*a
 	c, err := aweb.NewWithCertificate(service.Base, signingKey, cert)
 	if err != nil {
 		return nil, standinghome.Service{}, err
-	}
-	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
-	if err != nil {
-		return nil, standinghome.Service{}, fmt.Errorf("read the identity of %s: %w", filepath.ToSlash(home.Root), err)
 	}
 	global := strings.TrimSpace(identity.IdentityScope) == awid.IdentityModeGlobal
 	c.SetAddress(strings.TrimSpace(identity.Address))
@@ -80,12 +94,14 @@ func newTeamClient(ctx context.Context, home standinghome.Home, team string) (*a
 	}
 	c.SetRequireRecipientBindingForDirectAddresses(global || strings.TrimSpace(identity.StableID) != "")
 	// The chain belongs to the identity, never the team.
-	installed, err := awconfig.LoadInstalledIDChain(home.Root)
+	// Read through the standing record reader: a link, a special or an
+	// oversized file refuses, never reads as no chain.
+	chain, err := standinghome.LoadInstalledChain(home.Root)
 	if err != nil {
-		return nil, standinghome.Service{}, fmt.Errorf("load ID chain %s: %w", filepath.Join(home.Root, "id-chain.json"), err)
+		return nil, standinghome.Service{}, fmt.Errorf("load the ID chain of %s: %w", filepath.ToSlash(home.Root), err)
 	}
-	if installed != nil {
-		if err := c.SetIDChain(installed.Bundle); err != nil {
+	if chain != nil {
+		if err := c.SetIDChain(chain); err != nil {
 			return nil, standinghome.Service{}, err
 		}
 	}
@@ -179,3 +195,7 @@ func recheckUnconfirmedTeamKey(ctx context.Context, home standinghome.Home, memb
 		Evidence: observation.Evidence,
 	})
 }
+
+// afterBindingRead runs between the binding check and the credential reads;
+// a test sets it to change the home there.
+var afterBindingRead func()
