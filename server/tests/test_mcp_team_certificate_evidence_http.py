@@ -27,8 +27,8 @@ TEAM_TOOL_REFUSAL = {
     "error": "This tool requires team context. Use a team certificate."
 }
 TEAM_TOOLS = (
-    "task_list",
-    "workspace_status",
+    "list_agents",
+    "heartbeat",
 )
 
 
@@ -107,28 +107,13 @@ async def test_identity_only_mcp_cannot_use_projection_as_team_evidence(
 
         # The matching HTTP team route already refuses the bare identity.
         http_identity = await env.client.get(
-            "/v1/tasks",
+            "/v1/agents",
             headers=_signed_identity_headers(alice.sk, alice.did, ""),
         )
         assert http_identity.status_code == 401, http_identity.text
 
-        # Populate real coordination state with a certificate-bearing request.
-        task = await call(
-            "task_create",
-            certificate=True,
-            title="Certificate-only task",
-        )
-        assert "error" not in task, task
-        task_id = UUID(task["task_id"])
-        assert (
-            await env.db.fetch_value(
-                "SELECT title FROM {{tables.tasks}} WHERE task_id=$1",
-                task_id,
-            )
-            == "Certificate-only task"
-        )
         http_certificate = await env.client.get(
-            "/v1/tasks",
+            "/v1/agents",
             headers=_signed_team_headers(
                 alice.sk,
                 alice.did,
@@ -204,6 +189,10 @@ async def test_trusted_proxy_mcp_keeps_team_tools_without_certificate(
         public_origin=str(env.client.base_url).rstrip("/"),
     )
     env.app.mount("/proxy-evidence-mcp", mcp)
+    await env.db.execute(
+        "UPDATE {{tables.workspaces}} SET last_seen_at=NULL WHERE workspace_id=$1",
+        alice.workspace,
+    )
     await mcp.startup()
     try:
         body = json.dumps(
@@ -211,10 +200,7 @@ async def test_trusted_proxy_mcp_keeps_team_tools_without_certificate(
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "tools/call",
-                "params": {
-                    "name": "task_create",
-                    "arguments": {"title": "Trusted proxy task"},
-                },
+                "params": {"name": "heartbeat", "arguments": {}},
             }
         ).encode()
         invalid = await env.client.post(
@@ -234,14 +220,11 @@ async def test_trusted_proxy_mcp_keeps_team_tools_without_certificate(
         assert "error" not in result, result
         tool_result = result["result"]
         assert not tool_result.get("isError"), tool_result
-        task = json.loads(tool_result["content"][0]["text"])
-        assert "error" not in task, task
-        assert (
-            await env.db.fetch_value(
-                "SELECT title FROM {{tables.tasks}} WHERE task_id=$1",
-                UUID(task["task_id"]),
-            )
-            == "Trusted proxy task"
+        beat = json.loads(tool_result["content"][0]["text"])
+        assert beat["agent_id"] == str(alice.id), beat
+        assert await env.db.fetch_value(
+            "SELECT last_seen_at IS NOT NULL FROM {{tables.workspaces}} WHERE workspace_id=$1",
+            alice.workspace,
         )
     finally:
         await mcp.shutdown()
