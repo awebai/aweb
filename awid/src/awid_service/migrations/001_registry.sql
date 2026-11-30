@@ -224,6 +224,7 @@ CREATE TABLE {{tables.public_addresses}} (
     did_aw text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     deleted_at timestamp with time zone,
+    name_key text COLLATE pg_catalog."C" NOT NULL,
     CONSTRAINT chk_public_addresses_did_aw_prefix CHECK ((did_aw ~~ 'did:aw:%'::text)),
     CONSTRAINT chk_public_addresses_name_no_dot CHECK ((POSITION(('.'::text) IN (name)) = 0)),
     CONSTRAINT chk_public_addresses_name_no_slash CHECK ((POSITION(('/'::text) IN (name)) = 0)),
@@ -389,10 +390,12 @@ CREATE UNIQUE INDEX idx_id_namespace_epochs_open ON {{tables.id_namespace_epochs
 CREATE INDEX idx_identity_encryption_keys_active ON {{tables.identity_encryption_keys}} USING btree (did_aw, published_at DESC) WHERE (revoked_at IS NULL);
 CREATE INDEX idx_public_addresses_did_aw ON {{tables.public_addresses}} USING btree (did_aw);
 CREATE UNIQUE INDEX idx_public_addresses_namespace_name_active ON {{tables.public_addresses}} USING btree (namespace_id, name) WHERE (deleted_at IS NULL);
+CREATE INDEX idx_public_addresses_namespace_name_key_active ON {{tables.public_addresses}} USING btree (namespace_id, name_key) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX idx_replacement_announcements_address_new_did ON {{tables.replacement_announcements}} USING btree (namespace_id, address_name, new_did);
 CREATE INDEX idx_team_certificates_active ON {{tables.team_certificates}} USING btree (team_uuid, member_did_key) WHERE (revoked_at IS NULL);
 CREATE UNIQUE INDEX idx_team_certificates_alias_active ON {{tables.team_certificates}} USING btree (team_uuid, alias) WHERE (revoked_at IS NULL);
 CREATE INDEX idx_team_certificates_first_revocation ON {{tables.team_certificates}} USING btree (revoked_domain, revoked_team_name, certificate_id, revoked_at) WHERE (revoked_at IS NOT NULL);
+CREATE INDEX idx_team_certificates_revocation_page ON {{tables.team_certificates}} USING btree (revoked_domain, revoked_team_name, revoked_at, id) WHERE (revoked_at IS NOT NULL);
 CREATE INDEX idx_team_certificates_revoked ON {{tables.team_certificates}} USING btree (team_uuid, revoked_at) WHERE (revoked_at IS NOT NULL);
 CREATE UNIQUE INDEX idx_teams_domain_name_active ON {{tables.teams}} USING btree (domain, name) WHERE (deleted_at IS NULL);
 CREATE INDEX team_key_acts_team_latest ON {{tables.team_key_acts}} USING btree (team_uuid, act_id DESC);
