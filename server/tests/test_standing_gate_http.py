@@ -1236,3 +1236,19 @@ async def test_a_live_act_is_unavailable_when_its_exact_status_cannot_be_read(
         status_failure=RegistryError("registry down", status_code=503),
     )
     assert response.status_code == 503, response.text
+
+
+@pytest.mark.asyncio
+async def test_a_replacement_credential_connects_on_its_exact_status_not_the_team_list(
+    registered_privacy_app, monkeypatch
+):
+    from aweb.application_state import application_registry_client
+
+    env = registered_privacy_app
+    await _standing_setup(env, monkeypatch)
+    calls = _record_registry_reads(
+        monkeypatch, application_registry_client(env.app.state)
+    )
+    # The helper asserts the live connect's 200 and binds the replacement row.
+    await _replace_and_reconnect(env)
+    assert "get_team_certificate_status_fresh" in calls

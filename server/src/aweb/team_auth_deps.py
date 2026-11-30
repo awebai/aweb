@@ -64,6 +64,7 @@ from aweb.member_team_key import (
     current_member,
     member_row_active,
     read_certificate_standings,
+    read_exact_certificate_standing,
     read_member_projection,
     read_member_with_overlay,
 )
@@ -979,15 +980,26 @@ async def _verify_admitting_certificate(
 
         certificate_id = checked.claims["certificate_id"]
         registry_client = application_registry_client(request.app.state)
-        standings = await read_certificate_standings(
-            registry_client,
-            cert_team_id,
-            [certificate_id],
-            request=request,
-            revocation_evidence=evidence,
-        )
-        standing = standings[certificate_id]
-        standing.require_active()
+        if require_member_standing():
+            # At the cutover a statement-free live act reads this one
+            # certificate's fresh status, never the team's list
+            # (docs/team-auth-envelope-v2.md:131-134).
+            standing, current_team_did_key = await read_exact_certificate_standing(
+                registry_client, cert_team_id, certificate_id
+            )
+            standing.require_active()
+            if current_team_did_key != team_did_key:
+                raise _superseded_team_key()
+        else:
+            standings = await read_certificate_standings(
+                registry_client,
+                cert_team_id,
+                [certificate_id],
+                request=request,
+                revocation_evidence=evidence,
+            )
+            standing = standings[certificate_id]
+            standing.require_active()
         if standing.refreshed_after_miss:
             pin = await AdmittedTeamKeys(_aweb_db(db)).pin(cert_team_id)
             if pin is not None and pin.team_did_key != team_did_key:

@@ -42,7 +42,11 @@ from aweb.certificate_registration import (
 from aweb.identity_scope import IdentityScope
 from aweb.member_status import MemberStatus as MemberStatus
 from aweb.service_errors import NotFoundError
-from aweb.team_registry import refresh_certificate_standing, revoked_certificates
+from aweb.team_registry import (
+    certificate_status,
+    refresh_certificate_standing,
+    revoked_certificates,
+)
 from aweb.team_scope import member_team_scope as member_team_scope
 
 logger = logging.getLogger(__name__)
@@ -505,6 +509,45 @@ class CertificateStanding:
             raise self.unavailable_cause
         if self.state is not CertificateStandingState.ACTIVE:
             raise TeamCertificateError(self.state.value)
+
+
+async def read_exact_certificate_standing(
+    registry_client, team_id: str, certificate_id: str
+) -> tuple[CertificateStanding, str | None]:
+    """One certificate's live standing and the registry's current team key.
+
+    The statement-free live check (docs/team-auth-envelope-v2.md, "Ordinary
+    member standing"): the fresh exact status read, never a team list. A
+    certificate the registry does not know is unregistered.
+    """
+    try:
+        status = await certificate_status(
+            registry_client, team_id, certificate_id=certificate_id
+        )
+    except HTTPException as exc:
+        if exc.status_code < 500:
+            raise
+        return CertificateStanding(CertificateStandingState.UNAVAILABLE, exc), None
+    if status is None:
+        return (
+            CertificateStanding(
+                CertificateStandingState.UNREGISTERED,
+                registration=RegistrationDecision(
+                    mode=configured_registration_mode(),
+                    state=RegistrationState.UNREGISTERED,
+                ),
+            ),
+            None,
+        )
+    state = (
+        CertificateStandingState.REVOKED
+        if status["status"] == "revoked"
+        else CertificateStandingState.ACTIVE
+    )
+    registration = RegistrationDecision(
+        mode=configured_registration_mode(), state=RegistrationState.REGISTERED
+    )
+    return CertificateStanding(state, registration=registration), status["team_did_key"]
 
 
 async def read_certificate_standings(
