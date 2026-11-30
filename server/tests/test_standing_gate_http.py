@@ -1338,3 +1338,43 @@ async def test_a_participant_whose_status_cannot_be_read_is_unavailable(
     )
     assert response.status_code == 503, response.text
     assert stored == 0
+
+
+@pytest.mark.asyncio
+async def test_mail_delivery_checks_shared_teams_by_exact_status_not_the_team_list(
+    registered_privacy_app, monkeypatch
+):
+    import json as jsonlib
+
+    from test_mail_retry_after_lost_completion import RetryPath, signed_mail
+
+    from aweb.application_state import application_registry_client
+
+    env = registered_privacy_app
+    _registry, _follower, _handle, statement = await _standing_setup(env, monkeypatch)
+    calls = _record_registry_reads(
+        monkeypatch, application_registry_client(env.app.state)
+    )
+    payload = signed_mail(
+        env,
+        path=RetryPath.NAMED_RECIPIENT,
+        recipient_stable_id=env.actors["bob"].stable_id,
+    )
+    body = jsonlib.dumps(payload).encode()
+    response = await env.client.post(
+        "/v1/messages",
+        content=body,
+        headers={
+            **_actor_v2_headers(
+                env,
+                env.actors["alice"],
+                method="POST",
+                path="/v1/messages",
+                body=body,
+                standing=[statement],
+            ),
+            "Content-Type": "application/json",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert "get_team_certificate_status" in calls
