@@ -1,0 +1,159 @@
+"""One certificate's standing from its exact status read, cached per certificate.
+
+The read a consumer makes about one specific certificate (aweb-adyx.10.4,
+Antares 898bfa0a): one bounded status lookup, answered for public and private
+teams alike (docs/awid-sot.md, the narrow anonymous status exception), cached
+by answering registry and certificate, and never the team's revocation or
+certificate list.
+"""
+
+from __future__ import annotations
+
+import os
+from contextlib import aclosing
+from uuid import uuid4
+
+import httpx
+import pytest
+from awid.did import did_from_public_key
+from awid.registry import CachedRegistryClient, TeamCertificateStanding
+from awid.signing import canonical_json_bytes, sign_message
+from awid_service.testing import REGISTRY_URL, TeamVisibility, running_registry
+from nacl.signing import SigningKey
+from redis.asyncio import Redis
+
+NAME = "ops"
+
+
+def _did_key(key: SigningKey) -> str:
+    return did_from_public_key(bytes(key.verify_key))
+
+
+def _certificate(team_id: str, team_key: SigningKey, certificate_id: str) -> dict:
+    cert = {
+        "version": 1,
+        "certificate_id": certificate_id,
+        "team_id": team_id,
+        "team_did_key": _did_key(team_key),
+        "member_did_key": _did_key(SigningKey.generate()),
+        "alias": certificate_id,
+        "lifetime": "persistent",
+        "issued_at": "2026-01-01T00:00:00Z",
+    }
+    cert["signature"] = sign_message(bytes(team_key), canonical_json_bytes(cert))
+    return cert
+
+
+def _paths(calls):
+    return [call.url.path.rsplit("/", 2)[-2:] for call in calls]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("visibility", [TeamVisibility.PUBLIC, TeamVisibility.PRIVATE])
+async def test_certificate_standing_is_one_status_read_cached_per_certificate(
+    test_db_factory, visibility
+):
+    domain = f"standing-{uuid4().hex}.example"
+    team_id = f"{NAME}:{domain}"
+    database = await test_db_factory.create_db(suffix="certificate_standing")
+    async with (
+        Redis.from_url(
+            os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
+            decode_responses=True,
+        ) as redis,
+        running_registry(database.config.get_dsn(), redis=redis) as registry,
+    ):
+        team_key = SigningKey.generate()
+        await registry.add_team(team_id, _did_key(team_key), visibility=visibility)
+        for certificate_id in ("kept", "dropped"):
+            await registry.add_certificate(
+                _certificate(team_id, team_key, certificate_id), team_key=team_key
+            )
+        await registry.revoke("dropped")
+
+        async def resolve(_domain):
+            return REGISTRY_URL
+
+        # No service token and no team key: the status read is anonymous.
+        client = CachedRegistryClient(
+            REGISTRY_URL,
+            redis,
+            transport=registry.transport,
+            domain_registry_resolver=resolve,
+        )
+        try:
+            async with aclosing(client):
+                registry.transport.calls.clear()
+                kept = await client.team_certificate_standing(domain, NAME, "kept")
+                dropped = await client.team_certificate_standing(
+                    domain, NAME, "dropped"
+                )
+                missing = await client.team_certificate_standing(
+                    domain, NAME, "never-registered"
+                )
+                first = list(registry.transport.calls)
+                registry.transport.calls.clear()
+                again = await client.team_certificate_standing(domain, NAME, "kept")
+                cached = list(registry.transport.calls)
+        finally:
+            own = [k async for k in redis.scan_iter(match=f"*{domain}*")]
+            if own:
+                await redis.delete(*own)
+
+    assert (kept, dropped, missing, again) == (
+        TeamCertificateStanding.ACTIVE,
+        TeamCertificateStanding.REVOKED,
+        TeamCertificateStanding.UNREGISTERED,
+        TeamCertificateStanding.ACTIVE,
+    )
+    status_reads = [p for p in _paths(first) if p[-1] == "status"]
+    assert len(status_reads) == 3, _paths(first)
+    assert not [p for p in _paths(first) if p[-1] in ("revocations", "certificates")]
+    # The second read of the same certificate is the cached answer.
+    assert not [p for p in _paths(cached) if p[-1] == "status"], _paths(cached)
+
+
+@pytest.mark.asyncio
+async def test_an_unavailable_status_read_is_an_error_not_a_standing(test_db_factory):
+    domain = f"standing-{uuid4().hex}.example"
+    team_id = f"{NAME}:{domain}"
+    database = await test_db_factory.create_db(suffix="certificate_standing_down")
+    async with (
+        Redis.from_url(
+            os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
+            decode_responses=True,
+        ) as redis,
+        running_registry(database.config.get_dsn(), redis=redis) as registry,
+    ):
+        team_key = SigningKey.generate()
+        await registry.add_team(team_id, _did_key(team_key))
+        await registry.add_certificate(
+            _certificate(team_id, team_key, "kept"), team_key=team_key
+        )
+
+        async def resolve(_domain):
+            return REGISTRY_URL
+
+        def status_down(request, response):
+            if request.url.path.endswith("/status"):
+                return httpx.Response(503, json={"detail": "unavailable"})
+            return None
+
+        client = CachedRegistryClient(
+            REGISTRY_URL,
+            redis,
+            transport=registry.transport,
+            domain_registry_resolver=resolve,
+        )
+        registry.transport.fault = status_down
+        try:
+            async with aclosing(client):
+                with pytest.raises(Exception) as raised:
+                    await client.team_certificate_standing(domain, NAME, "kept")
+        finally:
+            registry.transport.fault = None
+            own = [k async for k in redis.scan_iter(match=f"*{domain}*")]
+            if own:
+                await redis.delete(*own)
+
+    assert getattr(raised.value, "status_code", None) == 503, raised.value
