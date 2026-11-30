@@ -635,23 +635,23 @@ existing `awconfig` and `awid` record types are reused where they fit.
 
 | Name in `H` | Holds | Owner |
 | --- | --- | --- |
-| `standing-home.json` | `{"type":"aweb-standing-home","version":1}`, written first by a create | the §1.2 resolver (`internal/standinghome`) |
+| `standing-home.json` | `{"type":"aweb-standing-home","version":1}`, written first by a create. It is the one difference from an `aw` home, and the resolver tells the two clients' homes apart by it | the §1.2 resolver (`internal/standinghome`) |
 | `create.json` | The pending create: its mode (`no_address` or `local`), `did_key`, and for a machine `did_aw`, `domain` and the issuer pin `registry` | create |
-| `signing.ed25519` | The home's private key, mode 0600, written exclusively once | create (`awid.SaveSigningKeyExclusive`) |
-| `identity.json` | The completed identity: `did_key`, optional `did_aw`, `domain`, `registry`, `registry_status` | create |
+| `signing.key` | The home's private key, in `aw`'s format, mode 0600 | create |
+| `identity.yaml` | The completed identity, in `aw`'s format | create |
 | `id-chain.json` | The installed chain | import (`awconfig.SaveInstalledIDChain`) |
 | `requests/` | One `awconfig.IDOutgoingRequest` per request this home sent | parent request and import |
 | `invitations/` | One `awid.IDInvitation` per invitation this home issued, holding its one bound request and response | child invite, receive, approve, refuse |
 | `id-issuance/` | The issuance log | approve (`awconfig.IDIssuanceFileStore`) |
-| `service.json` | The bound aweb service: the exact canonical API base, mount included (its origin is the v2 audience), and the `did_key` and `registry` it was bound for. Written once; another base is refused before any request | workspace connect (.11.1), through `standinghome.BindService` |
-| `e2ee-keyring.json` | The X25519 keyring: the active key ID and the archived ones, each with its signed assertion, as `awconfig.EncryptionKeyState` | create, then key rotation, through one keyring writer in `internal/standinghome` |
-| `e2ee-keys/` | One private X25519 key per key ID (mode 0600, durable before publication) and its signed assertion. References never leave this directory, and reads use the wrap's exact key ID | the same keyring writer |
+| `workspace.yaml` | `aw`'s workspace binding, whose `aweb_url` is the home's service. The exact base, mount included, is checked before any request, and an inherited `AWEB_URL` never replaces it | workspace connect (.11.1), as `aw` writes it |
+| `encryption.yaml` | `aw`'s X25519 keyring state, `awconfig.EncryptionKeyState`: the active key and the archived ones | create, then key rotation, as `aw` writes them |
+| `encryption-keys/` | `aw`'s private X25519 key and signed assertion per key ID. They are read only through the link-safe record reader, and a linked directory is refused (install 625e7bb4) | the same writer |
 
 - **The home type is known before any network use.** The resolver accepts a
   home only when its marker is valid and every entry is in this table. Any
   other entry, any symbolic link, or a missing marker refuses with
-  `identity_home_not_standing`. Nothing here shares a name with an `aw` home's
-  `signing.key`, `identity.yaml` or `workspace.yaml`.
+  `identity_home_not_standing`. The files have `aw`'s names and formats, so the
+  marker alone tells a standing home from an `aw` home.
 - **A pending create binds its key and issuer on retry.** The order is:
   1. the marker;
   2. `create.json` as an intent: the mode, `--domain` and `--registry`, and no
@@ -660,7 +660,7 @@ existing `awconfig` and `awid` record types are reused where they fit.
   4. `create.json` again, now binding the `did_key` (and, for a machine, the
      `did_aw`) derived from that key, before any request is dispatched;
   5. for a machine, the registration;
-  6. `identity.json`, once the registry's binding reads back.
+  6. `identity.yaml`, once the registry's binding reads back.
 
   Each crash point has one retry:
   - **After the marker alone:** the retry writes the intent from its
@@ -679,7 +679,7 @@ existing `awconfig` and `awid` record types are reused where they fit.
   intent or the key, is a recognised attempt, never a fresh home.
 - **A kill inside a write leaves only a recognised staging name.**
   - Every top-level record is written by the shared atomic writer
-    (`internal/atomicfile`): the key, `create.json`, `identity.json` and
+    (`internal/atomicfile`): the key, `create.json`, `identity.yaml` and
     `id-chain.json`. The writer stages each one in a same-directory temporary
     file named `.tmp.` followed by decimal digits (`os.CreateTemp`'s
     `.tmp.*`). It then links or renames that file into place, and removes it
@@ -729,7 +729,7 @@ existing `awconfig` and `awid` record types are reused where they fit.
     - every top-level name is in this table;
     - no top-level entry is a symbolic link.
 
-    That covers a linked home and a linked credential (`signing.ed25519`,
+    That covers a linked home and a linked credential (`signing.key`,
     `id-chain.json`, or a linked record directory). It never reads inside
     `requests/`, `invitations/` or `id-issuance/`, which grow with every
     issuance.
