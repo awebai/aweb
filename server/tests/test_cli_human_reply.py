@@ -33,6 +33,7 @@ from aweb.e2ee_messages import (
     encrypt_e2ee_mail,
     generate_x25519_keypair,
 )
+from messaging_actor_support import install_carried_chain
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
 from awid.identity_observation import IdentityKind
 
@@ -230,6 +231,10 @@ async def test_custodial_human_receives_encrypted_cli_reply(
         )
     )
     _pem(identity_home / "signing.key", "ED25519 PRIVATE KEY", agent["signing_key"])
+    if not global_resident:
+        # The local certificate is new to the server: aw's installed chain is
+        # the evidence that admits it.
+        await install_carried_chain(env, identity_home, agent["did"])
     _pem(identity_home / "encryption.key", "X25519 PRIVATE KEY", agent["private_key"])
     assertion = agent["encryption_key"]
     (identity_home / "assertion.json").write_text(json.dumps(assertion))
