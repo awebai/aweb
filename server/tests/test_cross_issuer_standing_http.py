@@ -1,0 +1,216 @@
+"""Cross-issuer standing through two real registries and the real aweb app.
+
+docs/team-auth-envelope-v2.md, "Ordinary member standing": when the member's
+nearest registered identity selects a registry other than its team's, the
+ordinary request carries [team statement, ID statement], each checked against
+its own registry's feed; cross-issuer connect carries [ID statement] only as
+the source of the handle it records. docs/aweb-sot.md:256-275 names the
+qualification cases.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import time
+from datetime import timedelta
+
+import pytest
+import pytest_asyncio
+
+from cross_issuer_stack import ID_ORIGIN, TEAM_ORIGIN, cross_issuer_stack
+
+
+@pytest.fixture(scope="module")
+def redis_url(tmp_path_factory):
+    """This module's own redis-server: no persistence, a private socket."""
+    socket = tmp_path_factory.mktemp("redis") / "redis.sock"
+    server = subprocess.Popen(
+        [
+            "redis-server",
+            "--port",
+            "0",
+            "--unixsocket",
+            str(socket),
+            "--save",
+            "",
+            "--appendonly",
+            "no",
+        ],
+        stdout=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(200):
+            if socket.exists():
+                break
+            time.sleep(0.01)
+        yield f"unix://{socket}"
+    finally:
+        server.terminate()
+        server.wait(timeout=5)
+
+
+@pytest_asyncio.fixture
+async def stack(shared_test_pool, redis_url, monkeypatch):
+    monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
+    monkeypatch.setenv("AWID_DATABASE_URL", "postgresql://unused/test")
+    monkeypatch.setenv(
+        "AWID_SERVICE_TOKEN", "cross-issuer-tests-disposable-service-token"
+    )
+    async with cross_issuer_stack(shared_test_pool, redis_url) as env:
+        yield env
+
+
+async def _connected(stack, alias="gina"):
+    """A global member at ID_ORIGIN connected to the team at TEAM_ORIGIN."""
+    member = await stack.global_member(alias)
+    id_statement = await stack.id_statement(member)
+    response = await stack.connect(member, standing=[id_statement])
+    assert response.status_code == 200, response.text
+    return member, id_statement
+
+
+async def _both(stack, member):
+    team = await stack.team_statement(member)
+    identity = await stack.id_statement(member)
+    await stack.follow(TEAM_ORIGIN, team)
+    await stack.follow(ID_ORIGIN, identity)
+    return team, identity
+
+
+def _code(response):
+    return response.json()["detail"]["code"]
+
+
+@pytest.mark.asyncio
+async def test_a_cross_issuer_member_is_admitted_with_both_statements(stack):
+    member, id_statement = await _connected(stack)
+    row = await stack.row(member)
+    assert row["standing_issuer"] == TEAM_ORIGIN
+    assert row["standing_identity_issuer"] == ID_ORIGIN
+    assert row["standing_id_handle"] == id_statement["handle"]
+
+    team, identity = await _both(stack, member)
+    response = await stack.get_team(member, [team, identity])
+
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.asyncio
+async def test_the_team_statement_alone_does_not_admit_a_cross_issuer_member(stack):
+    member, _ = await _connected(stack)
+    team, _identity = await _both(stack, member)
+
+    response = await stack.get_team(member, [team])
+
+    assert response.status_code == 401, response.text
+    assert _code(response) == "standing_invalid"
+
+
+@pytest.mark.asyncio
+async def test_statements_out_of_order_or_from_the_wrong_registry_refuse(stack):
+    member, _ = await _connected(stack)
+    team, identity = await _both(stack, member)
+
+    for standing in ([identity, team], [team, team], [identity, identity]):
+        response = await stack.get_team(member, standing)
+        assert response.status_code == 401, (standing, response.text)
+        assert _code(response) == "standing_invalid"
+    admitted = await stack.get_team(member, [team, identity])
+    assert admitted.status_code == 200, admitted.text
+
+
+@pytest.mark.asyncio
+async def test_removal_at_the_team_issuer_denies(stack):
+    member, _ = await _connected(stack)
+    team, identity = await _both(stack, member)
+    assert (await stack.get_team(member, [team, identity])).status_code == 200
+
+    await stack.revoke_team_certificate(member)
+    await stack.sync()
+
+    response = await stack.get_team(member, [team, identity])
+    assert response.status_code == 403, response.text
+    assert _code(response) == "standing_denied"
+
+
+@pytest.mark.asyncio
+async def test_a_stale_identity_feed_refuses_only_its_members(stack):
+    member, _ = await _connected(stack)
+    local = await stack.local_member("lena")
+    assert (await stack.connect(local)).status_code == 200
+    team, identity = await _both(stack, member)
+    local_team = await stack.team_statement(local)
+
+    stack.clock.advance(timedelta(seconds=31))
+    await stack.followers[TEAM_ORIGIN].sync_once()
+
+    refused = await stack.get_team(member, [team, identity])
+    assert refused.status_code == 503, refused.text
+    assert _code(refused) == "standing_unavailable"
+    admitted = await stack.get_team(local, [local_team])
+    assert admitted.status_code == 200, admitted.text
+
+
+@pytest.mark.asyncio
+async def test_an_expired_identity_statement_refuses(stack):
+    member, _ = await _connected(stack)
+    identity = await stack.id_statement(member)
+    await stack.follow(ID_ORIGIN, identity)
+    stack.clock.advance(timedelta(minutes=31))
+    team = await stack.team_statement(member)
+    await stack.follow(TEAM_ORIGIN, team)
+    await stack.sync()
+
+    response = await stack.get_team(member, [team, identity])
+
+    assert response.status_code == 401, response.text
+    assert _code(response) == "standing_invalid"
+    renewed = await stack.id_statement(member)
+    admitted = await stack.get_team(member, [team, renewed])
+    assert admitted.status_code == 200, admitted.text
+
+
+@pytest.mark.asyncio
+async def test_a_connect_without_the_id_statement_records_no_handle_and_ordinary_refuses(
+    stack,
+):
+    member = await stack.global_member("nora")
+    assert (await stack.connect(member)).status_code == 200
+    assert (await stack.row(member))["standing_id_handle"] is None
+
+    team, identity = await _both(stack, member)
+    response = await stack.get_team(member, [team, identity])
+
+    assert response.status_code == 403, response.text
+    assert _code(response) == "standing_denied"
+
+
+@pytest.mark.asyncio
+async def test_a_connect_with_a_wrong_id_statement_refuses_and_records_nothing(stack):
+    member = await stack.global_member("otto")
+    other = await stack.global_member("pia")
+    other_statement = await stack.id_statement(other)
+    team = await stack.team_statement(member)
+    await stack.follow(ID_ORIGIN, other_statement)
+
+    for standing in ([other_statement], [team]):
+        response = await stack.connect(member, standing=standing)
+        assert response.status_code == 401, (standing, response.text)
+        assert _code(response) == "standing_invalid"
+    assert await stack.row(member) is None
+
+
+@pytest.mark.asyncio
+async def test_a_same_issuer_member_carries_one_statement_and_records_no_handle(stack):
+    local = await stack.local_member("lena")
+    assert (await stack.connect(local)).status_code == 200
+    row = await stack.row(local)
+    assert row["standing_issuer"] == TEAM_ORIGIN
+    assert row["standing_id_handle"] is None
+    team = await stack.team_statement(local)
+    await stack.follow(TEAM_ORIGIN, team)
+
+    assert (await stack.get_team(local, [team])).status_code == 200
+    refused = await stack.get_team(local, [team, team])
+    assert refused.status_code == 401, refused.text
+    assert _code(refused) == "standing_invalid"
