@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,7 +36,12 @@ func newTeamWorld(t *testing.T, ctx context.Context, env ...string) *teamWorld {
 	domain := freshDomain(t)
 	namespaceKey := newKey(t)
 	stack := startRealStack(t, ctx, domain, didOf(namespaceKey), "", env...)
-	registry := awid.NewAWIDRegistryClient(nil, stack.TXTResolver())
+	if client := stack.RegistryHTTPClient(t); client != nil {
+		previous := http.DefaultClient
+		http.DefaultClient = client
+		t.Cleanup(func() { http.DefaultClient = previous })
+	}
+	registry := awid.NewAWIDRegistryClient(stack.RegistryHTTPClient(t), stack.TXTResolver())
 	if err := registry.Resolver.TrustRegistryOrigin(stack.RegistryURL); err != nil {
 		t.Fatal(err)
 	}

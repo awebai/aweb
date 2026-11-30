@@ -5,10 +5,13 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,9 +26,29 @@ import (
 // PostgreSQL, with an authoritative DNS zone for one domain
 // (scripts/test-egress/aweb_fixture.py).
 type realStack struct {
-	RegistryURL string `json:"registry_url"`
-	ServerURL   string `json:"server_url"`
-	DNSPort     int    `json:"dns_port"`
+	RegistryURL    string `json:"registry_url"`
+	ServerURL      string `json:"server_url"`
+	DNSPort        int    `json:"dns_port"`
+	RegistryCAFile string `json:"registry_ca_file"`
+}
+
+// RegistryHTTPClient trusts only the throwaway CA selected by this fixture.
+func (s realStack) RegistryHTTPClient(t *testing.T) *http.Client {
+	t.Helper()
+	if s.RegistryCAFile == "" {
+		return nil
+	}
+	pem, err := os.ReadFile(s.RegistryCAFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pem) {
+		t.Fatal("fixture CA is not PEM")
+	}
+	transport := awid.NewAPITransport()
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	return &http.Client{Transport: transport, Timeout: awid.APITimeout()}
 }
 
 // TXTResolver resolves the stack's zone over real DNS packets.
