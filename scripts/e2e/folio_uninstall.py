@@ -402,7 +402,11 @@ def _prove_uninstall(
     )
     cached = {str(p): p.read_bytes() for p in Path(cache).rglob("*") if p.is_file()}
     refused = aw("bob", "plugin", "uninstall", "folio", check=False)
-    assert refused.returncode and "admin_required" in refused.stderr
+    assert refused.returncode and "admin_required" in refused.stderr, (
+        refused.returncode,
+        refused.stdout,
+        refused.stderr,
+    )
     assert get("alice", "/v1/apps/folio/installation?team_id=" + team) == first
     retired = data("alice", "plugin", "uninstall", "folio")
     assert (
