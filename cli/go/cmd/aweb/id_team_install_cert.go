@@ -516,6 +516,11 @@ func localHomeOfOtherTeam(home, team string, target certificateTarget) error {
 	if err != nil && !os.IsNotExist(err) {
 		return refuse("certificate_conflict", "%s holds team certificates that cannot be read: %v", home, err)
 	}
+	// The team's own certificate is one directory entry: a spelling of that
+	// entry in another case names it, but a second entry for the same file
+	// (a hard link) would keep the old certificate under that name after a
+	// renewal, so it is refused before anything is written.
+	ownEntries := 0
 	for _, entry := range entries {
 		path := filepath.Join(dir, entry.Name())
 		own, err := sameDestination(path, target.stored)
@@ -523,6 +528,9 @@ func localHomeOfOtherTeam(home, team string, target certificateTarget) error {
 			return refuse("certificate_conflict", "%s holds team certificates that cannot be read: %v", home, err)
 		}
 		if own {
+			if ownEntries++; ownEntries > 1 {
+				return refuse("certificate_conflict", "%s holds the certificate for %s under more than one name; a team has one certificate file", home, team)
+			}
 			continue
 		}
 		// The atomic writer's staging file, left by an interrupted install,

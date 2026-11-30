@@ -683,7 +683,7 @@ func TestIDTeamInstallCertComparesDestinationsAsFiles(t *testing.T) {
 		}
 	}
 
-	t.Run("a local rerun at a second name for its own file", func(t *testing.T) {
+	t.Run("a local home holding its certificate under two names", func(t *testing.T) {
 		key := newKey(t)
 		cert := world.admit(t, ctx, "linked", key)
 		home := pinnedSeat(t, world.stack.RegistryURL, key)
@@ -708,9 +708,41 @@ func TestIDTeamInstallCertComparesDestinationsAsFiles(t *testing.T) {
 		}
 		record(t, home, awconfig.TeamMembership{TeamID: world.teamID, Alias: "linked", CertPath: "team-certs/alias.pem", RegistryURL: pin})
 		before := homeFiles(t, home)
+		// Two entries for one certificate would leave the old certificate
+		// under the other name after a renewal, so a local home with them
+		// is refused before anything is written.
+		_, err := executeTeamInstallCert(ctx, resolvedHome(t, home), file, world.stack.TXTResolver())
+		if refusalCode(err) != "certificate_conflict" {
+			t.Fatalf("install with the certificate under two names: %v (code %q), want certificate_conflict", err, refusalCode(err))
+		}
+		wantUnchanged(t, home, before)
+	})
+	t.Run("a local rerun spelling its own entry in another case, where the volume ignores case", func(t *testing.T) {
+		key := newKey(t)
+		cert := world.admit(t, ctx, "cased-local", key)
+		home := pinnedSeat(t, world.stack.RegistryURL, key)
+		for _, lock := range []string{"credential-update.lock", "credential-reader.lock"} {
+			if err := os.WriteFile(filepath.Join(home, lock), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		file := filepath.Join(canonicalDir(t), "cased-local.pem")
+		if err := awid.SaveTeamCertificate(file, cert); err != nil {
+			t.Fatal(err)
+		}
+		own := awconfig.TeamCertificateRelativePath(world.teamID)
+		if err := awid.SaveTeamCertificate(filepath.Join(home, filepath.FromSlash(own)), cert); err != nil {
+			t.Fatal(err)
+		}
+		upper := "team-certs/" + strings.ToUpper(filepath.Base(own))
+		if _, err := os.Lstat(filepath.Join(home, filepath.FromSlash(upper))); err != nil {
+			t.Skip("this volume distinguishes case")
+		}
+		record(t, home, awconfig.TeamMembership{TeamID: world.teamID, Alias: "cased-local", CertPath: upper, RegistryURL: pin})
+		before := homeFiles(t, home)
 		out, err := executeTeamInstallCert(ctx, resolvedHome(t, home), file, world.stack.TXTResolver())
 		if err != nil || out.Status != "already_installed" {
-			t.Fatalf("rerun at a second name: %+v, %v", out, err)
+			t.Fatalf("case-only rerun: %+v, %v", out, err)
 		}
 		wantUnchanged(t, home, before)
 	})
