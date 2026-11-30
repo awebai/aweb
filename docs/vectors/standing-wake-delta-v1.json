@@ -47,7 +47,7 @@
         "receive_identities[].identity_home",
         "each --receive-identity-json identity_home"
       ],
-      "rule": "the standing resolver runs on each field's unmodified value, before the released normalization; a frozen, mixed, linked or partial home refuses with identity_home_not_standing, exit 2, before any request and before anything is stored; a stored registration is resolved again when it is loaded, and one that no longer resolves is not streamed and is reported with the typed refusal",
+      "rule": "the standing resolver runs on each field's unmodified value, before the released normalization; a frozen, mixed, linked or partial home refuses with identity_home_not_standing, exit 2, before any request and before anything is stored; a stored registration is resolved again when it is loaded, and one that no longer resolves is not streamed; status reports it as readiness registration_mismatch with ready false and a detail of identity_home_not_standing: <field>: <resolver reason>, while the register-time refusal stays exit 2 with identity_home_not_standing (protocol coordination dcb577dd)",
       "controls": [
         "a frozen identity home is stored",
         "an HTTP request before the refusal",
