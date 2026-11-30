@@ -85,19 +85,31 @@ func executeIDNamespacePrepareController(home standinghome.Home, domain, registr
 	if err != nil {
 		return idNamespacePrepareControllerOutput{}, err
 	}
-	pin, err := controllerRegistry(home, domain, registry)
-	if err != nil {
-		return idNamespacePrepareControllerOutput{}, err
-	}
 	// A home no identity has been made in becomes a standing home here, as a
-	// create makes it one: the marker is written before any key.
+	// create makes it one: the marker is written before any key, and only
+	// once the pin is known, so a refused prepare writes nothing.
 	if home.State == standinghome.StateFresh {
+		if _, err := controllerRegistry(home, domain, registry); err != nil {
+			return idNamespacePrepareControllerOutput{}, err
+		}
 		if err := standinghome.WriteMarker(home.Root); err != nil {
 			return idNamespacePrepareControllerOutput{}, err
 		}
+		home.State = standinghome.StateStanding
 	}
-	key, controllerDID, created, err := resolveOrCreateControllerKey(home.Root, domain, pin, controllerNow().UTC().Format(time.RFC3339))
-	if err != nil {
+	// The pin is read and the controller written under the home lock, as
+	// every writer of the home does (docs/design/aweb-cli.md section 3.1).
+	var pin, controllerDID string
+	var key ed25519.PrivateKey
+	var created bool
+	if err := withHomeLock(home, func() error {
+		var err error
+		if pin, err = controllerRegistry(home, domain, registry); err != nil {
+			return err
+		}
+		key, controllerDID, created, err = resolveOrCreateControllerKey(home.Root, domain, pin, controllerNow().UTC().Format(time.RFC3339))
+		return err
+	}); err != nil {
 		return idNamespacePrepareControllerOutput{}, err
 	}
 	keyPath, err := standinghome.ControllerKeyPath(home.Root, domain)
@@ -164,9 +176,9 @@ func controllerRegistry(home standinghome.Home, domain, registry string) (string
 		meta, err := standinghome.LoadControllerMeta(home.Root, domain)
 		switch {
 		case err == nil && strings.TrimSpace(meta.RegistryURL) != "":
-			pin, err := awid.CanonicalRegistryServerOrigin(meta.RegistryURL)
+			pin, err := recordedControllerPin(home.Root, domain, meta.RegistryURL)
 			if err != nil {
-				return "", fmt.Errorf("the controller metadata's registry_url: %w", err)
+				return "", err
 			}
 			return recorded(pin)
 		case err != nil && !errors.Is(err, os.ErrNotExist):
@@ -177,6 +189,25 @@ func controllerRegistry(home standinghome.Home, domain, registry string) (string
 		return "", fmt.Errorf("--registry is required: this home has no identity pin yet, so the operator names the registry once, here")
 	}
 	return explicit, nil
+}
+
+// recordedControllerPin is the pin a controller's metadata records, held to
+// the same rule as a pin from a flag or from the identity: canonical and
+// never the frozen registry. A recorded pin that fails it names the file to
+// repair.
+func recordedControllerPin(root, domain, registryURL string) (string, error) {
+	path, err := standinghome.ControllerMetaPath(root, domain)
+	if err != nil {
+		return "", err
+	}
+	pin, err := awid.CanonicalRegistryServerOrigin(registryURL)
+	if err != nil {
+		return "", fmt.Errorf("the registry_url recorded in %s: %w; set it to the registry the _awid record for %s names", path, err, domain)
+	}
+	if registrysel.Frozen(pin) {
+		return "", fmt.Errorf("%s records the frozen registry %s, which a standing identity never uses; set its registry_url to the registry the _awid record for %s names", path, pin, domain)
+	}
+	return pin, nil
 }
 
 // resolveOrCreateControllerKey is aw's (id_create.go:745-800) on the home's

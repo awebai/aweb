@@ -24,6 +24,13 @@ func SaveIdentity(home Home, state *awconfig.WorktreeIdentity, operatorRegistry 
 		return fmt.Errorf("take the standing home lock of %s: %w", filepath.ToSlash(home.Root), err)
 	}
 	defer lock.Close()
+	return WriteIdentity(home, state, operatorRegistry)
+}
+
+// WriteIdentity is SaveIdentity's write, for a caller that already holds the
+// standing-home lock exclusively and rechecks under it the facts the identity
+// relies on before writing it.
+func WriteIdentity(home Home, state *awconfig.WorktreeIdentity, operatorRegistry string) error {
 	state.RegistryOperatorOrigin = ""
 	if operatorRegistry != "" && awid.SameRegistryOrigin(state.RegistryURL, operatorRegistry) {
 		state.RegistryOperatorOrigin = operatorRegistry

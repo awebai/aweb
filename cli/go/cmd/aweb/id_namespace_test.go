@@ -210,3 +210,49 @@ func TestIDNamespacePrepareControllerThroughTheBinary(t *testing.T) {
 		t.Fatalf("the inherited home was written: %v", err)
 	}
 }
+
+// holdHomeLock holds root's standing-home lock, as another writer would.
+func holdHomeLock(t *testing.T, root string) func() {
+	t.Helper()
+	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(root, standinghome.MarkerFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func() { _ = lock.Close() }
+}
+
+// Preparing a controller is a write in the home: while another writer holds
+// the home, it is refused and nothing is written.
+func TestIDNamespacePrepareControllerRefusesABusyHome(t *testing.T) {
+	root, home := freshNamespaceHome(t)
+	if _, err := executeIDNamespacePrepareController(home, "example.com", controllerPin); err != nil {
+		t.Fatal(err)
+	}
+	standing := resolvedHome(t, root)
+	release := holdHomeLock(t, root)
+	defer release()
+	before := homeFiles(t, root)
+	if _, err := executeIDNamespacePrepareController(standing, "other.example", controllerPin); err == nil {
+		t.Fatal("prepare-controller wrote while another writer held the home")
+	}
+	wantUnchanged(t, root, before)
+}
+
+// A recorded pin naming the frozen registry is refused like a flag naming
+// it, with how to repair it.
+func TestIDNamespacePrepareControllerRefusesAFrozenRecordedPin(t *testing.T) {
+	root, home := freshNamespaceHome(t)
+	out, err := executeIDNamespacePrepareController(home, "example.com", controllerPin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := standinghome.SaveControllerMeta(root, "example.com", &awconfig.ControllerMeta{
+		Domain: "example.com", ControllerDID: out.ControllerDID, RegistryURL: awid.DefaultAWIDRegistryURL, CreatedAt: "2026-11-30T00:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = executeIDNamespacePrepareController(resolvedHome(t, root), "example.com", "")
+	if err == nil || !strings.Contains(err.Error(), "frozen") || !strings.Contains(err.Error(), "example.com.yaml") {
+		t.Fatalf("a frozen recorded pin: %v, want it refused with the file to repair", err)
+	}
+}
