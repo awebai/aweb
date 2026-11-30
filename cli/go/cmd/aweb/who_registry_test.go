@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,6 +19,13 @@ import (
 // sign a local agent directly: root -> agent, no_human. It returns the
 // agent's standing home and did:key.
 func rootChainedSeat(t *testing.T, ctx context.Context) (realStack, string, string) {
+	stack, home, seat, _, _ := rootChainedSeatIn(t, ctx)
+	return stack, home, seat
+}
+
+// rootChainedSeatIn is rootChainedSeat that also returns the seat's domain and
+// the namespace controller its _awid record names.
+func rootChainedSeatIn(t *testing.T, ctx context.Context) (realStack, string, string, string, string) {
 	t.Helper()
 	domain := freshDomain(t)
 	namespaceKey := newKey(t)
@@ -53,7 +61,7 @@ func rootChainedSeat(t *testing.T, ctx context.Context) (realStack, string, stri
 	if err := awconfig.SaveInstalledIDChain(home, bundle); err != nil {
 		t.Fatal(err)
 	}
-	return stack, home, seat
+	return stack, home, seat, domain, didOf(namespaceKey)
 }
 
 func resolvedHome(t *testing.T, root string) standinghome.Home {
@@ -153,12 +161,23 @@ func TestWhoVerifiesARegisteredMachineOnTheRealRegistry(t *testing.T) {
 	if len(answer.Chain) != 1 || answer.Chain[0].ID != didAW {
 		t.Fatalf("who chain %+v", answer.Chain)
 	}
+
+	// Without its local chain file, the registered machine is read from status
+	// alone: the domain comes from its own enrollment at the pin, as in aw.
+	if err := os.Remove(filepath.Join(home, standinghome.InstalledChainFile)); err != nil {
+		t.Fatal(err)
+	}
+	statusOnly, err := executeWho(ctx, resolvedHome(t, home), "", resolver)
+	if err != nil {
+		t.Fatalf("who without the local chain: %v", err)
+	}
+	if statusOnly.ID != didAW || statusOnly.Domain != domain || statusOnly.Outcome != "no_human" || statusOnly.IdentityValid == nil || !*statusOnly.IdentityValid {
+		t.Fatalf("who without the local chain %+v, want the registered machine valid with no_human in %s", statusOnly, domain)
+	}
 }
 
-// unregisteredGlobalHome is a did:aw home with no chain whose address names
-// domain, so it needs registry evidence: who must make its registry checks
-// before any request.
-func unregisteredGlobalHome(t *testing.T, domain, registry string) standinghome.Home {
+// frozenPinHome is a did:aw home with no chain pinned to the frozen registry.
+func frozenPinHome(t *testing.T) standinghome.Home {
 	t.Helper()
 	key := newKey(t)
 	root := filepath.Join(canonicalDir(t), "global")
@@ -166,25 +185,24 @@ func unregisteredGlobalHome(t *testing.T, domain, registry string) standinghome.
 		t.Fatal(err)
 	}
 	writeIdentity(t, root, awconfig.WorktreeIdentity{
-		DID: didOf(key), StableID: awid.ComputeStableID(key.Public().(ed25519.PublicKey)),
-		Address: domain + "/machine", RegistryURL: registry,
+		DID: didOf(key), StableID: awid.ComputeStableID(key.Public().(ed25519.PublicKey)), RegistryURL: awid.DefaultAWIDRegistryURL,
 	})
 	return resolvedHome(t, root)
 }
 
-// A frozen pin, a domain whose _awid record names the frozen registry, and a
-// record naming a registry other than the pin are each refused before any
-// registry request.
+// A frozen pin is refused before any request. A chained home whose domain's
+// _awid record names the frozen registry, or another registry than the pin,
+// is refused after DNS and before any registry request.
 func TestWhoRefusesAFrozenOrForeignRegistryBeforeAnyRequest(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	server, requests := countingServer(t)
-
-	frozenPin := unregisteredGlobalHome(t, freshDomain(t), awid.DefaultAWIDRegistryURL)
-	if _, err := executeWho(ctx, frozenPin, "", &awid.NetTXTResolver{}); err == nil || !strings.Contains(err.Error(), "frozen") {
+	if _, err := executeWho(ctx, frozenPinHome(t), "", &awid.NetTXTResolver{}); err == nil || !strings.Contains(err.Error(), "frozen") {
 		t.Fatalf("a frozen pin: want a frozen refusal, got %v", err)
 	}
 
+	_, root, seat, domain, controller := rootChainedSeatIn(t, ctx)
+	server, requests := countingServer(t)
+	writeIdentity(t, root, awconfig.WorktreeIdentity{DID: seat, RegistryURL: server.URL})
 	for _, tc := range []struct {
 		name, dnsRegistry, want string
 	}{
@@ -192,10 +210,9 @@ func TestWhoRefusesAFrozenOrForeignRegistryBeforeAnyRequest(t *testing.T) {
 		{"another registry in DNS", "https://registry.other.test", "names the registry"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			domain := freshDomain(t)
-			stack := startRealStack(t, ctx, domain, didOf(newKey(t)), tc.dnsRegistry)
-			home := unregisteredGlobalHome(t, domain, server.URL)
-			_, err := executeWho(ctx, home, "", stack.TXTResolver())
+			// The same domain, served by a zone that names tc.dnsRegistry.
+			zone := startRealStack(t, ctx, domain, controller, tc.dnsRegistry)
+			_, err := executeWho(ctx, resolvedHome(t, root), "", zone.TXTResolver())
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("want a refusal containing %q, got %v", tc.want, err)
 			}

@@ -5,6 +5,7 @@ package idexchange
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/awebai/aw/awid"
@@ -99,6 +100,26 @@ func VerifyPresentation(ctx context.Context, subject awid.IDChainSubject, bundle
 		}
 	}
 	return out, nil
+}
+
+// StatusFor reads ID status for domain from the registry and the namespace
+// authority that the caller has already checked, so routing and the root's
+// controller come from that one record and are not looked up again.
+func StatusFor(registry *awid.RegistryClient, domain string, authority awid.DomainAuthority) *awid.IDStatusClient {
+	status := awid.NewIDStatusClient(registry, nil)
+	status.Authority = func(_ context.Context, asked string) (awid.DomainAuthority, error) {
+		if asked != domain {
+			return awid.DomainAuthority{}, fmt.Errorf("status for %s was checked for %s only", asked, domain)
+		}
+		return authority, nil
+	}
+	status.Route = func(_ context.Context, asked string) (string, error) {
+		if asked != domain {
+			return "", fmt.Errorf("status for %s was checked for %s only", asked, domain)
+		}
+		return authority.RegistryURL, nil
+	}
+	return status
 }
 
 // StatusAt reads ID status from one registry origin.

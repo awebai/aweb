@@ -16,41 +16,46 @@ func Frozen(origin string) bool {
 	return awid.SameRegistryOrigin(origin, awid.DefaultAWIDRegistryURL)
 }
 
-// CheckPin refuses, before any registry request, a pin that is frozen, a
-// domain with no _awid record, a record that explicitly names the frozen
-// registry, and a record that names a registry other than the pin. A record
-// that names no registry leaves the pin standing: the clean client never
-// reads an omitted field as the frozen default.
-func CheckPin(ctx context.Context, resolver awid.TXTResolver, domain, pin string) error {
+// CheckPin refuses, before any registry request, a domain with no _awid
+// record, a record that explicitly names the frozen registry, and a record
+// that names a registry other than pin. A record that names no registry
+// leaves the pin standing: the clean client never reads an omitted field as
+// the frozen default. It returns the authority parsed from the one record it
+// checked, so the caller routes status by that same record.
+func CheckPin(ctx context.Context, resolver awid.TXTResolver, domain, pin string) (awid.DomainAuthority, error) {
 	if Frozen(pin) {
-		return fmt.Errorf("the pinned registry %s is the frozen registry", pin)
+		return awid.DomainAuthority{}, fmt.Errorf("the pinned registry %s is the frozen registry", pin)
 	}
-	authority, err := awid.DiscoverAuthoritativeRegistry(ctx, resolver, domain)
+	found, err := awid.DiscoverAuthoritativeRegistry(ctx, resolver, domain)
 	if err != nil {
-		return fmt.Errorf("lookup %s: %w", awid.AWIDTXTName(domain), err)
+		return awid.DomainAuthority{}, fmt.Errorf("lookup %s: %w", awid.AWIDTXTName(domain), err)
 	}
-	if authority.ControllerDID == "" {
-		return fmt.Errorf("%s has no _awid record", domain)
+	if found.ControllerDID == "" {
+		return awid.DomainAuthority{}, fmt.Errorf("%s has no _awid record", domain)
 	}
-	explicit, err := explicitRegistry(ctx, resolver, authority.DNSName)
+	record, err := awidRecord(ctx, resolver, found.DNSName)
 	if err != nil {
-		return err
+		return awid.DomainAuthority{}, err
 	}
-	switch {
+	authority, err := awid.ParseAWIDTXTRecord(record, found.DNSName)
+	if err != nil {
+		return awid.DomainAuthority{}, err
+	}
+	authority.Inherited = found.Inherited
+	switch explicit := explicitRegistry(record); {
 	case explicit == "":
-		return nil
 	case Frozen(explicit):
-		return fmt.Errorf("%s names the frozen registry %s", authority.DNSName, explicit)
+		return awid.DomainAuthority{}, fmt.Errorf("%s names the frozen registry %s", found.DNSName, explicit)
 	case !awid.SameRegistryOrigin(explicit, pin):
-		return fmt.Errorf("%s names the registry %s, not this home's pinned registry %s", authority.DNSName, explicit, pin)
+		return awid.DomainAuthority{}, fmt.Errorf("%s names the registry %s, not this home's pinned registry %s", found.DNSName, explicit, pin)
 	}
-	return nil
+	// Status is read from the pin, which this record now allows.
+	authority.RegistryURL = pin
+	return authority, nil
 }
 
-// explicitRegistry is the registry field the awid record at dnsName states,
-// or "" when it states none. The shared parser fills an omitted field with
-// the frozen default, so the field is read here as written.
-func explicitRegistry(ctx context.Context, resolver awid.TXTResolver, dnsName string) (string, error) {
+// awidRecord is the one awid record at dnsName.
+func awidRecord(ctx context.Context, resolver awid.TXTResolver, dnsName string) (string, error) {
 	records, err := resolver.LookupTXT(ctx, dnsName)
 	if err != nil {
 		return "", fmt.Errorf("lookup %s: %w", dnsName, err)
@@ -65,11 +70,21 @@ func explicitRegistry(ctx context.Context, resolver awid.TXTResolver, dnsName st
 			record = candidate
 		}
 	}
+	if record == "" {
+		return "", fmt.Errorf("%s has no awid record", dnsName)
+	}
+	return record, nil
+}
+
+// explicitRegistry is the registry field record states, or "" when it states
+// none. The shared parser fills an omitted field with the frozen default, so
+// the field is read here as written.
+func explicitRegistry(record string) string {
 	for _, part := range strings.Split(record, ";") {
 		key, value, ok := strings.Cut(strings.TrimSpace(part), "=")
 		if ok && strings.TrimSpace(key) == "registry" {
-			return strings.TrimSpace(value), nil
+			return strings.TrimSpace(value)
 		}
 	}
-	return "", nil
+	return ""
 }

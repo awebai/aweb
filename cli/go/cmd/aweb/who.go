@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/awebai/aw/awconfig"
@@ -66,8 +65,9 @@ func executeWho(ctx context.Context, home standinghome.Home, registry string, re
 	if identity.StableID != "" {
 		id = identity.StableID
 	}
-	// As in aw, the domain is the chain's leaf domain, else the address's.
-	domain, _, _ := strings.Cut(identity.Address, "/")
+	// As in aw, the domain is the installed chain's leaf domain; a chainless
+	// global identity learns its domain from its own enrollment.
+	domain := ""
 	if bundle != nil {
 		certificates, _ := bundle["certificates"].([]any)
 		if len(certificates) > 0 {
@@ -84,31 +84,55 @@ func executeWho(ctx context.Context, home standinghome.Home, registry string, re
 		return whoAnswer{ID: id, Domain: domain, IDChainResult: offline}, nil
 	}
 	opts := idexchange.WhoOptions{TXTResolver: resolver}
-	if identity.RegistryURL != "" {
-		// The pin is checked against the frozen registry and the domain's
-		// _awid record before any registry request, enrollment included.
-		if err := registrysel.CheckPin(ctx, resolver, domain, identity.RegistryURL); err != nil {
-			return whoAnswer{}, err
-		}
-		client := awid.NewAWIDRegistryClient(nil, resolver)
-		if err := client.Resolver.TrustRegistryOrigin(identity.RegistryURL); err != nil {
-			return whoAnswer{}, err
-		}
-		opts.Registry = client
-		opts.Status = idexchange.StatusAt(client, resolver, identity.RegistryURL)
-		if identity.StableID != "" {
-			opts.ReceivedEnrollment = func(ctx context.Context, id, key string) awid.IDTreeEnrollmentResult {
-				resolution, err := client.ResolveKeyAt(ctx, identity.RegistryURL, id)
-				if err != nil {
-					return awid.IDTreeEnrollmentResult{State: "unknown"}
-				}
-				return resolution.IDTreeEnrollmentOf(id, key, time.Now())
-			}
-		}
-	} else {
+	if identity.RegistryURL == "" {
 		// With no pinned registry there is no status to read: the verifier
 		// answers from the presentation alone.
 		opts.Status = noStatus{}
+	} else {
+		pin := identity.RegistryURL
+		if registrysel.Frozen(pin) {
+			return whoAnswer{}, fmt.Errorf("the pinned registry %s is the frozen registry", pin)
+		}
+		client := awid.NewAWIDRegistryClient(nil, resolver)
+		if err := client.Resolver.TrustRegistryOrigin(pin); err != nil {
+			return whoAnswer{}, err
+		}
+		enroll := func(ctx context.Context, id, key string) awid.IDTreeEnrollmentResult {
+			resolution, err := client.ResolveKeyAt(ctx, pin, id)
+			if err != nil {
+				return awid.IDTreeEnrollmentResult{State: "unknown"}
+			}
+			return resolution.IDTreeEnrollmentOf(id, key, time.Now())
+		}
+		var enrolled *awid.IDTreeEnrollmentResult
+		if identity.StableID != "" && domain == "" {
+			// A chainless global identity reads its own enrollment at the
+			// non-frozen pin to learn its domain.
+			result := enroll(ctx, id, identity.DID)
+			enrolled = &result
+			if result.State == "enrolled" && result.Domain != nil {
+				domain = *result.Domain
+			}
+		}
+		opts.Registry = client
+		opts.Status = noStatus{}
+		if domain != "" {
+			// The pin is checked against the domain's _awid record before
+			// any further registry request, and status reads that record.
+			authority, err := registrysel.CheckPin(ctx, resolver, domain, pin)
+			if err != nil {
+				return whoAnswer{}, err
+			}
+			opts.Status = idexchange.StatusFor(client, domain, authority)
+		}
+		if identity.StableID != "" {
+			opts.ReceivedEnrollment = func(ctx context.Context, id, key string) awid.IDTreeEnrollmentResult {
+				if enrolled != nil {
+					return *enrolled
+				}
+				return enroll(ctx, id, key)
+			}
+		}
 	}
 	result, err := idexchange.VerifyPresentation(ctx, subject, bundle, domain, opts)
 	if err != nil {
