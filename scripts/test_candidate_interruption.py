@@ -81,7 +81,7 @@ run_candidate() {
  if [[ "$TARGET_SUMMARY" == 1 ]]; then
   printf 'checks\\tFAILED\\tchecks.log\\t1s\\nartifacts\\tPASSED\\tartifacts.log\\t2s\\n' > "$LOG_DIR/summary.tsv"
   printf 'checks/check-product-table-writes\\tFAILED\\tchecks.log\\t1s\\texit 23\\nartifacts/build\\tPASSED\\tartifacts.log\\t2s\\n' >> "$LOG_DIR/summary.tsv"
-  printf 'integration/e2e-naapp\\tSKIPPED\\tintegration.log\\t0s\\tbuild FAILED\\n' >> "$LOG_DIR/summary.tsv"
+  printf 'integration/_candidate-oats\\tSKIPPED\\tintegration.log\\t0s\\tbuild FAILED\\n' >> "$LOG_DIR/summary.tsv"
  fi
  if [[ "$STAGE_VERDICTS" == kill ]]; then
   printf 'checks\\tPASSED\\tchecks.log\\t1s\\t\\nchecks/check-python-static\\tPASSED\\tchecks.log\\t1s\\t\\n' > "$LOG_DIR/summary.tsv"
@@ -432,7 +432,7 @@ run_candidate() {
                     by_entry["checks/check-product-table-writes"][2], "failed"
                 )
                 self.assertEqual(by_entry["artifacts/build"][2], "passed")
-                skipped = by_entry["integration/e2e-naapp"]
+                skipped = by_entry["integration/_candidate-oats"]
                 self.assertEqual(skipped[2], "skipped")
                 self.assertEqual(skipped[9], "build FAILED, 0s")
                 self.assertTrue(all(Path(row[5]).is_file() for row in rows))

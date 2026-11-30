@@ -16,11 +16,6 @@ ROOT = Path(__file__).resolve().parents[2]
 ARCHIVE = Path(__file__).parent / "fixtures" / "retired_lock_migrations"
 MODULES = {
     "awid": (ROOT / "awid/src/awid_service/migrations", "awid-service", 15),
-    "hooks": (
-        ROOT / "naapp-lib/src/aweb_naapp/hooks/migrations",
-        "aweb_naapp_hooks",
-        2,
-    ),
 }
 
 
@@ -51,12 +46,6 @@ async def seed(db, module: str, *, retired: bool) -> None:
                 "(domain,name,service_id,service_did_key,generation) "
                 "VALUES('example.test','ordinary','old-service','did:key:old-service',1)"
             )
-    elif module == "hooks":
-        await db.execute(
-            "INSERT INTO {{tables.owner_act_nonces}} "
-            "(scope,team_id,nonce,act_sha256,expires_at) "
-            "VALUES('app','ordinary:example.test','used-once','digest',NOW()+interval '1 hour')"
-        )
     if retired:
         await db.execute(
             "INSERT INTO {{tables.protected_effect_receipts}} "
@@ -82,13 +71,6 @@ async def assert_cleanup_and_preserved_authority(db, module: str) -> None:
         # The separate, released attestation feature is not the lock.
         for table in ("team_custodians", "member_custody", "member_person"):
             assert await db.fetch_value("SELECT to_regclass($1) IS NOT NULL", table)
-    elif module == "hooks":
-        assert (
-            await db.fetch_value(
-                "SELECT nonce FROM {{tables.owner_act_nonces}} WHERE scope='app'"
-            )
-            == "used-once"
-        )
 
 
 @pytest.mark.asyncio

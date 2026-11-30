@@ -1,6 +1,6 @@
 # Browser transport for capability links
 
-The shared host-side client lives in `naapp-lib/renderer/link-client.mjs` and is
+The shared host-side client lives in [`naapp-lib/renderer/link-client.mjs`](https://github.com/awebai/naapp/blob/main/naapp-lib/renderer/link-client.mjs) and is
 shipped in the `aweb_naapp.pages` package as `assets/page-link-client.js`.
 Serve that module from the app origin, with the host's strict CSP and
 no-referrer policy. It is separate from `page-renderer.js`: the renderer never
@@ -88,7 +88,7 @@ preserve N5's `detail.code` and HTTP `status`. A malformed refusal uses
 
 ## Focused verification
 
-From `naapp-lib/renderer`, run:
+From [`naapp-lib/renderer`](https://github.com/awebai/naapp/tree/main/naapp-lib/renderer), run:
 
 ```sh
 node build.mjs --check

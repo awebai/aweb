@@ -1,6 +1,6 @@
 {
   "name": "egress-url-v2",
-  "status": "frozen by its reviewed landing (aweb-acgh.18.2, S1, with decision 47: injected credential headers and the identity encoding); derived from secrets.md section 7.2 and the section 16 scope rows; supersedes egress-url-v1; a change needs a new version",
+  "status": "frozen by its reviewed landing (aweb-acgh.18.2, S1, with decision 47: injected credential headers and the identity encoding); derived from https://github.com/awebai/naapp/blob/main/docs/design/secrets.md section 7.2 and the section 16 scope rows; supersedes egress-url-v1; a change needs a new version",
   "scheme": {
     "url": "https only (scheme compared case-insensitively, written lowercase); no userinfo, no fragment, no backslash, no whitespace or control character anywhere; only the host may hold non-ASCII characters",
     "host": "IDNA2008 with UTS46 mapping (non-transitional, STD3 rules) to lowercase A-labels; empty labels and a trailing dot are refused; a host whose last label is numeric or 0x-hex is refused unless it is a dotted-quad IPv4 address without leading zeros; an IPv6 literal is bracketed, has no zone and is written in RFC 5952 form (compressed, lowercase, an IPv4-mapped address in dotted notation)",
@@ -20,7 +20,7 @@
     "package": "publicsuffixlist",
     "version": "1.1.0.20261018",
     "sections": "ICANN and private",
-    "update": "bump the pinned version in naapp-lib's egress extra, this field and aweb_naapp.egress.urls.PUBLIC_SUFFIX_LIST_VERSION together, then relock"
+    "update": "bump the pinned version in awebai/naapp naapp-lib's egress extra, this field and aweb_naapp.egress.urls.PUBLIC_SUFFIX_LIST_VERSION together, then relock"
   },
   "canonical": [
     {"name": "plain", "url": "https://api.example.com/v1/charges", "canonical": "https://api.example.com/v1/charges"},
