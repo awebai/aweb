@@ -498,7 +498,7 @@ func newWakeCommand() *cobra.Command {
 				}
 				home = canonical
 			}
-			current, verdicts, controlErr, err := wakeStatus(stateDir, home, minimumVersion, time.Now().UTC())
+			current, verdicts, controlErr, err := wakeStatus(stateDir, home, minimumVersion, func() time.Time { return time.Now().UTC() })
 			if err != nil {
 				return err
 			}

@@ -255,11 +255,7 @@ func TestWakeGuardedDeregisterTreatsALostOrMalformedAnswerAsUnknown(t *testing.T
 		t.Run(name, func(t *testing.T) {
 			w := newWakeWorld(t)
 			w.seedRegistration(w.verifiedHome("seat"))
-			listener, err := net.Listen("unix", wakeSocketPath(w.defaultStore()))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { listener.Close() })
+			listener := w.listenControl()
 			go func() {
 				for {
 					conn, err := listener.Accept()
@@ -285,4 +281,185 @@ func (w *wakeWorld) wantRegistrationKept() {
 	if err != nil || len(entries) != 1 {
 		w.t.Fatalf("registry.d holds %d entries (%v), want the registration kept", len(entries), err)
 	}
+}
+
+// writeRawRegistration stores a registration file exactly as given, the way
+// another writer could leave it, without the released normalization.
+func (w *wakeWorld) writeRawRegistration(home, doc string) {
+	w.t.Helper()
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := standingwake.Initialize(w.defaultStore()); err != nil {
+		w.t.Fatal(err)
+	}
+	if _, err := wake.NewStore(w.defaultStore()); err != nil {
+		w.t.Fatal(err)
+	}
+	path := filepath.Join(w.defaultStore(), "registry.d", wake.HomeKey(home)+".json")
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// A stored field whose original value is padded, or names a standing home
+// through a link, is judged as stored: the released normalization would trim
+// or resolve it into an accepted home, so the standing checks run first.
+func TestWakeStatusJudgesAStoredFieldBeforeItIsNormalized(t *testing.T) {
+	for name, field := range map[string]func(w *wakeWorld) string{
+		"padded": func(w *wakeWorld) string { return w.verifiedHome("seat") + " " },
+		"linked": func(w *wakeWorld) string {
+			link := filepath.Join(filepath.Dir(w.home), "seat-link")
+			if err := os.Symlink(w.verifiedHome("seat"), link); err != nil {
+				w.t.Fatal(err)
+			}
+			return link
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWakeWorld(t)
+			value := field(w)
+			w.writeRawRegistration(w.instance, `{"home":"`+w.instance+`","identity_home":"`+value+`","delivery":"session","registered_at":"2026-11-30T00:00:00Z"}`)
+			var one homeStatusAnswer
+			decodeOK(t, w.run("", "wake", "status", "--home", w.instance, "--json"), &one)
+			if one.Readiness.Code != "registration_mismatch" || !strings.Contains(one.Readiness.Detail, "identity_home") {
+				t.Fatalf("a %s stored field was accepted: %+v", name, one.Readiness)
+			}
+		})
+	}
+}
+
+// serveStatus answers every control request on the store's socket with the
+// status built at answer time, as the broker builds it during the call.
+func (w *wakeWorld) serveStatus(build func() wake.Status) {
+	w.t.Helper()
+	listener := w.listenControl()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			buf := make([]byte, 4096)
+			_, _ = conn.Read(buf)
+			status := build()
+			data, _ := json.Marshal(wake.ControlResponse{OK: true, Status: &status})
+			_, _ = conn.Write(append(data, '\n'))
+			conn.Close()
+		}
+	}()
+}
+
+// healthyRow is the live row of a saved registration whose receiver is
+// accepted, running and connected.
+func healthyRow(t *testing.T, store string, home string, now time.Time) wake.InstanceStatus {
+	t.Helper()
+	s, err := wake.NewStore(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, ok, err := s.LoadRegistration(home)
+	if err != nil || !ok {
+		t.Fatalf("load registration: ok=%v err=%v", ok, err)
+	}
+	row := wake.InstanceStatus{Home: reg.Home, IdentityHome: reg.IdentityHome, Delivery: reg.Delivery, RuntimeDelivery: reg.RuntimeDelivery, PrimaryIdentityHome: reg.PrimaryIdentityHome,
+		Phase: wake.PhaseActive, LastInspectAt: now, StreamAdmitted: true, ChannelCore: wake.ChannelCoreStatus{Running: true, ReadinessState: "unknown", ReadinessWaiting: "inspect_done"}}
+	for _, binding := range reg.ReceiveBindings() {
+		row.ReceiveIdentities = append(row.ReceiveIdentities, wake.ReceiveIdentityStatus{IdentityHome: binding.IdentityHome, TeamID: binding.TeamID, Label: binding.Label, Controls: binding.Controls,
+			DeliveryOwner: binding.DeliveryOwner, EventClasses: binding.EventClasses, StreamAdmitted: true, StreamPhase: string(wake.StreamLive)})
+	}
+	return row
+}
+
+// A live, healthy snapshot is ready: the broker stamps it during the call, so
+// readiness takes its clock after the answer. A snapshot stamped in the
+// future is still refused.
+func TestWakeStatusJudgesALiveSnapshotAfterItArrives(t *testing.T) {
+	for name, skew := range map[string]time.Duration{"fresh": 0, "future-stamped": time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			w := newWakeWorld(t)
+			w.seedRegistrationFor(w.instance, w.verifiedHome("seat"))
+			w.serveStatus(func() wake.Status {
+				now := time.Now().UTC().Add(skew)
+				return wake.Status{UpdatedAt: now, StateDir: w.defaultStore(), DaemonRunning: true, DaemonPID: 1, DaemonVersion: "1.36.59",
+					Streams: []wake.StreamStatus{}, Instances: []wake.InstanceStatus{healthyRow(t, w.defaultStore(), w.instance, now)}}
+			})
+			var one homeStatusAnswer
+			decodeOK(t, w.run("", "wake", "status", "--home", w.instance, "--json"), &one)
+			want := "ready"
+			if skew > 0 {
+				want = "observation_invalid"
+			}
+			if one.Readiness.Code != want {
+				t.Fatalf("live %s snapshot: %+v, want %s", name, one.Readiness, want)
+			}
+		})
+	}
+}
+
+// A rejected registration carries no delivery evidence in a live snapshot:
+// no accepted receiver and no admitted stream, on the instance or its
+// receive rows. Its valid neighbour keeps its own.
+func TestWakeStatusClearsTheDeliveryEvidenceOfARejectedRow(t *testing.T) {
+	w := newWakeWorld(t)
+	w.seedRegistrationFor(w.instance, w.verifiedHome("seat"))
+	rejected := filepath.Join(filepath.Dir(w.home), "rejected-instance")
+	w.writeRawRegistration(rejected, `{"home":"`+rejected+`","identity_home":"`+w.verifiedHome("rejected-seat")+` ","delivery":"session","registered_at":"2026-11-30T00:00:00Z"}`)
+	w.serveStatus(func() wake.Status {
+		now := time.Now().UTC()
+		good := healthyRow(t, w.defaultStore(), w.instance, now)
+		good.ManagedReceiver = &wake.ManagedReceiver{OwnerID: "owner", Generation: 1}
+		bad := wake.InstanceStatus{Home: rejected, Phase: wake.PhaseActive, StreamAdmitted: true, ManagedReceiver: &wake.ManagedReceiver{OwnerID: "owner", Generation: 2},
+			ReceiveIdentities: []wake.ReceiveIdentityStatus{{IdentityHome: "/somewhere", StreamAdmitted: true, StreamPhase: string(wake.StreamLive)}}}
+		return wake.Status{UpdatedAt: now, DaemonRunning: true, DaemonVersion: "1.36.59", Streams: []wake.StreamStatus{}, Instances: []wake.InstanceStatus{good, bad}}
+	})
+	r := w.run("", "wake", "status", "--json")
+	var answer struct {
+		Instances []wake.InstanceStatus `json:"instances"`
+	}
+	decodeOK(t, r, &answer)
+	for _, row := range answer.Instances {
+		switch row.Home {
+		case rejected:
+			if row.ManagedReceiver != nil || row.StreamAdmitted || row.ReceiveIdentities[0].StreamAdmitted {
+				t.Fatalf("the rejected row keeps delivery evidence: %+v", row)
+			}
+		case w.instance:
+			if row.ManagedReceiver == nil || !row.StreamAdmitted || !row.ReceiveIdentities[0].StreamAdmitted {
+				t.Fatalf("the valid neighbour lost its evidence: %+v", row)
+			}
+		}
+	}
+}
+
+// listenControl listens on the store's control socket, private to the user
+// as the broker makes it, so the client's socket checks accept it.
+func (w *wakeWorld) listenControl() net.Listener {
+	w.t.Helper()
+	path := wakeSocketPath(w.defaultStore())
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.t.Cleanup(func() { listener.Close() })
+	if err := os.Chmod(path, 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+	return listener
+}
+
+// The expected receiver is judged as given, before the released
+// normalization trims or resolves it: a padded identity home is refused, not
+// trimmed into a request.
+func TestWakeGuardedDeregisterJudgesTheExpectedReceiverAsGiven(t *testing.T) {
+	w := newWakeWorld(t)
+	w.seedRegistration(w.verifiedHome("seat"))
+	seat := w.verifiedHome("receiver-seat")
+	doc := `{"registration":{"home":"` + w.instance + `","identity_home":"` + seat + ` ","delivery":"session","registered_at":"2026-11-30T00:00:00Z"},"generation":1,"owner_id":"owner-1"}`
+	path := filepath.Join(filepath.Dir(w.home), "expected-padded.json")
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantRefused(t, w.run("", "wake", "deregister", "--home", w.instance, "--require-managed-stop", "--expect-registration", path, "--json"), "E_WAKE_RECEIVER_MISMATCH")
+	w.wantRegistrationKept()
 }

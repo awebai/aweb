@@ -133,7 +133,10 @@ func TestWithoutRejectedDropsOnlyWhatTheRejectedRegistrationContributes(t *testi
 		return r
 	}
 	rejectedAlone, rejectedShared, neighbour := registration("a", onlyRejected), registration("b", shared), registration("c", shared)
-	registrations := map[string]wake.Registration{rejectedAlone.Home: rejectedAlone, rejectedShared.Home: rejectedShared, neighbour.Home: neighbour}
+	registrations := standingRegistrations{Accepted: []wake.Registration{neighbour}, Rejected: map[string]rejectedRegistration{
+		rejectedAlone.Home:  {Diagnosis: "identity_home_not_standing: x", IdentityHomes: []string{onlyRejected}},
+		rejectedShared.Home: {Diagnosis: "identity_home_not_standing: y", IdentityHomes: []string{shared}},
+	}}
 	receiver := &wake.ManagedReceiver{OwnerID: "owner", Generation: 1}
 	status := wake.Status{
 		Streams: []wake.StreamStatus{{IdentityHome: onlyRejected}, {IdentityHome: shared}},
@@ -143,8 +146,7 @@ func TestWithoutRejectedDropsOnlyWhatTheRejectedRegistrationContributes(t *testi
 			{Home: neighbour.Home, ManagedReceiver: receiver},
 		},
 	}
-	rejected := map[string]string{rejectedAlone.Home: "identity_home_not_standing: x", rejectedShared.Home: "identity_home_not_standing: y"}
-	withoutRejected(&status, registrations, rejected)
+	withoutRejected(&status, registrations)
 	if len(status.Instances) != 3 || status.Instances[0].ManagedReceiver != nil || status.Instances[1].ManagedReceiver != nil || status.Instances[2].ManagedReceiver == nil {
 		t.Fatalf("instances after rejection: %+v", status.Instances)
 	}
@@ -155,7 +157,7 @@ func TestWithoutRejectedDropsOnlyWhatTheRejectedRegistrationContributes(t *testi
 
 func TestJudgedHomesKeepsARejectedHomeTheBrokerSkipped(t *testing.T) {
 	status := wake.Status{Instances: []wake.InstanceStatus{{Home: "/instances/listed"}}}
-	rejected := map[string]string{"/instances/skipped": "identity_home_not_standing: x", "/instances/listed": "identity_home_not_standing: y"}
+	rejected := map[string]rejectedRegistration{"/instances/skipped": {Diagnosis: "identity_home_not_standing: x"}, "/instances/listed": {Diagnosis: "identity_home_not_standing: y"}}
 	if got := judgedHomes(status, rejected, ""); !slices.Equal(got, []string{"/instances/listed", "/instances/skipped"}) {
 		t.Fatalf("judged homes %v", got)
 	}

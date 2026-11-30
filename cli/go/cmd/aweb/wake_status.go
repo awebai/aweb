@@ -38,7 +38,7 @@ var errNoStandingStore = fmt.Errorf("no standing wake store: %w", wake.ErrDaemon
 // when control fails. A missing store reports nothing registered. home, when
 // set, is the one canonical home to judge; otherwise every home the status
 // or the store names is judged.
-func wakeStatus(stateDir, home, minimumVersion string, now time.Time) (wake.Status, []wake.ReadinessVerdict, error, error) {
+func wakeStatus(stateDir, home, minimumVersion string, clock func() time.Time) (wake.Status, []wake.ReadinessVerdict, error, error) {
 	if minimumVersion != "" {
 		if _, valid := releaseversion.Compare(minimumVersion, minimumVersion); !valid {
 			return wake.Status{}, nil, nil, usage("invalid --min-daemon-version %q; pass a release version such as 1.36.13", minimumVersion)
@@ -51,12 +51,17 @@ func wakeStatus(stateDir, home, minimumVersion string, now time.Time) (wake.Stat
 	var (
 		status        wake.Status
 		controlErr    error
-		registrations = map[string]wake.Registration{}
+		registrations = standingRegistrations{Rejected: map[string]rejectedRegistration{}}
 	)
 	if store == nil {
-		status = wake.Status{UpdatedAt: now, MaxStreams: wake.DefaultMaxStreams, Streams: []wake.StreamStatus{}, Instances: []wake.InstanceStatus{}}
+		status = wake.Status{UpdatedAt: clock(), MaxStreams: wake.DefaultMaxStreams, Streams: []wake.StreamStatus{}, Instances: []wake.InstanceStatus{}}
 		controlErr = errNoStandingStore
 	} else {
+		// The registry is judged before anything normalizes a stored field.
+		registrations, err = loadStandingRegistrations(store)
+		if err != nil {
+			return wake.Status{}, nil, nil, err
+		}
 		response, callErr := wake.Call(store.SocketPath(), wake.ControlRequest{Op: wake.OpStatus})
 		switch {
 		case callErr == nil && response.Status != nil:
@@ -65,36 +70,29 @@ func wakeStatus(stateDir, home, minimumVersion string, now time.Time) (wake.Stat
 			// A stored snapshot is diagnostic evidence, never permission for a
 			// mutation fallback; the control failure stays in the verdicts.
 			controlErr = callErr
-			status, err = wake.StatusFromStore(store, wake.DefaultMaxStreams)
+			status, err = statusFromStandingStore(store, registrations, wake.DefaultMaxStreams)
 			if err != nil {
 				return wake.Status{}, nil, nil, fmt.Errorf("read the wake snapshot after a control failure: %w; restore wake control or repair its stored status before retrying", errors.Join(callErr, err))
 			}
 		default:
 			return wake.Status{}, nil, nil, fmt.Errorf("wake control returned no status; restart the wake service and retry")
 		}
-		stored, _, err := store.ListRegistrationsWithFaults()
-		if err != nil {
-			return wake.Status{}, nil, nil, err
-		}
-		for _, registration := range stored {
-			registrations[registration.Home] = registration
-		}
 	}
 	status.ClassifyDaemonVersion()
+	withoutRejected(&status, registrations)
 
-	rejected := map[string]string{}
-	for home, registration := range registrations {
-		if diagnosis := rejectedRegistration(registration); diagnosis != "" {
-			rejected[home] = diagnosis
-		}
+	accepted := map[string]wake.Registration{}
+	for _, registration := range registrations.Accepted {
+		accepted[registration.Home] = registration
 	}
-	withoutRejected(&status, registrations, rejected)
-
-	homes := judgedHomes(status, rejected, home)
+	// The broker stamps a live snapshot during the call, so readiness reads
+	// the clock only once the answer is in.
+	now := clock()
+	homes := judgedHomes(status, registrations.Rejected, home)
 	verdicts := make([]wake.ReadinessVerdict, 0, len(homes))
 	for _, h := range homes {
-		input := readinessInput{Home: h, Status: status, MinimumDaemonVersion: minimumVersion, ControlError: controlErr, Rejected: rejected[h], Now: now}
-		if registration, ok := registrations[h]; ok {
+		input := readinessInput{Home: h, Status: status, MinimumDaemonVersion: minimumVersion, ControlError: controlErr, Rejected: registrations.Rejected[h].Diagnosis, Now: now}
+		if registration, ok := accepted[h]; ok {
 			input.Registration = &registration
 		}
 		verdicts = append(verdicts, evaluateReadiness(input))
@@ -105,7 +103,7 @@ func wakeStatus(stateDir, home, minimumVersion string, now time.Time) (wake.Stat
 // judgedHomes is the one home asked for, or every home the status names
 // plus every rejected registration's home, which a broker that skipped it
 // does not list.
-func judgedHomes(status wake.Status, rejected map[string]string, home string) []string {
+func judgedHomes(status wake.Status, rejected map[string]rejectedRegistration, home string) []string {
 	if home != "" {
 		return []string{home}
 	}
@@ -127,36 +125,6 @@ func judgedHomes(status wake.Status, rejected map[string]string, home string) []
 	return append(homes, extra...)
 }
 
-// rejectedRegistration checks a stored registration again on load: each
-// identity home must still resolve as standing, and each binding's claims
-// must still be backed by the home's facts. It returns the diagnosis of the
-// first failure, or "" when the registration is accepted.
-func rejectedRegistration(registration wake.Registration) string {
-	fields := [][2]string{{"identity_home", registration.IdentityHome}, {"primary_identity_home", registration.PrimaryIdentityHome}}
-	for index, binding := range registration.ReceiveIdentities {
-		fields = append(fields, [2]string{fmt.Sprintf("receive_identities[%d].identity_home", index), binding.IdentityHome})
-	}
-	for _, field := range fields {
-		if field[1] == "" {
-			continue
-		}
-		if err := resolveStandingIdentityHome(field[0], field[1]); err != nil {
-			return codeIdentityHomeNotStanding + ": " + refusalMessage(err)
-		}
-	}
-	// Every home still resolves: each binding's claims are checked again
-	// against the home's facts, as at registration.
-	if err := verifyIdentityRecords(registration); err != nil {
-		return codeWakeBindingUnverified + ": " + refusalMessage(err)
-	}
-	for index, binding := range registration.ReceiveIdentities {
-		if binding.TeamID != "" {
-			return fmt.Sprintf("%s: receive_identities[%d].team_id %s is not backed by a verified membership of its identity home", codeWakeBindingUnverified, index, binding.TeamID)
-		}
-	}
-	return ""
-}
-
 func refusalMessage(err error) string {
 	var typed *refusal
 	if errors.As(err, &typed) {
@@ -166,32 +134,36 @@ func refusalMessage(err error) string {
 }
 
 // withoutRejected removes what a rejected registration would contribute to
-// delivery: its accepted receiver, and the streams only it names. Its row
-// stays, so the verdict can name it.
-func withoutRejected(status *wake.Status, registrations map[string]wake.Registration, rejected map[string]string) {
-	if len(rejected) == 0 {
+// delivery: its accepted receiver, its stream admission on the instance and
+// its receive rows, and the streams only it names. Its row stays, so the
+// verdict can name it, and a stream an accepted neighbour names is kept.
+func withoutRejected(status *wake.Status, registrations standingRegistrations) {
+	if len(registrations.Rejected) == 0 {
 		return
 	}
 	accepted := map[string]bool{}
-	for home, registration := range registrations {
-		if _, bad := rejected[home]; bad {
-			continue
-		}
+	for _, registration := range registrations.Accepted {
 		for _, binding := range registration.ReceiveBindings() {
 			accepted[binding.IdentityHome] = true
 		}
 	}
 	excluded := map[string]bool{}
-	for home := range rejected {
-		for _, binding := range registrations[home].ReceiveBindings() {
-			if !accepted[binding.IdentityHome] {
-				excluded[binding.IdentityHome] = true
+	for _, rejected := range registrations.Rejected {
+		for _, identityHome := range rejected.IdentityHomes {
+			if !accepted[identityHome] {
+				excluded[identityHome] = true
 			}
 		}
 	}
 	for index := range status.Instances {
-		if _, bad := rejected[status.Instances[index].Home]; bad {
-			status.Instances[index].ManagedReceiver = nil
+		row := &status.Instances[index]
+		if _, bad := registrations.Rejected[row.Home]; !bad {
+			continue
+		}
+		row.ManagedReceiver = nil
+		row.StreamAdmitted = false
+		for binding := range row.ReceiveIdentities {
+			row.ReceiveIdentities[binding].StreamAdmitted = false
 		}
 	}
 	streams := status.Streams[:0]
@@ -222,6 +194,17 @@ func guardedDeregister(stateDir, home, expectedSource string) (*wake.ManagedStop
 	data, err := readJSONSource(expectedSource)
 	if err != nil {
 		return nil, usage("read --expect-registration: %v", err)
+	}
+	// The expected registration passes the standing checks as given, before
+	// the released normalization can trim, resolve or read through it.
+	var raw struct {
+		Registration json.RawMessage `json:"registration"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil || len(raw.Registration) == 0 {
+		return nil, usage("--expect-registration needs a managed_receiver with a registration")
+	}
+	if err := checkRegistrationDocument(raw.Registration); err != nil {
+		return nil, refuse("E_WAKE_RECEIVER_MISMATCH", "the expected receiver is not a standing registration: %s: %s", refusalCode(err), refusalMessage(err))
 	}
 	var expected wake.ManagedReceiver
 	if err := json.Unmarshal(data, &expected); err != nil {
