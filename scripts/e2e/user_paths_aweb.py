@@ -214,13 +214,32 @@ def id_create_in_a_prepared_namespace():
     if prepared["status"] != "prepared" or prepared["registry_url"] != REGISTRY:
         raise AssertionError(f"prepare-controller answered {prepared}")
     publish_txt(prepared["dns_name"], prepared["dns_value"])
-    # CoreDNS reloads the zone within a second; until then create refuses,
-    # writing nothing, and the same command is simply run again.
+    # CoreDNS reloads the zone within a second. Until it serves the record,
+    # create gives its documented refusal: exit 2, naming the record to
+    # publish, with nothing written in the home or at the registry. Each
+    # attempt is checked to be exactly that before the same command runs
+    # again; any other failure fails the case.
+    before = home_files(home)
     deadline = time.monotonic() + 30
+    awaiting = 0
     while True:
         result = aweb(*flags, "id", "create", "--name", "alice", "--domain", domain)
-        if result.returncode == 0 or time.monotonic() > deadline:
+        if result.returncode == 0:
             break
+        refused = refusal(result, "aweb id create")
+        if prepared["dns_value"] not in refused["message"]:
+            raise AssertionError(
+                f"id create failed, not awaiting the record: {refused}"
+            )
+        if home_files(home) != before:
+            raise AssertionError("a create awaiting the record changed the home")
+        if registry_get(f"/v1/namespaces/{domain}") is not None:
+            raise AssertionError(
+                "a create awaiting the record registered the namespace"
+            )
+        awaiting += 1
+        if time.monotonic() > deadline:
+            raise AssertionError(f"DNS never served the record: {refused}")
         time.sleep(0.5)
     created = answer(result, "aweb id create")
     if (
@@ -240,7 +259,11 @@ def id_create_in_a_prepared_namespace():
     ):
         raise AssertionError(f"the registry holds the address as {address}")
     return dict(
-        prepared=prepared, created=created, namespace=namespace, address=address
+        prepared=prepared,
+        refusals_awaiting_the_record=awaiting,
+        created=created,
+        namespace=namespace,
+        address=address,
     )
 
 

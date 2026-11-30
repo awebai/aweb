@@ -44,7 +44,9 @@ It returns its evidence, or raises.
 - `aweb/id-create/in-a-prepared-namespace` prepares a namespace controller in a
   fresh home with `aweb id namespace prepare-controller --registry`, publishes
   the `_awid` record it prints, creates `<domain>/alice` with `aweb id create`,
-  and reads the namespace and address back from the registry.
+  and reads the namespace and address back from the registry. Until CoreDNS
+  serves the record, each attempt must be the documented refusal naming it,
+  with the home and the registry unchanged; any other failure fails the case.
 - `aweb/id-create/refused-before-the-record` runs `aweb id create` before the
   record is published: the refusal gives the record to publish, the home's
   files are unchanged and the registry has no namespace.

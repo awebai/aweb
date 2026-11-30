@@ -136,21 +136,25 @@ class UserPathsAdmission(unittest.TestCase):
 
     def test_only_a_declared_case_from_a_clean_invocation_counts(self):
         model = result_model
-        build = dict(case="aweb/version/head-build", status="PASSED")
-        connect = dict(case="aweb/workspace/connect-and-status", status="PASSED")
+        complete = [dict(case=name, status="PASSED") for name in model.REQUIRED_CASES]
         stray = dict(case="aweb/undeclared/case", status="PASSED")
+        # The complete required set passes, so each failure below is its own.
+        baseline = model.qualification(complete, 100, [], stack_started=True)
+        self.assertEqual(baseline["status"], "PASSED")
         # A case nobody declared is never coverage, and it fails the lane.
         undeclared = model.qualification(
-            [build, connect, stray], 100, [], stack_started=True
+            [*complete, stray], 100, [], stack_started=True
         )
         self.assertEqual(undeclared["status"], "FAILED")
+        self.assertEqual(undeclared["missing_cases"], [])
         self.assertEqual(undeclared["undeclared_cases"], ["aweb/undeclared/case"])
         self.assertNotIn("aweb/undeclared/case", undeclared["covered_user_paths"])
         # Passing results from an invocation that failed credit nothing.
         crashed = model.qualification(
-            [build, connect], 100, [], stack_started=True, invocation_failed=True
+            complete, 100, [], stack_started=True, invocation_failed=True
         )
         self.assertEqual(crashed["status"], "FAILED")
+        self.assertEqual(crashed["missing_cases"], [])
         self.assertEqual(crashed["covered_user_paths"], [])
         self.assertEqual(crashed["coverage_summary"], model.COVERAGE_SUMMARY)
 
