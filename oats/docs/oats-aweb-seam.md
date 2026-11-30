@@ -106,5 +106,5 @@ For a standalone Pi agent, run `pi install -l npm:@awebai/claude-skills@latest`
 in that agent's folder to add the shared skills to project settings, then
 `/reload` or restart Pi. Do not install this package user-wide on a host running
 OATS Pi homes: user-wide skills load in every Pi folder on that host.
-Messaging works without skills using `aw workspace status`, `aw mail inbox`, `aw chat pending`, and `aw instructions show`; a runtime
+Messaging works without skills using `aw workspace status`, `aw mail inbox` and `aw chat pending`; a runtime
 install alone does not select the team's tracker.

@@ -45,7 +45,6 @@ CANONICAL_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "task_comment_list",
         ),
     ),
-    ("Instructions", ("instructions_show", "instructions_history")),
     ("Work Discovery", ("work_ready", "work_active", "work_blocked")),
     ("Workspace Coordination", ("workspace_status",)),
     (

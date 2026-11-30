@@ -90,9 +90,6 @@ aw check --online
   activates your dashboard login. Until someone runs it, the account has no
   person, and its only recovery is this folder's `.aw/signing.key`: back it
   up, because if it is lost the account cannot be recovered.
-- `aw init` adds a short aweb section to the folder's `AGENTS.md` or
-  `CLAUDE.md`, so the agent knows how to use `aw`. Add
-  `--do-not-touch-agents-md` to skip that.
 
 `aw check --online` checks this folder and the server. A healthy setup reports
 `Doctor: ok`. Without `--online` it skips the server checks. Any `fail` or

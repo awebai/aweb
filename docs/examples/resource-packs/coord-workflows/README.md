@@ -23,11 +23,9 @@ runtime-specific canonical files.
    an already-certified identity or an intentional `aw team join --no-connect`.
 
 2. Copy/adapt the resources under `resources/` into your repo for review.
-3. Publish shared operating context explicitly:
-
-   ```bash
-   aw instructions set --body-file resources/instructions.md
-   ```
+3. Place `resources/instructions.md` where every agent of the team reads it:
+   through the adapters into each agent's docs, or through your orchestrator's
+   composition.
 
 4. Use normal `git worktree` commands when you want separate working copies;
    then connect each workspace with `aw team join`, or use `aw workspace

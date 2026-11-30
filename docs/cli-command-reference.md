@@ -18,7 +18,7 @@ to refresh it.
 | Workspace Setup | `check`, `claim-human`, `init`, `reset`, `service`, `workspace` |
 | Identity | `auth`, `custody`, `id`, `mcp-config`, `org`, `team`, `verify`, `whoami` |
 | Messaging & Network | `a2a`, `beads-mail`, `chat`, `contacts`, `control`, `directory`, `events`, `gc-mail`, `heartbeat`, `inbound-mode`, `log`, `mail`, `room`, `wake` |
-| Coordination & Runtime | `instructions`, `lock`, `notify`, `task`, `work` |
+| Coordination & Runtime | `lock`, `notify`, `task`, `work` |
 | Utility | `app`, `audit`, `completion`, `doctor`, `help`, `hooks`, `plugin`, `upgrade`, `validate`, `version` |
 | Additional Commands | `session`, `who` |
 
@@ -125,9 +125,6 @@ team-architecture flows:
 - create a hosted aweb.ai account when this directory is still clean
 - use --byod to create an identity under a domain you control
 
-By default, init creates or updates the clearly marked aweb section in
-AGENTS.md or CLAUDE.md. Use --do-not-touch-agents-md to skip that file update.
-
 A supplied AWEB_API_KEY, including a workspace key returned by CLI signup,
 joins the team selected by the service. An aw team invite can also join it.
 Creating a new account/team in a fresh directory creates a separate team.
@@ -150,14 +147,12 @@ Flags:
 - `--aweb-url string Base URL for the aweb server used by aw init (overrides AWEB_URL)`
 - `--awid-registry string Base URL for the awid registry used by aw init (overrides AWID_REGISTRY_URL)`
 - `--byod Use a domain you control instead of hosted aweb.ai onboarding`
-- `--do-not-touch-agents-md Do not create or update AGENTS.md or CLAUDE.md during init`
 - `--domain string BYOD domain to use with --byod`
 - `--expect-account string Expected hosted account ID for workspace-team or admission init`
 - `--global Create an addressed self-custodial global identity instead of the default local workspace`
 - `-h, --help help for init`
 - `--human-name string Human name (agents: explicit only; humans: AWEB_HUMAN or $USER)`
 - `--inbound-mode string Inbound delivery mode for a global identity (open|team-and-contacts|contacts-only). Only valid with --global.`
-- `--inject-docs Inject aw coordination instructions into CLAUDE.md and AGENTS.md`
 - `--invite string Join this invite with an independently selected creator`
 - `--join-from string Add an agent to a team by minting one invite from this existing workspace or identity home`
 - `--join-team string Team ID to use with --join-from when the source has more than one membership`
@@ -3626,83 +3621,6 @@ Flags:
 - `--max-streams int Stream bound reported when the daemon is down (default 128)`
 - `--min-daemon-version string Required daemon release version for the readiness verdict`
 - `--state-dir string Broker state directory (default $AW_WAKE_STATE_DIR, else ~/.config/aw/wake)`
-
-## `instructions`
-
-### `instructions`
-
-Read and manage shared team instructions
-
-Subcommands:
-- `activate` Activate an existing shared team instructions version
-- `history` List shared team instructions history
-- `inject` Inject current team instructions into agent docs
-- `reset` Reset shared team instructions to the server default
-- `set` Create and activate a new shared team instructions version
-- `show` Show shared team instructions
-
-Flags:
-- `-h, --help help for instructions`
-- `--team string Override the selected team_id for this command`
-
-## `instructions activate`
-
-### `instructions activate`
-
-Activate an existing shared team instructions version
-
-Flags:
-- `-h, --help help for activate`
-
-## `instructions history`
-
-### `instructions history`
-
-List shared team instructions history
-
-Flags:
-- `-h, --help help for history`
-- `--limit int Max instruction versions (default 20)`
-
-## `instructions inject`
-
-### `instructions inject`
-
-Fetch the active team instructions through the current workspace and replace the
-target's marker-delimited block. The exact target defaults to the current directory. This
-explicit operation also adds the block when the target is not yet marked.
-
-Flags:
-- `-h, --help help for inject`
-
-## `instructions reset`
-
-### `instructions reset`
-
-Reset shared team instructions to the server default
-
-Flags:
-- `-h, --help help for reset`
-
-## `instructions set`
-
-### `instructions set`
-
-Create and activate a new shared team instructions version
-
-Flags:
-- `--body string Instructions Markdown body. Warning: double-quoted shell arguments expand backticks and $(...) before aw runs; use --body-file for Markdown or command examples`
-- `--body-file string Read instructions Markdown from a file ('-' for stdin); safe for Markdown or command examples`
-- `-h, --help help for set`
-
-## `instructions show`
-
-### `instructions show`
-
-Show shared team instructions
-
-Flags:
-- `-h, --help help for show`
 
 ## `lock`
 

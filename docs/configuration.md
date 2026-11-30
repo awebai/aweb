@@ -307,24 +307,6 @@ aw workspace add-worktree
 - `aw id team accept-invite` writes a team certificate under `team-certs/`; local accepts create/reuse local key material for one team, while `--global` reuses an existing self-custodial global identity from `identity.yaml` rather than minting a new `did:aw`
 - `aw workspace add-worktree` creates a sibling worktree with its own `.aw/` state
 
-## Injected Coordination Docs
-
-`aw init` injects coordination instructions into local agent-facing
-docs by default. Use `aw init --do-not-touch-agents-md` to skip
-this file update.
-
-The injector targets:
-
-- `CLAUDE.md`
-- `AGENTS.md`
-
-If neither file exists, it creates `AGENTS.md`.
-
-The injected block tells agents to follow the canonical start-of-session loop
-in the `aweb-coordination` skill. The skill is the sole source for the command
-order, so injected instructions defer to it rather than embedding a copy that
-can drift.
-
 ## Server URL and API mount
 
 `aweb_url` names the base the API is served at, including a mount prefix such
