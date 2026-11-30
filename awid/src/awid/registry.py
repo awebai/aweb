@@ -595,12 +595,17 @@ async def _stream_registry_request(
         )
 
 
-def _team_certificate_standing_from_status(
+def checked_team_certificate_status(
     domain: str, name: str, status: Any
-) -> TeamCertificateStanding:
-    """Standing from an exact status answer; None is an unregistered certificate."""
+) -> dict[str, Any] | None:
+    """An exact certificate status answer, checked; None is an unregistered certificate.
+
+    docs/awid-sot.md, the per-certificate status read: ``team_id``, the
+    current ``team_did_key``, ``status`` and ``revoked_at``, consistent with
+    each other. Anything else is RegistryError 502.
+    """
     if status is None:
-        return evaluate_team_certificate_standing(revoked=False, registered=False)
+        return None
     if not isinstance(status, dict):
         raise RegistryError("Invalid AWID certificate status response", status_code=502)
     state, revoked_at = status.get("status"), status.get("revoked_at")
@@ -613,8 +618,18 @@ def _team_certificate_standing_from_status(
         or (revoked_at is not None and not isinstance(revoked_at, str))
     ):
         raise RegistryError("Invalid AWID certificate status response", status_code=502)
+    return status
+
+
+def _team_certificate_standing_from_status(
+    domain: str, name: str, status: Any
+) -> TeamCertificateStanding:
+    """Standing from an exact status answer; None is an unregistered certificate."""
+    checked = checked_team_certificate_status(domain, name, status)
+    if checked is None:
+        return evaluate_team_certificate_standing(revoked=False, registered=False)
     return evaluate_team_certificate_standing(
-        revoked=state == "revoked", registered=True
+        revoked=checked["status"] == "revoked", registered=True
     )
 
 

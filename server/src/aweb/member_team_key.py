@@ -529,25 +529,13 @@ async def read_exact_certificate_standing(
             raise
         return CertificateStanding(CertificateStandingState.UNAVAILABLE, exc), None
     if status is None:
-        return (
-            CertificateStanding(
-                CertificateStandingState.UNREGISTERED,
-                registration=RegistrationDecision(
-                    mode=configured_registration_mode(),
-                    state=RegistrationState.UNREGISTERED,
-                ),
-            ),
-            None,
-        )
+        return CertificateStanding(CertificateStandingState.UNREGISTERED), None
     state = (
         CertificateStandingState.REVOKED
         if status["status"] == "revoked"
         else CertificateStandingState.ACTIVE
     )
-    registration = RegistrationDecision(
-        mode=configured_registration_mode(), state=RegistrationState.REGISTERED
-    )
-    return CertificateStanding(state, registration=registration), status["team_did_key"]
+    return CertificateStanding(state), status["team_did_key"]
 
 
 async def read_certificate_standings(
