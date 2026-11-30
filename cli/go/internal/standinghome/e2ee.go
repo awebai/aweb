@@ -50,6 +50,15 @@ type keyringKey struct {
 	PublishedAt string `json:"published_at,omitempty"`
 }
 
+// Bound is the identity a home's signing key is bound to: its did:key and,
+// for a registered identity, its did:aw. Create holds it from its bound
+// attempt before identity.json exists; later callers read it from
+// identity.json.
+type Bound struct {
+	DIDKey string
+	DIDAW  string
+}
+
 // EncryptionKey is one of the home's X25519 keys with the assertion that
 // publishes it.
 type EncryptionKey struct {
@@ -58,16 +67,12 @@ type EncryptionKey struct {
 }
 
 // AddEncryptionKey makes a new X25519 key the home's active encryption key.
-// signing must be the home's identity key; it signs the key's assertion, which
-// names the previous active key. The private key is written exclusively and
+// signing must be the key bound's did:key names; it signs the key's
+// assertion, which names the previous active key. The private key is written exclusively and
 // synced, then its assertion, then the keyring, so a crash leaves at most an
 // unreferenced file that nothing reads. All of this is local: the caller holds
 // the home lock, and publishes the assertion after releasing it.
-func AddEncryptionKey(root string, signing ed25519.PrivateKey, now time.Time) (*awid.EncryptionKeyAssertion, error) {
-	identity, err := LoadIdentity(root)
-	if err != nil {
-		return nil, err
-	}
+func AddEncryptionKey(root string, signing ed25519.PrivateKey, bound Bound, now time.Time) (*awid.EncryptionKeyAssertion, error) {
 	ring, err := loadKeyring(root)
 	if errors.Is(err, os.ErrNotExist) {
 		ring = keyring{}
@@ -78,7 +83,7 @@ func AddEncryptionKey(root string, signing ed25519.PrivateKey, now time.Time) (*
 	if err != nil {
 		return nil, err
 	}
-	assertion, err := awid.BuildEncryptionKeyAssertion(signing, identity.DIDKey, identity.DIDAW, public, ring.ActiveKeyID, now)
+	assertion, err := awid.BuildEncryptionKeyAssertion(signing, bound.DIDKey, bound.DIDAW, public, ring.ActiveKeyID, now)
 	if err != nil {
 		return nil, fmt.Errorf("add an encryption key to %s: %w", filepath.ToSlash(root), err)
 	}

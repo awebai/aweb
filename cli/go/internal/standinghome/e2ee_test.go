@@ -36,7 +36,7 @@ var keyTime = time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 func TestAddEncryptionKeyWritesAnActiveKey(t *testing.T) {
 	root, signing, identity := makeSigningHome(t)
 
-	assertion, err := AddEncryptionKey(root, signing, keyTime)
+	assertion, err := AddEncryptionKey(root, signing, Bound{DIDKey: identity.DIDKey, DIDAW: identity.DIDAW}, keyTime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,11 +82,11 @@ func TestAddEncryptionKeyWritesAnActiveKey(t *testing.T) {
 // it, and names it in its assertion.
 func TestAddEncryptionKeyArchivesThePreviousKey(t *testing.T) {
 	root, signing, identity := makeSigningHome(t)
-	first, err := AddEncryptionKey(root, signing, keyTime)
+	first, err := AddEncryptionKey(root, signing, Bound{DIDKey: identity.DIDKey, DIDAW: identity.DIDAW}, keyTime)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := AddEncryptionKey(root, signing, keyTime.Add(time.Hour))
+	second, err := AddEncryptionKey(root, signing, Bound{DIDKey: identity.DIDKey, DIDAW: identity.DIDAW}, keyTime.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,12 +109,12 @@ func TestAddEncryptionKeyArchivesThePreviousKey(t *testing.T) {
 // A signing key that is not the home's identity signs nothing, and nothing is
 // written.
 func TestAddEncryptionKeyRefusesAnotherSigningKey(t *testing.T) {
-	root, _, _ := makeSigningHome(t)
+	root, _, identity := makeSigningHome(t)
 	_, other, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := AddEncryptionKey(root, other, keyTime); err == nil {
+	if _, err := AddEncryptionKey(root, other, Bound{DIDKey: identity.DIDKey, DIDAW: identity.DIDAW}, keyTime); err == nil {
 		t.Fatal("signed an assertion with a key that is not the home's identity")
 	}
 	for _, name := range []string{KeyringFile, EncryptionKeysDir} {
@@ -128,8 +128,8 @@ func TestAddEncryptionKeyRefusesAnotherSigningKey(t *testing.T) {
 // inside a key write, or an orphan key from an interrupted add, changes
 // nothing, and an unknown key ID is refused.
 func TestLoadEncryptionKeyReadsOnlyTheKeyringsFiles(t *testing.T) {
-	root, signing, _ := makeSigningHome(t)
-	assertion, err := AddEncryptionKey(root, signing, keyTime)
+	root, signing, identity := makeSigningHome(t)
+	assertion, err := AddEncryptionKey(root, signing, Bound{DIDKey: identity.DIDKey, DIDAW: identity.DIDAW}, keyTime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,8 +153,8 @@ func TestLoadEncryptionKeyReadsOnlyTheKeyringsFiles(t *testing.T) {
 // A keyring that points outside its key directory, or at a linked file, is
 // refused.
 func TestLoadEncryptionKeyRefusesAnEscapingOrLinkedFile(t *testing.T) {
-	root, signing, _ := makeSigningHome(t)
-	if _, err := AddEncryptionKey(root, signing, keyTime); err != nil {
+	root, signing, identity := makeSigningHome(t)
+	if _, err := AddEncryptionKey(root, signing, Bound{DIDKey: identity.DIDKey, DIDAW: identity.DIDAW}, keyTime); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(root, KeyringFile)
@@ -204,5 +204,30 @@ func TestLoadEncryptionKeyRefusesAnEscapingOrLinkedFile(t *testing.T) {
 	}
 	if _, err := LoadActiveEncryptionKey(root); err == nil {
 		t.Fatal("read a linked key file")
+	}
+}
+
+// Create writes the encryption key under the lock before registration, when
+// only its bound key exists and identity.json does not yet. The bound DID the
+// caller holds is what the assertion is signed for.
+func TestAddEncryptionKeyWorksBeforeTheIdentityRecord(t *testing.T) {
+	pub, signing, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(canonicalTempDir(t), "home")
+	if err := WriteMarker(root); err != nil {
+		t.Fatal(err)
+	}
+	bound := Bound{DIDKey: awid.ComputeDIDKey(pub), DIDAW: "did:aw:machine"}
+	assertion, err := AddEncryptionKey(root, signing, bound, keyTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := awid.VerifyEncryptionKeyAssertion(assertion, bound.DIDKey, bound.DIDAW, keyTime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AddEncryptionKey(root, signing, Bound{DIDKey: "did:key:z6MkanotherKey"}, keyTime); err == nil {
+		t.Fatal("signed for a bound key that is not the signing key")
 	}
 }
