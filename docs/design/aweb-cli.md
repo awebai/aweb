@@ -116,9 +116,16 @@ rename of the command tree, and no legacy alias.
   and no HTTP request. That includes a create into `./.aweb-standing`. A
   frozen caller then gets a refusal it can diagnose, never another identity
   or a new one. `version` selects no home and still answers. A home that one
-  of the three standing selectors chose, but
-  that holds `aw` credentials or is linked, mixed or partial with an `aw` home,
-  is refused: exit 2, `error.code` `identity_home_not_standing`, no HTTP
+  of the three standing selectors chose is refused if it is populated but has
+  no valid standing marker (`standing-home.json`), as an `aw` home with `aw`'s
+  file names has none. A valid marker still leaves the link and layout checks
+  in force: a linked, mixed or partial home is refused too. Section 3.1's
+  recovery cases are not refused. An absent or empty directory, or one
+  holding only the exact regular staging files a kill left before the marker,
+  stays a fresh home for an explicit create. A marked home holding only its
+  create record or its durable key is a recognised attempt that resumes. Any
+  other partial or mixed home is refused. The refusal
+  is exit 2, `error.code` `identity_home_not_standing`, with no HTTP
   request. Prove the home actually resolved in each case. The clean client
   has its own config, homes, keys, receipts and trust pins, and refuses `aw`
   homes reached through defaults, flags, environment or indirect paths. A
@@ -543,16 +550,19 @@ and protocol coordination (d9d5d856).
     before they are stored and when they are loaded. A claim those facts
     don't back is refused with `wake_binding_unverified`. Until a standing
     layout entry records a verified membership, that includes every claimed
-    `team_id`. A stored binding whose claim stops holding is not streamed,
-    and status reports it with `wake_binding_unverified`;
+    `team_id`. A stored binding whose claim stops holding is not streamed.
+    Status reports it as readiness `registration_mismatch`, with
+    `ready: false` and a `wake_binding_unverified: …` detail;
   - one identity is never delivered by both brokers on a host. The standing
-    broker refuses an `aw` home. The frozen `aw` broker has no `aw`
-    credentials for a standing home, so it can't open its stream. The provider
-    registers a standing home only with the standing broker. The proof runs a
-    real frozen `aw` broker beside the standing one, each with a valid seat of
-    its own. A message to each seat is delivered exactly once, through its own
-    broker. With the crossed registrations added, nothing is delivered
-    through the crossed broker;
+    broker refuses an `aw` home, which has no standing marker. The frozen
+    `aw` broker doesn't check the marker, and a standing home has `aw`'s file
+    names. So the provider refuses the other direction: its verified binding
+    of each seat to the standing client refuses to register a standing home
+    with the frozen broker, before registration (section 2.1). The proof runs
+    a real frozen `aw` broker beside the standing one, each with a valid seat
+    of its own. A message to each seat is delivered exactly once, through its
+    own broker. Each crossed registration is refused at its boundary, and
+    nothing is delivered through the crossed broker;
   - presence bindings are not admitted. The released provider declares none.
     A document that carries `presence_identities` is refused with
     `wake_registration_unsupported` before anything is stored. Admitting them later is a separate, reviewed input delta;
@@ -635,51 +645,46 @@ existing `awconfig` and `awid` record types are reused where they fit.
 
 | Name in `H` | Holds | Owner |
 | --- | --- | --- |
-| `standing-home.json` | `{"type":"aweb-standing-home","version":1}`, written first by a create | the §1.2 resolver (`internal/standinghome`) |
-| `create.json` | The pending create: its mode (`no_address` or `local`), `did_key`, and for a machine `did_aw`, `domain` and the issuer pin `registry` | create |
-| `signing.ed25519` | The home's private key, mode 0600, written exclusively once | create (`awid.SaveSigningKeyExclusive`) |
-| `identity.json` | The completed identity: `did_key`, optional `did_aw`, `domain`, `registry`, `registry_status` | create |
+| `standing-home.json` | `{"type":"aweb-standing-home","version":1}`, written first by a create. It is the one difference from an `aw` home, and the resolver tells the two clients' homes apart by it | the §1.2 resolver (`internal/standinghome`) |
+| `unaddressed-identity-create.json` | `aw`'s record of a create in progress: `version` and `registry_url`. `signing.key` supplies the DID again on retry | create, as `aw` writes it |
+| `unaddressed-identity-create.json.lock` | `aw`'s lock beside that record, which serializes create attempts | create, as `aw` takes it |
+| `signing.key` | The home's private key, in `aw`'s format, mode 0600 | create |
+| `identity.yaml` | The completed identity, in `aw`'s format | create |
 | `id-chain.json` | The installed chain | import (`awconfig.SaveInstalledIDChain`) |
 | `requests/` | One `awconfig.IDOutgoingRequest` per request this home sent | parent request and import |
 | `invitations/` | One `awid.IDInvitation` per invitation this home issued, holding its one bound request and response | child invite, receive, approve, refuse |
 | `id-issuance/` | The issuance log | approve (`awconfig.IDIssuanceFileStore`) |
-| `service.json` | The bound aweb service: the exact canonical API base, mount included (its origin is the v2 audience), and the `did_key` and `registry` it was bound for. Written once; another base is refused before any request | workspace connect (.11.1), through `standinghome.BindService` |
-| `e2ee-keyring.json` | The X25519 keyring: the active key ID and the archived ones, each with its signed assertion, as `awconfig.EncryptionKeyState` | create, then key rotation, through one keyring writer in `internal/standinghome` |
-| `e2ee-keys/` | One private X25519 key per key ID (mode 0600, durable before publication) and its signed assertion. References never leave this directory, and reads use the wrap's exact key ID | the same keyring writer |
+| `teams.yaml` | `aw`'s team state: the active team and the memberships, each with its `cert_path` | team admission and connect, as `aw` writes it |
+| `team-certs/` | `aw`'s team certificates, one per team, at the paths `teams.yaml` names | the same |
+| `workspace.yaml` | `aw`'s workspace binding, whose `aweb_url` is the home's service. The exact base, mount included, is checked before any request, and an inherited `AWEB_URL` never replaces it | workspace connect (.11.1), as `aw` writes it |
+| `encryption.yaml` | `aw`'s X25519 keyring state, `awconfig.EncryptionKeyState`: the active key and the archived ones | create, then key rotation, as `aw` writes them |
+| `encryption-keys/` | `aw`'s private X25519 key and signed assertion per key ID. They are read only through the link-safe record reader, and a linked directory is refused (install 625e7bb4) | the same writer |
 
 - **The home type is known before any network use.** The resolver accepts a
   home only when its marker is valid and every entry is in this table. Any
   other entry, any symbolic link, or a missing marker refuses with
-  `identity_home_not_standing`. Nothing here shares a name with an `aw` home's
-  `signing.key`, `identity.yaml` or `workspace.yaml`.
-- **A pending create binds its key and issuer on retry.** The order is:
-  1. the marker;
-  2. `create.json` as an intent: the mode, `--domain` and `--registry`, and no
-     DID;
-  3. the key, written exclusively;
-  4. `create.json` again, now binding the `did_key` (and, for a machine, the
-     `did_aw`) derived from that key, before any request is dispatched;
-  5. for a machine, the registration;
-  6. `identity.json`, once the registry's binding reads back.
-
-  Each crash point has one retry:
-  - **After the marker alone:** the retry writes the intent from its
-    arguments.
-  - **After the intent:** a retry must give the same mode, `--domain` and
-    `--registry`. Any other value refuses before any request. A matching
-    retry writes the key.
-  - **After the key, before the DID is bound:** nothing has been sent. The
-    retry loads the existing key and binds its DID.
-  - **After the DID is bound:** the retry keeps that DID and its key.
-  - **After a registration that wasn't read back:** the retry registers the
-    same key again. `register_did` answers that idempotently
-    (`awid-sot.md`:525-526). The retry then reads it back.
-
-  The key is never replaced. A home holding the marker, with or without the
-  intent or the key, is a recognised attempt, never a fresh home.
+  `identity_home_not_standing`. The files have `aw`'s names and formats, so the
+  marker alone tells a standing home from an `aw` home.
+- **A pending create follows `aw`'s released resumable create**
+  (`cli/go/cmd/aw/id_create_unaddressed.go`:28–36, 54–106 at `8a93651be7`).
+  - The marker is created exclusively first. A valid marker already there
+    converges, and an invalid one refuses.
+  - The private key is installed as `signing.key` before anything is sent.
+  - `unaddressed-identity-create.json` records `version` and `registry_url`,
+    and `unaddressed-identity-create.json.lock` serializes attempts.
+  - A retry of the same operation, with the same registry, reuses the
+    durable `signing.key`, from which the DID comes again. Another operation
+    or registry is refused before any request.
+  - The local locks are released before each registry call. After the call,
+    the lock is taken again and the local facts are rechecked before any
+    write, as the writer rule below says.
+  - The registration is idempotent (`awid-sot.md`:525–526) and is read back
+    before `identity.yaml` is written. The key is never replaced.
+  - B10's bound-domain retry is proved in create's own review.
 - **A kill inside a write leaves only a recognised staging name.**
   - Every top-level record is written by the shared atomic writer
-    (`internal/atomicfile`): the key, `create.json`, `identity.json` and
+    (`internal/atomicfile`): the key, `unaddressed-identity-create.json`,
+    `identity.yaml` and
     `id-chain.json`. The writer stages each one in a same-directory temporary
     file named `.tmp.` followed by decimal digits (`os.CreateTemp`'s
     `.tmp.*`). It then links or renames that file into place, and removes it
@@ -729,7 +734,7 @@ existing `awconfig` and `awid` record types are reused where they fit.
     - every top-level name is in this table;
     - no top-level entry is a symbolic link.
 
-    That covers a linked home and a linked credential (`signing.ed25519`,
+    That covers a linked home and a linked credential (`signing.key`,
     `id-chain.json`, or a linked record directory). It never reads inside
     `requests/`, `invitations/` or `id-issuance/`, which grow with every
     issuance.

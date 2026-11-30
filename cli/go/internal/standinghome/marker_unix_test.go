@@ -70,3 +70,16 @@ func TestMarkerMustBeARegularUnlinkedFile(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadInstalledChainNeverOpensAFIFO(t *testing.T) {
+	root := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "fifo-chain"))
+	if err := syscall.Mkfifo(filepath.Join(root, InstalledChainFile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := withinDeadline(t, func() error {
+		_, err := LoadInstalledChain(root)
+		return err
+	}); err == nil {
+		t.Fatal("a FIFO chain must refuse")
+	}
+}
