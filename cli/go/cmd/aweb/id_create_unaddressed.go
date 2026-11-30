@@ -96,8 +96,16 @@ func executeUnaddressedCreate(ctx context.Context, home standinghome.Home, c una
 	if result := existing(); result != nil {
 		return result, nil
 	}
-	key, resumed, err := unaddressedKey(root, c, statePath)
-	if err != nil {
+	// The creation record and the key are home records: they are read and
+	// written under the exclusive standing-home lock, which is released before
+	// the registry request (B9 §3.1).
+	var key ed25519.PrivateKey
+	var resumed bool
+	if err := withHomeLock(home, func() error {
+		var err error
+		key, resumed, err = unaddressedKey(root, c, statePath)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	public := key.Public().(ed25519.PublicKey)
@@ -135,11 +143,11 @@ func executeUnaddressedCreate(ctx context.Context, home standinghome.Home, c una
 		if err != nil || !current.Equal(key) {
 			return fmt.Errorf("%s's signing.key is no longer the key this creation registered; keep the home for inspection", root)
 		}
-		return standinghome.WriteIdentity(home, identity, c.RegistryURL)
+		if err := standinghome.WriteIdentity(home, identity, c.RegistryURL); err != nil {
+			return err
+		}
+		return os.Remove(statePath)
 	}); err != nil {
-		return nil, err
-	}
-	if err := os.Remove(statePath); err != nil {
 		return nil, err
 	}
 	return result, nil

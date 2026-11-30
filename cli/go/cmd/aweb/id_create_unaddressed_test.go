@@ -303,3 +303,26 @@ func errorCode(err error) string {
 	}
 	return ""
 }
+
+// Every local read-modify-write phase of a creation runs under the exclusive
+// standing-home lock (B9 §3.1). While another writer holds it, a creation
+// refuses before installing its record or its key.
+func TestIDCreateWritesNothingWhileAnotherWriterHoldsTheHome(t *testing.T) {
+	root := filepath.Join(canonicalDir(t), "busy")
+	if err := standinghome.WriteMarker(root); err != nil {
+		t.Fatal(err)
+	}
+	held, err := awconfig.TryLockExistingExclusive(filepath.Join(root, standinghome.MarkerFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if _, err := executeUnaddressedCreate(context.Background(), resolvedHome(t, root), unaddressedCreate{}); err == nil {
+		t.Fatal("a creation must refuse while another writer holds the home")
+	}
+	for _, name := range []string{"signing.key", standinghome.CreateAttemptFile, "identity.yaml"} {
+		if _, err := os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
+			t.Fatalf("a refused creation wrote %s: %v", name, err)
+		}
+	}
+}
