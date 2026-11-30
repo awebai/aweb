@@ -744,9 +744,9 @@ ROOT_CONSUMERS = {
         "federation-authority-state-v1.json",
         'VECTOR = ROOT / "docs/vectors/federation-authority-state-v1.json"',
     ),
-    PurePosixPath("cli/go/cmd/aweb/id_grant_test.go"): _consumer(
+    PurePosixPath("cli/go/aweb/cmd/aweb/id_grant_test.go"): _consumer(
         "standing-integration-codes-v1.json",
-        'filepath.Join("..", "..", "..", "..", "docs", "vectors", "standing-integration-codes-v1.json")',
+        'filepath.Join("..", "..", "..", "..", "..", "docs", "vectors", "standing-integration-codes-v1.json")',
     ),
 }
 PACKAGE_GUARDS = {
@@ -765,13 +765,13 @@ PACKAGE_GUARDS = {
     ),
 }
 NON_CONSUMING_CODE_REFERENCES = {
-    PurePosixPath("cli/go/cmd/aweb/wake.go"): (
+    PurePosixPath("cli/go/aweb/cmd/aweb/wake.go"): (
         "docs/vectors/standing-wake-delta-v1.json",
     ),
-    PurePosixPath("cli/go/cmd/aweb/wake_test.go"): (
+    PurePosixPath("cli/go/aweb/cmd/aweb/wake_test.go"): (
         "docs/vectors/standing-wake-delta-v1.json",
     ),
-    PurePosixPath("cli/go/internal/standingwake/store.go"): (
+    PurePosixPath("cli/go/aweb/internal/standingwake/store.go"): (
         "docs/vectors/standing-wake-delta-v1.json",
     ),
     PurePosixPath("cli/go/awid/registry_origin.go"): (
