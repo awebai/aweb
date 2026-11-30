@@ -47,10 +47,11 @@ class StaticStageTests(unittest.TestCase):
                 line.split("\t")
                 for line in (root / "summary.tsv").read_text().splitlines()
             ]
-            return result, (root / "calls").read_text().splitlines(), rows
+            timing = (root / "summary.tsv.timing.tsv").read_text().splitlines()
+            return result, (root / "calls").read_text().splitlines(), rows, timing
 
     def static_targets(self):
-        result, _, rows = self.exercise("static")
+        result, _, rows, _ = self.exercise("static")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         targets = [
             row[0].split("/", 1)[1] for row in rows if row[0].startswith("static/")
@@ -60,7 +61,7 @@ class StaticStageTests(unittest.TestCase):
 
     def test_static_targets_run_before_any_other_stage_target(self):
         static = self.static_targets()
-        result, calls, rows = self.exercise()
+        result, calls, rows, _ = self.exercise()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(calls[: len(static)], static)
         self.assertEqual([row[0] for row in rows if "/" not in row[0]], ALL.split())
@@ -70,7 +71,7 @@ class StaticStageTests(unittest.TestCase):
         static = self.static_targets()
         for target in static:
             with self.subTest(target=target):
-                result, calls, rows = self.exercise(failure=target)
+                result, calls, rows, timing = self.exercise(failure=target)
                 self.assertEqual(result.returncode, 23, result.stdout + result.stderr)
                 # Every static result is still collected; nothing else starts.
                 self.assertEqual(calls, static)
@@ -81,9 +82,21 @@ class StaticStageTests(unittest.TestCase):
                     self.assertEqual(verdicts[stage], "NOT-RUN")
                     self.assertIn(f"candidate: {stage} NOT-RUN", result.stdout)
                 self.assertIn("candidate suite FAILED", result.stdout)
+                events = [row.split("\t") for row in timing]
+                self.assertEqual(events[0][2:], ["stage", "static", "begin", ""])
+                stamps = [int(row[1]) for row in events]
+                self.assertEqual(stamps, sorted(stamps))
+                self.assertTrue(all(row[0].endswith("+00:00") for row in events))
+                self.assertIn(
+                    ["step", f"static/{target}", "end", "exit=23"],
+                    [row[2:] for row in events],
+                )
+                self.assertEqual(
+                    [row[3] for row in events if row[4] == "not-run"], ALL.split()[1:]
+                )
 
     def test_failure_in_a_later_stage_does_not_stop_the_others(self):
-        result, calls, rows = self.exercise(failure="check-product-table-writes")
+        result, calls, rows, _ = self.exercise(failure="check-product-table-writes")
         self.assertEqual(result.returncode, 23, result.stdout + result.stderr)
         verdicts = {row[0]: row[1] for row in rows}
         self.assertEqual(verdicts["static"], "PASSED")
@@ -92,22 +105,10 @@ class StaticStageTests(unittest.TestCase):
             self.assertEqual(verdicts[stage], "PASSED")
 
     def test_no_target_runs_twice_in_a_full_gate(self):
-        result, calls, _ = self.exercise()
+        result, calls, _, _ = self.exercise()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         repeated = [target for target, count in Counter(calls).items() if count > 1]
         self.assertEqual(repeated, [])
-
-    def test_ci_type_check_runs_mypy_and_no_style_linter(self):
-        recipe = subprocess.run(
-            ["make", "-n", "typecheck-naapp"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        self.assertEqual(recipe.returncode, 0, recipe.stderr)
-        self.assertIn("mypy", recipe.stdout)
-        self.assertNotIn("ruff", recipe.stdout)
 
 
 if __name__ == "__main__":

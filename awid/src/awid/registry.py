@@ -1134,6 +1134,7 @@ class RegistryClient:
         domain: str,
         name: str,
         *,
+        expected_team_did_key: str,
         new_team_did_key: str,
         namespace_controller_signing_key: bytes,
         resigned_records: dict[str, Any] | None = None,
@@ -1152,6 +1153,7 @@ class RegistryClient:
                 "operation": "team_rotate",
                 "domain": domain,
                 "name": name,
+                "expected_team_did_key": expected_team_did_key,
                 "new_team_did_key": new_team_did_key,
                 "resigned_records": resigned_records,
             }
@@ -1688,7 +1690,7 @@ class RegistryClient:
                 domain=domain,
                 operation="create_team",
                 signing_key=namespace_controller_signing_key,
-                claims={"name": name},
+                claims={"name": name, "team_did_key": team_did_key},
                 body={
                     "name": name,
                     "display_name": display_name,

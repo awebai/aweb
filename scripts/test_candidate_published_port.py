@@ -211,7 +211,7 @@ class HostPublishedPortWiringTests(unittest.TestCase):
                     [
                         "bash",
                         "-c",
-                        "set -eu\n"
+                        "set -eu\nmark_gate() { :; }\n"
                         + block
                         + '\necho runner-reached "$host_port_status"',
                     ],

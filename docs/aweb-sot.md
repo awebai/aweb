@@ -706,11 +706,11 @@ data. Deactivate all but one active version for those teams, then run it again.
 A hosted deployment that keeps its own copy of the aweb migrations needs the
 same file in that copy.
 
-Creation of a team's instructions or roles version takes the same per-team
-transaction advisory lock as activation (`team-instructions-activation` or
-`team-roles-activation`). Version allocation and the optional active-base check
-run after taking that lock, so concurrent creators allocate distinct ordered
-versions rather than racing on `MAX(version) + 1`. The database's one-active
+Creation of a team's roles version takes the same per-team transaction
+advisory lock as activation (`team-roles-activation`). Version allocation and
+the optional active-base check run after taking that lock, so concurrent
+creators allocate distinct ordered versions rather than racing on
+`MAX(version) + 1`. The database's one-active
 indexes remain the final invariant for every writer.
 
 **Migration 057 (`057_legacy_mail_index.sql`).** The ordinary transactional
@@ -748,6 +748,13 @@ table, a deployment with a large existing messages table should expect the
 build to need its own window. The index changes query plans without rewriting
 messages or changing the mail API.
 
+**Migration 065 (`065_drop_team_instructions.sql`).** It drops
+`team_instructions` and the team instructions it holds. The server has no
+instructions routes or MCP tools, so nothing reads the table; the released
+`aw instructions` is a client of the frozen service, not of this one. A team
+that wants its current instructions text exports it before the deployment that
+applies this migration.
+
 ### Current table inventory
 
 The following list is exhaustive for current **aweb application tables declared
@@ -782,7 +789,6 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `task_claims`
 - `reservations`
 - `team_roles`
-- `team_instructions`
 - `audit_log`
 - `federated_message_deliveries`
 - `agent_encryption_keys`
@@ -858,10 +864,14 @@ add installation identity and management. They use these tables:
   including explicit forced removals.
 
 The server also applies the hooks kit's own migration module, `aweb_naapp_hooks`
-(`naapp-lib/src/aweb_naapp/hooks/migrations/*.sql`), to the same `aweb` schema,
-after its own chain, at startup and so on every upgrade. It is one
-implementation shared with the naapps that verify owner acts, not a copy in
-core's chain, and pgdbm records it under its own module name. Its tables:
+(`aweb_naapp/hooks/migrations/*.sql` in the aweb-naapp release that
+`server/uv.lock` pins, from
+[awebai/naapp](https://github.com/awebai/naapp/tree/main/naapp-lib/src/aweb_naapp/hooks/migrations)),
+to the same `aweb` schema, after its own chain, at startup and so on every
+upgrade. It is one implementation shared with the naapps that verify owner
+acts, not a copy in core's chain, and pgdbm records it under its own module
+name. `server/tests/test_sot_kit_tables.py` checks this list against the
+installed migrations. Its tables:
 
 <!-- BEGIN SOURCE INVENTORY: aweb-kit-tables -->
 - `owner_act_nonces`
@@ -902,7 +912,6 @@ router entry.
 - `session_leases`
 - `service_registration`
 - `status`
-- `instructions`
 - `roles`
 - `tasks`
 - `workspaces`
@@ -1258,7 +1267,6 @@ A member key — including the old key — cannot authorize this route.
 | `GET/POST /v1/claims/*` | Task claims |
 | `GET/POST/DELETE /v1/reservations/*` | Locks |
 | `GET/POST /v1/roles/*` | Versioned roles |
-| `GET/POST /v1/instructions/*` | Versioned instructions |
 | `GET/POST /v1/repos/*` | Git repos |
 | `GET/POST/DELETE /v1/workspaces/*` | Workspace management |
 
@@ -1449,7 +1457,6 @@ upstream operator that holds `AWEB_DASHBOARD_JWT_SECRET`.
 | `GET /v1/teams/{team_id}/claims` | Active task claims |
 | `GET /v1/teams/{team_id}/events/stream` | Authenticated dashboard SSE, including for public teams. Subscribe to `team-events:{team_id}` before building the initial snapshot, then stream task, reservation and presence events. No mail/chat events or participant metadata. First frames are `connected` then `snapshot` with current `online_aliases` and `active_claims`. |
 | `GET /v1/teams/{team_id}/roles/active` | Active role definitions |
-| `GET /v1/teams/{team_id}/instructions/active` | Active instructions |
 | `GET /v1/teams/{team_id}/status` | Team status (online agents, locks, claims) |
 
 ### Dashboard auth
@@ -2071,7 +2078,6 @@ families are:
 | Chat | `send_chat`, `check_chats`, `read_chat`, `mark_chat_read` |
 | Tasks | `task_create`, `task_get`, `task_list`, `task_update`, `task_claim`, `task_close`, `task_reopen`, `task_comment_add`, `task_comment_list`, `task_ready` |
 | Work discovery | `work_ready`, `work_active`, `work_blocked` |
-| Instructions | `instructions_show`, `instructions_history` |
 | Contacts | `list_contacts`, `add_contact`, `add_contact_by_handle`, `remove_contact`, `read_contact_messages` |
 | Presence | `list_agents`, `heartbeat` |
 | Workspace | `workspace_status` |
@@ -2181,7 +2187,7 @@ compose files' healthchecks, which order start-up, probe `/ready`.
 
 The naapp runtime serves the same three routes with the same status codes and
 the same `status` and `checks` fields, for the dependencies each app checks;
-see [Health](../naapp-lib/README.md#health).
+see [Health](https://github.com/awebai/naapp/blob/main/naapp-lib/README.md#health).
 
 A host that mounts the app under a prefix serves the three routes under that
 prefix. The CLI's request-compression discovery reads `GET /health` and treats

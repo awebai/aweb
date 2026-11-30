@@ -751,6 +751,11 @@ POST   /v1/namespaces/{domain}/teams
                "visibility": "private" | "public" }
        The caller generates the team keypair and provides the public
        key. awid never sees the private key.
+       The `create_team` signed claims include `domain`, `name` and
+       `team_did_key`. For covering v2 the proof also covers the exact body.
+       A proof missing the key claim is refused. AWID stores the controller's
+       original signed bytes, signer and signature as the initial key act,
+       in the same transaction as team creation.
        Response: { "team_id": "backend:acme.com", "domain": "acme.com",
                    "name": "backend", "display_name": "Backend Team",
                    "team_did_key": "did:key:z6Mk...",
@@ -792,7 +797,13 @@ DELETE /v1/namespaces/{domain}/teams/{name}
 POST   /v1/namespaces/{domain}/teams/{name}/rotate
        Rotate team public key.
        Auth: namespace controller DIDKey signature.
-       Body: { "new_team_did_key": "did:key:z6Mk...",
+       Both `expected_team_did_key` and `new_team_did_key` are required in
+       the body and signed claims. The expected key identifies the key the
+       caller prepared to replace. AWID compares it with the current key
+       under the team row lock before applying any changes. A mismatch
+       returns 409 `team_key_not_current` without changing team state.
+       Body: { "expected_team_did_key": "did:key:z6Mk...",
+               "new_team_did_key": "did:key:z6Mk...",
                "resigned_records": {                      (optional)
                  "team_server":     { "record", "signature" },
                  "team_custodians": [{ "record", "signature" }],
@@ -836,8 +847,8 @@ POST   /v1/namespaces/{domain}/teams/{name}/rotate
 GET    /v1/namespaces/{domain}/teams/{name}/key-act
        The namespace controller's latest act naming the team's CURRENT key.
        Auth: none, for public and private teams, like certificate status and
-       the team-server record: relying servers without a read credential must
-       verify rotations too. It shows only the current team key (which
+       the team-server record: relying servers can verify the current key
+       without a read credential. It shows only the current team key (which
        certificate status already shows) and a namespace controller key.
        Rate limit: the team_get bucket.
        Response: { "team_id": "backend:acme.com",
@@ -845,11 +856,14 @@ GET    /v1/namespaces/{domain}/teams/{name}/key-act
                    "signer_did_key": "did:key:z6Mk...",
                    "signed_payload": "<unpadded base64url of the signed bytes>",
                    "signature": "<base64 Ed25519>" }
-       signed_payload is the covering-v2 envelope or the legacy
-       {domain, operation, name, new_team_did_key, timestamp} JSON, exactly as
-       signed. One identical 404 when the team is unknown or no stored act
-       names its current key. Relying servers verify it with awid.team_key_acts against
-       the controller DNS names, never against the registry's controller_did
+       signed_payload is the original covering-v2 or legacy signed JSON.
+       For creation, `operation` is `create_team` and `team_did_key` names
+       the initial key. For rotation, `operation` is `rotate_team_key` and
+       `new_team_did_key` names the resulting key. Previously stored rotation
+       acts without the expected key remain verifiable. An unknown team and a
+       team with no stored act naming its current key return the same 404.
+       Relying servers verify the act with awid.team_key_acts against the
+       controller DNS names, never against the registry's controller_did
        ([trust-model.md](trust-model.md#team-key-pins-approved-2026-11-12)).
 
 POST   /v1/namespaces/{domain}/teams/{name}/visibility
@@ -1863,7 +1877,7 @@ Three unauthenticated routes report the registry's state. None is rate limited.
 | Route | Checks | Answers | Use it for |
 |---|---|---|---|
 | `GET /live` | Nothing | `200 {"status": "ok"}` whenever the process serves requests | Liveness probes and container healthchecks: anything that restarts the process |
-| `GET /ready` | Redis and the database | 200 when both answer, 503 when either fails | Readiness probes, load-balancer routing, start-up ordering |
+| `GET /ready` | Redis, database and configured namespace scope | 200 when all checks pass, 503 when any check fails | Readiness probes, load-balancer routing, start-up ordering |
 | `GET /health` | The same as `/ready` | The same response as `/ready` | Monitoring and manual checks |
 
 `/ready`, `/health` and its alias `/ops/health` are one handler. Their body is
@@ -1871,6 +1885,14 @@ Three unauthenticated routes report the registry's state. None is rate limited.
 with either status code. `checks` holds `redis` and `database` (`"ok"` or
 `"error"`), the database `schema` and the `rate_limiter` class in use; failure
 details go to the service log, never the body.
+
+When `AWID_SERVED_NAMESPACES` is configured, `checks.namespace_scope` is
+`error` while any live namespace lies outside the list and `ok` otherwise.
+The registry compares the canonical domain of a namespace registration with
+the configured names before controller authorization or registry mutation.
+An outside domain receives 403. An in-scope domain still requires the normal
+controller proofs. An unset setting leaves registration unrestricted by
+deployment scope.
 
 Point a restarting probe at `/live` only. A probe that restarts the process on
 `/ready` or `/health` restarts every replica during a Redis or database outage,

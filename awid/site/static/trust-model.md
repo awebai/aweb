@@ -470,8 +470,10 @@ admission, and a naapp's `team_key_pins`. Every read that takes authority from
 the team key (certificate checks, controller routes such as key replacement,
 owner acts and app-task authorization) uses the
 registry's key only when it equals the pin. A different key is accepted only
-with the namespace controller's `rotate_team_key` act, which AWID keeps exactly
-as signed and serves at `GET /v1/namespaces/{domain}/teams/{name}/key-act`.
+with the namespace controller's key act, which AWID keeps exactly as signed
+and serves at `GET /v1/namespaces/{domain}/teams/{name}/key-act`. The standing
+registry keeps both a `create_team` act naming the initial key and a
+`rotate_team_key` act naming the resulting key.
 The verifier (`awid.team_key_acts`) requires that the act names exactly that
 team and key, that its signature verifies, that its signer is the controller
 **DNS** names for the domain (`_awid.<domain>` or the nearest ancestor record,
@@ -516,8 +518,10 @@ Named residuals:
 
 - **First admission trusts the registry.** A key substituted before a team's
   first contact with a server is pinned. It cannot coexist silently with the
-  genuine team: the team's real certificates fail under it. The `create_team`
-  act does not sign the key, so first admission has no act to check.
+  genuine team: the team's real certificates fail under it. Initial pinning
+  still uses the admitted registry key. A relying service can independently
+  verify the initial key when it requires the standing registry's signed
+  creation act.
 - **Delegated child namespaces** whose controller is a distinct key authorized
   by the parent, with no `_awid` record of their own, cannot present an act DNS
   verifies: the inherited record names the parent's key. Under enforcement

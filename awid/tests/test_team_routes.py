@@ -121,6 +121,7 @@ async def test_create_team(client, controller_identity):
         controller_did,
         domain="acme.com",
         operation="create_team",
+        team_did_key=team_did_key,
         name="backend",
     )
     resp = await client.post(
@@ -156,6 +157,7 @@ async def test_create_team_duplicate_returns_409(client, controller_identity):
         controller_did,
         domain="dup.com",
         operation="create_team",
+        team_did_key=team_did_key,
         name="ops",
     )
     await client.post(
@@ -169,6 +171,7 @@ async def test_create_team_duplicate_returns_409(client, controller_identity):
         controller_did,
         domain="dup.com",
         operation="create_team",
+        team_did_key=team_did_key,
         name="ops",
     )
     resp = await client.post(
@@ -191,7 +194,12 @@ async def test_create_team_wrong_key_returns_403(client, controller_identity):
     team_did_key = did_from_public_key(team_pub)
 
     headers = _sign(
-        wrong_key, wrong_did, domain="auth.com", operation="create_team", name="x"
+        wrong_key,
+        wrong_did,
+        domain="auth.com",
+        operation="create_team",
+        team_did_key=team_did_key,
+        name="x",
     )
     resp = await client.post(
         "/v1/namespaces/auth.com/teams",
@@ -215,6 +223,7 @@ async def test_create_team_nonexistent_namespace_returns_404(
         controller_did,
         domain="noexist.com",
         operation="create_team",
+        team_did_key=team_did_key,
         name="x",
     )
     resp = await client.post(
@@ -252,6 +261,7 @@ async def test_list_teams(client, controller_identity):
             controller_did,
             domain="list.com",
             operation="create_team",
+            team_did_key=did_from_public_key(pub),
             name=name,
         )
         await client.post(
@@ -300,6 +310,7 @@ async def test_get_team(client, controller_identity):
         controller_did,
         domain="get.com",
         operation="create_team",
+        team_did_key=team_did_key,
         name="infra",
     )
     await client.post(
@@ -331,6 +342,7 @@ async def test_get_team_member_by_alias(client, controller_identity):
         controller_did,
         domain="members.com",
         operation="create_team",
+        team_did_key=team_did_key,
         name="backend",
     )
     resp = await client.post(
@@ -410,6 +422,7 @@ async def test_register_certificate_rejects_duplicate_active_alias(
         controller_did,
         domain="dupalias.com",
         operation="create_team",
+        team_did_key=team_did_key,
         name="backend",
     )
     resp = await client.post(
@@ -493,6 +506,7 @@ async def test_create_team_accepts_public_visibility(client, controller_identity
         controller_did,
         domain="public.com",
         operation="create_team",
+        team_did_key=team_did_key,
         name="showcase",
     )
     resp = await client.post(
@@ -529,6 +543,7 @@ async def test_get_team_read_only_availability_contract(client, controller_ident
         controller_did,
         domain="avail.com",
         operation="create_team",
+        team_did_key=did_from_public_key(pub),
         name="default",
     )
     resp = await client.post(
@@ -591,6 +606,7 @@ async def test_delete_team(client, controller_identity):
         controller_did,
         domain="del.com",
         operation="create_team",
+        team_did_key=did_from_public_key(pub),
         name="old",
     )
     await client.post(
@@ -625,6 +641,7 @@ async def test_delete_team_wrong_key_returns_403(client, controller_identity):
         controller_did,
         domain="delfail.com",
         operation="create_team",
+        team_did_key=did_from_public_key(pub),
         name="x",
     )
     await client.post(
@@ -685,6 +702,7 @@ async def test_delete_team_with_active_certificates_returns_409(
         controller_did,
         domain="delactive.com",
         operation="create_team",
+        team_did_key=team_did_key,
         name="ops",
     )
     resp = await client.post(
@@ -747,6 +765,7 @@ async def test_delete_team_bad_signature_returns_401(client, controller_identity
         controller_did,
         domain="delbadsig.com",
         operation="create_team",
+        team_did_key=did_from_public_key(pub),
         name="ops",
     )
     resp = await client.post(
@@ -780,6 +799,7 @@ async def test_delete_team_wrong_operation_returns_401(client, controller_identi
         controller_did,
         domain="delwrongop.com",
         operation="create_team",
+        team_did_key=did_from_public_key(pub),
         name="ops",
     )
     resp = await client.post(
@@ -819,6 +839,7 @@ async def test_rotate_team_key(client, controller_identity):
         controller_did,
         domain="rot.com",
         operation="create_team",
+        team_did_key=old_did_key,
         name="svc",
     )
     await client.post(
@@ -836,11 +857,12 @@ async def test_rotate_team_key(client, controller_identity):
         domain="rot.com",
         operation="rotate_team_key",
         name="svc",
+        expected_team_did_key=old_did_key,
         new_team_did_key=new_did_key,
     )
     resp = await client.post(
         "/v1/namespaces/rot.com/teams/svc/rotate",
-        json={"new_team_did_key": new_did_key},
+        json={"expected_team_did_key": old_did_key, "new_team_did_key": new_did_key},
         headers=headers,
     )
     assert resp.status_code == 200, resp.text
@@ -866,6 +888,7 @@ async def test_rotate_team_key_wrong_controller_returns_403(
         controller_did,
         domain="rotfail.com",
         operation="create_team",
+        team_did_key=did_from_public_key(pub),
         name="x",
     )
     await client.post(
@@ -884,11 +907,15 @@ async def test_rotate_team_key_wrong_controller_returns_403(
         domain="rotfail.com",
         operation="rotate_team_key",
         name="x",
+        expected_team_did_key=did_from_public_key(pub),
         new_team_did_key=new_did_key,
     )
     resp = await client.post(
         "/v1/namespaces/rotfail.com/teams/x/rotate",
-        json={"new_team_did_key": new_did_key},
+        json={
+            "expected_team_did_key": did_from_public_key(pub),
+            "new_team_did_key": new_did_key,
+        },
         headers=headers,
     )
     assert resp.status_code == 403
@@ -902,7 +929,10 @@ async def test_rotate_team_key_no_auth_returns_401(client, controller_identity):
     _, pub = generate_keypair()
     resp = await client.post(
         "/v1/namespaces/rotnoauth.com/teams/x/rotate",
-        json={"new_team_did_key": did_from_public_key(pub)},
+        json={
+            "expected_team_did_key": did_from_public_key(pub),
+            "new_team_did_key": did_from_public_key(pub),
+        },
     )
     assert resp.status_code == 401
 
@@ -920,11 +950,12 @@ async def test_rotate_team_key_not_found(client, controller_identity):
         domain="rotnf.com",
         operation="rotate_team_key",
         name="nope",
+        expected_team_did_key=new_did_key,
         new_team_did_key=new_did_key,
     )
     resp = await client.post(
         "/v1/namespaces/rotnf.com/teams/nope/rotate",
-        json={"new_team_did_key": new_did_key},
+        json={"expected_team_did_key": new_did_key, "new_team_did_key": new_did_key},
         headers=headers,
     )
     assert resp.status_code == 404
@@ -942,6 +973,7 @@ async def test_rotate_same_key_reports_no_invalidation(client, controller_identi
         controller_did,
         domain="same.com",
         operation="create_team",
+        team_did_key=team_did_key,
         name="x",
     )
     await client.post(
@@ -956,11 +988,12 @@ async def test_rotate_same_key_reports_no_invalidation(client, controller_identi
         domain="same.com",
         operation="rotate_team_key",
         name="x",
+        expected_team_did_key=team_did_key,
         new_team_did_key=team_did_key,
     )
     resp = await client.post(
         "/v1/namespaces/same.com/teams/x/rotate",
-        json={"new_team_did_key": team_did_key},
+        json={"expected_team_did_key": team_did_key, "new_team_did_key": team_did_key},
         headers=headers,
     )
     assert resp.status_code == 200
@@ -984,6 +1017,7 @@ async def test_set_team_visibility_updates_get_response(client, controller_ident
         controller_did,
         domain="vis.com",
         operation="create_team",
+        team_did_key=team_did_key,
         name="backend",
     )
     resp = await client.post(
@@ -1027,6 +1061,7 @@ async def test_set_team_visibility_is_idempotent(client, controller_identity):
         controller_did,
         domain="idempotent.com",
         operation="create_team",
+        team_did_key=team_did_key,
         name="backend",
     )
     resp = await client.post(
@@ -1067,6 +1102,7 @@ async def test_set_team_visibility_wrong_signer_returns_403(
         controller_did,
         domain="visfail.com",
         operation="create_team",
+        team_did_key=team_did_key,
         name="backend",
     )
     resp = await client.post(

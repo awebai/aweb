@@ -1,10 +1,9 @@
-"""Team instructions and roles through real HTTP: audit of instruction changes
-and the size limit on both documents."""
+"""Team roles through real HTTP: the size limit and version allocation of the
+roles document."""
 
 from __future__ import annotations
 
 import json
-from uuid import uuid4
 
 import pytest
 
@@ -15,145 +14,9 @@ from test_operator_audit_http import _request
 __all__ = ["privacy_app"]
 
 
-async def _instruction_audit_rows(env):
-    return await env.db.fetch_all(
-        "SELECT * FROM {{tables.audit_log}} WHERE event_type LIKE 'instructions.%' ORDER BY created_at, id"
-    )
-
-
-INSTRUCTION_OPERATIONS = [
-    (
-        "POST",
-        "/v1/instructions",
-        {"document": {"body_md": "refused"}},
-        "instructions.create",
-    ),
-    ("POST", "/v1/instructions/{id}/activate", None, "instructions.activate"),
-    ("POST", "/v1/instructions/reset", None, "instructions.reset"),
-]
-
-
 @pytest.mark.asyncio
-async def test_each_instruction_change_writes_one_attributed_row(privacy_app):
+async def test_a_team_roles_document_over_the_limit_is_refused(privacy_app):
     env = privacy_app
-    sentinel = "content-never-in-audit"
-    created = await _request(
-        env, "POST", "/v1/instructions", {"document": {"body_md": sentinel}}
-    )
-    assert created.status_code == 200, created.text
-    instructions_id = created.json()["team_instructions_id"]
-    activated = await _request(
-        env, "POST", f"/v1/instructions/{instructions_id}/activate"
-    )
-    assert activated.status_code == 200, activated.text
-    reset = await _request(env, "POST", "/v1/instructions/reset")
-    assert reset.status_code == 200, reset.text
-
-    rows = await _instruction_audit_rows(env)
-    assert [r["event_type"] for r in rows] == [
-        "instructions.create",
-        "instructions.activate",
-        "instructions.reset",
-    ]
-    assert [r["resource"] for r in rows] == [
-        f"instructions:{TEAM}",
-        f"instructions:{instructions_id}",
-        f"instructions:{TEAM}",
-    ]
-    assert len({r["request_id"] for r in rows}) == 3
-    for row in rows:
-        assert row["team_id"] == TEAM
-        assert row["actor_did_key"] == env.actors["alice"].did
-        assert row["principal_type"] == "c" and row["outcome"] == "success"
-        assert row["details"] is None and sentinel not in str(dict(row))
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("method,path,body,action", INSTRUCTION_OPERATIONS)
-async def test_a_refused_instruction_change_writes_one_denied_row(
-    privacy_app, method, path, body, action
-):
-    env = privacy_app
-    await env.db.execute(
-        "UPDATE {{tables.agents}} SET deleted_at=NOW() WHERE agent_id=$1",
-        env.actors["alice"].id,
-    )
-    response = await _request(env, method, path.format(id=uuid4()), body)
-    assert response.status_code == 403, response.text
-    rows = await _instruction_audit_rows(env)
-    assert [(r["event_type"], r["outcome"]) for r in rows] == [(action, "denied")]
-    assert rows[0]["actor_did_key"] == env.actors["alice"].did
-    assert (
-        await env.db.fetch_value("SELECT count(*) FROM {{tables.team_instructions}}")
-        == 0
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("method,path,body,action", INSTRUCTION_OPERATIONS)
-async def test_an_instruction_change_that_cannot_be_audited_is_not_made(
-    privacy_app, method, path, body, action
-):
-    env = privacy_app
-    created = await _request(
-        env, "POST", "/v1/instructions", {"document": {"body_md": "kept"}}
-    )
-    instructions_id = created.json()["team_instructions_id"]
-    assert (
-        await _request(env, "POST", f"/v1/instructions/{instructions_id}/activate")
-    ).status_code == 200
-    spare = await _request(
-        env, "POST", "/v1/instructions", {"document": {"body_md": "spare"}}
-    )
-    before = await env.db.fetch_all(
-        "SELECT * FROM {{tables.team_instructions}} ORDER BY id"
-    )
-    audited = len(await _instruction_audit_rows(env))
-    await env.db.execute(
-        "ALTER TABLE {{tables.audit_log}} ADD CONSTRAINT audit_test_failure "
-        "CHECK (event_type NOT LIKE 'instructions.%') NOT VALID"
-    )
-    try:
-        response = await _request(
-            env, method, path.format(id=spare.json()["team_instructions_id"]), body
-        )
-        assert response.status_code == 500, response.text
-        assert (
-            await env.db.fetch_all(
-                "SELECT * FROM {{tables.team_instructions}} ORDER BY id"
-            )
-            == before
-        )
-        assert len(await _instruction_audit_rows(env)) == audited
-    finally:
-        await env.db.execute(
-            "ALTER TABLE {{tables.audit_log}} DROP CONSTRAINT audit_test_failure"
-        )
-
-
-@pytest.mark.asyncio
-async def test_a_team_document_over_the_limit_is_refused_and_one_at_the_limit_is_stored(
-    privacy_app,
-):
-    env = privacy_app
-    # {"body_md": "...", "format": "markdown"} serialized, less the body itself.
-    overhead = len(b'{"body_md": "", "format": "markdown"}')
-    at_limit = "a" * (MAX_TEAM_DOCUMENT_BYTES - overhead)
-
-    stored = await _request(
-        env, "POST", "/v1/instructions", {"document": {"body_md": at_limit}}
-    )
-    assert stored.status_code == 200, stored.text
-    refused = await _request(
-        env, "POST", "/v1/instructions", {"document": {"body_md": at_limit + "a"}}
-    )
-    assert refused.status_code == 413, refused.text
-    assert str(MAX_TEAM_DOCUMENT_BYTES) in refused.text
-    assert (
-        await env.db.fetch_value("SELECT count(*) FROM {{tables.team_instructions}}")
-        == 1
-    )
-
     oversized_roles = {
         "bundle": {
             "roles": {
@@ -167,19 +30,15 @@ async def test_a_team_document_over_the_limit_is_refused_and_one_at_the_limit_is
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["instructions", "roles"])
-async def test_concurrent_document_creation_allocates_distinct_versions(
-    privacy_app, kind
+async def test_concurrent_roles_creation_allocates_distinct_versions(
+    privacy_app,
 ):  # noqa: F811
     import asyncio
 
-    from aweb.coordination.routes.team_instructions import (
-        create_team_instructions_version,
-    )
     from aweb.coordination.routes.team_roles import create_team_roles_version
 
     env = privacy_app
-    table = "{{tables.team_" + kind + "}}"
+    table = "{{tables.team_roles}}"
     # Each INSERT has already selected MAX(version) when this trigger pauses
     # it. Without the per-team lock, concurrent writers select the same value.
     await env.db.execute("""
@@ -193,13 +52,6 @@ async def test_concurrent_document_creation_allocates_distinct_versions(
 
     async def create(index):
         args = dict(team_id=TEAM, created_by_alias="alice")
-        if kind == "instructions":
-            return await create_team_instructions_version(
-                env.db,
-                base_instructions_id=None,
-                document={"body_md": str(index)},
-                **args,
-            )
         return await create_team_roles_version(
             env.db, base_roles_id=None, bundle={"roles": {}, "adapters": {}}, **args
         )
@@ -291,51 +143,3 @@ async def test_team_roles_routes_carry_the_ids_the_cli_reads(privacy_app):
     assert replaced["active_team_roles_id"] == now_active["team_roles_id"] != new_id
     assert replaced["version"] == now_active["version"]
     assert now_active["roles"] == {}
-
-
-@pytest.mark.asyncio
-async def test_team_instructions_routes_carry_the_ids_the_cli_reads(privacy_app):
-    env = privacy_app
-    first = await _request(
-        env, "POST", "/v1/instructions", {"document": {"body_md": "first"}}
-    )
-    assert first.status_code == 200, first.text
-    first_id = first.json()["team_instructions_id"]
-    assert (
-        await _request(env, "POST", f"/v1/instructions/{first_id}/activate")
-    ).status_code == 200
-
-    created = await _request(
-        env,
-        "POST",
-        "/v1/instructions",
-        {"document": {"body_md": "second"}, "base_team_instructions_id": first_id},
-    )
-    assert created.status_code == 200, created.text
-    new_id = created.json()["team_instructions_id"]
-    activated = await _request(env, "POST", f"/v1/instructions/{new_id}/activate")
-    assert activated.status_code == 200, activated.text
-    assert activated.json()["active_team_instructions_id"] == new_id
-
-    before = await _versions(env, "instructions")
-    stale = await _request(
-        env,
-        "POST",
-        "/v1/instructions",
-        {"document": {"body_md": "stale"}, "base_team_instructions_id": first_id},
-    )
-    assert stale.status_code == 409, stale.text
-    assert await _versions(env, "instructions") == before
-
-    active = (await _request(env, "GET", "/v1/instructions/active")).json()
-    assert active["team_instructions_id"] == active["active_team_instructions_id"]
-    assert active["team_instructions_id"] == new_id
-    assert active["document"]["body_md"] == "second"
-    assert active["document"]["format"] == "markdown"
-    history = (await _request(env, "GET", "/v1/instructions/history")).json()
-    assert {
-        v["team_instructions_id"] for v in history["team_instructions_versions"]
-    } >= {
-        first_id,
-        new_id,
-    }

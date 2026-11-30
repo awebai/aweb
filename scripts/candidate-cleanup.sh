@@ -31,6 +31,7 @@ cleanup() {
   trap - EXIT
   trap '' INT TERM
   set +e
+  python3 "$ROOT/scripts/candidate_timing.py" "$LOG_DIR/gate-timing.tsv" phase cleanup begin
   filters=("aweb.candidate-gate=$resource_label")
   for item in "${suite_projects[@]}"; do filters+=("com.docker.compose.project=$item"); done
   # Stop every runner before removing anything it could recreate: the run's
@@ -106,6 +107,7 @@ cleanup() {
     cleanup_failure "no host baseline"
   fi
   write_cleanup_verdict "$cleanup_status"
+  python3 "$ROOT/scripts/candidate_timing.py" "$LOG_DIR/gate-timing.tsv" phase cleanup end "exit=$cleanup_status"
   [[ "$original_status" -ne 0 ]] && exit "$original_status"
   exit "$cleanup_status"
 }

@@ -310,14 +310,18 @@ def _resign(record, new_key_pair, *, offset=1):
 
 
 async def _rotate(env, new_did, resigned=None):
-    body = {"new_team_did_key": new_did}
+    expected_key = await env.db.fetch_value(
+        "SELECT team_did_key FROM {{tables.teams}} WHERE domain='local' AND name='base'"
+    )
+    keys = {"expected_team_did_key": expected_key, "new_team_did_key": new_did}
+    body = dict(keys)
     if resigned is not None:
         body["resigned_records"] = resigned
     claims = {
         "domain": "local",
         "operation": "rotate_team_key",
         "name": "base",
-        "new_team_did_key": new_did,
+        **keys,
     }
     return await send(env, "POST", f"{BASE}/rotate", claims, body)
 

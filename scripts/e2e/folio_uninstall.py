@@ -4,6 +4,7 @@ A surviving link/session is a consumer finding. Keep the assertions: the OSS
 uninstall path must not hide missing enforcement in the actual consumer.
 """
 
+import hashlib
 import json
 from pathlib import Path
 import time
@@ -11,6 +12,15 @@ import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
+
+
+def read_only_row(link) -> str:
+    """The row key Folio stores for a read-only link: the hex SHA-256 of its token.
+
+    Folio 004 keys read-only rows by this verifier, never the token
+    (folio.link_secrets.read_only_link_key). Editable rows keep the token.
+    """
+    return hashlib.sha256(link["token"].encode("utf-8")).hexdigest()
 
 
 def prove_uninstall(
@@ -264,7 +274,7 @@ def _prove_uninstall(
 
     def legacy(link, *, session=False):
         # Simulate a pre-003 capability row, not an installation or grant.
-        token = link["token"]
+        token = link["token"] if session else read_only_row(link)
         sql(
             "UPDATE public.presentation_links SET installation_id=NULL WHERE token='"
             + token
@@ -315,7 +325,7 @@ def _prove_uninstall(
     assert (
         sql(
             "SELECT count(*) FROM public.presentation_links WHERE token IN ('"
-            + readonly["token"]
+            + read_only_row(readonly)
             + "','"
             + editable["token"]
             + "') AND installation_id='"
@@ -338,7 +348,7 @@ def _prove_uninstall(
         "id",
         "request",
         "POST",
-        "http://127.0.0.1:38000/v1/apps/install",
+        "https://folio-wakes.test:38000/v1/apps/install",
         "--team-auth",
         "--raw",
         "--header",
@@ -392,7 +402,17 @@ def _prove_uninstall(
     )
     cached = {str(p): p.read_bytes() for p in Path(cache).rglob("*") if p.is_file()}
     refused = aw("bob", "plugin", "uninstall", "folio", check=False)
-    assert refused.returncode and "admin_required" in refused.stderr
+    # aw prints the server's admin_required message, not its code
+    # (aweb.install_authority._admin_required).
+    assert (
+        refused.returncode
+        and "Ask a team administrator to approve this installation action"
+        in refused.stderr
+    ), (
+        refused.returncode,
+        refused.stdout,
+        refused.stderr,
+    )
     assert get("alice", "/v1/apps/folio/installation?team_id=" + team) == first
     retired = data("alice", "plugin", "uninstall", "folio")
     assert (
@@ -519,7 +539,7 @@ def _prove_uninstall(
     assert (
         sql(
             "SELECT installation_refused FROM public.presentation_links WHERE token='"
-            + stale_legacy["token"]
+            + read_only_row(stale_legacy)
             + "'"
         )
         == "t"
@@ -558,7 +578,7 @@ def _prove_uninstall(
     assert (
         sql(
             "SELECT installation_refused FROM public.presentation_links WHERE token='"
-            + stale_legacy["token"]
+            + read_only_row(stale_legacy)
             + "'"
         )
         == "t"
@@ -587,7 +607,7 @@ def _prove_uninstall(
         assert (
             sql(
                 "SELECT count(*) FROM public.presentation_links WHERE token IN ('"
-                + unavailable_legacy["token"]
+                + read_only_row(unavailable_legacy)
                 + "','"
                 + unavailable_editable["token"]
                 + "') AND installation_id IS NULL AND NOT installation_refused"
