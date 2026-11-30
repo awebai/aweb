@@ -307,6 +307,11 @@ class FrozenGateInput(unittest.TestCase):
                 frozen_aw = repo / "cli/go/cmd/aw"
                 frozen_aw.mkdir(parents=True)
                 (frozen_aw / "main.go").write_text("package main\nfunc main() {}\n")
+                frozen_wake = repo / "cli/go/internal/wake"
+                frozen_wake.mkdir(parents=True)
+                (frozen_wake / "channel_core_runner_bundle.mjs").write_text(
+                    "export {};\n"
+                )
                 (repo / "naapp/library/test-vectors/blueprints/team").mkdir(
                     parents=True
                 )
@@ -482,10 +487,18 @@ if args[:2] in [['network','create'],['volume','create']]: print('owned');sys.ex
                 main = git("rev-parse", "refs/remotes/origin/main")
                 frozen_aw_entry = git("ls-tree", main, "--", "cli/go/cmd/aw")
                 self.assertTrue(frozen_aw_entry)
+                frozen_wake_entry = git(
+                    "ls-tree",
+                    main,
+                    "--",
+                    "cli/go/internal/wake/channel_core_runner_bundle.mjs",
+                )
+                self.assertTrue(frozen_wake_entry)
                 external = (
                     "CLI_VERSION=1.36.54\n"
                     "A2A_GATEWAY_VERSION=1.27.6\n"
                     f"FROZEN_AW_TREE={frozen_aw_entry}\n"
+                    f"FROZEN_WAKE_BUNDLE={frozen_wake_entry}\n"
                     "REVIEWED_PRODUCT_TABLE_CEILINGS=absent\n"
                     f"RELEASED_AW={digest}\n"
                 )
