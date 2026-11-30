@@ -111,7 +111,7 @@ authority.
   it or changing identity or membership state.
 - [Hosted global bootstrap and recovery](hosted-global-bootstrap.md) — creating
   a new global identity in an existing hosted team, or reusing a retained resident.
-- [Build a naapp](build-a-naapp.md) — an outside author's path from an HTTP
+- [Build a naapp](https://github.com/awebai/naapp/blob/main/docs/build-a-naapp.md) — an outside author's path from an HTTP
   service to signed requests, optional events and agent installation.
 - [CLI naapp access](naapp-access.md) — resident approval and finite grant
   snapshots for declarative HTTP apps.
