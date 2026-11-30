@@ -42,29 +42,43 @@ def coverage_summary(covered):
     )
 
 
-def qualification(outcomes, seconds, cleanup_errors, *, stack_started):
+def qualification(
+    outcomes, seconds, cleanup_errors, *, stack_started, invocation_failed=False
+):
     observed = {row["case"]: row for row in outcomes}
     missing = sorted(set(REQUIRED_CASES) - observed.keys())
+    undeclared = sorted(observed.keys() - set(REQUIRED_CASES))
     failures = [row["case"] for row in outcomes if row["status"] != "PASSED"]
     duplicates = len(outcomes) != len(observed)
     failed = bool(
         not stack_started
+        or invocation_failed
         or missing
+        or undeclared
         or failures
         or duplicates
         or cleanup_errors
         or seconds >= 600
     )
-    covered = [
-        row["case"]
-        for row in outcomes
-        if row["status"] == "PASSED" and row["case"] not in HARNESS_CASES
-    ]
+    # Coverage is a declared user path that passed in a clean invocation.
+    covered = (
+        []
+        if invocation_failed
+        else [
+            row["case"]
+            for row in outcomes
+            if row["status"] == "PASSED"
+            and row["case"] in REQUIRED_CASES
+            and row["case"] not in HARNESS_CASES
+        ]
+    )
     return dict(
         status="FAILED" if failed else "PASSED",
         seconds=seconds,
         required_cases=REQUIRED_CASES,
         missing_cases=missing,
+        undeclared_cases=undeclared,
+        invocation_failed=invocation_failed,
         failed_cases=failures,
         duplicate_cases=duplicates,
         covered_user_paths=covered,

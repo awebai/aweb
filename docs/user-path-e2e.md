@@ -19,7 +19,13 @@ runs it through the head's own aweb build. The stage prints, and records in
 - a summary line that says plainly when it covers none.
 
 A passing stage is therefore not a claim of user-path coverage beyond what it
-names.
+names. Only a case listed in `REQUIRED_CASES` counts, and only when the case
+runner's own invocation succeeded: a case nobody declared fails the stage, and
+results left from an earlier invocation are removed before the stage starts.
+
+The server's public origin is `http://server.localhost:8000`, a network alias
+of the `server` service. A team server record names plain http only on a
+loopback host, and AWID counts every name under `.localhost` as one.
 
 ## Cases
 
@@ -41,7 +47,10 @@ until aweb can make it itself. The tool registers a namespace, publishing its
 `_awid` TXT record in the stack's zone; creates a team; admits a local member;
 registers the team with the service; publishes the team's server record; and
 writes the home in aw's formats. It uses the library calls cmd/aweb's own tests
-use.
+use. It is a test tool for this lane, not a second way to make a member home:
+task aweb-aedb deletes it in the head where `aweb id create --local` and
+`aweb id team create` land, and the lane then makes members through those
+commands.
 
 **Adding a case.** An aweb head that adds a provisioning or messaging command
 adds its case in the same head:
@@ -50,8 +59,9 @@ adds its case in the same head:
 2. add its name to `REQUIRED_CASES` in `scripts/e2e/user_paths_result.py`;
 3. remove what it covers from `PENDING_THROUGH_AWEB`;
 4. when the command replaces a `user-paths-seat` step (identity, namespace or
-   team creation), make the case use the command, and drop the step once no
-   case needs it.
+   team creation), make the case use the command; the head that lands
+   `aweb id create --local` and `aweb id team create` deletes the tool
+   (aweb-aedb).
 
 Name cases `aweb/<command>/<case>`. A case uses `seat()` for a member, `aweb()`
 to run the binary and `server_row()` for a read-back. To publish a TXT record,

@@ -18,11 +18,14 @@ import subprocess
 import sys
 
 AWEB = os.environ["AWEB_BIN"]
-# Prepares a member's standing home on this stack until aweb can do it itself.
+# Prepares a member's standing home on this stack until aweb can do it itself:
+# a test tool only. Task aweb-aedb deletes it when aweb id create --local and
+# aweb id team create land, and seat() then makes members through them.
 SEAT = "/opt/user-paths/user-paths-seat"
 SERVER_PYTHON = "/opt/candidate-browser/server/.venv/bin/python"
 REGISTRY = "http://awid:8010"
-SERVICE = "http://server:8000"
+# The server's public origin: a team server record may name it (see the stack).
+SERVICE = "http://server.localhost:8000"
 WORK = Path("/work")
 
 

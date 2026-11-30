@@ -135,8 +135,12 @@ def configuration(dns=None):
             environment=dict(
                 common,
                 AWEB_DATABASE_URL="postgresql://aweb:disposable@postgres:5432/aweb",
-                AWEB_PUBLIC_ORIGIN="http://server:8000",
+                AWEB_PUBLIC_ORIGIN="http://server.localhost:8000",
             ),
+            # A team server record names plain http only on a loopback host,
+            # and AWID counts every name under .localhost as one. The alias
+            # resolves through the stack's DNS like any service name.
+            networks={"default": {"aliases": ["server.localhost"]}},
         ),
         "peer": dict(
             image=LOCAL_IMAGES["runtime"],
@@ -250,16 +254,41 @@ def prepare_container_inputs() -> None:
     shutil.copy2(REPO / "scripts/e2e/user_paths_aweb.py", EVIDENCE / "harness")
 
 
-def main():
-    status = 1
-    # Every invocation states the lane's coverage, even if infrastructure fails
-    # before the stack starts.
+def record(result):
+    (EVIDENCE / "qualification.json").write_text(json.dumps(result, indent=2) + "\n")
+    (EVIDENCE / "coverage-summary.txt").write_text(result["coverage_summary"] + "\n")
+
+
+def begin():
+    """States the lane's coverage before anything runs, even if infrastructure
+    fails before the stack starts. Results an earlier invocation left in this
+    evidence directory are removed, so none is credited to this one."""
+    shutil.rmtree(EVIDENCE / "aweb", ignore_errors=True)
     initial = qualification([], time.monotonic() - START, [], stack_started=False)
-    (EVIDENCE / "qualification.json").write_text(json.dumps(initial, indent=2) + "\n")
-    (EVIDENCE / "coverage-summary.txt").write_text(initial["coverage_summary"] + "\n")
+    record(initial)
     for path in PENDING_THROUGH_AWEB:
         print("pending through aweb: " + path, flush=True)
     print(initial["coverage_summary"], flush=True)
+
+
+def conclude(seconds, cleanup_errors, *, stack_started, invocation_failed):
+    """Qualifies this invocation's own case results and records the verdict."""
+    results = EVIDENCE / "aweb/results.json"
+    outcomes = json.loads(results.read_text())["outcomes"] if results.exists() else []
+    result = qualification(
+        outcomes,
+        seconds,
+        cleanup_errors,
+        stack_started=stack_started,
+        invocation_failed=invocation_failed,
+    )
+    record(result)
+    return result
+
+
+def main():
+    status = 1
+    begin()
 
     # A gate timeout/interrupt must reach the same owned cleanup as a failure.
     def interrupted(signum, _frame):
@@ -386,15 +415,11 @@ def main():
             cleanup_action("scratch homes", lambda: shutil.rmtree(WORK))
         TIMINGS["total"] = round(time.monotonic() - START, 3)
         (EVIDENCE / "timings.json").write_text(json.dumps(TIMINGS, indent=2) + "\n")
-        results = EVIDENCE / "aweb/results.json"
-        outcomes = (
-            json.loads(results.read_text())["outcomes"] if results.exists() else []
-        )
-        result = qualification(
-            outcomes, TIMINGS["total"], cleanup_errors, stack_started=stack_started
-        )
-        (EVIDENCE / "qualification.json").write_text(
-            json.dumps(result, indent=2) + "\n"
+        result = conclude(
+            TIMINGS["total"],
+            cleanup_errors,
+            stack_started=stack_started,
+            invocation_failed=status != 0,
         )
         print(
             "user-paths " + result["status"] + "; " + result["coverage_summary"],

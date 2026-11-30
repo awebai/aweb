@@ -5,8 +5,12 @@
 // _awid TXT record in the stack's zone file), create a team, admit a local
 // member, register the team with the service and publish its server record.
 // It then writes the member's standing home in aw's own formats. Each step is
-// the library call cmd/aweb's tests use, so the home is the one aweb reads. A
-// case replaces a step with its aweb command when aweb gains it.
+// the library call cmd/aweb's tests use, so the home is the one aweb reads.
+//
+// It is a test tool for that lane only, never a way to make a member home
+// outside it. Task aweb-aedb deletes it in the head where aweb id create
+// --local and aweb id team create land; the lane then makes members through
+// those commands.
 package main
 
 import (
