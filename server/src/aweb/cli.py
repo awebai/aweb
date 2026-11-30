@@ -208,7 +208,7 @@ def revalidate_human_kind_command(
     schema: str = typer.Option(
         "aweb",
         "--schema",
-        help="Existing canonical agents schema; migration 047 must be applied",
+        help="Existing canonical agents schema",
     ),
 ) -> None:
     """Report historical human kinds. Exit 1 if active rows remain unresolved."""
@@ -335,37 +335,3 @@ def delete_dead_rows_command(
             await infra.close()
 
     typer.echo(json.dumps(asyncio.run(run()), sort_keys=True))
-
-
-@app.command("backfill-alias-prefixes")
-def backfill_alias_prefixes_command(
-    apply: bool = typer.Option(
-        False,
-        "--apply",
-        help="Key unkeyed aliases; default reports counts without database writes",
-    ),
-    batch_size: int = typer.Option(500, "--batch-size", min=1),
-    max_batches: int | None = typer.Option(
-        None, "--max-batches", min=1, help="Stop after this many batches"
-    ),
-) -> None:
-    """Store each existing alias's name prefix. Exit 1 while any row is unkeyed."""
-    from .alias_prefix_backfill import backfill_alias_prefixes
-
-    async def run():
-        infra = DatabaseInfra()
-        await infra.initialize(run_migrations=False)
-        try:
-            return await backfill_alias_prefixes(
-                infra.get_manager(),
-                apply=apply,
-                batch_size=batch_size,
-                max_batches=max_batches,
-            )
-        finally:
-            await infra.close()
-
-    report = asyncio.run(run())
-    typer.echo(json.dumps(report, sort_keys=True))
-    if not report["complete"]:
-        raise typer.Exit(1)

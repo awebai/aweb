@@ -38,6 +38,7 @@ from did_key_fixtures import named_did_key
 from test_federation_mail import _envelope
 from test_mcp_contacts_consumer import ToolCollector
 from test_mcp_mail_chat import DBInfra
+from member_rows import member_name_prefix
 
 SOURCE = Path(__file__).resolve().parents[1] / "src" / "aweb"
 PRODUCTION = OriginContext()
@@ -989,12 +990,13 @@ async def _mcp_sender(aweb_db, monkeypatch, tools):
     await aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key)
-        VALUES ($1, $2, $3, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', $3)
+            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key, name_prefix)
+        VALUES ($1, $2, $3, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', $3, $4)
         """,
         agent_id,
         team_id,
         did,
+        member_name_prefix("alice"),
     )
     monkeypatch.setattr(
         tools,
@@ -1233,11 +1235,12 @@ async def test_chat_route_delivers_through_the_authority_transport(
     agent_id = await db.fetch_value(
         """
         INSERT INTO {{tables.agents}}
-            (team_id, alias, did_key, did_aw, address, identity_scope, inbound_mode, did_aw_verified_key)
-        VALUES ('backend:acme.com', 'alice', $1, 'did:aw:alice', 'acme.com/alice', 'global', 'open', $1)
+            (team_id, alias, did_key, did_aw, address, identity_scope, inbound_mode, did_aw_verified_key, name_prefix)
+        VALUES ('backend:acme.com', 'alice', $1, 'did:aw:alice', 'acme.com/alice', 'global', 'open', $1, $2)
         RETURNING agent_id
         """,
         alice_did,
+        member_name_prefix("alice"),
     )
     registry = AsyncMock()
     registry.resolve_key = AsyncMock(

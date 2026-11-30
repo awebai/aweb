@@ -76,7 +76,7 @@ func newMailReplyCmd() *cobra.Command {
 			}
 			decision := mailContinuation(cmd, c.Client, sourceEncryption, choice)
 			if decision.Encrypt {
-				if err := requirePublishedKey(ctx, c); err != nil {
+				if err := c.prepareToEncrypt(ctx); err != nil {
 					return err
 				}
 			}

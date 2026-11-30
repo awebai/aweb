@@ -76,9 +76,13 @@ func run() int {
 	root.AddCommand(newEventsCommand())
 
 	if err := root.Execute(); err != nil {
+		var retained *retainedResult
+		if errors.As(err, &retained) {
+			return retained.exit
+		}
 		var typed *refusal
 		if errors.As(err, &typed) {
-			if werr := writeEnvelope(root.OutOrStdout(), typed.code, typed.message); werr != nil {
+			if werr := writeRefusal(root.OutOrStdout(), typed); werr != nil {
 				fmt.Fprintln(root.ErrOrStderr(), werr)
 				return 1
 			}

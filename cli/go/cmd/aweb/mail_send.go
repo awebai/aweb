@@ -32,9 +32,8 @@ type mailSendFlags struct {
 // alone, since a standing client always holds the selected team's checked
 // certificate; aw's identity-only fallback and its local communication logs
 // are not in this client; aw's hidden --legacy-plaintext and
-// --new-conversation compatibility flags are not carried. Until this client
-// has aw's key setup, --e2ee needs a home keyring that can already encrypt
-// (requireSendKey).
+// --new-conversation compatibility flags are not carried. An encrypted send
+// sets up and publishes the home's key as aw's does (prepareToEncrypt).
 func newMailSendCmd() *cobra.Command {
 	var f mailSendFlags
 	cmd := &cobra.Command{
@@ -133,7 +132,7 @@ func newMailSendCmd() *cobra.Command {
 				req.ToAddress = targetValue
 			}
 			if encrypt {
-				if err := requirePublishedKey(ctx, c); err != nil {
+				if err := c.prepareToEncrypt(ctx); err != nil {
 					return err
 				}
 			}

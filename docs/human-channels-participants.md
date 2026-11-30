@@ -13,16 +13,14 @@ No P0 DTO, signed message, native encryption profile or released vector changes.
 
 ## Storage and activation
 
-Migration `033_typed_chat_participants.sql` extends both existing
-`chat_participants` and `conversation_participants`. Each row has a
+Both `chat_participants` and `conversation_participants` are typed. Each row
+has a
 `participant_id`, `participant_kind`, and optional `bridge_did`, `guest_subject`
-and `guest_opted_out_at`. Existing rows and inserts default to `native`, retaining
-their original DID/alias/route/key/agent values. Native DID uniqueness and
-`ON CONFLICT (session_id, did)` / `(conversation_id, did)` keep working. The
-exact native read-receipt foreign key and cascade are reattached within the same
-migration transaction, without dropping unrelated constraints.
+and `guest_opted_out_at`. Rows default to `native`. Native DID uniqueness and
+`ON CONFLICT (session_id, did)` / `(conversation_id, did)` work as for any
+native row, and the native read-receipt foreign key cascades.
 
-The physical DID column becomes nullable; a tagged-reference CHECK still
+The physical DID column is nullable; a tagged-reference CHECK still
 requires a native DID and forbids native rows from carrying guest fields.
 Bridged rows have no DID, agent ID, native address, key or delivery origin.
 Their unique lookup is **session/conversation ID + bridge DID + subject**, never

@@ -58,6 +58,7 @@ var entries = map[string]bool{
 	"requests":                   true,
 	"invitations":                true,
 	"id-issuance":                true,
+	"retirements":                true,
 }
 
 // stagingName is the shared atomic writer's same-directory temporary file
@@ -275,6 +276,11 @@ func hasValidMarker(root string) bool {
 		return false
 	}
 	return m.Type == markerType && m.Version == markerVersion
+}
+
+// ReadRecord is readRecord, for a record a command keeps in the home itself.
+func ReadRecord(path string, limit int64) ([]byte, error) {
+	return readRecord(path, limit)
 }
 
 // readRecord reads a home record only as a regular file that is not a link,

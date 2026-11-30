@@ -27,6 +27,7 @@ from aweb.mcp.tools import contacts as contacts_tools
 from aweb.mcp.tools import mail as mail_tools
 
 from test_mcp_mail_chat import DBInfra
+from member_rows import member_name_prefix
 
 TEAM_ID = "ops:acme.com"
 
@@ -82,8 +83,8 @@ async def _insert_agents(aweb_db, *identities: dict) -> None:
         await aweb_db.execute(
             """
             INSERT INTO {{tables.agents}}
-                (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key)
-            VALUES ($1, $2, $3, $4, $5, $6, 'global', 'active', 'open', $3)
+                (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key, name_prefix)
+            VALUES ($1, $2, $3, $4, $5, $6, 'global', 'active', 'open', $3, $7)
             """,
             identity["agent_id"],
             TEAM_ID,
@@ -91,6 +92,7 @@ async def _insert_agents(aweb_db, *identities: dict) -> None:
             identity["stable_id"],
             identity["address"],
             identity["alias"],
+            member_name_prefix(identity["alias"]),
         )
 
 

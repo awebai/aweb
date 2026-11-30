@@ -27,6 +27,7 @@ from test_messages_http import (
     _make_certificate,
     _signed_team_headers,
 )
+from member_rows import member_name_prefix
 
 __all__ = ["coordination_mcp", "privacy_app"]
 
@@ -475,8 +476,9 @@ async def test_revalidation_cli_defaults_to_read_only_and_reports_unresolved(
             ALICE["did_key"],
         )
         await db.execute(
-            "INSERT INTO {{tables.agents}} (team_id,alias,did_key,agent_type, inbound_mode) VALUES ('cli:test','old-human',$1,'human', 'open')",
+            "INSERT INTO {{tables.agents}} (team_id,alias,did_key,agent_type, inbound_mode, name_prefix) VALUES ('cli:test','old-human',$1,'human', 'open', $2)",
             ALICE["did_key"],
+            member_name_prefix("old-human"),
         )
         for args in ([], ["--apply"]):
             child_env = {**os.environ, "AWEB_DATABASE_URL": base.config.get_dsn()}

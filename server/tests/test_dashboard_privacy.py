@@ -45,6 +45,7 @@ from test_messages_http import (
     _signed_identity_headers,
     _signed_team_headers,
 )
+from member_rows import member_name_prefix
 
 # Avoid channel/key collisions when sharing the gate Redis with other runs.
 TEAM_NAME = f"privacy-{uuid4().hex[:12]}"
@@ -86,16 +87,6 @@ async def registered_privacy_app(shared_test_pool, monkeypatch):
         env.actors.update(
             {alias: privacy_actor(actor) for alias, actor in actors.items()}
         )
-        yield env
-
-
-@pytest_asyncio.fixture
-async def pre_chat_coverage_privacy_app(
-    shared_test_pool, monkeypatch, chat_coverage_upgrade
-):
-    async with privacy_stack(
-        shared_test_pool, monkeypatch, database=chat_coverage_upgrade.infra
-    ) as env:
         yield env
 
 
@@ -201,23 +192,27 @@ async def privacy_stack(
                 agent_id, workspace_id = uuid4(), uuid4()
                 await manager.execute(
                     "INSERT INTO {{tables.agents}} "
-                    "(agent_id, team_id, did_key, alias, identity_scope, inbound_mode) "
-                    "VALUES ($1, $2, $3, $4, 'local', 'open')",
+                    "(agent_id, team_id, did_key, alias, identity_scope, inbound_mode, name_prefix) "
+                    "VALUES ($1, $2, $3, $4, 'local', 'open', $5)",
                     agent_id,
                     TEAM,
                     did,
                     alias,
+                    member_name_prefix(alias),
                 )
                 extras = (workspace_counts or {}).get(alias, 1) - 1
                 workspace_ids = [workspace_id, *(uuid4() for _ in range(extras))]
                 for index, workspace in enumerate(workspace_ids):
                     await manager.execute(
-                        "INSERT INTO {{tables.workspaces}} (workspace_id, team_id, agent_id, alias) "
-                        "VALUES ($1, $2, $3, $4)",
+                        "INSERT INTO {{tables.workspaces}} (workspace_id, team_id, agent_id, alias, name_prefix) "
+                        "VALUES ($1, $2, $3, $4, $5)",
                         workspace,
                         TEAM,
                         agent_id,
                         alias if index == 0 else f"{alias}-workspace-{index + 1}",
+                        member_name_prefix(
+                            alias if index == 0 else f"{alias}-workspace-{index + 1}"
+                        ),
                     )
                 certificate = _encode_certificate(
                     _make_certificate(
