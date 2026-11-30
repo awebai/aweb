@@ -6,9 +6,10 @@ from uuid import uuid4
 
 import pytest
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
+from test_dashboard_privacy import legacy_privacy_app as legacy_privacy_app
 from pgdbm.errors import QueryError
 
-__all__ = ["privacy_app"]
+__all__ = ["legacy_privacy_app", "privacy_app"]
 
 from nacl.signing import SigningKey
 
@@ -544,11 +545,13 @@ async def test_deliver_message_team_and_contacts_checks_multi_team_identity_memb
 
 @pytest.mark.asyncio
 async def test_deliver_message_local_recipient_same_team_behavior_unchanged(
-    privacy_app,
+    legacy_privacy_app,
 ):
-    alice, bob = (privacy_app.actors[name] for name in ("alice", "bob"))
+    # Raw member rows with no certificate on file: the direct delivery
+    # decision needs no registry client to read their standing.
+    alice, bob = (legacy_privacy_app.actors[name] for name in ("alice", "bob"))
     message_id, _ = await _deliver_fixture_mail(
-        privacy_app.infra,
+        legacy_privacy_app.infra,
         from_did=alice.did,
         to_did=bob.did,
         from_alias="alice",
@@ -559,7 +562,7 @@ async def test_deliver_message_local_recipient_same_team_behavior_unchanged(
         body="Hi Bob!",
         priority="normal",
     )
-    stored = await privacy_app.db.fetch_one(
+    stored = await legacy_privacy_app.db.fetch_one(
         "SELECT to_agent_id FROM {{tables.messages}} WHERE message_id = $1",
         message_id,
     )
