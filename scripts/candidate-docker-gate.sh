@@ -110,14 +110,6 @@ A2A_GATEWAY_VERSION="${A2A_GATEWAY_VERSION:-$(python3 "$ROOT/scripts/next_tag_ve
 TREE="$(git -C "$ROOT" rev-parse 'HEAD^{tree}')"
 LEDGER="${AWEB_GATE_LEDGER:-$HOME/.cache/aweb-oss/candidate-gate-ledger.tsv}"
 external_inputs="CLI_VERSION=$CLI_VERSION"$'\n'"A2A_GATEWAY_VERSION=$A2A_GATEWAY_VERSION"$'\n'
-# The same tree must be requalified when the released client changes. Resolve
-# latest exactly once here, for every stage selection. Focused and full callers
-# must share a key so the full gate can reuse their completed stages.
-resolve_started=$SECONDS
-USER_PATHS_LATEST_METADATA="$(python3 "$ROOT/scripts/fetch_released_aw.py" --freeze-latest "$(dirname "$LEDGER")/released-aw-inputs")"
-USER_PATHS_RESOLVE_SECONDS=$((SECONDS - resolve_started))
-released_identity="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$USER_PATHS_LATEST_METADATA")"
-USER_PATHS_LATEST_SHA256="$released_identity"
 # Key reuse by the parts of main that the static and checks stages read.
 FROZEN_AW_TREE="$(git -C "$ROOT" ls-tree "$SYNCHRONIZED_MAIN_SHA" -- cli/go/cmd/aw)"
 external_inputs+="FROZEN_AW_TREE=$FROZEN_AW_TREE"$'\n'
@@ -127,7 +119,6 @@ external_inputs+="FROZEN_WAKE_BUNDLE=$FROZEN_WAKE_BUNDLE"$'\n'
 REVIEWED_PRODUCT_TABLE_CEILINGS="$(python3 "$ROOT/scripts/product_table_writes.py" --root "$ROOT" --reviewed-identity)" \
   || refuse "cannot read synchronized main's product-table ceilings. Synchronize main and start a new gate invocation."
 external_inputs+="REVIEWED_PRODUCT_TABLE_CEILINGS=$REVIEWED_PRODUCT_TABLE_CEILINGS"$'\n'
-external_inputs+="RELEASED_AW=$released_identity"$'\n'
 # A release gate takes the release command's built files: the integration lane
 # installs their server wheel under test. Their digests are a gate input, so a
 # pass with other files, or with none, is never reused for them.
@@ -286,14 +277,6 @@ source "$ROOT/scripts/candidate-cleanup.sh"
 trap 'cleanup "$?"' EXIT
 trap 'cleanup 130' INT
 trap 'cleanup 143' TERM
-# The content-addressed input lives outside the resettable run logs. Retain a
-# checked copy in the mounted logs so the runner consumes the ledger's bytes.
-if [[ -n "${USER_PATHS_LATEST_METADATA:-}" ]]; then
-  cp "$USER_PATHS_LATEST_METADATA" "$LOG_DIR/released-aw.json"
-  USER_PATHS_LATEST_METADATA="$LOG_DIR/released-aw.json"
-  [[ "$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$USER_PATHS_LATEST_METADATA")" == "$USER_PATHS_LATEST_SHA256" ]] \
-    || refuse "released aw metadata changed after the ledger lookup"
-fi
 mark_gate phase source-preparation begin
 checkout="$work/aweb"
 [[ "$(git -C "$ROOT" rev-parse --verify 'refs/remotes/origin/main^{commit}')" == "$SYNCHRONIZED_MAIN_SHA" ]] \
@@ -348,7 +331,6 @@ docker update --memory "$builder_memory" --memory-swap "$builder_memory_swap" --
 BUILDX_CONFIG="$buildx_config" docker buildx build --builder "$builder_name" --load --pull \
   --build-arg USER_PATHS_SOURCE_TREE="$TREE" \
   --build-arg USER_PATHS_SOURCE_SHA="$SOURCE_SHA" \
-  --build-arg USER_PATHS_CLI_VERSION="$CLI_VERSION" \
   --label "aweb.candidate-gate=$resource_label" \
   -f "$checkout/candidate-gate/Dockerfile" -t "$IMAGE" "$checkout" \
   2>&1 | tee "$LOG_DIR/docker-build.log"
@@ -514,9 +496,6 @@ run_lane() {
     -e CANDIDATE_LOG_DIR="$LOG_DIR" \
     -e AWEB_CANDIDATE_RELEASE_FILES="$lane_release_files" \
     -e CANDIDATE_HOST_PORT_STATUS="$host_port_status" \
-    -e USER_PATHS_LATEST_METADATA="${USER_PATHS_LATEST_METADATA:-}" \
-    -e USER_PATHS_LATEST_SHA256="${USER_PATHS_LATEST_SHA256:-}" \
-    -e USER_PATHS_RESOLVE_SECONDS="${USER_PATHS_RESOLVE_SECONDS:-0}" \
     -e CANDIDATE_RESOURCE_MANIFEST="$LOG_DIR/owned-resources.tsv" \
     -e BUILDX_CONFIG="$buildx_config" \
     -e BUILDX_BUILDER="$builder" \
