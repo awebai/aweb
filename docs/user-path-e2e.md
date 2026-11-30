@@ -19,7 +19,13 @@ runs it through the head's own aweb build. The stage prints, and records in
 - a summary line that says plainly when it covers none.
 
 A passing stage is therefore not a claim of user-path coverage beyond what it
-names.
+names. Only a case listed in `REQUIRED_CASES` counts, and only when the case
+runner's own invocation succeeded: a case nobody declared fails the stage, and
+results left from an earlier invocation are removed before the stage starts.
+
+The server's public origin is `http://server.localhost:8000`, a network alias
+of the `server` service. A team server record names plain http only on a
+loopback host, and AWID counts every name under `.localhost` as one.
 
 ## Cases
 

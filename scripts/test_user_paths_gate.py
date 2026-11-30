@@ -3,8 +3,10 @@
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+import urllib.parse
 import importlib.util
 
 from fixture_repo import run_fixture
@@ -15,6 +17,20 @@ spec = importlib.util.spec_from_file_location(
 )
 result_model = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(result_model)
+
+
+def load(name):
+    """A lane module, imported as the stage runs it, beside its siblings."""
+    sys.path.insert(0, str(ROOT / "scripts/e2e"))
+    try:
+        module_spec = importlib.util.spec_from_file_location(
+            name, ROOT / f"scripts/e2e/{name}.py"
+        )
+        module = importlib.util.module_from_spec(module_spec)
+        module_spec.loader.exec_module(module)
+        return module
+    finally:
+        sys.path.remove(str(ROOT / "scripts/e2e"))
 
 
 class UserPathsAdmission(unittest.TestCase):
@@ -115,6 +131,118 @@ class UserPathsAdmission(unittest.TestCase):
         none = model.qualification([], 100, [], stack_started=False)
         self.assertEqual(none["covered_user_paths"], [])
         self.assertEqual(none["coverage_summary"], model.COVERAGE_SUMMARY)
+
+    def test_only_a_declared_case_from_a_clean_invocation_counts(self):
+        model = result_model
+        build = dict(case="aweb/version/head-build", status="PASSED")
+        connect = dict(case="aweb/workspace/connect-and-status", status="PASSED")
+        stray = dict(case="aweb/undeclared/case", status="PASSED")
+        # A case nobody declared is never coverage, and it fails the lane.
+        undeclared = model.qualification(
+            [build, connect, stray], 100, [], stack_started=True
+        )
+        self.assertEqual(undeclared["status"], "FAILED")
+        self.assertEqual(undeclared["undeclared_cases"], ["aweb/undeclared/case"])
+        self.assertNotIn("aweb/undeclared/case", undeclared["covered_user_paths"])
+        # Passing results from an invocation that failed credit nothing.
+        crashed = model.qualification(
+            [build, connect], 100, [], stack_started=True, invocation_failed=True
+        )
+        self.assertEqual(crashed["status"], "FAILED")
+        self.assertEqual(crashed["covered_user_paths"], [])
+        self.assertEqual(crashed["coverage_summary"], model.COVERAGE_SUMMARY)
+
+    def test_the_concluded_run_rewrites_its_summary_and_ignores_old_results(self):
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = Path(directory) / "evidence"
+            (evidence / "aweb").mkdir(parents=True)
+            # Results a previous invocation left in the same evidence directory.
+            (evidence / "aweb/results.json").write_text(
+                json.dumps(
+                    dict(
+                        outcomes=[
+                            dict(case=name, status="PASSED")
+                            for name in result_model.REQUIRED_CASES
+                        ]
+                    )
+                )
+            )
+            stack = self.stack_module(directory, evidence)
+            stack.begin()
+            self.assertFalse((evidence / "aweb").exists())
+            # This invocation's own results, written by its runner.
+            (evidence / "aweb").mkdir()
+            (evidence / "aweb/results.json").write_text(
+                json.dumps(
+                    dict(
+                        outcomes=[
+                            dict(case=name, status="PASSED")
+                            for name in result_model.REQUIRED_CASES
+                        ]
+                    )
+                )
+            )
+            result = stack.conclude(
+                100, [], stack_started=True, invocation_failed=False
+            )
+            self.assertEqual(result["status"], "PASSED")
+            self.assertEqual(
+                (evidence / "coverage-summary.txt").read_text(),
+                result["coverage_summary"] + "\n",
+            )
+            self.assertNotEqual(
+                result["coverage_summary"], result_model.COVERAGE_SUMMARY
+            )
+            self.assertEqual(
+                json.loads((evidence / "qualification.json").read_text()), result
+            )
+
+    def stack_module(self, directory, evidence):
+        env = dict(
+            USER_PATHS_EVIDENCE=str(evidence),
+            AWEB_DOCKER_BIND_ROOT=directory,
+            AWEB_BIN="/unused",
+        )
+        saved = {key: os.environ.get(key) for key in env}
+        os.environ.update(env)
+        try:
+            return load("user_paths_stack")
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+    def test_the_server_origin_is_one_a_team_server_record_may_name(self):
+        # AWID accepts plain http in a team server record only for loopback
+        # hosts, which include any name under .localhost.
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(
+                USER_PATHS_EVIDENCE=str(Path(directory) / "evidence"),
+                AWEB_DOCKER_BIND_ROOT=directory,
+                AWEB_BIN="/unused",
+            )
+            saved = {key: os.environ.get(key) for key in env}
+            os.environ.update(env)
+            try:
+                stack = load("user_paths_stack")
+                cases = load("user_paths_aweb")
+            finally:
+                for key, value in saved.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
+            stack.LOCAL_IMAGES.update(
+                runtime="runtime", postgres="postgres", redis="redis"
+            )
+            server = stack.configuration()["services"]["server"]
+        origin = server["environment"]["AWEB_PUBLIC_ORIGIN"]
+        self.assertEqual(origin, cases.SERVICE)
+        host = urllib.parse.urlsplit(origin).hostname
+        self.assertTrue(host.endswith(".localhost"), host)
+        self.assertIn(host, server["networks"]["default"]["aliases"])
 
     def test_user_path_failure_reports_failed_stage_and_runs_unit(self):
         with tempfile.TemporaryDirectory() as directory:
