@@ -181,8 +181,9 @@ that same operation, and it never assumes that no effect happened.
 
    The pin is recorded before anything else, and survives retries. B9's
    resolver owns the rule that a failure never switches binary, home or
-   issuer. The `aweb` client refuses an `aw` home, and `aw` refuses an
-   `aweb` home, including one supplied by a flag or an environment variable.
+   issuer. The `aweb` client refuses an `aw` home, including one supplied by
+   a flag or an environment variable. `aw` is frozen and is not changed for
+   this (team rules).
 2. **Check before issuance** (the spec's who, what and where, §14 :636-645):
    - the running executable, the home and the issuer match the pin;
    - the machine identity is live: its registered head is current and valid,
@@ -253,7 +254,7 @@ All of these are existing contract mechanisms (id-certificates.md:640-686).
   refused at step 2.
 - **A binding mismatch** at step 2 or step 5 refuses before the effect it
   guards.
-- **A cross-client home** refuses.
+- **An `aw` home** given to `aweb` refuses.
 - **The frozen path.** Existing OATS roots spawned through `aw`, including
   legacy chainless children, keep their current behaviour. That path is
   untouched.

@@ -203,6 +203,7 @@ async def test_claim_does_not_reuse_pre_rotation_registry_controller(real_stack)
         await sdk.rotate_team_key(
             "local",
             "claim",
+            expected_team_did_key=artifact.signer_did_key,
             new_team_did_key=did_key_from_signing_key(new_controller),
             namespace_controller_signing_key=namespace,
         )

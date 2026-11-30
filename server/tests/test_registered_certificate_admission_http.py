@@ -235,6 +235,7 @@ async def _local_admissions(env, monkeypatch):
                 await writer.rotate_team_key(
                     domain,
                     TEAM_NAME,
+                    expected_team_did_key=env.team_did,
                     new_team_did_key=next_key,
                     namespace_controller_signing_key=env.namespace_sk,
                 )

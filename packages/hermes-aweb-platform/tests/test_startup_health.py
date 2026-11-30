@@ -9,9 +9,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from gateway.config import Platform, PlatformConfig
-from gateway.platform_registry import PlatformEntry, platform_registry
-from gateway.run_adapters import GatewayAdapterLifecycleMixin
+from hermes_output import HermesTestCase, prepare_hermes_home, use_temp_hermes_home
+
+use_temp_hermes_home()
+
+from gateway.config import Platform, PlatformConfig  # noqa: E402
+from gateway.platform_registry import PlatformEntry, platform_registry  # noqa: E402
+from gateway.run_adapters import GatewayAdapterLifecycleMixin  # noqa: E402
 
 spec = importlib.util.spec_from_file_location(
     "startup_adapter", Path(__file__).resolve().parents[1] / "adapter.py"
@@ -34,7 +38,7 @@ async def until(predicate):
             await asyncio.sleep(0.01)
 
 
-class StartupHealthTests(unittest.IsolatedAsyncioTestCase):
+class StartupHealthTests(HermesTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="hermes-startup-unit-")
         self.addCleanup(self.temp.cleanup)
@@ -60,7 +64,10 @@ with (root / "frames").open() as source:
         self.child.chmod(0o700)
         self.env = patch.dict(
             os.environ,
-            {"HERMES_HOME": str(self.root / "profile"), "AWEB_ALLOW_TEAM": "false"},
+            {
+                "HERMES_HOME": str(prepare_hermes_home(self.root / "profile")),
+                "AWEB_ALLOW_TEAM": "false",
+            },
         )
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -102,11 +109,16 @@ with (root / "frames").open() as source:
 
     async def test_silent_stream_times_out_once_and_recovers_in_background(self):
         started = asyncio.get_running_loop().time()
-        with self.assertLogs(adapter_module.logger, "WARNING") as logs:
+        with self.assertLogs(adapter_module.logger, level="WARNING") as logs:
             connected, degraded = await self.connect_snapshot()
         elapsed = asyncio.get_running_loop().time() - started
-        self.assertEqual(len(logs.output), 1)
-        self.assertIn("no connected/heartbeat frame", logs.output[0])
+        self.assertEqual(
+            logs.output,
+            [
+                f"WARNING:{adapter_module.__name__}:Aweb: no connected/heartbeat "
+                "frame within 5.0s; background reconnect continues"
+            ],
+        )
         self.assertTrue(connected)
         self.assertTrue(degraded)
         self.assertGreaterEqual(elapsed, 4.9)
@@ -129,7 +141,15 @@ with (root / "frames").open() as source:
                 '{"type":"error"}',
             ):
                 self.frame(line)
-            connected, degraded = await operation
+            with self.assertLogs(adapter_module.logger, level="WARNING") as logs:
+                connected, degraded = await operation
+            self.assertEqual(
+                logs.output,
+                [
+                    f"WARNING:{adapter_module.__name__}:Aweb: no connected/heartbeat "
+                    "frame within 0.1s; background reconnect continues"
+                ],
+            )
             self.assertTrue(connected)
             self.assertTrue(degraded)
             self.assertFalse(self.adapter._stream_task.done())
@@ -205,11 +225,17 @@ while True:
         )
         self.child.chmod(0o700)
         started = asyncio.get_running_loop().time()
-        with self.assertLogs(adapter_module.logger, "WARNING") as logs:
+        with self.assertLogs(adapter_module.logger, level="WARNING") as logs:
             self.assertFalse(await self.adapter.connect())
         elapsed = asyncio.get_running_loop().time() - started
-        self.assertIn("cannot establish the selected canonical team", logs.output[0])
-        self.assertIn("TimeoutError", "".join(logs.output))
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [
+                "Aweb: cannot establish the selected canonical team; "
+                "refusing strict-mode connect"
+            ],
+        )
+        self.assertIsInstance(logs.records[0].exc_info[1], TimeoutError)
         self.assertEqual(self.adapter.fatal_error_code, "team_unavailable")
         pid = int((self.root / "query-pid").read_text())
         with self.assertRaises(ProcessLookupError):

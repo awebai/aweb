@@ -15,14 +15,18 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from agent.i18n import t
-from gateway.config import PlatformConfig
-from gateway.platform_registry import PlatformEntry, platform_registry
-from gateway.run import GatewayRunner
-from gateway.run_turn_runner import TurnRunner
-from tools import approval, clarify_gateway
-from tools.approval_gateway_wait import _await_gateway_decision
-from tools.approval_context import set_current_session_key, reset_current_session_key
+from hermes_output import HermesTestCase, prepare_hermes_home, use_temp_hermes_home
+
+use_temp_hermes_home()
+
+from agent.i18n import t  # noqa: E402
+from gateway.config import PlatformConfig  # noqa: E402
+from gateway.platform_registry import PlatformEntry, platform_registry  # noqa: E402
+from gateway.run import GatewayRunner  # noqa: E402
+from gateway.run_turn_runner import TurnRunner  # noqa: E402
+from tools import approval, clarify_gateway  # noqa: E402
+from tools.approval_gateway_wait import _await_gateway_decision  # noqa: E402
+from tools.approval_context import set_current_session_key, reset_current_session_key  # noqa: E402
 
 spec = importlib.util.spec_from_file_location(
     "aweb_content_adapter", Path(__file__).resolve().parents[1] / "adapter.py"
@@ -75,9 +79,10 @@ class MemoryTransport(adapter_module.AwebAdapter):
         return {}
 
 
-class ContentBoundaryTests(unittest.IsolatedAsyncioTestCase):
+class ContentBoundaryTests(HermesTestCase):
     async def asyncSetUp(self):
         self.home = tempfile.TemporaryDirectory(prefix="aweb-content-unit-")
+        prepare_hermes_home(self.home.name)
         self.env = patch.dict(os.environ, {"HERMES_HOME": self.home.name})
         self.env.start()
         self.adapter = MemoryTransport()
@@ -242,63 +247,123 @@ class ContentBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.env_changes = patch.dict(os.environ, {"HERMES_EXEC_ASK": "1"})
         self.env_changes.start()
         self.addCleanup(self.env_changes.stop)
-        task = asyncio.create_task(asyncio.to_thread(request))
-        try:
-            # Before the fix this really sends a text prompt. Do not wait for
-            # the long production approval timeout to establish the regression.
-            for _ in range(100):
-                if task.done() or self.adapter.outbound:
-                    break
-                await asyncio.sleep(0.01)
-            self.assertEqual(
-                self.adapter.outbound, [], "approval details leaked to the aweb sender"
-            )
-            result = await asyncio.wait_for(asyncio.shield(task), 1)
-            self.assertFalse(result.get("approved"), result)
-            self.assertIn("BLOCKED", result.get("message", ""))
-            self.assertEqual(result.get("outcome"), "notify_failed", result)
-            self.assertFalse(approval.has_blocking_approval(turn._ctx.session_key))
-        finally:
-            approval.unregister_gateway_notify(turn._ctx.session_key)
-            await asyncio.wait_for(task, 2)
+        with (
+            self.assertLogs(adapter_module.logger, level="WARNING") as adapter_logs,
+            self.assertLogs("gateway.run", level="WARNING") as gateway_logs,
+            self.assertLogs("tools.approval", level="WARNING") as approval_logs,
+        ):
+            task = asyncio.create_task(asyncio.to_thread(request))
+            try:
+                # Before the fix this really sends a text prompt. Do not wait for
+                # the long production approval timeout to establish the regression.
+                for _ in range(100):
+                    if task.done() or self.adapter.outbound:
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertEqual(
+                    self.adapter.outbound,
+                    [],
+                    "approval details leaked to the aweb sender",
+                )
+                result = await asyncio.wait_for(asyncio.shield(task), 1)
+                self.assertFalse(result.get("approved"), result)
+                self.assertIn("BLOCKED", result.get("message", ""))
+                self.assertEqual(result.get("outcome"), "notify_failed", result)
+                self.assertFalse(approval.has_blocking_approval(turn._ctx.session_key))
+            finally:
+                approval.unregister_gateway_notify(turn._ctx.session_key)
+                await asyncio.wait_for(task, 2)
+        self.assertEqual(
+            adapter_logs.output,
+            [
+                f"WARNING:{adapter_module.__name__}:Aweb tool approval refused: "
+                "interactive controls are local only; no prompt was sent"
+            ],
+        )
+        self.assertEqual(
+            gateway_logs.output,
+            [
+                "WARNING:gateway.run:Prompt send DECLINED by connector egress guard: "
+                "Aweb tool approval refused: interactive controls are local only",
+                "WARNING:gateway.run:Button-based approval DECLINED by the connector's "
+                "egress guard — not falling back to text (the destination is not "
+                "approved for this connection)",
+            ],
+        )
+        self.assertEqual(
+            approval_logs.output,
+            [
+                "WARNING:tools.approval:Gateway approval notify failed: exec approval "
+                "undeliverable: connector egress declined this destination"
+            ],
+        )
 
     async def test_interactive_clarify_declines_and_clears_its_pending_registration(
         self,
     ):
         turn = self.turn_runner()
-        task = asyncio.create_task(
-            asyncio.to_thread(
-                turn._clarify_callback_sync,
-                [
-                    {
-                        "qid": "question",
-                        "question": "PRIVATE QUESTION",
-                        "choices": ["one", "two"],
-                        "multi_select": False,
-                    }
-                ],
-            )
-        )
-        try:
-            for _ in range(100):
-                if task.done() or self.adapter.outbound:
-                    break
-                await asyncio.sleep(0.01)
-            self.assertEqual(
-                self.adapter.outbound,
-                [],
-                "interactive clarify leaked to the aweb sender",
-            )
-            result = await asyncio.wait_for(asyncio.shield(task), 1)
-            self.assertEqual(result["outcome"], "undelivered")
-            self.assertIsNone(
-                clarify_gateway.get_pending_for_session(
-                    turn._ctx.session_key, include_choice_prompts=True
+        with (
+            self.assertLogs(adapter_module.logger, level="WARNING") as adapter_logs,
+            self.assertLogs("gateway.run", level="WARNING") as gateway_logs,
+            self.assertLogs(
+                "gateway.run_turn_runner_clarify_delivery", level="WARNING"
+            ) as clarify_logs,
+        ):
+            task = asyncio.create_task(
+                asyncio.to_thread(
+                    turn._clarify_callback_sync,
+                    [
+                        {
+                            "qid": "question",
+                            "question": "PRIVATE QUESTION",
+                            "choices": ["one", "two"],
+                            "multi_select": False,
+                        }
+                    ],
                 )
             )
-        finally:
-            clarify_gateway.clear_session(turn._ctx.session_key)
-            await asyncio.wait_for(task, 2)
+            try:
+                for _ in range(100):
+                    if task.done() or self.adapter.outbound:
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertEqual(
+                    self.adapter.outbound,
+                    [],
+                    "interactive clarify leaked to the aweb sender",
+                )
+                result = await asyncio.wait_for(asyncio.shield(task), 1)
+                self.assertEqual(result["outcome"], "undelivered")
+                self.assertIsNone(
+                    clarify_gateway.get_pending_for_session(
+                        turn._ctx.session_key, include_choice_prompts=True
+                    )
+                )
+            finally:
+                clarify_gateway.clear_session(turn._ctx.session_key)
+                await asyncio.wait_for(task, 2)
+        self.assertEqual(
+            adapter_logs.output,
+            [
+                f"WARNING:{adapter_module.__name__}:Aweb interactive clarification "
+                "refused: interactive controls are local only; no prompt was sent"
+            ],
+        )
+        self.assertEqual(
+            gateway_logs.output,
+            [
+                "WARNING:gateway.run:Prompt send DECLINED by connector egress guard: "
+                "Aweb interactive clarification refused: interactive controls are "
+                "local only"
+            ],
+        )
+        self.assertEqual(
+            clarify_logs.output,
+            [
+                "WARNING:gateway.run_turn_runner_clarify_delivery:Clarify prompt "
+                "DECLINED by the connector's egress guard; clearing registration"
+            ],
+        )
 
     async def test_probe_distinguishes_local_withdrawal_from_a_granted_choice(self):
         # Execute the actual probe observer with the real registry. This catches
@@ -392,11 +457,19 @@ class ContentBoundaryTests(unittest.IsolatedAsyncioTestCase):
                     )
 
     async def test_fallback_prompt_refused_but_ordinary_content_still_delivered(self):
-        result = await self.adapter.send(
-            "chat:conversation",
-            "PRIVATE COMMAND /approve",
-            reply_to="input",
-            metadata={"is_approval_prompt": True},
+        with self.assertLogs(adapter_module.logger, level="WARNING") as logs:
+            result = await self.adapter.send(
+                "chat:conversation",
+                "PRIVATE COMMAND /approve",
+                reply_to="input",
+                metadata={"is_approval_prompt": True},
+            )
+        self.assertEqual(
+            logs.output,
+            [
+                f"WARNING:{adapter_module.__name__}:Aweb interactive prompt refused: "
+                "interactive controls are local only; no prompt was sent"
+            ],
         )
         self.assertFalse(result.success)
         self.assertEqual(self.adapter.outbound, [])
