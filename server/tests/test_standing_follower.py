@@ -16,6 +16,7 @@ import httpx
 import pytest
 from awid.did import did_key_from_signing_key, generate_keypair
 from awid.dns_verify import DomainAuthority
+from awid.registry import RegistryClient
 from awid.signing import canonical_json_bytes
 from awid_service.deps import get_domain_verifier
 from awid_service.standing_feed import StandingSigner
@@ -27,6 +28,7 @@ from test_messages_http import _encode_certificate, _make_certificate, _make_key
 
 from aweb.member_standing import (
     FeedFollower,
+    RegistryFeedReader,
     StandingRefusal,
     StandingRefusalReason,
     verify_statement,
@@ -137,17 +139,30 @@ async def _team(env, writer, origin):
     return Registry(env, writer, name)
 
 
-def _feed_client(env, reads: list[str]) -> httpx.AsyncClient:
-    async def record(request):
-        reads.append(
+class _RecordingTransport(httpx.ASGITransport):
+    """The real registry app, recording each request path for the test."""
+
+    def __init__(self, app, reads: list[str], on_response=None) -> None:
+        super().__init__(app=app)
+        self._reads = reads
+        self._on_response = on_response
+
+    async def handle_async_request(self, request):
+        self._reads.append(
             request.url.path
             + ("?" + request.url.query.decode() if request.url.query else "")
         )
+        response = await super().handle_async_request(request)
+        if self._on_response is not None:
+            await self._on_response(request)
+        return response
 
-    return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=env.registry_app),
-        base_url=ISSUER,
-        event_hooks={"request": [record]},
+
+def _feed_client(env, reads: list[str], on_response=None) -> RegistryClient:
+    """A real registry client reading the feed from the real registry app."""
+    return RegistryClient(
+        registry_url=ISSUER,
+        transport=_RecordingTransport(env.registry_app, reads, on_response),
     )
 
 
@@ -164,7 +179,11 @@ async def test_follower_anchors_on_a_statement_and_applies_a_real_removal(
         certificate_id, member, handle = await registry.member()
         reads: list[str] = []
         async with aclosing(_feed_client(env, reads)) as http:
-            follower = FeedFollower(issuer=ISSUER, http=http, clock=_qualified_now)
+            follower = FeedFollower(
+                issuer=ISSUER,
+                reader=RegistryFeedReader(http, ISSUER),
+                clock=_qualified_now,
+            )
             await follower.sync_once()
             assert [
                 read for read in reads if read.startswith("/v1/revocation-feed")
@@ -219,7 +238,10 @@ async def test_follower_rekeys_keeping_its_prefix_and_refuses_old_receipts(
         reads: list[str] = []
         async with aclosing(_feed_client(env, reads)) as http:
             follower = FeedFollower(
-                issuer=ISSUER, http=http, clock=_qualified_now, key_retry=timedelta(0)
+                issuer=ISSUER,
+                reader=RegistryFeedReader(http, ISSUER),
+                clock=_qualified_now,
+                key_retry=timedelta(0),
             )
             await follower.sync_once()
             old_key, old_generation = follower.view.key_generation()
@@ -273,7 +295,10 @@ async def test_a_cold_follower_learns_a_new_key_when_a_request_signals_it(
     reads: list[str] = []
     async with aclosing(_feed_client(env, reads)) as http:
         follower = FeedFollower(
-            issuer=ISSUER, http=http, clock=_qualified_now, key_retry=timedelta(0)
+            issuer=ISSUER,
+            reader=RegistryFeedReader(http, ISSUER),
+            clock=_qualified_now,
+            key_retry=timedelta(0),
         )
         await follower.sync_once()
         old_key = follower.registry_key
@@ -299,7 +324,10 @@ async def test_a_pinned_key_is_not_replaced_by_the_registry(privacy_app, signer_
     reads: list[str] = []
     async with aclosing(_feed_client(env, reads)) as http:
         follower = FeedFollower(
-            issuer=ISSUER, http=http, clock=_qualified_now, pinned_key=pinned
+            issuer=ISSUER,
+            reader=RegistryFeedReader(http, ISSUER),
+            clock=_qualified_now,
+            pinned_key=pinned,
         )
         await follower.sync_once()
         assert follower.registry_key == pinned
@@ -337,7 +365,10 @@ async def test_a_key_refresh_signalled_in_cooldown_runs_once_the_cooldown_ends(
     ticks = [1_000.0]
     async with aclosing(_feed_client(env, reads)) as http:
         follower = FeedFollower(
-            issuer=ISSUER, http=http, clock=_qualified_now, monotonic=lambda: ticks[0]
+            issuer=ISSUER,
+            reader=RegistryFeedReader(http, ISSUER),
+            clock=_qualified_now,
+            monotonic=lambda: ticks[0],
         )
         await follower.sync_once()
         new_seed, _ = generate_keypair()
@@ -355,7 +386,7 @@ async def test_a_key_refresh_signalled_in_cooldown_runs_once_the_cooldown_ends(
 
         pinned = FeedFollower(
             issuer=ISSUER,
-            http=http,
+            reader=RegistryFeedReader(http, ISSUER),
             clock=_qualified_now,
             pinned_key=bytes(SigningKey(signer_seed).verify_key),
             monotonic=lambda: ticks[0],
@@ -379,21 +410,21 @@ async def test_a_refresh_signalled_during_a_key_read_is_kept_for_the_next_read(
     seeds = [generate_keypair()[0], generate_keypair()[0]]
     holder: dict = {}
 
-    async def during_key_read(response):
-        if response.request.url.path == "/v1/registry/signing-key" and holder.get(
-            "arm"
-        ):
+    async def during_key_read(request):
+        if request.url.path == "/v1/registry/signing-key" and holder.get("arm"):
             holder["arm"] = False
             env.registry_app.state.standing_signer = StandingSigner(
                 ISSUER, seeds[1], did_key_from_signing_key(seeds[1])
             )
             holder["follower"].request_key_refresh()
 
-    client = _feed_client(env, reads)
-    client.event_hooks["response"] = [during_key_read]
+    client = _feed_client(env, reads, on_response=during_key_read)
     async with aclosing(client) as http:
         follower = FeedFollower(
-            issuer=ISSUER, http=http, clock=_qualified_now, monotonic=lambda: ticks[0]
+            issuer=ISSUER,
+            reader=RegistryFeedReader(http, ISSUER),
+            clock=_qualified_now,
+            monotonic=lambda: ticks[0],
         )
         holder["follower"] = follower
         await follower.sync_once()

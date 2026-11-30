@@ -215,20 +215,18 @@ async def test_agent_heartbeat_preserves_workspace_metadata(privacy_app):
             "workspace_id": str(env.actors["alice"].workspace),
             "alias": "alice",
             "human_name": "Workspace owner",
-            "role": "builder",
         },
     )
     assert metadata.status_code == 200, metadata.text
     before = await env.redis.hgetall(f"presence:{env.actors['alice'].workspace}")
     assert before["human_name"] == "Workspace owner"
     assert before["program"] == "aw"
-    assert before["role"] == "builder"
     heartbeat = await request_as(
         env, alias="alice", method="POST", path="/v1/agents/heartbeat"
     )
     assert heartbeat.status_code == 200, heartbeat.text
     after = await env.redis.hgetall(f"presence:{env.actors['alice'].workspace}")
-    for field in ("human_name", "program", "role", "repo_id", "current_branch"):
+    for field in ("human_name", "program", "repo_id", "current_branch"):
         assert after.get(field) == before.get(field), field
     assert after["last_seen"] >= before["last_seen"]
 

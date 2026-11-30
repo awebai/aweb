@@ -222,7 +222,7 @@ async def start_native_resources(
             )
             cleanup.push_async_callback(resources.federation_authority.aclose)
             api_app.state.federation_authority = resources.federation_authority
-            standing_feeds = build_standing_feeds()
+            standing_feeds = build_standing_feeds(registry_client)
             cleanup.push_async_callback(standing_feeds.aclose)
             api_app.state.standing_feeds = standing_feeds
             resources._stage = ResourceStartupStage.WAKES

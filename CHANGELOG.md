@@ -27,6 +27,18 @@
   gone.
   Released clients ignore event types they do not know, so a server that sent
   one would not break them.
+- The server drops team roles.
+  - Gone: the `/v1/roles` routes and the dashboard's
+    `/v1/teams/{team_id}/roles/active`. Each former route answers 404.
+  - `POST /v1/connect`, `POST /v1/workspaces/heartbeat`,
+    `PATCH /v1/workspaces/{workspace_id}` and `PATCH /v1/agents/me` no longer
+    take a role, and the agent, workspace, status and dashboard views no longer
+    return one. `PATCH /v1/agents/me` refuses a `role` field, since it refuses
+    unknown fields.
+  - Migration 066 drops `team_roles` and the `role` column of `agents` and
+    `workspaces`.
+  - aw is unchanged: it talks to the frozen service. `roles` and `role-name`
+    stay reserved app ids, since released aw carries those commands.
 - The server drops shared team instructions.
   - Gone: the `/v1/instructions` routes, the dashboard's
     `/v1/teams/{team_id}/instructions/active`, the `instructions_show` and
@@ -35,13 +47,9 @@
   - Migration 065 drops `team_instructions` and the instructions it holds.
     Export a team's current text before deploying it.
   - aw is unchanged: it talks to the frozen service, which keeps them.
-- The server's MCP `roles_show` and `roles_list` tools are removed, and the
-  resource packs drop their role playbooks. The server's `/v1/roles` routes
-  and its workspace role fields stay for the hosted service. aw is unchanged.
-
 - The server drops `DELETE /v1/events/subscriptions/{subscription_id}`, which
-  no client called. Team service registration now names
-  `aw workspace connect` as its next step.
+  no client called. Team service registration names `aw workspace connect` as
+  its next step.
 
 - Live agent activity is removed: the activity publishers in the Claude
   channel, pi and channel-core, `POST /v1/agents/me/activity`, the chat
@@ -51,7 +59,7 @@
   channels, pi and `aw` treat the missing route as absent and stop
   publishing quietly.
 
-- Agent status publishing is removed from the server: the routes
+- Agent status publishing is removed: the server routes
   `PUT /v1/agents/{alias}/status`, `GET|PUT|DELETE /v1/agents/me/status-host`
   and `PUT /v1/agents/{alias}/status-host`, the `agent.status` hook event and
   team stream event, and the `health` field of the dashboard agent routes with

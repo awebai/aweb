@@ -89,8 +89,7 @@ is not namespace authority.
 
 ### Team
 
-A **team** is a coordination boundary: tasks, roles, locks, instructions,
-workspace status, and same-team member lookup are team-scoped. A team belongs to
+A **team** is a coordination boundary: tasks, locks, workspace status, and same-team member lookup are team-scoped. A team belongs to
 a namespace and is identified as `team:domain`.
 
 Team membership is proven by a team certificate signed by the team controller.

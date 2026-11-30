@@ -40,7 +40,7 @@ async def _standing_setup(env, monkeypatch):
     registry = Registry(issuer=row["standing_issuer"])
     feeds = StandingFeeds(clock=_now)
     follower = FeedFollower(
-        issuer=registry.issuer, http=None, clock=_now, pinned_key=registry.verify_key
+        issuer=registry.issuer, reader=None, clock=_now, pinned_key=registry.verify_key
     )
     observed = _now().replace(microsecond=0)
     follower.view.apply(registry.range(0, observed=observed), now=_now())
@@ -386,7 +386,7 @@ async def test_a_global_member_is_admitted_on_its_connect_snapshot_with_no_regis
     registry = Registry(issuer=row["standing_issuer"])
     feeds = StandingFeeds(clock=_now)
     follower = FeedFollower(
-        issuer=registry.issuer, http=None, clock=_now, pinned_key=registry.verify_key
+        issuer=registry.issuer, reader=None, clock=_now, pinned_key=registry.verify_key
     )
     observed = _now().replace(microsecond=0)
     follower.view.apply(registry.range(0, observed=observed), now=_now())
@@ -436,7 +436,7 @@ async def test_a_room_stream_ends_at_delivery_once_the_deny_applies(
     registry = Registry(issuer=issuer)
     feeds = StandingFeeds(clock=_now)
     follower = FeedFollower(
-        issuer=registry.issuer, http=None, clock=_now, pinned_key=registry.verify_key
+        issuer=registry.issuer, reader=None, clock=_now, pinned_key=registry.verify_key
     )
     observed = _now().replace(microsecond=0)
     follower.view.apply(registry.range(0, observed=observed), now=_now())

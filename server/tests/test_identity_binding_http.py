@@ -1354,7 +1354,6 @@ async def test_public_connect_requires_matching_fresh_observation(
                 hostname="hosted",
                 workspace_path="/hosted",
                 repo_origin="",
-                role="agent",
                 human_name="",
                 agent_type="agent",
             )

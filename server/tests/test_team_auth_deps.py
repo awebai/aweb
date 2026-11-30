@@ -238,7 +238,6 @@ class TestResolveTeamIdentity:
                 hostname="Mac.local",
                 workspace_path="/project",
                 repo_origin="",
-                role="developer",
                 human_name="",
                 agent_type="agent",
             )
