@@ -64,6 +64,9 @@ func run() int {
 	})
 
 	root.AddCommand(newWhoCmd())
+	id := &cobra.Command{Use: "id", Short: "Identity and team membership of the selected home"}
+	id.AddCommand(newIDTeamCommand())
+	root.AddCommand(id)
 	root.AddCommand(newWakeCommand())
 
 	if err := root.Execute(); err != nil {

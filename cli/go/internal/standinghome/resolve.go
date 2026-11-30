@@ -45,6 +45,7 @@ var entries = map[string]bool{
 	"workspace.yaml":            true,
 	"teams.yaml":                true,
 	"team-certs":                true,
+	TeamKeysDir:                 true,
 	"encryption.yaml":           true,
 	"encryption-keys":           true,
 	"id-chain.json":             true,

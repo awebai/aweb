@@ -1,0 +1,233 @@
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/awconfig"
+	"github.com/awebai/aw/awid"
+	"github.com/awebai/aw/internal/standinghome"
+)
+
+// teamWorld is a real AWID with one registered namespace and one private
+// team, whose key this test holds.
+type teamWorld struct {
+	stack        realStack
+	registry     *awid.RegistryClient
+	domain, team string
+	teamID       string
+	teamKey      ed25519.PrivateKey
+}
+
+func newTeamWorld(t *testing.T, ctx context.Context) *teamWorld {
+	t.Helper()
+	domain := freshDomain(t)
+	namespaceKey := newKey(t)
+	stack := startRealStack(t, ctx, domain, didOf(namespaceKey), "")
+	registry := awid.NewAWIDRegistryClient(nil, stack.TXTResolver())
+	if err := registry.Resolver.TrustRegistryOrigin(stack.RegistryURL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.RegisterNamespaceAt(ctx, stack.RegistryURL, domain, didOf(namespaceKey), namespaceKey); err != nil {
+		t.Fatalf("register the namespace: %v", err)
+	}
+	teamKey := newKey(t)
+	if _, err := registry.CreateTeam(ctx, stack.RegistryURL, domain, "crew", "Crew", didOf(teamKey), namespaceKey); err != nil {
+		t.Fatalf("create the team: %v", err)
+	}
+	return &teamWorld{stack: stack, registry: registry, domain: domain, team: "crew", teamID: awid.BuildTeamID(domain, "crew"), teamKey: teamKey}
+}
+
+// admit signs and registers a local member certificate for key.
+func (w *teamWorld) admit(t *testing.T, ctx context.Context, alias string, key ed25519.PrivateKey) *awid.TeamCertificate {
+	t.Helper()
+	cert, err := awid.SignTeamCertificate(w.teamKey, awid.TeamCertificateFields{
+		Team: w.teamID, MemberDIDKey: didOf(key), Alias: alias, IdentityScope: awid.IdentityModeLocal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.registry.RegisterCertificate(ctx, w.stack.RegistryURL, w.domain, w.team, cert, w.teamKey); err != nil {
+		t.Fatalf("register %s's certificate: %v", alias, err)
+	}
+	return cert
+}
+
+// memberHome is a standing home for key pinned to registry, holding cert as
+// its one membership, in aw's formats.
+func memberHome(t *testing.T, registry, teamID, alias string, key ed25519.PrivateKey, cert *awid.TeamCertificate) string {
+	t.Helper()
+	root := filepath.Join(canonicalDir(t), "seat")
+	if err := standinghome.WriteMarker(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := awid.SaveSigningKey(filepath.Join(root, "signing.key"), key); err != nil {
+		t.Fatal(err)
+	}
+	writeIdentity(t, root, awconfig.WorktreeIdentity{DID: didOf(key), RegistryURL: registry})
+	if cert == nil {
+		return root
+	}
+	certPath, err := awconfig.SaveTeamCertificateForTeamToIdentityHome(root, teamID, cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := &awconfig.TeamState{ActiveTeam: teamID, Memberships: []awconfig.TeamMembership{{
+		TeamID: teamID, Alias: alias, CertPath: certPath, RegistryURL: registry,
+		JoinedAt: "2026-11-30T00:00:00Z",
+	}}}
+	if err := awconfig.SaveTeamStateToIdentityHome(root, state); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+type teamListAnswer struct {
+	ActiveTeam  string `json:"active_team"`
+	Memberships []struct {
+		TeamID        string `json:"team_id"`
+		Alias         string `json:"alias"`
+		Active        bool   `json:"active"`
+		RegistryURL   string `json:"registry_url"`
+		AwebURL       string `json:"aweb_url"`
+		CertificateID string `json:"certificate_id"`
+		WorkspaceID   string `json:"workspace_id"`
+		IdentityScope string `json:"identity_scope"`
+	} `json:"memberships"`
+}
+
+// id team list answers from the home's recorded team state and certificates,
+// with no request.
+func TestIDTeamListReadsTheHomeWithoutNetwork(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	server, requests := countingServer(t)
+	key := newKey(t)
+	teamKey := newKey(t)
+	teamID := awid.BuildTeamID("list.example", "crew")
+	cert, err := awid.SignTeamCertificate(teamKey, awid.TeamCertificateFields{
+		Team: teamID, MemberDIDKey: didOf(key), Alias: "seat", IdentityScope: awid.IdentityModeLocal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := memberHome(t, server.URL, teamID, "seat", key, cert)
+	bin := buildAweb(t, ctx)
+
+	run := runAweb(t, ctx, bin, canonicalDir(t), server.URL, nil, "--identity-home", home, "id", "team", "list", "--json")
+	if run.exit != 0 {
+		t.Fatalf("id team list exit %d\nstdout: %s\nstderr: %s", run.exit, run.stdout, run.stderr)
+	}
+	var answer teamListAnswer
+	if err := json.Unmarshal(run.stdout, &answer); err != nil {
+		t.Fatalf("decode %q: %v", run.stdout, err)
+	}
+	if answer.ActiveTeam != teamID || len(answer.Memberships) != 1 {
+		t.Fatalf("list %+v, want the one membership in %s", answer, teamID)
+	}
+	got := answer.Memberships[0]
+	if got.TeamID != teamID || got.Alias != "seat" || !got.Active || got.CertificateID != cert.CertificateID || got.IdentityScope != awid.IdentityModeLocal {
+		t.Fatalf("membership %+v, want seat in %s with certificate %s", got, teamID, cert.CertificateID)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("id team list made %d requests, want none", n)
+	}
+}
+
+func aliases(answer teamMembersOutput) []string {
+	var out []string
+	for _, member := range answer.Members {
+		out = append(out, member.Alias)
+	}
+	return out
+}
+
+// A member reads its private team's certificate roster from its pinned
+// registry, signing the read with its own key. A revoked certificate is left
+// out.
+func TestIDTeamMembersReadsThePrivateTeamFromThePinnedRegistry(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newTeamWorld(t, ctx)
+	seatKey := newKey(t)
+	seat := world.admit(t, ctx, "seat", seatKey)
+	world.admit(t, ctx, "peer", newKey(t))
+	gone := world.admit(t, ctx, "gone", newKey(t))
+	if err := world.registry.RevokeCertificate(ctx, world.stack.RegistryURL, world.domain, world.team, gone.CertificateID, world.teamKey); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	home := memberHome(t, world.stack.RegistryURL, world.teamID, "seat", seatKey, seat)
+
+	answer, err := executeTeamMembers(ctx, resolvedHome(t, home), world.teamID, "", false, world.stack.TXTResolver())
+	if err != nil {
+		t.Fatalf("members: %v", err)
+	}
+	if answer.TeamID != world.teamID || strings.Join(aliases(answer), ",") != "peer,seat" {
+		t.Fatalf("members %+v, want peer and seat of %s", answer, world.teamID)
+	}
+	for _, member := range answer.Members {
+		if member.TeamID != world.teamID || member.CertificateID == "" || member.MemberDIDKey == "" || member.IssuedAt == "" || member.RevokedAt != "" {
+			t.Fatalf("member %+v lacks a contract field or is revoked", member)
+		}
+	}
+}
+
+// A home that is not a member but holds the team key, in aw's format at
+// team-keys/<domain>/<team>.key, reads the private team as its controller.
+// Without that key the registry refuses the read.
+func TestIDTeamMembersReadsAsTheControllerWithTheHomesTeamKey(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newTeamWorld(t, ctx)
+	world.admit(t, ctx, "seat", newKey(t))
+	home := memberHome(t, world.stack.RegistryURL, world.teamID, "", newKey(t), nil)
+	read := func() (teamMembersOutput, error) {
+		return executeTeamMembers(ctx, resolvedHome(t, home), world.teamID, "", false, world.stack.TXTResolver())
+	}
+
+	if refused, err := read(); err == nil || !strings.Contains(err.Error(), "private") {
+		t.Fatalf("a home with no credential for the team read it: %+v, %v", refused, err)
+	}
+
+	keyPath := filepath.Join(home, "team-keys", world.domain, world.team+".key")
+	if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := awid.SaveSigningKey(keyPath, world.teamKey); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := read()
+	if err != nil {
+		t.Fatalf("members as the controller: %v", err)
+	}
+	if strings.Join(aliases(answer), ",") != "seat" {
+		t.Fatalf("members %+v, want seat", answer)
+	}
+}
+
+// --registry must name the home's pinned registry; any other origin is
+// refused before a request.
+func TestIDTeamMembersRefusesARegistryOtherThanThePin(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	pinned, _ := countingServer(t)
+	other, requests := countingServer(t)
+	key := newKey(t)
+	home := memberHome(t, pinned.URL, "", "", key, nil)
+	bin := buildAweb(t, ctx)
+
+	run := runAweb(t, ctx, bin, canonicalDir(t), other.URL, nil,
+		"--identity-home", home, "id", "team", "members", "--team-id", awid.BuildTeamID("pin.example", "crew"), "--registry", other.URL, "--json")
+	if run.exit == 0 || !strings.Contains(string(run.stdout)+string(run.stderr), "pinned registry") {
+		t.Fatalf("exit %d\nstdout: %s\nstderr: %s, want a pinned-registry refusal", run.exit, run.stdout, run.stderr)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("the refused read made %d requests to the other registry", n)
+	}
+}
