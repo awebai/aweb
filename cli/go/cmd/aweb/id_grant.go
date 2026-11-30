@@ -190,27 +190,7 @@ func runGrantRevoke(cmd *cobra.Command, rawGrantID, expectSubject string) error 
 		return refused(failed(err))
 	}
 
-	ctx := cmd.Context()
-	var reply grantRevocation
-	sendErr := client.Post(ctx, "/v1/identity-grants/"+url.PathEscape(grantID)+"/revoke", nil, &reply)
-	replied := &reply
-	if sendErr != nil {
-		replied = nil
-	}
-	kind, revokedAt := classifyGrantRevocation(grantID, replied, sendErr)
-	if kind == revocationAmbiguous {
-		// An exact read-back of the same grant from the same service, team
-		// and resident is the only evidence that settles a lost or unusable
-		// reply.
-		listed, readErr := client.ListIdentityGrants(ctx)
-		var grants []aweb.IdentityGrantView
-		if listed != nil {
-			grants = listed.Grants
-		}
-		if at, confirmed := confirmRevocationByReadBack(grantID, release.TeamID, grants, readErr); confirmed {
-			kind, revokedAt = revocationConfirmed, at
-		}
-	}
+	kind, revokedAt, sendErr := requestGrantRevocation(cmd.Context(), client, grantID, release.TeamID)
 	switch kind {
 	case revocationConfirmed:
 		release.Outcome = releaseConfirmed
@@ -273,6 +253,32 @@ const (
 	revocationNotSent
 	revocationAmbiguous
 )
+
+// requestGrantRevocation sends one grant's revoke and classifies the
+// answer. A lost or unusable reply is settled only by an exact read-back of
+// the same grant from the same service, team and resident. It is the one
+// revoke request, shared by revoke and by a mint whose app-tool snapshot
+// could not be written.
+func requestGrantRevocation(ctx context.Context, client *aweb.Client, grantID, teamID string) (revocationAttemptKind, string, error) {
+	var reply grantRevocation
+	sendErr := client.Post(ctx, "/v1/identity-grants/"+url.PathEscape(grantID)+"/revoke", nil, &reply)
+	replied := &reply
+	if sendErr != nil {
+		replied = nil
+	}
+	kind, revokedAt := classifyGrantRevocation(grantID, replied, sendErr)
+	if kind == revocationAmbiguous {
+		listed, readErr := client.ListIdentityGrants(ctx)
+		var grants []aweb.IdentityGrantView
+		if listed != nil {
+			grants = listed.Grants
+		}
+		if at, confirmed := confirmRevocationByReadBack(grantID, teamID, grants, readErr); confirmed {
+			kind, revokedAt = revocationConfirmed, at
+		}
+	}
+	return kind, revokedAt, sendErr
+}
 
 // classifyGrantRevocation says what one revoke request established. Only the
 // route's exact reply confirms; a definitive refusal or a connection that was
