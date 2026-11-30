@@ -121,7 +121,11 @@ func defaultKnownAgentsPath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".config", "aweb-standing", "known_agents.yaml"), nil
+	return defaultKnownAgentsPathUnder(home)
+}
+
+func defaultKnownAgentsPathUnder(userHome string) (string, error) {
+	return filepath.Join(userHome, ".config", "aweb-standing", "known_agents.yaml"), nil
 }
 
 // readAllBounded reads at most max bytes, refusing a longer input.

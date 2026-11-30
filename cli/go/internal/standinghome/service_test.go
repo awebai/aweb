@@ -61,9 +61,24 @@ func TestLoadServiceReturnsTheBoundBaseAndRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Service{Base: pilotBase, Audience: "https://pilot.example", Registry: pilotRegistry}
+	want := Service{Base: pilotBase, Audience: "https://pilot.example", Registry: pilotRegistry,
+		Team: pilotTeam, RecordedIdentityRegistry: pilotRegistry, RecordedTeamRegistry: pilotRegistry}
 	if service != want {
 		t.Fatalf("service %+v, want %+v", service, want)
+	}
+}
+
+// The checked values are returned as recorded, so a caller passes on what
+// passed the check, not what it reads again: an identity spelling the
+// registry differently, and an active team selected by an empty request.
+func TestLoadServiceReturnsTheCheckedValuesAsRecorded(t *testing.T) {
+	home := boundHome(t, pilotBase, "HTTPS://API.AWDID.ORG", pilotBase, pilotRegistry)
+	service, err := LoadService(home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if service.Team != pilotTeam || service.RecordedIdentityRegistry != "HTTPS://API.AWDID.ORG" || service.RecordedTeamRegistry != pilotRegistry {
+		t.Fatalf("checked values %+v", service)
 	}
 }
 
@@ -260,15 +275,11 @@ func TestLoadServiceRefusesAHomeChangedWhileRead(t *testing.T) {
 	}
 }
 
-// While an update holds the credential lock, the binding is not read: the
-// reader waits for it, and refuses once the wait runs out.
+// While a writer holds the home's lock, the binding is not read: the reader
+// waits for it, and refuses once the wait runs out.
 func TestLoadServiceDoesNotReadDuringAnUpdate(t *testing.T) {
 	home := boundHome(t, pilotBase, pilotRegistry, pilotBase, pilotRegistry)
-	lockPath := filepath.Join(home.Root, "credential-update.lock")
-	if err := os.WriteFile(lockPath, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	update, err := awconfig.TryLockExistingExclusive(lockPath)
+	update, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, MarkerFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,6 +290,33 @@ func TestLoadServiceDoesNotReadDuringAnUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := LoadService(home, pilotTeam); err != nil {
-		t.Fatalf("LoadService once the update released its lock: %v", err)
+		t.Fatalf("LoadService once the writer released its lock: %v", err)
+	}
+}
+
+// Reading a binding writes nothing: a home that has never published a
+// credential generation reads, and holds the same files afterwards.
+func TestLoadServiceLeavesTheHomeUnchanged(t *testing.T) {
+	home := boundHome(t, pilotBase, pilotRegistry, pilotBase, pilotRegistry)
+	before, err := os.ReadDir(home.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadService(home, pilotTeam); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadDir(home.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := func(entries []os.DirEntry) string {
+		var out []string
+		for _, entry := range entries {
+			out = append(out, entry.Name())
+		}
+		return strings.Join(out, ",")
+	}
+	if names(before) != names(after) {
+		t.Fatalf("reading the binding changed the home: %s -> %s", names(before), names(after))
 	}
 }

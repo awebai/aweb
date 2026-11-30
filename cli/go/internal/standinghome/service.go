@@ -23,6 +23,18 @@ type Service struct {
 	Base     string
 	Audience string
 	Registry string
+	// Team is the team the binding was checked for. RecordedIdentityRegistry
+	// and RecordedTeamRegistry are identity.yaml's and that team membership's
+	// registry_url as recorded ("" when none is): spellings that passed
+	// canonicalization, so they carry no credentials, but they may differ
+	// from Registry by case or a trailing dot. Equivalence is
+	// awid.SameRegistryOrigin; a caller that hands the binding on passes
+	// these exact values, so a change to the files can be detected, rather
+	// than reading the files again. The stored aweb_url and the membership's
+	// service are Base exactly.
+	Team                     string
+	RecordedIdentityRegistry string
+	RecordedTeamRegistry     string
 }
 
 // LoadService reads, for a request of team (the active team when empty), a
@@ -45,12 +57,14 @@ func LoadService(home Home, team string) (Service, error) {
 	}
 	// The binding is read as aw's credential reader reads a home
 	// (cli/go/cmd/aw/custody.go:413-433 at 8a93651be7): under the shared side
-	// of the credential lock, so no update runs meanwhile, with one capture
-	// of the credential inputs before the files are loaded and one after. An
-	// update that has not completed is never read as a binding, the command
-	// that began it completes it, and a home changed while it was read is
-	// refused.
-	lock, err := lockCredentialsShared(home)
+	// of a lock that every writer of the binding holds exclusively, here the
+	// standing home's own lock on standing-home.json (docs/design/aweb-cli.md
+	// §3.1), which a reader takes without creating any file. One capture of
+	// the credential inputs is taken before the files are loaded and one
+	// after, and they must agree: an update that has not completed is never
+	// read as a binding, the command that began it completes it, and a home
+	// changed while it was read is refused.
+	lock, err := lockHomeShared(home)
 	if err != nil {
 		return Service{}, err
 	}
@@ -97,6 +111,11 @@ func LoadService(home Home, team string) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
+	// The registry spellings as recorded, read in this same locked reading.
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
+	if err != nil {
+		return Service{}, fmt.Errorf("read the identity of %s: %w", filepath.ToSlash(home.Root), err)
+	}
 	if afterServiceRead != nil {
 		afterServiceRead()
 	}
@@ -107,20 +126,22 @@ func LoadService(home Home, team string) (Service, error) {
 	if after.State.Current != before.State.Current {
 		return Service{}, fmt.Errorf("the service binding of %s changed while it was read; run the command again", filepath.ToSlash(home.Root))
 	}
-	return Service{Base: base, Audience: audience, Registry: registry}, nil
+	return Service{Base: base, Audience: audience, Registry: registry,
+		Team: team, RecordedIdentityRegistry: identity.RegistryURL, RecordedTeamRegistry: selected.RegistryURL}, nil
 }
 
 // credentialCaptureWait is aw's custodyCaptureWait: how long a reader waits
 // for an update to release the credential lock.
 const credentialCaptureWait = 2 * time.Second
 
-// lockCredentialsShared takes the shared side of the home's credential lock,
-// waiting at most credentialCaptureWait for an update to finish, as aw's
-// reader does.
-func lockCredentialsShared(home Home) (io.Closer, error) {
+// lockHomeShared takes the shared side of the standing home's lock on its
+// marker, waiting at most credentialCaptureWait for a writer to finish, as
+// aw's reader waits for its credential lock. The marker exists in every
+// resolved standing home, so no file is created.
+func lockHomeShared(home Home) (io.Closer, error) {
 	deadline := time.Now().Add(credentialCaptureWait)
 	for {
-		lock, err := awconfig.LockCredentialsShared(home.Root)
+		lock, err := awconfig.TryLockShared(filepath.Join(home.Root, MarkerFile))
 		if err == nil {
 			return lock, nil
 		}
