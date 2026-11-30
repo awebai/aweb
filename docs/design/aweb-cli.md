@@ -119,8 +119,12 @@ rename of the command tree, and no legacy alias.
   of the three standing selectors chose is refused if it is populated but has
   no valid standing marker (`standing-home.json`), as an `aw` home with `aw`'s
   file names has none. A valid marker still leaves the link and layout checks
-  in force: a linked, mixed or partial home is refused too. An absent or empty
-  directory explicitly selected for a create stays a fresh home. The refusal
+  in force: a linked, mixed or partial home is refused too. Section 3.1's
+  recovery cases are not refused. An absent or empty directory, or one
+  holding only the exact regular staging files a kill left before the marker,
+  stays a fresh home for an explicit create. A marked home holding only its
+  create record or its durable key is a recognised attempt that resumes. Any
+  other partial or mixed home is refused. The refusal
   is exit 2, `error.code` `identity_home_not_standing`, with no HTTP
   request. Prove the home actually resolved in each case. The clean client
   has its own config, homes, keys, receipts and trust pins, and refuses `aw`
