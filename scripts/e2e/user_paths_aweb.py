@@ -139,9 +139,223 @@ def workspace_connect_and_status():
     return dict(seat=member, connect=connected, status=status, stored=stored)
 
 
+def seat_files(home):
+    """A grant seat's files as stored: its grant.yaml and its session key's
+    did:key, read independently of aweb."""
+    result = subprocess.run(
+        [
+            SERVER_PYTHON,
+            "-c",
+            "import base64,json,sys,yaml\n"
+            "from pathlib import Path\n"
+            "from awid.did import did_key_from_signing_key\n"
+            "home=Path(sys.argv[1])\n"
+            "pem=(home/'grant-signing.key').read_text().splitlines()\n"
+            "assert pem[0]=='-----BEGIN ED25519 PRIVATE KEY-----', pem[0]\n"
+            "seed=base64.b64decode(''.join(pem[1:-1]))\n"
+            "grant=yaml.safe_load((home/'grant.yaml').read_text())\n"
+            "print(json.dumps(dict(grant=grant,session_did=did_key_from_signing_key(seed))))",
+            str(home),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    return answer(result, "grant seat read-back")
+
+
+def id_grant_mint():
+    """A connected resident mints a grant: the seat holds aw's grant home under
+    the standing marker, naming the verified service and team key, and the
+    server holds the grant for the seat's own session key."""
+    member = seat("resident")
+    home = ["--json", "--identity-home", member["home"]]
+    answer(
+        aweb(
+            *home,
+            "workspace",
+            "connect",
+            "--service",
+            SERVICE,
+            "--team",
+            member["team_id"],
+        ),
+        "aweb workspace connect",
+    )
+    out = WORK / "aweb" / "resident-grant-seat"
+    minted = answer(
+        aweb(
+            *home,
+            "--team",
+            member["team_id"],
+            "id",
+            "grant",
+            "mint",
+            "--scope",
+            "mail.read",
+            "--ttl",
+            "5m",
+            "--label",
+            "user-paths",
+            "--out",
+            str(out),
+        ),
+        "aweb id grant mint",
+    )
+    if (minted["team_id"], minted["out"], minted["alias"]) != (
+        member["team_id"],
+        str(out),
+        member["alias"],
+    ) or (minted["apps"], minted["skipped_apps"]) != ([], []):
+        raise AssertionError(f"mint answered {minted}")
+    names = sorted(os.listdir(out))
+    if names != ["grant-signing.key", "grant.yaml", "standing-home.json"]:
+        raise AssertionError(f"the grant seat holds {names}")
+    files = seat_files(out)
+    grant = files["grant"]
+    team = server_row(
+        "SELECT team_did_key FROM aweb.teams WHERE team_id = $1", member["team_id"]
+    )
+    expected = dict(
+        grant_id=minted["grant_id"],
+        team_id=member["team_id"],
+        aweb_url=SERVICE,
+        team_did_key=team and team["team_did_key"],
+    )
+    if {key: grant.get(key) for key in expected} != expected:
+        raise AssertionError(f"grant.yaml holds {grant}, want {expected}")
+    if (grant["subject"]["alias"], grant["subject"]["did_key"]) != (
+        member["alias"],
+        member["did"],
+    ):
+        raise AssertionError(f"grant.yaml names subject {grant['subject']}")
+    stored = server_row(
+        "SELECT team_id, grant_did_key, scopes, label, revoked_at "
+        "FROM aweb.identity_session_grants WHERE grant_id = $1::uuid",
+        minted["grant_id"],
+    )
+    if stored != dict(
+        team_id=member["team_id"],
+        grant_did_key=files["session_did"],
+        scopes=["mail.read"],
+        label="user-paths",
+        revoked_at=None,
+    ):
+        raise AssertionError(
+            f"the server stores {stored} for the grant, not the seat's session key "
+            f"{files['session_did']}"
+        )
+    return dict(seat=member, mint=minted, grant=grant, stored=stored)
+
+
+def id_grant_list_show_revoke():
+    """A resident lists, shows and revokes its own grant: each answer matches
+    the server's stored grant, and the revoke's release is confirmed only
+    when the server records the revocation."""
+    member = seat("revoker")
+    home = ["--json", "--identity-home", member["home"]]
+    answer(
+        aweb(
+            *home,
+            "workspace",
+            "connect",
+            "--service",
+            SERVICE,
+            "--team",
+            member["team_id"],
+        ),
+        "aweb workspace connect",
+    )
+    team = ["--team", member["team_id"], "id", "grant"]
+    minted = answer(
+        aweb(
+            *home,
+            *team,
+            "mint",
+            "--scope",
+            "mail.read",
+            "--out",
+            str(WORK / "aweb" / "revoker-grant-seat"),
+        ),
+        "aweb id grant mint",
+    )
+    grant_id = minted["grant_id"]
+    listed = answer(aweb(*home, *team, "list"), "aweb id grant list")
+    if [grant["grant_id"] for grant in listed["grants"]] != [grant_id]:
+        raise AssertionError(f"list answered {listed}, not the one minted grant")
+    shown = answer(aweb(*home, *team, "show", grant_id), "aweb id grant show")
+    stored = server_row(
+        "SELECT grant_did_key, scopes, revoked_at "
+        "FROM aweb.identity_session_grants WHERE grant_id = $1::uuid",
+        grant_id,
+    )
+    if (
+        shown["grant_id"],
+        shown["team_id"],
+        shown["status"],
+        shown["grant_did_key"],
+        shown["scopes"],
+    ) != (
+        grant_id,
+        member["team_id"],
+        "active",
+        stored and stored["grant_did_key"],
+        ["mail.read"],
+    ) or stored["revoked_at"] is not None:
+        raise AssertionError(f"show answered {shown}; the server stores {stored}")
+    revoked = answer(
+        aweb(*home, *team, "revoke", grant_id, "--expect-subject", member["alias"]),
+        "aweb id grant revoke",
+    )
+    release = revoked["release"]
+    if (
+        revoked["status"],
+        revoked["grant_id"],
+        release["effect"],
+        release["team_id"],
+        release["subject"]["alias"],
+        release["subject"]["did"],
+        release["target"],
+        release["outcome"],
+        release["code"],
+        release["next_step"],
+    ) != (
+        "revoked",
+        grant_id,
+        "revoke_grant",
+        member["team_id"],
+        member["alias"],
+        member["did"],
+        {"grant_id": grant_id},
+        "confirmed",
+        "",
+        "",
+    ):
+        raise AssertionError(f"revoke answered {revoked}")
+    after = server_row(
+        "SELECT revoked_at FROM aweb.identity_session_grants WHERE grant_id = $1::uuid",
+        grant_id,
+    )
+    if not after or after["revoked_at"] is None:
+        raise AssertionError(f"the server stores {after} after a confirmed revoke")
+    repeated = answer(
+        aweb(*home, *team, "revoke", grant_id), "aweb id grant revoke (repeat)"
+    )
+    if (repeated["revoked_at"], repeated["release"]["outcome"]) != (
+        revoked["revoked_at"],
+        "confirmed",
+    ):
+        raise AssertionError(
+            f"a repeated revoke answered {repeated}, not the original revocation"
+        )
+    return dict(seat=member, list=listed, show=shown, revoke=revoked, stored=after)
+
+
 CASES = {
     "aweb/version/head-build": head_build,
     "aweb/workspace/connect-and-status": workspace_connect_and_status,
+    "aweb/id-grant/mint": id_grant_mint,
+    "aweb/id-grant/list-show-revoke": id_grant_list_show_revoke,
 }
 
 
