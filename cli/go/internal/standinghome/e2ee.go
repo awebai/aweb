@@ -95,11 +95,7 @@ func AddEncryptionKey(ctx context.Context, root string, signing ed25519.PrivateK
 	if err := awid.SaveX25519PrivateKey(filepath.Join(root, record.PrivateKeyPath), priv); err != nil {
 		return nil, err
 	}
-	data, err := json.MarshalIndent(assertion, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	if err := awid.AtomicWriteFile(filepath.Join(root, record.AssertionPath), append(data, '\n')); err != nil {
+	if err := saveAssertion(root, &record, assertion); err != nil {
 		return nil, err
 	}
 	state.ActiveKeyID = record.KeyID
@@ -108,6 +104,93 @@ func AddEncryptionKey(ctx context.Context, root string, signing ed25519.PrivateK
 		return nil, err
 	}
 	return assertion, nil
+}
+
+// RebindEncryptionKey re-signs the active key's assertion for bound, keeping
+// the key itself, as aw refreshes a key whose assertion names another
+// identity binding (cli/go/cmd/aw/id_encryption_key.go:691-726
+// rebindLocalEncryptionKeyRecord). The re-signed assertion has not been
+// published, so published_at is cleared. The caller holds the home lock.
+func RebindEncryptionKey(root string, signing ed25519.PrivateKey, bound Bound, now time.Time) (*awid.EncryptionKeyAssertion, error) {
+	statePath := filepath.Join(root, KeyringFile)
+	state, err := awconfig.LoadEncryptionKeyStateFrom(statePath)
+	if err != nil {
+		return nil, err
+	}
+	record := state.ActiveRecord()
+	if record == nil {
+		return nil, errors.New("cannot rebind: the home has no active encryption key")
+	}
+	key, err := loadKey(root, record)
+	if err != nil {
+		return nil, err
+	}
+	previousKeyID := ""
+	if key.Assertion.PreviousEncryptionKeyID != nil {
+		previousKeyID = strings.TrimSpace(*key.Assertion.PreviousEncryptionKeyID)
+	}
+	assertion, err := awid.BuildEncryptionKeyAssertion(signing, strings.TrimSpace(bound.DIDKey), strings.TrimSpace(bound.DIDAW), key.Private.PublicKey().Bytes(), previousKeyID, now.UTC())
+	if err != nil {
+		return nil, err
+	}
+	if assertion.EncryptionKeyID != record.KeyID {
+		return nil, errors.New("re-signed E2E assertion changed the active encryption key id")
+	}
+	if err := saveAssertion(root, record, assertion); err != nil {
+		return nil, err
+	}
+	next := *record
+	next.PublicKey = assertion.EncryptionPublicKey
+	next.CreatedAt, next.NotBefore, next.ExpiresAt = assertion.CreatedAt, assertion.NotBefore, assertion.ExpiresAt
+	next.PublishedAt = ""
+	state.UpsertRecord(next)
+	if err := awconfig.SaveEncryptionKeyStateTo(statePath, state); err != nil {
+		return nil, err
+	}
+	return assertion, nil
+}
+
+// RecordEncryptionKeyPublished records, as aw's published_at, that assertion
+// was published at. It is recorded only while assertion is still the active
+// key's saved assertion: a key rotated or re-signed while it was being
+// published is refused, and the next command publishes the current one. The
+// caller holds the home lock.
+func RecordEncryptionKeyPublished(root string, assertion *awid.EncryptionKeyAssertion, at time.Time) error {
+	statePath := filepath.Join(root, KeyringFile)
+	state, err := awconfig.LoadEncryptionKeyStateFrom(statePath)
+	if err != nil {
+		return err
+	}
+	record := state.ActiveRecord()
+	if record == nil || record.KeyID != assertion.EncryptionKeyID {
+		return fmt.Errorf("the active encryption key of %s changed while it was published", filepath.ToSlash(root))
+	}
+	saved, err := loadAssertion(root, record)
+	if err != nil {
+		return err
+	}
+	if saved.Signature != assertion.Signature {
+		return fmt.Errorf("the encryption key assertion of %s changed while it was published", filepath.ToSlash(root))
+	}
+	next := *record
+	next.PublishedAt = at.UTC().Format(time.RFC3339)
+	state.UpsertRecord(next)
+	return awconfig.SaveEncryptionKeyStateTo(statePath, state)
+}
+
+// saveAssertion writes assertion as record's assertion file, in aw's format.
+func saveAssertion(root string, record *awconfig.EncryptionKeyRecord, assertion *awid.EncryptionKeyAssertion) error {
+	if record.AssertionPath != assertionFilePath(record.KeyID) {
+		return fmt.Errorf("the encryption state of %s names another assertion than key %s's own", filepath.ToSlash(root), record.KeyID)
+	}
+	if _, err := keyDirectory(root, false); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(assertion, "", "  ")
+	if err != nil {
+		return err
+	}
+	return awid.AtomicWriteFile(filepath.Join(root, record.AssertionPath), append(data, '\n'))
 }
 
 // rotationCreatedAt is aw's (cli/go/cmd/aw/id_encryption_key.go:615-643): a

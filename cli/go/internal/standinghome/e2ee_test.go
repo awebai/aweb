@@ -308,3 +308,67 @@ func TestLoadEncryptionKeyRefusesAMisfiledKey(t *testing.T) {
 		t.Fatal("read another key filed under the active key's ID")
 	}
 }
+
+// Rebinding re-signs the active key for the new binding: the key and its ID
+// stay, the assertion verifies for the new identity and keeps its
+// predecessor, and the unpublished re-signing clears published_at.
+func TestRebindEncryptionKeyKeepsTheKeyForTheNewBinding(t *testing.T) {
+	root, signing, bound := makeSigningHome(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	addKey(t, root, signing, bound, now.Add(-2*time.Second))
+	first := addKey(t, root, signing, bound, now.Add(-time.Second))
+	if err := RecordEncryptionKeyPublished(root, first, now); err != nil {
+		t.Fatal(err)
+	}
+
+	rebound := Bound{DIDKey: bound.DIDKey, DIDAW: awid.ComputeStableID(signing.Public().(ed25519.PublicKey))}
+	assertion, err := RebindEncryptionKey(root, signing, rebound, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if assertion.EncryptionKeyID != first.EncryptionKeyID || assertion.EncryptionPublicKey != first.EncryptionPublicKey {
+		t.Fatalf("rebinding changed the key: %+v", assertion)
+	}
+	if err := awid.VerifyEncryptionKeyAssertion(assertion, rebound.DIDKey, rebound.DIDAW, now); err != nil {
+		t.Fatalf("the rebound assertion does not verify for the new binding: %v", err)
+	}
+	if assertion.PreviousEncryptionKeyID == nil || first.PreviousEncryptionKeyID == nil || *assertion.PreviousEncryptionKeyID != *first.PreviousEncryptionKeyID {
+		t.Fatalf("rebinding lost the predecessor: %v", assertion.PreviousEncryptionKeyID)
+	}
+	active, err := LoadActiveEncryptionKey(root)
+	if err != nil || active.Assertion.Signature != assertion.Signature {
+		t.Fatalf("the rebound assertion is not the saved one: %v", err)
+	}
+	state, err := awconfig.LoadEncryptionKeyStateFrom(filepath.Join(root, KeyringFile))
+	if err != nil || state.ActiveRecord().PublishedAt != "" {
+		t.Fatalf("published_at survived the re-signing: %+v %v", state.ActiveRecord(), err)
+	}
+}
+
+// A publication is recorded only for the active key's saved assertion: a key
+// rotated, or an assertion re-signed, while it was being published is refused.
+func TestRecordEncryptionKeyPublishedOnlyForTheSavedAssertion(t *testing.T) {
+	root, signing, bound := makeSigningHome(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	first := addKey(t, root, signing, bound, now.Add(-2*time.Second))
+
+	if err := RecordEncryptionKeyPublished(root, first, now); err != nil {
+		t.Fatal(err)
+	}
+	state, err := awconfig.LoadEncryptionKeyStateFrom(filepath.Join(root, KeyringFile))
+	if err != nil || state.ActiveRecord().PublishedAt != now.Format(time.RFC3339) {
+		t.Fatalf("published_at %+v %v", state.ActiveRecord(), err)
+	}
+
+	resigned, err := RebindEncryptionKey(root, signing, bound, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordEncryptionKeyPublished(root, first, now); err == nil {
+		t.Fatal("recorded the publication of an assertion re-signed since")
+	}
+	addKey(t, root, signing, bound, now.Add(time.Second))
+	if err := RecordEncryptionKeyPublished(root, resigned, now); err == nil {
+		t.Fatal("recorded the publication of a key rotated since")
+	}
+}
