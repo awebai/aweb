@@ -56,6 +56,7 @@ help:
 	@echo "  test-channel-core Run channel-core tests"
 	@echo "  test-channel-core-process-guard Run the multi-process DeliveryStore guard (release path)"
 	@echo "  test-pi-extension Run pi-extension tests"
+	@echo "  check-aw-frozen Check the frozen aw CLI against origin/main before review"
 	@echo "  test-sot-source-inventories Verify canonical SOT tables and REST routers against source"
 	@echo "  test-vector-provenance Enforce root-only public conformance vectors and consumer paths"
 	@echo "  test-federation-error-reference Verify generated stable error/status/retryability reference"
@@ -153,6 +154,12 @@ prepare-released-kernel-test:
 test-scripts: prepare-released-kernel-test
 	PYTHONPYCACHEPREFIX=/tmp/pycache uv run --frozen --project server python -m unittest discover -s scripts -p 'test_*.py' -v
 	PYTHONPYCACHEPREFIX=/tmp/pycache uv run --frozen --project server python -m unittest discover -s scripts/test-egress -p 'test_*.py' -v
+
+.PHONY: check-aw-frozen
+check-aw-frozen:
+	@git diff --quiet origin/main -- cli/go/cmd/aw || { \
+		printf '%s\n' 'aw is frozen; port the code into aweb instead' >&2; exit 1; \
+	}
 
 # Package configurations own rules; the root owner compares raw findings once.
 # AST-only test-state ceiling; no package preparation, services or network.

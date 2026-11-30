@@ -111,6 +111,7 @@ host_published_port() {
 # Source safeguards of what ships: minutes, no services. A failure here stops
 # the run before any later stage starts. Type checks run in pull-request CI.
 static() {
+  run check-aw-frozen
   run test-identity-primitives
   run test-sot-source-inventories
   run test-vector-provenance
