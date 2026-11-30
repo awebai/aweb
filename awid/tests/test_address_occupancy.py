@@ -126,13 +126,41 @@ async def test_occupancy_of_an_unknown_namespace_is_not_found(registry):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "keys",
-    [[], ["k"] * 101, [""], ["k" * 513], [1]],
-    ids=["empty", "over-100", "empty-key", "over-512", "not-text"],
+    [
+        [],
+        ["k"] * 101,
+        [""],
+        ["k" * 513],
+        [1],
+        ["maria\x00alice"],
+        ["maria\ud800alice"],
+    ],
+    ids=[
+        "empty",
+        "over-100",
+        "empty-key",
+        "over-512",
+        "not-text",
+        "nul",
+        "lone-surrogate",
+    ],
 )
 async def test_occupancy_refuses_a_malformed_batch(registry, keys):
     response = await _occupancy(registry, keys)
 
     assert response.status_code == 422, response.text
+
+
+@pytest.mark.asyncio
+async def test_occupancy_answers_keys_next_to_the_unrepresentable_ones(registry):
+    # PostgreSQL text holds every code point but U+0000, and UTF-8 holds no
+    # lone surrogate. Their neighbours U+0001 and U+E000 are ordinary keys.
+    await _register(registry, "maria\x01alice")
+
+    response = await _occupancy(registry, ["maria\x01alice", "maria\ue000alice"])
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"occupied": [True, False]}
 
 
 @pytest.mark.asyncio

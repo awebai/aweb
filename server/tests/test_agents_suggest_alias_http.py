@@ -166,6 +166,12 @@ async def test_suggest_alias_prefix_global_uses_namespace_names_and_user_prefix(
     }
 
 
+# A namespace under one address-list page, and one past two pages.
+SMALL_NAMESPACE = 20
+LARGE_NAMESPACE = 450
+OCCUPANCY_BATCH = 100
+
+
 async def _publish_names(env, domain, names):
     """Register each name in domain through the registry, one identity each."""
     registry = env.app.state.awid_registry_client
@@ -277,7 +283,9 @@ async def test_suggest_alias_prefix_global_dense_held_candidates_take_one_reques
     [
         (404, {"detail": "Namespace not found"}),
         (200, {"occupied": []}),
-        (200, {"occupied": ["yes"]}),
+        # Every key answered, one answer not a boolean: only the type check
+        # refuses it, not the length check.
+        (200, {"occupied": [False] * (OCCUPANCY_BATCH - 1) + ["yes"]}),
         (200, {}),
     ],
     ids=["unknown-namespace", "short-batch", "not-boolean", "no-answer"],
@@ -309,10 +317,6 @@ async def test_suggest_alias_prefix_global_never_reads_an_unanswered_batch_as_fr
 # the suggestion statement visits to stay small and not grow.
 SMALL_WORLD = 20
 LARGE_WORLD = 2_000
-# A namespace under one address-list page, and one past two pages.
-SMALL_NAMESPACE = 20
-LARGE_NAMESPACE = 450
-OCCUPANCY_BATCH = 100
 
 
 async def _connect_members(env, aliases):
