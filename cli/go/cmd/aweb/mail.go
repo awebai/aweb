@@ -96,7 +96,7 @@ func newMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse) (me
 	}
 	var keys *standinghome.EncryptionKey
 	if use != keysUnused {
-		if keys, err = loadReadKeys(cmd, home); err != nil {
+		if keys, err = loadReadKeys(cmd, home, use == keysForReading); err != nil {
 			return messaging{}, err
 		}
 	}
@@ -147,12 +147,15 @@ func validatePublishedEncryptionKey(assertion *awid.EncryptionKeyAssertion, did,
 }
 
 // loadReadKeys reads the home's active encryption key, or nil when the home
-// has no keyring at all, which reads without decryption with a warning, as
-// aw does. A keyring that is present but whose files are missing, linked or
+// has no keyring at all. A reading command then reads without decryption,
+// warning when warn, as aw does; a command that will set up the key does not
+// warn. A keyring that is present but whose files are missing, linked or
 // wrong is refused (cli/go/cmd/aw/mail.go:621-650).
-func loadReadKeys(cmd *cobra.Command, home standinghome.Home) (*standinghome.EncryptionKey, error) {
+func loadReadKeys(cmd *cobra.Command, home standinghome.Home, warn bool) (*standinghome.EncryptionKey, error) {
 	if _, err := os.Lstat(filepath.Join(home.Root, standinghome.KeyringFile)); errors.Is(err, fs.ErrNotExist) {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: E2E decryption unavailable: %s has no encryption keys\n", home.Root)
+		if warn {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: E2E decryption unavailable: %s has no encryption keys\n", home.Root)
+		}
 		return nil, nil
 	}
 	active, err := standinghome.LoadActiveEncryptionKey(home.Root)

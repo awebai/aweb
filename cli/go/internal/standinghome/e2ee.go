@@ -420,6 +420,12 @@ func loadAssertion(root string, record *awconfig.EncryptionKeyRecord) (*awid.Enc
 	return &assertion, nil
 }
 
+// EncryptionKeyFiles are the absolute paths of key keyID's private key and
+// assertion in the home, as aw files them.
+func EncryptionKeyFiles(root, keyID string) (privateKey, assertion string) {
+	return filepath.Join(root, keyFilePath(keyID)), filepath.Join(root, assertionFilePath(keyID))
+}
+
 // keyFilePath and assertionFilePath are aw's paths for a key ID, relative to an
 // external identity home, as aw records them there.
 func keyFilePath(keyID string) string {
