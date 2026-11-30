@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -483,17 +484,22 @@ func TestIDTeamInstallCertCompletesAnInstallInterruptedWhileStaging(t *testing.T
 	}
 }
 
-// A membership's recorded cert_path is where its certificate is: an exact
+// A membership's recorded cert_path is where its certificate is, read as
+// aw's stored-path reader reads it (including aw's .aw/ spelling): an exact
 // rerun of that certificate, kept at a path other than the one install
-// would choose, is already_installed and changes nothing, for a local and a
-// global identity.
+// would choose, is already_installed and changes nothing, recorded spelling
+// included, for a local and a global identity.
 func TestIDTeamInstallCertRerunUsesTheRecordedPath(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	world := newTeamWorld(t, ctx)
-	for _, global := range []bool{false, true} {
+	for _, c := range []struct {
+		global   bool
+		recorded string
+	}{{false, "team-certs/kept.pem"}, {true, "team-certs/kept.pem"}, {false, ".aw/team-certs/kept.pem"}} {
+		global, recorded := c.global, c.recorded
 		key := newKey(t)
-		fields := awid.TeamCertificateFields{Team: world.teamID, MemberDIDKey: didOf(key), Alias: "local", IdentityScope: awid.IdentityModeLocal}
+		fields := awid.TeamCertificateFields{Team: world.teamID, MemberDIDKey: didOf(key), Alias: "local-" + strings.Trim(strings.ReplaceAll(recorded, "/", "-"), ".-"), IdentityScope: awid.IdentityModeLocal}
 		identity := awconfig.WorktreeIdentity{DID: didOf(key), RegistryURL: world.stack.RegistryURL}
 		if global {
 			fields.Alias, fields.IdentityScope = "global", awid.IdentityModeGlobal
@@ -509,11 +515,10 @@ func TestIDTeamInstallCertRerunUsesTheRecordedPath(t *testing.T) {
 		}
 		home := pinnedSeat(t, world.stack.RegistryURL, key)
 		writeIdentity(t, home, identity)
-		recorded := "team-certs/kept.pem"
 		if err := os.MkdirAll(filepath.Join(home, "team-certs"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := awid.SaveTeamCertificate(filepath.Join(home, recorded), cert); err != nil {
+		if err := awid.SaveTeamCertificate(filepath.Join(home, "team-certs", "kept.pem"), cert); err != nil {
 			t.Fatal(err)
 		}
 		pin, err := awid.CanonicalRegistryServerOrigin(world.stack.RegistryURL)
@@ -541,8 +546,91 @@ func TestIDTeamInstallCertRerunUsesTheRecordedPath(t *testing.T) {
 
 		out, err := executeTeamInstallCert(ctx, resolvedHome(t, home), file, world.stack.TXTResolver())
 		if err != nil || out.Status != "already_installed" {
-			t.Fatalf("global=%v: rerun at the recorded path: %+v, %v", global, out, err)
+			t.Fatalf("global=%v %s: rerun at the recorded path: %+v, %v", global, recorded, out, err)
 		}
 		wantUnchanged(t, home, before)
+	}
+}
+
+// --force replaces only this membership's own certificate under team-certs:
+// a recorded cert_path naming another record of the home, or another
+// membership's certificate, is refused even with --force, and the home is
+// left as it was.
+func TestIDTeamFetchCertForceStaysOnTheMembershipsCertificate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newTeamWorld(t, ctx)
+	pin, err := awid.CanonicalRegistryServerOrigin(world.stack.RegistryURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := awid.BuildTeamID(world.domain, "other")
+	otherCert, err := awid.SignTeamCertificate(newKey(t), awid.TeamCertificateFields{Team: other, MemberDIDKey: didOf(newKey(t)), Alias: "seat", IdentityScope: awid.IdentityModeGlobal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range []struct {
+		name     string
+		recorded string
+	}{
+		{"another record of the home", "identity.yaml"},
+		{"another membership's certificate", awconfig.TeamCertificateRelativePath(other)},
+	} {
+		alias := fmt.Sprintf("seat%d", i)
+		t.Run(c.name, func(t *testing.T) {
+			key := newKey(t)
+			didAW := awid.ComputeStableID(key.Public().(ed25519.PublicKey))
+			out, err := executeTeamAddMember(ctx, resolvedHome(t, world.controllerHome(t)), teamAddMemberRequest{
+				Team: world.team, Namespace: world.domain, DID: didOf(key), Name: alias, Global: true, DIDAW: didAW, Registry: world.stack.RegistryURL,
+			}, world.stack.TXTResolver())
+			if err != nil {
+				t.Fatalf("add-member: %v", err)
+			}
+			home := pinnedSeat(t, world.stack.RegistryURL, key)
+			writeIdentity(t, home, awconfig.WorktreeIdentity{DID: didOf(key), StableID: didAW, RegistryURL: world.stack.RegistryURL})
+			if _, err := awconfig.SaveTeamCertificateForTeamToIdentityHome(home, other, otherCert); err != nil {
+				t.Fatal(err)
+			}
+			if err := awconfig.SaveTeamStateToIdentityHome(home, &awconfig.TeamState{ActiveTeam: world.teamID, Memberships: []awconfig.TeamMembership{
+				{TeamID: world.teamID, Alias: alias, CertPath: c.recorded, RegistryURL: pin},
+				{TeamID: other, Alias: "seat", CertPath: awconfig.TeamCertificateRelativePath(other), RegistryURL: pin},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			for _, lock := range []string{"credential-update.lock", "credential-reader.lock"} {
+				if err := os.WriteFile(filepath.Join(home, lock), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := homeFiles(t, home)
+
+			_, err = executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, out.CertificateID, true, world.stack.TXTResolver())
+			if refusalCode(err) != "certificate_conflict" {
+				t.Fatalf("fetch --force onto %s: %v (code %q), want certificate_conflict", c.recorded, err, refusalCode(err))
+			}
+			wantUnchanged(t, home, before)
+		})
+	}
+}
+
+// install-cert's conflict does not name fetch-cert's --force.
+func TestIDTeamInstallCertConflictNamesNoForeignFlag(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newTeamWorld(t, ctx)
+	key := newKey(t)
+	home := pinnedSeat(t, world.stack.RegistryURL, key)
+	for i, alias := range []string{"first", "second"} {
+		file := filepath.Join(canonicalDir(t), alias+".pem")
+		if err := awid.SaveTeamCertificate(file, world.admit(t, ctx, alias, key)); err != nil {
+			t.Fatal(err)
+		}
+		_, err := executeTeamInstallCert(ctx, resolvedHome(t, home), file, world.stack.TXTResolver())
+		if i == 0 && err != nil {
+			t.Fatalf("first install: %v", err)
+		}
+		if i == 1 && (refusalCode(err) != "certificate_conflict" || strings.Contains(err.Error(), "--force")) {
+			t.Fatalf("install-cert conflict: %v", err)
+		}
 	}
 }

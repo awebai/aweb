@@ -193,10 +193,10 @@ func executeTeamFetchCert(ctx context.Context, home standinghome.Home, domain, t
 	if err != nil {
 		return teamFetchCertOutput{}, err
 	}
-	if _, err := homeInstallStatus(home.Root, cert, replacement); err != nil {
+	if _, _, err := homeInstallStatus(home.Root, cert, replacement, "fetch-cert"); err != nil {
 		return teamFetchCertOutput{}, err
 	}
-	status, err := commitTeamCertificate(home, cert, "fetch-cert", replacement, member, pin)
+	status, target, err := commitTeamCertificate(home, cert, "fetch-cert", replacement, member, pin)
 	if err != nil {
 		return teamFetchCertOutput{}, err
 	}
@@ -205,7 +205,7 @@ func executeTeamFetchCert(ctx context.Context, home standinghome.Home, domain, t
 		TeamID:        teamID,
 		Alias:         strings.TrimSpace(cert.Alias),
 		CertificateID: strings.TrimSpace(cert.CertificateID),
-		CertPath:      installedCertPath(home.Root, teamID),
+		CertPath:      target.recorded,
 	}, nil
 }
 
@@ -257,13 +257,13 @@ func installTeamCertificate(ctx context.Context, home standinghome.Home, cert *a
 	if err != nil {
 		return teamInstallCertOutput{}, err
 	}
-	if _, err := homeInstallStatus(home.Root, cert, replacement); err != nil {
+	if _, _, err := homeInstallStatus(home.Root, cert, replacement, command); err != nil {
 		return teamInstallCertOutput{}, err
 	}
 	if err := registry.CheckCurrentTeamCertificate(ctx, awid.CurrentTeamCertificateCheck{RegistryURL: pin, Certificate: cert}); err != nil {
 		return teamInstallCertOutput{}, currentCertificateRefusal(err)
 	}
-	status, err := commitTeamCertificate(home, cert, command, replacement, member, pin)
+	status, _, err := commitTeamCertificate(home, cert, command, replacement, member, pin)
 	if err != nil {
 		return teamInstallCertOutput{}, err
 	}
@@ -311,20 +311,21 @@ var saveAdmittedCertificate = awid.SaveTeamCertificate
 // home's lock. Under the lock the member, the pin and the install decision
 // are read again and must be those that were checked, before the update
 // begins.
-func commitTeamCertificate(home standinghome.Home, cert *awid.TeamCertificate, command string, replacement certificateReplacement, member certificateMember, pin string) (certificateInstallStatus, error) {
+func commitTeamCertificate(home standinghome.Home, cert *awid.TeamCertificate, command string, replacement certificateReplacement, member certificateMember, pin string) (certificateInstallStatus, certificateTarget, error) {
 	encoded, err := awid.EncodeTeamCertificateFile(cert)
 	if err != nil {
-		return "", err
+		return "", certificateTarget{}, err
 	}
 	sum := sha256.Sum256(encoded)
 	op := awconfig.CredentialOperation{Command: command, Intent: awconfig.CredentialIntent(map[string]any{
 		"team_id": cert.Team, "certificate_id": cert.CertificateID, "certificate_sha256": hex.EncodeToString(sum[:])})}
 	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, standinghome.MarkerFile))
 	if err != nil {
-		return "", fmt.Errorf("lock %s: %w", filepath.ToSlash(home.Root), err)
+		return "", certificateTarget{}, fmt.Errorf("lock %s: %w", filepath.ToSlash(home.Root), err)
 	}
 	defer lock.Close()
 	var status certificateInstallStatus
+	var target certificateTarget
 	if err := awconfig.UpdateCredentials(home.Root, op, func(begin func() error) error {
 		current, err := checkCertificateMember(home, cert)
 		if err != nil {
@@ -340,14 +341,14 @@ func commitTeamCertificate(home standinghome.Home, cert *awid.TeamCertificate, c
 		if recheck != pin {
 			return fmt.Errorf("the registry of %s changed while installing; install again", filepath.ToSlash(home.Root))
 		}
-		if status, err = homeInstallStatus(home.Root, cert, replacement); err != nil {
+		if status, target, err = homeInstallStatus(home.Root, cert, replacement, command); err != nil {
 			return err
 		}
-		return recordTeamCertificate(home.Root, cert, pin, status, begin)
+		return recordTeamCertificate(home.Root, cert, target, pin, status, begin)
 	}); err != nil {
-		return "", credentialUpdateError(err)
+		return "", certificateTarget{}, credentialUpdateError(err)
 	}
-	return status, nil
+	return status, target, nil
 }
 
 // credentialUpdateError gives a refused credential update its code.
@@ -370,47 +371,103 @@ const (
 	allowReplacement
 )
 
-// homeInstallStatus is aw's: installed when home holds no certificate for
-// cert's team, already_installed when it holds exactly cert, and
-// certificate_conflict when it holds another certificate for the team,
-// unless replacement allows overwriting it, as aw's fetch-cert --force
-// does, or, for a local identity, any trace of another team.
-func homeInstallStatus(home string, cert *awid.TeamCertificate, replacement certificateReplacement) (certificateInstallStatus, error) {
+// homeInstallStatus is aw's, at the team's one verified certificate target:
+// installed when home holds no certificate for cert's team, already_installed
+// when it holds exactly cert, and certificate_conflict when it holds another
+// certificate for the team, unless replacement allows overwriting it, as
+// aw's fetch-cert --force does, or, for a local identity, any trace of
+// another team. A certificate for another team at the target is a conflict
+// even with --force, and an unreadable one is replaced only with --force,
+// within the target. It returns the target the decision was made at.
+func homeInstallStatus(home string, cert *awid.TeamCertificate, replacement certificateReplacement, command string) (certificateInstallStatus, certificateTarget, error) {
+	target, err := certificateTargetFor(home, cert.Team)
+	if err != nil {
+		return "", certificateTarget{}, err
+	}
 	if cert.IdentityScope == awid.IdentityModeLocal {
-		if err := localHomeOfOtherTeam(home, cert.Team); err != nil {
-			return "", err
+		if err := localHomeOfOtherTeam(home, cert.Team, target); err != nil {
+			return "", certificateTarget{}, err
 		}
 	}
-	stored, err := awconfig.IdentityHomeStoredPath(awconfig.IdentityHome{Root: home}, installedCertPath(home, cert.Team))
-	if err != nil {
-		return "", refuse("certificate_conflict", "%s records a certificate path for %s that cannot be used: %v", home, cert.Team, err)
-	}
-	existing, err := awid.LoadTeamCertificate(stored)
+	existing, err := awid.LoadTeamCertificate(target.stored)
 	switch {
 	case os.IsNotExist(err):
-		return certificateInstalled, nil
+		return certificateInstalled, target, nil
 	case err != nil && replacement == allowReplacement:
-		return certificateInstalled, nil
+		return certificateInstalled, target, nil
 	case err != nil:
-		return "", refuse("certificate_conflict", "%s holds a certificate for %s that cannot be read: %v", home, cert.Team, err)
+		return "", certificateTarget{}, refuse("certificate_conflict", "%s holds a certificate for %s that cannot be read: %v", home, cert.Team, err)
+	}
+	if strings.TrimSpace(existing.Team) != cert.Team {
+		return "", certificateTarget{}, refuse("certificate_conflict", "%s holds a certificate for team %s where its membership in %s names one", home, existing.Team, cert.Team)
 	}
 	same, err := sameTeamCertificate(existing, cert)
 	if err != nil {
-		return "", err
+		return "", certificateTarget{}, err
 	}
 	if !same {
 		if replacement == allowReplacement {
-			return certificateInstalled, nil
+			return certificateInstalled, target, nil
 		}
-		return "", refuse("certificate_conflict", "%s already holds certificate %s for %s; use --force to overwrite it", home, existing.CertificateID, cert.Team)
+		hint := ""
+		if command == "fetch-cert" {
+			hint = "; use --force to overwrite it"
+		}
+		return "", certificateTarget{}, refuse("certificate_conflict", "%s already holds certificate %s for %s%s", home, existing.CertificateID, cert.Team, hint)
 	}
-	return certificateAlreadyInstalled, nil
+	return certificateAlreadyInstalled, target, nil
+}
+
+// certificateTarget is where home keeps one team's certificate: recorded is
+// the cert_path as teams.yaml spells it, kept on a rerun, and stored the file
+// it names.
+type certificateTarget struct {
+	recorded, stored string
+}
+
+// certificateTargetFor resolves, once, where home keeps team's certificate:
+// the cert_path its membership records, read as aw's stored-path reader reads
+// it (helpers.go:712-733), or for a team with no recorded membership the
+// path install chooses. The file must be one certificate under team-certs/,
+// the layout's place for team certificates (docs/design/aweb-cli.md §3.1),
+// and no other membership's: a recorded pointer never sends an install onto
+// another record of the home.
+func certificateTargetFor(home, team string) (certificateTarget, error) {
+	state, err := awconfig.LoadTeamStateFromIdentityHome(home)
+	if err != nil && !os.IsNotExist(err) {
+		return certificateTarget{}, refuse("certificate_conflict", "%s holds team memberships that cannot be read: %v", home, err)
+	}
+	recorded := awconfig.TeamCertificateRelativePath(team)
+	if state != nil {
+		if membership := state.Membership(team); membership != nil && strings.TrimSpace(membership.CertPath) != "" {
+			recorded = strings.TrimSpace(membership.CertPath)
+		}
+	}
+	identityHome := awconfig.IdentityHome{Root: home}
+	stored, err := awconfig.IdentityHomeStoredPath(identityHome, recorded)
+	if err != nil {
+		return certificateTarget{}, refuse("certificate_conflict", "%s records a certificate path for %s that cannot be used: %v", home, team, err)
+	}
+	if filepath.Dir(stored) != filepath.Join(home, "team-certs") {
+		return certificateTarget{}, refuse("certificate_conflict", "%s records a certificate path for %s outside team-certs", home, team)
+	}
+	if state != nil {
+		for _, membership := range state.Memberships {
+			if membership.TeamID == team {
+				continue
+			}
+			if theirs, err := awconfig.IdentityHomeStoredPath(identityHome, membership.CertPath); err == nil && theirs == stored {
+				return certificateTarget{}, refuse("certificate_conflict", "%s records the certificate path for %s that its membership in %s uses", home, team, membership.TeamID)
+			}
+		}
+	}
+	return certificateTarget{recorded: recorded, stored: stored}, nil
 }
 
 // localHomeOfOtherTeam is aw's: a local identity belongs to exactly one team,
 // so a home holding any membership or certificate of another team is
 // refused.
-func localHomeOfOtherTeam(home, team string) error {
+func localHomeOfOtherTeam(home, team string, target certificateTarget) error {
 	state, err := awconfig.LoadTeamStateFromIdentityHome(home)
 	if err != nil && !os.IsNotExist(err) {
 		return refuse("certificate_conflict", "%s holds team memberships that cannot be read: %v", home, err)
@@ -427,10 +484,9 @@ func localHomeOfOtherTeam(home, team string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return refuse("certificate_conflict", "%s holds team certificates that cannot be read: %v", home, err)
 	}
-	own := filepath.Join(home, filepath.FromSlash(installedCertPath(home, team)))
 	for _, entry := range entries {
 		path := filepath.Join(dir, entry.Name())
-		if path == own {
+		if path == target.stored {
 			continue
 		}
 		// The atomic writer's staging file, left by an interrupted install,
@@ -443,19 +499,6 @@ func localHomeOfOtherTeam(home, team string) error {
 		return refuse("certificate_conflict", "%s holds team certificate %s of another team; a local identity belongs to one team", home, entry.Name())
 	}
 	return nil
-}
-
-// installedCertPath is where home keeps team's certificate, relative to
-// home: the path its membership records (teams.yaml's cert_path, as aw's
-// stored-path loader reads it, helpers.go:712-733), and for a team with no
-// recorded membership the path install-cert chooses.
-func installedCertPath(home, team string) string {
-	if state, err := awconfig.LoadTeamStateFromIdentityHome(home); err == nil {
-		if membership := state.Membership(team); membership != nil && strings.TrimSpace(membership.CertPath) != "" {
-			return filepath.ToSlash(strings.TrimSpace(membership.CertPath))
-		}
-	}
-	return awconfig.TeamCertificateRelativePath(team)
 }
 
 // sameTeamCertificate reports whether a and b are the same signed
@@ -472,39 +515,34 @@ func sameTeamCertificate(a, b *awid.TeamCertificate) (bool, error) {
 	return bytes.Equal(encodedA, encodedB), nil
 }
 
-// recordTeamCertificate is aw's: it saves cert into home unless status is
+// recordTeamCertificate is aw's: it saves cert at target unless status is
 // already_installed and records the team membership, calling begin before its
 // first change. Recording again completes an install that was interrupted;
 // when the membership is already recorded it changes nothing.
-func recordTeamCertificate(home string, cert *awid.TeamCertificate, registryURL string, status certificateInstallStatus, begin func() error) error {
-	if status == certificateAlreadyInstalled && membershipRecorded(home, cert, registryURL) {
+func recordTeamCertificate(home string, cert *awid.TeamCertificate, target certificateTarget, registryURL string, status certificateInstallStatus, begin func() error) error {
+	if status == certificateAlreadyInstalled && membershipRecorded(home, cert, target, registryURL) {
 		return nil
 	}
 	if err := begin(); err != nil {
 		return err
 	}
-	certPath := installedCertPath(home, cert.Team)
 	if status != certificateAlreadyInstalled {
-		stored, err := awconfig.IdentityHomeStoredPath(awconfig.IdentityHome{Root: home}, certPath)
-		if err != nil {
-			return err
-		}
-		if err := saveAdmittedCertificate(stored, cert); err != nil {
+		if err := saveAdmittedCertificate(target.stored, cert); err != nil {
 			return err
 		}
 	}
-	return upsertTeamMembership(home, cert, certPath, registryURL)
+	return upsertTeamMembership(home, cert, target.recorded, registryURL)
 }
 
 // membershipRecorded is aw's: whether home already records cert's team
 // membership at registryURL.
-func membershipRecorded(home string, cert *awid.TeamCertificate, registryURL string) bool {
+func membershipRecorded(home string, cert *awid.TeamCertificate, target certificateTarget, registryURL string) bool {
 	state, err := awconfig.LoadTeamStateFromIdentityHome(home)
 	if err != nil {
 		return false
 	}
 	membership := state.Membership(cert.Team)
-	return membership != nil && membership.CertPath == installedCertPath(home, cert.Team) && membership.RegistryURL == registryURL
+	return membership != nil && membership.CertPath == target.recorded && membership.RegistryURL == registryURL
 }
 
 // upsertTeamMembership is aw's upsertAcceptedTeamMembershipState
