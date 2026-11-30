@@ -80,7 +80,9 @@ type SignedService struct {
 // team's certificate. Besides what LoadService refuses, it refuses a
 // certificate for another team, or issued to another key than the home's, as
 // workspace connect's selection does, an identity record for another key, and
-// an installed chain the record reader refuses.
+// an installed chain the record reader refuses. A certificate issued to
+// another key is refused as a CertificateKeyMismatchError, returned with the
+// complete reading, for aw's continuation by a rotated global identity.
 func LoadSignedService(home Home, team string) (SignedService, error) {
 	return readService(home, team, true)
 }
@@ -152,11 +154,15 @@ func readService(home Home, team string, signed bool) (SignedService, error) {
 		return SignedService{}, fmt.Errorf("read the identity of %s: %w", filepath.ToSlash(home.Root), err)
 	}
 	var read SignedService
+	// A certificate issued to another key than the home's is reported with
+	// what was read, once the reading is complete: a continuation by a
+	// rotated global identity uses it (CertificateKeyMismatchError).
+	var mismatch *CertificateKeyMismatchError
 	if signed {
-		if read.Certificate, read.SigningKey, err = memberCredentials(home, team, selected); err != nil {
+		if read.Certificate, read.SigningKey, err = memberCredentials(home, team, selected); err != nil && !errors.As(err, &mismatch) {
 			return SignedService{}, err
 		}
-		if strings.TrimSpace(identity.DID) != read.Certificate.MemberDIDKey {
+		if strings.TrimSpace(identity.DID) != awid.ComputeDIDKey(read.SigningKey.Public().(ed25519.PublicKey)) {
 			return SignedService{}, fmt.Errorf("the identity recorded in %s is for another key than this home's signing key", filepath.ToSlash(home.Root))
 		}
 		if read.Chain, err = LoadInstalledChain(home.Root); err != nil {
@@ -178,6 +184,9 @@ func readService(home Home, team string, signed bool) (SignedService, error) {
 	}
 	read.Service = Service{Base: base, Audience: audience, Registry: registry,
 		Team: team, RecordedIdentityRegistry: identity.RegistryURL, RecordedTeamRegistry: selected.RegistryURL}
+	if mismatch != nil {
+		return read, mismatch
+	}
 	return read, nil
 }
 
@@ -202,10 +211,28 @@ func memberCredentials(home Home, team string, membership *awconfig.TeamMembersh
 		return nil, nil, fmt.Errorf("load signing key: %w", err)
 	}
 	if didKey := awid.ComputeDIDKey(signingKey.Public().(ed25519.PublicKey)); didKey != cert.MemberDIDKey {
-		return nil, nil, fmt.Errorf("the certificate recorded for team %s is for another key than this home's (member_did_key %s, signing key %s)", team, cert.MemberDIDKey, didKey)
+		return cert, signingKey, &CertificateKeyMismatchError{Team: team, Mismatch: awid.TeamCertificateKeyMismatchError{
+			SigningDIDKey: didKey, MemberDIDKey: cert.MemberDIDKey, MemberDIDAW: cert.MemberDIDAW,
+		}}
 	}
 	return cert, signingKey, nil
 }
+
+// CertificateKeyMismatchError is a team certificate issued to another key than
+// the home's signing key, as after a global identity's key rotation. It wraps
+// aw's awid.TeamCertificateKeyMismatchError, which aw's continuation reads
+// (cli/go/cmd/aw/mail_sender_selection.go:60-87). LoadSignedService returns it
+// with the complete reading.
+type CertificateKeyMismatchError struct {
+	Team     string
+	Mismatch awid.TeamCertificateKeyMismatchError
+}
+
+func (e *CertificateKeyMismatchError) Error() string {
+	return fmt.Sprintf("the certificate recorded for team %s is for another key than this home's (member_did_key %s, signing key %s)", e.Team, e.Mismatch.MemberDIDKey, e.Mismatch.SigningDIDKey)
+}
+
+func (e *CertificateKeyMismatchError) Unwrap() error { return &e.Mismatch }
 
 // credentialCaptureWait is aw's custodyCaptureWait: how long a reader waits
 // for an update to release the credential lock.
