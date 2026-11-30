@@ -41,6 +41,9 @@ type refusal struct {
 	code    string
 	message string
 	exit    int
+	// release, when set, is the release a refused or unconfirmed retirement
+	// reports beside its error (the standing contract's retire_member_refused).
+	release *retireRelease
 }
 
 func (r *refusal) Error() string { return r.message }
@@ -58,6 +61,27 @@ func writeEnvelope(w io.Writer, code, message string) error {
 		"error": {"code": code, "message": message},
 	})
 }
+
+// writeRefusal writes r's envelope, with its release beside the error when
+// it has one.
+func writeRefusal(w io.Writer, r *refusal) error {
+	if r.release == nil {
+		return writeEnvelope(w, r.code, r.message)
+	}
+	return json.NewEncoder(w).Encode(map[string]any{
+		"error":   map[string]string{"code": r.code, "message": r.message},
+		"release": r.release,
+	})
+}
+
+// retainedResult is a command whose result was already printed and that
+// still exits nonzero: a retirement retained as pending or unknown.
+type retainedResult struct {
+	exit    int
+	message string
+}
+
+func (r *retainedResult) Error() string { return r.message }
 
 // resolveStandingIdentityHome runs the standing resolver on a field's
 // unmodified value, before any normalization, and requires a standing home.
