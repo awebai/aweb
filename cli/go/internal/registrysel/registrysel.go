@@ -54,6 +54,36 @@ func CheckPin(ctx context.Context, resolver awid.TXTResolver, domain, pin string
 	return authority, nil
 }
 
+// DomainRegistry is the registry domain's own _awid record names, chosen
+// apart from any team's pin, as aw's domain route chooses it
+// (cli/go/cmd/aw/registry_authority.go:59-60 at 8a93651be7). A record that
+// names no registry leaves pin, as CheckPin reads it; the frozen registry and
+// a domain with no record are refused.
+func DomainRegistry(ctx context.Context, resolver awid.TXTResolver, domain, pin string) (string, error) {
+	found, err := awid.DiscoverAuthoritativeRegistry(ctx, resolver, domain)
+	if err != nil {
+		return "", fmt.Errorf("lookup %s: %w", awid.AWIDTXTName(domain), err)
+	}
+	if found.ControllerDID == "" {
+		return "", fmt.Errorf("%s has no _awid record", domain)
+	}
+	record, err := awidRecord(ctx, resolver, found.DNSName)
+	if err != nil {
+		return "", err
+	}
+	if _, err := awid.ParseAWIDTXTRecord(record, found.DNSName); err != nil {
+		return "", err
+	}
+	registry := explicitRegistry(record)
+	if registry == "" {
+		registry = pin
+	}
+	if Frozen(registry) {
+		return "", fmt.Errorf("%s names the frozen registry %s", found.DNSName, registry)
+	}
+	return awid.CanonicalRegistryServerOrigin(registry)
+}
+
 // awidRecord is the one awid record at dnsName.
 func awidRecord(ctx context.Context, resolver awid.TXTResolver, dnsName string) (string, error) {
 	records, err := resolver.LookupTXT(ctx, dnsName)

@@ -65,6 +65,21 @@ var entries = map[string]bool{
 // it is never read, and create removes it first (B9 §3.1).
 var stagingName = regexp.MustCompile(`^\.tmp\.[0-9]+$`)
 
+// IsStagingFile reports whether path is the shared atomic writer's staging
+// file: a regular file, not a link, under its exact temporary name. A kill
+// inside a write leaves one beside its target; it holds nothing a reader
+// uses.
+func IsStagingFile(path string) (bool, error) {
+	if !stagingName.MatchString(filepath.Base(path)) {
+		return false, nil
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return false, err
+	}
+	return info.Mode().IsRegular(), nil
+}
+
 type Source string
 
 const (
@@ -216,14 +231,12 @@ func classify(root string) (State, error) {
 		if entries[name] {
 			continue
 		}
-		if stagingName.MatchString(name) {
-			info, err := os.Lstat(filepath.Join(root, name))
-			if err != nil {
-				return "", fmt.Errorf("read identity home %s: %w", filepath.ToSlash(root), err)
-			}
-			if info.Mode().IsRegular() {
-				continue
-			}
+		staging, err := IsStagingFile(filepath.Join(root, name))
+		if err != nil {
+			return "", fmt.Errorf("read identity home %s: %w", filepath.ToSlash(root), err)
+		}
+		if staging {
+			continue
 		}
 		return "", &NotStandingError{Root: root, Reason: ReasonMixed, Detail: "it also holds " + name}
 	}
@@ -313,14 +326,11 @@ func readNames(root string) ([]string, error) {
 
 func onlyStagingFiles(root string, names []string) (bool, error) {
 	for _, name := range names {
-		if !stagingName.MatchString(name) {
-			return false, nil
-		}
-		info, err := os.Lstat(filepath.Join(root, name))
+		staging, err := IsStagingFile(filepath.Join(root, name))
 		if err != nil {
 			return false, fmt.Errorf("read identity home %s: %w", filepath.ToSlash(root), err)
 		}
-		if !info.Mode().IsRegular() {
+		if !staging {
 			return false, nil
 		}
 	}

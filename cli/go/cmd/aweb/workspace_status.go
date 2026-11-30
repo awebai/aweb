@@ -16,7 +16,7 @@ import (
 
 // workspace status is aw's (cli/go/cmd/aw/workspace.go:100-111, 176-305 at
 // 8a93651be7) on the standing home: the selected team's roster, read from the
-// home's bound service through standinghome.LoadService, with the home's own
+// home's bound service through the standing team client, with the home's own
 // workspace apart. It is display only (the standing contract's
 // workspace_status_roster). aw's claims, reservation and coordination reads,
 // and its gone-workspace scan, supply no promised field and are not carried
@@ -54,21 +54,14 @@ func newWorkspaceStatusCmd() *cobra.Command {
 }
 
 // executeWorkspaceStatus reads at most limit workspaces of the home's active
-// team from its bound service, signed with the home's key under that team's
-// certificate. The team, the certificate, the key and the workspace record
-// are those LoadSignedService checked with the binding, in one reading.
+// team from its bound service, through the standing team client: the team,
+// the certificate, the key and the workspace record are those the home's one
+// locked reading checked with the binding.
 func executeWorkspaceStatus(ctx context.Context, home standinghome.Home, limit int) (workspaceStatusOutput, error) {
 	if limit <= 0 {
 		return workspaceStatusOutput{}, fmt.Errorf("--limit must be positive")
 	}
-	service, err := standinghome.LoadSignedService(home, "")
-	if err != nil {
-		return workspaceStatusOutput{}, err
-	}
-	if afterStatusServiceLoaded != nil {
-		afterStatusServiceLoaded()
-	}
-	client, err := aweb.NewWithCertificate(service.Base, service.SigningKey, service.Certificate)
+	client, service, err := signedTeamClient(ctx, home, "")
 	if err != nil {
 		return workspaceStatusOutput{}, err
 	}
@@ -107,9 +100,6 @@ func executeWorkspaceStatus(ctx context.Context, home standinghome.Home, limit i
 		TeamLimit:    limit,
 	}, nil
 }
-
-// afterStatusServiceLoaded runs once LoadService has returned; a test seam.
-var afterStatusServiceLoaded func()
 
 // fallbackWorkspaceInfo is aw's (workspace.go:768-800): the home's own record
 // of its workspace, offline, when the service's page did not include it.

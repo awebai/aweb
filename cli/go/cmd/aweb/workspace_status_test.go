@@ -30,6 +30,7 @@ func (w *serviceTeam) connected(t *testing.T, ctx context.Context, alias string)
 func TestWorkspaceStatusShowsTheSelectedTeamsRoster(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
 	world := newServiceTeam(t, ctx)
 	home := world.connected(t, ctx, "seat")
 	world.connected(t, ctx, "peer")
@@ -54,6 +55,7 @@ func TestWorkspaceStatusShowsTheSelectedTeamsRoster(t *testing.T) {
 func TestWorkspaceStatusBoundsTheRoster(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
 	world := newServiceTeam(t, ctx)
 	home := world.connected(t, ctx, "seat")
 	world.connected(t, ctx, "peer")
@@ -118,11 +120,12 @@ func TestWorkspaceStatusThroughTheBinary(t *testing.T) {
 func TestWorkspaceStatusReadsTheCheckedTeam(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
 	world := newServiceTeam(t, ctx)
 	home := world.connected(t, ctx, "seat")
 	world.connected(t, ctx, "peer")
 
-	afterStatusServiceLoaded = func() {
+	afterBindingRead = func() {
 		state, err := awconfig.LoadTeamStateFromIdentityHome(home)
 		if err != nil {
 			t.Fatalf("read teams: %v", err)
@@ -133,7 +136,7 @@ func TestWorkspaceStatusReadsTheCheckedTeam(t *testing.T) {
 			t.Fatalf("switch the active team: %v", err)
 		}
 	}
-	t.Cleanup(func() { afterStatusServiceLoaded = nil })
+	t.Cleanup(func() { afterBindingRead = nil })
 
 	out, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), 50)
 	if err != nil {
@@ -150,6 +153,7 @@ func TestWorkspaceStatusReadsTheCheckedTeam(t *testing.T) {
 func TestWorkspaceStatusRefusesAnotherTeamsCertificate(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
 	world := newServiceTeam(t, ctx)
 	home := world.connected(t, ctx, "seat")
 	certPath, err := awconfig.TeamCertificatePathFromIdentityHome(home, world.teamID)
@@ -171,7 +175,7 @@ func TestWorkspaceStatusRefusesAnotherTeamsCertificate(t *testing.T) {
 	}
 
 	_, err = executeWorkspaceStatus(ctx, resolvedHome(t, home), 50)
-	if err == nil || !strings.Contains(err.Error(), "is for team") {
+	if err == nil || !strings.Contains(err.Error(), "for team") {
 		t.Fatalf("status: %v, want the certificate's team to refuse it", err)
 	}
 }
@@ -214,6 +218,7 @@ func TestWorkspaceStatusEscapesTerminalControls(t *testing.T) {
 func TestWorkspaceStatusRefusesANonpositiveLimit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
 	world := newServiceTeam(t, ctx)
 	home := world.connected(t, ctx, "seat")
 	for _, limit := range []int{0, -1} {

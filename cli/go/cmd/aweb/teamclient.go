@@ -31,88 +31,58 @@ import (
 type localCheck func(signingDID, stableID string) error
 
 func newTeamClient(ctx context.Context, home standinghome.Home, team string, checks ...localCheck) (*aweb.Client, standinghome.Service, error) {
-	service, err := standinghome.LoadService(home, team)
+	c, signed, err := signedTeamClient(ctx, home, team, checks...)
+	return c, signed.Service, err
+}
+
+// signedTeamClient is newTeamClient returning the whole locked reading it
+// was built from, for a caller that also needs the home's workspace record.
+func signedTeamClient(ctx context.Context, home standinghome.Home, team string, checks ...localCheck) (*aweb.Client, standinghome.SignedService, error) {
+	// The binding and every credential record the client uses (the
+	// certificate, the signing key, the identity record, the membership's
+	// team key evidence and the installed chain) are read in the home's one
+	// locked reading: nothing below reads a credential record again.
+	signed, err := standinghome.LoadSignedService(home, team)
 	if err != nil {
-		return nil, standinghome.Service{}, err
+		return nil, standinghome.SignedService{}, err
 	}
 	if afterBindingRead != nil {
 		afterBindingRead()
 	}
-	teams, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
-	if err != nil {
-		return nil, standinghome.Service{}, fmt.Errorf("read the teams of %s: %w", filepath.ToSlash(home.Root), err)
-	}
-	membership := teams.Membership(service.Team)
-	if membership == nil {
-		return nil, standinghome.Service{}, fmt.Errorf("%s is not a member of team %q", filepath.ToSlash(home.Root), service.Team)
-	}
-	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
-	if err != nil {
-		return nil, standinghome.Service{}, fmt.Errorf("read the identity of %s: %w", filepath.ToSlash(home.Root), err)
-	}
-	// The credentials used are the ones whose binding was checked: the
-	// membership and identity read here must still name the checked service
-	// and registries.
-	if membership.AwebURL != service.Base || membership.RegistryURL != service.RecordedTeamRegistry ||
-		identity.RegistryURL != service.RecordedIdentityRegistry {
-		return nil, standinghome.Service{}, fmt.Errorf("the binding of %s changed after it was checked; run the command again", filepath.ToSlash(home.Root))
-	}
-	certPath, err := awconfig.IdentityHomeStoredPath(awconfig.IdentityHome{Root: home.Root}, membership.CertPath)
-	if err != nil {
-		return nil, standinghome.Service{}, err
-	}
-	cert, err := awid.LoadTeamCertificate(certPath)
-	if err != nil {
-		return nil, standinghome.Service{}, fmt.Errorf("load the team certificate for %s: %w", service.Team, err)
-	}
-	if cert.Team != service.Team {
-		return nil, standinghome.Service{}, fmt.Errorf("the certificate recorded for team %s is for team %s", service.Team, cert.Team)
-	}
-	signingKey, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key"))
-	if err != nil {
-		return nil, standinghome.Service{}, fmt.Errorf("team certificate found but signing key missing: %w", err)
-	}
+	service, identity, cert, signingKey := signed.Service, signed.Identity, signed.Certificate, signed.SigningKey
+	membership := signed.Membership
 	signingDID := awid.ComputeDIDKey(signingKey.Public().(ed25519.PublicKey))
-	if signingDID != cert.MemberDIDKey {
-		return nil, standinghome.Service{}, fmt.Errorf("the certificate recorded for team %s is for another key than this home's", service.Team)
-	}
-	if strings.TrimSpace(identity.DID) != signingDID {
-		return nil, standinghome.Service{}, fmt.Errorf("the identity recorded in %s is for another key than this home's signing key", filepath.ToSlash(home.Root))
-	}
 	// Every local credential and trust-store check runs before the network:
 	// the chain through the standing record reader, so a link, a special or
 	// an oversized file refuses rather than reads as no chain, and the pin
 	// store failing closed, as aw's does, rather than reopen first-contact
 	// trust.
-	chain, err := standinghome.LoadInstalledChain(home.Root)
-	if err != nil {
-		return nil, standinghome.Service{}, fmt.Errorf("load the ID chain of %s: %w", filepath.ToSlash(home.Root), err)
-	}
+	chain := signed.Chain
 	userHome, err := os.UserHomeDir()
 	if err != nil {
-		return nil, standinghome.Service{}, err
+		return nil, standinghome.SignedService{}, err
 	}
 	pinPath, err := defaultKnownAgentsPathUnder(userHome)
 	if err != nil {
-		return nil, standinghome.Service{}, err
+		return nil, standinghome.SignedService{}, err
 	}
 	pins, err := awid.LoadPinStore(pinPath)
 	if err != nil {
-		return nil, standinghome.Service{}, fmt.Errorf("%w; refusing to continue without the trust database", err)
+		return nil, standinghome.SignedService{}, fmt.Errorf("%w; refusing to continue without the trust database", err)
 	}
 	for _, check := range checks {
 		if err := check(signingDID, strings.TrimSpace(identity.StableID)); err != nil {
-			return nil, standinghome.Service{}, err
+			return nil, standinghome.SignedService{}, err
 		}
 	}
 	// The one network check before the client is returned.
-	if err := recheckUnconfirmedTeamKey(ctx, home, membership, service.Registry, cert); err != nil {
-		return nil, standinghome.Service{}, err
+	if err := recheckUnconfirmedTeamKey(ctx, home, &membership, service.Registry, cert); err != nil {
+		return nil, standinghome.SignedService{}, err
 	}
 
 	c, err := aweb.NewWithCertificate(service.Base, signingKey, cert)
 	if err != nil {
-		return nil, standinghome.Service{}, err
+		return nil, standinghome.SignedService{}, err
 	}
 	global := strings.TrimSpace(identity.IdentityScope) == awid.IdentityModeGlobal
 	c.SetAddress(strings.TrimSpace(identity.Address))
@@ -128,7 +98,7 @@ func newTeamClient(ctx context.Context, home standinghome.Home, team string, che
 	// The chain belongs to the identity, never the team.
 	if chain != nil {
 		if err := c.SetIDChain(chain); err != nil {
-			return nil, standinghome.Service{}, err
+			return nil, standinghome.SignedService{}, err
 		}
 	}
 
@@ -137,14 +107,14 @@ func newTeamClient(ctx context.Context, home standinghome.Home, team string, che
 
 	registry, err := pinnedRegistryResolver(c, service.Registry, identity.Address)
 	if err != nil {
-		return nil, standinghome.Service{}, err
+		return nil, standinghome.SignedService{}, err
 	}
 	registry.TeamReadSigningKey = c.SigningKey()
 	// Received addressless identities are verified at the selected team's
 	// registry, which for a standing home is the same pinned registry.
 	teamRegistry, err := pinnedRegistryResolver(c, service.Registry, "")
 	if err != nil {
-		return nil, standinghome.Service{}, err
+		return nil, standinghome.SignedService{}, err
 	}
 	c.SetResolver(&awid.ChainResolver{
 		DeliveryTeamRegistry: teamRegistry,
@@ -153,7 +123,7 @@ func newTeamClient(ctx context.Context, home standinghome.Home, team string, che
 		Pin:                  &awid.PinResolver{Store: pins},
 		Team:                 &awid.TeamRosterResolver{Client: c.Client, TeamID: service.Team},
 	})
-	return c, service, nil
+	return c, signed, nil
 }
 
 // pinnedRegistryResolver is aw's registry resolver for a selection
@@ -181,7 +151,8 @@ func pinnedRegistryResolver(c *aweb.Client, registryURL, address string) (*awid.
 // recheckUnconfirmedTeamKey is aw's (cli/go/cmd/aw/team_key_confirmation.go):
 // a membership whose team key is not yet confirmed for this certificate's key
 // is checked at the registry, here the home's pinned registry, before the
-// certificate is used, and the evidence is recorded.
+// certificate is used, and the evidence is recorded under the standing
+// home's lock.
 func recheckUnconfirmedTeamKey(ctx context.Context, home standinghome.Home, membership *awconfig.TeamMembership, registryURL string, cert *awid.TeamCertificate) error {
 	if membership.TeamKey == nil {
 		return nil
@@ -202,12 +173,20 @@ func recheckUnconfirmedTeamKey(ctx context.Context, home standinghome.Home, memb
 	if observation.Evidence.State == awid.TeamKeyUnconfirmed && membership.TeamKey.DIDKey == cert.TeamDIDKey {
 		return nil
 	}
+	// teams.yaml is written, so under the standing home's lock, which every
+	// writer of the home holds exclusively (docs/design/aweb-cli.md §3.1);
+	// aw's update rechecks the membership and certificate under it.
+	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, standinghome.MarkerFile))
+	if err != nil {
+		return fmt.Errorf("lock %s: %w", filepath.ToSlash(home.Root), err)
+	}
+	defer lock.Close()
 	return awconfig.RecordTeamKeyEvidence(awconfig.TeamKeyEvidenceUpdate{
 		IdentityHome: home.Root, TeamID: cert.Team, CertificateID: cert.CertificateID,
 		Evidence: observation.Evidence,
 	})
 }
 
-// afterBindingRead runs between the binding check and the credential reads;
-// a test sets it to change the home there.
+// afterBindingRead runs once the home's locked reading has returned; a test
+// sets it to change the home there.
 var afterBindingRead func()

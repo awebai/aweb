@@ -35,11 +35,11 @@ func newChatHistoryCmd() *cobra.Command {
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := commandContext(cmd)
-			c, err := newReadingClient(ctx, cmd)
+			c, err := newMessagingClient(ctx, cmd, keysForReading)
 			if err != nil {
 				return err
 			}
-			result, err := chat.HistoryBySession(ctx, c.Client, sessionID, messageID, unreadOnly, limit)
+			result, err := chat.HistoryBySession(ctx, c.Client.Client, sessionID, messageID, unreadOnly, limit)
 			if err != nil {
 				return fmt.Errorf("chat history %s: %w", strings.TrimSpace(sessionID), err)
 			}
