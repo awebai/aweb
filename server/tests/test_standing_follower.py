@@ -364,3 +364,49 @@ async def test_a_key_refresh_signalled_in_cooldown_runs_once_the_cooldown_ends(
         ticks[0] += 120.0
         await pinned.sync_once()
         assert reads.count("/v1/registry/signing-key") == 2
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_signalled_during_a_key_read_is_kept_for_the_next_read(
+    privacy_app, signer_seed
+):
+    env = privacy_app
+    env.registry_app.state.standing_signer = StandingSigner(
+        ISSUER, signer_seed, did_key_from_signing_key(signer_seed)
+    )
+    reads: list[str] = []
+    ticks = [1_000.0]
+    seeds = [generate_keypair()[0], generate_keypair()[0]]
+    holder: dict = {}
+
+    async def during_key_read(response):
+        if response.request.url.path == "/v1/registry/signing-key" and holder.get(
+            "arm"
+        ):
+            holder["arm"] = False
+            env.registry_app.state.standing_signer = StandingSigner(
+                ISSUER, seeds[1], did_key_from_signing_key(seeds[1])
+            )
+            holder["follower"].request_key_refresh()
+
+    client = _feed_client(env, reads)
+    client.event_hooks["response"] = [during_key_read]
+    async with aclosing(client) as http:
+        follower = FeedFollower(
+            issuer=ISSUER, http=http, clock=_qualified_now, monotonic=lambda: ticks[0]
+        )
+        holder["follower"] = follower
+        await follower.sync_once()
+        env.registry_app.state.standing_signer = StandingSigner(
+            ISSUER, seeds[0], did_key_from_signing_key(seeds[0])
+        )
+        ticks[0] += 61.0
+        follower.request_key_refresh()
+        holder["arm"] = True
+        await follower.sync_once()
+        assert reads.count("/v1/registry/signing-key") == 2
+        assert follower.registry_key == bytes(SigningKey(seeds[0]).verify_key)
+        ticks[0] += 61.0
+        await follower.sync_once()
+        assert reads.count("/v1/registry/signing-key") == 3
+        assert follower.registry_key == bytes(SigningKey(seeds[1]).verify_key)
