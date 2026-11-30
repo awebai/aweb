@@ -58,6 +58,74 @@ async def _standing_setup(env, monkeypatch):
     return registry, follower, handle, statement
 
 
+async def _revoke_current_certificate(env, alias="alice"):
+    from aweb.application_state import application_registry_client
+
+    certificate_id = await env.db.fetch_val(
+        "SELECT certificate_id FROM {{tables.agents}} WHERE team_id=$1 AND did_key=$2 "
+        "AND deleted_at IS NULL",
+        TEAM,
+        env.actors[alias].did,
+    )
+    name, domain = TEAM.split(":", 1)
+    await application_registry_client(env.app.state).revoke_team_certificate(
+        domain,
+        name,
+        team_controller_signing_key=env.team_sk,
+        certificate_id=certificate_id,
+    )
+
+
+async def _replace_and_reconnect(env, alias="alice"):
+    """A same-key replacement credential, bound by a real live connect."""
+    import base64
+    import json as jsonlib
+
+    from test_messages_http import (
+        _encode_certificate,
+        _make_certificate,
+        _signed_team_headers,
+    )
+
+    from aweb.application_state import application_registry_client
+
+    actor = env.actors[alias]
+    old = jsonlib.loads(base64.b64decode(actor.certificate))
+    await _revoke_current_certificate(env, alias)
+    cert = _make_certificate(
+        env.team_sk,
+        env.team_did,
+        actor.did,
+        team_id=TEAM,
+        alias=old["alias"],
+        identity_scope=old["identity_scope"],
+        certificate_id="replacement-" + uuid4().hex,
+    )
+    header = _encode_certificate(cert)
+    name, domain = TEAM.split(":", 1)
+    await application_registry_client(env.app.state).register_team_certificate(
+        domain,
+        name,
+        team_controller_signing_key=env.team_sk,
+        certificate_id=cert["certificate_id"],
+        member_did_key=actor.did,
+        member_did_aw=old.get("member_did_aw"),
+        member_address=old.get("member_address"),
+        alias=old["alias"],
+        identity_scope=old["identity_scope"],
+        certificate=header,
+    )
+    connected = await env.client.post(
+        "/v1/connect",
+        content=b"{}",
+        headers={
+            **_signed_team_headers(actor.sk, actor.did, TEAM, header, b"{}"),
+            "Content-Type": "application/json",
+        },
+    )
+    assert connected.status_code == 200, connected.text
+
+
 async def _roster(env, **payload):
     return await env.client.get(
         "/v1/agents",
@@ -84,10 +152,7 @@ async def test_the_applied_deny_refuses_and_an_undelivered_revocation_does_not(
 ):
     env = registered_privacy_app
     registry, follower, handle, statement = await _standing_setup(env, monkeypatch)
-    await env.registry_db.execute(
-        "UPDATE {{tables.team_certificates}} SET revoked_at = now() WHERE certificate_id = $1",
-        env.standing_certificate_id,
-    )
+    await _revoke_current_certificate(env)
     still = await _roster(env, standing=[statement])
     assert still.status_code == 200, still.text
 
@@ -177,11 +242,7 @@ async def test_after_a_wait_the_row_must_still_bind_this_credential(
     await recheck_request_standing(request, env.db, agent_id=agent_id)
 
     # A same-key replacement committed during the wait rebinds the row.
-    await env.db.execute(
-        "UPDATE {{tables.agents}} SET standing_certificate_sha256 = $2 WHERE agent_id = $1",
-        agent_id,
-        "e" * 64,
-    )
+    await _replace_and_reconnect(env)
     with pytest.raises(HTTPException) as refused:
         await recheck_request_standing(request, env.db, agent_id=agent_id)
     assert (refused.value.status_code, refused.value.detail["code"]) == (
@@ -218,13 +279,7 @@ async def test_a_stream_ends_when_its_row_no_longer_binds_the_credential(
         == "team_membership_not_current"
     )
     feeds.clock = current
-    await env.db.execute(
-        "UPDATE {{tables.agents}} SET standing_certificate_sha256 = NULL, "
-        "standing_issuer = NULL, standing_did_aw = NULL, standing_address = NULL, "
-        "standing_identity_issuer = NULL, standing_id_chain = NULL, "
-        "standing_id_chain_result = NULL WHERE agent_id = $1",
-        agent_id,
-    )
+    await _replace_and_reconnect(env)
     assert (
         await standing_stream_terminal_reason(request, env.db, agent_id=agent_id)
         == "team_membership_not_current"
