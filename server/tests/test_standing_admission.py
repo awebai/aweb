@@ -339,7 +339,7 @@ class Sources:
 
 
 def _clock(sources: "Sources"):
-    from aweb.standing_admission import QualifiedClock
+    from awid.standing_clock import QualifiedClock
 
     return QualifiedClock(
         wall=lambda: sources.wall,
@@ -402,7 +402,7 @@ def test_known_sync_loss_stays_unqualified_until_requalified():
 
 
 def test_unknown_sync_state_is_unqualified():
-    from aweb.standing_admission import QualifiedClock
+    from awid.standing_clock import QualifiedClock
 
     clock = QualifiedClock(
         wall=lambda: 1.0, monotonic=lambda: 1.0, synchronized=lambda: None
@@ -487,7 +487,7 @@ async def test_a_configured_origin_pin_reaches_the_production_follower(monkeypat
 def test_the_kernel_sync_probe_answers_on_linux_and_is_unknown_elsewhere():
     import sys
 
-    from aweb.standing_admission import KernelClockSync
+    from awid.standing_clock import KernelClockSync
 
     state = KernelClockSync()()
     if sys.platform == "linux":
