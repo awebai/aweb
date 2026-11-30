@@ -44,6 +44,7 @@ from aweb.routes import events as events_routes
 from aweb.routes import agents as agents_routes
 from aweb.routes.chat import router as chat_router, stream as chat_stream_route
 from aweb.routes.contacts import router as contacts_router
+from aweb.messaging.contacts import add_contact
 from aweb.routes.events import (
     event_stream as events_stream_route,
     router as events_router,
@@ -1914,6 +1915,70 @@ class _OneMessageRedis:
 
     def pubsub(self):
         return _OneMessagePubSub(self.payload)
+
+
+@pytest.mark.asyncio
+async def test_grant_real_contacts_routes(aweb_cloud_db):
+    app, _, _ = await _real_messaging_fixture(aweb_cloud_db.env)
+    contacts_key, contacts_did = _session_keypair()
+    mail_key, mail_did = _session_keypair()
+    contact = await add_contact(
+        aweb_cloud_db.env.infra,
+        owner_did=SUBJECT_DID_AW,
+        contact_address="acme.com/bob",
+        label="Bob",
+    )
+    contact_id = contact["contact_id"]
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        contacts_grant = (
+            await _mint(
+                client,
+                grant_did_key=contacts_did,
+                scopes=["contacts.read", "contacts.write"],
+            )
+        ).json()["grant_id"]
+        mail_grant = (
+            await _mint(client, grant_did_key=mail_did, scopes=["mail.read"])
+        ).json()["grant_id"]
+
+        def h(key, did, grant_id, method, path):
+            return _grant_headers(
+                signing_key=key,
+                did_key=did,
+                grant_id=grant_id,
+                method=method,
+                path=path,
+            )
+
+        contacts = await client.get(
+            "/v1/contacts",
+            headers=h(
+                contacts_key, contacts_did, contacts_grant, "GET", "/v1/contacts"
+            ),
+        )
+        contacts_denied = await client.get(
+            "/v1/contacts",
+            headers=h(mail_key, mail_did, mail_grant, "GET", "/v1/contacts"),
+        )
+        deleted = await client.delete(
+            f"/v1/contacts/{contact_id}",
+            headers=h(
+                contacts_key,
+                contacts_did,
+                contacts_grant,
+                "DELETE",
+                f"/v1/contacts/{contact_id}",
+            ),
+        )
+
+    assert contacts.status_code == 200, contacts.text
+    assert contacts.json()["contacts"][0]["contact_address"] == "acme.com/bob"
+    assert contacts_denied.status_code == 403
+    assert contacts_denied.json()["detail"] == "outside grant scope"
+    assert deleted.status_code == 200, deleted.text
 
 
 @pytest.mark.asyncio
