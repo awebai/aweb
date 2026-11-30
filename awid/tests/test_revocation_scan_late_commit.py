@@ -99,12 +99,27 @@ async def test_a_revocation_committed_mid_scan_is_not_claimed_as_seen(
         try:
             team_key = SigningKey.generate()
             await registry.add_team(team_id, _did_key(team_key))
-            early = [f"early-{n:03d}" for n in range(MAX_LIMIT + 1)]
-            for certificate_id in [LATE, *early]:
+            # The first page (MAX_LIMIT rows) must end on a revocation newer
+            # than the late one, with a second page after it. So MAX_LIMIT - 1
+            # revocations commit before the late transaction begins and two
+            # after; only those two run while the late row waits, well inside
+            # the registry's 5 s lock_timeout.
+            older = [f"older-{n:03d}" for n in range(MAX_LIMIT - 1)]
+            newer = ["newer-0", "newer-1"]
+            for certificate_id in [LATE, *older, *newer]:
                 await registry.add_certificate(
                     _certificate(team_id, team_key, certificate_id),
                     team_key=team_key,
                 )
+            gate = asyncio.Semaphore(3)
+
+            async def revoke(certificate_id):
+                async with gate:
+                    await registry.revoke(certificate_id)
+
+            async with asyncio.TaskGroup() as batch:
+                for certificate_id in older:
+                    batch.create_task(revoke(certificate_id))
 
             release = asyncio.Event()
             holder_pid = asyncio.get_running_loop().create_future()
@@ -124,67 +139,65 @@ async def test_a_revocation_committed_mid_scan_is_not_claimed_as_seen(
                         await release.wait()
 
             committed_at: list[int] = []
-
-            async with asyncio.TaskGroup() as tasks:
-                holder = tasks.create_task(hold_late_row())
-                try:
-                    async with asyncio.timeout(STEP_SECONDS):
-                        blocker = await holder_pid
-                    # The late revocation's transaction begins now, so its
-                    # revoked_at is earlier than every revocation below; its
-                    # write waits on the held row. Its client waits as long
-                    # as the interleaving's own bound, not the SDK's 5 s.
-                    late_client = RegistryClient(
-                        registry_url=REGISTRY_URL,
-                        transport=registry.transport,
-                        timeout_seconds=STEP_SECONDS,
-                    )
-                    late = tasks.create_task(
-                        late_client.revoke_team_certificate(
-                            domain,
-                            NAME,
-                            team_controller_signing_key=bytes(team_key),
-                            certificate_id=LATE,
-                        )
-                    )
-                    await _blocked_backend(
-                        registry.db, blocked_by=blocker, request=late
-                    )
-                    # Three at a time: the pool's other connections hold the
-                    # row, wait on it, and watch the wait.
-                    gate = asyncio.Semaphore(3)
-
-                    async def revoke(certificate_id):
-                        async with gate:
-                            await registry.revoke(certificate_id)
-
-                    await asyncio.gather(*(revoke(c) for c in early))
-
-                    async def between_pages():
-                        clock[0] += 1
-                        release.set()
-                        async with asyncio.timeout(STEP_SECONDS):
-                            await late
-                        committed_at.append(clock[0])
-                        clock[0] += 1
-
-                    client = CachedRegistryClient(
-                        REGISTRY_URL,
-                        redis,
-                        transport=PausingTransport(registry.transport, between_pages),
-                        domain_registry_resolver=lambda _domain: _registry_url(),
-                    )
+            # The late revocation's client waits as long as the interleaving's
+            # own bound, not the SDK's 5 s. It is closed after every task that
+            # uses it has finished, on every exit.
+            late_client = RegistryClient(
+                registry_url=REGISTRY_URL,
+                transport=registry.transport,
+                timeout_seconds=STEP_SECONDS,
+            )
+            try:
+                async with asyncio.TaskGroup() as tasks:
+                    holder = tasks.create_task(hold_late_row())
                     try:
                         async with asyncio.timeout(STEP_SECONDS):
-                            revocations = await client.get_team_revocations(
-                                domain, NAME
+                            blocker = await holder_pid
+                        # The late revocation's transaction begins now, so its
+                        # revoked_at is earlier than the newer revocations';
+                        # its write waits on the held row.
+                        late = tasks.create_task(
+                            late_client.revoke_team_certificate(
+                                domain,
+                                NAME,
+                                team_controller_signing_key=bytes(team_key),
+                                certificate_id=LATE,
                             )
+                        )
+                        await _blocked_backend(
+                            registry.db, blocked_by=blocker, request=late
+                        )
+                        for certificate_id in newer:
+                            await registry.revoke(certificate_id)
+
+                        async def between_pages():
+                            clock[0] += 1
+                            release.set()
+                            async with asyncio.timeout(STEP_SECONDS):
+                                await late
+                            committed_at.append(clock[0])
+                            clock[0] += 1
+
+                        client = CachedRegistryClient(
+                            REGISTRY_URL,
+                            redis,
+                            transport=PausingTransport(
+                                registry.transport, between_pages
+                            ),
+                            domain_registry_resolver=lambda _domain: _registry_url(),
+                        )
+                        try:
+                            async with asyncio.timeout(STEP_SECONDS):
+                                revocations = await client.get_team_revocations(
+                                    domain, NAME
+                                )
+                        finally:
+                            await client.aclose()
                     finally:
-                        await client.aclose()
-                finally:
-                    release.set()
-                await holder
-            await late_client.aclose()
+                        release.set()
+                    await holder
+            finally:
+                await late_client.aclose()
 
             keys = [
                 key
@@ -199,7 +212,7 @@ async def test_a_revocation_committed_mid_scan_is_not_claimed_as_seen(
                 await redis.delete(*own)
 
     assert committed_at, "the scan never paused between its pages"
-    assert set(early) <= revocations
+    assert set(older) | set(newer) <= revocations
     # The scenario: the late row sorted behind the cursor, so this scan missed
     # it. That is allowed; claiming to have seen past its commit is not.
     assert LATE not in revocations
