@@ -99,18 +99,29 @@ func verifyIdentityRecords(reg wake.Registration) error {
 	return nil
 }
 
-// refuseBindingTeams refuses a normalized registration whose bindings carry
-// a team. The released normalization derives one from the home's teams.yaml
-// when none is claimed, and no reader verifies that membership yet, so a
-// derived team is as unbacked as a claimed one.
-func refuseBindingTeams(reg wake.Registration) error {
+// verifyBindingTeams confirms each binding's team, claimed or taken from the
+// home's teams.yaml by the released normalization, with aw's own
+// team-certificate check: the home's teams.yaml holds a membership for that
+// team, and its certificate in team-certs/ loads for that exact team.
+func verifyBindingTeams(reg wake.Registration) error {
 	normalized, err := reg.Normalized()
 	if err != nil {
 		return usage("%s", err.Error())
 	}
 	for index, binding := range normalized.ReceiveIdentities {
-		if binding.TeamID != "" {
-			return refuse(codeWakeBindingUnverified, "receive_identities[%d] of %s takes team %s from the home's team state, which no verified membership backs", index, binding.IdentityHome, binding.TeamID)
+		if binding.TeamID == "" {
+			continue
+		}
+		state, err := awconfig.LoadTeamStateFromIdentityHome(binding.IdentityHome)
+		if err != nil || state.Membership(binding.TeamID) == nil {
+			return refuse(codeWakeBindingUnverified, "receive_identities[%d]: %s holds no membership of team %s", index, binding.IdentityHome, binding.TeamID)
+		}
+		cert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(binding.IdentityHome, binding.TeamID)
+		if err != nil {
+			return refuse(codeWakeBindingUnverified, "receive_identities[%d]: the certificate of %s for team %s: %v", index, binding.IdentityHome, binding.TeamID, err)
+		}
+		if strings.TrimSpace(cert.Team) != binding.TeamID {
+			return refuse(codeWakeBindingUnverified, "receive_identities[%d]: the certificate of %s names team %s, not %s", index, binding.IdentityHome, cert.Team, binding.TeamID)
 		}
 	}
 	return nil
@@ -241,13 +252,11 @@ func readJSONSource(source string) ([]byte, error) {
 // rawReceiveIdentity is what the standing checks read from a receive
 // binding before the released decoding.
 type rawReceiveIdentity struct {
-	IdentityHome *string         `json:"identity_home"`
-	TeamID       json.RawMessage `json:"team_id"`
+	IdentityHome *string `json:"identity_home"`
 }
 
-// checkReceiveIdentity resolves a binding's identity home and refuses a team
-// claim: no standing record holds a verified membership yet, so a claimed
-// team_id is not backed by the home's facts.
+// checkReceiveIdentity checks a binding's keys and resolves its identity
+// home. Its team is confirmed after normalization (verifyBindingTeams).
 func checkReceiveIdentity(field string, raw json.RawMessage) error {
 	if err := checkExactKeys(field, raw, receiveIdentityKeys); err != nil {
 		return err
@@ -260,9 +269,6 @@ func checkReceiveIdentity(field string, raw json.RawMessage) error {
 		if err := resolveStandingIdentityHome(field+".identity_home", *binding.IdentityHome); err != nil {
 			return err
 		}
-	}
-	if len(binding.TeamID) > 0 && string(binding.TeamID) != "null" && string(binding.TeamID) != `""` {
-		return refuse(codeWakeBindingUnverified, "%s claims team_id %s, which no verified membership of its identity home backs", field, binding.TeamID)
 	}
 	return nil
 }
@@ -396,7 +402,7 @@ func newWakeCommand() *cobra.Command {
 			if err := reg.Validate(); err != nil {
 				return usage("%s", err.Error())
 			}
-			if err := refuseBindingTeams(reg); err != nil {
+			if err := verifyBindingTeams(reg); err != nil {
 				return err
 			}
 			store, err := wakeStore(stateDir, true)
