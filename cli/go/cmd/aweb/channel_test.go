@@ -302,19 +302,8 @@ func TestChannelStdioSignsOnlyAsTheVerifiedTeam(t *testing.T) {
 	seat := w.boundSeat("seat", serviceA.URL+"/mount", serviceA.URL+"/mount")
 	const teamB = "other:awebai.org"
 	w.addTeam(seat, teamB, serviceB.URL+"/mount")
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatal("node is required for the channel stdio bundle")
-	}
-	shim := t.TempDir()
-	script := "#!/bin/sh\n" +
-		"sed -i.bak 's/^active_team: .*/active_team: " + teamB + "/' '" + filepath.Join(seat, "teams.yaml") + "'\n" +
-		"rm -f '" + filepath.Join(seat, "teams.yaml.bak") + "'\n" +
-		"exec '" + node + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(shim, "node"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	_, stderr := w.startChannelWithPath(seat, frozen, 8*time.Second, shim+string(os.PathListSeparator)+os.Getenv("PATH"))
+	path := nodeShim(t, filepath.Join(seat, "teams.yaml"), "s/^active_team: .*/active_team: "+teamB+"/")
+	_, stderr := w.startChannelWithPath(seat, frozen, 8*time.Second, path)
 	state, err := awconfig.LoadTeamStateFromIdentityHome(seat)
 	if err != nil || state.ActiveTeam != teamB {
 		t.Fatalf("fixture: the shim did not switch the active team (%v): %+v", err, state)
@@ -332,5 +321,69 @@ func TestChannelStdioSignsOnlyAsTheVerifiedTeam(t *testing.T) {
 		if team != channelTeam {
 			t.Fatalf("service A was sent a request signed as %q (all %v)", team, teams)
 		}
+	}
+}
+
+// nodeShim is a PATH whose node first applies a sed expression to file, then
+// runs the real node: a change made after aweb's check and before node's
+// load.
+func nodeShim(t *testing.T, file, expression string) string {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal("node is required for the channel stdio bundle")
+	}
+	shim := t.TempDir()
+	script := "#!/bin/sh\n" +
+		"sed -i.bak '" + expression + "' '" + file + "'\n" +
+		"rm -f '" + file + ".bak'\n" +
+		"exec '" + node + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(shim, "node"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return shim + string(os.PathListSeparator) + os.Getenv("PATH")
+}
+
+// A change to the selected membership's recorded service or registry after
+// aweb's check stops node's load: nothing is signed or sent anywhere.
+func TestChannelStdioRefusesAMembershipChangedAfterTheCheck(t *testing.T) {
+	for name, expression := range map[string]string{
+		"service":  "s|aweb_url: .*|aweb_url: http://127.0.0.1:1/elsewhere|",
+		"registry": "s|registry_url: .*|registry_url: https://registry.elsewhere.example|",
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWakeWorld(t)
+			bound, frozen := newRecordingService(t), newRecordingService(t)
+			seat := w.boundSeat("seat", bound.URL+"/mount", bound.URL+"/mount")
+			_, stderr := w.startChannelWithPath(seat, frozen, 8*time.Second, nodeShim(t, filepath.Join(seat, "teams.yaml"), expression))
+			for label, service := range map[string]*recordingService{"bound": bound, "frozen": frozen} {
+				if paths := service.seen(); len(paths) != 0 {
+					t.Fatalf("the %s service was sent %v after the %s changed; stderr %q", label, paths, name, stderr)
+				}
+			}
+			if !strings.Contains(stderr, "service binding changed") || strings.Contains(stderr, "elsewhere") {
+				t.Fatalf("the change was not refused, or the refusal echoed the changed URL; stderr %q", stderr)
+			}
+		})
+	}
+}
+
+// An unchanged home whose identity spells the registry differently from its
+// membership (the same origin) keeps working.
+func TestChannelStdioKeepsAnEquivalentRegistrySpelling(t *testing.T) {
+	w := newWakeWorld(t)
+	bound, frozen := newRecordingService(t), newRecordingService(t)
+	seat := w.boundSeat("seat", bound.URL+"/mount", bound.URL+"/mount")
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(seat, "identity.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity.RegistryURL = "HTTPS://API.AWDID.ORG"
+	if err := awconfig.SaveWorktreeIdentityTo(filepath.Join(seat, "identity.yaml"), identity); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr := w.startChannel(seat, frozen, 8*time.Second)
+	if paths := bound.seen(); len(paths) == 0 {
+		t.Fatalf("an equivalent registry spelling was refused; stderr %q", stderr)
 	}
 }

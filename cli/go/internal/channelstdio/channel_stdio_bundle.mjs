@@ -7919,6 +7919,8 @@ async function resolveConfig(workdir, options = {}) {
     alias,
     teamID,
     registryURL,
+    teamServiceURL: (teamMembership.aweb_url || "").trim(),
+    teamRegistryURL: (teamMembership.registry_url || "").trim(),
     signingKey,
     teamCertificateHeader: encodeTeamCertificateHeader(certificate)
   };
@@ -11924,6 +11926,9 @@ function parseInit(raw) {
   for (const key of ["identity_home", "aw_command", "pin_store_path", "delivery_store_path", "undelivered_log_path", "team", "service_base", "registry"]) {
     if (typeof init[key] !== "string" || !init[key]) throw new Error(`init needs ${key}`);
   }
+  for (const key of ["identity_registry", "team_service", "team_registry"]) {
+    if (typeof init[key] !== "string") throw new Error(`init needs ${key}`);
+  }
   return init;
 }
 async function main() {
@@ -11931,8 +11936,7 @@ async function main() {
   const workdir = process.cwd();
   const load2 = async () => {
     const loaded = await resolveConfig(workdir, { identityHome: init.identity_home, teamID: init.team });
-    const registry = (loaded.registryURL || "").trim();
-    if (loaded.teamID !== init.team || loaded.baseURL !== init.service_base || registry && registry !== init.registry) {
+    if (loaded.teamID !== init.team || loaded.baseURL !== init.service_base || (loaded.registryURL || "") !== init.identity_registry || (loaded.teamServiceURL || "") !== init.team_service || (loaded.teamRegistryURL || "") !== init.team_registry) {
       throw new Error(`the service binding changed after aweb verified it; restart the channel`);
     }
     return { ...loaded, registryURL: init.registry };

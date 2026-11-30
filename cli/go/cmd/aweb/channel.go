@@ -56,6 +56,18 @@ func newChannelCommand() *cobra.Command {
 				return err
 			}
 			init.Team, init.ServiceBase, init.Registry = team, service.Base, service.Registry
+			// The fields LoadService verified, as recorded: node refuses a load
+			// that reads anything else, so a field changed after this check
+			// stops it before it signs.
+			identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
+			if err != nil {
+				return fmt.Errorf("read the identity of %s: %w", home.Root, err)
+			}
+			init.IdentityRegistry = strings.TrimSpace(identity.RegistryURL)
+			if membership := teams.Membership(team); membership != nil {
+				init.TeamService = strings.TrimSpace(membership.AwebURL)
+				init.TeamRegistry = strings.TrimSpace(membership.RegistryURL)
+			}
 			// An interrupt or termination stops node with the channel.
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
