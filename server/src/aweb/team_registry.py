@@ -181,6 +181,36 @@ async def revoked_certificates(
         ) from exc
 
 
+async def certificate_status_standings(
+    registry_client,
+    team_id: str,
+    certificate_ids: set[str],
+) -> dict[str, TeamCertificateStanding | None]:
+    """Each selected certificate's standing from its exact status read.
+
+    One bounded lookup per certificate (docs/awid-sot.md, certificate status),
+    never the team's revocation or certificate list. None marks a
+    certificate whose status is unavailable: unknown, never active. A
+    missing status (UNREGISTERED: never registered, another team's, or a
+    deleted team's) is never active either (Antares f0aab75b).
+    """
+    if registry_client is None:
+        raise RegistryClientUnavailable()
+    domain, team_name = member_team_scope(team_id)
+    result: dict[str, TeamCertificateStanding | None] = {}
+    for certificate_id in sorted(certificate_ids):
+        try:
+            result[certificate_id] = await registry_client.team_certificate_standing(
+                domain, team_name, certificate_id
+            )
+        except AWID_DEPENDENCY_ERRORS:
+            logger.warning(
+                "AWID certificate status unavailable for %s", team_id, exc_info=True
+            )
+            result[certificate_id] = None
+    return result
+
+
 async def refresh_certificate_standing(
     registry_client, team_id: str, *, certificate_id: str
 ) -> TeamCertificateStanding | None:
