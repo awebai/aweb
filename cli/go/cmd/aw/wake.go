@@ -37,6 +37,10 @@ import (
 // every hook invocation.
 const wakeStateDirEnv = "AW_WAKE_STATE_DIR"
 
+// wakeRestartCommand starts this client's broker; it is named when a wedged
+// daemon has to be restarted.
+const wakeRestartCommand = "aw wake run"
+
 var (
 	wakeStateDirFlag             string
 	wakeMaxStreams               int
@@ -199,7 +203,7 @@ var wakeRegisterCmd = &cobra.Command{
 			return err
 		}
 		brokerDown := false
-		_, err = wakeCallOrFallback(store, wake.ControlRequest{Op: wake.OpRegister, Registration: &reg}, func() error {
+		_, err = wake.CallOrFallback(store, wake.ControlRequest{Op: wake.OpRegister, Registration: &reg}, wakeRestartCommand, func() error {
 			brokerDown = true
 			return wake.RegisterInStore(store, reg)
 		})
@@ -311,7 +315,7 @@ var wakeDeregisterCmd = &cobra.Command{
 			return usageError("--expect-registration requires --require-managed-stop")
 		}
 		existed := false
-		resp, err := wakeCallOrFallback(store, wake.ControlRequest{Op: wake.OpDeregister, Home: home}, func() error {
+		resp, err := wake.CallOrFallback(store, wake.ControlRequest{Op: wake.OpDeregister, Home: home}, wakeRestartCommand, func() error {
 			had, delErr := store.DeleteRegistration(home)
 			existed = had
 			return delErr
@@ -373,7 +377,7 @@ func wakeSetPaused(cmd *cobra.Command, home string, paused bool) error {
 	if paused {
 		op = wake.OpPause
 	}
-	if _, err := wakeCallOrFallback(store, wake.ControlRequest{Op: op, Home: home}, func() error {
+	if _, err := wake.CallOrFallback(store, wake.ControlRequest{Op: op, Home: home}, wakeRestartCommand, func() error {
 		return wake.SetPausedInStore(store, home, paused)
 	}); err != nil {
 		return err
@@ -384,61 +388,6 @@ func wakeSetPaused(cmd *cobra.Command, home string, paused bool) error {
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", verb, home)
 	return nil
-}
-
-// wakeRestartWait outlasts a broker restart: the daemon holds its lock with the
-// socket closed while its channel-core children stop (up to their 5 s grace
-// plus 2 s of output), and from taking the lock until it listens.
-const (
-	wakeRestartWait = 15 * time.Second
-	wakeRestartPoll = 50 * time.Millisecond
-)
-
-// wakeCallOrFallback writes state files only while holding the daemon lock.
-// A missing socket can mean startup or failure of a live daemon, so only the
-// lock permits mutation fallback (docs/terminal-wake-broker.md, Local state).
-// A restart is waited out: while the lock is held and nothing answers, the
-// request is retried until the daemon answers or the lock frees. Every request
-// sent here is idempotent, so retrying an exchange that broke is safe.
-func wakeCallOrFallback(store *wake.Store, req wake.ControlRequest, fallback func() error) (wake.ControlResponse, error) {
-	deadline := time.Now().Add(wakeRestartWait)
-	for {
-		resp, err := wake.Call(store.SocketPath(), req)
-		if err == nil {
-			return resp, nil
-		}
-		if errors.Is(err, wake.ErrDaemonDown) {
-			err = wake.WithDaemonStopped(store, fallback)
-			if err == nil {
-				return wake.ControlResponse{OK: true}, nil
-			}
-			if !errors.Is(err, wake.ErrDaemonOwnsState) {
-				return wake.ControlResponse{}, err
-			}
-		} else if !errors.Is(err, wake.ErrControlTransport) {
-			return resp, err
-		}
-		if !time.Now().Before(deadline) {
-			return wake.ControlResponse{}, wakeDaemonUnresponsive(store, err)
-		}
-		time.Sleep(wakeRestartPoll)
-	}
-}
-
-// wakeDaemonUnresponsive names the daemon that held its lock through the whole
-// restart wait without answering: it is wedged, not restarting.
-func wakeDaemonUnresponsive(store *wake.Store, last error) error {
-	var owner string
-	switch pid, alive, err := wake.LockOwner(store.LockPath()); {
-	case err != nil:
-		owner = fmt.Sprintf("a wake broker (pid unreadable: %v)", err)
-	case alive && pid > 0:
-		owner = fmt.Sprintf("the wake broker (pid %d)", pid)
-	default:
-		owner = "a wake broker (pid not recorded)"
-	}
-	return fmt.Errorf("wake: %s holds its state but has not answered for %s; stop it and restart the broker with aw wake run, then retry: %w",
-		owner, wakeRestartWait, last)
 }
 
 // wakeStore resolves the state directory: the flag, then AW_WAKE_STATE_DIR,
