@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/ecdh"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -22,37 +23,118 @@ func newMailCommand() *cobra.Command {
 	mail.AddCommand(newMailShowCmd())
 	mail.AddCommand(newMailReplyCmd())
 	mail.AddCommand(newMailSendCmd())
+	mail.AddCommand(newMailInboxCmd())
+	mail.AddCommand(newMailThreadsCmd())
 	return mail
 }
 
-// newMailShowCmd is aw's `mail show --message-id` (cli/go/cmd/aw/mail.go:952+):
-// one exact message, read with the team client and decrypted with the home's
-// own keys, printed as aw's InboxResponse.
+// newMailShowCmd is aw's `mail show` (cli/go/cmd/aw/mail.go:952-1040): one
+// exact message by --message-id, or a conversation by --conversation-id,
+// windowed by --limit from its oldest message, read with the team client and
+// decrypted with the home's own keys, printed as aw's InboxResponse. aw's
+// --envelope export is not in this client.
 func newMailShowCmd() *cobra.Command {
-	var messageID string
+	var messageID, conversationID string
+	var limit int
 	cmd := &cobra.Command{
 		Use:   "show",
-		Short: "Show an exact mail message",
+		Short: "Show an exact mail message, or a mail conversation",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			messageID = strings.TrimSpace(messageID)
-			if messageID == "" {
-				return errors.New("missing required flag: --message-id")
+			messageID, conversationID = strings.TrimSpace(messageID), strings.TrimSpace(conversationID)
+			if conversationID == "" && messageID == "" {
+				return errors.New("missing required flag: --conversation-id or --message-id")
+			}
+			if conversationID != "" && messageID != "" {
+				return errors.New("--conversation-id and --message-id are mutually exclusive")
 			}
 			ctx := commandContext(cmd)
 			c, err := newMessagingClient(ctx, cmd, keysForReading)
 			if err != nil {
 				return err
 			}
-			resp, err := c.Message(ctx, messageID)
-			if err != nil {
-				return fmt.Errorf("show message %s: %w", messageID, err)
+			if messageID != "" {
+				resp, err := c.Message(ctx, messageID)
+				if err != nil {
+					return fmt.Errorf("show message %s: %w", messageID, err)
+				}
+				return printOutput(cmd, resp, formatMailExactMessage)
 			}
-			return printOutput(cmd, resp, formatMailExactMessage)
+			resp, err := c.MailConversationWithParams(ctx, awid.MailConversationParams{ConversationID: conversationID, Limit: limit, KeepUndecryptable: true})
+			if err != nil {
+				return mailShowConversationError(err, conversationID)
+			}
+			notice := mailWindowNotice(len(resp.Messages), limit)
+			// The text carries the notice inline; JSON stays a clean document,
+			// so the notice goes to stderr, as aw's does.
+			if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" && notice != "" {
+				fmt.Fprintln(cmd.ErrOrStderr(), strings.TrimSpace(notice))
+			}
+			return printOutput(cmd, resp, func(any) string { return formatMailShowResponse(resp, notice) })
 		},
 	}
+	cmd.Flags().StringVar(&conversationID, "conversation-id", "", "Mail conversation to inspect")
 	cmd.Flags().StringVar(&messageID, "message-id", "", "Exact message to show")
+	cmd.Flags().IntVar(&limit, "limit", 200, "For --conversation-id, max messages from the OLDEST end; exact --message-id reads are not windowed")
 	return cmd
+}
+
+// mailShowConversationError is aw's (cli/go/cmd/aw/helpers.go:1708-1721).
+func mailShowConversationError(err error, conversationID string) error {
+	code, ok := awid.HTTPStatusCode(err)
+	if !ok || code != 404 {
+		return err
+	}
+	detail := httpErrorDetail(err)
+	if strings.Contains(strings.ToLower(detail), "legacy mail without a conversation") {
+		return fmt.Errorf("%s. Show it with: aweb mail show --message-id %s", detail, conversationID)
+	}
+	if detail != "" && !strings.EqualFold(detail, "Conversation not found") {
+		return fmt.Errorf("%s: %s", detail, conversationID)
+	}
+	return fmt.Errorf("mail conversation not found: %s", conversationID)
+}
+
+// httpErrorDetail is aw's (cli/go/cmd/aw/helpers.go:1690-1706): the
+// server's error detail, or its whole body.
+func httpErrorDetail(err error) string {
+	body, ok := awid.HTTPErrorBody(err)
+	if !ok {
+		return ""
+	}
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return ""
+	}
+	var envelope struct {
+		Detail string `json:"detail"`
+	}
+	if json.Unmarshal([]byte(body), &envelope) == nil && strings.TrimSpace(envelope.Detail) != "" {
+		return strings.TrimSpace(envelope.Detail)
+	}
+	return body
+}
+
+// mailWindowNotice is aw's (cli/go/cmd/aw/format.go:282-300): a conversation
+// read that filled its limit may have newer messages it does not show.
+func mailWindowNotice(returned, limit int) string {
+	if limit <= 0 || returned < limit {
+		return ""
+	}
+	if limit < 500 {
+		return fmt.Sprintf(
+			"  NOTE: this is the OLDEST %d, which is all --limit allowed. There may be more, and any newer\n"+
+				"  messages are not shown. Re-run with a higher --limit (up to 500) to find out. A conversation\n"+
+				"  longer than 500 cannot be returned whole by this command because there is no pagination.",
+			limit,
+		)
+	}
+	return fmt.Sprintf(
+		"  NOTE: this is the OLDEST %d, which is all --limit allowed. There may be more, and any newer\n"+
+			"  messages are not shown. Completeness cannot be established at the server's 500-message\n"+
+			"  ceiling; there is no pagination, so a longer conversation cannot be returned whole.",
+		limit,
+	)
 }
 
 // selectedTeam is the root --team selection, or "" for the home's active team.
