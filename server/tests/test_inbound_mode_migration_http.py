@@ -18,6 +18,7 @@ from tests.product_migration_support import stage_aweb_upgrade
 
 MIGRATION = "056_inbound_mode_default.sql"
 NAME_PREFIX_MIGRATION = "063_alias_name_prefix.sql"
+STANDING_CREDENTIAL_MIGRATION = "064_agent_standing_credential.sql"
 
 
 @pytest.mark.asyncio
@@ -29,8 +30,9 @@ async def test_migrated_global_recipient_keeps_noncontacts_refused(
         shared_test_pool,
         tmp_path / "policies",
         MIGRATION,
-        # Today's connect stores each alias's name_prefix.
-        ahead=(NAME_PREFIX_MIGRATION,),
+        # Today's connect stores each alias's name_prefix and its standing
+        # credential binding.
+        ahead=(NAME_PREFIX_MIGRATION, STANDING_CREDENTIAL_MIGRATION),
     ) as upgrade:
         await apply_owner_act_migrations(upgrade.infra.get_manager())
         async with privacy_stack(
