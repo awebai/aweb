@@ -47,7 +47,7 @@ It returns its evidence, or raises.
   home with `aweb workspace connect`, checks `aweb workspace status`, and reads
   the workspace back from the server's database.
 
-A member's standing home comes from `user-paths-seat` (`cli/go/cmd/user-paths-seat`),
+A member's standing home comes from `user-paths-seat` (`cli/go/aweb/cmd/user-paths-seat`),
 until aweb can make it itself. The tool registers a namespace, publishing its
 `_awid` TXT record in the stack's zone; creates a team; admits a local member;
 registers the team with the service; publishes the team's server record; and
