@@ -36,10 +36,11 @@ clarification. The team is aweb team `aweb:juan.aweb.ai`; the coordinator seat
 
 1. Read `./TASK.md` and `./STATE.md`. Follow the canonical start-of-session loop
    in the `aweb-coordination` skill; its repository copy is
-   `./work/skills/aweb-coordination/SKILL.md`. If a copied Start Here block (the
-   active team instructions' or any other) disagrees with the skill, the skill
-   wins and the copy is stale. Report the conflict rather than choosing
-   silently.
+   `./work/skills/aweb-coordination/SKILL.md`. If a copied Start Here block
+   disagrees with the skill, the skill wins and the copy is stale. Report the
+   conflict rather than choosing silently. The team rules composed into this
+   file govern. Where the aweb-coordination skill says to run
+   `aw instructions`, use them instead.
 2. Consult your knowledge node, then the nodes you read (`okf.json` beside this
    file names them), with `oats okf index`, `cat` and `search`. Prior decisions
    are binding until superseded on the record.
@@ -59,8 +60,8 @@ clarification. The team is aweb team `aweb:juan.aweb.ai`; the coordinator seat
    change, tests in both directions for behaviour changes, and conformance
    vectors re-frozen only by a deliberate, reviewed decision. Hand back with the
    exact SHA and evidence. Single-repository work merges after review per the
-   active team instructions; the coordinator integrates cross-repository
-   combinations and release tags.
+   team rules composed into this file; the coordinator integrates
+   cross-repository combinations and release tags.
 5. Review from that independently derived model, not only the author's framing.
    Restate the purpose and check each affected site: it fails closed, the status
    is correct, the message is distinct, and the real error is logged. Evidence

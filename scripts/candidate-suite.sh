@@ -13,6 +13,12 @@ if [[ "${1:-}" == "--summary" ]]; then
   shift 2
 fi
 
+timing_tool="$(dirname "${BASH_SOURCE[0]}")/candidate_timing.py"
+mark_suite() {
+  python3 "$timing_tool" "$summary.timing.tsv" "$@" ||
+    printf 'candidate timing unavailable for %s\n' "$summary" >&2
+}
+
 target_result() {
   local target="$1" verdict="$2" elapsed="$3" note="${4:-}"
   printf 'candidate: %s %s%s\n' "$target" "$verdict" "${note:+ ($note)}"
@@ -24,10 +30,13 @@ run_step() {
   local target="$1" started=$SECONDS status
   shift
   printf '\n=== candidate: %s ===\n' "$target"
+  mark_suite step "$stage/$target" begin
   if "$@"; then
+    mark_suite step "$stage/$target" end "exit=0"
     target_result "$target" PASSED "$((SECONDS-started))"
   else
     status=$?
+    mark_suite step "$stage/$target" end "exit=$status"
     if [[ "$stage_status" == 0 ]]; then stage_status=$status; fi
     target_result "$target" FAILED "$((SECONDS-started))" "exit $status"
   fi
@@ -40,6 +49,7 @@ run() {
     integration/_candidate-oats|integration/e2e-naapp)
       if grep -Eq '^(artifacts|integration)/build'$'\tFAILED\t' "$summary"; then
         if [[ "$stage_status" == 0 ]]; then stage_status=1; fi
+        mark_suite step "$stage/$1" skipped 'build FAILED'
         target_result "$1" SKIPPED 0 "build FAILED"
         return
       fi ;;
@@ -194,18 +204,21 @@ static_failed=0
 for stage in $all_stages; do
   [[ "$selected" == *" $stage "* ]] || continue
   if [[ "$static_failed" == 1 ]]; then
+    mark_suite stage "$stage" not-run 'static FAILED'
     printf 'candidate: %s NOT-RUN (static FAILED)\n' "$stage"
     printf '%s\tNOT-RUN\t-\t0s\tstatic FAILED\n' "$stage" >> "$summary"
     continue
   fi
   started=$SECONDS
   target_log="$stage.log"
+  mark_suite stage "$stage" begin
   set +e
   ( set -e; stage_status=0; "$stage"; exit "$stage_status" ) 2>&1 | tee "$log_dir/$stage.log"
   statuses=("${PIPESTATUS[@]}")
   set -e
   status=${statuses[0]}
   if [[ "${statuses[1]}" != 0 ]]; then status=${statuses[1]}; fi
+  mark_suite stage "$stage" end "exit=$status"
   if [[ "$status" == 0 ]]; then
     result=PASSED
   else

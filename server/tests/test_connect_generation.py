@@ -222,6 +222,7 @@ async def test_controller_move_after_generation_cannot_restore_old_member_accept
         await sdk.rotate_team_key(
             "local",
             "generation",
+            expected_team_did_key=did_key_from_signing_key(team),
             new_team_did_key=did_key_from_signing_key(next_team),
             namespace_controller_signing_key=bytes([41]) * 32,
         )

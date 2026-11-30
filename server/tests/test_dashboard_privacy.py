@@ -93,6 +93,19 @@ async def legacy_privacy_app(shared_test_pool, monkeypatch):
 
 
 @pytest_asyncio.fixture
+async def cloned_privacy_app(privacy_database_template, monkeypatch, request):
+    async with privacy_database_template.clone() as pool:
+        async with privacy_stack(
+            pool,
+            monkeypatch,
+            proxy_verification=getattr(request, "param", None),
+            run_migrations=False,
+            admit_members=True,
+        ) as env:
+            yield env
+
+
+@pytest_asyncio.fixture
 async def registered_privacy_app(shared_test_pool, monkeypatch):
     async with privacy_stack(
         shared_test_pool, monkeypatch, aliases=(), admit_members=False

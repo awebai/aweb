@@ -47,6 +47,11 @@ OBSERVED_AT = at("2026-10-26T00:30:00Z")
 SERVICE_TOKEN = "status-service-token-with-at-least-32-bytes"
 
 
+@pytest.fixture
+def awid_db_infra(cloned_awid_db_infra):
+    return cloned_awid_db_infra
+
+
 @pytest_asyncio.fixture
 async def tree(clocked_client, manual_clock):
     """The frozen "normal" tree, built through the real routes at the fixture's times."""
@@ -289,6 +294,7 @@ async def test_public_chain_not_private_team_read_authority(case, tree):
             did_key("root"),
             domain=DOMAIN,
             operation="create_team",
+            team_did_key=did_from_public_key(team_public),
             name="ops",
         ),
     )

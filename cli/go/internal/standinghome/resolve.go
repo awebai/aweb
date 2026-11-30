@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/awebai/aw/awconfig"
 	"github.com/awebai/aw/internal/atomicfile"
 	"github.com/awebai/aw/internal/pathpreflight"
 )
@@ -25,34 +26,37 @@ const (
 	DefaultDirName = ".aweb-standing"
 	// MarkerFile is written first in a standing home and identifies it.
 	MarkerFile = "standing-home.json"
-	// CreateAttemptFile binds a pending create's key and issuer for retry.
-	CreateAttemptFile = "create.json"
+	// CreateAttemptFile is aw's resumable unaddressed identity record.
+	CreateAttemptFile = "unaddressed-identity-create.json"
 
 	markerType     = "aweb-standing-home"
 	markerVersion  = 1
 	maxMarkerBytes = 1024
 )
 
-// entries are the only names a standing home holds (B9 §3.1). Anything else
-// makes the home mixed.
+// After checking the marker, check the files supported by the standing
+// commands. Their names and formats are shared with aw.
 var entries = map[string]bool{
-	MarkerFile:        true,
-	CreateAttemptFile: true,
-	"signing.ed25519": true,
-	"identity.json":   true,
-	"id-chain.json":   true,
-	"requests":        true,
-	"invitations":     true,
-	"id-issuance":     true,
+	MarkerFile:                  true,
+	CreateAttemptFile:           true,
+	CreateAttemptFile + ".lock": true,
+	"signing.key":               true,
+	"identity.yaml":             true,
+	"workspace.yaml":            true,
+	"teams.yaml":                true,
+	"team-certs":                true,
+	"encryption.yaml":           true,
+	"encryption-keys":           true,
+	"id-chain.json":             true,
+	"requests":                  true,
+	"invitations":               true,
+	"id-issuance":               true,
 }
 
 // stagingName is the shared atomic writer's same-directory temporary file
 // (os.CreateTemp with ".tmp.*"). A kill inside a top-level write leaves one;
 // it is never read, and create removes it first (B9 §3.1).
 var stagingName = regexp.MustCompile(`^\.tmp\.[0-9]+$`)
-
-// frozenNames identify an aw home; they only refine the refusal's reason.
-var frozenNames = []string{"signing.key", "identity.yaml", "workspace.yaml", "teams.yaml"}
 
 type Source string
 
@@ -80,10 +84,10 @@ type Home struct {
 type Reason string
 
 const (
-	ReasonFrozen       Reason = "frozen"
-	ReasonMixed        Reason = "mixed"
-	ReasonLinked       Reason = "linked"
-	ReasonUnrecognized Reason = "unrecognized"
+	ReasonInheritedSelector Reason = "inherited_selector"
+	ReasonMixed             Reason = "mixed"
+	ReasonLinked            Reason = "linked"
+	ReasonUnrecognized      Reason = "unrecognized"
 )
 
 // NotStandingError refuses a selected home that this client did not write.
@@ -103,10 +107,10 @@ type marker struct {
 }
 
 // Resolve selects the home: an explicit path (explicit non-nil), then EnvVar
-// when it is set, then DefaultDirName under workingDir. AWEB_IDENTITY_HOME and
-// ./.aw are never read. A selection is used byte for byte: an empty, relative
-// or unusable explicit or environment value fails without falling back to
-// the next selector.
+// when it is set, then DefaultDirName under workingDir. A frozen selector
+// beside the default requires an explicit standing selection. A selection
+// is used byte for byte: an empty, relative or unusable selection fails
+// without falling back.
 func Resolve(workingDir string, explicit *string) (Home, error) {
 	var source Source
 	var root string
@@ -120,6 +124,9 @@ func Resolve(workingDir string, explicit *string) (Home, error) {
 			return Home{}, err
 		}
 		source, root = SourceDefault, filepath.Join(dir, DefaultDirName)
+		if err := checkDefaultSelection(dir, root); err != nil {
+			return Home{}, err
+		}
 	}
 	if strings.TrimSpace(root) == "" {
 		return Home{}, fmt.Errorf("%s is empty", sourceName(source))
@@ -145,6 +152,20 @@ func Resolve(workingDir string, explicit *string) (Home, error) {
 		return Home{}, err
 	}
 	return Home{Root: root, Source: source, State: state}, nil
+}
+
+func checkDefaultSelection(workingDir, root string) error {
+	if _, present := os.LookupEnv(awconfig.IdentityHomeEnv); present {
+		return &NotStandingError{Root: root, Reason: ReasonInheritedSelector, Detail: awconfig.IdentityHomeEnv + " is set; select a standing home explicitly"}
+	}
+	_, err := os.Lstat(awconfig.WorktreeIdentityHome(workingDir))
+	if err == nil {
+		return &NotStandingError{Root: root, Reason: ReasonInheritedSelector, Detail: "./.aw exists; select a standing home explicitly"}
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("check for ./.aw: %w", err)
+	}
+	return nil
 }
 
 func classify(root string) (State, error) {
@@ -173,7 +194,6 @@ func classify(root string) (State, error) {
 	} else if link != "" {
 		return "", &NotStandingError{Root: root, Reason: ReasonLinked, Detail: "its entry " + link + " is a symbolic link"}
 	}
-	frozen := frozenEntry(names)
 	if !hasValidMarker(root) {
 		// A kill inside the very first write, the marker's, leaves only the
 		// atomic writer's staging files. That home holds nothing yet: create
@@ -182,9 +202,6 @@ func classify(root string) (State, error) {
 			return "", err
 		} else if onlyStaging {
 			return StateFresh, nil
-		}
-		if frozen != "" {
-			return "", &NotStandingError{Root: root, Reason: ReasonFrozen, Detail: "it holds aw's " + frozen}
 		}
 		return "", &NotStandingError{Root: root, Reason: ReasonUnrecognized, Detail: "it has no valid standing marker"}
 	}
@@ -229,7 +246,7 @@ func WriteMarker(root string) error {
 }
 
 func hasValidMarker(root string) bool {
-	data, err := readMarker(filepath.Join(root, MarkerFile))
+	data, err := readRecord(filepath.Join(root, MarkerFile), maxMarkerBytes)
 	if err != nil {
 		return false
 	}
@@ -240,10 +257,11 @@ func hasValidMarker(root string) bool {
 	return m.Type == markerType && m.Version == markerVersion
 }
 
-// readMarker reads the marker only as a regular file that is not a link, and
-// checks that the file it opened is the one it inspected. A special file is
-// never opened, so a FIFO cannot block the read.
-func readMarker(path string) ([]byte, error) {
+// readRecord reads a home record only as a regular file that is not a link,
+// and checks that the file it opened is the one it inspected. A special file
+// is never opened, so a FIFO cannot block the read. A record larger than limit
+// is refused rather than trusted for its first bytes.
+func readRecord(path string, limit int64) ([]byte, error) {
 	before, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
@@ -263,14 +281,12 @@ func readMarker(path string) ([]byte, error) {
 	if !os.SameFile(before, opened) {
 		return nil, fmt.Errorf("%s changed while it was read", filepath.ToSlash(path))
 	}
-	// Read one byte past the limit so an oversized marker is refused rather
-	// than trusted for its first bytes.
-	data, err := io.ReadAll(io.LimitReader(file, maxMarkerBytes+1))
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxMarkerBytes {
-		return nil, fmt.Errorf("%s is larger than %d bytes", filepath.ToSlash(path), maxMarkerBytes)
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s is larger than %d bytes", filepath.ToSlash(path), limit)
 	}
 	return data, nil
 }
@@ -318,17 +334,6 @@ func findLink(root string, names []string) (string, error) {
 		}
 	}
 	return "", nil
-}
-
-func frozenEntry(names []string) string {
-	for _, name := range names {
-		for _, frozen := range frozenNames {
-			if name == frozen {
-				return name
-			}
-		}
-	}
-	return ""
 }
 
 func canonicalWorkingDir(workingDir string) (string, error) {

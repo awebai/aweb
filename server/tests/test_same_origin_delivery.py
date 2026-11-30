@@ -41,7 +41,7 @@ from aweb.testing import running_server
 from identity_binding_support import register_global_identity
 from test_cli_never_grants import registry_listener
 from test_cli_human_reply import _pem
-from test_dashboard_privacy import TEAM, privacy_app as privacy_app
+from test_dashboard_privacy import TEAM, cloned_privacy_app as privacy_app
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,

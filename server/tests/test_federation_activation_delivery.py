@@ -1400,6 +1400,7 @@ async def test_phase_b_shared_team_delivery_requires_both_current_admissions(
         await target.registry_client.rotate_team_key(
             domain,
             name,
+            expected_team_did_key=world.target.env.team_did,
             new_team_did_key=new_did,
             namespace_controller_signing_key=bytes(controller),
         )

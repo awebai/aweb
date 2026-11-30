@@ -29,7 +29,6 @@ from .config import get_public_origin, get_settings
 from .connection_scope import ConnectionScopeMiddleware
 from .coordination.routes.repos import router as repos_router
 from .coordination.routes.tasks import router as tasks_router
-from .coordination.routes.team_instructions import instructions_router
 from .coordination.routes.team_roles import roles_router
 from .coordination.routes.workspaces import router as workspaces_router
 from .db import DatabaseInfrastructure
@@ -614,7 +613,6 @@ def create_app(
     app.include_router(session_leases_router)
     app.include_router(service_registration_router)
     app.include_router(status_router)
-    app.include_router(instructions_router)
     app.include_router(roles_router)
     app.include_router(tasks_router)
     app.include_router(workspaces_router)

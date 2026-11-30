@@ -123,7 +123,9 @@ async def _change_key(env):
     admit it: a member reissued under the new key connects."""
     await register_namespace_controller(env, env.namespace_did)
     next_sk, _, next_did = _make_keypair()
-    await rotate_team_key(env, env.namespace_sk, env.namespace_did, next_did)
+    await rotate_team_key(
+        env, env.namespace_sk, env.namespace_did, env.team_did, next_did
+    )
     reissued = _new_member("reissued")
     connected = await _connect(
         env,

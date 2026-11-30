@@ -32,7 +32,116 @@ ROTATE_PATH = "/v1/namespaces/local/teams/base/rotate"
 ACT_PATH = "/v1/namespaces/local/teams/base/key-act"
 
 
+@pytest.mark.asyncio
+async def test_new_private_team_has_an_anonymous_controller_key_act(controller_app):
+    env = controller_app
+    _, team_key = keypair()
+    body = {"name": "initial", "team_did_key": team_key, "visibility": "private"}
+    response = await send(
+        env,
+        "POST",
+        "/v1/namespaces/local/teams",
+        {
+            "domain": "local",
+            "operation": "create_team",
+            "name": "initial",
+            "team_did_key": team_key,
+        },
+        body,
+    )
+    assert response.status_code == 200, response.text
+    assert (
+        await env.client.get("/v1/namespaces/local/teams/initial")
+    ).status_code == 403
+    response = await env.client.get("/v1/namespaces/local/teams/initial/key-act")
+    assert response.status_code == 200, response.text
+    record = response.json()
+    assert record["team_did_key"] == team_key
+    assert (
+        verify_team_key_act(
+            record, domain="local", name="initial", team_did_key=team_key
+        ).signer_did_key
+        == env.controller[1]
+    )
+    _, substituted_key = keypair()
+    record["team_did_key"] = substituted_key
+    with pytest.raises(TeamKeyActError) as refused:
+        verify_team_key_act(
+            record, domain="local", name="initial", team_did_key=substituted_key
+        )
+    assert refused.value.reason == "key_mismatch"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("covering", [False, True])
+async def test_create_requires_the_key_in_its_controller_claims(
+    controller_app, covering
+):
+    env = controller_app
+    _, team_key = keypair()
+    act_count = await env.db.fetch_value(
+        "SELECT count(*) FROM {{tables.team_key_acts}}"
+    )
+    response = await send(
+        env,
+        "POST",
+        "/v1/namespaces/local/teams",
+        {"domain": "local", "operation": "create_team", "name": "unbound"},
+        {"name": "unbound", "team_did_key": team_key},
+        covering=covering,
+    )
+    assert response.status_code == 401, response.text
+    assert (
+        await env.db.fetch_value(
+            "SELECT count(*) FROM {{tables.teams}} WHERE domain='local' AND name='unbound'"
+        )
+        == 0
+    )
+    assert (
+        await env.db.fetch_value("SELECT count(*) FROM {{tables.team_key_acts}}")
+        == act_count
+    )
+
+
+@pytest.mark.asyncio
+async def test_stale_expected_team_key_refuses_without_writing(controller_app):
+    env = controller_app
+    stale_key = env.team[1]
+    await _rotate(env, keypair()[1])
+    _, new_key = keypair()
+    before = await env.db.fetch_one(
+        "SELECT team_did_key, key_tenure FROM {{tables.teams}} WHERE domain='local' AND name='base'"
+    )
+    act_count = await env.db.fetch_value(
+        "SELECT count(*) FROM {{tables.team_key_acts}}"
+    )
+    payload = {"expected_team_did_key": stale_key, "new_team_did_key": new_key}
+    response = await send(
+        env,
+        "POST",
+        ROTATE_PATH,
+        {"domain": "local", "operation": "rotate_team_key", "name": "base", **payload},
+        payload,
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "team_key_not_current"
+    assert (
+        await env.db.fetch_one(
+            "SELECT team_did_key, key_tenure FROM {{tables.teams}} WHERE domain='local' AND name='base'"
+        )
+        == before
+    )
+    assert (
+        await env.db.fetch_value("SELECT count(*) FROM {{tables.team_key_acts}}")
+        == act_count
+    )
+
+
 async def _rotate(env, new_did_key, *, covering=True):
+    expected_key = await env.db.fetch_value(
+        "SELECT team_did_key FROM {{tables.teams}} WHERE domain='local' AND name='base'"
+    )
+    keys = {"expected_team_did_key": expected_key, "new_team_did_key": new_did_key}
     response = await send(
         env,
         "POST",
@@ -41,9 +150,9 @@ async def _rotate(env, new_did_key, *, covering=True):
             "domain": "local",
             "operation": "rotate_team_key",
             "name": "base",
-            "new_team_did_key": new_did_key,
+            **keys,
         },
-        {"new_team_did_key": new_did_key},
+        keys,
         covering=covering,
     )
     assert response.status_code == 200, response.text
@@ -142,20 +251,6 @@ async def test_a_private_team_act_is_read_anonymously(controller_app):
     )
 
 
-@pytest.mark.asyncio
-async def test_an_unknown_team_and_a_team_without_an_act_answer_the_same_404(
-    controller_app,
-):
-    env = controller_app
-    unknown = await env.client.get("/v1/namespaces/local/teams/nobody/key-act")
-    without_act = await env.client.get(ACT_PATH)
-    assert (
-        (unknown.status_code, unknown.json())
-        == (without_act.status_code, without_act.json())
-        == (404, {"detail": "Team key act not found"})
-    )
-
-
 def _claims(**overrides):
     return {
         "domain": "local",
@@ -181,7 +276,7 @@ def test_verifier_accepts_the_exact_act():
 @pytest.mark.parametrize(
     ("claims", "reason"),
     [
-        ({"operation": "create_team"}, "wrong_operation"),
+        ({"operation": "delete_team"}, "wrong_operation"),
         ({"domain": "other.test"}, "team_mismatch"),
         ({"name": "other"}, "team_mismatch"),
     ],
@@ -328,6 +423,13 @@ async def test_registry_client_reads_the_served_act(controller_app):
             record, domain="local", name="base", team_did_key=new_did_key
         )
         await env.db.execute("DELETE FROM {{tables.team_key_acts}}")
+        unknown = await env.client.get("/v1/namespaces/local/teams/nobody/key-act")
+        without_act = await env.client.get(ACT_PATH)
+        assert (
+            (unknown.status_code, unknown.json())
+            == (without_act.status_code, without_act.json())
+            == (404, {"detail": "Team key act not found"})
+        )
         assert await client.get_team_key_act("local", "base") is None
     finally:
         await client.aclose()
@@ -344,6 +446,7 @@ async def test_a_typed_client_rotation_keeps_a_verifiable_act(controller_app):
         rotated = await client.rotate_team_key(
             "local",
             "base",
+            expected_team_did_key=env.team[1],
             new_team_did_key=new_did_key,
             namespace_controller_signing_key=env.controller[0],
         )

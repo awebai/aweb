@@ -63,7 +63,18 @@ func run() int {
 		},
 	})
 
+	root.AddCommand(newWhoCmd())
+	root.AddCommand(newWakeCommand())
+
 	if err := root.Execute(); err != nil {
+		var typed *refusal
+		if errors.As(err, &typed) {
+			if werr := writeEnvelope(root.OutOrStdout(), typed.code, typed.message); werr != nil {
+				fmt.Fprintln(root.ErrOrStderr(), werr)
+				return 1
+			}
+			return typed.exit
+		}
 		if errors.Is(err, errVersionOutput) {
 			fmt.Fprintln(root.ErrOrStderr(), err)
 			return 1

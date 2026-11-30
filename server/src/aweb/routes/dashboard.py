@@ -595,37 +595,6 @@ async def get_active_roles(request: Request, team_id: str, db=Depends(get_db)) -
     }
 
 
-@router.get("/v1/teams/{team_id:path}/instructions/active")
-async def get_active_instructions(
-    request: Request, team_id: str, db=Depends(get_db)
-) -> dict:
-    await _require_dashboard_auth(request, team_id)
-    aweb_db = db.get_manager("aweb")
-
-    row = await aweb_db.fetch_one(
-        """
-        SELECT id, version, document_json, updated_at
-        FROM {{tables.team_instructions}}
-        WHERE team_id = $1 AND is_active = true
-        """,
-        team_id,
-    )
-
-    if not row:
-        return {"instructions": None}
-
-    return {
-        "instructions": {
-            "id": str(row["id"]),
-            "version": row["version"],
-            "document": row["document_json"],
-            "updated_at": row["updated_at"].isoformat()
-            if row.get("updated_at")
-            else None,
-        }
-    }
-
-
 @router.get("/v1/teams/{team_id:path}/status")
 async def get_team_status(request: Request, team_id: str, db=Depends(get_db)) -> dict:
     await _require_dashboard_auth(request, team_id)

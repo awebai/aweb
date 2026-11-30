@@ -29,7 +29,6 @@ MCP_INCOMPATIBLE_API_VERSION = Version("2.0.0")
 def test_defaults_migrations_and_reserved_app_ids_are_packaged():
     package_root = files("aweb")
 
-    assert (package_root / "defaults" / "team_instructions.md").is_file()
     assert (package_root / "defaults" / "roles" / "backend.md").is_file()
     assert (AWEB_MIGRATIONS / "001_initial.sql").is_file()
 
