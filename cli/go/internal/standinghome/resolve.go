@@ -1,0 +1,362 @@
+// Package standinghome selects and classifies the clean client's identity
+// home. Every command that acts as an identity resolves its home here, before
+// any network use, so a frozen aw home is never used by the standing client.
+package standinghome
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/awebai/aw/internal/atomicfile"
+	"github.com/awebai/aw/internal/pathpreflight"
+)
+
+const (
+	// EnvVar selects a standing home when no --identity-home is given.
+	EnvVar = "AWEB_STANDING_IDENTITY_HOME"
+	// DefaultDirName is the standing home under the working directory.
+	DefaultDirName = ".aweb-standing"
+	// MarkerFile is written first in a standing home and identifies it.
+	MarkerFile = "standing-home.json"
+	// CreateAttemptFile binds a pending create's key and issuer for retry.
+	CreateAttemptFile = "create.json"
+
+	markerType     = "aweb-standing-home"
+	markerVersion  = 1
+	maxMarkerBytes = 1024
+)
+
+// entries are the only names a standing home holds (B9 §3.1). Anything else
+// makes the home mixed.
+var entries = map[string]bool{
+	MarkerFile:        true,
+	CreateAttemptFile: true,
+	"signing.ed25519": true,
+	"identity.json":   true,
+	"id-chain.json":   true,
+	"requests":        true,
+	"invitations":     true,
+	"id-issuance":     true,
+}
+
+// stagingName is the shared atomic writer's same-directory temporary file
+// (os.CreateTemp with ".tmp.*"). A kill inside a top-level write leaves one;
+// it is never read, and create removes it first (B9 §3.1).
+var stagingName = regexp.MustCompile(`^\.tmp\.[0-9]+$`)
+
+// frozenNames identify an aw home; they only refine the refusal's reason.
+var frozenNames = []string{"signing.key", "identity.yaml", "workspace.yaml", "teams.yaml"}
+
+type Source string
+
+const (
+	SourceFlag        Source = "flag"
+	SourceEnvironment Source = "environment"
+	SourceDefault     Source = "default"
+)
+
+type State string
+
+const (
+	// StateFresh is an absent or empty directory: only a create may use it.
+	StateFresh State = "fresh"
+	// StateStanding is a home this client wrote, possibly mid-create.
+	StateStanding State = "standing"
+)
+
+type Home struct {
+	Root   string
+	Source Source
+	State  State
+}
+
+type Reason string
+
+const (
+	ReasonFrozen       Reason = "frozen"
+	ReasonMixed        Reason = "mixed"
+	ReasonLinked       Reason = "linked"
+	ReasonUnrecognized Reason = "unrecognized"
+)
+
+// NotStandingError refuses a selected home that this client did not write.
+type NotStandingError struct {
+	Root   string
+	Reason Reason
+	Detail string
+}
+
+func (e *NotStandingError) Error() string {
+	return fmt.Sprintf("identity home %s is not a standing home (%s): %s", filepath.ToSlash(e.Root), e.Reason, e.Detail)
+}
+
+type marker struct {
+	Type    string `json:"type"`
+	Version int    `json:"version"`
+}
+
+// Resolve selects the home: an explicit path (explicit non-nil), then EnvVar
+// when it is set, then DefaultDirName under workingDir. AWEB_IDENTITY_HOME and
+// ./.aw are never read. A selection is used byte for byte: an empty, relative
+// or unusable explicit or environment value fails without falling back to
+// the next selector.
+func Resolve(workingDir string, explicit *string) (Home, error) {
+	var source Source
+	var root string
+	if explicit != nil {
+		source, root = SourceFlag, *explicit
+	} else if value, ok := os.LookupEnv(EnvVar); ok {
+		source, root = SourceEnvironment, value
+	} else {
+		dir, err := canonicalWorkingDir(workingDir)
+		if err != nil {
+			return Home{}, err
+		}
+		source, root = SourceDefault, filepath.Join(dir, DefaultDirName)
+	}
+	if strings.TrimSpace(root) == "" {
+		return Home{}, fmt.Errorf("%s is empty", sourceName(source))
+	}
+	if !filepath.IsAbs(root) {
+		return Home{}, fmt.Errorf("%s must be an absolute path", sourceName(source))
+	}
+	// Only trailing separators are dropped: they name no component. Any
+	// other difference from the clean form (".", "..", repeated separators)
+	// would be resolved lexically before its components were checked, so it
+	// is refused rather than normalized.
+	if trimmed := strings.TrimRight(root, string(filepath.Separator)); trimmed != "" {
+		root = trimmed
+	}
+	if root != filepath.Clean(root) {
+		return Home{}, fmt.Errorf("%s %q must be a clean path, without . or .. components", sourceName(source), root)
+	}
+	if err := pathpreflight.RejectSymlinkedExistingComponents(filepath.Dir(root), sourceName(source), pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
+		return Home{}, &NotStandingError{Root: root, Reason: ReasonLinked, Detail: err.Error()}
+	}
+	state, err := classify(root)
+	if err != nil {
+		return Home{}, err
+	}
+	return Home{Root: root, Source: source, State: state}, nil
+}
+
+func classify(root string) (State, error) {
+	info, err := os.Lstat(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return StateFresh, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read identity home %s: %w", filepath.ToSlash(root), err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return "", &NotStandingError{Root: root, Reason: ReasonLinked, Detail: "the home is a symbolic link"}
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("identity home %s must be a directory", filepath.ToSlash(root))
+	}
+	names, err := readNames(root)
+	if err != nil {
+		return "", err
+	}
+	if len(names) == 0 {
+		return StateFresh, nil
+	}
+	if link, err := findLink(root, names); err != nil {
+		return "", err
+	} else if link != "" {
+		return "", &NotStandingError{Root: root, Reason: ReasonLinked, Detail: "its entry " + link + " is a symbolic link"}
+	}
+	frozen := frozenEntry(names)
+	if !hasValidMarker(root) {
+		// A kill inside the very first write, the marker's, leaves only the
+		// atomic writer's staging files. That home holds nothing yet: create
+		// retries in it and removes them (B9 §3.1).
+		if onlyStaging, err := onlyStagingFiles(root, names); err != nil {
+			return "", err
+		} else if onlyStaging {
+			return StateFresh, nil
+		}
+		if frozen != "" {
+			return "", &NotStandingError{Root: root, Reason: ReasonFrozen, Detail: "it holds aw's " + frozen}
+		}
+		return "", &NotStandingError{Root: root, Reason: ReasonUnrecognized, Detail: "it has no valid standing marker"}
+	}
+	for _, name := range names {
+		if entries[name] {
+			continue
+		}
+		if stagingName.MatchString(name) {
+			info, err := os.Lstat(filepath.Join(root, name))
+			if err != nil {
+				return "", fmt.Errorf("read identity home %s: %w", filepath.ToSlash(root), err)
+			}
+			if info.Mode().IsRegular() {
+				continue
+			}
+		}
+		return "", &NotStandingError{Root: root, Reason: ReasonMixed, Detail: "it also holds " + name}
+	}
+	return StateStanding, nil
+}
+
+// WriteMarker identifies root as a standing home. A create writes it before
+// any key or record.
+func WriteMarker(root string) error {
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(marker{Type: markerType, Version: markerVersion})
+	if err != nil {
+		return err
+	}
+	// The marker is the home lock's target, so it is created once and never
+	// replaced. A concurrent create that already wrote a valid one converges.
+	err = atomicfile.WriteExclusive(filepath.Join(root, MarkerFile), append(data, '\n'), 0o600)
+	if errors.Is(err, os.ErrExist) {
+		if hasValidMarker(root) {
+			return nil
+		}
+		return fmt.Errorf("identity home %s already holds an invalid %s", filepath.ToSlash(root), MarkerFile)
+	}
+	return err
+}
+
+func hasValidMarker(root string) bool {
+	data, err := readMarker(filepath.Join(root, MarkerFile))
+	if err != nil {
+		return false
+	}
+	var m marker
+	if err := json.Unmarshal(data, &m); err != nil {
+		return false
+	}
+	return m.Type == markerType && m.Version == markerVersion
+}
+
+// readMarker reads the marker only as a regular file that is not a link, and
+// checks that the file it opened is the one it inspected. A special file is
+// never opened, so a FIFO cannot block the read.
+func readMarker(path string) ([]byte, error) {
+	before, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", filepath.ToSlash(path))
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(before, opened) {
+		return nil, fmt.Errorf("%s changed while it was read", filepath.ToSlash(path))
+	}
+	// Read one byte past the limit so an oversized marker is refused rather
+	// than trusted for its first bytes.
+	data, err := io.ReadAll(io.LimitReader(file, maxMarkerBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxMarkerBytes {
+		return nil, fmt.Errorf("%s is larger than %d bytes", filepath.ToSlash(path), maxMarkerBytes)
+	}
+	return data, nil
+}
+
+func readNames(root string) ([]string, error) {
+	dir, err := os.Open(root)
+	if err != nil {
+		return nil, fmt.Errorf("read identity home %s: %w", filepath.ToSlash(root), err)
+	}
+	defer dir.Close()
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		return nil, fmt.Errorf("read identity home %s: %w", filepath.ToSlash(root), err)
+	}
+	return names, nil
+}
+
+func onlyStagingFiles(root string, names []string) (bool, error) {
+	for _, name := range names {
+		if !stagingName.MatchString(name) {
+			return false, nil
+		}
+		info, err := os.Lstat(filepath.Join(root, name))
+		if err != nil {
+			return false, fmt.Errorf("read identity home %s: %w", filepath.ToSlash(root), err)
+		}
+		if !info.Mode().IsRegular() {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// findLink checks the home's own entries, not the records inside its
+// directories: those grow with every issuance, and each record reader checks
+// the record it opens.
+func findLink(root string, names []string) (string, error) {
+	for _, name := range names {
+		info, err := os.Lstat(filepath.Join(root, name))
+		if err != nil {
+			return "", fmt.Errorf("read identity home %s: %w", filepath.ToSlash(root), err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return name, nil
+		}
+	}
+	return "", nil
+}
+
+func frozenEntry(names []string) string {
+	for _, name := range names {
+		for _, frozen := range frozenNames {
+			if name == frozen {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+func canonicalWorkingDir(workingDir string) (string, error) {
+	dir := workingDir
+	if dir == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		dir = wd
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("canonicalize working directory: %w", err)
+	}
+	if evaluated, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = evaluated
+	}
+	return abs, nil
+}
+
+func sourceName(source Source) string {
+	switch source {
+	case SourceFlag:
+		return "--identity-home"
+	case SourceEnvironment:
+		return EnvVar
+	default:
+		return "identity home"
+	}
+}
