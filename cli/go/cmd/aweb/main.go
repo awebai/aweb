@@ -41,6 +41,7 @@ func run() int {
 	}
 	root.PersistentFlags().BoolVar(&jsonOutput, "json", false, "Output as JSON")
 	root.PersistentFlags().String("identity-home", "", "Use this absolute identity directory for commands that select an identity")
+	root.PersistentFlags().String("team", "", "Canonical AWID team id for team requests; defaults to the home's active team")
 	root.AddCommand(&cobra.Command{
 		Use:   "version",
 		Short: "Print version information",
@@ -68,6 +69,7 @@ func run() int {
 	root.AddCommand(newChannelCommand())
 	root.AddCommand(newWakeCommand())
 	root.AddCommand(newWorkspaceCommand())
+	root.AddCommand(newMailCommand())
 
 	if err := root.Execute(); err != nil {
 		var typed *refusal
