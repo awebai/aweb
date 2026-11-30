@@ -341,4 +341,57 @@ theorem standing_case_statement_cannot_create :
     ¬ StandingAdmits standingCaseVerifier standingCaseCreation standingCaseStatement := by
   decide
 
+/-- A local seat signs as key 10. Its registered ancestor signs as key 20 at
+registry 8. The two registry feeds have independent cuts and handles. -/
+private def crossRow : ConnectedStanding := ⟨standingCaseCredential, 7, 8, 20, 200, some 66⟩
+private def identityProof : IdentityStandingStatement := ⟨8, 20, 200, 1, 2000, 66, true⟩
+/-- All inputs that a product adapter needs for one ordinary admission. -/
+structure StandingFixture where
+  row : ConnectedStanding
+  teamView : StandingVerifier
+  identityView : StandingVerifier
+  request : StandingRequest
+  evidence : List StandingEvidence
+
+def StandingFixture.admitted (c : StandingFixture) : Bool :=
+  decide (OrdinaryStandingAdmits c.row
+    (fun i => if i = c.row.teamIssuer then c.teamView else c.identityView) c.request c.evidence)
+
+private def crossFixture : StandingFixture :=
+  ⟨crossRow, standingCaseVerifier, { standingCaseVerifier with issuer := 8, applied := 1, rows := [] },
+    standingCaseRequest, [.team standingCaseStatement, .identity identityProof]⟩
+
+/-- Both admitted shapes and their refused neighbours. The rule computes the
+verdict. The final Boolean records which behaviour the fixture is testing. -/
+def standingFixtures : List (String × StandingFixture × Bool) :=
+  let c := crossFixture
+  let team := StandingEvidence.team standingCaseStatement
+  let id := StandingEvidence.identity identityProof
+  let same := { c with row := { c.row with identityIssuer := 7, identityHandle := none }, evidence := [team] }
+  [("ordinary-one-issuer", same, true), ("ordinary-two-issuers", c, true),
+   ("missing-team", { same with evidence := [] }, false),
+   ("missing-identity", { c with evidence := [team] }, false),
+   ("reversed", { c with evidence := [id, team] }, false),
+   ("duplicate-team", { c with evidence := [team, team] }, false),
+   ("extra-identity", { same with evidence := [team, id] }, false),
+   ("extra-third", { c with evidence := [team, id, id] }, false),
+   ("missing-handle", { c with row := { c.row with identityHandle := none } }, false),
+   ("replaced-handle", { c with row := { c.row with identityHandle := some 77 } }, false),
+   ("wrong-identity-key", { c with row := { c.row with identityKey := 10 } }, false),
+   ("wrong-identity-cert", { c with row := { c.row with identityCertificate := 201 } }, false),
+   ("wrong-identity-issuer", { c with evidence := [team, .identity { identityProof with issuer := 7 }] }, false),
+   ("wrong-identity-view", { c with identityView := c.teamView }, false),
+   ("bad-identity-signature", { c with evidence := [team, .identity { identityProof with signatureValid := false }] }, false),
+   ("bad-request-signature", { c with request := { c.request with signatureValid := false } }, false),
+   ("identity-expired", { c with evidence := [team, .identity { identityProof with expiry := 320 }] }, false),
+   ("identity-stale", { c with identityView := { c.identityView with now := 340 } }, false),
+   ("identity-gap", { c with identityView := { c.identityView with complete := false } }, false),
+   ("identity-cut-ahead", { c with identityView := { c.identityView with applied := 0 } }, false),
+   ("team-denied", { c with teamView := { c.teamView with denied := [55] } }, false),
+   ("identity-denied", { c with identityView := { c.identityView with denied := [66] } }, false),
+   ("authority-creating", { c with request := { c.request with createsAuthority := true } }, false)]
+
+theorem standing_fixtures_match : standingFixtures.all (fun (_, c, expected) => c.admitted == expected) = true := by
+  decide
+
 end TrustWeb

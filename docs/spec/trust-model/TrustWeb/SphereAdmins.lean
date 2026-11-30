@@ -242,12 +242,12 @@ theorem root_holder_rekeys_then_admits_admin (o : Org) (Talk : Sphere → Sphere
   have hv : Valid s1 o 1 .agent :=
     .agentOfRoot (c := c) (by simp [s1, s]) rfl rfl rfl rfl (by simp [s1, s, e])
   have hadmit : StepVia adminRule s1 (.controller (.team o .admin)) [] [] s2 :=
-    StepVia.admitAdmin (m := m) (kind := .agent) rfl hv (.inl ⟨by simp [s1], rfl⟩)
+    StepVia.admitAdmin (m := m) (kind := .agent) rfl hv (.inl ⟨by simp [s1], rfl⟩) List.mem_cons_self
   have h1 := Attack.act (Talk := Talk) (P := P) (a := 0) (w0 := w0) .start
     ⟨rfl, .inl rfl⟩ hrekey
   have h2 := Attack.act h1 (.inr ⟨rfl, List.mem_singleton_self _⟩) hadmit
   exact ⟨w0, _, by simp [w0, s], fun k h => by simp [w0, s, e] at h, fun _ _ => Iff.rfl, h2,
-    ⟨by simp [s2, m], .agent, Valid.mono (s := s1) (t := s2) (fun _ h => h) (fun _ h => h) hv⟩⟩
+    ⟨by simp [s2, m], o, .agent, Valid.mono (s := s1) (t := s2) (fun _ h => h) (fun _ h => h) hv⟩⟩
 
 /-- Under the team rule with admitting admins of `o` assigned to team `n`, for
 any talk and any persuadable spheres: there is a world in which no sphere
@@ -277,10 +277,10 @@ theorem named_team_admission_lets_attacker_become_admin (assign : Assignment) (o
     Valid.mono (s := s) (t := s') (fun _ h => h) (fun _ h => h) hv
   have hstep : StepVia (teamRule assign) s (.id 1) [] [] s' :=
     StepVia.admitAdmin (m := m) (kind := .agent) (who := .id 1) (approvals := []) rfl hv
-      (.inr ⟨by simp [s, m], 1, rfl, ⟨by simp [s, m, OrgKey.org, hassign], .agent, hv⟩,
-        fun r hr => by simp [s, e] at hr⟩)
+      (.inr ⟨by simp [s, m], 1, rfl, ⟨by simp [s, m, OrgKey.org, hassign], _, .agent, hv⟩,
+        fun r hr => by simp [s, e] at hr⟩) List.mem_cons_self
   have h1 := Attack.act (Talk := Talk) (P := P) (a := 0) (w0 := w0) .start ⟨rfl, rfl⟩ hstep
   exact ⟨w0, _, fun z h => by simp [w0] at h, fun k h => by simp [w0, s] at h,
-    fun _ _ => Iff.rfl, h1, ⟨by simp [s', m], .agent, hv'⟩, .inl ⟨rfl, rfl⟩⟩
+    fun _ _ => Iff.rfl, h1, ⟨by simp [s', m], o, .agent, hv'⟩, .inl ⟨rfl, rfl⟩⟩
 
 end TrustWeb

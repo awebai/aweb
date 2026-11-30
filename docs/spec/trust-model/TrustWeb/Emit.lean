@@ -1,5 +1,7 @@
 import Lean.Data.Json
 import TrustWeb.Run
+import TrustWeb.OperationPolicy
+import TrustWeb.StandingCases
 
 /-!
 # The case generator
@@ -75,6 +77,8 @@ def actJson : Act → Except String (String × Json)
   | .revokeSelf c => .ok ("revokeSelf", Json.mkObj [("subject", Json.str (keyName c.subject))])
   | .revokeChild c => .ok ("revokeChild", Json.mkObj [("subject", Json.str (keyName c.subject))])
   | .revokeByOrg c => .ok ("revokeByOrg", Json.mkObj [("subject", Json.str (keyName c.subject))])
+  | .entrust key => .ok ("entrust", Json.mkObj [("key", orgKeyJson key)])
+  | .admitAdmin m => .ok ("admitAdmin", Json.mkObj [("membership", membershipJson m)])
   | .admit m => .ok ("admit", Json.mkObj [("membership", membershipJson m)])
   | .remove m => .ok ("remove", Json.mkObj [("membership", membershipJson m)])
   | .mintGrant g => .ok ("mintGrant", Json.mkObj [("grant", grantJson g)])
@@ -86,8 +90,7 @@ def revokes : Act → Bool
   | .revokeSelf _ | .revokeChild _ | .revokeByOrg _ | .remove _ => true
   | _ => false
 
-/-- One request: who asks, for which act. The first batch has no held keys, so
-no approvals. -/
+/-- One request: who asks, for which act. Setup requests carry no approvals. -/
 structure Req where
   who : Party
   act : Act
@@ -127,6 +130,16 @@ def Obs.json (s : State) : Obs → Json
         | some g => decide (GrantLive s g)
         | none => false))]
 
+deriving instance Lean.ToJson for ActKind
+
+/-- Per-operation settings used in generated fixtures. -/
+structure CasePolicy where
+  org : Org
+  operation : ActKind
+  ancestry : Bool
+  approval : Bool
+  deriving DecidableEq, Lean.ToJson
+
 /-- A case: its name (without the `model-` prefix), setup, request, the premise
 it is meant to be refused on (none if allowed), its admitted neighbour, and what
 to observe. -/
@@ -137,6 +150,8 @@ structure Case where
   refusedOn : Option String := none
   neighbour : Option String := none
   observe : List Obs
+  policy : Option CasePolicy := none
+  approvals : List Key := []
 
 def emptyRecord : State := ⟨[], [], [], [], [], [], [], [], [], []⟩
 
@@ -154,17 +169,20 @@ def routeMates (s : State) (a : Act) : List Act :=
     let c' := (s.certs.find? (·.subject = c.subject)).getD c
     [.revokeSelf c', .revokeChild c', .revokeByOrg c']
   | .registerByRoot c | .registerByParent c => [.registerByRoot c, .registerByParent c]
+  | .admit m | .admitAdmin m => [.admit m, .admitAdmin m]
   | a => [a]
 
 /-- Run a case and render it, or say why it cannot be emitted. -/
-def Case.json (c : Case) : Except String Json := do
-  -- Cases run under `builtRule`: with no held key, no case consults the rule.
-  let mut s := emptyRecord
+private def Case.runJson (c : Case) (ask : AskRule) [AskDecidable ask] : Except String Json := do
+  let rules := match c.policy with
+    | some p => if p.approval then [⟨p.org, p.operation, .anyPerson⟩] else []
+    | none => []
+  let mut s := { emptyRecord with policy := rules }
   for r in c.setup do
-    match run builtRule s r.who [] r.act with
+    match run ask s r.who [] r.act with
     | .ok s' => s := s'
     | .error p => throw s!"{c.name}: setup refused on {p}"
-  let (after, expect) ← match run builtRule s c.req.who [] c.req.act, c.refusedOn with
+  let (after, expect) ← match run ask s c.req.who c.approvals c.req.act, c.refusedOn with
     | .ok s', none => pure (s', Json.mkObj [("result", Json.str "allowed")])
     | .error p, some q =>
       if p = q then pure (s, Json.mkObj [("result", Json.str "refused"), ("premise", Json.str p)])
@@ -172,11 +190,11 @@ def Case.json (c : Case) : Except String Json := do
     | .ok _, some q => throw s!"{c.name}: allowed, meant refused on {q}"
     | .error p, none => throw s!"{c.name}: refused on {p}, meant allowed"
   if c.refusedOn.isSome then
-    let failing := (c.req.act.checks builtRule s c.req.who []).filter (fun k => !decide k.prop)
+    let failing := (c.req.act.checks ask s c.req.who c.approvals).filter (fun k => !decide k.prop)
     if failing.length != 1 then
       throw s!"{c.name}: fails {failing.length} premises, not one: {failing.map (·.name)}"
     for mate in routeMates s c.req.act do
-      if let .ok _ := run builtRule s c.req.who [] mate then
+      if let .ok _ := run ask s c.req.who c.approvals mate then
         throw s!"{c.name}: another act on the same route allows the same request"
   let setup ← c.setup.mapM reqJson
   let (actName, args) ← actJson c.req.act
@@ -187,9 +205,13 @@ def Case.json (c : Case) : Except String Json := do
   let revokes := (c.req :: c.setup).any (fun r => revokes r.act)
   let fields : List (String × Json) :=
     [("id", Json.str s!"model-{c.name}"), ("source", Json.str "emitted"),
-     ("status", Json.str "implemented"), ("rule", Json.str "any"),
+     ("status", Json.str (if c.policy.isSome then "design" else "implemented")),
+     ("rule", Json.str (if c.policy.isSome then "operation" else "any")),
      ("setup", Json.arr setup.toArray), ("who", ← partyJson c.req.who),
      ("act", Json.str actName), ("args", args), ("expect", expect)] ++
+    (match c.policy with
+     | some p => [("policy", Lean.toJson p), ("approvals", Lean.toJson (c.approvals.map keyName))]
+     | none => []) ++
     (if c.refusedOn = some "mintGrant.InTeam" then [("propagation", Json.str "immediate")]
      else if revokes then [("propagation", Json.str "after")] else []) ++
     (match c.neighbour with
@@ -197,6 +219,12 @@ def Case.json (c : Case) : Except String Json := do
      | none => []) ++
     [("observe", Json.arr (c.observe.map (Obs.json after)).toArray)]
   return Json.mkObj fields
+
+def Case.json (c : Case) : Except String Json :=
+  match c.policy with
+  | none => c.runJson builtRule
+  | some p => c.runJson (operationRule (fun _ _ => .admin)
+      (fun o act => p.ancestry && o == p.org && act == p.operation))
 
 /-! ## The first batch -/
 
@@ -222,7 +250,65 @@ def withGrant : List Req := withCarol ++ [⟨.id carol, .mintGrant grantS1⟩]
 def certObs (k : Key) (kind : Kind) : List Obs := [.cert k, .valid 1 k kind]
 def revokeObs (k : Key) (kind : Kind) : List Obs := [.revoked k, .valid 1 k kind]
 
-def cases : List Case := [
+/-- Organisation 1 issues Alice. Organisation 2 alone controls its admin team. -/
+def outsideApplicant := org12 ++ [⟨rootOf 1, .registerByRoot (personCert alice)⟩]
+def secondAdmin : OrgKey := .team 2 .admin
+def outsideAdmission : Req := ⟨.controller secondAdmin, .admitAdmin ⟨2, .admin, alice⟩⟩
+def outsideHolder := outsideApplicant ++ [outsideAdmission]
+def askOutsideHolder : Req := ⟨.id alice, .admit ⟨2, .named 1, carol⟩⟩
+def holdSecondTeam : Req := ⟨teamOf 2 1, .entrust (.team 2 (.named 1))⟩
+
+/-- The admin agent has either Alice or the namespace root as issuer. Dave
+is a person in the operation owner's organisation and can approve there. -/
+def policySetup (humanParent : Bool) : List Req :=
+  outsideApplicant ++
+    [⟨rootOf 2, .registerByRoot ⟨2, dave, .person, .root⟩⟩,
+     if humanParent then ⟨.id alice, .registerByParent (agentCert bot1 alice)⟩
+     else ⟨rootOf 1, .registerByRoot ⟨1, bot1, .agent, .root⟩⟩,
+     ⟨.controller secondAdmin, .admitAdmin ⟨2, .admin, bot1⟩⟩,
+     ⟨teamOf 2 1, .admit ⟨2, .named 1, carol⟩⟩, holdSecondTeam]
+
+/-- Run the four configurations against both admission and removal. The
+refused neighbours change one input of the allowed request. -/
+def conditionCases (removing : Bool) : List Case := Id.run do
+  let kind := if removing then ActKind.remove else .admit
+  let name := if removing then "remove" else "admit"
+  let member := if removing then carol else bot2
+  let target := Membership.mk 2 (.named 1) member
+  let act := if removing then Act.remove target else .admit target
+  let make := fun (suffix : String) (ancestry approval humanParent : Bool) (approvals : List Key) =>
+    { name := name ++ suffix, setup := policySetup humanParent, req := ⟨.id bot1, act⟩,
+      observe := [.hasTeamCert 2 (.named 1) member], policy := some ⟨2, kind, ancestry, approval⟩,
+      approvals := approvals : Case }
+  let refused := fun (c : Case) (allowed : Case) =>
+    { c with refusedOn := some (name ++ ".Authorised"), neighbour := some allowed.name }
+  let neither := make "-holder-only" false false false []
+  let ancestry := make "-ancestry" true false true []
+  let approval := make "-approval" false true false [dave]
+  let both := make "-both" true true true [dave]
+  return [neither, ancestry, approval, both,
+    refused (make "-ancestry-missing" true false false []) ancestry,
+    refused (make "-approval-missing" false true false []) approval,
+    refused (make "-both-missing-ancestry" true true false [dave]) both,
+    refused (make "-both-missing-approval" true true true []) both,
+    refused (make "-agent-approval" true true true [bot1]) both,
+    refused { both with name := name ++ "-unassigned-requester", req := ⟨.id alice, act⟩ } both]
+
+def cases : List Case := conditionCases false ++ conditionCases true ++ [
+  { name := "outside-admin-admitted", policy := some ⟨2, .admit, false, false⟩, setup := outsideApplicant,
+    req := outsideAdmission, observe := [.hasTeamCert 2 .admin alice] },
+  { name := "outside-admin-missing-organisation", policy := some ⟨2, .admit, false, false⟩, setup := withAlice,
+    req := outsideAdmission, refusedOn := "admitAdmin.OrgExists", neighbour := "outside-admin-admitted",
+    observe := [.hasTeamCert 2 .admin alice] },
+  { name := "outside-admin-may-instruct", policy := some ⟨2, .admit, false, false⟩, setup := outsideHolder ++ [holdSecondTeam],
+    req := askOutsideHolder, observe := [.hasTeamCert 2 (.named 1) carol] },
+  { name := "outside-admin-removed", policy := some ⟨2, .admit, false, false⟩,
+    setup := outsideHolder ++ [⟨.controller secondAdmin, .remove ⟨2, .admin, alice⟩⟩, holdSecondTeam],
+    req := askOutsideHolder, refusedOn := "admit.Authorised", neighbour := "outside-admin-may-instruct",
+    observe := [.hasTeamCert 2 (.named 1) carol, .valid 1 alice .person] },
+  { name := "outside-admin-issuer-revoked", policy := some ⟨2, .admit, false, false⟩, setup := aliceRevoked outsideHolder ++ [holdSecondTeam],
+    req := askOutsideHolder, refusedOn := "admit.Authorised", neighbour := "outside-admin-may-instruct",
+    observe := [.hasTeamCert 2 (.named 1) carol, .hasTeamCert 2 .admin alice] },
   -- registerByRoot
   { name := "register-person-by-root", setup := org12,
     req := ⟨rootOf 1, .registerByRoot (personCert alice)⟩, observe := certObs alice .person },
@@ -385,7 +471,7 @@ def partyFollows (c : Case) : Bool :=
   | some p => decide (p = c.req.who)
   | none => false
 
-/-- How many of a case's setup, party and arguments differ from another's. A
+/-- How many of a case's setup, party, arguments and approvals differ from another's. A
 party that follows from the arguments in both cases changes with them, and is
 not counted as a change of its own. -/
 def changes (a b : Case) : Except String Nat := do
@@ -396,18 +482,28 @@ def changes (a b : Case) : Except String Nat := do
   if actA != actB then throw s!"{a.name}: its neighbour {b.name} is another act"
   let partyChanged := (← partyJson a.req.who) != (← partyJson b.req.who) &&
     !(partyFollows a && partyFollows b)
-  return [setupA != setupB, partyChanged, argsA != argsB].count true
+  return [setupA != setupB, partyChanged, argsA != argsB, a.approvals != b.approvals].count true
 
 /-- Every refused case names an allowed neighbour that differs from it in
-exactly one of its setup, its party and its arguments. -/
+exactly one of its setup, party, arguments and approvals. -/
 def checkNeighbours : Except String Unit := do
   for c in cases do
     if let some p := c.refusedOn then
       let some n := c.neighbour | throw s!"{c.name}: refused on {p} with no neighbour"
       let some nb := cases.find? (·.name = n) | throw s!"{c.name}: no case {n}"
+      if c.policy != nb.policy then throw s!"{c.name}: its neighbour uses another rule"
       if nb.refusedOn.isSome then throw s!"{c.name}: its neighbour {n} is refused"
       let k ← changes c nb
       if k != 1 then throw s!"{c.name}: differs from {n} in {k} things, not one"
+
+deriving instance Lean.ToJson for Team, StandingCredential, StandingStatement, StandingVerifier,
+  StandingRequest, ConnectedStanding, IdentityStandingStatement, StandingEvidence, StandingFixture
+
+/-- Standing has its own admission predicate and feed inputs. -/
+def standingJson : List Json :=
+  standingFixtures.map fun (name, fixture, _) =>
+    Json.mkObj [("id", Json.str name), ("inputs", Lean.toJson fixture),
+      ("admitted", Json.bool fixture.admitted)]
 
 /-- The whole file, given the model commit it was generated at. -/
 def document (commit : String) : Except String Json := do
@@ -416,10 +512,10 @@ def document (commit : String) : Except String Json := do
   return Json.mkObj [
     ("format", Json.str "aweb.trust-web-cases/2"),
     ("status", Json.str "experimental"),
-    ("description", Json.str "Cases emitted from the trust-web model (docs/spec/trust-model) by lake exe trust-web-cases. Every verdict and every refusal's premise is computed by the model's executable step, which the model proves equal to its Step relation (step_iff_run, run_error_premise)."),
+    ("description", Json.str "Cases emitted from the trust-web model (docs/spec/trust-model) by lake exe trust-web-cases. Act verdicts and failed premises come from the executable step (step_iff_run, run_error_premise). Ordinary standing verdicts come from OrdinaryStandingAdmits."),
     ("model", Json.mkObj [("path", Json.str "docs/spec/trust-model"), ("commit", Json.str commit),
       ("emitter", Json.str "lake exe trust-web-cases")]),
-    ("cases", Json.arr cs.toArray)]
+    ("cases", Json.arr cs.toArray), ("ordinary_standing", Json.arr standingJson.toArray)]
 
 end TrustWeb.Emit
 

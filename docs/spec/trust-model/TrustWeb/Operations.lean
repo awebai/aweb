@@ -12,9 +12,9 @@ namespace TrustWeb
 abbrev Assignment := Org → ActKind → Team
 
 /-- The identity holds a certificate of the team the act is assigned to, and is
-valid in the organisation, of some kind. -/
+valid under its own identity issuer. -/
 def teamRule (assign : Assignment) : AskRule :=
-  fun s o act k => ⟨o, assign o act, k⟩ ∈ s.members ∧ ∃ kind, Valid s o k kind
+  fun s o act k => ⟨o, assign o act, k⟩ ∈ s.members ∧ ∃ issuer kind, Valid s issuer k kind
 
 /-- The admin rule is the team rule with every kind of act of every
 organisation assigned to the admin team. -/
@@ -22,18 +22,18 @@ theorem adminRule_is_teamRule : adminRule = teamRule (fun _ _ => .admin) := rfl
 
 /-- Any assignment. If a key is with a key holder, `a` holds a certificate of
 the team that giving a key back is assigned to in the key's organisation and
-is valid in that organisation, and the approvals satisfy its policy for giving
+is valid under its own identity issuer, and the approvals satisfy its policy for giving
 a key back, there is an accepted act under the team rule that `a` asks for,
 after which the key is not with a key holder and the identity certificates,
 revocations and team certificates are as before. -/
 theorem assigned_team_can_take_key_back {assign : Assignment} {s : State} {key : OrgKey}
-    {a : Key} {kind : Kind} (hheld : key ∈ s.held)
-    (hteam : HasTeamCert s key.org (assign key.org .release) a) (hv : Valid s key.org a kind)
+    {a : Key} {issuer : Org} {kind : Kind} (hheld : key ∈ s.held)
+    (hteam : HasTeamCert s key.org (assign key.org .release) a) (hv : Valid s issuer a kind)
     {approvals : List Key} (happ : Approved s key.org .release approvals) :
     ∃ s', Step (teamRule assign) s (.id a) s' ∧ key ∉ s'.held ∧
       s'.certs = s.certs ∧ s'.revoked = s.revoked ∧ s'.members = s.members := by
   refine ⟨_, Step.release (approvals := approvals) hheld
-    (.inr ⟨hheld, a, rfl, ⟨hteam, kind, hv⟩, happ⟩), ?_, rfl, rfl, rfl⟩
+    (.inr ⟨hheld, a, rfl, ⟨hteam, issuer, kind, hv⟩, happ⟩), ?_, rfl, rfl, rfl⟩
   intro hmem
   have := (List.mem_filter.mp hmem).2
   simp at this
@@ -41,20 +41,20 @@ theorem assigned_team_can_take_key_back {assign : Assignment} {s : State} {key :
 /-- Any assignment, in one act. If a key is with a key holder before an
 accepted act under the team rule and not after, the asker is the domain owner
 of the key's organisation; or an identity that holds a certificate of the team
-giving a key back is assigned to and is valid in that organisation; or the key
+giving a key back is assigned to and is valid under its own identity issuer; or the key
 is a team key of that organisation, and the asker is whoever controls its root
 key or an identity that holds a certificate of the team re-keying is assigned
-to and is valid in it. -/
+to and is valid under its own identity issuer. -/
 theorem only_assigned_team_takes_key_back {assign : Assignment} {s s' : State} {who : Party}
     {key : OrgKey} (hstep : Step (teamRule assign) s who s')
     (hin : key ∈ s.held) (hout : key ∉ s'.held) :
     who = .dns key.org ∨
       (∃ k, who = .id k ∧ HasTeamCert s key.org (assign key.org .release) k ∧
-        ∃ kind, Valid s key.org k kind) ∨
+        ∃ issuer kind, Valid s issuer k kind) ∨
       ∃ t, key = .team key.org t ∧
         (who = .controller (.root key.org) ∨
           ∃ k, who = .id k ∧ HasTeamCert s key.org (assign key.org .rekey) k ∧
-            ∃ kind, Valid s key.org k kind) := by
+            ∃ issuer kind, Valid s issuer k kind) := by
   rcases key_leaves_holder_only_three_ways hstep hin hout with
     h | ⟨k, hw, hask⟩ | ⟨t, ht, hw | ⟨k, hw, hask⟩⟩
   · exact .inl h
@@ -92,7 +92,7 @@ theorem invitation_reaches_an_assigned_team :
     simp [HasTeamCert, s] at h
   · exact Step.redeem (i := i) (k := 1) (by simp [s]) (by simp [i]) (.inl ⟨c, by simp [s], rfl⟩)
   · refine Step.release (key := .root 0) (approvals := []) hheld
-      (.inr ⟨hheld, 1, rfl, ⟨?_, .agent, hv⟩, ?_⟩)
+      (.inr ⟨hheld, 1, rfl, ⟨?_, _, .agent, hv⟩, ?_⟩)
     · simp [assign, OrgKey.org, s1, s, i]
     · intro r hr
       simp [s1, s] at hr
@@ -150,11 +150,11 @@ theorem invitation_then_own_request_makes_an_admin (assign : Assignment) (o n : 
     intro t h
     simp [HasTeamCert, s, r3s, r2s, r1s, e] at h
   refine ⟨s, s1, s2, rs, by simp [s], nocert, fun h => nocert .admin h.1, ?_, ?_,
-    ⟨by simp [s2, ma], .agent, hv2⟩⟩
+    ⟨by simp [s2, ma], _, .agent, hv2⟩⟩
   · exact Step.redeem (i := i) (k := 1) (by simp [s, r3s]) (by simp [i])
       (.inl ⟨c, by simp [s, r3s, r2s], rfl⟩)
   · refine Step.admitAdmin (m := ma) (kind := .agent) (approvals := []) rfl hv1
-      (.inr ⟨by simp [s1, s, ma], 1, rfl, ⟨?_, .agent, hv1⟩, ?_⟩)
+      (.inr ⟨by simp [s1, s, ma], 1, rfl, ⟨?_, _, .agent, hv1⟩, ?_⟩) List.mem_cons_self
     · simp [hassign, OrgKey.org, s1, s, i, ma]
     · intro r hr
       simp [s1, s, r3s, r2s, r1s, e] at hr
@@ -223,7 +223,7 @@ theorem outsider_becomes_admin_in_three_acts (assign : Assignment) (o n : Nat)
     subst hd
     simp at hds
   refine ⟨s, s1, s2, s3, rs, by simp [s], nocert7, ?_, ?_, hv, ?_, ?_, ?_,
-    ⟨by simp [s3, ma], .agent, hv3⟩⟩
+    ⟨by simp [s3, ma], _, .agent, hv3⟩⟩
   · intro t h
     simp [HasTeamCert, s, r3s, r2s, r1s, e] at h
   · intro o' kind hv'
@@ -237,7 +237,7 @@ theorem outsider_becomes_admin_in_three_acts (assign : Assignment) (o n : Nat)
     subst hd
     simp [c, c7]
   · refine Step.admitAdmin (m := ma) (kind := .agent) (approvals := []) rfl hv2
-      (.inr ⟨by simp [s2, s1, s, ma], 7, rfl, ⟨?_, .agent, hv2⟩, ?_⟩)
+      (.inr ⟨by simp [s2, s1, s, ma], 7, rfl, ⟨?_, _, .agent, hv2⟩, ?_⟩) List.mem_cons_self
     · simp [hassign, OrgKey.org, s2, s1, s, i, ma]
     · intro r hr
       simp [s2, s1, s, r3s, r2s, r1s, e] at hr
@@ -263,7 +263,7 @@ theorem no_teamRule_is_builtRule (assign : Assignment) : teamRule assign ≠ bui
   let c : Cert := ⟨0, 1, .person, .root⟩
   let s : State := ⟨[0], [c], [], [], [⟨0, assign 0 .release, 1⟩], [], [], [], [], []⟩
   have hv : Valid s 0 1 .person := .person (.byRoot (c := c) (by simp [s]) rfl rfl rfl rfl) (by simp [s])
-  have ht : teamRule assign s 0 .release 1 := ⟨by simp [s], .person, hv⟩
+  have ht : teamRule assign s 0 .release 1 := ⟨by simp [s], _, .person, hv⟩
   rw [h] at ht
   cases ht.1
 

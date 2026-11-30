@@ -122,9 +122,10 @@ inductive StepVia (ask : AskRule) : State → Party → List Key → List Secret
       m.team ≠ .admin → Authorised ask s (.team m.org m.team) .admit who approvals →
       OneTeamIfLocal s m.member →
       StepVia ask s who approvals [] { s with members := m :: s.members }
-  | admitAdmin {s : State} {m : Membership} {kind : Kind} {who : Party} {approvals : List Key} :
-      m.team = .admin → Valid s m.org m.member kind →
+  | admitAdmin {s : State} {m : Membership} {issuer : Org} {kind : Kind} {who : Party} {approvals : List Key} :
+      m.team = .admin → Valid s issuer m.member kind →
       Authorised ask s (.team m.org m.team) .admitAdmin who approvals →
+      m.org ∈ s.orgs →
       StepVia ask s who approvals [] { s with members := m :: s.members }
   | remove {s : State} {m : Membership} {who : Party} {approvals : List Key} :
       Authorised ask s (.team m.org m.team) .remove who approvals →
@@ -176,7 +177,7 @@ theorem StepVia.toStep {ask : AskRule} {s s' : State} {who : Party} {approvals :
   | revokeChild h0 h1 h2 => exact .revokeChild h0 h1 h2
   | revokeByOrg h0 h1 => exact .revokeByOrg h0 h1
   | admit h0 h1 h2 => exact .admit h0 h1 h2
-  | admitAdmin h0 h1 h2 => exact .admitAdmin h0 h1 h2
+  | admitAdmin h0 h1 h2 hexists => exact .admitAdmin h0 h1 h2 hexists
   | remove h0 h1 => exact .remove h0 h1
   | leave h0 h1 h2 => exact .leave h0 h1 h2
   | invite h0 h1 h2 => exact .invite h0 h1 h2
@@ -204,7 +205,7 @@ theorem Step.toVia {ask : AskRule} {s s' : State} {who : Party}
   | revokeChild h0 h1 h2 => exact ⟨_, _, .revokeChild h0 h1 h2⟩
   | revokeByOrg h0 h1 => exact ⟨_, _, .revokeByOrg h0 h1⟩
   | admit h0 h1 h2 => exact ⟨_, _, .admit h0 h1 h2⟩
-  | admitAdmin h0 h1 h2 => exact ⟨_, _, .admitAdmin h0 h1 h2⟩
+  | admitAdmin h0 h1 h2 hexists => exact ⟨_, _, .admitAdmin h0 h1 h2 hexists⟩
   | remove h0 h1 => exact ⟨_, _, .remove h0 h1⟩
   | leave h0 h1 h2 => exact ⟨_, _, .leave h0 h1 h2⟩
   | invite h0 h1 h2 => exact ⟨_, _, .invite h0 h1 h2⟩

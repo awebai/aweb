@@ -431,3 +431,13 @@ Its doc comments are about the build, not the model.
 | `skipped`, `leanNames`, `modelTypes`, `inductives` | What each list is for | process | Their use in `passes`, `resolvesInModel`, `isConstructorOfModel` |
 | `backquote`, `runs`, `passes`, `isPathOrCommand`, `quoted`, `failures` | Each reads its body | process | Their bodies |
 | `#doc_names_resolve` | Fails if a file cites an identifier that does not pass | process | Its body |
+
+
+### Cross-organisation authority and admission
+
+| Claim | Checked evidence |
+|---|---|
+| Team membership is established by the operation owner. A valid identity can come from another issuer. The admitting organisation must exist. | `admin_has_chain_to_root`, `admin_org_exists`, `assigned_team_can_take_key_back`, and the outside-admin cases in `Emit.cases`. |
+| On a held key, the configured ancestry and exact-act approval conditions compose with the team assignment. | `held_operation_iff` and generated admission and removal cases. Receipt authenticity, exact-act binding and single use are inputs under assumption 6. |
+| A cross-issuer ordinary request requires both issuers. An applied deny at either issuer refuses. | `OrdinaryStandingAdmits`, `cross_issuer_denial_refuses`, `standing_fixtures_match`. |
+| After the identity issuer retires the connected handle, requests using it refuse by 30 seconds under the stated retention and clock premises. | `cross_issuer_identity_removal_bound`. |

@@ -159,8 +159,9 @@ def Act.checks (ask : AskRule) [AskDecidable ask] (s : State) (who : Party)
      ⟨"admit.OneTeamIfLocal", OneTeamIfLocal s m.member⟩]
   | .admitAdmin m =>
     [⟨"admitAdmin.AdminTeam", m.team = .admin⟩,
-     ⟨"admitAdmin.Valid", ∃ kind, Valid s m.org m.member kind⟩,
-     ⟨"admitAdmin.Authorised", Authorised ask s (.team m.org m.team) .admitAdmin who approvals⟩]
+     ⟨"admitAdmin.Valid", ∃ issuer kind, Valid s issuer m.member kind⟩,
+     ⟨"admitAdmin.Authorised", Authorised ask s (.team m.org m.team) .admitAdmin who approvals⟩,
+     ⟨"admitAdmin.OrgExists", m.org ∈ s.orgs⟩]
   | .remove m =>
     [⟨"remove.Authorised", Authorised ask s (.team m.org m.team) .remove who approvals⟩,
      ⟨"remove.KeepsAnAdmin", OrgKey.team m.org m.team ∈ s.held → KeepsAnAdmin s m⟩]
@@ -340,8 +341,8 @@ theorem Act.Accepted.step {ask : AskRule} [AskDecidable ask] {s : State} {who : 
     exact .admit h.1 h.2.1 h.2.2
   | admitAdmin m =>
     simp [Act.checks] at h
-    obtain ⟨h1, ⟨kind, h2⟩, h3⟩ := h
-    exact .admitAdmin h1 h2 h3
+    obtain ⟨h1, ⟨_, _, h2⟩, h3, hexists⟩ := h
+    exact .admitAdmin h1 h2 h3 hexists
   | remove m =>
     simp [Act.checks] at h
     exact .remove h.1 h.2
@@ -416,9 +417,9 @@ theorem Step.accepted {ask : AskRule} [AskDecidable ask] {s s' : State} {who : P
   | admit h1 h2 h3 =>
     rename_i _ ap
     exact ⟨.admit _, ap, by simp [Act.Accepted, Act.checks, h1, h2, h3], rfl⟩
-  | admitAdmin h1 h2 h3 =>
+  | admitAdmin h1 h2 h3 hexists =>
     rename_i _ _ ap
-    exact ⟨.admitAdmin _, ap, by simp [Act.Accepted, Act.checks, h1]; exact ⟨⟨_, h2⟩, h1 ▸ h3⟩, rfl⟩
+    exact ⟨.admitAdmin _, ap, by simp [Act.Accepted, Act.checks, h1]; exact ⟨⟨_, _, h2⟩, h1 ▸ h3, hexists⟩, rfl⟩
   | remove h1 h2 =>
     rename_i _ ap
     exact ⟨.remove _, ap, by simp [Act.Accepted, Act.checks]; exact ⟨h1, h2⟩, rfl⟩

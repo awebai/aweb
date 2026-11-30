@@ -25,9 +25,10 @@ inductive CoreStep (ask : AskRule) : State → Party → State → Prop where
       CoreStep ask s who
         { s with revoked := c.subject :: s.revoked,
                  cutOff := s.cutOff.filter (fun k => decide (k ≠ c.subject)) }
-  | admitAdmin {s : State} {m : Membership} {kind : Kind} {who : Party} {approvals : List Key} :
-      m.team = .admin → Valid s m.org m.member kind →
+  | admitAdmin {s : State} {m : Membership} {issuer : Org} {kind : Kind} {who : Party} {approvals : List Key} :
+      m.team = .admin → Valid s issuer m.member kind →
       Authorised ask s (.team m.org m.team) .admitAdmin who approvals →
+      m.org ∈ s.orgs →
       CoreStep ask s who { s with members := m :: s.members }
   | remove {s : State} {m : Membership} {who : Party} {approvals : List Key} :
       Authorised ask s (.team m.org m.team) .remove who approvals →
@@ -50,7 +51,7 @@ theorem CoreStep.toStep {ask : AskRule} {s s' : State} {who : Party}
   | entrust h => exact .entrust h
   | registerByRoot h1 h2 h3 h4 => exact .registerByRoot h1 h2 h3 h4
   | revokeByOrg h1 h2 => exact .revokeByOrg h1 h2
-  | admitAdmin h1 h2 h3 => exact .admitAdmin h1 h2 h3
+  | admitAdmin h1 h2 h3 hexists => exact .admitAdmin h1 h2 h3 hexists
   | remove h g => exact .remove h g
 
 /-- Every record the core reaches, the model reaches. -/
@@ -81,7 +82,7 @@ theorem core_is_flat {ask : AskRule} {s : State} (h : CoreReachable ask s) :
           rcases List.mem_cons.mp hmem with rfl | h
           · exact hi
           · exact hc c h
-      | admitAdmin ht _ _ =>
+      | admitAdmin ht _ _ _ =>
           refine ⟨hc, ?_⟩
           intro m hmem
           rcases List.mem_cons.mp hmem with rfl | h
@@ -112,12 +113,12 @@ theorem core_one (ask : AskRule) :
 /-- In the core: if the admin team's key of `o` is not with a key holder, then
 for any identity `b` there is a core act that whoever controls that key asks
 for, after which `b` is not an admin of `o`; and if `o`'s root key is not with
-a key holder, then for any admin `b` of `o` there is a core act that whoever
+a key holder, then for any identity `b` valid under `o` there is a core act that whoever
 controls the root key asks for, after which `b` is not an admin of `o`. -/
 theorem core_two (ask : AskRule) {s : State} {o : Org} :
     (OrgKey.team o .admin ∉ s.held → ∀ b : Key,
         ∃ s', CoreStep ask s (.controller (.team o .admin)) s' ∧ ¬ Admin s' o b) ∧
-    (OrgKey.root o ∉ s.held → ∀ {b : Key}, Admin s o b →
+    (OrgKey.root o ∉ s.held → ∀ {b : Key} {kind : Kind}, Valid s o b kind →
         ∃ s', CoreStep ask s (.controller (.root o)) s' ∧ ¬ Admin s' o b) := by
   refine ⟨?_, ?_⟩
   · intro hfree b
@@ -125,13 +126,12 @@ theorem core_two (ask : AskRule) {s : State} {o : Org} :
       (fun h => absurd h hfree), ?_⟩
     intro ⟨hm, _⟩
     exact not_mem_filter_ne hm
-  · intro hfree b hb
-    obtain ⟨_, kind, hv⟩ := hb
+  · intro hfree b kind hv
     obtain ⟨c, hc, hcs, _, hco⟩ := hv.cert
     subst hco
     subst hcs
     refine ⟨_, CoreStep.revokeByOrg (approvals := []) hc (.inl ⟨hfree, rfl⟩), ?_⟩
-    intro ⟨_, _, hv'⟩
+    intro ⟨_, _, _, hv'⟩
     exact revoked_not_valid (List.mem_cons_self) hv'
 
 /-- In the core under the admin rule: if the admin team's key of `o` is with a
@@ -147,13 +147,13 @@ theorem core_two_design {s : State} {o : Org}
   intro ⟨hm, _⟩
   exact not_mem_filter_ne hm
 
-/-- Every admin of `o` has certificates leading to `o`'s root; and in one core
+/-- Every admin has certificates leading to its identity issuer's root; and in one core
 act that adds a certificate of an admin team, the asker is whoever controls
 that admin team's key, or an identity the rule lets ask for admitting an admin
 in that organisation. The three rules let only valid members ask (`builtRule`,
 `adminRule`, `teamRule`); a rule that let anyone ask would not. -/
 theorem core_three (ask : AskRule) :
-    (∀ {s : State} {o : Org} {k : Key}, Admin s o k → ChainToRoot s o k) ∧
+    (∀ {s : State} {o : Org} {k : Key}, Admin s o k → ∃ issuer, ChainToRoot s issuer k) ∧
     (∀ {s s' : State} {who : Party} {m : Membership},
         CoreStep ask s who s' → m ∈ s'.members → m ∉ s.members → m.team = .admin →
         who = .controller (.team m.org .admin) ∨ ∃ a, who = .id a ∧ ask s m.org .admitAdmin a) :=

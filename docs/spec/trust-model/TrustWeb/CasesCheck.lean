@@ -24,7 +24,7 @@ elab "#cases_file_current " f:str : command => do
   let fresh ← match TrustWeb.Emit.document "0000000000000000000000000000000000000000" with
     | .ok j => pure j
     | .error e => throwError m!"the generator refuses: {e}"
-  for key in ["format", "cases"] do
+  for key in ["format", "cases", "ordinary_standing"] do
     unless committed.getObjValD key == fresh.getObjValD key do
       throwError m!"{f.getString}: its {key} is not the generator's; regenerate it with lake exe trust-web-cases <model-commit>"
   unless (committed.getObjValD "model").getObjValD "emitter" == (fresh.getObjValD "model").getObjValD "emitter" do

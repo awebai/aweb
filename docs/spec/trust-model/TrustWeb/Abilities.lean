@@ -155,7 +155,7 @@ theorem no_admin_no_new_admin_certificate {s s' : State} {who : Party} {o : Org}
       rcases List.mem_cons.mp hnew with rfl | h
       · exact absurd hteam hne
       · exact absurd h hold
-  | admitAdmin _ _ hauth =>
+  | admitAdmin _ _ hauth _ =>
       rcases List.mem_cons.mp hnew with rfl | h
       · rcases hauth with ⟨hnot, _⟩ | ⟨_, a, _, hask, _⟩
         · rw [hteam, ho] at hnot; exact hnot hheld
@@ -214,7 +214,7 @@ theorem no_admin_organisation_gains_admin_certificate :
     .agentOfRoot (c := c1) (by simp [s3]) rfl rfl rfl rfl (by simp [s3, s2, s1, e])
   have r4 : Reachable adminRule s4 :=
     .step r3 (Step.admitAdmin (m := ma) (kind := .agent) (who := .controller (.team 0 .admin))
-      (approvals := []) rfl v3 (.inl ⟨by simp [s3, s2, s1, e], rfl⟩))
+      (approvals := []) rfl v3 (.inl ⟨by simp [s3, s2, s1, e], rfl⟩) List.mem_cons_self)
   have r5 : Reachable adminRule s5 :=
     .step r4 (Step.entrust (key := .team 0 .admin) (by simp [s4, s3, s2, s1, e]))
   have rL : Reachable adminRule L := .step r5 (Step.replaceRoot (o := 0) (by simp [s5, s4, s3, s2, s1]))
@@ -232,15 +232,15 @@ theorem no_admin_organisation_gains_admin_certificate :
     .agentOfRoot (c := c1) (by simp [R2, R1, L, s5, s4, s3]) rfl rfl rfl rfl (norev 1)
   have w2 : Valid R2 0 2 .agent :=
     .agentOfRoot (c := c2) (by simp [R2, R1, L, s5, s4, s3]) rfl rfl rfl rfl (norev 2)
-  have a1 : Admin R2 0 1 := ⟨by simp [R2, R1, L, s5, s4, ma], .agent, w1⟩
+  have a1 : Admin R2 0 1 := ⟨by simp [R2, R1, L, s5, s4, ma], _, .agent, w1⟩
   refine ⟨L, R1, R2, { R2 with members := m2 :: R2.members }, rL, by simp [L, s5], ?_, hR1, hR2,
     ?_, List.mem_cons_self, by simp [L, s5, s4, ma]⟩
-  · intro k ⟨hm, kind, hv⟩
+  · intro k ⟨hm, issuer, kind, hv⟩
     simp [L, s5, s4, ma] at hm
     subst hm
     exact revoked_not_valid (by simp [L, s5, s4, s3, s2, s1, e, c1, c2]) hv
   · refine Step.admitAdmin (m := m2) (kind := .agent) (approvals := []) rfl w2
-      (.inr ⟨by simp [R2, R1, L, s5, m2], 1, rfl, a1, ?_⟩)
+      (.inr ⟨by simp [R2, R1, L, s5, m2], 1, rfl, a1, ?_⟩) List.mem_cons_self
     intro r hr; simp [R2, R1, L, s5, s4, s3, s2, s1, e] at hr
 
 /-- Design. There is a record the system reaches under the admin rule in which
@@ -271,12 +271,12 @@ theorem agent_only_org_runs :
     .agentOfRoot (c := c) (by simp [s2]) rfl rfl rfl rfl (by simp [s2, s1, s0])
   have r3 : Reachable adminRule s3 :=
     .step r2 (Step.admitAdmin (m := ma) (kind := .agent) (who := .controller (.team 0 .admin))
-      (approvals := []) rfl v2 (.inl ⟨by simp [s2, s1, s0], rfl⟩))
+      (approvals := []) rfl v2 (.inl ⟨by simp [s2, s1, s0], rfl⟩) List.mem_cons_self)
   have r4 : Reachable adminRule s4 :=
     .step r3 (Step.entrust (key := tk) (by simp [s3, s2, s1, s0]))
   have v4 : Valid s4 0 1 .agent :=
     .agentOfRoot (c := c) (by simp [s4, s3, s2]) rfl rfl rfl rfl (by simp [s4, s3, s2, s1, s0])
-  have a4 : Admin s4 0 1 := ⟨by simp [s4, s3, ma], .agent, v4⟩
+  have a4 : Admin s4 0 1 := ⟨by simp [s4, s3, ma], _, .agent, v4⟩
   refine ⟨s4, _, r4, ?_, a4, v4,
     Step.admit (m := ⟨0, .named 7, 2⟩) (who := .id 1) (approvals := []) (by simp)
       (.inr ⟨by simp [s4, tk], 1, rfl, a4, ?_⟩)
@@ -343,7 +343,7 @@ theorem locked_admin_team_opens_only_by_root {s s' : State} {who : Party} {o : O
       rcases List.mem_cons.mp hx with rfl | hx
       · exact hne
       · exact hnone x hx hxo
-  | admitAdmin ht _ hauth =>
+  | admitAdmin ht _ hauth _ =>
       refine ⟨hheld, ?_⟩
       intro x hx hxo
       rcases List.mem_cons.mp hx with rfl | hx
@@ -428,9 +428,10 @@ theorem takeover_leaves_outsiders_acting (ask : AskRule) :
 team's key of 0 is with a key holder and 1 is an admin of 0, and an accepted
 act 1 asks for after which 0 has no admin. In the construction the act is 1
 revoking itself. -/
-theorem revocation_can_leave_no_admin (ask : AskRule) :
+private theorem last_admin_removal_examples (ask : AskRule) :
     ∃ s s', Reachable ask s ∧ OrgKey.team 0 .admin ∈ s.held ∧ Admin s 0 1 ∧
-      Step ask s (.id 1) s' ∧ ∀ k, ¬ Admin s' 0 k := by
+      Step ask s (.id 1) s' ∧ (∀ k, ¬ Admin s' 0 k) ∧
+      ∃ after, Step ask s (.dns 0) after ∧ ∀ k, ¬ Admin after 0 k := by
   let e : State := ⟨[], [], [], [], [], [], [], [], [], []⟩
   let c : Cert := ⟨0, 1, .agent, .root⟩
   let ma : Membership := ⟨0, .admin, 1⟩
@@ -446,17 +447,28 @@ theorem revocation_can_leave_no_admin (ask : AskRule) :
     .agentOfRoot (c := c) (by simp [s2]) rfl rfl rfl rfl (by simp [s2, s1, e])
   have r3 : Reachable ask s3 :=
     .step r2 (Step.admitAdmin (m := ma) (kind := .agent) (who := .controller (.team 0 .admin))
-      (approvals := []) rfl v2 (.inl ⟨by simp [s2, s1, e], rfl⟩))
+      (approvals := []) rfl v2 (.inl ⟨by simp [s2, s1, e], rfl⟩) List.mem_cons_self)
   have r4 : Reachable ask s4 :=
     .step r3 (Step.entrust (key := .team 0 .admin) (by simp [s3, s2, s1, e]))
   have v4 : Valid s4 0 1 .agent :=
     .agentOfRoot (c := c) (by simp [s4, s3, s2]) rfl rfl rfl rfl (by simp [s4, s3, s2, s1, e])
-  refine ⟨s4, _, r4, by simp [s4], ⟨by simp [s4, s3, ma], .agent, v4⟩,
-    Step.revokeSelf (c := c) (by simp [s4, s3, s2]), ?_⟩
-  intro k ⟨hm, kind, hv⟩
-  simp [s4, s3, ma] at hm
-  subst hm
-  exact revoked_not_valid List.mem_cons_self hv
+  refine ⟨s4, _, r4, by simp [s4], ⟨by simp [s4, s3, ma], _, .agent, v4⟩,
+    Step.revokeSelf (c := c) (by simp [s4, s3, s2]), ?_, ?_⟩
+  · intro k ⟨hm, _, _, hv⟩
+    simp [s4, s3, ma] at hm
+    subst hm
+    exact revoked_not_valid List.mem_cons_self hv
+  · refine ⟨_, Step.replaceRoot (o := 0) List.mem_cons_self, ?_⟩
+    intro k ⟨hm, _, _, hv⟩
+    simp [s4, s3, ma] at hm
+    subst hm
+    exact revoked_not_valid (by decide) hv
+
+theorem revocation_can_leave_no_admin (ask : AskRule) :
+    ∃ s s', Reachable ask s ∧ OrgKey.team 0 .admin ∈ s.held ∧ Admin s 0 1 ∧
+      Step ask s (.id 1) s' ∧ ∀ k, ¬ Admin s' 0 k := by
+  obtain ⟨s, t, hr, hh, ha, revoke, none, _⟩ := last_admin_removal_examples ask
+  exact ⟨s, t, hr, hh, ha, revoke, none⟩
 
 /-- In every record some key has no certificate and is not revoked. -/
 theorem exists_fresh_key (s : State) : ∃ k, Fresh s k ∧ k ∉ s.revoked := by
@@ -524,7 +536,7 @@ theorem domain_owner_recovers_an_admin {ask : AskRule} {s : State} {o : Org} {k 
       (fun h => absurd h hroot1),
     Step.registerByRoot (c := c) (approvals := []) rfl ho hk (.inl ⟨hroot2, rfl⟩),
     Step.admitAdmin (m := ⟨o, .admin, k⟩) (kind := .person) (approvals := []) rfl hv3
-      (.inl ⟨hteam3, rfl⟩), List.mem_cons_self, .person, ?_⟩
+      (.inl ⟨hteam3, rfl⟩) ho, List.mem_cons_self, o, .person, ?_⟩
   exact Valid.mono (s := s3) (t := s4) (fun _ h => h) (fun _ h => h) hv3
 
 /-- If `o`'s root key is not with a key holder, then for any team `t` of `o`
@@ -621,21 +633,21 @@ theorem issuer_revocation_can_leave_no_admin (ask : AskRule) :
       (.person (.byRoot (c := c1) (by simp [hc]) rfl rfl rfl rfl) (by simp [hr]))
   have r4 : Reachable ask s4 :=
     .step r3 (Step.admitAdmin (m := ma) (kind := .agent) (who := .controller (.team 0 .admin))
-      (approvals := []) rfl (valid2 s3 rfl rfl) (.inl ⟨by simp [s3], rfl⟩))
+      (approvals := []) rfl (valid2 s3 rfl rfl) (.inl ⟨by simp [s3], rfl⟩) List.mem_cons_self)
   have r5 : Reachable ask s5 :=
     .step r4 (Step.entrust (key := .team 0 .admin) (by simp [s4]))
   have hstep : Step ask s5 (.id 1) s6 := Step.revokeSelf (c := c1) (by simp [s5])
   have h1 : OneCertEach s6 := (Reachable.step r5 hstep).oneCertEach
-  refine ⟨s5, s6, r5, by simp [s5], ⟨by simp [s5, ma], .agent, valid2 s5 rfl rfl⟩, ?_, hstep,
+  refine ⟨s5, s6, r5, by simp [s5], ⟨by simp [s5, ma], 0, .agent, valid2 s5 rfl rfl⟩, ?_, hstep,
     by simp [s6], ?_⟩
   · intro k ⟨hm, _⟩
     simp [s5, ma] at hm
     exact hm
-  · intro k ⟨hm, kind, hv⟩
+  · intro k ⟨hm, issuer, kind, hv⟩
     simp [s6, ma] at hm
     subst hm
     exact revoking_parent_ends_agent h1 (c := c2) (p := 1) (by simp [s6]) rfl rfl
-      (by simp [s6]) 0 kind hv
+      (by simp [s6]) issuer kind hv
 
 /-- In one act. If an act asked for by an invitation's holder adds a team
 certificate, it is not of an admin team. -/
@@ -645,10 +657,10 @@ theorem bearer_adds_no_admin_certificate {ask : AskRule} {s s' : State} {t : Nat
   ((bearer_only_joins hstep).2.2.2.2 m hnew hold).1
 
 /-- In one act. If an accepted act adds a certificate of an admin team, its
-member is valid in its organisation before the act. -/
+member is valid under its identity issuer before the act. -/
 theorem new_admin_certificate_needs_valid_member {ask : AskRule} {s s' : State}
     {who : Party} {m : Membership} (hstep : Step ask s who s') (hnew : m ∈ s'.members)
-    (hold : m ∉ s.members) (hteam : m.team = .admin) : ∃ kind, Valid s m.org m.member kind := by
+    (hold : m ∉ s.members) (hteam : m.team = .admin) : ∃ issuer kind, Valid s issuer m.member kind := by
   cases hstep with
   | createOrg _ => exact absurd hnew hold
   | entrust _ => exact absurd hnew hold
@@ -677,27 +689,27 @@ theorem new_admin_certificate_needs_valid_member {ask : AskRule} {s s' : State}
       rcases List.mem_cons.mp hnew with rfl | h
       · exact absurd hteam hne
       · exact absurd h hold
-  | admitAdmin _ hv _ =>
+  | admitAdmin _ hv _ _ =>
       rcases List.mem_cons.mp hnew with rfl | h
-      · exact ⟨_, hv⟩
+      · exact ⟨_, _, hv⟩
       · exact absurd h hold
 
 /-- If `k` holds no team certificate of `o` in `s`, an act asked for by an
 invitation's holder takes `s` to `s1`, an act `k` asks for takes `s1` to `s2`,
-and `k` is an admin of `o` in `s2`, then `k` is valid in `o` in `s`. -/
+and `k` is an admin of `o` in `s2`, then `k` has a valid identity under some issuer in `s`. -/
 theorem invitation_route_starts_from_a_member {ask : AskRule} {s s1 s2 : State}
     {t : Nat} {o : Org} {k : Key} (hnone : ∀ tm, ¬ HasTeamCert s o tm k)
     (h1 : Step ask s (.bearer t) s1) (h2 : Step ask s1 (.id k) s2) (hadm : Admin s2 o k) :
-    ∃ kind, Valid s o k kind := by
+    ∃ issuer kind, Valid s issuer k kind := by
   obtain ⟨hm2, _⟩ := hadm
   have hnot1 : (⟨o, .admin, k⟩ : Membership) ∉ s1.members := by
     intro hm1
     by_cases hm0 : (⟨o, .admin, k⟩ : Membership) ∈ s.members
     · exact hnone .admin hm0
     · exact bearer_adds_no_admin_certificate h1 hm1 hm0 rfl
-  obtain ⟨kind, hv⟩ := new_admin_certificate_needs_valid_member h2 hm2 hnot1 rfl
+  obtain ⟨issuer, kind, hv⟩ := new_admin_certificate_needs_valid_member h2 hm2 hnot1 rfl
   obtain ⟨hc, hr, _⟩ := bearer_only_joins h1
-  exact ⟨kind, Valid.mono (by intro c h; rw [hc] at h; exact h)
+  exact ⟨issuer, kind, Valid.mono (by intro c h; rw [hc] at h; exact h)
     (by intro j h; rw [hr]; exact h) hv⟩
 
 /-- In every reachable record the member of every admin-team certificate is
@@ -712,7 +724,7 @@ theorem admin_certificate_member_is_registered {ask : AskRule} {s : State}
       by_cases hold : m ∈ t.members
       · obtain ⟨c, hc, hcs⟩ := ih m hold hteam
         exact ⟨c, certificate_is_permanent hstep hc, hcs⟩
-      · obtain ⟨kind, hv⟩ := new_admin_certificate_needs_valid_member hstep hm hold hteam
+      · obtain ⟨issuer, kind, hv⟩ := new_admin_certificate_needs_valid_member hstep hm hold hteam
         obtain ⟨c, hc, hcs, _, _⟩ := hv.cert
         exact ⟨c, certificate_is_permanent hstep hc, hcs⟩
 
@@ -742,7 +754,7 @@ theorem root_controller_cannot_act_while_held {ask : AskRule} {s s' : State} {o 
   | registerByRoot _ _ _ h => exact (ctrl h).2 ((ctrl h).1 ▸ hheld)
   | revokeByOrg _ h => exact (ctrl h).2 ((ctrl h).1 ▸ hheld)
   | admit _ h _ => cases (ctrl h).1
-  | admitAdmin _ _ h => cases (ctrl h).1
+  | admitAdmin _ _ h _ => cases (ctrl h).1
   | remove h _ => cases (ctrl h).1
   | invite _ h _ => cases (ctrl h).1
 
@@ -777,7 +789,7 @@ theorem root_cert_org_exists {ask : AskRule} {s : State} (hr : Reachable ask s) 
       | revokeChild _ _ _ => exact keep
       | revokeByOrg _ _ => exact keep
       | admit _ _ _ => exact keep
-      | admitAdmin _ _ _ => exact keep
+      | admitAdmin _ _ _ _ => exact keep
       | remove _ _ => exact keep
       | leave _ _ _ => exact keep
       | invite _ _ _ => exact keep
@@ -798,8 +810,27 @@ theorem chain_has_root_cert {s : State} {o : Org} {k : Key} (h : ChainToRoot s o
 /-- In every reachable record, an organisation with an admin exists. -/
 theorem admin_org_exists {ask : AskRule} {s : State} (hr : Reachable ask s) {o : Org} {k : Key}
     (ha : Admin s o k) : o ∈ s.orgs := by
-  obtain ⟨c, hc, ho, hi⟩ := chain_has_root_cert (admin_has_chain_to_root ha)
-  exact ho ▸ root_cert_org_exists hr c hc hi
+  have owners : ∀ m ∈ s.members, m.team = .admin → m.org ∈ s.orgs := by
+    clear ha
+    induction hr with
+    | start _ => simp
+    | step _ step ih =>
+      cases step with
+      | createOrg _ => exact fun m hm ht => List.mem_cons_of_mem _ (ih m hm ht)
+      | admitAdmin ht _ _ existsOrg =>
+        intro m hm team
+        rcases List.mem_cons.mp hm with rfl | old
+        · exact existsOrg
+        · exact ih m old team
+      | admit other _ _ | redeem _ other _ =>
+        intro m hm team
+        rcases List.mem_cons.mp hm with rfl | old
+        · exact False.elim (other team)
+        · exact ih m old team
+      | remove _ _ | leave _ _ _ | rekeyTeam _ _ =>
+        exact fun m hm ht => ih m (List.mem_filter.mp hm).1 ht
+      | _ => exact ih
+  exact owners _ ha.1 rfl
 
 /-- Under any rule there is a record the system reaches in which the admin
 team's key of 0 is with a key holder and 1 is an admin of 0, and an act asked
@@ -807,9 +838,8 @@ for by 0's domain owner after which 0 has no admin. -/
 theorem root_replacement_can_leave_no_admin (ask : AskRule) :
     ∃ s s', Reachable ask s ∧ OrgKey.team 0 .admin ∈ s.held ∧ Admin s 0 1 ∧
       Step ask s (.dns 0) s' ∧ ∀ k, ¬ Admin s' 0 k := by
-  obtain ⟨s, _, hr, hheld, ha, _, _⟩ := revocation_can_leave_no_admin ask
-  obtain ⟨s', hstep, _, hnone⟩ := dns_owner_can_always_take_over (admin_org_exists hr ha)
-  exact ⟨s, s', hr, hheld, ha, hstep, fun k ⟨_, kind, hv⟩ => hnone k kind hv⟩
+  obtain ⟨s, _, hr, hh, ha, _, _, t, replace, none⟩ := last_admin_removal_examples ask
+  exact ⟨s, t, hr, hh, ha, replace, none⟩
 
 /-- Under any rule there is a record the system reaches in which a
 grant `g` stands, its subject is revoked, and `g` is not live; and an act
@@ -917,17 +947,5 @@ theorem rekey_ends_team_grants {ask : AskRule} {s : State} {o : Org} {t : Team}
   · intro g hg ⟨h1, h2⟩
     have := (List.mem_filter.mp hg).2
     simp [h1, h2] at this
-
-/-- If `o`'s root key is not with a key holder, there is an accepted act asked
-for by whoever controls it, after which `o` has no admin. In the construction
-the act is a re-key of the admin team that keeps no member. -/
-theorem rekey_can_leave_no_admin {ask : AskRule} {s : State} {o : Org}
-    (hroot : OrgKey.root o ∉ s.held) :
-    ∃ s', Step ask s (.controller (.root o)) s' ∧ ∀ k, ¬ Admin s' o k := by
-  refine ⟨_, Step.rekeyTeam (t := .admin) (keep := []) (approvals := []) (.inl ⟨hroot, rfl⟩)
-    (fun h => absurd h hroot), ?_⟩
-  intro k ⟨hm, _⟩
-  have := (List.mem_filter.mp hm).2
-  simp at this
 
 end TrustWeb

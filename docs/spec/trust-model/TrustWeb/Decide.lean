@@ -265,6 +265,9 @@ theorem valid_somewhere_iff {s : State} {k : Key} :
   · rintro ⟨c, -, -, h⟩
     exact ⟨c.org, exists_kind_iff.2 h⟩
 
+instance (s : State) (k : Key) : Decidable (∃ issuer kind, Valid s issuer k kind) :=
+  decidable_of_iff _ valid_somewhere_iff.symm
+
 instance CanAct.decidable (s : State) (k : Key) : Decidable (CanAct s k) :=
   decidable_of_iff (¬ Registered s k ∨ ∃ c, c ∈ s.certs ∧
       (c.subject = k ∧ (Valid s c.org k .person ∨ Valid s c.org k .agent)))

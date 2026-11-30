@@ -196,10 +196,10 @@ def CanAct (s : State) (k : Key) : Prop :=
 def InTeam (s : State) (o : Org) (t : Team) (k : Key) : Prop :=
   HasTeamCert s o t k ∧ CanAct s k
 
-/-- `Admin s o k`: `k` holds a certificate of `o`'s admin team and is valid in
-`o`, of some kind. -/
+/-- `Admin s o k`: `k` holds a certificate of `o`'s admin team and has a valid identity
+under its issuing organisation. -/
 def Admin (s : State) (o : Org) (k : Key) : Prop :=
-  ⟨o, .admin, k⟩ ∈ s.members ∧ ∃ kind, Valid s o k kind
+  ⟨o, .admin, k⟩ ∈ s.members ∧ ∃ issuer kind, Valid s issuer k kind
 
 
 /-- Approvals satisfy `.anyPerson` if one of them is a valid person of `o`,
@@ -365,11 +365,12 @@ inductive Step (ask : AskRule) : State → Party → State → Prop where
       m.team ≠ .admin → Authorised ask s (.team m.org m.team) .admit who approvals →
       OneTeamIfLocal s m.member →
       Step ask s who { s with members := m :: s.members }
-  /-- If `m` is of an admin team, its member is valid in its organisation, and
+  /-- If `m` is of an admin team, its organisation exists, its member has a valid identity under its issuer, and
   `Authorised` holds for that team's key and admitting an admin: `m` stands. -/
-  | admitAdmin {s : State} {m : Membership} {kind : Kind} {who : Party} {approvals : List Key} :
-      m.team = .admin → Valid s m.org m.member kind →
+  | admitAdmin {s : State} {m : Membership} {issuer : Org} {kind : Kind} {who : Party} {approvals : List Key} :
+      m.team = .admin → Valid s issuer m.member kind →
       Authorised ask s (.team m.org m.team) .admitAdmin who approvals →
+      m.org ∈ s.orgs →
       Step ask s who { s with members := m :: s.members }
   /-- If `Authorised` holds for `m`'s team's key and removing, and
   `KeepsAnAdmin` holds when that key is held: `m` no longer stands, nor any

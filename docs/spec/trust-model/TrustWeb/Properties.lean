@@ -98,7 +98,7 @@ theorem new_person_is_vouched_for {ask : AskRule} {s s' : State} {who : Party} {
   | revokeChild _ _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | revokeByOrg _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | admit _ _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
-  | admitAdmin _ _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
+  | admitAdmin _ _ _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | remove _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | leave _ _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | invite _ _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
@@ -169,11 +169,11 @@ theorem valid_has_chain_to_root {s : State} {o : Org} {k : Key} {kind : Kind}
   | agentOfRoot hc ho _ hi hs _ => exact .root hc ho hi hs
   | agentOf hc ho _ hi hs _ _ ih => exact .link hc ho hi hs ih
 
-/-- If `k` is an admin of `o`, certificates lead from `k` to `o`'s root. -/
+/-- If `k` is an admin of `o`, certificates lead from `k` to its identity issuer's root. -/
 theorem admin_has_chain_to_root {s : State} {o : Org} {k : Key}
-    (ha : Admin s o k) : ChainToRoot s o k := by
-  obtain ⟨_, _, hv⟩ := ha
-  exact valid_has_chain_to_root hv
+    (ha : Admin s o k) : ∃ issuer, ChainToRoot s issuer k := by
+  obtain ⟨_, issuer, _, hv⟩ := ha
+  exact ⟨issuer, valid_has_chain_to_root hv⟩
 
 /-- In one act. If an accepted act adds a team certificate of an admin team,
 the asker is whoever controls that admin team's key, or an identity the rule
@@ -212,7 +212,7 @@ theorem new_admin_needs_controller_or_asker {ask : AskRule} {s s' : State} {who 
       rcases List.mem_cons.mp hnew with rfl | h
       · exact absurd hteam hne
       · exact absurd h hold
-  | admitAdmin _ _ hauth =>
+  | admitAdmin _ _ hauth _ =>
       rcases List.mem_cons.mp hnew with rfl | h
       · rcases hauth with ⟨_, hr⟩ | ⟨_, a, ha, hask, _⟩
         · rw [hteam] at hr; exact .inl hr
@@ -236,7 +236,7 @@ record only registered identities are revoked
 theorem revoked_has_no_authority {s : State} (hrr : RevokedAreRegistered s) {k : Key}
     (hr : k ∈ s.revoked) : (∀ o, ¬ Admin s o k) ∧ (∀ o t, ¬ InTeam s o t k) := by
   refine ⟨?_, ?_⟩
-  · intro o ⟨_, _, hv⟩
+  · intro o ⟨_, _, _, hv⟩
     exact revoked_not_valid hr hv
   · intro o t ⟨_, h⟩
     rcases h with hnr | ⟨_, _, hv⟩
@@ -337,19 +337,26 @@ theorem admin_can_remove_admin {s : State} {o : Org}
   intro ⟨hm, _⟩
   exact not_mem_filter_ne hm
 
+/-- If `o`'s root key is not with a key holder, there is an accepted act asked
+for by whoever controls it, after which `o` has no admin. In the construction
+the act is a re-key of the admin team that keeps no member. -/
+theorem rekey_can_leave_no_admin {ask : AskRule} {s : State} {o : Org}
+    (hroot : OrgKey.root o ∉ s.held) :
+    ∃ s', Step ask s (.controller (.root o)) s' ∧ ∀ k, ¬ Admin s' o k := by
+  refine ⟨_, Step.rekeyTeam (t := .admin) (keep := []) (approvals := []) (.inl ⟨hroot, rfl⟩)
+    (fun h => absurd h hroot), ?_⟩
+  intro k ⟨hm, _⟩
+  have := (List.mem_filter.mp hm).2
+  simp at this
+
 /-- If `o`'s root key is not with a key holder and `b` is an admin of `o`,
 there is an accepted act that whoever controls the root key asks for, after
 which `b` is not an admin of `o`. -/
 theorem root_can_end_admin {ask : AskRule} {s : State} {o : Org}
-    (hfree : OrgKey.root o ∉ s.held) {b : Key} (hb : Admin s o b) :
+    (hfree : OrgKey.root o ∉ s.held) {b : Key} (_hb : Admin s o b) :
     ∃ s', Step ask s (.controller (.root o)) s' ∧ ¬ Admin s' o b := by
-  obtain ⟨_, kind, hv⟩ := hb
-  obtain ⟨c, hc, hcs, _, hco⟩ := hv.cert
-  subst hco
-  subst hcs
-  refine ⟨_, Step.revokeByOrg (approvals := []) hc (.inl ⟨hfree, rfl⟩), ?_⟩
-  intro ⟨_, _, hv'⟩
-  exact revoked_not_valid (List.mem_cons_self) hv'
+  obtain ⟨t, step, none⟩ := rekey_can_leave_no_admin (ask := ask) hfree
+  exact ⟨t, step, none b⟩
 
 /-- A planned check, under every rule, in one act. If the admin team's key of
 `o` is with a key holder before and after an accepted act, and `b` holds a certificate of `o`'s admin team
@@ -372,8 +379,8 @@ theorem key_holder_keeps_an_admin {ask : AskRule} {s s' : State} {who : Party} {
       intro hne
       exact hg (List.mem_filter.mpr ⟨hb, by simpa using fun h => hne h.symm⟩)
     subst hm
-    obtain ⟨k, hk, hm, kind, hv⟩ := hkeep rfl
-    refine ⟨k, hk, List.mem_filter.mpr ⟨hm, ?_⟩, kind, ?_⟩
+    obtain ⟨k, hk, hm, issuer, kind, hv⟩ := hkeep rfl
+    refine ⟨k, hk, List.mem_filter.mpr ⟨hm, ?_⟩, issuer, kind, ?_⟩
     · simpa using fun h : k = b => hk h
     · exact Valid.mono (s := s) (by intro c h; exact h) (by intro j h; exact h) hv
   cases hstep with
@@ -386,7 +393,7 @@ theorem key_holder_keeps_an_admin {ask : AskRule} {s s' : State} {who : Party} {
   | leave _ hh hkeep => exact stay _ _ hkeep hgone
   | replaceRoot _ => exact absurd hb hgone
   | admit _ _ _ => exact absurd (List.mem_cons_of_mem _ hb) hgone
-  | admitAdmin _ _ _ => exact absurd (List.mem_cons_of_mem _ hb) hgone
+  | admitAdmin _ _ _ _ => exact absurd (List.mem_cons_of_mem _ hb) hgone
   | redeem _ _ _ => exact absurd (List.mem_cons_of_mem _ hb) hgone
   | createOrg _ => exact absurd hb hgone
   | entrust _ => exact absurd hb hgone
@@ -439,7 +446,7 @@ theorem grant_ends_with_its_certificate {ask : AskRule} {s s' : State} {who : Pa
   | leave _ _ _ => exact gone _ (same _ hgone)
   | replaceRoot _ => exact absurd hb hgone
   | admit _ _ _ => exact absurd (List.mem_cons_of_mem _ hb) hgone
-  | admitAdmin _ _ _ => exact absurd (List.mem_cons_of_mem _ hb) hgone
+  | admitAdmin _ _ _ _ => exact absurd (List.mem_cons_of_mem _ hb) hgone
   | redeem _ _ _ => exact absurd (List.mem_cons_of_mem _ hb) hgone
   | createOrg _ => exact absurd hb hgone
   | entrust _ => exact absurd hb hgone
@@ -516,7 +523,7 @@ theorem built_person_needs_a_person {s s' : State} {who : Party} {o : Org} {k : 
   | revokeChild _ _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | revokeByOrg _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | admit _ _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
-  | admitAdmin _ _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
+  | admitAdmin _ _ _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | remove _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | leave _ _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | invite _ _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
@@ -570,7 +577,7 @@ theorem design_agent_admin_can_ask_for_person :
   let c : Cert := ⟨0, 2, .person, .root⟩
   have hvalid : Valid s 0 1 .agent :=
     .agentOfRoot (c := agentCert) (List.mem_cons_self) rfl rfl rfl rfl (by simp [s])
-  have hadmin : Admin s 0 1 := ⟨List.mem_cons_self, .agent, hvalid⟩
+  have hadmin : Admin s 0 1 := ⟨List.mem_cons_self, _, .agent, hvalid⟩
   have hreach : Reachable adminRule s := by
     let e : State := ⟨[], [], [], [], [], [], [], [], [], []⟩
     let ma : Membership := ⟨0, .admin, 1⟩
@@ -586,7 +593,7 @@ theorem design_agent_admin_can_ask_for_person :
       .agentOfRoot (c := agentCert) (by simp [s2]) rfl rfl rfl rfl (by simp [s2, s1, e])
     have r3 : Reachable adminRule s3 :=
       .step r2 (Step.admitAdmin (m := ma) (kind := .agent) (who := .controller (.team 0 .admin))
-        (approvals := []) rfl v2 (.inl ⟨by simp [s2, s1, e], rfl⟩))
+        (approvals := []) rfl v2 (.inl ⟨by simp [s2, s1, e], rfl⟩) List.mem_cons_self)
     exact .step r3 (Step.entrust (key := .root 0) (by simp [s3, s2, s1, e]))
   refine ⟨s, { s with certs := c :: s.certs }, 1, 2, hreach, hvalid, ?_, ?_, ?_⟩
   · refine Step.registerByRoot (c := c) (approvals := []) rfl (by simp [s, c]) ?_ ?_
@@ -635,7 +642,7 @@ theorem session_only_sends {ask : AskRule} {s s' : State} {x : Key}
   | registerByRoot _ _ _ h => exact absurd h Authorised.not_session
   | revokeByOrg _ h => exact absurd h Authorised.not_session
   | admit _ h _ => exact absurd h Authorised.not_session
-  | admitAdmin _ _ h => exact absurd h Authorised.not_session
+  | admitAdmin _ _ h _ => exact absurd h Authorised.not_session
   | remove h _ => exact absurd h Authorised.not_session
   | invite _ h _ => exact absurd h Authorised.not_session
   | release _ h => exact absurd h Authorised.not_session
@@ -662,7 +669,7 @@ theorem bearer_only_joins {ask : AskRule} {s s' : State} {t : Nat}
   | registerByRoot _ _ _ h => exact absurd h Authorised.not_bearer
   | revokeByOrg _ h => exact absurd h Authorised.not_bearer
   | admit _ h _ => exact absurd h Authorised.not_bearer
-  | admitAdmin _ _ h => exact absurd h Authorised.not_bearer
+  | admitAdmin _ _ h _ => exact absurd h Authorised.not_bearer
   | remove h _ => exact absurd h Authorised.not_bearer
   | invite _ h _ => exact absurd h Authorised.not_bearer
   | release _ h => exact absurd h Authorised.not_bearer
@@ -687,7 +694,7 @@ theorem message_from_owner_or_live_grant {ask : AskRule} {s s' : State} {who : P
   | revokeChild _ _ _ => exact absurd rfl hchg
   | revokeByOrg _ _ => exact absurd rfl hchg
   | admit _ _ _ => exact absurd rfl hchg
-  | admitAdmin _ _ _ => exact absurd rfl hchg
+  | admitAdmin _ _ _ _ => exact absurd rfl hchg
   | remove _ _ => exact absurd rfl hchg
   | leave _ _ _ => exact absurd rfl hchg
   | invite _ _ _ => exact absurd rfl hchg
@@ -720,7 +727,7 @@ theorem new_grant_by_subject {ask : AskRule} {s s' : State} {who : Party} {g : G
   | revokeChild _ _ _ => exact absurd hnew hold
   | revokeByOrg _ _ => exact absurd hnew hold
   | admit _ _ _ => exact absurd hnew hold
-  | admitAdmin _ _ _ => exact absurd hnew hold
+  | admitAdmin _ _ _ _ => exact absurd hnew hold
   | remove _ _ => exact absurd (List.mem_filter.mp hnew).1 hold
   | leave _ _ _ => exact absurd (List.mem_filter.mp hnew).1 hold
   | invite _ _ _ => exact absurd hnew hold
@@ -787,7 +794,7 @@ theorem revocation_is_permanent {ask : AskRule} {s s' : State} {who : Party} {k 
   | registerByRoot _ _ _ _ => exact ⟨hk, hc⟩
   | registerByParent _ _ _ _ => exact ⟨hk, hc⟩
   | admit _ _ _ => exact ⟨hk, hc⟩
-  | admitAdmin _ _ _ => exact ⟨hk, hc⟩
+  | admitAdmin _ _ _ _ => exact ⟨hk, hc⟩
   | remove _ _ => exact ⟨hk, hc⟩
   | leave _ _ _ => exact ⟨hk, hc⟩
   | invite _ _ _ => exact ⟨hk, hc⟩
@@ -810,7 +817,7 @@ theorem certificate_is_permanent {ask : AskRule} {s s' : State} {who : Party} {c
   | revokeChild _ _ _ => exact hc
   | revokeByOrg _ _ => exact hc
   | admit _ _ _ => exact hc
-  | admitAdmin _ _ _ => exact hc
+  | admitAdmin _ _ _ _ => exact hc
   | remove _ _ => exact hc
   | leave _ _ _ => exact hc
   | invite _ _ _ => exact hc
@@ -838,7 +845,7 @@ theorem registering_gives_no_team {ask : AskRule} {s s' : State} {who : Party}
   | revokeChild _ _ _ => exact absurd rfl hreg
   | revokeByOrg _ _ => exact absurd rfl hreg
   | admit _ _ _ => exact absurd rfl hreg
-  | admitAdmin _ _ _ => exact absurd rfl hreg
+  | admitAdmin _ _ _ _ => exact absurd rfl hreg
   | remove _ _ => exact absurd rfl hreg
   | leave _ _ _ => exact absurd rfl hreg
   | invite _ _ _ => exact absurd rfl hreg
@@ -923,7 +930,7 @@ theorem controller_stays_in_its_organisation {ask : AskRule} {s s' : State} {key
         · exact absurd h hold
       · intro m hm hgone
         exact absurd (List.mem_cons_of_mem _ hm) hgone
-  | admitAdmin _ _ hauth =>
+  | admitAdmin _ _ hauth _ =>
       have hk := hauth.controller_eq
       subst hk
       refine ⟨fun _ h h' => absurd h h', ?_, ?_, fun _ h h' => absurd h h'⟩
@@ -1011,7 +1018,7 @@ theorem key_leaves_holder_only_three_ways {ask : AskRule} {s s' : State} {who : 
   | revokeChild _ _ _ => exact absurd hin hout
   | revokeByOrg _ _ => exact absurd hin hout
   | admit _ _ _ => exact absurd hin hout
-  | admitAdmin _ _ _ => exact absurd hin hout
+  | admitAdmin _ _ _ _ => exact absurd hin hout
   | remove _ _ => exact absurd hin hout
   | leave _ _ _ => exact absurd hin hout
   | invite _ _ _ => exact absurd hin hout
@@ -1066,7 +1073,7 @@ theorem dns_takes_out_only_the_root {ask : AskRule} {s s' : State} {o : Org}
   | registerByRoot _ _ _ h => exact absurd h Authorised.not_dns
   | revokeByOrg _ h => exact absurd h Authorised.not_dns
   | admit _ h _ => exact absurd h Authorised.not_dns
-  | admitAdmin _ _ h => exact absurd h Authorised.not_dns
+  | admitAdmin _ _ h _ => exact absurd h Authorised.not_dns
   | remove h _ => exact absurd h Authorised.not_dns
   | invite _ h _ => exact absurd h Authorised.not_dns
   | release _ h => exact absurd h Authorised.not_dns
@@ -1157,7 +1164,7 @@ theorem Step.oneCertEach {ask : AskRule} {s s' : State} {who : Party}
   | revokeChild _ _ _ => exact h1
   | revokeByOrg _ _ => exact h1
   | admit _ _ _ => exact h1
-  | admitAdmin _ _ _ => exact h1
+  | admitAdmin _ _ _ _ => exact h1
   | remove _ _ => exact h1
   | leave _ _ _ => exact h1
   | invite _ _ _ => exact h1
@@ -1195,7 +1202,7 @@ theorem Step.revokedAreRegistered {ask : AskRule} {s s' : State} {who : Party}
   | createOrg _ => exact h
   | entrust _ => exact h
   | admit _ _ _ => exact h
-  | admitAdmin _ _ _ => exact h
+  | admitAdmin _ _ _ _ => exact h
   | remove _ _ => exact h
   | leave _ _ _ => exact h
   | invite _ _ _ => exact h
@@ -1243,8 +1250,7 @@ theorem Step.localInOneTeam {ask : AskRule} {s s' : State} {who : Party}
   | registerByRoot _ _ _ _ => exact reg _
   | registerByParent _ _ _ _ => exact reg _
   | admit _ _ hk => exact add _ hk
-  | admitAdmin ht hv ha =>
-      rename_i m _ _
+  | @admitAdmin m _ _ _ _ _ hv _ _ =>
       exact add m (.inl (by obtain ⟨c, hc, hcs, _, _⟩ := hv.cert; exact ⟨c, hc, hcs⟩))
   | redeem _ _ hk => exact add ⟨_, _, _⟩ hk
   | remove _ _ => exact sub _
@@ -1316,7 +1322,7 @@ theorem Reachable.cutOffAreRevoked {ask : AskRule} {s : State} (hr : Reachable a
       | registerByRoot _ _ _ _ => exact ih
       | registerByParent _ _ _ _ => exact ih
       | admit _ _ _ => exact ih
-      | admitAdmin _ _ _ => exact ih
+      | admitAdmin _ _ _ _ => exact ih
       | remove _ _ => exact ih
       | leave _ _ _ => exact ih
       | invite _ _ _ => exact ih
@@ -1352,7 +1358,7 @@ theorem only_entrust_puts_a_key_with_a_holder {ask : AskRule} {s s' : State} {wh
   | revokeChild _ _ _ => exact absurd hin hout
   | revokeByOrg _ _ => exact absurd hin hout
   | admit _ _ _ => exact absurd hin hout
-  | admitAdmin _ _ _ => exact absurd hin hout
+  | admitAdmin _ _ _ _ => exact absurd hin hout
   | remove _ _ => exact absurd hin hout
   | leave _ _ _ => exact absurd hin hout
   | invite _ _ _ => exact absurd hin hout
