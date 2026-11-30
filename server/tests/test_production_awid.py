@@ -28,6 +28,7 @@ from test_messages_http import (
     _make_keypair,
     _signed_team_headers,
 )
+from member_rows import member_name_prefix
 
 
 @asynccontextmanager
@@ -73,18 +74,20 @@ async def _member_of_a_team_on_the_production_release(
                 agent_id = uuid4()
                 await manager.execute(
                     "INSERT INTO {{tables.agents}} "
-                    "(agent_id, team_id, did_key, alias, identity_scope, inbound_mode) "
-                    "VALUES ($1, $2, $3, 'alice', 'local', 'open')",
+                    "(agent_id, team_id, did_key, alias, identity_scope, inbound_mode, name_prefix) "
+                    "VALUES ($1, $2, $3, 'alice', 'local', 'open', $4)",
                     agent_id,
                     team_id,
                     alice_did,
+                    member_name_prefix("alice"),
                 )
                 await manager.execute(
-                    "INSERT INTO {{tables.workspaces}} (workspace_id, team_id, agent_id, alias) "
-                    "VALUES ($1, $2, $3, 'alice')",
+                    "INSERT INTO {{tables.workspaces}} (workspace_id, team_id, agent_id, alias, name_prefix) "
+                    "VALUES ($1, $2, $3, 'alice', $4)",
                     uuid4(),
                     team_id,
                     agent_id,
+                    member_name_prefix("alice"),
                 )
                 app = create_app()
                 app.state.db = db

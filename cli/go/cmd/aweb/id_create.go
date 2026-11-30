@@ -209,57 +209,68 @@ func executeIDCreate(ctx context.Context, home standinghome.Home, req idCreateRe
 	}
 	defer func() { resultErr = errors.Join(resultErr, lock.Close()) }()
 
-	prepared, err := loadRetainedIDCreate(home.Root, name, domain, pin, req.Registry, identityPath, signingKeyPath, workspacePath, controllerKey)
-	if err != nil {
-		return idCreateOutput{}, err
-	}
-	if prepared == nil {
-		if err := ensureIDCreateTarget(identityPath, signingKeyPath, workspacePath); err != nil {
-			return idCreateOutput{}, err
-		}
-		if prepared, err = newIDCreatePlan(name, domain, pin, identityPath, signingKeyPath, controllerKey); err != nil {
-			return idCreateOutput{}, err
-		}
-	}
-	plan := prepared.Plan
-
 	registry, err := registrysel.Client(req.Resolver, pin)
 	if err != nil {
 		return idCreateOutput{}, err
 	}
-	if err := persistIDCreate(home.Root, prepared, req.Registry); err != nil {
+
+	// Each local phase holds the home lock, and none holds it across a
+	// registry request (docs/design/aweb-cli.md section 3.1). First the plan:
+	// a retained one is reused, or a new key and plan are written beside it.
+	var prepared *preparedIDCreate
+	if err := withHomeLock(home, func() error {
+		var err error
+		if prepared, err = loadRetainedIDCreate(home.Root, name, domain, pin, req.Registry, identityPath, signingKeyPath, workspacePath, controllerKey); err != nil {
+			return err
+		}
+		if prepared == nil {
+			if err := ensureIDCreateTarget(identityPath, signingKeyPath, workspacePath); err != nil {
+				return err
+			}
+			if prepared, err = newIDCreatePlan(name, domain, pin, identityPath, signingKeyPath, controllerKey); err != nil {
+				return err
+			}
+		}
+		return persistIDCreate(home.Root, prepared, req.Registry)
+	}); err != nil {
 		return idCreateOutput{}, err
 	}
-	if err := prepared.register(ctx, home.Root, registry); err != nil {
+	plan := prepared.Plan
+
+	if err := prepared.register(ctx, home, registry); err != nil {
 		return idCreateOutput{}, err
 	}
 
+	// The identity and its encryption key, under the home lock again, once
+	// the home is rechecked to still hold what the registry accepted. The
+	// encryption key is set up as aw's create sets it up
+	// (standaloneCreateEncryption, id_create.go:364-400) and as the standing
+	// home writes it (cmd/aweb/keys.go): published without the lock, and its
+	// publication recorded under the lock again. An earlier attempt's key is
+	// kept, so finishing a create cannot rotate a key it may already have
+	// published. A publication failure is reported, not fatal, as in aw.
 	operatorRegistry := ""
 	if strings.TrimSpace(req.Registry) != "" {
 		operatorRegistry = pin
 	}
-	if err := standinghome.SaveIdentity(home, &awconfig.WorktreeIdentity{
-		DID:            plan.DIDKey,
-		StableID:       plan.DIDAW,
-		Address:        plan.Address,
-		Custody:        awid.CustodySelf,
-		IdentityScope:  awid.IdentityModeGlobal,
-		RegistryURL:    plan.RegistryURL,
-		RegistryStatus: "registered",
-		CreatedAt:      plan.CreatedAt,
-	}, operatorRegistry); err != nil {
-		return idCreateOutput{}, err
-	}
-
-	// The encryption key, as aw's create sets it up (standaloneCreateEncryption,
-	// id_create.go:364-400) and as the standing home writes it (cmd/aweb/
-	// keys.go): prepared under the home lock, published without it, and its
-	// publication recorded under the lock again. An earlier attempt's key is
-	// kept, so finishing a create cannot rotate a key it may already have
-	// published. A publication failure is reported, not fatal, as in aw.
 	var assertion *awid.EncryptionKeyAssertion
 	var published bool
 	if err := withHomeLock(home, func() error {
+		if err := prepared.recheck(home.Root); err != nil {
+			return fmt.Errorf("%w. %s", err, prepared.Retained.retryAdvice())
+		}
+		if err := standinghome.WriteIdentity(home, &awconfig.WorktreeIdentity{
+			DID:            plan.DIDKey,
+			StableID:       plan.DIDAW,
+			Address:        plan.Address,
+			Custody:        awid.CustodySelf,
+			IdentityScope:  awid.IdentityModeGlobal,
+			RegistryURL:    plan.RegistryURL,
+			RegistryStatus: "registered",
+			CreatedAt:      plan.CreatedAt,
+		}, operatorRegistry); err != nil {
+			return err
+		}
 		key, err := standinghome.LoadActiveEncryptionKey(home.Root)
 		if err == nil {
 			assertion = key.Assertion
@@ -287,7 +298,7 @@ func executeIDCreate(ctx context.Context, home standinghome.Home, req idCreateRe
 			return idCreateOutput{}, err
 		}
 	}
-	if err := record.Remove(); err != nil {
+	if err := withHomeLock(home, record.Remove); err != nil {
 		return idCreateOutput{}, err
 	}
 	return idCreateOutput{
@@ -313,12 +324,9 @@ func idCreatePin(home standinghome.Home, domain, registry string) (string, error
 	if err != nil {
 		return "", fmt.Errorf("read the controller metadata for %s: %w; run prepare-controller again to restore it", domain, err)
 	}
-	pin, err := awid.CanonicalRegistryServerOrigin(meta.RegistryURL)
+	pin, err := recordedControllerPin(home.Root, domain, meta.RegistryURL)
 	if err != nil {
-		return "", fmt.Errorf("the controller metadata for %s names no registry pin: %w", domain, err)
-	}
-	if registrysel.Frozen(pin) {
-		return "", fmt.Errorf("the controller for %s is pinned to the frozen registry %s, which a standing identity never uses", domain, pin)
+		return "", err
 	}
 	if strings.TrimSpace(registry) != "" && !awid.SameRegistryOrigin(registry, pin) {
 		return "", fmt.Errorf("--registry names another registry than this controller's pin %s", pin)
@@ -534,6 +542,68 @@ func (saved *retainedIDCreate) write(root string) error {
 	return idCreateRecord(root).Write(raw)
 }
 
+// save writes the record under the home lock, between registry requests.
+func (saved *retainedIDCreate) save(home standinghome.Home) error {
+	return withHomeLock(home, func() error { return saved.write(home.Root) })
+}
+
+// recheck is the post-network recheck (docs/design/aweb-cli.md section 3.1),
+// made under the home lock before the identity is recorded: the home still
+// holds the signing key the registry accepted, this attempt's retained plan
+// with the claim recorded, the controller and pin it was claimed with, and
+// no other identity or any workspace.
+func (p *preparedIDCreate) recheck(root string) error {
+	plan := p.Plan
+	key, err := awid.LoadSigningKey(plan.SigningKeyPath)
+	if err != nil {
+		return fmt.Errorf("read the signing key at %s after the registry accepted %s: %w", plan.SigningKeyPath, plan.Address, err)
+	}
+	if awid.ComputeDIDKey(key.Public().(ed25519.PublicKey)) != plan.DIDKey {
+		return fmt.Errorf("the signing key at %s changed after the registry accepted %s for %s; restore the claimed key", plan.SigningKeyPath, plan.Address, plan.DIDKey)
+	}
+	raw, err := idCreateRecord(root).ReadBounded(maxIDCreateRecordBytes)
+	if err != nil {
+		return fmt.Errorf("read the retained ID creation after the registry accepted %s: %w", plan.Address, err)
+	}
+	var saved retainedIDCreate
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return fmt.Errorf("read the retained ID creation after the registry accepted %s: %w", plan.Address, err)
+	}
+	if saved.Plan == nil || *saved.Plan != *plan || saved.Progress == nil || !saved.Progress.AddressClaimed {
+		return fmt.Errorf("the retained ID creation changed after the registry accepted %s", plan.Address)
+	}
+	controller, err := standinghome.LoadControllerKey(root, plan.Domain)
+	if err != nil {
+		return fmt.Errorf("read the controller for %s after the registry accepted %s: %w", plan.Domain, plan.Address, err)
+	}
+	if awid.ComputeDIDKey(controller.Public().(ed25519.PublicKey)) != plan.ControllerDID {
+		return fmt.Errorf("the controller for %s changed after the registry accepted %s", plan.Domain, plan.Address)
+	}
+	meta, err := standinghome.LoadControllerMeta(root, plan.Domain)
+	if err != nil {
+		return fmt.Errorf("read the controller metadata for %s after the registry accepted %s: %w", plan.Domain, plan.Address, err)
+	}
+	if pin, err := recordedControllerPin(root, plan.Domain, meta.RegistryURL); err != nil {
+		return err
+	} else if pin != plan.RegistryURL {
+		return fmt.Errorf("the controller for %s is pinned to %s, not %s, which accepted %s", plan.Domain, pin, plan.RegistryURL, plan.Address)
+	}
+	if existing, err := awconfig.LoadWorktreeIdentityFrom(plan.IdentityPath); err == nil {
+		if existing.DID != plan.DIDKey || existing.StableID != plan.DIDAW || existing.Address != plan.Address {
+			return fmt.Errorf("another identity was recorded at %s after the registry accepted %s", plan.IdentityPath, plan.Address)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	workspacePath := filepath.Join(root, "workspace.yaml")
+	if _, err := os.Lstat(workspacePath); err == nil {
+		return fmt.Errorf("a workspace was recorded at %s after the registry accepted %s", workspacePath, plan.Address)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // retryAdvice is aw's: what the registry accepted, and the exact command
 // that resumes the retained create.
 func (saved *retainedIDCreate) retryAdvice() string {
@@ -614,7 +684,7 @@ func (saved *retainedIDCreate) clearRefused(root string) error {
 // register is aw's registerStandaloneCreate (id_create_recovery.go:278-319):
 // the namespace, then the atomic did:aw and address claim, each accepted
 // step recorded before the next.
-func (p *preparedIDCreate) register(ctx context.Context, root string, registry *awid.RegistryClient) error {
+func (p *preparedIDCreate) register(ctx context.Context, home standinghome.Home, registry *awid.RegistryClient) error {
 	saved := p.Retained
 	firstAttempt := saved.Progress != nil && !saved.Progress.Started
 	if saved.Progress == nil {
@@ -629,7 +699,7 @@ func (p *preparedIDCreate) register(ctx context.Context, root string, registry *
 			return nil
 		}
 		progress.Started = true
-		if err := saved.write(root); err != nil {
+		if err := saved.save(home); err != nil {
 			return fmt.Errorf("record start of ID creation: %w", err)
 		}
 		return nil
@@ -637,12 +707,12 @@ func (p *preparedIDCreate) register(ctx context.Context, root string, registry *
 	namespace, err := ensureStandaloneNamespace(ctx, registry, p.Plan, p.ControllerKey, beforeWrite)
 	if namespace == namespaceCreated {
 		progress.NamespaceCreated = true
-		if writeErr := saved.write(root); writeErr != nil {
+		if writeErr := saved.save(home); writeErr != nil {
 			return fmt.Errorf("record accepted namespace registration: %w. %s", errors.Join(err, writeErr), saved.retryAdvice())
 		}
 	}
 	if err != nil {
-		return p.finishFailure(root, idCreateClaimError(p.Plan, err, false), firstAttempt && namespace == namespaceRefused)
+		return p.finishFailure(home, idCreateClaimError(p.Plan, err, false), firstAttempt && namespace == namespaceRefused)
 	}
 	if err := beforeWrite(); err != nil {
 		return err
@@ -659,10 +729,10 @@ func (p *preparedIDCreate) register(ctx context.Context, root string, registry *
 	})
 	if err != nil {
 		clear := firstAttempt && !progress.NamespaceCreated && definitiveIDCreateRefusal(err)
-		return p.finishFailure(root, idCreateClaimError(p.Plan, err, !clear), clear)
+		return p.finishFailure(home, idCreateClaimError(p.Plan, err, !clear), clear)
 	}
 	progress.AddressClaimed = true
-	if err := saved.write(root); err != nil {
+	if err := saved.save(home); err != nil {
 		return fmt.Errorf("record accepted identity and address claim: %w. %s", err, saved.retryAdvice())
 	}
 	if afterIDCreateClaim != nil {
@@ -674,17 +744,24 @@ func (p *preparedIDCreate) register(ctx context.Context, root string, registry *
 }
 
 // finishFailure is aw's finishStandaloneCreateFailure.
-func (p *preparedIDCreate) finishFailure(root string, err error, definitiveFirstRefusal bool) error {
+func (p *preparedIDCreate) finishFailure(home standinghome.Home, err error, definitiveFirstRefusal bool) error {
 	saved := p.Retained
 	if !definitiveFirstRefusal || saved.Progress.NamespaceCreated || saved.Progress.AddressClaimed {
 		return fmt.Errorf("%w. %s", err, saved.retryAdvice())
 	}
 	saved.Progress.Refused = true
-	if writeErr := saved.write(root); writeErr != nil {
-		return errors.Join(err, fmt.Errorf("record definitive ID creation refusal: %w", writeErr))
-	}
-	if clearErr := saved.clearRefused(root); clearErr != nil {
-		return errors.Join(err, fmt.Errorf("clear definitively refused ID creation: %w. %s", clearErr, saved.retryAdvice()))
+	var cleared bool
+	if lockErr := withHomeLock(home, func() error {
+		if writeErr := saved.write(home.Root); writeErr != nil {
+			return fmt.Errorf("record definitive ID creation refusal: %w", writeErr)
+		}
+		if clearErr := saved.clearRefused(home.Root); clearErr != nil {
+			return fmt.Errorf("clear definitively refused ID creation: %w. %s", clearErr, saved.retryAdvice())
+		}
+		cleared = true
+		return nil
+	}); !cleared {
+		return errors.Join(err, lockErr)
 	}
 	p.Retained = nil
 	return err

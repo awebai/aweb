@@ -37,6 +37,7 @@ from test_federation_delivery_transport import (
     _signed,
     _transport,
 )
+from member_rows import member_name_prefix
 
 SETTING = "AWEB_FEDERATION_OUTBOUND"
 
@@ -152,11 +153,12 @@ async def _send_chat(
     agent_id = await db.fetch_value(
         """
         INSERT INTO {{tables.agents}}
-            (team_id, alias, did_key, did_aw, address, identity_scope, inbound_mode, did_aw_verified_key)
-        VALUES ('backend:acme.com', 'alice', $1, 'did:aw:alice', 'acme.com/alice', 'global', 'open', $1)
+            (team_id, alias, did_key, did_aw, address, identity_scope, inbound_mode, did_aw_verified_key, name_prefix)
+        VALUES ('backend:acme.com', 'alice', $1, 'did:aw:alice', 'acme.com/alice', 'global', 'open', $1, $2)
         RETURNING agent_id
         """,
         alice_did,
+        member_name_prefix("alice"),
     )
     registry = AsyncMock()
     registry.resolve_key = AsyncMock(

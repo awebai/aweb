@@ -13,6 +13,7 @@ from httpx import ASGITransport, AsyncClient
 from aweb.api import create_app
 from aweb.routes.session_leases import router
 from aweb.team_auth_deps import TeamIdentity, get_team_identity
+from member_rows import member_name_prefix
 
 TEAM_ID = "backend:acme.com"
 KEY_A = "a" * 64
@@ -93,11 +94,12 @@ async def _fixture(aweb_db):
     )
     await aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (agent_id, team_id, alias, did_key, status, inbound_mode)
-        VALUES ($1, $2, 'alice', 'did:key:zAlice', 'active', 'open')
+        INSERT INTO {{tables.agents}} (agent_id, team_id, alias, did_key, status, inbound_mode, name_prefix)
+        VALUES ($1, $2, 'alice', 'did:key:zAlice', 'active', 'open', $3)
         """,
         agent_id,
         TEAM_ID,
+        member_name_prefix("alice"),
     )
     app = FastAPI()
     app.include_router(router)

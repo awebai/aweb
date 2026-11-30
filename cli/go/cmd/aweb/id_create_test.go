@@ -181,3 +181,57 @@ func TestIDCreateRefusesAHomeWithAnIdentity(t *testing.T) {
 	}
 	wantUnchanged(t, world.home, before)
 }
+
+// Create writes in the home: while another writer holds it, create is
+// refused before writing a key or a plan or registering the namespace. Only
+// aw's empty operation lock, id-create.lock, which every create leaves, may
+// appear: it is taken before the first locked phase, never under it.
+func TestIDCreateRefusesABusyHome(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newCreateWorld(t, ctx)
+	release := holdHomeLock(t, world.home)
+	defer release()
+	before := homeFiles(t, world.home)
+	if _, err := world.create(t, ctx, "alice", world.stack.TXTResolver()); err == nil {
+		t.Fatal("create wrote while another writer held the home")
+	}
+	after := homeFiles(t, world.home)
+	if lock, ok := after["id-create.lock"]; ok && lock == "" {
+		before["id-create.lock"] = ""
+	}
+	wantUnchanged(t, world.home, before)
+	pin, _ := awid.CanonicalRegistryServerOrigin(world.stack.RegistryURL)
+	if _, _, err := world.registry(t).GetNamespaceAt(ctx, pin, world.domain); err == nil {
+		t.Fatal("the namespace was registered by a refused create")
+	}
+}
+
+// After the registry accepted the claim, create rechecks under the home lock
+// that the home's signing key is still the claimed one. A key replaced in
+// the meantime is refused: no identity is recorded for a key the home no
+// longer holds, and the retained plan is kept for recovery.
+func TestIDCreateRechecksItsKeyAfterTheClaim(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newCreateWorld(t, ctx)
+	keyPath := filepath.Join(world.home, "signing.key")
+	afterIDCreateClaim = func() error {
+		release := holdHomeLock(t, world.home)
+		defer release()
+		if err := os.Remove(keyPath); err != nil {
+			return err
+		}
+		return awid.SaveSigningKeyExclusive(keyPath, newKey(t))
+	}
+	defer func() { afterIDCreateClaim = nil }()
+	if out, err := world.create(t, ctx, "alice", world.stack.TXTResolver()); err == nil {
+		t.Fatalf("create with its key replaced after the claim: %+v, want it refused", out)
+	}
+	if _, err := os.Lstat(filepath.Join(world.home, "identity.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("identity.yaml was written for a key the home no longer holds: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(world.home, "id-create.json")); err != nil {
+		t.Fatalf("the retained plan: %v", err)
+	}
+}

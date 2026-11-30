@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from importlib import metadata
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -14,7 +13,6 @@ from awid.dns_auth import enforce_timestamp_skew
 from awid.log import canonical_server_origin
 from awid.signing import canonical_json_bytes, verify_did_key_signature
 from awid.team_ids import parse_team_id
-from aweb.config import get_settings
 from aweb.deps import get_db
 from aweb.team_admission import admit_team
 from aweb.team_registry import resolve_team_key
@@ -48,13 +46,6 @@ class TeamServiceRegisterResponse(BaseModel):
     dashboard_url: Optional[str] = None
     next_steps: list[TeamServiceRegisterNextStep] = Field(default_factory=list)
     audit_id: Optional[str] = None
-
-
-def _safe_package_version(package_name: str) -> str:
-    try:
-        return metadata.version(package_name)
-    except Exception:
-        return ""
 
 
 def _public_service_url(request: Request) -> str:
@@ -105,28 +96,6 @@ def _service_base(request: Request, service_url: str) -> str:
     return service_url + request.scope.get("root_path", "").rstrip("/")
 
 
-@router.get("/discovery")
-async def discovery(request: Request) -> dict[str, object]:
-    """Public service discovery for CLI onboarding and team registration."""
-    service_url = _public_service_url(request)
-    # The settings are read only when no public registry is configured: an
-    # embedding host's process has no database settings to load.
-    registry_url = (
-        os.getenv("AWID_PUBLIC_REGISTRY_URL") or get_settings().awid_registry_url
-    ).strip()
-    return {
-        "onboarding_url": service_url,
-        "aweb_url": service_url,
-        "registry_url": registry_url,
-        # Registration answers beside this route, under whatever path the
-        # app is mounted at: /api/v1/... on an embedding's /api mount,
-        # /v1/... at the standalone server's root.
-        "team_registration_url": f"{_service_base(request, service_url)}/v1/teams/service-register",
-        "version": _safe_package_version("aweb"),
-        "features": ["teams", "service-register"],
-    }
-
-
 async def _ensure_service_registered_team(
     *,
     db: AsyncDatabaseManager,
@@ -172,7 +141,8 @@ async def register_team_with_service(
     request: Request,
     db=Depends(get_db),
 ) -> TeamServiceRegisterResponse:
-    """Verify the controller request and admit or synchronize the native team."""
+    """POST /v1/teams/service-register: verify the controller request and
+    admit or synchronize the native team."""
     canonical_team_id = body.awid_team_id.strip()
     try:
         domain, team_name = parse_team_id(canonical_team_id)
