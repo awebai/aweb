@@ -106,3 +106,42 @@ async def test_inbox_sender_membership_is_unknown_when_its_status_is_unavailable
 
     assert states == {"from bob": "unknown"}
     assert _list_reads(list(transport.calls)) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("registration_required", "expected"),
+    [("false", "active"), ("true", "inactive")],
+)
+async def test_an_unregistered_sender_certificate_follows_the_registration_mode(
+    registered_privacy_app, monkeypatch, registration_required, expected
+):
+    # The registry answers a certificate it never registered with 404
+    # "Certificate not found". Without required registration that passes, as
+    # the list path has always treated it; with it, the sender is inactive.
+    env = registered_privacy_app
+    await _mail_alice(env, "bob", "from bob")
+    bob_certificate = await env.db.fetch_val(
+        "SELECT certificate_id FROM {{tables.agents}} WHERE team_id=$1 AND did_key=$2 "
+        "AND deleted_at IS NULL",
+        TEAM,
+        env.actors["bob"].did,
+    )
+    _registry, _follower, _handle, statement = await _standing_setup(env, monkeypatch)
+    monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", registration_required)
+
+    def never_registered(request, response):
+        if request.url.path.endswith(f"/certificates/{bob_certificate}/status"):
+            return httpx.Response(404, json={"detail": "Certificate not found"})
+        return None
+
+    transport = env.registry.transport
+    transport.calls.clear()
+    transport.fault = never_registered
+    try:
+        states = await _inbox_as_standing_alice(env, statement)
+    finally:
+        transport.fault = None
+
+    assert states == {"from bob": expected}
+    assert _list_reads(list(transport.calls)) == []
