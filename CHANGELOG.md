@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The server's and AWID's migrations are each one initial migration on a new
+  database: `server/src/aweb/migrations/aweb/001_initial.sql` and
+  `awid/src/awid_service/migrations/001_registry.sql`. Each creates exactly the
+  schema the former chain created; a schema and data dump of a fresh database
+  built from it matches one built from the chain. Neither upgrades an existing
+  database. A hosted deployment that keeps its own copy of the aweb migrations
+  starts on a new database with the same file.
 - The server drops coordination: tasks, task claims, app task requests and
   answers, locks, team status and repos. It starts on a new database.
   - Gone: the `/v1/tasks`, `/v1/claims`, `/v1/reservations`, `/v1/repos`,
