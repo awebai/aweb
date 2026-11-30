@@ -38,6 +38,11 @@ It returns its evidence, or raises.
 
 - `aweb/version/head-build` checks the lane itself: the binary under test was
   built from this source. It is required, and it is not user-path coverage.
+- `aweb/init/unsupported-zero-effects` checks both specified unsupported init
+  forms in default and explicit fresh homes, their typed refusals and exit 2,
+  unchanged local files, and independent server/registry row fingerprints.
+  This case checks state effects; the built-binary Go control separately
+  checks that the forms open no connections.
 - `aweb/workspace/connect-and-status` prepares a member, connects its standing
   home with `aweb workspace connect`, checks `aweb workspace status`, and reads
   the workspace back from the server's database.

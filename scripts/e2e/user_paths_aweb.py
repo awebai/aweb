@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import sys
 
 AWEB = os.environ["AWEB_BIN"]
@@ -29,9 +30,14 @@ SERVICE = "http://server.localhost:8000"
 WORK = Path("/work")
 
 
-def aweb(*args, timeout=60):
+def aweb(*args, timeout=60, cwd=None, env=None):
     return subprocess.run(
-        [AWEB, *args], capture_output=True, text=True, timeout=timeout
+        [AWEB, *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        cwd=cwd,
+        env=None if env is None else dict(os.environ, **env),
     )
 
 
@@ -139,9 +145,119 @@ def workspace_connect_and_status():
     return dict(seat=member, connect=connected, status=status, stored=stored)
 
 
+def init_unsupported_zero_effects():
+    """The two specified unsupported admission forms refuse without state changes."""
+    # These are independent real-store read-backs, including updates as well as
+    # inserts. Only counts and fingerprints leave the store, never key material.
+    tables = (
+        "aweb.agents",
+        "aweb.teams",
+        "aweb.workspaces",
+        "awid.dns_namespaces",
+        "awid.id_identities",
+        "awid.did_aw_mappings",
+        "awid.public_addresses",
+        "awid.team_certificates",
+        "awid.teams",
+    )
+
+    def stored():
+        fields = []
+        for index, table in enumerate(tables):
+            fields.append(
+                f"(SELECT jsonb_build_object('rows', count(*), 'digest', "
+                f"md5(COALESCE(string_agg(row_to_json(t)::text, '' "
+                f"ORDER BY row_to_json(t)::text), ''))) FROM {table} t) AS s{index}"
+            )
+        return server_row("SELECT " + ", ".join(fields))
+
+    def files(root):
+        return {
+            str(path.relative_to(root)): (
+                path.stat().st_mode,
+                path.read_bytes() if path.is_file() else None,
+            )
+            for path in root.rglob("*")
+        }
+
+    forms = (
+        (
+            "init_global_resident",
+            ["init", "--global", "--name", "resident", "--json"],
+            "This client cannot create a global resident from a setup key. "
+            "Ask the organisation owner to prepare the resident identity or provide a standing invitation.",
+        ),
+        (
+            "init_new_account",
+            [
+                "init",
+                "--new-account",
+                "--username",
+                "fixture",
+                "--name",
+                "member",
+                "--json",
+            ],
+            "This client cannot create a hosted account. "
+            "Ask the organisation owner for a standing invitation.",
+        ),
+    )
+    evidence = []
+    for name, args, message in forms:
+        for explicit in (False, True):
+            with tempfile.TemporaryDirectory(
+                prefix="init-refusal-", dir=WORK / "aweb"
+            ) as directory:
+                root = Path(directory)
+                (root / "keep.txt").write_text("user content\n")
+                env = dict(
+                    HOME=str(root / "user"),
+                    XDG_CONFIG_HOME=str(root / "config"),
+                    XDG_STATE_HOME=str(root / "state"),
+                    AWEB_STANDING_IDENTITY_HOME="",
+                    AWEB_IDENTITY_HOME="",
+                    AWID_REGISTRY_URL=REGISTRY,
+                    AWEB_URL=SERVICE,
+                )
+                before_files, before_store = files(root), stored()
+                selector = (
+                    ["--identity-home", str(root / "fresh home")] if explicit else []
+                )
+                result = aweb(*selector, *args, cwd=root, env=env)
+                expected = {
+                    "error": {"code": "standing_owner_unavailable", "message": message}
+                }
+                if result.returncode != 2 or result.stderr.strip():
+                    raise AssertionError(
+                        f"{name} exit={result.returncode}, stderr={result.stderr!r}"
+                    )
+                reported = json.loads(result.stdout)
+                if reported != expected:
+                    raise AssertionError(
+                        f"{name} answered {reported}, expected {expected}"
+                    )
+                if files(root) != before_files:
+                    raise AssertionError(f"{name} changed local files")
+                after_store = stored()
+                if after_store != before_store:
+                    raise AssertionError(f"{name} changed server or registry state")
+                evidence.append(
+                    dict(
+                        scenario=name,
+                        selector="explicit" if explicit else "default",
+                        exit=result.returncode,
+                        answer=reported,
+                        files_unchanged=True,
+                        stores_unchanged=True,
+                    )
+                )
+    return dict(controls=evidence, checked_tables=tables)
+
+
 CASES = {
     "aweb/version/head-build": head_build,
     "aweb/workspace/connect-and-status": workspace_connect_and_status,
+    "aweb/init/unsupported-zero-effects": init_unsupported_zero_effects,
 }
 
 

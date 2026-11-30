@@ -83,33 +83,41 @@ class UserPathsAdmission(unittest.TestCase):
     def test_the_lane_passes_only_a_started_cleaned_timely_complete_run(self):
         model = result_model
         build = dict(case="aweb/version/head-build", status="PASSED")
-        connect = dict(case="aweb/workspace/connect-and-status", status="PASSED")
-        self.assertEqual(
-            model.REQUIRED_CASES,
-            ["aweb/version/head-build", "aweb/workspace/connect-and-status"],
-        )
-        passed = model.qualification([build, connect], 100, [], stack_started=True)
+        paths = [
+            dict(case=name, status="PASSED")
+            for name in model.REQUIRED_CASES
+            if name not in model.HARNESS_CASES
+        ]
+        complete = [build, *paths]
+        passed = model.qualification(complete, 100, [], stack_started=True)
         self.assertEqual(passed["status"], "PASSED")
-        # The head-build check is the lane's own; only the user path is coverage.
-        self.assertEqual(
-            passed["covered_user_paths"], ["aweb/workspace/connect-and-status"]
-        )
+        # Build checks are the lane's own; only actual command paths are coverage.
+        self.assertEqual(passed["covered_user_paths"], [row["case"] for row in paths])
         self.assertTrue(
             passed["coverage_summary"].startswith(
-                "covers 1 one-organisation user paths"
+                f"covers {len(paths)} one-organisation user paths"
             )
         )
         self.assertEqual(passed["pending_through_aweb"], model.PENDING_THROUGH_AWEB)
+        for name in model.REQUIRED_CASES:
+            missing = [row for row in complete if row["case"] != name]
+            self.assertEqual(
+                model.qualification(missing, 100, [], stack_started=True)["status"],
+                "FAILED",
+                name,
+            )
         for failing in (
-            model.qualification([build, connect], 100, [], stack_started=False),
-            model.qualification([build], 100, [], stack_started=True),
+            model.qualification(complete, 100, [], stack_started=False),
             model.qualification(
-                [build, dict(connect, status="FAILED")], 100, [], stack_started=True
+                [build, *[dict(row, status="FAILED") for row in paths]],
+                100,
+                [],
+                stack_started=True,
             ),
-            model.qualification([build, connect, connect], 100, [], stack_started=True),
-            model.qualification([build, connect], 600, [], stack_started=True),
+            model.qualification([*complete, paths[0]], 100, [], stack_started=True),
+            model.qualification(complete, 600, [], stack_started=True),
             model.qualification(
-                [build, connect], 100, ["owned resource remains"], stack_started=True
+                complete, 100, ["owned resource remains"], stack_started=True
             ),
         ):
             self.assertEqual(failing["status"], "FAILED")
@@ -120,19 +128,22 @@ class UserPathsAdmission(unittest.TestCase):
 
     def test_only_a_declared_case_from_a_clean_invocation_counts(self):
         model = result_model
-        build = dict(case="aweb/version/head-build", status="PASSED")
-        connect = dict(case="aweb/workspace/connect-and-status", status="PASSED")
+        complete = [dict(case=name, status="PASSED") for name in model.REQUIRED_CASES]
+        self.assertEqual(
+            model.qualification(complete, 100, [], stack_started=True)["status"],
+            "PASSED",
+        )
         stray = dict(case="aweb/undeclared/case", status="PASSED")
         # A case nobody declared is never coverage, and it fails the lane.
         undeclared = model.qualification(
-            [build, connect, stray], 100, [], stack_started=True
+            [*complete, stray], 100, [], stack_started=True
         )
         self.assertEqual(undeclared["status"], "FAILED")
         self.assertEqual(undeclared["undeclared_cases"], ["aweb/undeclared/case"])
         self.assertNotIn("aweb/undeclared/case", undeclared["covered_user_paths"])
         # Passing results from an invocation that failed credit nothing.
         crashed = model.qualification(
-            [build, connect], 100, [], stack_started=True, invocation_failed=True
+            complete, 100, [], stack_started=True, invocation_failed=True
         )
         self.assertEqual(crashed["status"], "FAILED")
         self.assertEqual(crashed["covered_user_paths"], [])
