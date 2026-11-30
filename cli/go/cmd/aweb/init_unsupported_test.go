@@ -44,20 +44,28 @@ func TestInitUnsupportedFormsRefuseBeforeEffects(t *testing.T) {
 	})
 	url := "http://" + listener.Addr().String()
 	for _, form := range []struct {
-		name, message string
-		args          []string
+		name, code, message string
+		args                []string
 	}{
 		{
 			name: "global resident",
+			code: "standing_owner_unavailable",
 			args: []string{"init", "--global", "--name", "resident", "--json"},
 			message: "This client cannot create a global resident from a setup key. " +
 				"Ask the organisation owner to prepare the resident identity or provide a standing invitation.",
 		},
 		{
 			name: "hosted account",
+			code: "standing_owner_unavailable",
 			args: []string{"init", "--new-account", "--username", "fixture", "--name", "member", "--json"},
 			message: "This client cannot create a hosted account. " +
 				"Ask the organisation owner for a standing invitation.",
+		},
+		{
+			name:    "no admission form",
+			code:    "error",
+			args:    []string{"init", "--json"},
+			message: "Choose a standing admission flow; ask the organisation owner for a standing invitation.",
 		},
 	} {
 		for _, explicit := range []bool{false, true} {
@@ -86,7 +94,7 @@ func TestInitUnsupportedFormsRefuseBeforeEffects(t *testing.T) {
 					t.Fatalf("expected one refusal envelope: %v; stdout=%s", err, run.stdout)
 				}
 				want := map[string]any{"error": map[string]any{
-					"code": "standing_owner_unavailable", "message": form.message,
+					"code": form.code, "message": form.message,
 				}}
 				if !reflect.DeepEqual(answer, want) {
 					t.Errorf("answer=%v, want %v", answer, want)

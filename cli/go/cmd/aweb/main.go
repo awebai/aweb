@@ -68,6 +68,7 @@ func run() int {
 
 	root.AddCommand(newWhoCmd())
 	root.AddCommand(newIDCommand())
+	root.AddCommand(newInitCommand())
 	root.AddCommand(newChannelCommand())
 	root.AddCommand(newWakeCommand())
 	root.AddCommand(newWorkspaceCommand())
