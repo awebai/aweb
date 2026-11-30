@@ -6,7 +6,7 @@ import pytest
 
 from test_messages_http import _make_keypair, _signed_identity_headers
 from test_mcp_mail_conversation_parity import mail_server  # noqa: F401
-from test_participant_identity_migration import apply, seed_thread
+from test_participant_identity_migration import seed_thread
 
 __all__ = ["mail_server"]
 
@@ -17,7 +17,7 @@ async def test_normalized_history_inbox_unread_exact_read_and_incoming_ack(
     mail_server, reader
 ):
     env, db = mail_server, mail_server.db
-    cid, messages, _ = await seed_thread(env, "mail")
+    cid, messages = await seed_thread(env, "mail")
     incoming = messages[0]
     # Own historical key, peer's key, and an older rotated key must not become
     # incoming just because all these messages share the caller's thread.
@@ -37,7 +37,6 @@ async def test_normalized_history_inbox_unread_exact_read_and_incoming_ack(
             recipient,
         )
         others.append(mid)
-    await apply(db)
     headers = _signed_identity_headers(
         env.pilot_key, env.pilot_did, env.pilot_stable, b""
     )
@@ -99,7 +98,7 @@ async def test_normalized_history_inbox_unread_exact_read_and_incoming_ack(
     )
     assert counts.json()["counts"][0]["unread_count"] == 0
     # Knowledge of a key from some other thread is never attribution here.
-    separate, _, _ = await seed_thread(env, "mail")
+    separate, _ = await seed_thread(env, "mail", recorded=False)
     await db.execute(
         "UPDATE {{tables.conversation_participants}} SET did=$1,current_did_key=NULL WHERE conversation_id=$2 AND did=$3",
         env.pilot_stable,
@@ -151,7 +150,7 @@ async def test_normalized_chat_excludes_own_old_key_from_pending_unread_and_ack(
     from aweb.routes.conversations import list_conversations_for_auth
 
     env, db = mail_server, mail_server.db
-    cid, messages, _ = await seed_thread(env, "chat")
+    cid, messages = await seed_thread(env, "chat")
     own = uuid4()
     await db.execute(
         "INSERT INTO {{tables.chat_messages}} (message_id,session_id,from_did,from_alias,body) VALUES ($1,$2,$3,'pilot','own historical send')",
@@ -159,7 +158,6 @@ async def test_normalized_chat_excludes_own_old_key_from_pending_unread_and_ack(
         cid,
         env.pilot_did,
     )
-    await apply(db)
     infra = SimpleNamespace(get_manager=lambda _: db)
     history = await get_message_history(
         infra, session_id=cid, participant_did=env.pilot_stable, unread_only=True
@@ -200,8 +198,7 @@ async def test_thread_index_does_not_promote_a_message_signing_key_to_participan
     from aweb.routes.conversations import list_conversations_for_auth
 
     env, db = mail_server, mail_server.db
-    cid, _, _ = await seed_thread(env, "mail")
-    await apply(db)
+    cid, _ = await seed_thread(env, "mail")
     infra = SimpleNamespace(get_manager=lambda _: db)
     key_subject = MessagingAuth(did_key=env.pilot_did, did_aw=None, address=None)
     result = await list_conversations_for_auth(infra, key_subject)
@@ -223,9 +220,8 @@ async def test_literal_key_cannot_read_count_or_ack_a_normalized_global_thread(
     from aweb.mcp.tools import mail as mail_tools
 
     env, db = mail_server, mail_server.db
-    _, messages, _ = await seed_thread(env, "mail")
+    _, messages = await seed_thread(env, "mail")
     protected = messages[0]
-    await apply(db)
     local = uuid4()
     await db.execute(
         f"INSERT INTO {{{{tables.messages}}}} (message_id,from_did,to_did,body) VALUES ($1,'{env.human_stable}',$2,'genuine pre-thread local mail')",
