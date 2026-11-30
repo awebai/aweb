@@ -493,7 +493,10 @@ and protocol coordination (d9d5d856).
     `AW_WAKE_STATE_DIR` is never read, so the operator gives the two clients
     disjoint custom paths;
   - receive bindings are confirmed from the home's verified facts, both
-    before they are stored and when they are loaded;
+    before they are stored and when they are loaded. A claim those facts
+    don't back is refused with `wake_binding_unverified`. Until a standing
+    layout entry records a verified membership, that includes every claimed
+    `team_id`;
   - presence bindings are not admitted. The released provider declares none.
     A document that carries `presence_identities` is refused before anything
     is stored. Admitting them later is a separate, reviewed input delta;

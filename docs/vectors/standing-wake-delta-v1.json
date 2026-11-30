@@ -86,7 +86,7 @@
       ]
     },
     "receive_bindings": {
-      "rule": "home, team and issuer are confirmed from the selected standing home's verified binding and certificate before the binding is stored and again when it is loaded; team_id, delivery_owner and controls in the document are claims checked against those facts; one delivery owner per receive binding, as in aw",
+      "rule": "home, team and issuer are confirmed from the selected standing home's verified binding and certificate before the binding is stored and again when it is loaded; team_id, delivery_owner and controls in the document are claims checked against those facts; one delivery owner per receive binding, as in aw. A claim the facts do not back refuses with wake_binding_unverified, exit 2, nothing stored and no request. Until a standing layout entry records a verified membership binding, every claimed team_id refuses this way; the released provider claims none (oats-aweb 1c5c972382 lib/wake-receive.mjs:206). A controls claim is backed by the released structural rules: at most one receive identity has controls, and not one whose delivery a native primary owns (cli/go/internal/wake/store.go:315-333); the provider's controls: true on its primary passes",
       "presence": "not admitted in this delta: the released provider declares no presence_identities (oats-aweb 1c5c972382), and v1's wake_register input has none. A document carrying presence_identities is refused, exit 2, before anything is stored or any request is made, and status and the guarded receipt never carry it. Admitting presence later is its own input delta, with a heartbeat for the exact verified standing home, service, issuer and its own team only, the released no-overlap and no-duplicate rules, a recheck on load, and two-side review",
       "service": "never from an inherited AWID_REGISTRY_URL or AWEB_URL, or from a locator in a response",
       "controls": [
@@ -97,7 +97,7 @@
       ]
     },
     "exit_only_refusals": "an exit-only command refuses with exit 2 and one error envelope on stdout",
-    "register_codes": "both registration forms, v1's wake_register document form and wake_register_flags, refuse with identity_home_not_standing, wake_store_not_standing, or wake_store_init_unsupported on a fresh store; no other command initializes a store, so no other command produces wake_store_init_unsupported"
+    "register_codes": "both registration forms, v1's wake_register document form and wake_register_flags, refuse with identity_home_not_standing, wake_binding_unverified, wake_store_not_standing, or wake_store_init_unsupported on a fresh store; no other command initializes a store, so no other command produces wake_store_init_unsupported"
   },
   "commands": [
     {
@@ -237,7 +237,8 @@
       "codes": [
         "identity_home_not_standing",
         "wake_store_not_standing",
-        "wake_store_init_unsupported"
+        "wake_store_init_unsupported",
+        "wake_binding_unverified"
       ],
       "relations": [
         "DELIVERY is session, native-channel or native-pi",
@@ -603,7 +604,8 @@
   "codes": {
     "proposed": {
       "wake_store_not_standing": "the selected wake store is not a standing store, or names the frozen store; refused before it is read, written or its socket touched",
-      "wake_store_init_unsupported": "this platform or filesystem has no no-replace rename, so a fresh store cannot be published safely; refused with nothing published"
+      "wake_store_init_unsupported": "this platform or filesystem has no no-replace rename, so a fresh store cannot be published safely; refused with nothing published",
+      "wake_binding_unverified": "a receive binding's team, issuer or controls claim is not backed by the standing home's verified facts; refused with nothing stored and no request"
     },
     "guarded_deregister": [
       "E_WAKE_RECEIVER_MISMATCH",
