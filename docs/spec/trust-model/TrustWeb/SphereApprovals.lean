@@ -42,9 +42,10 @@ inductive AStep (ask : AskRule) (Talk : Sphere → Sphere → Prop) (P : Sphere 
 policy, the placement `init`, and no secret got from an act. -/
 inductive AReachable (ask : AskRule) (Talk : Sphere → Sphere → Prop) (P : Sphere → Prop)
     (Adv : Sphere → Prop) (init : Sphere → Secret → Prop) : World → Prop where
-  | start (policy : List Rule) :
+  | start (policy : List Rule) (admission : Admission) (localNs : Org) :
       AReachable ask Talk P Adv init
-        ⟨⟨[], [], [], [], [], policy, [], [], [], []⟩, init, fun _ _ => False⟩
+        ⟨⟨[], [], [], [], [], policy, [], [], [], [], [], admission, localNs⟩, init,
+          fun _ _ => False⟩
   | step {w w' : World} :
       AReachable ask Talk P Adv init w → AStep ask Talk P Adv w w' →
       AReachable ask Talk P Adv init w'
@@ -55,7 +56,7 @@ theorem AReachable.record_reachable {ask : AskRule} {Talk : Sphere → Sphere �
     {P Adv : Sphere → Prop} {init : Sphere → Secret → Prop} {w : World}
     (hr : AReachable ask Talk P Adv init w) : Reachable ask w.record := by
   induction hr with
-  | start policy => exact .start policy
+  | start policy a l => exact .start policy a l
   | step _ hstep ih =>
       cases hstep with
       | act _ hs _ => exact .step ih hs.toStep
@@ -68,7 +69,7 @@ theorem AReachable.given_givable {ask : AskRule} {Talk : Sphere → Sphere → P
     (hr : AReachable ask Talk P Adv init w) {z : Sphere} {x : Secret} (hm : w.received z x) :
     x.Givable := by
   induction hr generalizing z x with
-  | start _ => exact hm.elim
+  | start _ _ _ => exact hm.elim
   | step _ hstep ih =>
       cases hstep with
       | act _ hs _ =>
@@ -85,7 +86,7 @@ theorem AReachable.held_secret_flowed {ask : AskRule} {Talk : Sphere → Sphere 
     (hr : AReachable ask Talk P Adv init w) {z : Sphere} {x : Secret} (hz : w.holds z x) :
     ∃ z0, (init z0 x ∨ w.received z0 x) ∧ Flows Talk P z0 z := by
   induction hr generalizing z x with
-  | start _ => exact ⟨z, .inl hz, .refl z⟩
+  | start _ _ _ => exact ⟨z, .inl hz, .refl z⟩
   | step _ hstep ih =>
       cases hstep with
       | act _ _ _ =>
@@ -233,7 +234,7 @@ team 1 of organisation 0 for `k`. -/
 theorem invitation_holder_names_any_key (ask : AskRule) (k : Key) :
     ∃ s s', Step ask s (.bearer 5) s' ∧ (⟨0, .named 1, k⟩ : Membership) ∈ s'.members := by
   let i : Invite := ⟨5, 0, .named 1⟩
-  let s : State := ⟨[], [], [], [], [], [], [], [], [i], []⟩
+  let s : State := ⟨[], [], [], [], [], [], [], [], [i], [], [], .creatorChain, 0⟩
   refine ⟨s, _, Step.redeem (i := i) (k := k) (by simp [s]) (by simp [i])
     (.inr (fun m hm => by simp [s] at hm)), List.mem_cons_self⟩
 

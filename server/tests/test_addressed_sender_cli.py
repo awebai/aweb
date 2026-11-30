@@ -14,6 +14,7 @@ from awid.signing import canonical_json_bytes, sign_message
 from test_cli_human_reply import _cli, _pem
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
 from test_messages_http import _make_keypair, _make_certificate
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -96,7 +97,12 @@ async def test_cli_preserves_explicit_address_with_signed_alias(
         )
         _pem(home / "signing.key", "ED25519 PRIVATE KEY", actor.sk)
         if stable:
-            assert await register_global_identity(env, actor, address) == stable
+            assert (
+                await register_global_identity(
+                    env, actor, address, kind=IdentityKind.AGENT
+                )
+                == stable
+            )
             (home / "identity.yaml").write_text(
                 json.dumps(
                     {

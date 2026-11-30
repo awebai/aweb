@@ -23,6 +23,8 @@ from awid.registry import RegistryError
 from messaging_actor_support import admit_messaging_actor
 from test_dashboard_privacy import TEAM, TEAM_NAME
 from test_dashboard_privacy import privacy_app as privacy_app
+from awid.identity_observation import IdentityKind
+from messaging_actor_support import verified_member_chain
 
 __all__ = ["privacy_app"]
 
@@ -39,7 +41,11 @@ CURRENT_KEY = {
 
 async def _registered_member(env, *, alias="revocable"):
     actor = await admit_messaging_actor(
-        env, alias=alias, team_id=TEAM, address="example.test/" + alias
+        env,
+        alias=alias,
+        team_id=TEAM,
+        address="example.test/" + alias,
+        kind=IdentityKind.AGENT,
     )
     row = await read_member_projection(env.db, team_id=TEAM, did_key=actor.did_key)
     assert row["certificate_id"]
@@ -146,6 +152,7 @@ async def test_connect_records_certificate_and_lookup_returns_it(aweb_cloud_db):
         repo_origin="",
         human_name="",
         agent_type="agent",
+        member_chain=verified_member_chain(cert_info),
     )
     row = await read_member_projection(db, team_id=TEAM_ID, did_key=MEMBER_DID_KEY)
     assert row is not None
@@ -162,6 +169,9 @@ async def test_connect_records_certificate_and_lookup_returns_it(aweb_cloud_db):
         repo_origin="",
         human_name="",
         agent_type="agent",
+        member_chain=verified_member_chain(
+            {**cert_info, "certificate_id": "cert-second"}
+        ),
     )
     row = await read_member_projection(db, team_id=TEAM_ID, did_key=MEMBER_DID_KEY)
     assert row["certificate_id"] == "cert-second"
@@ -190,6 +200,7 @@ async def test_certificate_authenticated_request_refreshes_recorded_certificate(
         repo_origin="",
         human_name="",
         agent_type="agent",
+        member_chain=verified_member_chain(cert_info),
     )
     # The per-request agent resolution sees the replacement certificate and
     # updates the projection, so identity-only enforcement checks the current

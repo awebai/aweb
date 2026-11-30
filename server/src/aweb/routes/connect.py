@@ -35,6 +35,11 @@ from aweb.human_kind import IdentityKindObservation
 from aweb.identity_binding import IdentityBinding, refresh_projection_binding
 from aweb.identity_scope import normalize_identity_scope
 from aweb.inbound_modes import effective_inbound_mode
+from aweb.member_admission import (
+    MemberAdmission,
+    MemberChainRefusal,
+    require_member_chain,
+)
 from aweb.service_errors import ServiceError, ValidationError
 from aweb.team_admission import admit_team
 from aweb.team_auth_deps import get_team_identity, verify_request_certificate
@@ -275,9 +280,16 @@ async def _ensure_agent(
     planned_agent_id: uuid.UUID | None = None,
     profile_update: _ProfileUpdate = _ProfileUpdate.RECONNECT,
     identity_kind: IdentityKindObservation | None = None,
+    admission: MemberAdmission = MemberAdmission.CREATOR_CHAIN,
+    member_chain: IdentityKindObservation | None = None,
     standing_credential: _StandingRow | None = None,
 ) -> str:
     """Find or create the agent row. Returns agent_id as string.
+
+    A new member, or an existing one presenting a changed certificate or team
+    key, needs the verified creator chain the admission policy requires; it is
+    checked after the row lock, before the write. An unchanged reconnect keeps
+    the member it already accepted.
 
     did_aw and address come from independently verified identity bindings. Empty strings are stored as NULL (local
     certificates do not carry these fields).
@@ -337,12 +349,26 @@ async def _ensure_agent(
 
     existing_agent = await db.fetch_one(
         """
-        SELECT agent_id, alias, human_name, agent_type, human_verified_key FROM {{tables.agents}}
+        SELECT agent_id, alias, human_name, agent_type, human_verified_key,
+               certificate_id, accepted_team_did_key
+        FROM {{tables.agents}}
         WHERE team_id = $1 AND did_key = $2 AND deleted_at IS NULL FOR UPDATE
         """,
         team_id,
         did_key,
     )
+    if not (
+        existing_agent
+        and existing_agent["certificate_id"] == stored_certificate_id
+        and existing_agent["accepted_team_did_key"] == accepted_team_did_key
+    ):
+        require_member_chain(
+            admission,
+            member_chain,
+            team_id=team_id,
+            did_key=did_key,
+            did_aw=did_aw,
+        )
     if existing_agent:
         return await _update_existing_agent(existing_agent)
 
@@ -632,6 +658,8 @@ async def connect_agent(
     controller_import: VerifiedControllerImportMember | None = None,
     workspace_profile: WorkspaceProfile | None = None,
     contact: WorkspaceContact = WorkspaceContact.NONE,
+    admission: MemberAdmission = MemberAdmission.CREATOR_CHAIN,
+    member_chain: IdentityKindObservation | None = None,
     standing_issuer: str | None = None,
     standing_identity: StandingIdentityEvidence | None = None,
 ) -> dict[str, Any]:
@@ -659,6 +687,13 @@ async def connect_agent(
         controller_import: Actual live APPLY member from verify_controller_import.
             It is separate from generation/request proof, needs independent global
             binding/kind observations and preserves existing profiles on reuse.
+        admission: The member-admission policy (aweb.member_admission). A
+            direct caller gets CREATOR_CHAIN; only a standalone service passes
+            IMPLICIT_LOCAL, and never with generation or controller_import.
+        member_chain: The verifier's exact-subject result for this member,
+            unavailable and refused results included. Omitted, identity_kind
+            is that result. A new member, or a changed certificate or team
+            key, needs it to be a valid agent (or person) chain.
         generation: Actual current-controller proof from verify_certificate_generation.
             Its immutable claims and verified key replace issuer-supplied mint fields.
             Registration status remains separate. Acquire this proof before locks;
@@ -685,6 +720,14 @@ async def connect_agent(
         raise TypeError(
             "Choose exactly one generation or checked controller-import input."
         )
+    if type(admission) is not MemberAdmission:
+        raise TypeError("Pass a MemberAdmission policy")
+    if admission is MemberAdmission.IMPLICIT_LOCAL and (
+        generation is not None or controller_import is not None
+    ):
+        raise ValueError("Embedding admission always requires a verified member chain")
+    if member_chain is None:
+        member_chain = identity_kind
     if controller_import is not None:
         if not isinstance(controller_import, VerifiedControllerImportMember):
             raise TypeError(
@@ -830,6 +873,8 @@ async def connect_agent(
             planned_agent_id=planned_ids.agent_id if planned_ids is not None else None,
             profile_update=profile_update,
             identity_kind=identity_kind,
+            admission=admission,
+            member_chain=member_chain,
             standing_credential=standing_credential,
         )
 
@@ -1009,9 +1054,13 @@ async def connect_endpoint(
             human_name=payload.human_name,
             agent_type=payload.agent_type,
             contact=WorkspaceContact.SIGNED_CONNECT,
+            admission=request.app.state.member_admission,
+            member_chain=cert_info.get("member_chain_observation"),
             standing_issuer=standing_issuer,
             standing_identity=standing_identity,
         )
+    except MemberChainRefusal as exc:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.code})
     except AliasConflictError as exc:
         raise HTTPException(
             status_code=409, detail={"code": exc.code, "message": str(exc)}

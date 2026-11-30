@@ -120,7 +120,7 @@ func executeWorkspaceConnect(ctx context.Context, home standinghome.Home, servic
 
 	hostname, _ := os.Hostname()
 	cert := selection.cert
-	resp, err := postConnect(ctx, base, signingKey, cert, connectRequest{Hostname: hostname, WorkspacePath: home.Root})
+	resp, err := postConnect(ctx, base, signingKey, cert, selection.chain, connectRequest{Hostname: hostname, WorkspacePath: home.Root})
 	if err != nil {
 		return connectOutput{}, err
 	}
@@ -157,8 +157,11 @@ type connectSelection struct {
 	certPath             string
 	certBytes            []byte
 	cert                 *awid.TeamCertificate
-	didKey               string
-	registry             string
+	// chain is the identity's installed chain, the creator-signed position
+	// the service admits the member on; nil when the home has none.
+	chain    map[string]any
+	didKey   string
+	registry string
 }
 
 func (s connectSelection) same(other connectSelection) bool {
@@ -226,10 +229,17 @@ func selectConnect(home standinghome.Home, teamID, base string) (connectSelectio
 	if err != nil {
 		return connectSelection{}, nil, err
 	}
+	// Read through the standing record reader, as the team client reads it:
+	// a link, a special or an oversized file refuses rather than reads as no
+	// chain.
+	chain, err := standinghome.LoadInstalledChain(home.Root)
+	if err != nil {
+		return connectSelection{}, nil, err
+	}
 	return connectSelection{
 		teamID: teamID, domain: domain, team: team,
 		certPath: membership.CertPath, certBytes: certBytes, cert: &cert,
-		didKey: didKey, registry: registry,
+		didKey: didKey, registry: registry, chain: chain,
 	}, signingKey, nil
 }
 
@@ -378,9 +388,16 @@ func verifyTeamServer(ctx context.Context, home standinghome.Home, resolver awid
 
 // postConnect is aw's (init_connect.go:288-322): the request is signed with
 // the home's key under its team certificate by awid's certificate client.
-func postConnect(ctx context.Context, base string, signingKey ed25519.PrivateKey, cert *awid.TeamCertificate, body connectRequest) (*connectResponse, error) {
+// postConnect sends the certificate-signed connect. It carries the identity's
+// installed chain in X-AWID-ID-Chain, as the team client does: the service
+// admits a member only on its creator-signed position (docs/id-certificates.md,
+// "Member admission"), and a home with no chain sends none.
+func postConnect(ctx context.Context, base string, signingKey ed25519.PrivateKey, cert *awid.TeamCertificate, chain map[string]any, body connectRequest) (*connectResponse, error) {
 	client, err := awid.NewWithCertificate(base, signingKey, cert)
 	if err != nil {
+		return nil, err
+	}
+	if err := client.SetIDChain(chain); err != nil {
 		return nil, err
 	}
 	client.SetHTTPClient(&http.Client{Timeout: 30 * time.Second, Transport: awid.NewAPITransport()})

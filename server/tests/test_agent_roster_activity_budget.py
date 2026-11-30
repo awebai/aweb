@@ -41,6 +41,7 @@ async def roster_stack(shared_test_pool, monkeypatch, request):
         monkeypatch,
         outbox_recovery=OutboxRecoveryOwnership.HOST,
         workspace_counts=getattr(request, "param", None),
+        admit_members=True,
     ) as env:
         yield env
 
@@ -301,6 +302,7 @@ async def test_liveness_batches_twenty_two_live_issuers_by_team(
                 team_id=team,
                 alias=f"budget-{index}",
                 local=True,
+                kind=IdentityKind.AGENT,
             )
             grants[team][actor.workspace_id] = await _publish_grant_liveness(env, actor)
             certificate_ids[team].add(

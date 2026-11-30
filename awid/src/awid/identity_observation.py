@@ -8,6 +8,7 @@ facts before an effect transaction; consumers retain their own authority fence.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -143,6 +144,9 @@ class IdentityKindObservation:
     # Original producer age, for consumers carrying evidence across authority
     # waits. This in-process metadata changes neither classification nor equality.
     evidence_age_seconds: float | None = field(default=None, compare=False)
+    # This process's monotonic clock when the verifier produced the result, so
+    # a consumer can recheck the elapsed age after a lock wait.
+    captured_at: float | None = field(default=None, compare=False)
 
     @property
     def kind(self) -> IdentityKind:
@@ -221,5 +225,9 @@ async def observe_identity_kind(
     except IDCertificateError as exc:
         result = unverified_kind(exc.code)
     return IdentityKindObservation(
-        binding.did_key, binding.did_aw, MappingProxyType(result), evidence_age_seconds
+        binding.did_key,
+        binding.did_aw,
+        MappingProxyType(result),
+        evidence_age_seconds,
+        time.monotonic(),
     )

@@ -74,7 +74,9 @@ async def test_plaintext_mail_continues_after_human_succession(
     node = route_pair.source
     old, agent = node.local, node.global_actor
     if stable_predecessor:
-        old = await _actor(node, "old-human", global_identity=True)
+        old = await _actor(
+            node, "old-human", global_identity=True, admitted_via=route_pair.dns
+        )
         # A stable identity need not own an address. The cutover cohort has none.
         await node.db.execute(
             "UPDATE {{tables.agents}} SET address=NULL WHERE agent_id=$1", old.id
@@ -110,7 +112,9 @@ async def test_plaintext_mail_continues_after_human_succession(
             identity_scope="global",
             certificate=old.encoded_certificate,
         )
-    successor = await _actor(node, "account-human", global_identity=True)
+    successor = await _actor(
+        node, "account-human", global_identity=True, admitted_via=route_pair.dns
+    )
     await _human(old)
     await _human(successor)
     response, first = await _send(agent, old, "mail")
@@ -242,7 +246,9 @@ async def test_retired_human_chat_continuation_has_mail_refusal(
     assert response.json()["detail"]["message"].endswith(f"in {retired_team}")
     assert await _effects(node) == before
     # A recorded mail succession must leave these old chat rows untouched.
-    successor = await _actor(node, "account-human", global_identity=True)
+    successor = await _actor(
+        node, "account-human", global_identity=True, admitted_via=route_pair.dns
+    )
     chat_before = await _state(node)
     await _move(node, old, successor)
     chat_after = await _state(node)
@@ -341,7 +347,9 @@ async def test_succession_does_not_grant_other_threads_old_signers_or_encrypted_
 ):
     node = route_pair.source
     old, agent = node.local, node.global_actor
-    successor = await _actor(node, "account-human", global_identity=True)
+    successor = await _actor(
+        node, "account-human", global_identity=True, admitted_via=route_pair.dns
+    )
     response, first = await _send(agent, old, "mail")
     assert response.status_code == 200, response.text
     queued_encrypted = _submission(
@@ -424,7 +432,9 @@ async def test_succession_rejects_unsupported_shapes_and_uses_callers_transactio
 ):
     node = route_pair.source
     old, agent = node.local, node.global_actor
-    successor = await _actor(node, "account-human", global_identity=True)
+    successor = await _actor(
+        node, "account-human", global_identity=True, admitted_via=route_pair.dns
+    )
     response, first = await _send(agent, old, "mail")
     assert response.status_code == 200
     await _human(old)
@@ -458,7 +468,9 @@ async def test_succession_rejects_unsupported_shapes_and_uses_callers_transactio
         )
     elif fault == "conflict":
         await _move(node, old, successor)
-        successor = await _actor(node, "different-human", global_identity=True)
+        successor = await _actor(
+            node, "different-human", global_identity=True, admitted_via=route_pair.dns
+        )
         await _human(successor)
     before = await _state(node)
     expected = (
@@ -498,7 +510,9 @@ async def test_succession_alias_reuse_resolves_current_h_without_alias_forwardin
         team_controller_signing_key=node.team_sk,
         certificate_id=old.certificate["certificate_id"],
     )
-    successor = await _actor(node, old.alias, global_identity=True)
+    successor = await _actor(
+        node, old.alias, global_identity=True, admitted_via=route_pair.dns
+    )
     await _human(successor)
     async with node.db.transaction() as tx:
         await succeed_local_human_participant_on(
@@ -524,7 +538,9 @@ async def test_merged_human_participant_does_not_wake_for_historical_own_mail(
 ):
     node = route_pair.source
     old = node.local
-    successor = await _actor(node, "account-human", global_identity=True)
+    successor = await _actor(
+        node, "account-human", global_identity=True, admitted_via=route_pair.dns
+    )
     await _human(old)
     await _human(successor)
     response, own = await _send(old, successor, "mail")

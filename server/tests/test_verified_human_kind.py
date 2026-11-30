@@ -15,6 +15,7 @@ from aweb.api import _build_awid_registry_client
 from test_dashboard_privacy import privacy_app, TEAM
 from test_coordination_state_http import coordination_mcp, call_mcp
 from test_cli_never_grants import registry_listener
+from messaging_actor_support import verified_member_chain
 from test_id_chain_request_auth import (
     ALICE,
     ROOT,
@@ -364,6 +365,7 @@ async def test_connect_rejects_kind_observation_for_another_subject(aweb_cloud_d
         repo_origin="",
         human_name="",
         agent_type="human",
+        member_chain=verified_member_chain({"did_key": key}),
     )
     for evidence in [
         observed,
@@ -414,6 +416,9 @@ async def test_self_derived_binding_does_not_establish_human_kind(
                 )
             )
             body = json.dumps({"agent_type": "human"}).encode()
+            before = await env.db.fetch_all(
+                "SELECT * FROM {{tables.agents}} ORDER BY agent_id"
+            )
             response = await env.client.post(
                 "/v1/connect",
                 content=body,
@@ -428,19 +433,25 @@ async def test_self_derived_binding_does_not_establish_human_kind(
                     "Content-Type": "application/json",
                 },
             )
-            assert response.status_code == 200, response.text
-            row = await env.db.fetch_one(
-                "SELECT * FROM {{tables.agents}} WHERE agent_id=$1",
-                UUID(response.json()["agent_id"]),
+            # A self-derived identity has no creator chain: it is not admitted.
+            assert response.status_code == 403, response.text
+            assert response.json()["detail"] == "member_chain_required"
+            assert before == await env.db.fetch_all(
+                "SELECT * FROM {{tables.agents}} ORDER BY agent_id"
             )
-            assert row["did_aw_verified_key"] == row["did_key"] == ALICE["did_key"]
-            assert row["agent_type"] == response.json()["agent_type"] == "agent"
-            assert row["human_verified_key"] is None
             from aweb.human_kind_revalidation import revalidate_human_kind
 
+            # A human-labelled row for that identity, as stored before member
+            # admission required a chain, is not stamped human by revalidation.
+            agent_id = uuid4()
             await env.db.execute(
-                "UPDATE {{tables.agents}} SET agent_type='human' WHERE agent_id=$1",
-                row["agent_id"],
+                "INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, did_aw, "
+                "did_aw_verified_key, alias, identity_scope, inbound_mode, agent_type) "
+                "VALUES ($1, $2, $3, $4, $3, 'unenrolled', 'global', 'open', 'human')",
+                agent_id,
+                TEAM,
+                ALICE["did_key"],
+                ALICE["did_aw"],
             )
             report = await revalidate_human_kind(env.db, cached, apply=True)
             assert report["outcomes"]["active"]["unregistered"] == 1

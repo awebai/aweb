@@ -35,8 +35,14 @@ __all__ = ["privacy_app"]
 
 
 @asynccontextmanager
-async def registry_listener(env, *, listener_socket: socket.socket | None = None):
-    """Serve real AWID, optionally using an owned listener duplicate."""
+async def registry_listener(
+    env, *, listener_socket: socket.socket | None = None, answer_from=None
+):
+    """Serve real AWID, optionally using an owned listener duplicate.
+
+    answer_from names a fixture registry whose namespaces the served client's
+    namespace authority answers from (answer_namespace_authority_from); by
+    default the client keeps its production DNS verifier."""
     existing = env.app.state.awid_registry_client
     sock = listener_socket if listener_socket is not None else socket.socket()
     if listener_socket is None:
@@ -60,6 +66,10 @@ async def registry_listener(env, *, listener_socket: socket.socket | None = None
             origin,
         )
         client = RegistryClient(origin, service_token=existing.service_token)
+        if answer_from is not None:
+            from messaging_actor_support import answer_namespace_authority_from
+
+            answer_namespace_authority_from(client, (answer_from, origin))
         env.app.state.awid_registry_client = client
         yield client, origin
     finally:

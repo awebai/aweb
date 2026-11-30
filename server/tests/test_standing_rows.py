@@ -17,6 +17,7 @@ from aweb.certificate_auth import verify_certificate_generation
 from aweb.routes.connect import PlannedIdentityIds, connect_agent
 from test_certificate_generation import _context, _registered_team
 from test_connect_generation import _arguments
+from messaging_actor_support import verified_member_chain
 
 
 ISSUER = "https://registry.example"
@@ -44,7 +45,12 @@ async def test_live_connect_binds_the_checked_fingerprint_and_selected_issuer(
             member_did_key=did_key_from_signing_key(member),
         )
     await connect_agent(
-        **_arguments(real_stack, planned), generation=proof, standing_issuer=ISSUER
+        **_arguments(real_stack, planned),
+        generation=proof,
+        member_chain=verified_member_chain(
+            {"did_key": did_key_from_signing_key(member)}
+        ),
+        standing_issuer=ISSUER,
     )
     assert await _standing_row(real_stack, planned.agent_id) == {
         "standing_certificate_sha256": proof.certificate_fingerprint,
@@ -64,9 +70,20 @@ async def test_connect_without_a_selected_issuer_clears_the_binding(real_stack):
             member_did_key=did_key_from_signing_key(member),
         )
     await connect_agent(
-        **_arguments(real_stack, planned), generation=proof, standing_issuer=ISSUER
+        **_arguments(real_stack, planned),
+        generation=proof,
+        member_chain=verified_member_chain(
+            {"did_key": did_key_from_signing_key(member)}
+        ),
+        standing_issuer=ISSUER,
     )
-    await connect_agent(**_arguments(real_stack, planned), generation=proof)
+    await connect_agent(
+        **_arguments(real_stack, planned),
+        generation=proof,
+        member_chain=verified_member_chain(
+            {"did_key": did_key_from_signing_key(member)}
+        ),
+    )
     assert await _standing_row(real_stack, planned.agent_id) == {
         "standing_certificate_sha256": None,
         "standing_issuer": None,

@@ -15,7 +15,9 @@ from awid.dns_verify import DomainAuthority
 from awid.registry import CachedRegistryClient
 from awid.team_certificate import verify_team_certificate_claims
 from awid_service.deps import get_domain_verifier
+from messaging_actor_support import carried_chain_header, stack_root_namespace
 from test_cli_never_grants import registry_listener
+from test_id_chain_request_auth import ROOT
 from test_dashboard_privacy import privacy_app as privacy_app
 from test_messages_http import (
     _encode_certificate,
@@ -69,11 +71,17 @@ async def test_live_connect_binds_the_row_and_an_ordinary_replacement_clears_it(
     privacy_app,
 ):
     env = privacy_app
+    chain_domain = await stack_root_namespace(env)
     async with registry_listener(env) as (writer, origin):
 
         async def namespace_authority(domain: str) -> DomainAuthority:
-            assert domain == "example.test"
-            return DomainAuthority(env.namespace_did, origin, "_awid.example.test")
+            # The team's namespace, and the root namespace that issues the
+            # member's carried creator chain.
+            assert domain in {"example.test", chain_domain}
+            controller = (
+                env.namespace_did if domain == "example.test" else ROOT["did_key"]
+            )
+            return DomainAuthority(controller, origin, "_awid." + domain)
 
         env.registry_app.dependency_overrides[get_domain_verifier] = lambda: (
             namespace_authority
@@ -94,6 +102,7 @@ async def test_live_connect_binds_the_row_and_an_ordinary_replacement_clears_it(
                 redis_client=env.redis,
                 transport=httpx.ASGITransport(app=env.registry_app),
                 service_token=writer.service_token,
+                domain_verifier=namespace_authority,
             )
         ) as reader:
             env.app.state.awid_registry_client = reader
@@ -105,6 +114,7 @@ async def test_live_connect_binds_the_row_and_an_ordinary_replacement_clears_it(
                 content=body,
                 headers={
                     **_signed_team_headers(signing_key, did_key, team_id, header, body),
+                    "X-AWID-ID-Chain": await carried_chain_header(env, did_key),
                     "Content-Type": "application/json",
                 },
             )
@@ -129,9 +139,14 @@ async def test_live_connect_binds_the_row_and_an_ordinary_replacement_clears_it(
             )
             roster = await env.client.get(
                 "/v1/agents",
-                headers=_signed_team_headers(
-                    signing_key, did_key, team_id, replacement_header
-                ),
+                headers={
+                    **_signed_team_headers(
+                        signing_key, did_key, team_id, replacement_header
+                    ),
+                    # A changed certificate is admitted on the key's chain,
+                    # on an ordinary request as at connect.
+                    "X-AWID-ID-Chain": await carried_chain_header(env, did_key),
+                },
             )
             assert roster.status_code == 200, roster.text
             assert await _binding(env, team_id, did_key) == {

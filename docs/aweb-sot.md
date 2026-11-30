@@ -194,7 +194,10 @@ The shipped OSS projection path is `POST /v1/connect`:
    current team public key and revocation view.
 2. Ensure the local `teams` projection for the certificate's `team_id`.
 3. Find or create the active `agents` projection by `(team_id, did_key)`,
-   requiring its alias to match the certificate.
+   requiring its alias to match the certificate. Creating the member, or
+   accepting a changed certificate or team key for it, needs the verified
+   creator chain the service's member-admission policy requires
+   ([id-certificates.md, Member admission](id-certificates.md#member-admission-new-product-service)).
 4. Find or create the corresponding team-scoped workspace projection and return
    its binding.
 

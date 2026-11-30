@@ -32,7 +32,9 @@ async def test_two_live_apps_and_failed_startup_keep_http_mcp_proxy_isolation(
 ):
     env = privacy_app
     actor = env.actors["alice"]
-    response = await _connect(env, (actor.sk, actor.did, "alice"), actor.certificate)
+    response = await _connect(
+        env, (actor.sk, actor.did, "alice"), actor.certificate, creator_chain=True
+    )
     assert response.status_code == 200, response.text
     principal = str(uuid4())
     configs = [

@@ -4,7 +4,7 @@ import TrustWeb.Run
 /-!
 # The case generator
 
-Cases of format `aweb.trust-web-cases/2` for the runner in the aweb server's
+Cases of format `aweb.trust-web-cases/3` for the runner in the aweb server's
 tests. Each case is a setup of requests, a request, and what to observe after
 it. The generator runs every request through `run`, which `step_iff_run` proves
 equal to `Step`. It refuses to emit if a setup request is refused, or if a
@@ -33,6 +33,14 @@ def dave : Key := 5
 
 def orgName (o : Org) : String := s!"o{o}"
 
+/-- The reserved local namespace of every case: the runner serves it as the
+literal namespace named local. -/
+def localOrg : Org := 9
+
+def admissionName : Admission → String
+  | .creatorChain => "creatorChain"
+  | .implicitLocal => "implicitLocal"
+
 def teamJson : Team → Json
   | .admin => Json.str "admin"
   | .named n => Json.mkObj [("named", Json.num n)]
@@ -52,6 +60,11 @@ def certJson (c : Cert) : Json :=
 def membershipJson (m : Membership) : Json :=
   Json.mkObj [("org", Json.str (orgName m.org)), ("team", teamJson m.team),
     ("member", Json.str (keyName m.member))]
+
+def evidenceJson : Evidence → Json
+  | .none => Json.str "none"
+  | .registered => Json.str "registered"
+  | .carried c => Json.mkObj [("carried", certJson c)]
 
 def grantJson (g : Grant) : Json :=
   Json.mkObj [("session", Json.str s!"s{g.session}"), ("subject", Json.str (keyName g.subject)),
@@ -77,6 +90,8 @@ def actJson : Act → Except String (String × Json)
   | .revokeByOrg c => .ok ("revokeByOrg", Json.mkObj [("subject", Json.str (keyName c.subject))])
   | .admit m => .ok ("admit", Json.mkObj [("membership", membershipJson m)])
   | .remove m => .ok ("remove", Json.mkObj [("membership", membershipJson m)])
+  | .accept m ev =>
+    .ok ("accept", Json.mkObj [("membership", membershipJson m), ("evidence", evidenceJson ev)])
   | .mintGrant g => .ok ("mintGrant", Json.mkObj [("grant", grantJson g)])
   | .revokeGrant g => .ok ("revokeGrant", Json.mkObj [("grant", grantJson g)])
   | _ => .error "an act outside the first batch"
@@ -98,47 +113,61 @@ inductive Obs where
   | valid (o : Org) (k : Key) (kind : Kind)
   | revoked (k : Key)
   | hasTeamCert (o : Org) (t : Team) (k : Key)
+  | accepted (o : Org) (t : Team) (k : Key)
   | grant (session : Key)
   | grantLive (session : Key)
 
-/-- An observation of a record, in the runner's form. -/
-def Obs.json (s : State) : Obs → Json
+/-- An observation's predicate name and arguments, in the runner's form. -/
+def Obs.label : Obs → String × Json
+  | .cert k => ("cert", Json.mkObj [("subject", Json.str (keyName k))])
+  | .valid o k kind => ("valid", Json.mkObj [("org", Json.str (orgName o)),
+      ("key", Json.str (keyName k)), ("kind", Json.str (kindName kind))])
+  | .revoked k => ("revoked", Json.mkObj [("key", Json.str (keyName k))])
+  | .hasTeamCert o t k => ("hasTeamCert", Json.mkObj [("org", Json.str (orgName o)),
+      ("team", teamJson t), ("key", Json.str (keyName k))])
+  | .accepted o t k => ("accepted", Json.mkObj [("org", Json.str (orgName o)),
+      ("team", teamJson t), ("key", Json.str (keyName k))])
+  | .grant n => ("grant", Json.mkObj [("session", Json.str s!"s{n}")])
+  | .grantLive n => ("grantLive", Json.mkObj [("session", Json.str s!"s{n}")])
+
+/-- An observation's value in a record. -/
+def Obs.value (s : State) : Obs → Json
   | .cert k =>
-    Json.mkObj [("cert", Json.mkObj [("subject", Json.str (keyName k))]),
-      ("is", match s.certs.find? (·.subject = k) with
-        | some c => Json.mkObj [("org", Json.str (orgName c.org)), ("kind", Json.str (kindName c.kind)),
-            ("issuer", issuerJson c.issuer)]
-        | none => Json.null)]
-  | .valid o k kind =>
-    Json.mkObj [("valid", Json.mkObj [("org", Json.str (orgName o)), ("key", Json.str (keyName k)),
-      ("kind", Json.str (kindName kind))]), ("is", Json.bool (decide (Valid s o k kind)))]
-  | .revoked k =>
-    Json.mkObj [("revoked", Json.mkObj [("key", Json.str (keyName k))]),
-      ("is", Json.bool (decide (k ∈ s.revoked)))]
-  | .hasTeamCert o t k =>
-    Json.mkObj [("hasTeamCert", Json.mkObj [("org", Json.str (orgName o)), ("team", teamJson t),
-      ("key", Json.str (keyName k))]), ("is", Json.bool (decide (HasTeamCert s o t k)))]
-  | .grant n =>
-    Json.mkObj [("grant", Json.mkObj [("session", Json.str s!"s{n}")]),
-      ("is", Json.bool (s.grants.any (·.session = n)))]
-  | .grantLive n =>
-    Json.mkObj [("grantLive", Json.mkObj [("session", Json.str s!"s{n}")]),
-      ("is", Json.bool (match s.grants.find? (·.session = n) with
-        | some g => decide (GrantLive s g)
-        | none => false))]
+    match s.certs.find? (·.subject = k) with
+    | some c => Json.mkObj [("org", Json.str (orgName c.org)), ("kind", Json.str (kindName c.kind)),
+        ("issuer", issuerJson c.issuer)]
+    | none => Json.null
+  | .valid o k kind => Json.bool (decide (Valid s o k kind))
+  | .revoked k => Json.bool (decide (k ∈ s.revoked))
+  | .hasTeamCert o t k => Json.bool (decide (HasTeamCert s o t k))
+  | .accepted o t k => Json.bool (decide ((⟨o, t, k⟩ : Membership) ∈ s.accepted))
+  | .grant n => Json.bool (s.grants.any (·.session = n))
+  | .grantLive n => Json.bool (match s.grants.find? (·.session = n) with
+      | some g => decide (GrantLive s g)
+      | none => false)
+
+/-- An observation before and after a case's request, in the runner's form:
+its value before (was) and after (is), both from the same run of the model. -/
+def Obs.json (before after : State) (o : Obs) : Json :=
+  let (name, args) := o.label
+  Json.mkObj [(name, args), ("was", o.value before), ("is", o.value after)]
 
 /-- A case: its name (without the `model-` prefix), setup, request, the premise
 it is meant to be refused on (none if allowed), its admitted neighbour, and what
 to observe. -/
 structure Case where
   name : String
+  /-- The serving service's policy for the whole case. -/
+  admission : Admission := .creatorChain
   setup : List Req
   req : Req
   refusedOn : Option String := none
   neighbour : Option String := none
   observe : List Obs
 
-def emptyRecord : State := ⟨[], [], [], [], [], [], [], [], [], []⟩
+/-- The empty record a case starts from, under its service's policy. -/
+def emptyRecord (admission : Admission) : State :=
+  ⟨[], [], [], [], [], [], [], [], [], [], [], admission, localOrg⟩
 
 def reqJson (r : Req) : Except String Json := do
   let (name, args) ← actJson r.act
@@ -159,7 +188,7 @@ def routeMates (s : State) (a : Act) : List Act :=
 /-- Run a case and render it, or say why it cannot be emitted. -/
 def Case.json (c : Case) : Except String Json := do
   -- Cases run under `builtRule`: with no held key, no case consults the rule.
-  let mut s := emptyRecord
+  let mut s := emptyRecord c.admission
   for r in c.setup do
     match run builtRule s r.who [] r.act with
     | .ok s' => s := s'
@@ -178,24 +207,35 @@ def Case.json (c : Case) : Except String Json := do
     for mate in routeMates s c.req.act do
       if let .ok _ := run builtRule s c.req.who [] mate then
         throw s!"{c.name}: another act on the same route allows the same request"
+  -- An allowed case witnesses its effect: some observation changes. A refused
+  -- one changes nothing it observes.
+  let changed := c.observe.any (fun o => o.value s != o.value after)
+  if c.refusedOn.isNone && !changed then
+    throw s!"{c.name}: allowed, but no observation changes"
+  if c.refusedOn.isSome && changed then
+    throw s!"{c.name}: refused, but an observation changes"
   let setup ← c.setup.mapM reqJson
   let (actName, args) ← actJson c.req.act
   -- After a revocation the runner waits for it to reach the server's cache
-  -- ("after"). A grant mint refused because its subject is not in the team is
-  -- judged at once ("immediate"): creating authority reads revocation fresh
-  -- (the planned E7 rule), and after propagation nothing can read the result.
+  -- ("after"). A grant mint refused because its subject was removed from the
+  -- team is judged at once ("immediate"): creating authority reads revocation
+  -- fresh (the planned E7 rule), and after propagation nothing can read the
+  -- result. A mint refused after an identity revocation is judged after it.
   let revokes := (c.req :: c.setup).any (fun r => revokes r.act)
+  let removesMember := c.setup.any (fun r => match r.act with | .remove _ => true | _ => false)
   let fields : List (String × Json) :=
     [("id", Json.str s!"model-{c.name}"), ("source", Json.str "emitted"),
      ("status", Json.str "implemented"), ("rule", Json.str "any"),
+     ("admission", Json.str (admissionName c.admission)),
      ("setup", Json.arr setup.toArray), ("who", ← partyJson c.req.who),
      ("act", Json.str actName), ("args", args), ("expect", expect)] ++
-    (if c.refusedOn = some "mintGrant.InTeam" then [("propagation", Json.str "immediate")]
+    (if c.refusedOn = some "mintGrant.InTeam" && removesMember then
+       [("propagation", Json.str "immediate")]
      else if revokes then [("propagation", Json.str "after")] else []) ++
     (match c.neighbour with
      | some n => [("neighbour", Json.str s!"model-{n}")]
      | none => []) ++
-    [("observe", Json.arr (c.observe.map (Obs.json after)).toArray)]
+    [("observe", Json.arr (c.observe.map (Obs.json s after)).toArray)]
   return Json.mkObj fields
 
 /-! ## The first batch -/
@@ -217,7 +257,22 @@ def withGrandchild : List Req := withBot1 ++ [⟨.id bot1, .registerByParent (ag
 def withSiblings : List Req := withBot1 ++ [⟨.id alice, .registerByParent (agentCert bot2 alice)⟩]
 def aliceRevoked (setup : List Req) : List Req := setup ++ [⟨.id alice, .revokeSelf (personCert alice)⟩]
 def withCarol : List Req := org1 ++ [⟨teamOf 1 1, .admit (carolIn 1)⟩]
-def withGrant : List Req := withCarol ++ [⟨.id carol, .mintGrant grantS1⟩]
+/-- The agent leaf carol's request carries: issued by the root of 1. -/
+def carolLeaf : Cert := ⟨1, carol, .agent, .root⟩
+def withAccepted : List Req := withCarol ++ [⟨.id carol, .accept (carolIn 1) (.carried carolLeaf)⟩]
+def withGrant : List Req := withAccepted ++ [⟨.id carol, .mintGrant grantS1⟩]
+def bot1In : Membership := ⟨1, .named 1, bot1⟩
+def bot1Grant : Grant := ⟨2, bot1, 1, .named 1, true⟩
+/-- bot1, registered by alice, admitted and accepted on its registered chain. -/
+def withBot1Accepted : List Req :=
+  withBot1 ++ [⟨teamOf 1 1, .admit bot1In⟩, ⟨.id bot1, .accept bot1In .registered⟩]
+/-- An agent of organisation 2 issued by its root, admitted to a team of 1. -/
+def foreignAgent : Cert := ⟨2, bot2, .agent, .root⟩
+def bot2In : Membership := ⟨1, .named 1, bot2⟩
+def withForeignAgent : List Req :=
+  org12 ++ [⟨rootOf 2, .registerByRoot foreignAgent⟩, ⟨teamOf 1 1, .admit bot2In⟩]
+def carolLocal : Membership := ⟨localOrg, .named 1, carol⟩
+def localTeam : List Req := [⟨dns localOrg, .createOrg localOrg⟩, ⟨teamOf localOrg 1, .admit carolLocal⟩]
 
 def certObs (k : Key) (kind : Kind) : List Obs := [.cert k, .valid 1 k kind]
 def revokeObs (k : Key) (kind : Kind) : List Obs := [.revoked k, .valid 1 k kind]
@@ -347,13 +402,68 @@ def cases : List Case := [
   { name := "remove-member-ends-its-grant", setup := withGrant,
     req := ⟨teamOf 1 1, .remove (carolIn 1)⟩,
     observe := [.hasTeamCert 1 (.named 1) carol, .grantLive 1] },
+  { name := "remove-member-ends-its-acceptance", setup := withAccepted,
+    req := ⟨teamOf 1 1, .remove (carolIn 1)⟩,
+    observe := [.hasTeamCert 1 (.named 1) carol, .accepted 1 (.named 1) carol] },
+  -- accept
+  { name := "accept-carried-local-leaf", setup := withCarol,
+    req := ⟨.id carol, .accept (carolIn 1) (.carried carolLeaf)⟩,
+    observe := [.accepted 1 (.named 1) carol, .hasTeamCert 1 (.named 1) carol] },
+  { name := "accept-without-chain-refused", setup := withCarol,
+    req := ⟨.id carol, .accept (carolIn 1) .none⟩,
+    refusedOn := "accept.MemberChain", neighbour := "accept-carried-local-leaf",
+    observe := [.accepted 1 (.named 1) carol, .hasTeamCert 1 (.named 1) carol] },
+  { name := "accept-chain-for-another-key-refused", setup := withCarol,
+    req := ⟨.id carol, .accept (carolIn 1) (.carried ⟨1, dave, .agent, .root⟩)⟩,
+    refusedOn := "accept.MemberChain", neighbour := "accept-carried-local-leaf",
+    observe := [.accepted 1 (.named 1) carol, .hasTeamCert 1 (.named 1) carol] },
+  { name := "accept-carried-person-leaf-refused", setup := withCarol,
+    req := ⟨.id carol, .accept (carolIn 1) (.carried ⟨1, carol, .person, .root⟩)⟩,
+    refusedOn := "accept.MemberChain", neighbour := "accept-carried-local-leaf",
+    observe := [.accepted 1 (.named 1) carol] },
+  { name := "accept-not-admitted-refused", setup := org1,
+    req := ⟨.id carol, .accept (carolIn 1) (.carried carolLeaf)⟩,
+    refusedOn := "accept.Stands", neighbour := "accept-carried-local-leaf",
+    observe := [.accepted 1 (.named 1) carol] },
+  { name := "accept-by-another-refused", setup := withCarol,
+    req := ⟨.id dave, .accept (carolIn 1) (.carried carolLeaf)⟩,
+    refusedOn := "accept.Asker", neighbour := "accept-carried-local-leaf",
+    observe := [.accepted 1 (.named 1) carol] },
+  { name := "accept-registered-agent-of-a-person", setup := withBot1 ++ [⟨teamOf 1 1, .admit bot1In⟩],
+    req := ⟨.id bot1, .accept bot1In .registered⟩,
+    observe := [.accepted 1 (.named 1) bot1] },
+  { name := "accept-registered-agent-of-another-org", setup := withForeignAgent,
+    req := ⟨.id bot2, .accept bot2In .registered⟩,
+    observe := [.accepted 1 (.named 1) bot2] },
+  { name := "accept-implicit-local", admission := .implicitLocal, setup := localTeam,
+    req := ⟨.id carol, .accept carolLocal .none⟩,
+    observe := [.accepted localOrg (.named 1) carol] },
+  { name := "accept-local-namespace-under-creator-chain-refused", setup := localTeam,
+    req := ⟨.id carol, .accept carolLocal .none⟩,
+    refusedOn := "accept.MemberChain", neighbour := "accept-implicit-local",
+    observe := [.accepted localOrg (.named 1) carol, .hasTeamCert localOrg (.named 1) carol] },
+  { name := "accept-standalone-carried-outside-local", admission := .implicitLocal,
+    setup := withCarol, req := ⟨.id carol, .accept (carolIn 1) (.carried carolLeaf)⟩,
+    observe := [.accepted 1 (.named 1) carol] },
+  { name := "accept-standalone-chainless-outside-local-refused", admission := .implicitLocal,
+    setup := withCarol, req := ⟨.id carol, .accept (carolIn 1) .none⟩,
+    refusedOn := "accept.MemberChain", neighbour := "accept-standalone-carried-outside-local",
+    observe := [.accepted 1 (.named 1) carol, .hasTeamCert 1 (.named 1) carol] },
   -- mintGrant
-  { name := "mint-grant", setup := withCarol,
+  { name := "mint-grant", setup := withAccepted,
     req := ⟨.id carol, .mintGrant grantS1⟩, observe := [.grant 1] },
-  { name := "mint-grant-after-removal-refused", setup := withCarol ++ [⟨teamOf 1 1, .remove (carolIn 1)⟩],
+  { name := "mint-grant-not-accepted-refused", setup := withCarol,
     req := ⟨.id carol, .mintGrant grantS1⟩,
-    refusedOn := "mintGrant.InTeam", neighbour := "mint-grant", observe := [.grant 1] },
-  { name := "mint-grant-for-another-refused", setup := withCarol,
+    refusedOn := "mintGrant.Accepted", neighbour := "mint-grant", observe := [.grant 1] },
+  { name := "mint-grant-registered", setup := withBot1Accepted,
+    req := ⟨.id bot1, .mintGrant bot1Grant⟩, observe := [.grant 2] },
+  { name := "mint-grant-after-ancestor-revocation-refused",
+    setup := withBot1Accepted ++ [⟨.id alice, .revokeSelf (personCert alice)⟩],
+    req := ⟨.id bot1, .mintGrant bot1Grant⟩,
+    refusedOn := "mintGrant.InTeam", neighbour := "mint-grant-registered",
+    observe := [.grant 2, .accepted 1 (.named 1) bot1, .hasTeamCert 1 (.named 1) bot1,
+      .cert bot1, .revoked bot1] },
+  { name := "mint-grant-for-another-refused", setup := withAccepted,
     req := ⟨.id dave, .mintGrant grantS1⟩,
     refusedOn := "mintGrant.Asker", neighbour := "mint-grant", observe := [.grant 1] },
   { name := "mint-grant-reusing-session-refused", setup := withGrant,
@@ -365,7 +475,7 @@ def cases : List Case := [
   { name := "revoke-grant-by-another-refused", setup := withGrant,
     req := ⟨.id dave, .revokeGrant grantS1⟩,
     refusedOn := "revokeGrant.Asker", neighbour := "revoke-grant", observe := [.grant 1] },
-  { name := "revoke-grant-not-minted-refused", setup := withCarol,
+  { name := "revoke-grant-not-minted-refused", setup := withAccepted,
     req := ⟨.id carol, .revokeGrant grantS1⟩,
     refusedOn := "revokeGrant.Stands", neighbour := "revoke-grant", observe := [.grant 1] }
 ]
@@ -375,6 +485,7 @@ them: the controller of a membership's team, the root controller of a
 certificate's organisation, or a revoked identity itself. -/
 def followingParty : Act → Option Party
   | .admit m | .remove m | .admitAdmin m => some (.controller (.team m.org m.team))
+  | .accept m _ => some (.id m.member)
   | .revokeSelf c => some (.id c.subject)
   | .registerByRoot c => some (.controller (.root c.org))
   | _ => none
@@ -396,7 +507,8 @@ def changes (a b : Case) : Except String Nat := do
   if actA != actB then throw s!"{a.name}: its neighbour {b.name} is another act"
   let partyChanged := (← partyJson a.req.who) != (← partyJson b.req.who) &&
     !(partyFollows a && partyFollows b)
-  return [setupA != setupB, partyChanged, argsA != argsB].count true
+  let setupChanged := setupA != setupB || a.admission != b.admission
+  return [setupChanged, partyChanged, argsA != argsB].count true
 
 /-- Every refused case names an allowed neighbour that differs from it in
 exactly one of its setup, its party and its arguments. -/
@@ -414,7 +526,8 @@ def document (commit : String) : Except String Json := do
   checkNeighbours
   let cs ← cases.mapM (·.json)
   return Json.mkObj [
-    ("format", Json.str "aweb.trust-web-cases/2"),
+    ("format", Json.str "aweb.trust-web-cases/3"),
+    ("localNamespace", Json.str (orgName localOrg)),
     ("status", Json.str "experimental"),
     ("description", Json.str "Cases emitted from the trust-web model (docs/spec/trust-model) by lake exe trust-web-cases. Every verdict and every refusal's premise is computed by the model's executable step, which the model proves equal to its Step relation (step_iff_run, run_error_premise)."),
     ("model", Json.mkObj [("path", Json.str "docs/spec/trust-model"), ("commit", Json.str commit),

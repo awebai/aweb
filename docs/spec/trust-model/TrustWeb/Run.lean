@@ -71,6 +71,7 @@ inductive Act where
   | leave (m : Membership)
   | invite (i : Invite)
   | redeem (i : Invite) (k : Key)
+  | accept (m : Membership) (ev : Evidence)
   | mintGrant (g : Grant)
   | revokeGrant (g : Grant)
   | sendOwn (k : Key)
@@ -174,8 +175,13 @@ def Act.checks (ask : AskRule) [AskDecidable ask] (s : State) (who : Party)
   | .redeem i k =>
     [⟨"redeem.Asker", who = .bearer i.token⟩, ⟨"redeem.Unused", i ∈ s.invites⟩,
      ⟨"redeem.NotAdminTeam", i.team ≠ .admin⟩, ⟨"redeem.OneTeamIfLocal", OneTeamIfLocal s k⟩]
+  | .accept m ev =>
+    [⟨"accept.Asker", who = .id m.member⟩, ⟨"accept.Stands", m ∈ s.members⟩,
+     ⟨"accept.MemberChain", MemberChain s m ev⟩]
   | .mintGrant g =>
-    [⟨"mintGrant.Asker", who = .id g.subject⟩, ⟨"mintGrant.InTeam", InTeam s g.org g.team g.subject⟩,
+    [⟨"mintGrant.Asker", who = .id g.subject⟩,
+     ⟨"mintGrant.Accepted", (⟨g.org, g.team, g.subject⟩ : Membership) ∈ s.accepted⟩,
+     ⟨"mintGrant.InTeam", InTeam s g.org g.team g.subject⟩,
      ⟨"mintGrant.FreshSession", ∀ g', g' ∈ s.grants → g'.session ≠ g.session⟩]
   | .revokeGrant g =>
     [⟨"revokeGrant.Asker", who = .id g.subject⟩, ⟨"revokeGrant.Stands", g ∈ s.grants⟩]
@@ -203,6 +209,7 @@ def Act.effect (s : State) : Act → State
     { s with held := s.held.filter (fun k => decide (k ≠ .team o t)),
              members := s.members.filter
                (fun m => decide (¬ (m.org = o ∧ m.team = t) ∨ m.member ∈ keep)),
+             accepted := s.accepted.filter (fun m => decide (¬ (m.org = o ∧ m.team = t))),
              grants := s.grants.filter (fun g => decide (¬ (g.org = o ∧ g.team = t))) }
   | .entrust key => { s with held := key :: s.held }
   | .registerByRoot c | .registerByParent c => { s with certs := c :: s.certs }
@@ -212,12 +219,14 @@ def Act.effect (s : State) : Act → State
   | .admit m | .admitAdmin m => { s with members := m :: s.members }
   | .remove m | .leave m =>
     { s with members := s.members.filter (fun x => decide (x ≠ m)),
+             accepted := s.accepted.filter (fun x => decide (x ≠ m)),
              grants := s.grants.filter
                (fun g => decide (¬ (g.org = m.org ∧ g.team = m.team ∧ g.subject = m.member))) }
   | .invite i => { s with invites := i :: s.invites }
   | .redeem i k =>
     { s with members := ⟨i.org, i.team, k⟩ :: s.members,
              invites := s.invites.filter (fun x => decide (x ≠ i)) }
+  | .accept m _ => { s with accepted := m :: s.accepted }
   | .mintGrant g => { s with grants := g :: s.grants }
   | .revokeGrant g => { s with grants := s.grants.filter (fun x => decide (x ≠ g)) }
   | .sendOwn k => { s with sent := ⟨k⟩ :: s.sent }
@@ -356,10 +365,15 @@ theorem Act.Accepted.step {ask : AskRule} [AskDecidable ask] {s : State} {who : 
     simp [Act.checks] at h
     obtain ⟨rfl, h2, h3, h4⟩ := h
     exact .redeem h2 h3 h4
+  | accept m ev =>
+    simp only [Act.checks, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp,
+      forall_eq] at h
+    obtain ⟨rfl, h2, h3⟩ := h
+    exact .accept h2 h3
   | mintGrant g =>
     simp [Act.checks] at h
-    obtain ⟨rfl, h2, h3⟩ := h
-    exact .mintGrant h2 h3
+    obtain ⟨rfl, h1, h2, h3⟩ := h
+    exact .mintGrant h1 h2 h3
   | revokeGrant g =>
     simp [Act.checks] at h
     obtain ⟨rfl, h2⟩ := h
@@ -429,8 +443,14 @@ theorem Step.accepted {ask : AskRule} [AskDecidable ask] {s s' : State} {who : P
     exact ⟨.invite _, ap, by simp [Act.Accepted, Act.checks, h1]; exact ⟨h2, h3⟩, rfl⟩
   | redeem h1 h2 h3 =>
     exact ⟨.redeem _ _, [], by simp [Act.Accepted, Act.checks, h1, h2, h3], rfl⟩
-  | mintGrant h1 h2 =>
-    exact ⟨.mintGrant _, [], by simp [Act.Accepted, Act.checks, h1]; exact h2, rfl⟩
+  | accept h1 h2 =>
+    rename_i _ ev
+    exact ⟨.accept _ ev, [], by
+      simp only [Act.Accepted, Act.checks, List.mem_cons, List.mem_nil_iff, or_false,
+        forall_eq_or_imp, forall_eq]
+      exact ⟨trivial, h1, h2⟩, rfl⟩
+  | mintGrant h1 h2 h3 =>
+    exact ⟨.mintGrant _, [], by simp [Act.Accepted, Act.checks, h1, h2]; exact h3, rfl⟩
   | revokeGrant h1 =>
     exact ⟨.revokeGrant _, [], by simp [Act.Accepted, Act.checks, h1], rfl⟩
   | sendOwn h1 =>

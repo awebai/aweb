@@ -25,6 +25,7 @@ from test_messages_http import (
     _make_keypair,
     _signed_team_headers,
 )
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -325,7 +326,9 @@ async def test_global_managed_dashboard_shape_keeps_attachment_delivery(privacy_
     for name, identity in env.attachment_keys.items():
         actor = env.actors[name]
         address = "example.test/" + name
-        stable_id = await register_global_identity(env, actor, address)
+        stable_id = await register_global_identity(
+            env, actor, address, kind=IdentityKind.AGENT
+        )
         await env.db.execute(
             "UPDATE {{tables.agents}} SET identity_scope='global', did_aw=$2, address=$3, did_aw_verified_key=did_key WHERE agent_id=$1",
             actor.id,

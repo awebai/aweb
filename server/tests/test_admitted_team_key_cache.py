@@ -7,6 +7,7 @@ from awid.registry import CachedRegistryClient
 from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app as privacy_app
+from test_dashboard_privacy import legacy_privacy_app as legacy_privacy_app
 from test_member_team_key import _certificate, _change_key, _connect, _new_member, _row
 from test_messages_http import _signed_team_headers
 from test_team_key_pinning import pinning as pinning
@@ -27,7 +28,7 @@ async def test_cached_key_refresh_admits_only_the_real_controller_rotation(pinni
         try:
             member = _new_member("cachemember")
             original = _certificate(env.team_sk, env.team_did, member, "cache-before")
-            admitted = await _connect(env, member, original)
+            admitted = await _connect(env, member, original, creator_chain=True)
             assert admitted.status_code == 200, admitted.text
             assert (
                 await cached.get_team_public_key("example.test", TEAM.split(":", 1)[0])
@@ -47,7 +48,7 @@ async def test_cached_key_refresh_admits_only_the_real_controller_rotation(pinni
             assert pin["team_did_key"] == next_did
             assert pin["team_key_act_at"] is not None
             reissued = _certificate(next_sk, next_did, member, "cache-after")
-            current = await _connect(env, member, reissued)
+            current = await _connect(env, member, reissued, creator_chain=True)
             assert current.status_code == 200, current.text
             assert (await _row(env, member))["accepted_team_did_key"] == next_did
 

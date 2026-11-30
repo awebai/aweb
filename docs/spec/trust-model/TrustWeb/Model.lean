@@ -110,6 +110,24 @@ structure Message where
   sender : Key
   deriving DecidableEq, Repr
 
+/-- How the serving aweb service admits a member, fixed when it is built: the
+hosted (library-mode) service always requires the member's verified creator
+chain; a standalone service defaults to admitting a chainless member in the
+reserved local namespace and can be built to require the chain. -/
+inductive Admission where
+  | creatorChain
+  | implicitLocal
+  deriving DecidableEq, Repr
+
+/-- The evidence a member's request carries for its admission: none; the
+creator chain the registry holds for its registered identity; or one carried
+agent leaf certificate for its unregistered key. -/
+inductive Evidence where
+  | none
+  | registered
+  | carried (c : Cert)
+  deriving DecidableEq, Repr
+
 /-- The current record. -/
 structure State where
   /-- The organisations that exist. -/
@@ -132,6 +150,13 @@ structure State where
   invites : List Invite
   /-- The messages sent. -/
   sent : List Message
+  /-- The serving service's accepted credentials: the team certificates it
+  has admitted a member under, while they stand. -/
+  accepted : List Membership
+  /-- The serving service's admission policy, fixed for the whole trace. -/
+  admission : Admission
+  /-- The reserved local namespace, fixed for the whole trace. -/
+  localNs : Org
 
 
 /-- A person may issue either kind of member; an agent may issue only agents. -/
@@ -267,6 +292,21 @@ def KeepsAnAdmin (s : State) (m : Membership) : Prop :=
 def Fresh (s : State) (k : Key) : Prop :=
   ∀ c, c ∈ s.certs → c.subject ≠ k
 
+/-- `MemberChain s m ev`: the evidence `ev` admits `m`'s member under the
+service's policy. With none, only the implicit-local policy in the reserved
+namespace admits. Registered: the member's own registered identity is valid
+in some organisation, as a person or an agent. Carried: the request carries an
+agent leaf for the member's exact unregistered key, valid with its issuer
+above it; the leaf is not added to the registry. A real carried chain can
+hold local intermediates; the model carries one leaf. Either evidence may
+come from an organisation other than the team's. -/
+def MemberChain (s : State) (m : Membership) : Evidence → Prop
+  | .none => s.admission = .implicitLocal ∧ m.org = s.localNs
+  | .registered => Registered s m.member ∧ ∃ o kind, Valid s o m.member kind
+  | .carried c =>
+      c.subject = m.member ∧ c.kind = .agent ∧ ¬ Registered s m.member ∧
+        Valid { s with certs := c :: s.certs } c.org m.member .agent
+
 /-- `Step ask s who s'`: under the rule `ask`, `who` asks for an act that is
 accepted and takes `s` to `s'`. -/
 inductive Step (ask : AskRule) : State → Party → State → Prop where
@@ -320,6 +360,8 @@ inductive Step (ask : AskRule) : State → Party → State → Prop where
         { s with held := s.held.filter (fun k => decide (k ≠ .team o t)),
                  members := s.members.filter
                    (fun m => decide (¬ (m.org = o ∧ m.team = t) ∨ m.member ∈ keep)),
+                 accepted := s.accepted.filter
+                   (fun m => decide (¬ (m.org = o ∧ m.team = t))),
                  grants := s.grants.filter (fun g => decide (¬ (g.org = o ∧ g.team = t))) }
   /-- Asked for by `controller key`, if `key` is not held: `key` is held. -/
   | entrust {s : State} {key : OrgKey} :
@@ -379,6 +421,7 @@ inductive Step (ask : AskRule) : State → Party → State → Prop where
       (.team m.org m.team ∈ s.held → KeepsAnAdmin s m) →
       Step ask s who
         { s with members := s.members.filter (fun x => decide (x ≠ m)),
+                 accepted := s.accepted.filter (fun x => decide (x ≠ m)),
                  grants := s.grants.filter (fun g => decide (¬ (g.org = m.org ∧ g.team = m.team ∧ g.subject = m.member))) }
   /-- Asked for by `m`'s member, if `m` stands, its team's key is held, and
   `KeepsAnAdmin` holds: `m` no longer stands, nor any grant on its member from
@@ -387,6 +430,7 @@ inductive Step (ask : AskRule) : State → Party → State → Prop where
       m ∈ s.members → .team m.org m.team ∈ s.held → KeepsAnAdmin s m →
       Step ask s (.id m.member)
         { s with members := s.members.filter (fun x => decide (x ≠ m)),
+                 accepted := s.accepted.filter (fun x => decide (x ≠ m)),
                  grants := s.grants.filter (fun g => decide (¬ (g.org = m.org ∧ g.team = m.team ∧ g.subject = m.member))) }
   /-- If the invitation is not to an admin team, `Authorised` holds for its
   team's key and admitting, and no unused invitation has its secret: the
@@ -403,9 +447,17 @@ inductive Step (ask : AskRule) : State → Party → State → Prop where
       Step ask s (.bearer i.token)
         { s with members := ⟨i.org, i.team, k⟩ :: s.members,
                  invites := s.invites.filter (fun x => decide (x ≠ i)) }
-  /-- Asked for by `g`'s subject, if it can act in `g`'s team and no current
-  grant uses `g`'s session key: `g` stands. -/
+  /-- Asked for by `m`'s member, if `m` stands and the evidence its request
+  carries admits it under the service's policy: the service accepts `m`. The
+  registry is unchanged. -/
+  | accept {s : State} {m : Membership} {ev : Evidence} :
+      m ∈ s.members → MemberChain s m ev →
+      Step ask s (.id m.member) { s with accepted := m :: s.accepted }
+  /-- Asked for by `g`'s subject, if the service has accepted it in `g`'s
+  team, it can act there, and no current grant uses `g`'s session key: `g`
+  stands. -/
   | mintGrant {s : State} {g : Grant} :
+      ⟨g.org, g.team, g.subject⟩ ∈ s.accepted →
       InTeam s g.org g.team g.subject → (∀ g', g' ∈ s.grants → g'.session ≠ g.session) →
       Step ask s (.id g.subject) { s with grants := g :: s.grants }
   /-- Asked for by `g`'s subject, if `g` stands: `g` no longer stands. -/
@@ -426,7 +478,8 @@ inductive Step (ask : AskRule) : State → Party → State → Prop where
 /-- The records reached by accepted acts from a record with nothing in it but
 a policy. -/
 inductive Reachable (ask : AskRule) : State → Prop where
-  | start (policy : List Rule) : Reachable ask ⟨[], [], [], [], [], policy, [], [], [], []⟩
+  | start (policy : List Rule) (admission : Admission) (localNs : Org) :
+      Reachable ask ⟨[], [], [], [], [], policy, [], [], [], [], [], admission, localNs⟩
   | step {s s' : State} {who : Party} :
       Reachable ask s → Step ask s who s' → Reachable ask s'
 

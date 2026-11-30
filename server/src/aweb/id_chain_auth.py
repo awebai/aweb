@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 from time import monotonic
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 from awid.id_certificates import (
@@ -14,6 +14,7 @@ from awid.id_certificates import (
     decode_id_chain_header,
     request_disposition,
 )
+from awid.identity_observation import IdentityKindObservation
 from fastapi import HTTPException, Request
 
 from aweb.application_state import (
@@ -120,6 +121,16 @@ async def authenticate_id_chain(
         result = dict(observation.result)
     except IDCertificateError as exc:
         result = unverified_kind(exc.code)
+        observation = IdentityKindObservation(
+            binding.did_key,
+            binding.did_aw,
+            MappingProxyType(result),
+            None,
+            monotonic(),
+        )
+    # Member writes (aweb.member_admission) need the verifier's exact result
+    # for this subject, unavailable and refused ones included.
+    request.state.member_chain_observation = observation
     request.state.id_chain_result = result
     if allow_unavailable and result["outcome"] == "unavailable":
         request.state.identity_kind = None

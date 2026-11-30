@@ -31,6 +31,7 @@ from messaging_actor_support import admit_messaging_actor
 from test_dashboard import _JWT_SECRET, _make_jwt
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import cloned_privacy_app as privacy_app
+from test_dashboard_privacy import legacy_privacy_app as legacy_privacy_app
 from test_member_team_key import _change_key, _connect
 from test_messages_http import (
     _encode_certificate,
@@ -173,7 +174,7 @@ async def _admit(env, alias, *, global_identity=False):
         alias=alias,
         team_id=TEAM,
         address=f"example.test/{alias}" if global_identity else "",
-        kind=IdentityKind.UNKNOWN,
+        kind=IdentityKind.AGENT,
         local=not global_identity,
     )
     actor = Actor(
@@ -234,7 +235,14 @@ async def _readmit(env, actor, team_key):
         identity_scope=fields["identity_scope"],
         certificate=certificate,
     )
-    response = await _connect(env, (actor.sk, actor.did, actor.alias), certificate)
+    # A local key carries its chain; a global identity's registered chain
+    # already stands behind its certificate.
+    response = await _connect(
+        env,
+        (actor.sk, actor.did, actor.alias),
+        certificate,
+        creator_chain=not actor.stable,
+    )
     assert response.status_code == 200, response.text
     assert response.json()["agent_id"] == str(actor.id)
     actor.certificate = certificate

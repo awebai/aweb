@@ -28,6 +28,13 @@ from aweb_naapp_testing.network import DnsServer
 from awid.address_names import address_name_key
 from awid.e2ee_keys import build_encryption_key_assertion
 from awid.registry import RegistryClient
+from awid.id_certificates import encode_id_chain_header
+from awid.identity_observation import IdentityKind
+from messaging_actor_support import (
+    answer_namespace_authority_from,
+    carried_agent_chain,
+    register_creator_chain,
+)
 from awid.signing import canonical_json_bytes, sign_message
 from awid_service.testing import running_registry
 from test_messages_http import (
@@ -189,10 +196,56 @@ async def route_pair(test_db_factory, monkeypatch):
             node.local = await _actor(node, "local", global_identity=False)
             node.global_actor = await _actor(node, "global", global_identity=True)
             nodes.append(node)
+        # Namespace authority answers from the two node registries; routing
+        # records and delivery stay on the real UDP DNS above.
+        for node in nodes:
+            answer_namespace_authority_from(
+                node.server.app.state.awid_registry_client,
+                *((each.registry, each.registry_origin) for each in nodes),
+            )
+        # Each node's members are admitted once with their creator chains.
+        for node in nodes:
+            await _admit(node, node.local, dns_server, carried=True)
+            await _admit(node, node.global_actor, dns_server, carried=False)
         yield SimpleNamespace(source=nodes[0], target=nodes[1], dns=dns_server)
 
 
-async def _actor(node, alias, *, global_identity):
+async def _admit(node, actor, dns_server, *, carried):
+    """Admit a member row through real connect under its own certificate: a
+    local key carries its root-issued chain; a global identity registers its
+    chain, published on the routing DNS as its routing domain is."""
+    env = SimpleNamespace(
+        registry=node.registry,
+        app=node.server.app,
+        routing_dns=dns_server,
+        registry_origin=node.registry_origin,
+    )
+    raw = json.dumps({"agent_type": "agent"}).encode()
+    headers = {
+        **_signed_team_headers(
+            actor.sk, actor.did, node.team_id, actor.encoded_certificate, raw
+        ),
+        "Content-Type": "application/json",
+    }
+    if carried:
+        headers["X-AWID-ID-Chain"] = encode_id_chain_header(
+            await carried_agent_chain(env, actor.did)
+        )
+    else:
+        await register_creator_chain(
+            env,
+            kind=IdentityKind.AGENT,
+            stable_id=actor.stable,
+            key=SigningKey(actor.sk),
+        )
+    response = await node.client.post("/v1/connect", content=raw, headers=headers)
+    assert response.status_code == 200, response.text
+
+
+async def _actor(node, alias, *, global_identity, admitted_via=None):
+    """A member row of ``node``'s team with its registered certificate. With
+    ``admitted_via``, the pair's routing DNS, it is admitted with its chain as
+    the fixture's own members are; without, the row holds no certificate."""
     sk, _, did = _make_keypair()
     stable, address = "", ""
     if global_identity:
@@ -275,7 +328,7 @@ async def _actor(node, alias, *, global_identity):
         team_id=node.team_id,
         assertion=assertion,
     )
-    return SimpleNamespace(
+    actor = SimpleNamespace(
         node=node,
         alias=alias,
         sk=sk,
@@ -289,6 +342,9 @@ async def _actor(node, alias, *, global_identity):
         encryption_private=encryption_private,
         encryption_key=assertion,
     )
+    if admitted_via is not None:
+        await _admit(node, actor, admitted_via, carried=not global_identity)
+    return actor
 
 
 def _submission(sender, target, kind, *, encrypted=False, continuation=None):

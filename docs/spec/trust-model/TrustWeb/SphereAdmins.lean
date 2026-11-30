@@ -228,7 +228,7 @@ theorem root_holder_rekeys_then_admits_admin (o : Org) (Talk : Sphere → Sphere
       (∀ z x, w0.holds z x ↔ z = 0 ∧ (x = .orgKey (.root o) ∨ x = .idKey 1)) ∧
       Attack adminRule Talk P 0 w0 w ∧ Admin w.record o 1 := by
   let c : Cert := ⟨o, 1, .agent, .root⟩
-  let e : State := ⟨[], [], [], [], [], [], [], [], [], []⟩
+  let e : State := ⟨[], [], [], [], [], [], [], [], [], [], [], .creatorChain, 0⟩
   let s : State := { e with orgs := [o], certs := [c], held := [.team o .admin] }
   let s1 : State := { s with held := [], members := [], grants := [] }
   let m : Membership := ⟨o, .admin, 1⟩
@@ -265,7 +265,7 @@ theorem named_team_admission_lets_attacker_become_admin (assign : Assignment) (o
       (∀ z x, w0.holds z x ↔ z = 0 ∧ x = .idKey 1) ∧
       Attack (teamRule assign) Talk P 0 w0 w ∧ Admin w.record o 1 ∧ w.holds 0 (.idKey 1) := by
   let c : Cert := ⟨o, 1, .agent, .root⟩
-  let e : State := ⟨[], [], [], [], [], [], [], [], [], []⟩
+  let e : State := ⟨[], [], [], [], [], [], [], [], [], [], [], .creatorChain, 0⟩
   let s : State :=
     { e with orgs := [o], certs := [c], members := [⟨o, .named n, 1⟩], held := [.team o .admin] }
   let m : Membership := ⟨o, .admin, 1⟩

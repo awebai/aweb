@@ -11,6 +11,7 @@ import pytest_asyncio
 from identity_binding_support import register_global_identity
 from test_dashboard_privacy import TEAM, _request as _key_request, privacy_app  # noqa: F401
 from test_messages_http import _make_keypair, _signed_identity_headers
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -32,7 +33,7 @@ async def _request(env, actor, method, path, body=None):
 async def human_messages(privacy_app):
     env = privacy_app
     human = env.actors["bob"]
-    stable = await register_global_identity(env, human)
+    stable = await register_global_identity(env, human, kind=IdentityKind.AGENT)
     await env.db.execute(
         "UPDATE {{tables.agents}} SET did_aw=$1,identity_scope='global',agent_type='human',human_verified_key=did_key WHERE agent_id=$2",
         stable,

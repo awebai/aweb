@@ -39,8 +39,8 @@ func TestMailShowReadsAMessageFromTheRealService(t *testing.T) {
 
 	aliceKey, bobKey := newKey(t), newKey(t)
 	aliceCert, bobCert := w.admit(t, ctx, "alice", aliceKey), w.admit(t, ctx, "bob", bobKey)
-	connectMember(t, ctx, w.stack.ServerURL, aliceKey, aliceCert)
-	connectMember(t, ctx, w.stack.ServerURL, bobKey, bobCert)
+	w.connectMember(t, ctx, aliceKey, aliceCert)
+	w.connectMember(t, ctx, bobKey, bobCert)
 	alice := boundMember(t, w, "alice", aliceKey, aliceCert, w.stack.ServerURL)
 
 	bob, err := awid.NewWithCertificate(w.stack.ServerURL, bobKey, bobCert)
@@ -93,8 +93,8 @@ func sentTo(t *testing.T, ctx context.Context, w *teamWorld, recipient, sender s
 	t.Helper()
 	aliceKey, bobKey := newKey(t), newKey(t)
 	aliceCert, bobCert := w.admit(t, ctx, recipient, aliceKey), w.admit(t, ctx, sender, bobKey)
-	connectMember(t, ctx, w.stack.ServerURL, aliceKey, aliceCert)
-	connectMember(t, ctx, w.stack.ServerURL, bobKey, bobCert)
+	w.connectMember(t, ctx, aliceKey, aliceCert)
+	w.connectMember(t, ctx, bobKey, bobCert)
 	alice := boundMember(t, w, recipient, aliceKey, aliceCert, w.stack.ServerURL)
 	bob, err := awid.NewWithCertificate(w.stack.ServerURL, bobKey, bobCert)
 	if err != nil {
@@ -149,7 +149,7 @@ func member(t *testing.T, ctx context.Context, w *teamWorld, alias string) (stan
 	t.Helper()
 	key := newKey(t)
 	cert := w.admit(t, ctx, alias, key)
-	connectMember(t, ctx, w.stack.ServerURL, key, cert)
+	w.connectMember(t, ctx, key, cert)
 	home := boundMember(t, w, alias, key, cert, w.stack.ServerURL)
 	client, err := awid.NewWithCertificate(w.stack.ServerURL, key, cert)
 	if err != nil {

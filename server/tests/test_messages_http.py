@@ -60,6 +60,7 @@ from aweb.routes.federation import router as federation_router
 from aweb.routes.messages import router as messages_router
 from federation_activation_support import TestFederationAuthority
 from did_key_fixtures import named_did_key, named_signing_key
+from awid.identity_observation import IdentityKind
 from member_rows import member_name_prefix
 
 
@@ -484,6 +485,8 @@ async def _registered_routing_pair(pair):
             registry=node.registry,
             team_sk=node.team_sk,
             team_did=node.team_did,
+            routing_dns=pair.dns,
+            registry_origin=node.registry_origin,
         )
         team_id = f"members:{domain}"
         await register_messaging_team(env, team_id=team_id)
@@ -494,6 +497,7 @@ async def _registered_routing_pair(pair):
             alias=alias,
             team_id=team_id,
             address=f"{domain}/{alias}",
+            kind=IdentityKind.AGENT,
         )
         sides[side] = SimpleNamespace(node=node, actor=actor, env=env)
     return SimpleNamespace(**sides)
@@ -4484,12 +4488,16 @@ async def registered_mail_actors(shared_test_pool, monkeypatch):
     from messaging_actor_support import admit_messaging_actor, register_messaging_team
     from test_dashboard_privacy import privacy_stack
 
-    async with privacy_stack(shared_test_pool, monkeypatch) as env:
+    async with privacy_stack(shared_test_pool, monkeypatch, admit_members=True) as env:
         await register_messaging_team(env, team_id="ops:acme.com")
         actors = {}
         for alias in ("alice", "bob", "carol"):
             actors[alias] = await admit_messaging_actor(
-                env, alias=alias, team_id="ops:acme.com", address=f"acme.com/{alias}"
+                env,
+                alias=alias,
+                team_id="ops:acme.com",
+                address=f"acme.com/{alias}",
+                kind=IdentityKind.AGENT,
             )
         yield env, actors
 
@@ -4616,7 +4624,11 @@ async def test_send_message_mutation_context_includes_from_did_aw(
     env, actors = registered_mail_actors
     alice, bob = (actors["alice"], actors["bob"])
     others = await register_messaging_actors(
-        env, team_id="ops:otherco.com", aliases=("bob",), local=False
+        env,
+        team_id="ops:otherco.com",
+        aliases=("bob",),
+        local=False,
+        kind=IdentityKind.AGENT,
     )
     bob = others["bob"]
     await set_messaging_inbound_mode(env, bob, mode="open")
@@ -4699,7 +4711,11 @@ async def test_send_message_accepts_identity_auth(registered_mail_actors):
     env, actors = registered_mail_actors
     alice, bob = (actors["alice"], actors["bob"])
     others = await register_messaging_actors(
-        env, team_id="ops:otherco.com", aliases=("bob",), local=False
+        env,
+        team_id="ops:otherco.com",
+        aliases=("bob",),
+        local=False,
+        kind=IdentityKind.AGENT,
     )
     bob = others["bob"]
     await set_messaging_inbound_mode(env, bob, mode="team_and_contacts")
@@ -4836,6 +4852,7 @@ async def test_identity_scoped_send_by_address_allows_persistent_multi_membershi
         team_id=second_team,
         alias="alice",
         existing_identity=alice,
+        kind=IdentityKind.AGENT,
     )
     assert second.stable_id == alice.stable_id
     message_id = str(uuid4())
@@ -4914,10 +4931,18 @@ async def test_team_auth_alias_send_resolves_active_team_with_persistent_multi_m
     alice, bob = (actors["alice"], actors["bob"])
     await register_messaging_team(env, team_id="dev:acme.com")
     other_alice = await admit_messaging_actor(
-        env, team_id="dev:acme.com", alias="alice", existing_identity=alice
+        env,
+        team_id="dev:acme.com",
+        alias="alice",
+        existing_identity=alice,
+        kind=IdentityKind.AGENT,
     )
     other_bob = await admit_messaging_actor(
-        env, team_id="dev:acme.com", alias="bob", address="acme.com/dev-bob"
+        env,
+        team_id="dev:acme.com",
+        alias="bob",
+        address="acme.com/dev-bob",
+        kind=IdentityKind.AGENT,
     )
     assert other_alice.stable_id == alice.stable_id
     assert other_bob.stable_id != bob.stable_id
@@ -4973,7 +4998,11 @@ async def test_send_message_to_stable_id_transport_routes_stable_and_accepts_cur
     env, actors = registered_mail_actors
     alice, bob = (actors["alice"], actors["bob"])
     others = await register_messaging_actors(
-        env, team_id="ops:otherco.com", aliases=("bob",), local=False
+        env,
+        team_id="ops:otherco.com",
+        aliases=("bob",),
+        local=False,
+        kind=IdentityKind.AGENT,
     )
     bob = others["bob"]
     await set_messaging_inbound_mode(env, bob, mode="open")
@@ -5095,6 +5124,7 @@ async def test_send_message_rejects_unsigned_stable_id_address_binding_when_awid
         team_id="ops:otherco.com",
         address="otherco.com/bob",
         signing_key=bob.signing_key,
+        kind=IdentityKind.AGENT,
     )
     controller = await env.registry.ensure_namespace(domain="otherco.com")
     registry = env.app.state.awid_registry_client
@@ -6833,16 +6863,24 @@ async def registered_selector_pair(shared_test_pool, monkeypatch):
     from messaging_actor_support import admit_messaging_actor, register_messaging_team
     from test_dashboard_privacy import privacy_stack
 
-    async with privacy_stack(shared_test_pool, monkeypatch) as env:
+    async with privacy_stack(shared_test_pool, monkeypatch, admit_members=True) as env:
         domain = f"selector-{uuid4().hex}.test"
         primary, secondary = f"ops:{domain}", f"stable:{domain}"
         for team in (primary, secondary):
             await register_messaging_team(env, team_id=team)
         sender = await admit_messaging_actor(
-            env, alias="alice", team_id=primary, address=f"{domain}/alice"
+            env,
+            alias="alice",
+            team_id=primary,
+            address=f"{domain}/alice",
+            kind=IdentityKind.AGENT,
         )
         recipient = await admit_messaging_actor(
-            env, alias="bob", team_id=primary, address=f"{domain}/bob"
+            env,
+            alias="bob",
+            team_id=primary,
+            address=f"{domain}/bob",
+            kind=IdentityKind.AGENT,
         )
         yield env, sender, recipient, secondary
 
@@ -6963,6 +7001,7 @@ async def test_send_message_accepts_to_stable_id_alias_binding_with_duplicate_id
         alias="bob-secondary",
         team_id=secondary,
         signing_key=recipient.signing_key,
+        kind=IdentityKind.AGENT,
     )
     assert duplicate.stable_id == recipient.stable_id
     assert duplicate.agent_id != recipient.agent_id
@@ -7131,6 +7170,7 @@ async def test_send_message_accepts_to_did_alias_binding_with_duplicate_identity
         alias="bob-secondary",
         team_id=secondary,
         signing_key=recipient.signing_key,
+        kind=IdentityKind.AGENT,
     )
     assert duplicate.stable_id == recipient.stable_id
     assert duplicate.agent_id != recipient.agent_id
@@ -7303,7 +7343,11 @@ async def test_send_message_team_and_contacts_accepts_equivalent_owner_did(
     env, actors = registered_mail_actors
     alice, bob = (actors["alice"], actors["bob"])
     others = await register_messaging_actors(
-        env, team_id="ops:otherco.com", aliases=("bob",), local=False
+        env,
+        team_id="ops:otherco.com",
+        aliases=("bob",),
+        local=False,
+        kind=IdentityKind.AGENT,
     )
     bob = others["bob"]
     await set_messaging_inbound_mode(env, bob, mode="team_and_contacts")
@@ -7539,7 +7583,11 @@ async def test_ephemeral_team_auth_mail_routes_by_did_key_and_inboxes_by_identit
     app = env.app
     aweb_cloud_db = SimpleNamespace(aweb_db=env.db)
     locals = await register_messaging_actors(
-        env, team_id="default:local.test", aliases=("alice", "bob"), local=True
+        env,
+        team_id="default:local.test",
+        aliases=("alice", "bob"),
+        local=True,
+        kind=IdentityKind.AGENT,
     )
     alice, bob = (locals["alice"], locals["bob"])
     alice_sk, alice_did_key = (alice.signing_key, alice.did_key)
@@ -7621,7 +7669,11 @@ async def test_identity_auth_mail_derives_sender_address_from_agent_row(
     app = env.app
     aweb_cloud_db = SimpleNamespace(aweb_db=env.db)
     locals = await register_messaging_actors(
-        env, team_id="ops:gsk.aweb.ai", aliases=("gsk", "amy"), local=True
+        env,
+        team_id="ops:gsk.aweb.ai",
+        aliases=("gsk", "amy"),
+        local=True,
+        kind=IdentityKind.AGENT,
     )
     alice, bob = (locals["gsk"], locals["amy"])
     alice_sk, alice_did_key = (alice.signing_key, alice.did_key)
@@ -7663,12 +7715,21 @@ async def test_send_message_team_auth_uses_global_certificate_before_reconnect(
     env, _ = registered_mail_actors
     team_id = "upgrade:acme.com"
     await register_messaging_team(env, team_id=team_id)
-    alice = await admit_messaging_actor(env, team_id=team_id, alias="alice", local=True)
+    alice = await admit_messaging_actor(
+        env, team_id=team_id, alias="alice", local=True, kind=IdentityKind.AGENT
+    )
     bob = await admit_messaging_actor(
-        env, team_id=team_id, alias="bob", address="acme.com/upgrade-bob"
+        env,
+        team_id=team_id,
+        alias="bob",
+        address="acme.com/upgrade-bob",
+        kind=IdentityKind.AGENT,
     )
     alice = await issue_global_certificate_to_local_member(
-        env, alice, address="acme.com/upgrade-alice"
+        env,
+        alice,
+        address="acme.com/upgrade-alice",
+        creator_chain=IdentityKind.AGENT,
     )
     await set_messaging_inbound_mode(env, bob, mode="team_and_contacts")
     await add_messaging_contact(env, bob, address=alice.address)
@@ -7708,6 +7769,7 @@ async def test_global_inbox_does_not_include_current_key_identity(
         team_id="before-enrollment:local.test",
         aliases=("sender", "reader"),
         local=True,
+        kind=IdentityKind.AGENT,
     )
     bob = locals["reader"]
     await send_messaging_mail(
@@ -7742,9 +7804,11 @@ async def test_messages_inbox_and_ack_accept_persistent_cert_auth(
     from identity_binding_support import register_global_identity
     from test_dashboard_privacy import TEAM, privacy_stack
 
-    async with privacy_stack(shared_test_pool, monkeypatch) as env:
+    async with privacy_stack(shared_test_pool, monkeypatch, admit_members=True) as env:
         alice, bob = env.actors["alice"], env.actors["bob"]
-        stable = await register_global_identity(env, alice, "example.test/alice")
+        stable = await register_global_identity(
+            env, alice, "example.test/alice", kind=IdentityKind.AGENT
+        )
         cert = _encode_certificate(
             _make_certificate(
                 env.team_sk,
@@ -7823,6 +7887,7 @@ async def test_exact_message_read_is_participant_visible_side_effect_free_and_ce
         team_id="recipient-view:local.test",
         aliases=("sender", "reader"),
         local=True,
+        kind=IdentityKind.AGENT,
     )
     local_reader = local_actors["reader"]
     encrypted_id = "66666666-6666-4666-8666-666666666666"
@@ -7946,7 +8011,11 @@ async def test_messages_inbox_and_ack_accept_ephemeral_cert_auth(
     app = env.app
     aweb_cloud_db = SimpleNamespace(aweb_db=env.db)
     locals = await register_messaging_actors(
-        env, team_id="default:local.test", aliases=("alice", "bob"), local=True
+        env,
+        team_id="default:local.test",
+        aliases=("alice", "bob"),
+        local=True,
+        kind=IdentityKind.AGENT,
     )
     alice, bob = (locals["alice"], locals["bob"])
     alice_sk, alice_did_key = (alice.signing_key, alice.did_key)
@@ -8159,6 +8228,7 @@ async def test_cross_team_same_registry_address_send_creates_bound_contact_witho
         team_id="ops:otherco.com",
         address="otherco.com/bob",
         signing_key=previous_bob.signing_key,
+        kind=IdentityKind.AGENT,
     )
     alice_sk, alice_did_key = (alice.signing_key, alice.did_key)
     bob_did_key = bob.did_key
@@ -8248,7 +8318,11 @@ async def test_send_message_to_did_does_not_create_unresolved_identity_contact(
     env, actors = registered_mail_actors
     alice, bob = (actors["alice"], actors["bob"])
     others = await register_messaging_actors(
-        env, team_id="ops:otherco.com", aliases=("bob",), local=False
+        env,
+        team_id="ops:otherco.com",
+        aliases=("bob",),
+        local=False,
+        kind=IdentityKind.AGENT,
     )
     bob = others["bob"]
     await set_messaging_inbound_mode(env, bob, mode="open")
@@ -8295,7 +8369,11 @@ async def test_send_message_to_global_address_team_and_contacts_rejects_non_cont
     env, actors = registered_mail_actors
     alice, bob = (actors["alice"], actors["bob"])
     others = await register_messaging_actors(
-        env, team_id="ops:otherco.com", aliases=("bob-contacts",), local=False
+        env,
+        team_id="ops:otherco.com",
+        aliases=("bob-contacts",),
+        local=False,
+        kind=IdentityKind.AGENT,
     )
     bob = others["bob-contacts"]
     await set_messaging_inbound_mode(env, bob, mode="team_and_contacts")
@@ -8397,6 +8475,7 @@ async def test_send_message_to_address_does_not_fall_back_to_local_persistent_ag
         team_id="ops:otherco.com",
         address="otherco.com/bob",
         signing_key=bob.signing_key,
+        kind=IdentityKind.AGENT,
     )
     controller = await env.registry.ensure_namespace(domain="otherco.com")
     registry = env.app.state.awid_registry_client
@@ -8496,6 +8575,7 @@ async def test_send_message_to_address_rejects_cross_team_local_persistent_when_
         team_id="ops:otherco.com",
         address="otherco.com/bob",
         signing_key=bob.signing_key,
+        kind=IdentityKind.AGENT,
     )
     controller = await env.registry.ensure_namespace(domain="otherco.com")
     registry = env.app.state.awid_registry_client
@@ -8629,7 +8709,11 @@ async def test_send_message_to_private_address_uses_client_recipient_binding(
     env, actors = registered_mail_actors
     alice, bob = (actors["alice"], actors["bob"])
     sender_actors = await register_messaging_actors(
-        env, team_id="sender:acme.com", aliases=("alice",), addressed=False
+        env,
+        team_id="sender:acme.com",
+        aliases=("alice",),
+        addressed=False,
+        kind=IdentityKind.AGENT,
     )
     alice = sender_actors["alice"]
     others = await register_messaging_actors(
@@ -8637,11 +8721,12 @@ async def test_send_message_to_private_address_uses_client_recipient_binding(
         team_id="ops:otherco.com",
         aliases=("bob",),
         local=recipient_identity_scope == "local",
+        kind=IdentityKind.AGENT,
     )
     bob = others["bob"]
     if recipient_identity_scope == "local":
         bob = await issue_global_certificate_to_local_member(
-            env, bob, address="otherco.com/bob"
+            env, bob, address="otherco.com/bob", creator_chain=IdentityKind.AGENT
         )
     else:
         await set_messaging_inbound_mode(env, bob, mode="open")
@@ -8733,6 +8818,7 @@ async def test_send_message_to_private_address_rejects_unverified_client_recipie
         team_id="ops:otherco.com",
         address="otherco.com/bob",
         signing_key=bob.signing_key,
+        kind=IdentityKind.AGENT,
     )
     controller = await env.registry.ensure_namespace(domain="otherco.com")
     registry = env.app.state.awid_registry_client

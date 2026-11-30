@@ -30,6 +30,7 @@ from test_messages_http import (
     _encode_certificate,
     _signed_team_headers,
 )
+from awid.identity_observation import IdentityKind
 from member_rows import member_name_prefix
 
 __all__ = ["privacy_app"]
@@ -60,9 +61,15 @@ async def test_contacts_only_real_delivery(
         team_id=sender_team,
         address="example.test/alice",
         new_identity=outside,
+        kind=IdentityKind.AGENT,
     )
-    recipient = await admit_privacy_actor(env, "bob", address="example.test/bob")
-    async with registry_listener(env) as (_registry, registry_origin):
+    recipient = await admit_privacy_actor(
+        env, "bob", address="example.test/bob", kind=IdentityKind.AGENT
+    )
+    async with registry_listener(env, answer_from=env.registry) as (
+        _registry,
+        registry_origin,
+    ):
         identities = {"alice": sender.stable_id, "bob": recipient.stable_id}
         for name, actor in (("alice", sender), ("bob", recipient)):
             address, stable_id = actor.address, actor.stable_id
@@ -142,6 +149,7 @@ async def test_contacts_only_real_delivery(
                 alias=name,
                 team_id=team,
                 existing_identity=recipient.registered,
+                kind=IdentityKind.AGENT,
             )
 
         if multiple == "initial":
@@ -295,6 +303,7 @@ async def test_contacts_only_real_delivery(
                 alias="bob",
                 team_id=joined_team,
                 existing_identity=recipient.registered,
+                kind=IdentityKind.AGENT,
             )
             from types import SimpleNamespace
 
@@ -334,8 +343,12 @@ async def test_unmarked_global_recipient_keeps_strict_policy(privacy_app, raw_di
 
     env = privacy_app
     sender, recipient = env.actors["alice"], env.actors["bob"]
-    sender_id = await register_global_identity(env, sender, "example.test/alice")
-    recipient_id = await register_global_identity(env, recipient, "example.test/bob")
+    sender_id = await register_global_identity(
+        env, sender, "example.test/alice", kind=IdentityKind.AGENT
+    )
+    recipient_id = await register_global_identity(
+        env, recipient, "example.test/bob", kind=IdentityKind.AGENT
+    )
     sender.certificate = _encode_certificate(
         _make_certificate(
             env.team_sk,
@@ -423,7 +436,7 @@ async def test_unverified_caller_cannot_change_another_identity_policy(privacy_a
         env.actors["bob"],
         env.actors["alice"],
     )
-    victim_id = await register_global_identity(env, recipient)
+    victim_id = await register_global_identity(env, recipient, kind=IdentityKind.AGENT)
     await env.db.execute(
         """
         UPDATE {{tables.agents}} SET identity_scope='global', did_aw=$1,
@@ -538,10 +551,16 @@ async def test_contact_creation_paths_bind_identity_before_delivery(
         team_id=outside,
         address="example.test/alice",
         new_identity=True,
+        kind=IdentityKind.AGENT,
     )
-    bob = await admit_privacy_actor(env, "bob", address="example.test/bob")
+    bob = await admit_privacy_actor(
+        env, "bob", address="example.test/bob", kind=IdentityKind.AGENT
+    )
     await set_messaging_inbound_mode(env, bob.registered, mode=mode)
-    async with registry_listener(env) as (registry, registry_origin):
+    async with registry_listener(env, answer_from=env.registry) as (
+        registry,
+        registry_origin,
+    ):
         identities = {"alice": alice.stable_id, "bob": bob.stable_id}
         # Publish the hosted route through the namespace controller's SDK writer.
         from aweb.application_state import application_registry_client

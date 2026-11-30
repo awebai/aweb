@@ -18,6 +18,8 @@ from aweb.outbox_recovery import stop_outbox_recovery
 from aweb.presence import clear_workspace_presence
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app
+from test_dashboard_privacy import legacy_privacy_app
+from messaging_actor_support import admit_fixture_member
 from test_messages_http import _signed_team_headers
 from test_workspace_liveness_http import (
     _connect_registered_member,
@@ -25,13 +27,15 @@ from test_workspace_liveness_http import (
     _set_workspace_route_time,
 )
 
-__all__ = ["privacy_app"]
+__all__ = ["legacy_privacy_app", "privacy_app"]
 
 
 @pytest.mark.asyncio
 async def test_peer_delete_preserves_a_global_identity(privacy_app):
     env = privacy_app
-    alice = await _connect_registered_member(env, alias="global-member", scope="global")
+    alice = await _connect_registered_member(
+        env, alias="global-member", scope="global", creator_chain=True
+    )
     response = await _send_member_request(
         env, alias="bob", method="DELETE", path=f"/v1/workspaces/{alice.workspace}"
     )
@@ -64,7 +68,9 @@ async def test_cross_team_workspace_delete_does_not_touch_foreign_bindings(priva
         visibility="public",
         namespace_controller_signing_key=env.namespace_sk,
     )
-    member = await _connect_registered_member(env, alias="foreign", team_id=team)
+    member = await _connect_registered_member(
+        env, alias="foreign", team_id=team, creator_chain=True
+    )
     agent, workspace = member.id, member.workspace
     response = await _send_member_request(
         env, alias="bob", method="DELETE", path=f"/v1/workspaces/{workspace}"
@@ -116,10 +122,13 @@ async def _redis_without_command(env, command: str):
 
 @pytest.mark.asyncio
 async def test_post_commit_redis_permission_failure_is_retried_against_real_service(
-    privacy_app, monkeypatch
+    legacy_privacy_app, monkeypatch
 ):
-    env = privacy_app
+    # Alice's workspace is a raw, never-seen reservation; only bob, who makes
+    # the requests, is admitted.
+    env = legacy_privacy_app
     alice, bob = env.actors["alice"], env.actors["bob"]
+    await admit_fixture_member(env, bob, team_id=TEAM)
     reservation = await env.db.fetch_one(
         "SELECT created_at, last_seen_at FROM {{tables.workspaces}} WHERE workspace_id=$1",
         alice.workspace,
@@ -202,7 +211,7 @@ async def test_own_delete_retry_after_a_lost_response_returns_the_committed_resu
     the same certificate reaches the route's idempotent branch and gets the
     committed result, instead of the member check's 403."""
     env = privacy_app
-    member = await _connect_registered_member(env, alias="retiree")
+    member = await _connect_registered_member(env, alias="retiree", creator_chain=True)
     path = f"/v1/workspaces/{member.workspace}"
     committed = await _send_member_request(
         env, alias="retiree", method="DELETE", path=path
@@ -227,9 +236,11 @@ async def test_own_delete_retry_admits_nothing_else(privacy_app):
     each still get 403, a revoked certificate is still refused by the verifier,
     and nothing changes."""
     env = privacy_app
-    retiree = await _connect_registered_member(env, alias="retiree")
-    other = await _connect_registered_member(env, alias="other-retiree")
-    live = await _connect_registered_member(env, alias="still-live")
+    retiree = await _connect_registered_member(env, alias="retiree", creator_chain=True)
+    other = await _connect_registered_member(
+        env, alias="other-retiree", creator_chain=True
+    )
+    live = await _connect_registered_member(env, alias="still-live", creator_chain=True)
     for member in (retiree, other):
         response = await _send_member_request(
             env,
@@ -288,9 +299,11 @@ async def test_own_delete_retry_is_admitted_at_the_standing_cutover(
     from aweb.standing_admission import StandingFeeds
 
     env = privacy_app
-    retiree = await _connect_registered_member(env, alias="retiree")
-    neighbor = await _connect_registered_member(env, alias="neighbor")
-    live = await _connect_registered_member(env, alias="still-live")
+    retiree = await _connect_registered_member(env, alias="retiree", creator_chain=True)
+    neighbor = await _connect_registered_member(
+        env, alias="neighbor", creator_chain=True
+    )
+    live = await _connect_registered_member(env, alias="still-live", creator_chain=True)
     committed = {}
     for member in (retiree, neighbor):
         response = await _send_member_request(

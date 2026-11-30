@@ -18,6 +18,7 @@ from messaging_actor_support import (
 )
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
 from test_federation_activation_delivery import _envelope
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -39,13 +40,20 @@ async def test_inbound_policy_uses_all_current_active_memberships(
     await register_messaging_team(env, team_id=shared_team)
     recipients = [
         await admit_messaging_actor(
-            env, alias="bob", team_id=team, signing_key=env.actors["bob"].sk
+            env,
+            alias="bob",
+            team_id=team,
+            signing_key=env.actors["bob"].sk,
+            kind=IdentityKind.AGENT,
         )
         for team in (TEAM, shared_team)
     ]
     await set_messaging_inbound_mode(env, recipients[0], "team_and_contacts")
     sender = await admit_messaging_actor(
-        env, alias="policy-sender", team_id=shared_team
+        env,
+        alias="policy-sender",
+        team_id=shared_team,
+        kind=IdentityKind.AGENT,
     )
     if not active_sender:
         await archive_messaging_actor(
@@ -108,8 +116,12 @@ async def test_federation_shared_team_membership_stays_locked_until_delivery_com
     env = privacy_app
     manager = env.db
     registry_client = application_registry_client(env.app.state)
-    sender = await admit_messaging_actor(env, alias="policy-sender", team_id=TEAM)
-    bob = await admit_messaging_actor(env, alias="policy-recipient", team_id=TEAM)
+    sender = await admit_messaging_actor(
+        env, alias="policy-sender", team_id=TEAM, kind=IdentityKind.AGENT
+    )
+    bob = await admit_messaging_actor(
+        env, alias="policy-recipient", team_id=TEAM, kind=IdentityKind.AGENT
+    )
     await set_messaging_inbound_mode(env, bob, "team_and_contacts")
     recipient = await manager.fetch_one(
         "SELECT * FROM {{tables.agents}} WHERE agent_id=$1", UUID(bob.agent_id)

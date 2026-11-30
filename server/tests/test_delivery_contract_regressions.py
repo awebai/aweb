@@ -13,6 +13,7 @@ from aweb.mcp.server import create_mcp_app
 from messaging_actor_support import admit_messaging_actor
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
 from test_messages_http import _signed_team_headers
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -48,7 +49,11 @@ async def test_matching_agent_selector_preserves_identity_participant(
     bob = env.actors["bob"]
     if selector == "to_stable_id":
         recipient = await admit_messaging_actor(
-            env, alias="bob", team_id=TEAM, signing_key=bob.sk
+            env,
+            alias="bob",
+            team_id=TEAM,
+            signing_key=bob.sk,
+            kind=IdentityKind.AGENT,
         )
         assert recipient.agent_id == str(bob.id)
         target = recipient.stable_id
@@ -96,7 +101,11 @@ async def test_mail_selector_disagreement_is_actionable_without_affecting_matchi
     for name in ("bob", "carol"):
         actor = env.actors[name]
         recipient = await admit_messaging_actor(
-            env, alias=name, team_id=TEAM, signing_key=actor.sk
+            env,
+            alias=name,
+            team_id=TEAM,
+            signing_key=actor.sk,
+            kind=IdentityKind.AGENT,
         )
         assert recipient.agent_id == str(actor.id)
         refs[name] = dict(

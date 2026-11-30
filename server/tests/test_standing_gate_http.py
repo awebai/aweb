@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
+from messaging_actor_support import carried_chain_header
 from test_dashboard_privacy import TEAM, privacy_app, registered_privacy_app  # noqa: F401
 from test_member_standing import Registry
 from test_request_auth_v2_http import v2_headers
@@ -120,6 +121,9 @@ async def _replace_and_reconnect(env, alias="alice"):
         content=b"{}",
         headers={
             **_signed_team_headers(actor.sk, actor.did, TEAM, header, b"{}"),
+            # The fixture member is a local key: its root-issued agent chain
+            # admits the replacement certificate.
+            "X-AWID-ID-Chain": await carried_chain_header(env, actor.did),
             "Content-Type": "application/json",
         },
     )

@@ -13,6 +13,7 @@ from aweb.grant_liveness import valid_grant_liveness_by_workspace
 from aweb.identity_grant_status import GrantValidityState, grant_validity
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app as privacy_app
+from test_dashboard_privacy import legacy_privacy_app as legacy_privacy_app
 from test_identity_grants import _grant_headers, _session_keypair
 from test_member_team_key import _certificate, _change_key, _connect, _new_member, _row
 from test_messages_http import _signed_team_headers
@@ -69,7 +70,9 @@ async def test_grant_liveness_and_request_auth_share_current_issuer_eligibility(
             identity_scope="local",
             certificate=certificate,
         )
-    assert (await _connect(env, member, certificate)).status_code == 200
+    assert (
+        await _connect(env, member, certificate, creator_chain=True)
+    ).status_code == 200
     signing_key, did_key = _session_keypair()
     body = json.dumps(
         {
@@ -123,6 +126,7 @@ async def test_grant_liveness_and_request_auth_share_current_issuer_eligibility(
             env,
             member,
             _certificate(next_sk, next_did, member, "presence-after"),
+            creator_chain=True,
         )
         assert reconnected.status_code == 200, reconnected.text
     refused = await env.client.get(

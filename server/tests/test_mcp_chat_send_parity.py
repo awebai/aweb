@@ -49,7 +49,9 @@ async def chat_server(shared_test_pool, monkeypatch):
 
     monkeypatch.setenv("AWEB_TRUST_PROXY_HEADERS", "1")
     monkeypatch.setenv("AWEB_INTERNAL_AUTH_SECRET", INTERNAL_SECRET)
-    async with privacy_stack(shared_test_pool, monkeypatch) as stack:
+    async with privacy_stack(
+        shared_test_pool, monkeypatch, admit_members=True
+    ) as stack:
         await register_messaging_team(stack, team_id=TEAM)
         keys, agents, custody, actor_records, dids = {}, {}, {}, {}, {}
         for alias in ("pilot", "bob"):

@@ -79,7 +79,7 @@ theorem invitation_reaches_an_assigned_team :
   let assign : Assignment := fun _ act => if act = .release then .named 1 else .admin
   let c : Cert := ⟨0, 1, .agent, .root⟩
   let i : Invite := ⟨5, 0, .named 1⟩
-  let s : State := ⟨[0], [c], [], [], [], [], [.root 0], [], [i], []⟩
+  let s : State := ⟨[0], [c], [], [], [], [], [.root 0], [], [i], [], [], .creatorChain, 0⟩
   let s1 : State :=
     { s with members := ⟨i.org, i.team, 1⟩ :: s.members,
              invites := s.invites.filter (fun x => decide (x ≠ i)) }
@@ -119,7 +119,7 @@ theorem invitation_then_own_request_makes_an_admin (assign : Assignment) (o n : 
       Step (teamRule assign) s1 (.id 1) s2 ∧ Admin s2 o 1 := by
   let c : Cert := ⟨o, 1, .agent, .root⟩
   let i : Invite := ⟨5, o, .named n⟩
-  let e : State := ⟨[], [], [], [], [], [], [], [], [], []⟩
+  let e : State := ⟨[], [], [], [], [], [], [], [], [], [], [], .creatorChain, 0⟩
   let r1s : State := { e with orgs := [o] }
   let r2s : State := { r1s with certs := [c] }
   let r3s : State := { r2s with invites := [i] }
@@ -130,7 +130,7 @@ theorem invitation_then_own_request_makes_an_admin (assign : Assignment) (o n : 
   let ma : Membership := ⟨o, .admin, 1⟩
   let s2 : State := { s1 with members := ma :: s1.members }
   have r1 : Reachable (teamRule assign) r1s :=
-    .step (.start []) (Step.createOrg (o := o) (by simp))
+    .step (.start [] .creatorChain 0) (Step.createOrg (o := o) (by simp))
   have r2 : Reachable (teamRule assign) r2s :=
     .step r1 (Step.registerByRoot (c := c) (who := .controller (.root o)) (approvals := [])
       rfl (by simp [r1s, c]) (by intro d hd; simp [r1s, e] at hd) (.inl ⟨by simp [r1s, e], rfl⟩))
@@ -182,7 +182,7 @@ theorem outsider_becomes_admin_in_three_acts (assign : Assignment) (o n : Nat)
   let c : Cert := ⟨o, 1, .agent, .root⟩
   let c7 : Cert := ⟨o, 7, .agent, .member 1⟩
   let i : Invite := ⟨5, o, .named n⟩
-  let e : State := ⟨[], [], [], [], [], [], [], [], [], []⟩
+  let e : State := ⟨[], [], [], [], [], [], [], [], [], [], [], .creatorChain, 0⟩
   let r1s : State := { e with orgs := [o] }
   let r2s : State := { r1s with certs := [c] }
   let r3s : State := { r2s with invites := [i] }
@@ -194,7 +194,7 @@ theorem outsider_becomes_admin_in_three_acts (assign : Assignment) (o n : Nat)
   let ma : Membership := ⟨o, .admin, 7⟩
   let s3 : State := { s2 with members := ma :: s2.members }
   have r1 : Reachable (teamRule assign) r1s :=
-    .step (.start []) (Step.createOrg (o := o) (by simp))
+    .step (.start [] .creatorChain 0) (Step.createOrg (o := o) (by simp))
   have r2 : Reachable (teamRule assign) r2s :=
     .step r1 (Step.registerByRoot (c := c) (who := .controller (.root o)) (approvals := [])
       rfl (by simp [r1s, c]) (by intro d hd; simp [r1s, e] at hd) (.inl ⟨by simp [r1s, e], rfl⟩))
@@ -261,7 +261,7 @@ theorem no_release_premises_as_built {s : State} {key : OrgKey} {who : Party} :
 theorem no_teamRule_is_builtRule (assign : Assignment) : teamRule assign ≠ builtRule := by
   intro h
   let c : Cert := ⟨0, 1, .person, .root⟩
-  let s : State := ⟨[0], [c], [], [], [⟨0, assign 0 .release, 1⟩], [], [], [], [], []⟩
+  let s : State := ⟨[0], [c], [], [], [⟨0, assign 0 .release, 1⟩], [], [], [], [], [], [], .creatorChain, 0⟩
   have hv : Valid s 0 1 .person := .person (.byRoot (c := c) (by simp [s]) rfl rfl rfl rfl) (by simp [s])
   have ht : teamRule assign s 0 .release 1 := ⟨by simp [s], .person, hv⟩
   rw [h] at ht

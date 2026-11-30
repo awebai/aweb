@@ -14,6 +14,7 @@ from messaging_actor_support import (
 )
 from test_certificate_preferred_identity_http import mount_policy
 from test_dashboard_privacy import TEAM, privacy_app
+from awid.identity_observation import IdentityKind
 
 
 __all__ = ["privacy_app"]
@@ -29,10 +30,14 @@ async def test_reconnected_member_is_admitted_beside_its_archived_row(
     env = privacy_app
     registry = application_registry_client(env.app.state)
     archived = await admit_messaging_actor(
-        env, alias="returning", team_id=TEAM, address="returning.test/returning"
+        env,
+        alias="returning",
+        team_id=TEAM,
+        address="returning.test/returning",
+        kind=IdentityKind.AGENT,
     )
     receiver = await admit_messaging_actor(
-        env, alias="receiver", team_id=TEAM, local=True
+        env, alias="receiver", team_id=TEAM, local=True, kind=IdentityKind.AGENT
     )
     await archive_messaging_actor(
         env.db,

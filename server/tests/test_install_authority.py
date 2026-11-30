@@ -22,6 +22,7 @@ from aweb.install_authority import (
 from aweb.internal_auth import build_internal_auth_header_value
 from aweb.team_auth_deps import TeamIdentity
 from fastapi import FastAPI, HTTPException, Request
+from messaging_actor_support import verified_member_chain
 
 TEAM = "generation:local"
 ACTOR = str(uuid4())
@@ -120,6 +121,9 @@ async def _admit_actor(stack, *, team_id=TEAM):
     await connect_agent(
         db=stack.aweb_db,
         generation=generation,
+        member_chain=verified_member_chain(
+            {"did_key": did_key_from_signing_key(member)}
+        ),
         planned_ids=PlannedIdentityIds(agent_id=UUID(ACTOR), workspace_id=uuid4()),
         hostname="",
         workspace_path="",

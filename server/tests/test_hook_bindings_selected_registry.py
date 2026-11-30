@@ -41,7 +41,10 @@ async def admitted_world(shared_test_pool, monkeypatch, tmp_path_factory):
         tmp_path_factory.mktemp("hook-root-tls"), ["hook-root.test"], [host]
     )
     async with privacy_stack(
-        shared_test_pool, monkeypatch, tls=(host, certificates)
+        shared_test_pool,
+        monkeypatch,
+        tls=(host, certificates),
+        admit_members=True,
     ) as env:
         actor = env.actors["alice"]
         certificate = decode_team_certificate(actor.certificate)

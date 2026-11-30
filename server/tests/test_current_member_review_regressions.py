@@ -18,6 +18,7 @@ from aweb.member_team_key import CurrentMembershipRequired
 from aweb.messaging.sender_membership import sender_memberships
 from aweb.team_auth_deps import resolve_team_identity, verify_request_certificate
 from chat_pair_support import route_pair as route_pair
+from messaging_actor_support import carried_chain_header
 from test_current_member_selector_surfaces import (
     _admit,
     _http,
@@ -25,10 +26,12 @@ from test_current_member_selector_surfaces import (
 )
 from test_dashboard_privacy import TEAM, _next_event
 from test_dashboard_privacy import privacy_app as privacy_app
+from test_dashboard_privacy import legacy_privacy_app as legacy_privacy_app
 from test_member_team_key import _change_key
 from test_messages_http import _signed_identity_headers, _signed_team_headers
 from test_service_registration_team_key import SERVICE, _register
 from test_team_key_pinning import pinning as pinning
+from awid.identity_observation import IdentityKind
 
 __all__ = ["pinning", "route_pair"]
 
@@ -210,6 +213,7 @@ async def test_delivery_membership_batches_preserve_distinct_team_authority(
             **other.headers(
                 aud=env.app.state.public_origin, method="POST", path=path, body=body
             ),
+            "X-AWID-ID-Chain": await carried_chain_header(env, other.did_key),
             "Content-Type": "application/json",
         },
     )
@@ -660,6 +664,7 @@ async def test_local_key_recipient_uses_the_authenticated_senders_team(pinning, 
         team_id=other_team,
         signing_key=recipient.sk,
         local=True,
+        kind=IdentityKind.AGENT,
     )
     assert other.did_key == recipient.did and other.agent_id != str(recipient.id)
     # Without any team selection the identity remains ambiguous.
@@ -713,6 +718,7 @@ async def test_actor_lookup_cannot_use_a_current_row_in_a_different_team(pinning
         team_id=other_team,
         signing_key=actor.sk,
         local=True,
+        kind=IdentityKind.AGENT,
     )
     eligible = await resolve_actor_agent(
         env.infra, [identity.did_key], team_id=identity.team_id
@@ -746,6 +752,7 @@ async def test_federation_participant_conflict_uses_the_federation_refusal_owner
         alias="alternate",
         team_id=target.actor.team_id,
         address=target.actor.address.rsplit("/", 1)[0] + "/alternate",
+        kind=IdentityKind.AGENT,
     )
 
     def payload(recipient, *, conversation_id=None):
@@ -837,6 +844,7 @@ async def test_mcp_recipient_binding_mismatch_describes_the_recipient(
         alias="movedalice",
         team_id=bob.team_id,
         existing_identity=replace(alice, address=""),
+        kind=IdentityKind.AGENT,
     )
     monkeypatch.setattr(
         target.server.app.state,
@@ -912,6 +920,7 @@ async def test_a_verified_global_key_is_not_scoped_to_the_senders_team(
         alias="globalkeytarget",
         team_id=other_team,
         address="example.test/globalkeytarget",
+        kind=IdentityKind.AGENT,
     )
     await set_messaging_inbound_mode(env, target, mode="open")
     if kind == "mail":

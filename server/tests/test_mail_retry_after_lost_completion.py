@@ -18,6 +18,7 @@ from awid.signing import canonical_json_bytes, sign_message
 from messaging_actor_support import admit_messaging_actor, set_messaging_inbound_mode
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
 from test_messages_http import _signed_team_headers
+from awid.identity_observation import IdentityKind
 
 __all__ = ["privacy_app"]
 
@@ -186,7 +187,12 @@ async def test_exact_mail_retry_after_completion_fault_crosses_attestation_windo
     env = privacy_app
     bob = env.actors["bob"]
     recipient = await admit_messaging_actor(
-        env, alias="bob", team_id=TEAM, signing_key=bob.sk, address="example.test/bob"
+        env,
+        alias="bob",
+        team_id=TEAM,
+        signing_key=bob.sk,
+        address="example.test/bob",
+        kind=IdentityKind.AGENT,
     )
     stable_id = recipient.stable_id
     opening = signed_mail(

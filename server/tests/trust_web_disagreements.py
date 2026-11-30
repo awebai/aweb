@@ -13,20 +13,32 @@ from __future__ import annotations
 
 import pytest
 
-from trust_web_cases import CORPUS, DISAGREEMENTS, compare, load_corpus, run_case
+from trust_web_cases import (
+    CORPUS,
+    DISAGREEMENTS,
+    V1_CORPUS,
+    V1_DISAGREEMENTS,
+    compare,
+    load_corpus,
+    run_case,
+)
 from trust_web_cases import stack_factory as stack_factory
 
 __all__ = ["stack_factory"]
 
-CASES = {case.id: case for case in load_corpus(CORPUS)}
-CASE_IDS = sorted(DISAGREEMENTS)
+FILED = {**DISAGREEMENTS, **V1_DISAGREEMENTS}
+CASES = {
+    **{case.id: case for case in load_corpus(V1_CORPUS) if case.id in V1_DISAGREEMENTS},
+    **{case.id: case for case in load_corpus(CORPUS) if case.id in DISAGREEMENTS},
+}
+CASE_IDS = sorted(FILED)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case_id", CASE_IDS)
 async def test_disagreement(stack_factory, case_id):
     case = CASES[case_id]
-    async with stack_factory() as stack:
+    async with stack_factory(case.admission) as stack:
         run = await run_case(stack, case)
     mismatches = compare(case, run)
     expected = case.result if case.premise is None else f"refused ({case.premise})"
@@ -34,7 +46,7 @@ async def test_disagreement(stack_factory, case_id):
         "allowed" if run.refusal is None else f"refused with {run.refusal.describe()}"
     )
     report = [
-        f"{case_id} (filed as {DISAGREEMENTS[case_id]})",
+        f"{case_id} (filed as {FILED[case_id]})",
         f"  expected: {expected}",
         f"  observed: {observed}",
         *(f"  {mismatch}" for mismatch in mismatches),

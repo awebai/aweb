@@ -37,7 +37,14 @@ from awid_service.db import AwidDatabaseInfra
 from awid_service.main import create_app as create_registry_app
 from awid_service.testing import Registry, ServiceTransport
 from dashboard_test_support import _JWT_SECRET, _make_jwt
-from messaging_actor_support import privacy_actor, register_messaging_actors
+from messaging_actor_support import (
+    admit_fixture_member,
+    privacy_actor,
+    root_namespace,
+    register_creator_chain,
+    register_messaging_actors,
+)
+from nacl.signing import SigningKey
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
@@ -45,6 +52,7 @@ from test_messages_http import (
     _signed_identity_headers,
     _signed_team_headers,
 )
+from awid.identity_observation import IdentityKind
 from member_rows import member_name_prefix
 
 # Avoid channel/key collisions when sharing the gate Redis with other runs.
@@ -58,11 +66,21 @@ _TEAM_SIGNING_KEY, _, _TEAM_DID_KEY = _make_keypair()
 
 @pytest_asyncio.fixture
 async def privacy_app(shared_test_pool, monkeypatch, request):
+    """Ordinary members, admitted through real connect with their chains."""
     async with privacy_stack(
         shared_test_pool,
         monkeypatch,
+        admit_members=True,
         proxy_verification=getattr(request, "param", None),
     ) as env:
+        yield env
+
+
+@pytest_asyncio.fixture
+async def legacy_privacy_app(shared_test_pool, monkeypatch):
+    """Member rows with no certificate on file, for tests that own the first
+    acceptance: initial admission, certificate absence or pinning."""
+    async with privacy_stack(shared_test_pool, monkeypatch, admit_members=False) as env:
         yield env
 
 
@@ -74,15 +92,22 @@ async def cloned_privacy_app(privacy_database_template, monkeypatch, request):
             monkeypatch,
             proxy_verification=getattr(request, "param", None),
             run_migrations=False,
+            admit_members=True,
         ) as env:
             yield env
 
 
 @pytest_asyncio.fixture
 async def registered_privacy_app(shared_test_pool, monkeypatch):
-    async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
+    async with privacy_stack(
+        shared_test_pool, monkeypatch, aliases=(), admit_members=False
+    ) as env:
         actors = await register_messaging_actors(
-            env, team_id=TEAM, aliases=("alice", "bob", "carol"), local=True
+            env,
+            team_id=TEAM,
+            aliases=("alice", "bob", "carol"),
+            local=True,
+            kind=IdentityKind.AGENT,
         )
         env.actors.update(
             {alias: privacy_actor(actor) for alias, actor in actors.items()}
@@ -104,9 +129,15 @@ async def privacy_stack(
     workspace_counts=None,
     registry_rate_limiter=None,
     run_migrations=True,
+    member_admission=None,
+    admit_members: bool,
 ):
     """The real apps behind one HTTP server; tls is (host, Certificates covering
-    host) to serve over TLS, so the server's public origin is https."""
+    host) to serve over TLS, so the server's public origin is https.
+
+    admit_members admits each seeded member through real /v1/connect under its
+    own certificate, carrying a root-issued chain from the stack's one
+    root-controlled namespace; False leaves the rows with no certificate on file."""
     monkeypatch.setenv("AWID_DATABASE_URL", "postgresql://unused/test")
     service_token = "privacy-tests-disposable-service-token"
     monkeypatch.setenv("AWID_SERVICE_TOKEN", service_token)
@@ -153,6 +184,7 @@ async def privacy_stack(
                 host_runs_outbox_recovery=outbox_recovery
                 is OutboxRecoveryOwnership.HOST,
                 proxy_verification=proxy_verification,
+                member_admission=member_admission,
             )
             # Externally provisioned resources, exactly as an embedding host
             # supplies them; lifecycle startup would create different ones.
@@ -266,7 +298,7 @@ async def privacy_stack(
                     if certificates
                     else True,
                 ) as client:
-                    yield SimpleNamespace(
+                    env = SimpleNamespace(
                         client=client,
                         db=manager,
                         redis=redis,
@@ -281,7 +313,13 @@ async def privacy_stack(
                         namespace_did=did_key_from_signing_key(namespace_key),
                         team_sk=team_sk,
                         team_did=team_did,
+                        chain_namespace=None,
                     )
+                    if admit_members and actors:
+                        env.chain_namespace = await root_namespace(env)
+                        for actor in actors.values():
+                            await admit_fixture_member(env, actor, team_id=TEAM)
+                    yield env
             finally:
                 server.should_exit = True
                 await asyncio.wait_for(serving, 5)
@@ -601,7 +639,9 @@ async def test_public_usage_requires_token_and_keeps_aggregate(registered_privac
 
 
 @pytest.mark.asyncio
-async def test_agent_roster_masks_keys_bound_to_unverified_stable_identity(privacy_app):
+async def test_agent_roster_masks_keys_bound_to_unverified_stable_identity(
+    registered_privacy_app,
+):
     """An unrelated global row must not invalidate a local caller's roster."""
     from awid.e2ee_keys import (
         build_encryption_key_assertion,
@@ -609,9 +649,15 @@ async def test_agent_roster_masks_keys_bound_to_unverified_stable_identity(priva
     )
     from aweb.e2ee_messages import generate_x25519_keypair
 
-    env = privacy_app
+    env = registered_privacy_app
     bob = env.actors["bob"]
     registered = await env.app.state.awid_registry_client.register_did(bob.did, bob.sk)
+    await register_creator_chain(
+        env,
+        kind=IdentityKind.AGENT,
+        stable_id=registered.did_aw,
+        key=SigningKey(bob.sk),
+    )
     await env.db.execute(
         "UPDATE {{tables.agents}} SET did_aw=$1, identity_scope='global' WHERE agent_id=$2",
         registered.did_aw,

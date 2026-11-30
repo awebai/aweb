@@ -15,6 +15,7 @@ from messaging_actor_support import (
 from test_mcp_chat_send_parity import chat_server as chat_server
 from test_mcp_mail_conversation_parity import mail_server as mail_server
 from test_messages_http import _signed_identity_headers
+from awid.identity_observation import IdentityKind
 
 __all__ = ["chat_server", "mail_server"]
 
@@ -292,6 +293,7 @@ async def test_named_exact_retry_retains_local_party_after_current_key_gains_glo
         team_id=bob.team,
         signing_key=bob.sk,
         address="acme.com/local-bob",
+        kind=IdentityKind.AGENT,
     )
     assert global_bob.did_key == bob.did and global_bob.stable_id.startswith("did:aw:")
     assert (

@@ -9,6 +9,7 @@ registry pin, or a dropped agent-list TCP connection; no decision is replaced.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import socket
@@ -21,22 +22,30 @@ import pytest_asyncio
 import uvicorn
 from aweb_naapp_testing.network import make_certificates
 import yaml
+from awid.did import did_key_from_signing_key
 from awid.identity_observation import IdentityKind
 from awid.team_certificate import decode_team_certificate, issue_team_certificate
 
 from messaging_actor_support import (
     admit_messaging_actor,
+    carried_chain_header,
     privacy_actor,
     register_messaging_team,
 )
 from tests.test_addressless_sender_cli import _registry_http
 from tests.test_dashboard_privacy import TEAM, privacy_stack
-from tests.test_messages_http import _make_keypair, _signed_identity_headers
+from tests.test_messages_http import (
+    _make_keypair,
+    _signed_identity_headers,
+    _signed_team_headers,
+)
 
 
 @pytest_asyncio.fixture
 async def alias_world(shared_test_pool, monkeypatch):
-    async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
+    async with privacy_stack(
+        shared_test_pool, monkeypatch, aliases=(), admit_members=False
+    ) as env:
         yield env
 
 
@@ -181,6 +190,27 @@ async def run_aw(binary, cwd, env, *args):
     return process.returncode, json.loads(out or b"{}"), err.decode()
 
 
+async def admit_cli_member(env, home, team, wire):
+    """Admit the CLI identity's certificate through real connect, carrying a
+    root-issued chain for its key, before released aw (which carries no
+    chain on team requests) uses it. The member's own key, from the identity
+    home aw wrote, signs the request."""
+    pem = (home / "signing.key").read_text().splitlines()
+    seed = base64.b64decode("".join(pem[1:-1]))[:32]
+    did = did_key_from_signing_key(seed)
+    raw = b'{"agent_type": "agent"}'
+    response = await env.client.post(
+        "/v1/connect",
+        content=raw,
+        headers={
+            **_signed_team_headers(seed, did, team, wire, raw),
+            "X-AWID-ID-Chain": await carried_chain_header(env, did),
+            "Content-Type": "application/json",
+        },
+    )
+    assert response.status_code == 200, response.text
+
+
 async def register_sender(env, team, controller, did):
     name, domain = team.split(":", 1)
     certificate, wire = issue_team_certificate(
@@ -202,7 +232,7 @@ async def register_sender(env, team, controller, did):
         identity_scope="local",
         certificate=wire,
     )
-    return certificate
+    return certificate, wire
 
 
 async def memberships(env, tmp_path, registry_url, *, missing):
@@ -228,7 +258,9 @@ async def memberships(env, tmp_path, registry_url, *, missing):
         )
     )
     bob = privacy_actor(
-        await admit_messaging_actor(env, alias="bob", team_id=TEAM, local=True)
+        await admit_messaging_actor(
+            env, alias="bob", team_id=TEAM, local=True, kind=IdentityKind.AGENT
+        )
     )
     carol = privacy_actor(
         await admit_messaging_actor(
@@ -236,6 +268,7 @@ async def memberships(env, tmp_path, registry_url, *, missing):
             alias="reviewer",
             team_id=beta,
             local=True,
+            kind=IdentityKind.AGENT,
         )
     )
     env.actors.update(alice=alice, bob=bob, carol=carol)
@@ -278,7 +311,8 @@ async def memberships(env, tmp_path, registry_url, *, missing):
     # Let the real CLI write every identity, certificate, membership and
     # workspace file. Registry pins belong to teams.yaml, never workspace.yaml.
     for team, key in ((TEAM, env.team_sk), (beta, beta_key)):
-        cert = await register_sender(env, team, key, sender_did)
+        cert, wire = await register_sender(env, team, key, sender_did)
+        await admit_cli_member(env, home, team, wire)
         code, fetched, stderr = await run_aw(
             binary,
             tmp_path,

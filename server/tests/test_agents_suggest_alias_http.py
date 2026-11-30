@@ -25,12 +25,16 @@ from identity_binding_support import register_global_identity
 from test_coordination_state_http import request_as
 from test_dashboard_privacy import TEAM, privacy_stack
 from test_messages_http import _encode_certificate, _make_certificate, _make_keypair
+from awid.identity_observation import IdentityKind
 
 
 @pytest_asyncio.fixture
 async def privacy_app(shared_test_pool, monkeypatch):
     async with privacy_stack(
-        shared_test_pool, monkeypatch, outbox_recovery=OutboxRecoveryOwnership.HOST
+        shared_test_pool,
+        monkeypatch,
+        outbox_recovery=OutboxRecoveryOwnership.HOST,
+        admit_members=True,
     ) as env:
         yield env
 
@@ -49,7 +53,9 @@ async def _only_alice(env):
 
 async def _global_actor(env, alias="alice", *, address=""):
     actor = env.actors[alias]
-    stable = await register_global_identity(env, actor, address)
+    stable = await register_global_identity(
+        env, actor, address, kind=IdentityKind.AGENT
+    )
     actor.certificate = _encode_certificate(
         _make_certificate(
             env.team_sk,

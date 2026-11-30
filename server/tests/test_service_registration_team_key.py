@@ -17,6 +17,7 @@ from awid.registry import CachedRegistryClient
 from awid.signing import canonical_json_bytes, sign_message
 from test_dashboard_privacy import TEAM, TEAM_NAME
 from test_dashboard_privacy import privacy_app as privacy_app
+from test_dashboard_privacy import legacy_privacy_app as legacy_privacy_app
 from test_messages_http import _make_keypair
 from test_team_key_pinning import (  # noqa: F401
     _substitute_registry_team_key,

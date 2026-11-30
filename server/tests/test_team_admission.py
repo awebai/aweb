@@ -6,6 +6,7 @@ import pytest
 from nacl.signing import SigningKey
 
 from awid.did import did_from_public_key
+from messaging_actor_support import verified_member_chain
 
 
 def _key():
@@ -81,6 +82,7 @@ async def test_host_admission_then_native_connect_reuses_team(aweb_cloud_db):
         repo_origin="",
         human_name="",
         agent_type="agent",
+        member_chain=verified_member_chain({"did_key": member_key}),
     )
     connected = await connect_agent(**arguments)
     reconnected = await connect_agent(**arguments)

@@ -115,7 +115,7 @@ async def _local_sender_mail(
         "alice",
         team_id=sender_team,
         local=not human,
-        kind=IdentityKind.HUMAN if human else IdentityKind.UNKNOWN,
+        kind=IdentityKind.HUMAN if human else IdentityKind.AGENT,
         new_identity=cross_team,
     )
     await admit_privacy_actor(
@@ -123,6 +123,7 @@ async def _local_sender_mail(
         "bob",
         address="example.test/bob" if global_resident else "",
         local=not global_resident,
+        kind=IdentityKind.AGENT,
     )
     identities = {}
     for name in ("alice", "bob"):
