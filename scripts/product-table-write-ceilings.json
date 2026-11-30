@@ -302,7 +302,7 @@
     "server/tests/test_workspaces_delete_http.py": 3
   },
   "marked_files": {
-    "awid/tests/test_standing_feed_migration.py": 2,
+    "awid/tests/test_standing_feed_migration.py": 3,
     "key-holder/tests/attestation_inventory_migration.py": 2,
     "naapp/folio/tests/test_present_link_verifier_migration.py": 1,
     "server/tests/test_alias_name_prefix_migration.py": 2,
