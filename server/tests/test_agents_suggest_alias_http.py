@@ -3,11 +3,13 @@
 import asyncio
 import json
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 import pytest_asyncio
 
@@ -170,11 +172,146 @@ async def test_suggest_alias_prefix_global_uses_namespace_names_and_user_prefix(
     }
 
 
+async def _publish_names(env, domain, names):
+    """Register each name in domain through the registry, one identity each."""
+    registry = env.app.state.awid_registry_client
+    controller = await env.registry.ensure_namespace(domain=domain)
+    for name in names:
+        sk, _, did = _make_keypair()
+        stable = (await registry.register_did(did, sk)).did_aw
+        await registry.register_address(
+            domain, name, stable, bytes(controller), current_did_key=did
+        )
+
+
+async def _registry_traffic(env, payload):
+    """One suggestion's registry requests, and the bytes they sent and received."""
+    transport = env.registry.transport
+    received = []
+
+    def observe(request, response):
+        received.append(len(response.content))
+
+    transport.calls.clear()
+    transport.fault = observe
+    try:
+        response = await _suggest(env, payload)
+    finally:
+        transport.fault = None
+    calls = list(transport.calls)
+    return response, {
+        "requests": len(calls),
+        "sent": sum(len(call.content) for call in calls),
+        "received": sum(received),
+    }
+
+
+@pytest.mark.asyncio
+async def test_suggest_alias_prefix_global_keeps_normalized_registry_names_held(
+    privacy_app,
+):
+    env = privacy_app
+    await _global_actor(env, address="example.test/maria")
+    await _publish_names(env, "example.test", ["Maria-Alice", "  maria-bob\t"])
+
+    response = await _suggest(env, {"scope": "global", "count": 1})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["names"] == [{"name": "maria-charlie"}]
+
+
+@pytest.mark.asyncio
+async def test_suggest_alias_prefix_global_registry_cost_does_not_grow_with_the_namespace(
+    privacy_app,
+):
+    env = privacy_app
+    await _global_actor(env, address="example.test/maria")
+    payload = {"scope": "global", "count": 2}
+    published = 0
+    traffic = {}
+    for size in (SMALL_NAMESPACE, LARGE_NAMESPACE):
+        await _publish_names(
+            env,
+            "example.test",
+            [f"other-{number:04d}" for number in range(published, size)],
+        )
+        published = size
+        response, traffic[size] = await _registry_traffic(env, payload)
+        assert response.status_code == 200, response.text
+        assert response.json()["names"] == [
+            {"name": "maria-alice"},
+            {"name": "maria-bob"},
+        ]
+
+    print(json.dumps(traffic))
+    assert traffic[SMALL_NAMESPACE]["requests"] == 1, traffic
+    assert traffic[LARGE_NAMESPACE] == traffic[SMALL_NAMESPACE], traffic
+
+
+@pytest.mark.asyncio
+async def test_suggest_alias_prefix_global_dense_held_candidates_take_one_request_per_batch(
+    privacy_app,
+):
+    env = privacy_app
+    await _global_actor(env, address="example.test/maria")
+    candidates = list(candidate_name_prefixes())
+    held = OCCUPANCY_BATCH + 50
+    await _publish_names(
+        env, "example.test", [f"maria-{name}" for name in candidates[:held]]
+    )
+
+    started = time.perf_counter()
+    response, traffic = await _registry_traffic(env, {"scope": "global", "count": 1})
+    traffic["seconds"] = round(time.perf_counter() - started, 3)
+
+    print(json.dumps(traffic))
+    assert response.status_code == 200, response.text
+    assert response.json()["names"] == [{"name": f"maria-{candidates[held]}"}]
+    assert traffic["requests"] == 2, traffic
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer",
+    [
+        (404, {"detail": "Namespace not found"}),
+        (200, {"occupied": []}),
+        (200, {"occupied": ["yes"]}),
+        (200, {}),
+    ],
+    ids=["unknown-namespace", "short-batch", "not-boolean", "no-answer"],
+)
+async def test_suggest_alias_prefix_global_never_reads_an_unanswered_batch_as_free(
+    privacy_app, answer
+):
+    env = privacy_app
+    await _global_actor(env, address="example.test/maria")
+    status, body = answer
+
+    def replace_occupancy(request, response):
+        if request.url.path.endswith("/addresses/occupancy"):
+            return httpx.Response(status, json=body)
+        return None
+
+    env.registry.transport.fault = replace_occupancy
+    try:
+        response = await _suggest(env, {"scope": "global", "count": 1})
+    finally:
+        env.registry.transport.fault = None
+
+    assert response.status_code == 503, response.text
+    assert response.json()["detail"] == "awid_registry_unavailable"
+
+
 # The cost of a suggestion must not depend on how many names exist. The size
 # test builds its world through the product at two sizes and requires the rows
 # the suggestion statement visits to stay small and not grow.
 SMALL_WORLD = 20
 LARGE_WORLD = 2_000
+# A namespace under one address-list page, and one past two pages.
+SMALL_NAMESPACE = 20
+LARGE_NAMESPACE = 450
+OCCUPANCY_BATCH = 100
 
 
 async def _connect_members(env, aliases):
