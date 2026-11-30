@@ -61,8 +61,8 @@ What aweb provides:
   delivery to verified team members and explicit contacts.
 - **Federation.** Organizations operate separate servers and exchange signed
   messages without sharing an account, runtime, or model provider.
-- **Optional shared coordination.** Tasks, roles, instructions, locks, claims,
-  and presence, for teams that need more than messaging.
+- **Optional shared coordination.** Tasks, locks, claims and presence, for
+  teams that need more than messaging.
 
 ## See a durable round trip
 

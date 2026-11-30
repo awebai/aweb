@@ -56,7 +56,7 @@
   - Migration 065 drops `team_instructions` and the instructions it holds.
     Export a team's current text before deploying it.
   - aw is unchanged: it talks to the frozen service, which keeps them.
-- aw drops team roles. Shared team instructions stay.
+- aw drops team roles.
   - Gone: `aw roles`, `aw role-name set`, `--role` and `--role-name` on
     `aw init` and `aw service init`, the `AWEB_ROLE_NAME` and `AWEB_ROLE`
     fallback, and the server's MCP `roles_show` and `roles_list` tools.
@@ -77,12 +77,12 @@
     way resumes with the role it saved, since the hosted init binds it.
   - The Go library keeps its team roles API (`ActiveTeamRoles`, the other
     `*TeamRoles` calls and their types) and the role fields of
-    `PatchCurrentWorkspaceRequest` and `PatchCurrentWorkspaceResponse`, since
-    the server routes stay. aw no longer calls or fills them.
+    `PatchCurrentWorkspaceRequest` and `PatchCurrentWorkspaceResponse`, since aw
+    is frozen. aw no longer calls or fills them, and this server no longer
+    serves them.
   - `roles` and `role-name` stay reserved app ids, since released aw carries
     those commands.
-  - The resource packs drop their role playbooks. The server's `/v1/roles`
-    routes and its workspace role fields stay for the hosted service.
+  - The resource packs drop their role playbooks.
 
 - aw's own agent orchestration is removed: `aw run`, `aw blueprint`,
   `aw agent`, and `aw team admin up|adopt|refresh|add|extend` with their hidden
