@@ -278,6 +278,11 @@ func hasValidMarker(root string) bool {
 	return m.Type == markerType && m.Version == markerVersion
 }
 
+// ReadRecord is readRecord, for a record a command keeps in the home itself.
+func ReadRecord(path string, limit int64) ([]byte, error) {
+	return readRecord(path, limit)
+}
+
 // readRecord reads a home record only as a regular file that is not a link,
 // and checks that the file it opened is the one it inspected. A special file
 // is never opened, so a FIFO cannot block the read. A record larger than limit

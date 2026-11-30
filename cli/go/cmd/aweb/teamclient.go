@@ -84,7 +84,7 @@ func signedTeamClient(ctx context.Context, home standinghome.Home, team string, 
 		}
 	}
 	// The one network check before the client is returned.
-	if err := recheckUnconfirmedTeamKey(ctx, home, &membership, service.Registry, cert); err != nil {
+	if err := recheckTeamKey(ctx, home, &membership, service.Registry, cert); err != nil {
 		return nil, standinghome.SignedService{}, err
 	}
 
@@ -155,6 +155,10 @@ func pinnedRegistryResolver(c *aweb.Client, registryURL, address string) (*awid.
 	}
 	return resolver, nil
 }
+
+// recheckTeamKey is the client's one network check; a variable so a test can
+// count it.
+var recheckTeamKey = recheckUnconfirmedTeamKey
 
 // recheckUnconfirmedTeamKey is aw's (cli/go/cmd/aw/team_key_confirmation.go):
 // a membership whose team key is not yet confirmed for this certificate's key

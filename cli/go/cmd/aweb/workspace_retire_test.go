@@ -423,3 +423,188 @@ func TestWorkspaceRetireThroughTheBinary(t *testing.T) {
 		t.Fatalf("delete without --retire-member exited 0: %s", plain.stdout)
 	}
 }
+
+// unconfirmedTeamKey marks the seat's membership's team key evidence
+// unconfirmed, so building its team client would read the registry and
+// record evidence in teams.yaml; it returns a counter of those rechecks.
+func unconfirmedTeamKey(t *testing.T, home string, cert *awid.TeamCertificate) *atomic.Int32 {
+	t.Helper()
+	state, err := awconfig.LoadTeamStateFromIdentityHome(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Memberships[0].TeamKey = &awid.TeamKeyEvidence{DIDKey: cert.TeamDIDKey, State: awid.TeamKeyUnconfirmed}
+	if err := awconfig.SaveTeamStateToIdentityHome(home, state); err != nil {
+		t.Fatal(err)
+	}
+	var rechecks atomic.Int32
+	recheckTeamKey = func(ctx context.Context, home standinghome.Home, membership *awconfig.TeamMembership, registryURL string, cert *awid.TeamCertificate) error {
+		rechecks.Add(1)
+		return recheckUnconfirmedTeamKey(ctx, home, membership, registryURL, cert)
+	}
+	t.Cleanup(func() { recheckTeamKey = recheckUnconfirmedTeamKey })
+	return &rechecks
+}
+
+// The namespace pin and the receipt are checked before the client reads the
+// registry or records key evidence: a crossed pin, fresh or on resume, and a
+// crossed receipt are refused with no reconfirmation and no home write, and
+// a resume after the confirmed cleanup goes straight to controller work.
+func TestWorkspaceRetireChecksBeforeTheClientReconfirms(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	world := newServiceTeam(t, ctx)
+	crossedPin := otherRegistryRecord{world.stack.TXTResolver(), world.domain}
+
+	home, cert, workspaceID := retireSeat(t, ctx, world, "fresh")
+	rechecks := unconfirmedTeamKey(t, home, cert)
+	before := homeFiles(t, home)
+	if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, crossedPin); refusalCode(err) != "certificate_binding_unavailable" {
+		t.Fatalf("fresh retirement under a crossed pin: %v", err)
+	}
+	wantUnchanged(t, home, before)
+	if got := rechecks.Load(); got != 0 {
+		t.Fatalf("%d team key rechecks before the crossed pin was refused", got)
+	}
+
+	home, cert, workspaceID = retireSeat(t, ctx, world, "resumed")
+	afterRetireCleanup = func() { _ = os.RemoveAll(filepath.Join(home, "team-keys")) }
+	if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver()); retainedExit(err) != 1 {
+		t.Fatalf("retire to a pending receipt: %v", err)
+	}
+	afterRetireCleanup = nil
+	rechecks = unconfirmedTeamKey(t, home, cert)
+	before = homeFiles(t, home)
+	if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, crossedPin); refusalCode(err) != "certificate_binding_unavailable" {
+		t.Fatalf("resume under a crossed pin: %v", err)
+	}
+	wantUnchanged(t, home, before)
+
+	receiptPath := filepath.Join(home, "retirements", strings.ToLower(workspaceID)+".json")
+	data, err := os.ReadFile(receiptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crossed := strings.Replace(string(data), `"version":1`, `"version":7`, 1)
+	if err := os.WriteFile(receiptPath, []byte(crossed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before = homeFiles(t, home)
+	if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver()); refusalCode(err) != "retirement_receipt_unavailable" {
+		t.Fatalf("resume of a crossed receipt: %v", err)
+	}
+	wantUnchanged(t, home, before)
+	if err := os.WriteFile(receiptPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// After the confirmed cleanup only controller work remains: the key
+	// holder's revocation confirms with no team client built.
+	if err := world.registry.RevokeCertificate(ctx, world.stack.RegistryURL, world.domain, world.team, cert.CertificateID, world.teamKey); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver()); err != nil || out.Release.Outcome != "confirmed" {
+		t.Fatalf("resume after the key holder revoked: %+v, %v", out, err)
+	}
+	if got := rechecks.Load(); got != 0 {
+		t.Fatalf("%d team key rechecks across refused resumes and a controller-only resume", got)
+	}
+}
+
+// The receipt and its lock are read as the home's records are: a linked
+// receipt, a linked lock and an oversized receipt are refused, and the home
+// is left as it was.
+func TestWorkspaceRetireReadsTheReceiptAsARecord(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	world := newServiceTeam(t, ctx)
+	pending := func(t *testing.T, alias string) (string, *awid.TeamCertificate, string, string) {
+		home, cert, workspaceID := retireSeat(t, ctx, world, alias)
+		afterRetireCleanup = func() { _ = os.RemoveAll(filepath.Join(home, "team-keys")) }
+		defer func() { afterRetireCleanup = nil }()
+		if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver()); retainedExit(err) != 1 {
+			t.Fatalf("retire to a pending receipt: %v", err)
+		}
+		return home, cert, workspaceID, filepath.Join(home, "retirements", strings.ToLower(workspaceID)+".json")
+	}
+	refusedResume := func(t *testing.T, home string, cert *awid.TeamCertificate, workspaceID string) {
+		t.Helper()
+		before := homeFiles(t, home)
+		if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver()); refusalCode(err) != "retirement_receipt_unavailable" {
+			t.Fatalf("resume: %v, want retirement_receipt_unavailable", err)
+		}
+		wantUnchanged(t, home, before)
+	}
+	t.Run("a linked receipt", func(t *testing.T) {
+		home, cert, workspaceID, receipt := pending(t, "linkedreceipt")
+		moved := filepath.Join(canonicalDir(t), "receipt.json")
+		if err := os.Rename(receipt, moved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(moved, receipt); err != nil {
+			t.Fatal(err)
+		}
+		refusedResume(t, home, cert, workspaceID)
+	})
+	t.Run("a linked lock", func(t *testing.T) {
+		home, cert, workspaceID, receipt := pending(t, "linkedlock")
+		if err := os.Remove(receipt + ".lock"); err != nil {
+			t.Fatal(err)
+		}
+		elsewhere := filepath.Join(canonicalDir(t), "elsewhere.lock")
+		if err := os.WriteFile(elsewhere, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(elsewhere, receipt+".lock"); err != nil {
+			t.Fatal(err)
+		}
+		refusedResume(t, home, cert, workspaceID)
+	})
+	t.Run("an oversized receipt", func(t *testing.T) {
+		home, cert, workspaceID, receipt := pending(t, "oversized")
+		// A valid receipt followed by a mebibyte of space still decodes; only
+		// the bound refuses it.
+		data, err := os.ReadFile(receipt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(receipt, append(data, []byte(strings.Repeat(" ", 1<<20))...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		refusedResume(t, home, cert, workspaceID)
+	})
+}
+
+// The answer echoes this invocation's own target, as given, and the retry
+// instruction quotes each argument as a shell reads it.
+func TestWorkspaceRetireEchoesItsInvocation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	world := newServiceTeam(t, ctx)
+	home, cert, workspaceID := retireSeat(t, ctx, world, "echo")
+
+	padded := " " + workspaceID
+	_, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), padded, cert.CertificateID, world.stack.TXTResolver())
+	var typed *refusal
+	if !errors.As(err, &typed) || typed.code != "not_own_workspace" || typed.release.Target.WorkspaceID != padded {
+		t.Fatalf("a padded target: %#v", err)
+	}
+
+	afterRetireCleanup = func() { _ = os.RemoveAll(filepath.Join(home, "team-keys")) }
+	if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver()); retainedExit(err) != 1 {
+		t.Fatalf("retire to a pending receipt: %v", err)
+	}
+	afterRetireCleanup = nil
+	upper := strings.ToUpper(workspaceID)
+	out, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), upper, cert.CertificateID, world.stack.TXTResolver())
+	if retainedExit(err) != 1 || out.WorkspaceID != upper || out.Release.Target.WorkspaceID != upper {
+		t.Fatalf("a case-variant resume: %+v, %v; want this invocation's target %s", out, err, upper)
+	}
+
+	if got := retryCommand("/tmp/a home/seat", workspaceID, "cert 1"); got != "aweb --identity-home '/tmp/a home/seat' workspace delete "+workspaceID+" --retire-member --expect-certificate 'cert 1' --json" {
+		t.Fatalf("retry command %q", got)
+	}
+}
