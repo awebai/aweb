@@ -144,15 +144,21 @@ func withoutRejected(status *wake.Status, registrations standingRegistrations) {
 	accepted := map[string]bool{}
 	for _, registration := range registrations.Accepted {
 		for _, binding := range registration.ReceiveBindings() {
-			accepted[binding.IdentityHome] = true
+			accepted[bindingKey(binding.IdentityHome, binding.TeamID)] = true
 		}
 	}
+	// A rejected registration's streams are named by the bindings its live
+	// row reports, and by the identity homes its saved file spells, never
+	// by resolving those.
 	excluded := map[string]bool{}
+	exclude := func(key string) {
+		if !accepted[key] {
+			excluded[key] = true
+		}
+	}
 	for _, rejected := range registrations.Rejected {
 		for _, identityHome := range rejected.IdentityHomes {
-			if !accepted[identityHome] {
-				excluded[identityHome] = true
-			}
+			exclude(bindingKey(identityHome, ""))
 		}
 	}
 	for index := range status.Instances {
@@ -163,12 +169,14 @@ func withoutRejected(status *wake.Status, registrations standingRegistrations) {
 		row.ManagedReceiver = nil
 		row.StreamAdmitted = false
 		for binding := range row.ReceiveIdentities {
-			row.ReceiveIdentities[binding].StreamAdmitted = false
+			receive := &row.ReceiveIdentities[binding]
+			receive.StreamAdmitted = false
+			exclude(bindingKey(receive.IdentityHome, receive.TeamID))
 		}
 	}
 	streams := status.Streams[:0]
 	for _, stream := range status.Streams {
-		if !excluded[stream.IdentityHome] {
+		if !excluded[bindingKey(stream.IdentityHome, stream.TeamID)] {
 			streams = append(streams, stream)
 		}
 	}

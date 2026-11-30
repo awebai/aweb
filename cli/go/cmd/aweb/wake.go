@@ -404,7 +404,7 @@ func newWakeCommand() *cobra.Command {
 				return err
 			}
 			_, err = wakeCallOrFallback(store, wake.ControlRequest{Op: wake.OpRegister, Registration: &reg}, func() error {
-				return wake.RegisterInStore(store, reg)
+				return registerInStandingStore(store, reg)
 			})
 			return err
 		},

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -74,7 +75,9 @@ func loadStandingRegistrations(store *wake.Store) (standingRegistrations, error)
 		}
 		registration, err := stored.Normalized()
 		if err != nil {
-			out.Faults = append(out.Faults, wake.RegistrationFault{Path: path, Error: err.Error()})
+			// The released rules refuse its bindings: it names a home, so
+			// it is reported and excluded like any rejected registration.
+			out.Rejected[key] = rejectedRegistration{Diagnosis: codeWakeBindingUnverified + ": " + err.Error(), IdentityHomes: storedIdentityHomes(data)}
 			continue
 		}
 		if err := verifyIdentityRecords(registration); err != nil {
@@ -193,4 +196,39 @@ func refusalCode(err error) string {
 		return typed.code
 	}
 	return "error"
+}
+
+// registerInStandingStore saves a registration with the daemon stopped, as
+// aw's wake.RegisterInStore does, judging the saved neighbours with the
+// standing loader: only an accepted registration owns a binding, and a
+// rejected one is never normalized.
+func registerInStandingStore(store *wake.Store, reg wake.Registration) error {
+	saved, err := loadStandingRegistrations(store)
+	if err != nil {
+		return err
+	}
+	want := map[string]bool{}
+	for _, binding := range reg.ReceiveBindings() {
+		want[bindingKey(binding.IdentityHome, binding.TeamID)] = true
+	}
+	for _, other := range saved.Accepted {
+		if other.Home == reg.Home {
+			reg.RegisteredAt = other.RegisteredAt
+			continue
+		}
+		for _, binding := range other.ReceiveBindings() {
+			if want[bindingKey(binding.IdentityHome, binding.TeamID)] {
+				return fmt.Errorf("receive binding identity_home=%s team=%s is already owned by registration %s", binding.IdentityHome, strings.TrimSpace(binding.TeamID), other.Home)
+			}
+		}
+	}
+	if err := store.SaveRegistration(reg); err != nil {
+		return err
+	}
+	return store.ResetInstanceLifecycle(reg.Home)
+}
+
+// bindingKey names one receive stream: its identity home and team.
+func bindingKey(identityHome, teamID string) string {
+	return identityHome + "\x00" + strings.TrimSpace(teamID)
 }

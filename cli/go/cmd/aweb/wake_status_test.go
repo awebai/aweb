@@ -480,3 +480,64 @@ func TestWakeStatusRejectsATeamDerivedOnLoad(t *testing.T) {
 		t.Fatalf("a derived team on load: %+v", one.Readiness)
 	}
 }
+
+// Offline register judges the saved neighbours with the standing loader: a
+// rejected neighbour owns no binding, so a valid home can take one its padded
+// spelling would have claimed after aw's trimming.
+func TestWakeRegisterIgnoresARejectedNeighboursBinding(t *testing.T) {
+	w := newWakeWorld(t)
+	seat := w.verifiedHome("seat")
+	neighbour := filepath.Join(filepath.Dir(w.home), "neighbour-instance")
+	w.writeRawRegistration(neighbour, `{"home":"`+neighbour+`","identity_home":"`+seat+` ","delivery":"session","registered_at":"2026-11-30T00:00:00Z"}`)
+	if r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
+		t.Fatalf("register beside a rejected neighbour: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
+	}
+	// A valid neighbour that owns the binding still refuses a second owner.
+	other := filepath.Join(filepath.Dir(w.home), "other-instance")
+	if err := os.MkdirAll(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if r := w.run("", "wake", "register", "--home", other, "--identity-home", seat, "--delivery", "session"); r.exit == 0 {
+		t.Fatalf("a second owner of an accepted binding was saved: stdout %q", r.stdout)
+	}
+}
+
+// A rejected registration's stream is excluded by the binding its live row
+// reports, whatever spelling its saved file holds; a stream an accepted
+// neighbour owns is kept.
+func TestWakeStatusExcludesARejectedRowsStreamByItsLiveBinding(t *testing.T) {
+	w := newWakeWorld(t)
+	shared := w.verifiedHome("shared-seat")
+	w.seedRegistrationFor(w.instance, shared)
+	rejectedSeat := w.verifiedHome("rejected-seat")
+	rejected := filepath.Join(filepath.Dir(w.home), "rejected-instance")
+	w.writeRawRegistration(rejected, `{"home":"`+rejected+`","identity_home":"`+rejectedSeat+` ","delivery":"session","registered_at":"2026-11-30T00:00:00Z"}`)
+	w.serveStatus(func() wake.Status {
+		now := time.Now().UTC()
+		bad := wake.InstanceStatus{Home: rejected, Phase: wake.PhaseActive, StreamAdmitted: true,
+			ReceiveIdentities: []wake.ReceiveIdentityStatus{{IdentityHome: rejectedSeat, StreamAdmitted: true, StreamPhase: string(wake.StreamLive)}}}
+		return wake.Status{UpdatedAt: now, DaemonRunning: true, DaemonVersion: "1.36.59",
+			Streams:   []wake.StreamStatus{{IdentityHome: rejectedSeat, Admitted: true}, {IdentityHome: shared, Admitted: true}},
+			Instances: []wake.InstanceStatus{healthyRow(t, w.defaultStore(), w.instance, now), bad}}
+	})
+	var answer struct {
+		Streams []wake.StreamStatus `json:"streams"`
+	}
+	decodeOK(t, w.run("", "wake", "status", "--json"), &answer)
+	if len(answer.Streams) != 1 || answer.Streams[0].IdentityHome != shared {
+		t.Fatalf("streams after rejection: %+v", answer.Streams)
+	}
+}
+
+// A saved registration the released rules refuse, such as runtime controls
+// beside a native primary, is a rejected registration, not only a fault.
+func TestWakeStatusRejectsAStoredRegistrationTheReleasedRulesRefuse(t *testing.T) {
+	w := newWakeWorld(t)
+	primary, seat := w.verifiedHome("primary"), w.verifiedHome("seat")
+	w.writeRawRegistration(w.instance, `{"home":"`+w.instance+`","delivery":"native-channel","runtime_delivery":"native-channel","primary_identity_home":"`+primary+`","receive_identities":[{"identity_home":"`+seat+`","controls":true}],"registered_at":"2026-11-30T00:00:00Z"}`)
+	var one homeStatusAnswer
+	decodeOK(t, w.run("", "wake", "status", "--home", w.instance, "--json"), &one)
+	if one.Readiness.Code != "registration_mismatch" || !strings.HasPrefix(one.Readiness.Detail, "wake_binding_unverified: ") {
+		t.Fatalf("a refused saved registration: %+v", one.Readiness)
+	}
+}
