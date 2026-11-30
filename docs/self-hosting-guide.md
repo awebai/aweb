@@ -208,6 +208,10 @@ and with the setting missing every such write is refused with 503 naming it.
 In the Compose stack it defaults to `http://localhost:${AWID_PORT},http://awid:8010`;
 set it to the registry's public URL when other machines use it.
 
+For a registry that serves standing, use the [standing feed deployment
+settings](../awid/README.md#deploy-the-standing-feed) in place of the
+comma-separated origin example above.
+
 In the aweb service terminal:
 
 ```bash
