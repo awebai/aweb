@@ -339,8 +339,8 @@ def unread_rows(*conversation_ids):
     """How many messages of the conversations the service holds unread."""
     return server_row(
         "SELECT count(*) AS unread FROM aweb.messages "
-        "WHERE conversation_id = ANY($1::text[]::uuid[]) AND read_at IS NULL",
-        "{" + ",".join(conversation_ids) + "}",
+        "WHERE conversation_id = ANY(string_to_array($1, ',')::uuid[]) AND read_at IS NULL",
+        ",".join(conversation_ids),
     )["unread"]
 
 
