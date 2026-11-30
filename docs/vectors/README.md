@@ -816,7 +816,7 @@ routes exist.
 
 The public identity a console session binds a human-role holding to,
 `aweb.human-role-holding/1` (aweb-acwd.4.10; contract in
-[`human-role-holders.md`](../design/human-role-holders.md#reading-a-holding)).
+[`human-role-holders.md`](../design/app-approvals/human-role-holders.md#reading-a-holding)).
 Specified, not shipped. Each case gives the nine fields, their strict
 canonical JSON and the identity; the refused cases have no identity. The
 `b3_scope` of every case is the one derived from its installation, team, role
