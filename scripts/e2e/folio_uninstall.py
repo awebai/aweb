@@ -402,7 +402,13 @@ def _prove_uninstall(
     )
     cached = {str(p): p.read_bytes() for p in Path(cache).rglob("*") if p.is_file()}
     refused = aw("bob", "plugin", "uninstall", "folio", check=False)
-    assert refused.returncode and "admin_required" in refused.stderr, (
+    # aw prints the server's admin_required message, not its code
+    # (aweb.install_authority._admin_required).
+    assert (
+        refused.returncode
+        and "Ask a team administrator to approve this installation action"
+        in refused.stderr
+    ), (
         refused.returncode,
         refused.stdout,
         refused.stderr,
