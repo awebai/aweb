@@ -6,11 +6,16 @@ import logging
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Literal
+from typing import Annotated, Literal
 
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from awid.address_names import (
+    ADDRESS_NAME_KEY_MAX_CHARS,
+    OCCUPANCY_BATCH_LIMIT,
+    address_name_key,
+)
 from awid.atomic_claim import (
     CUSTODY_HOSTED,
     CUSTODY_SELF,
@@ -323,6 +328,31 @@ class AddressListResponse(BaseModel):
     addresses: list[AddressResponse]
     has_more: bool = False
     next_cursor: str | None = None
+
+
+class AddressOccupancyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    keys: list[
+        Annotated[str, Field(min_length=1, max_length=ADDRESS_NAME_KEY_MAX_CHARS)]
+    ] = Field(..., min_length=1, max_length=OCCUPANCY_BATCH_LIMIT)
+
+    @field_validator("keys")
+    @classmethod
+    def keys_are_storable_text(cls, keys: list[str]) -> list[str]:
+        """Refuse U+0000, which PostgreSQL text can't hold or bind.
+
+        No stored name key contains it, so such a key is malformed, not free.
+        (Lone surrogates never reach here: request parsing refuses them.)
+        """
+        for key in keys:
+            if "\x00" in key:
+                raise ValueError("key contains U+0000")
+        return keys
+
+
+class AddressOccupancyResponse(BaseModel):
+    occupied: list[bool]
 
 
 class AtomicAddressClaimResponse(BaseModel):
@@ -670,12 +700,13 @@ async def register_address(
             await tx.execute(
                 """
                 INSERT INTO {{tables.public_addresses}}
-                    (address_id, namespace_id, name, did_aw, created_at)
-                VALUES ($1, $2, $3, $4, $5)
+                    (address_id, namespace_id, name, name_key, did_aw, created_at)
+                VALUES ($1, $2, $3, $4, $5, $6)
                 """,
                 addr_id,
                 ns_row["namespace_id"],
                 body.name,
+                address_name_key(body.name),
                 body.did_aw,
                 now,
             )
@@ -964,12 +995,13 @@ async def claim_identity_address(
         await tx.execute(
             """
             INSERT INTO {{tables.public_addresses}}
-                (address_id, namespace_id, name, did_aw, created_at)
-            VALUES ($1, $2, $3, $4, $5)
+                (address_id, namespace_id, name, name_key, did_aw, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6)
             """,
             addr_id,
             ns_row["namespace_id"],
             fields.address_name,
+            address_name_key(fields.address_name),
             fields.did_aw,
             now,
         )
@@ -1102,6 +1134,54 @@ async def list_addresses(
         has_more=has_more,
         next_cursor=next_cursor,
     )
+
+
+# A key is occupied when a live address the list would show has that name key.
+# One statement; each key is its own lateral probe on
+# idx_public_addresses_namespace_name_key_active that stops at the first hit.
+# The LIMIT keeps it a per-key probe: an EXISTS here may be planned as one hash
+# of every key in the namespace, which reads the whole namespace per batch.
+_ADDRESS_OCCUPANCY = """
+    SELECT hit.address_id IS NOT NULL AS occupied
+    FROM unnest($2::text[]) WITH ORDINALITY AS candidate(key, position)
+    LEFT JOIN LATERAL (
+        SELECT pa.address_id
+        FROM {{tables.public_addresses}} pa
+        JOIN {{tables.did_aw_mappings}} m ON m.did_aw = pa.did_aw
+        JOIN {{tables.dns_namespaces}} ns ON ns.namespace_id = pa.namespace_id
+        WHERE pa.namespace_id = $1
+          AND pa.name_key = candidate.key
+          AND pa.deleted_at IS NULL
+          AND ns.deleted_at IS NULL
+        LIMIT 1
+    ) AS hit ON true
+    ORDER BY candidate.position
+"""
+
+
+@router.post(
+    "/occupancy",
+    response_model=AddressOccupancyResponse,
+    dependencies=[
+        Depends(rate_limit_dep("address_occupancy", allow_trusted_service=True))
+    ],
+)
+async def address_occupancy(
+    request: Request,
+    domain: str,
+    body: AddressOccupancyRequest,
+    db_infra=Depends(get_db),
+) -> AddressOccupancyResponse:
+    """Whether each name key is held by an active address in the namespace.
+
+    Keys are compared bytewise with each address's stored address_name_key;
+    the answer carries presence only, which the public list already shows.
+    """
+    db = db_infra.get_manager("aweb")
+    domain = _validate_domain(domain)
+    ns_row = await _require_namespace(db, domain)
+    rows = await db.fetch_all(_ADDRESS_OCCUPANCY, ns_row["namespace_id"], body.keys)
+    return AddressOccupancyResponse(occupied=[bool(row["occupied"]) for row in rows])
 
 
 @router.put(
