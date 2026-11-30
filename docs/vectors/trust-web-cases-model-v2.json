@@ -1498,7 +1498,7 @@
  "model":
  {"path": "docs/spec/trust-model",
   "emitter": "lake exe trust-web-cases",
-  "commit": "d719195cc0f8b5109b02430ac9fbd6b895af4d4a"},
+  "commit": "7f8f8b3af947fe456b660e2d4626e7d63eb19f8a"},
  "format": "aweb.trust-web-cases/2",
  "description":
  "Cases emitted from the trust-web model (docs/spec/trust-model) by lake exe trust-web-cases. Act verdicts and failed premises come from the executable step (step_iff_run, run_error_premise). Ordinary standing verdicts come from OrdinaryStandingAdmits.",
@@ -2537,7 +2537,9 @@
     {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
      "args": {"membership": {"team": "admin", "org": "o2", "member": "alice"}},
      "act": "admitAdmin"},
-    {"who": {"id": "alice"}, "args": {"subject": "alice"}, "act": "revokeSelf"},
+    {"who": {"controller": {"root": "o1"}},
+     "args": {"subject": "alice"},
+     "act": "revokeByOrg"},
     {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
      "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
      "act": "entrust"}],
