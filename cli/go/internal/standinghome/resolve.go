@@ -229,7 +229,7 @@ func WriteMarker(root string) error {
 }
 
 func hasValidMarker(root string) bool {
-	data, err := readMarker(filepath.Join(root, MarkerFile))
+	data, err := readRecord(filepath.Join(root, MarkerFile), maxMarkerBytes)
 	if err != nil {
 		return false
 	}
@@ -240,10 +240,11 @@ func hasValidMarker(root string) bool {
 	return m.Type == markerType && m.Version == markerVersion
 }
 
-// readMarker reads the marker only as a regular file that is not a link, and
-// checks that the file it opened is the one it inspected. A special file is
-// never opened, so a FIFO cannot block the read.
-func readMarker(path string) ([]byte, error) {
+// readRecord reads a home record only as a regular file that is not a link,
+// and checks that the file it opened is the one it inspected. A special file
+// is never opened, so a FIFO cannot block the read. A record larger than limit
+// is refused rather than trusted for its first bytes.
+func readRecord(path string, limit int64) ([]byte, error) {
 	before, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
@@ -263,14 +264,12 @@ func readMarker(path string) ([]byte, error) {
 	if !os.SameFile(before, opened) {
 		return nil, fmt.Errorf("%s changed while it was read", filepath.ToSlash(path))
 	}
-	// Read one byte past the limit so an oversized marker is refused rather
-	// than trusted for its first bytes.
-	data, err := io.ReadAll(io.LimitReader(file, maxMarkerBytes+1))
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxMarkerBytes {
-		return nil, fmt.Errorf("%s is larger than %d bytes", filepath.ToSlash(path), maxMarkerBytes)
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s is larger than %d bytes", filepath.ToSlash(path), limit)
 	}
 	return data, nil
 }

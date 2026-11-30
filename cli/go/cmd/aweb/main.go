@@ -63,6 +63,7 @@ func run() int {
 		},
 	})
 
+	root.AddCommand(newWhoCmd())
 	root.AddCommand(newWakeCommand())
 
 	if err := root.Execute(); err != nil {
