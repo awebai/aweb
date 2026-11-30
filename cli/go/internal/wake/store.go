@@ -95,10 +95,15 @@ func NewStore(dir string) (*Store, error) {
 	return &Store{dir: abs}, nil
 }
 
-func (s *Store) Dir() string      { return s.dir }
-func (s *Store) LockPath() string { return filepath.Join(s.dir, "daemon.lock") }
-func (s *Store) SocketPath() string {
-	return custodypath.Shorten(filepath.Join(s.dir, "control.sock"), maxSocketPath)
+func (s *Store) Dir() string        { return s.dir }
+func (s *Store) LockPath() string   { return filepath.Join(s.dir, "daemon.lock") }
+func (s *Store) SocketPath() string { return SocketPathFor(s.dir) }
+
+// SocketPathFor is the control socket a store rooted at dir uses: under the
+// store, or shortened into the user's runtime directory when that path is
+// over the unix socket limit. A caller can check it before opening a store.
+func SocketPathFor(dir string) string {
+	return custodypath.Shorten(filepath.Join(dir, "control.sock"), maxSocketPath)
 }
 func (s *Store) StatusPath() string           { return filepath.Join(s.dir, "status.json") }
 func (s *Store) registryPath(k string) string { return filepath.Join(s.dir, "registry.d", k+".json") }

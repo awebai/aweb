@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -389,4 +390,59 @@ func TestWakePauseResumeAndDeregisterARegisteredHome(t *testing.T) {
 		t.Fatalf("deregister left %d registrations (%v)", len(entries), err)
 	}
 	w.wantFrozenUntouched()
+}
+
+// wantOnlyMarker checks that a refusal left a marker-only store unchanged,
+// apart from the entries the fixture planted.
+func wantOnlyMarker(t *testing.T, store string, planted ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		if entry.Name() != standingwake.MarkerFile && !slices.Contains(planted, entry.Name()) {
+			names = append(names, entry.Name())
+		}
+	}
+	if len(names) != 0 {
+		t.Fatalf("the refused store was written: %v", names)
+	}
+}
+
+func TestWakeFencesTheSocketBeforeTheStoreIsOpened(t *testing.T) {
+	w := newWakeWorld(t)
+	if err := standingwake.Initialize(w.defaultStore()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(w.frozen, "control.sock"), filepath.Join(w.defaultStore(), "control.sock")); err != nil {
+		t.Fatal(err)
+	}
+	for _, verb := range []string{"deregister", "pause", "resume"} {
+		wantRefused(t, w.run("", "wake", verb, "--home", w.instance), "wake_store_not_standing")
+	}
+	wantOnlyMarker(t, w.defaultStore(), "control.sock")
+}
+
+func TestWakeFencesAShortenedSocketBeforeTheStoreIsOpened(t *testing.T) {
+	w := newWakeWorld(t)
+	// A store path long enough that its socket is shortened outside it.
+	long := filepath.Join(w.home, strings.Repeat("s", 60), strings.Repeat("t", 60), "wake")
+	if err := standingwake.Initialize(long); err != nil {
+		t.Fatal(err)
+	}
+	socket := wake.SocketPathFor(long)
+	if filepath.Dir(socket) == long {
+		t.Fatalf("fixture: socket %s was not shortened", socket)
+	}
+	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(w.frozen, "control.sock"), socket); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(socket) })
+	wantRefused(t, w.run("", "wake", "pause", "--state-dir", long, "--home", w.instance), "wake_store_not_standing")
+	wantOnlyMarker(t, long)
 }

@@ -178,19 +178,13 @@ func wakeStore(stateDir string, initialize bool) (*wake.Store, error) {
 			return nil, nil
 		}
 	}
-	if err := standingwake.Fence(path, filepath.Join(path, "control.sock")); err != nil {
+	// Fence every state path, including the control socket where the broker
+	// will open it (it may be shortened outside the store), before the store
+	// constructor creates anything.
+	if err := standingwake.Fence(path, wake.SocketPathFor(path)); err != nil {
 		return nil, storeRefusal(err)
 	}
-	store, err := wake.NewStore(path)
-	if err != nil {
-		return nil, err
-	}
-	// The control socket may be shortened into a runtime directory outside
-	// the store, so it is fenced again where the store will actually open it.
-	if err := standingwake.Fence(path, store.SocketPath()); err != nil {
-		return nil, storeRefusal(err)
-	}
-	return store, nil
+	return wake.NewStore(path)
 }
 
 func storeRefusal(err error) error {

@@ -347,6 +347,11 @@ func TestFenceRefusesLinkedStateEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"linked lock pid": func(t *testing.T, store, elsewhere string) {
+			if err := os.Symlink(filepath.Join(elsewhere, "daemon.lock.pid"), filepath.Join(store, "daemon.lock.pid")); err != nil {
+				t.Fatal(err)
+			}
+		},
 		"linked socket": func(t *testing.T, store, elsewhere string) {
 			if err := os.Symlink(filepath.Join(elsewhere, "control.sock"), filepath.Join(store, "control.sock")); err != nil {
 				t.Fatal(err)
