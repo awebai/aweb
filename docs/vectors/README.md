@@ -552,7 +552,7 @@ Capability-link requests (aweb-acgg.10): secret verifiers, and
 `aweb.link-request/1` payloads, signing bytes and Ed25519 signatures by a
 session key, with verification cases that give the request each payload must
 bind and the clock. The reference consumer is `aweb_naapp.runtime.link_requests`
-in [`naapp-lib/tests/runtime/`](https://github.com/awebai/naapp/tree/main/naapp-lib/tests/runtime). See [page links](../page-links.md) §2–§3.
+in [`naapp-lib/tests/runtime/`](https://github.com/awebai/naapp/tree/main/naapp-lib/tests/runtime). See [page links](https://github.com/awebai/naapp/blob/main/docs/page-links.md) §2–§3.
 
 ### `link-capability-v1.json`
 
@@ -564,7 +564,7 @@ receipt retries after use, revocation and expiry, asset grants for native
 media, revocation and one-use races under the link's row lock, and exchange
 rate limiting that a stranger cannot turn against a holder. The delegation and
 lockout cases are checked by `aweb_naapp.runtime.capability_links`. See
-[page links](../page-links.md) §1 and §4–§6.
+[page links](https://github.com/awebai/naapp/blob/main/docs/page-links.md) §1 and §4–§6.
 
 ### `page-proposal-v1.json`
 

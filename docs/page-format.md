@@ -1,7 +1,7 @@
 # Page format: `aweb.page/1`
 
 Status: **frozen contract** (aweb-acgg.7, C1). It promotes the page format of
-the [agent pages design](design/agent-pages.md) (§2, §4 and §7) to a versioned
+the [agent pages design](https://github.com/awebai/naapp/blob/main/docs/design/agent-pages.md) (§2, §4 and §7) to a versioned
 contract. A change that alters what an existing page means is a new major
 version (`aweb.page/2`), never an edit to this one. Additive vocabulary that
 does not change any previously valid page may extend `aweb.page/1`. Producers

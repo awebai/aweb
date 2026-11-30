@@ -2,7 +2,7 @@
 
 Status: **draft contract** (C2, aweb-acgg.8). The task service side is built
 against it in aweb-acgg.32. The page side is [page-actions.md](page-actions.md).
-The design is [agent-pages.md](design/agent-pages.md) §4 and its
+The design is [agent-pages.md](https://github.com/awebai/naapp/blob/main/docs/design/agent-pages.md) §4 and its
 [wire sketches](https://github.com/awebai/naapp/blob/main/docs/design/agent-pages/contracts.md).
 
 This contract lets an installed app create an aweb task on behalf of a team
