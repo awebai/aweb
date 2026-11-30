@@ -800,3 +800,132 @@ async def test_identity_wide_writes_keep_their_live_owner_check_without_a_statem
     assert published.status_code == 200, published.text
     ordinary = await _roster(env)
     assert ordinary.json()["detail"]["code"] == "standing_required"
+
+
+async def _contact_bind_while_the_row_is_held(env, monkeypatch, *, deny: bool):
+    import asyncio
+    import json as jsonlib
+    from datetime import datetime as dt
+
+    from awid.signing import canonical_json_bytes, sign_message
+    from test_cli_never_grants import registry_listener
+    from test_id_tree_contact_replacement import _VECTORS
+
+    from aweb.federation.activation import build_federation_authority_activation
+    from aweb.messaging.contacts import add_contact
+
+    registry_view, follower, handle, statement = await _standing_setup(env, monkeypatch)
+    owner = env.actors["alice"]
+    domain, name = "standing-contact.test", "responsible-human"
+    address = f"{domain}/{name}"
+    root = _VECTORS["keys"]["root"]
+    root_seed = bytes.fromhex(root["seed_hex"])
+    old, new = _VECTORS["keys"]["alice"], _VECTORS["keys"]["replacement_human"]
+    async with registry_listener(env) as (registry, registry_origin):
+        for identity in (old, new):
+            await registry.register_did(
+                identity["did_key"], bytes.fromhex(identity["seed_hex"])
+            )
+        await env.registry.ensure_namespace(domain=domain, controller=root_seed)
+        await registry.update_namespace_delivery_origin(
+            domain, root_seed, "https://recipient.example.test"
+        )
+        await registry.register_address(
+            domain, name, old["did_aw"], root_seed, current_did_key=old["did_key"]
+        )
+        contact = await add_contact(
+            env.infra,
+            owner_did=owner.did,
+            contact_address=address,
+            contact_did_aw=old["did_aw"],
+            binding_controller_did=root["did_key"],
+            label="Standing contact",
+        )
+        monkeypatch.setenv("APP_ENV", "development")
+        monkeypatch.setenv("AWEB_FEDERATION_TEST", "1")
+        monkeypatch.setenv("AWEB_FEDERATION_TEST_DEFAULT_REGISTRY", "1")
+        monkeypatch.setenv("AWID_REGISTRY_URL", registry_origin)
+        env.app.state.federation_authority = build_federation_authority_activation(
+            env.infra, public_origin=str(env.client.base_url).rstrip("/")
+        )
+        await registry.reassign_address(domain, name, new["did_aw"], root_seed)
+        timestamp = dt.now(timezone.utc).replace(microsecond=0).isoformat()
+        announcement = canonical_json_bytes(
+            {
+                "address": address,
+                "controller_did": root["did_key"],
+                "old_did": old["did_aw"],
+                "new_did": new["did_aw"],
+                "timestamp": timestamp,
+            }
+        )
+        body = jsonlib.dumps(
+            {
+                "address": address,
+                "expected_old_did_aw": old["did_aw"],
+                "new_did_aw": new["did_aw"],
+                "controller_did": root["did_key"],
+                "timestamp": timestamp,
+                "signature": sign_message(root_seed, announcement),
+                "accept_reassignment": True,
+            }
+        ).encode()
+        path = f"/v1/contacts/{contact['contact_id']}/bind"
+
+        async def bind():
+            return await env.client.post(
+                path,
+                content=body,
+                headers={
+                    **_actor_v2_headers(
+                        env,
+                        owner,
+                        method="POST",
+                        path=path,
+                        body=body,
+                        standing=[statement],
+                    ),
+                    "Content-Type": "application/json",
+                },
+            )
+
+        async with env.db.transaction() as holder:
+            await holder.fetch_one(
+                "SELECT 1 FROM {{tables.contacts}} WHERE contact_id=$1::uuid FOR UPDATE",
+                contact["contact_id"],
+            )
+            waiting = asyncio.create_task(bind())
+            await _wait_until_blocked_on_a_lock(env)
+            if deny:
+                registry_view.invalidate(handle)
+                moment = _now().replace(microsecond=0)
+                follower.view.apply(registry_view.range(0, observed=moment), now=_now())
+        response = await waiting
+        bound = await env.db.fetch_val(
+            "SELECT contact_did_aw FROM {{tables.contacts}} WHERE contact_id=$1::uuid",
+            contact["contact_id"],
+        )
+        env.app.state.federation_authority = None
+    return response, bound, old["did_aw"], new["did_aw"]
+
+
+@pytest.mark.asyncio
+async def test_a_deny_applied_while_a_contact_bind_waits_refuses_with_no_write(
+    registered_privacy_app, monkeypatch
+):
+    response, bound, old, _new = await _contact_bind_while_the_row_is_held(
+        registered_privacy_app, monkeypatch, deny=True
+    )
+    assert response.status_code == 403, response.text
+    assert bound == old
+
+
+@pytest.mark.asyncio
+async def test_a_contact_bind_that_waited_with_standing_unchanged_commits(
+    registered_privacy_app, monkeypatch
+):
+    response, bound, _old, new = await _contact_bind_while_the_row_is_held(
+        registered_privacy_app, monkeypatch, deny=False
+    )
+    assert response.status_code == 200, response.text
+    assert bound == new
