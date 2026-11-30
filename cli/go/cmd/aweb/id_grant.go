@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"github.com/awebai/aw/awconfig"
 	"github.com/awebai/aw/awid"
 	"github.com/awebai/aw/internal/custodypath"
+	"github.com/awebai/aw/internal/registrysel"
 	"github.com/awebai/aw/internal/standinghome"
 	"github.com/awebai/aw/internal/termtext"
 	"github.com/spf13/cobra"
@@ -435,7 +437,17 @@ func newIDGrantMintCommand() *cobra.Command {
 		Short: "Mint a session grant and write its grant seat",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runGrantMint(cmd, scopes, ttl.d, label, out, custodySocket)
+			home, err := selectedHome(cmd)
+			if err != nil {
+				return err
+			}
+			answer, err := executeGrantMint(cmd.Context(), home, selectedTeam(cmd), grantMintRequest{
+				Scopes: scopes, TTL: ttl.d, Label: label, Out: out, CustodySocket: custodySocket,
+			}, &awid.NetTXTResolver{})
+			if err != nil {
+				return err
+			}
+			return printOutput(cmd, answer, formatGrantMint)
 		},
 	}
 	cmd.Flags().StringArrayVar(&scopes, "scope", nil, "Grant scope, repeatable or comma-separated (mail.read, mail.send, chat.read, chat.send, events.read, coord.read, coord.write, presence.write, contacts.read, contacts.write)")
@@ -446,51 +458,73 @@ func newIDGrantMintCommand() *cobra.Command {
 	return cmd
 }
 
-// runGrantMint is aw's runGrantMint (cli/go/cmd/aw/id_grant.go:341-493)
-// without apps. Every usage check runs before any request or write. The seat
-// is written only after the server minted the grant: the marker, then the
-// session key, then grant.yaml, so a directory is a grant seat only once its
-// credential is on disk.
-func runGrantMint(cmd *cobra.Command, rawScopes []string, ttl time.Duration, label, rawOut, rawSocket string) error {
-	scopes := parseGrantScopes(rawScopes)
+// grantMintRequest is one mint's flags.
+type grantMintRequest struct {
+	Scopes        []string
+	TTL           time.Duration
+	Label         string
+	Out           string
+	CustodySocket string
+}
+
+// executeGrantMint is aw's runGrantMint (cli/go/cmd/aw/id_grant.go:341-493)
+// without apps. Every usage check runs before any request or write. Before
+// minting it verifies the resident's binding as workspace connect does: the
+// pinned registry against the domain's _awid record, and the team's server
+// record there under the team's current key naming exactly the resident's
+// service. The seat's aweb_url and team_did_key are that verified reading,
+// in aw's format; the seat never reconfirms them itself (Antares a5514eeb).
+// The seat is written only after the server minted the grant: the marker,
+// then the session key, then grant.yaml, so a directory is a grant seat only
+// once its credential is on disk.
+func executeGrantMint(ctx context.Context, home standinghome.Home, teamSelector string, req grantMintRequest, resolver awid.TXTResolver) (grantMintOutput, error) {
+	scopes := parseGrantScopes(req.Scopes)
 	if len(scopes) == 0 {
-		return usage("--scope is required (e.g. --scope mail.read,mail.send)")
+		return grantMintOutput{}, usage("--scope is required (e.g. --scope mail.read,mail.send)")
 	}
-	out, err := freshGrantSeat(rawOut)
+	ttl := req.TTL
+	out, err := freshGrantSeat(req.Out)
 	if err != nil {
-		return err
+		return grantMintOutput{}, err
 	}
-	socket, err := grantCustodySocket(rawSocket)
+	socket, err := grantCustodySocket(req.CustodySocket)
 	if err != nil {
-		return err
+		return grantMintOutput{}, err
 	}
-	home, err := selectedHome(cmd)
+	client, signed, err := signedTeamClient(ctx, home, teamSelector, nil)
 	if err != nil {
-		return err
+		return grantMintOutput{}, err
 	}
-	client, signed, err := signedTeamClient(cmd.Context(), home, selectedTeam(cmd), nil)
+	domain, team, err := awid.ParseTeamID(signed.Team)
 	if err != nil {
-		return err
+		return grantMintOutput{}, err
+	}
+	if _, err := registrysel.CheckPin(ctx, resolver, domain, signed.Registry); err != nil {
+		return grantMintOutput{}, fmt.Errorf("the resident's binding: %w", err)
+	}
+	teamKey, err := verifyTeamServer(ctx, home, resolver, signed.Registry, domain, team, signed.Team, signed.Base)
+	if err != nil {
+		return grantMintOutput{}, fmt.Errorf("the resident's binding: %w", err)
 	}
 	if socket != "" {
 		if err := custodypath.Prepare(socket); err != nil {
-			return usage("--custody-socket %s: %v", socket, err)
+			return grantMintOutput{}, usage("--custody-socket %s: %v", socket, err)
 		}
 	}
 
 	pub, sessionKey, err := awid.GenerateKeypair()
 	if err != nil {
-		return err
+		return grantMintOutput{}, err
 	}
-	view, err := client.MintIdentityGrant(cmd.Context(), &aweb.IdentityGrantMintRequest{
+	view, err := client.MintIdentityGrant(ctx, &aweb.IdentityGrantMintRequest{
 		GrantDIDKey:  awid.ComputeDIDKey(pub),
 		Scopes:       scopes,
 		TTLSeconds:   int(ttl / time.Second),
 		NeverExpires: ttl == grantNeverTTL,
-		Label:        strings.TrimSpace(label),
+		Label:        strings.TrimSpace(req.Label),
 	})
 	if err != nil {
-		return err
+		return grantMintOutput{}, err
 	}
 
 	cert := signed.Certificate
@@ -522,28 +556,30 @@ func runGrantMint(cmd *cobra.Command, rawScopes []string, ttl time.Duration, lab
 	}
 	state.Custody.SocketPath = socket
 	// The seat holds no team certificate, so it records the team key the
-	// resident's certificate names, for the team's own record.
+	// team's server record verified under.
 	if teamID == signed.Team {
-		state.TeamDIDKey = strings.TrimSpace(cert.TeamDIDKey)
+		state.TeamDIDKey = teamKey
 	}
 	if err := writeGrantSeat(out, sessionKey, state); err != nil {
-		return fmt.Errorf("write the grant seat for grant %s: %w; revoke it with `%s` and mint again", state.GrantID, err, grantRevokeRetry(home.Root, state.GrantID, teamID, ""))
+		return grantMintOutput{}, fmt.Errorf("write the grant seat for grant %s: %w; revoke it with `%s` and mint again", state.GrantID, err, grantRevokeRetry(home.Root, state.GrantID, teamID, ""))
 	}
 
-	answer := grantMintOutput{
+	return grantMintOutput{
 		Apps: []struct{}{}, SkippedApps: []struct{}{},
 		GrantID: state.GrantID, ExpiresAt: state.ExpiresAt, TeamID: state.TeamID,
 		Alias: state.Subject.Alias, Address: state.Subject.Address,
 		Out: out, CustodySocketPath: socket,
+	}, nil
+}
+
+func formatGrantMint(v any) string {
+	answer := v.(grantMintOutput)
+	text := fmt.Sprintf("Minted grant %s for %s (team %s), expires %s.\nGrant seat: %s\n",
+		answer.GrantID, firstNonEmpty(answer.Address, answer.Alias), answer.TeamID, answer.ExpiresAt, answer.Out)
+	if answer.CustodySocketPath != "" {
+		text += fmt.Sprintf("Custody socket: %s\n", answer.CustodySocketPath)
 	}
-	return printOutput(cmd, answer, func(any) string {
-		text := fmt.Sprintf("Minted grant %s for %s (team %s), expires %s.\nGrant seat: %s\n",
-			answer.GrantID, firstNonEmpty(answer.Address, answer.Alias), answer.TeamID, answer.ExpiresAt, answer.Out)
-		if answer.CustodySocketPath != "" {
-			text += fmt.Sprintf("Custody socket: %s\n", answer.CustodySocketPath)
-		}
-		return text
-	})
+	return text
 }
 
 // parseGrantScopes is aw's parseGrantScopesWithBundles without bundles:

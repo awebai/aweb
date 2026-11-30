@@ -29,18 +29,37 @@ type grantMintAnswer struct {
 	CustodySocketPath string            `json:"custody_socket_path"`
 }
 
-func decodeGrantMint(t *testing.T, run awebRun) grantMintAnswer {
+// newMintWorld is a grant world whose team's verified server record names
+// the resident's service, as workspace connect requires of a bound member.
+func newMintWorld(t *testing.T) *grantWorld {
 	t.Helper()
-	if run.exit != 0 {
-		t.Fatalf("mint exit %d\nstdout: %s\nstderr: %s", run.exit, run.stdout, run.stderr)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	t.Cleanup(cancel)
+	bin := buildAweb(t, ctx)
+	w := newServiceTeam(t, ctx).teamWorld
+	home, key, client := member(t, ctx, w, "resident")
+	return &grantWorld{ctx: ctx, w: w, bin: bin, resident: home, key: key, client: client}
+}
+
+// mint mints in-process, with DNS answered by the stack's own zone, and
+// returns the answer as the command prints it.
+func (g *grantWorld) mint(t *testing.T, home standinghome.Home, req grantMintRequest) grantMintAnswer {
+	t.Helper()
+	out, err := executeGrantMint(g.ctx, home, g.w.teamID, req, g.w.stack.TXTResolver())
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
 	}
 	var answer grantMintAnswer
-	if err := json.Unmarshal(run.stdout, &answer); err != nil {
-		t.Fatalf("mint answer %q: %v", run.stdout, err)
+	if err := json.Unmarshal(data, &answer); err != nil {
+		t.Fatal(err)
 	}
 	// apps and skipped_apps are required arrays, never null.
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(run.stdout, &raw); err != nil || string(raw["apps"]) != "[]" || string(raw["skipped_apps"]) != "[]" {
+	if err := json.Unmarshal(data, &raw); err != nil || string(raw["apps"]) != "[]" || string(raw["skipped_apps"]) != "[]" {
 		t.Fatalf("mint answer apps=%s skipped_apps=%s, want [] and []", raw["apps"], raw["skipped_apps"])
 	}
 	return answer
@@ -71,11 +90,11 @@ func socketPath(t *testing.T) string {
 // resident's verified service and team key; the server holds the grant for
 // the session key the seat carries.
 func TestIDGrantMintWritesAGrantSeat(t *testing.T) {
-	g := newGrantWorld(t)
+	g := newMintWorld(t)
 	out, socket := seatPath(t), socketPath(t)
 
-	answer := decodeGrantMint(t, g.run(t, g.resident, "mint", "--scope", "coord.read,mail.read", "--ttl", "5m",
-		"--label", "oats:seat", "--out", out, "--custody-socket", socket))
+	answer := g.mint(t, g.resident, grantMintRequest{Scopes: []string{"coord.read,mail.read"}, TTL: 5 * time.Minute,
+		Label: "oats:seat", Out: out, CustodySocket: socket})
 	if answer.GrantID == "" || answer.TeamID != g.w.teamID || answer.Out != out || answer.Alias != "resident" ||
 		answer.Address != "" || answer.CustodySocketPath != socket {
 		t.Fatalf("mint answer %+v", answer)
@@ -132,12 +151,12 @@ func TestIDGrantMintNamesARegisteredResident(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	bin := buildAweb(t, ctx)
-	w := newTeamWorld(t, ctx)
+	w := newServiceTeam(t, ctx).teamWorld
 	home, key, _ := registeredMember(t, ctx, w, "resident", "agent")
 	g := &grantWorld{ctx: ctx, w: w, bin: bin, resident: home, key: key}
 	out := seatPath(t)
 
-	answer := decodeGrantMint(t, g.run(t, home, "mint", "--scope", "mail.read", "--out", out))
+	answer := g.mint(t, home, grantMintRequest{Scopes: []string{"mail.read"}, TTL: grantNeverTTL, Out: out})
 	address := w.domain + "/resident"
 	if answer.Address != address || answer.ExpiresAt != "never" || answer.CustodySocketPath != "" {
 		t.Fatalf("mint answer %+v", answer)
@@ -197,9 +216,9 @@ func TestIDGrantMintRefusesBeforeAnyRequest(t *testing.T) {
 // A grant seat holds no root authority: every grant command refuses it, as
 // aw refuses a grant home.
 func TestIDGrantCommandsRefuseAGrantSeat(t *testing.T) {
-	g := newGrantWorld(t)
+	g := newMintWorld(t)
 	out := seatPath(t)
-	minted := decodeGrantMint(t, g.run(t, g.resident, "mint", "--scope", "mail.read", "--out", out))
+	minted := g.mint(t, g.resident, grantMintRequest{Scopes: []string{"mail.read"}, TTL: grantNeverTTL, Out: out})
 	seat := resolvedSeat(t, out)
 	for _, args := range [][]string{
 		{"list"},
@@ -224,4 +243,38 @@ func resolvedSeat(t *testing.T, root string) standinghome.Home {
 		t.Fatalf("seat %s: %+v, %v", root, home, err)
 	}
 	return home
+}
+
+// Mint verifies the resident's binding first: a team whose verified server
+// record names another service, or that publishes none, gets no grant, and
+// --out is left as it was.
+func TestIDGrantMintRefusesAnUnverifiedBinding(t *testing.T) {
+	g := newGrantWorld(t, "AW_COMMAND_SERVER_HOST=localhost", "AW_COMMAND_SERVER_MOUNT=/api")
+	for _, tc := range []struct {
+		name    string
+		publish string
+		want    string
+	}{
+		{"no server record", "", "no team server record is published"},
+		{"another service", "https://elsewhere.example/api", "verified team server record"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.publish != "" {
+				g.w.publishServer(t, g.ctx, tc.publish)
+			}
+			out := seatPath(t)
+			_, err := executeGrantMint(g.ctx, g.resident, g.w.teamID, grantMintRequest{Scopes: []string{"mail.read"}, TTL: grantNeverTTL, Out: out}, g.w.stack.TXTResolver())
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("mint: %v, want a refusal naming %q", err, tc.want)
+			}
+			if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+				t.Fatalf("a refused mint wrote --out: %v", statErr)
+			}
+		})
+	}
+	run := g.run(t, g.resident, "list")
+	var listed aweb.IdentityGrantListResponse
+	if run.exit != 0 || json.Unmarshal(run.stdout, &listed) != nil || len(listed.Grants) != 0 {
+		t.Fatalf("grants after refused mints: exit %d %s", run.exit, run.stdout)
+	}
 }
