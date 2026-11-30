@@ -1,5 +1,10 @@
 # Knowledge log
 
+## 2026-11-29
+* **Harvest**: OKF proposal from aweb-protocol-expert/aweb-protocol-expert-aw-tests-1 with two backing notes, from review of the B5(d) member-standing consumer; the cited fixes were checked on the source's review branch, not on aweb main.
+* **Update**: [evidence freshness must survive lock waits](/aweb-protocol-expert/lessons/evidence-freshness-survives-lock-waits.md) gains how a held-lock test confirms the wait in pg_stat_activity before changing the evidence, and that the recheck goes after the last write, just before commit, to cover waits such as a unique-index insert.
+* **Creation**: lessons [a clock fault stays latched until the clock is requalified](/aweb-protocol-expert/lessons/a-clock-fault-stays-latched-until-requalified.md) and [count refresh requests, never flag them](/aweb-protocol-expert/lessons/count-refresh-requests-never-flag-them.md).
+
 ## 2026-11-06
 * **Fix**: review of the db-access proposal on npm gitHead, PubSub release and stream checkouts: hosted specifics in [stream bodies leave the request connection scope](/aweb-protocol-expert/lessons/stream-bodies-leave-the-request-connection-scope.md) and [an npm tarball publish records no gitHead](/aweb-protocol-expert/lessons/npm-tarball-publish-records-no-githead.md) are stated generically or dropped, as the OSS and Cloud boundary requires.
 * **Update**: [SSE cleanup is cancelled on client disconnect](/aweb-protocol-expert/lessons/sse-cleanup-is-cancelled-on-disconnect.md) and [a PubSub release survives any cancellation](/aweb-protocol-expert/decisions/pubsub-release-survives-any-cancellation.md) link each other: the AnyIO shield covers Starlette's disconnect, not native task cancellation.
