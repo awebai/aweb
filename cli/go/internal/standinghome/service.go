@@ -49,9 +49,14 @@ func LoadService(home Home, team string) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
+	// Refusals name the field, never the refused value, which may carry
+	// credentials.
 	base, audience, err := awid.CanonicalTeamServerURL(stored)
-	if err != nil || stored != workspace.AwebURL {
-		return Service{}, fmt.Errorf("the service binding of %s: workspace.yaml aweb_url %q is not exactly a canonical base", filepath.ToSlash(home.Root), stored)
+	if err != nil {
+		return Service{}, fmt.Errorf("the service binding of %s: workspace.yaml aweb_url is not a canonical base: %w", filepath.ToSlash(home.Root), err)
+	}
+	if stored != workspace.AwebURL {
+		return Service{}, fmt.Errorf("the service binding of %s: workspace.yaml aweb_url is not stored exactly as its canonical base", filepath.ToSlash(home.Root))
 	}
 
 	teams, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
@@ -71,7 +76,7 @@ func LoadService(home Home, team string) (Service, error) {
 		return Service{}, fmt.Errorf("%s is not a member of team %q", filepath.ToSlash(home.Root), team)
 	}
 	if selected.AwebURL != base {
-		return Service{}, fmt.Errorf("the service binding of %s: team %s records the service %q, not %s", filepath.ToSlash(home.Root), team, selected.AwebURL, base)
+		return Service{}, fmt.Errorf("the service binding of %s: team %s records another service than workspace.yaml, or none", filepath.ToSlash(home.Root), team)
 	}
 
 	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
@@ -85,12 +90,15 @@ func LoadService(home Home, team string) (Service, error) {
 		}
 		origin, err := awid.CanonicalRegistryServerOrigin(raw)
 		if err != nil {
-			return Service{}, fmt.Errorf("the registry of %s: %q is not a registry origin: %w", filepath.ToSlash(home.Root), raw, err)
+			// The registry parser's own error names no credentials, path or
+			// query.
+			return Service{}, fmt.Errorf("the registry of %s is not a registry origin: %w", filepath.ToSlash(home.Root), err)
 		}
-		if registry != "" && origin != registry {
+		if registry == "" {
+			registry = origin
+		} else if !awid.SameRegistryOrigin(registry, origin) {
 			return Service{}, fmt.Errorf("the registry of %s is crossed: team %s names %s, not %s", filepath.ToSlash(home.Root), team, origin, registry)
 		}
-		registry = origin
 	}
 	if registry == "" {
 		return Service{}, fmt.Errorf("%s records no registry for its identity or team %s", filepath.ToSlash(home.Root), team)
