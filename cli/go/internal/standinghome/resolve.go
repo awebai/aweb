@@ -45,12 +45,19 @@ var entries = map[string]bool{
 	"workspace.yaml":            true,
 	"teams.yaml":                true,
 	"team-certs":                true,
-	"encryption.yaml":           true,
-	"encryption-keys":           true,
-	"id-chain.json":             true,
-	"requests":                  true,
-	"invitations":               true,
-	"id-issuance":               true,
+	TeamKeysDir:                 true,
+	// aw's credential update files, written by workspace connect through
+	// awconfig.UpdateCredentials.
+	"credential-generation.json": true,
+	"credential-update.json":     true,
+	"credential-update.lock":     true,
+	"credential-reader.lock":     true,
+	"encryption.yaml":            true,
+	"encryption-keys":            true,
+	"id-chain.json":              true,
+	"requests":                   true,
+	"invitations":                true,
+	"id-issuance":                true,
 }
 
 // stagingName is the shared atomic writer's same-directory temporary file

@@ -106,9 +106,6 @@ type RegistryClient struct {
 	Resolver           *RegistryResolver
 	HTTPClient         *http.Client
 	RequestID          string
-	// FrozenTeamClaims selects the older create and rotate claims for a
-	// caller explicitly paired with the frozen registry release.
-	FrozenTeamClaims bool
 	// Now supplies the timestamps this client signs. It is per-client so tests
 	// can pin a clock without mutating shared process state: a package-global
 	// clock swapped by one test is read by every parallel test through

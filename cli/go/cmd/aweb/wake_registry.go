@@ -84,7 +84,7 @@ func loadStandingRegistrations(store *wake.Store) (standingRegistrations, error)
 			out.Rejected[key] = rejectedRegistration{Diagnosis: codeWakeBindingUnverified + ": " + refusalMessage(err), IdentityHomes: storedIdentityHomes(data)}
 			continue
 		}
-		if err := refuseBindingTeams(registration); err != nil {
+		if err := verifyBindingTeams(registration); err != nil {
 			out.Rejected[key] = rejectedRegistration{Diagnosis: refusalCode(err) + ": " + refusalMessage(err), IdentityHomes: storedIdentityHomes(data)}
 			continue
 		}

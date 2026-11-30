@@ -138,8 +138,9 @@ exact method, raw path, body bytes and signing headers of the covering-v2
 request. Keys come from fixed seeds and the timestamp is fixed.
 `scripts/generate_controller_write_vectors.py` writes the file from the Python
 client and checks it with `--check`; the Python client is the reference because
-the deployed registry is shown to accept its bytes. aw's Go client must send the
-same bytes for the same call.
+the deployed registry is shown to accept its bytes. aw is frozen with the
+released registry: its Go client sends the released client's bytes, which
+`cli/go/awid/testdata/awid-controller-writes-v1.json` keeps as main has them.
 
 ## Current protocol fixtures
 
@@ -662,6 +663,26 @@ supersedes and never inherits activation, revocation's final entry and
 cancelled backlog, uninstall, and the order for switching targets. A model of
 the scheme in the naapp-lib tests replays every case, and the core binding
 registry consumes the same cases.
+
+## Frozen aw fixtures
+
+The frozen `aw` (`cli/go/cmd/aw`, origin/main's) still signs these documents
+for the frozen service. This server serves neither route; the vectors stay for
+aw's own tests. Changing them needs a new version.
+
+### `agent-status-v1.json`
+
+The signed agent status document `aw status publish` sends
+(`PUT /v1/agents/{alias}/status` on the frozen service): canonical bytes, the
+base64url `signed_payload` and the Ed25519 signature for a fixed test key, with
+positive and negative cases. Read by `cli/go/cmd/aw/agent_status_test.go`.
+
+### `agent-activity-v1.json`
+
+The signed agent activity event `aw activity hook` publishes
+(`POST /v1/agents/me/activity` on the frozen service): canonical bytes, the
+base64url `signed_payload` and the Ed25519 signature for fixed test keys, with
+positive and negative cases. Read by `cli/go/cmd/aw/activity_hook_test.go`.
 
 ## Shared naapp library fixtures
 

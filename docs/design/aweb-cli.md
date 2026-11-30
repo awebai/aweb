@@ -455,6 +455,7 @@ cut.
 | Agent control | `aw control pause\|resume\|interrupt --agent A` (the provider sends none) | pending | needs review |
 | Roster, team and receive calls beyond v1 (the registration document, the extra wake status keys, `heartbeat`, frozen `team list` and `team invite`) | the provider's current calls (appendix A) | pending | needs review |
 | Typed delivered-event read | none | none: the existing presentation vector is adopted | proposed (section 2.7) |
+| Channel on stdio, for an integration that is not an MCP host (the Hermes platform) | none: the Hermes platform drives `aw events stream`, `mail show`, `chat history`, `mail ack` and `chat read` itself | hidden `channel stdio`: channel-core's channel loop, embedded and run with node as `aw` embeds its wake runner, for the selected standing home; each awakening is one JSON line on stdout, and its stores are under `~/.config/aweb-standing`. The integration acks mail itself with `mail ack` once it has handled the message; chat is marked read on presentation | decided (coordinator 13c446bc; ack 6767d6aa) |
 
 The framework's own top-level workflow names are decided on the framework
 side. There is no call-site compatibility bridge to the released `aw`.
@@ -548,9 +549,9 @@ and protocol coordination (d9d5d856).
     disjoint custom paths;
   - receive bindings are confirmed from the home's verified facts, both
     before they are stored and when they are loaded. A claim those facts
-    don't back is refused with `wake_binding_unverified`. Until a standing
-    layout entry records a verified membership, that includes every claimed
-    `team_id`. A stored binding whose claim stops holding is not streamed.
+    don't back is refused with `wake_binding_unverified`. A binding's team is
+    confirmed with `aw`'s own team-certificate check, from `teams.yaml` and
+    `team-certs/`. A stored binding whose claim stops holding is not streamed.
     Status reports it as readiness `registration_mismatch`, with
     `ready: false` and a `wake_binding_unverified: …` detail;
   - one identity is never delivered by both brokers on a host. The standing
@@ -656,7 +657,12 @@ existing `awconfig` and `awid` record types are reused where they fit.
 | `id-issuance/` | The issuance log | approve (`awconfig.IDIssuanceFileStore`) |
 | `teams.yaml` | `aw`'s team state: the active team and the memberships, each with its `cert_path` | team admission and connect, as `aw` writes it |
 | `team-certs/` | `aw`'s team certificates, one per team, at the paths `teams.yaml` names | the same |
+| `team-keys/` | The team keys this home controls, in `aw`'s format and layout, `<domain>/<team>.key` (mode 0600). `aw` keeps them at `~/.awid/team-keys/` (`trust-model.md`:101, :241); here they live in the home. A key set aside as `<team>.key.unconfirmed` is never read as the team key, as in `aw`. They are read only through the link-safe record reader | the team controller, as `aw` writes them |
 | `workspace.yaml` | `aw`'s workspace binding, whose `aweb_url` is the home's service. The exact base, mount included, is checked before any request, and an inherited `AWEB_URL` never replaces it | workspace connect (.11.1), as `aw` writes it |
+| `credential-generation.json` | `aw`'s published credential generation: the generation and the projection of `teams.yaml` and `workspace.yaml` it covers. `LoadService` reads no binding while an update is incomplete | aw's, written by workspace connect through `awconfig.UpdateCredentials` |
+| `credential-update.json` | `aw`'s marker of the credential update in progress, naming the operation that may complete it | the same |
+| `credential-update.lock` | `aw`'s credential update lock | the same |
+| `credential-reader.lock` | `aw`'s credential reader lease | the same |
 | `encryption.yaml` | `aw`'s X25519 keyring state, `awconfig.EncryptionKeyState`: the active key and the archived ones | create, then key rotation, as `aw` writes them |
 | `encryption-keys/` | `aw`'s private X25519 key and signed assertion per key ID. They are read only through the link-safe record reader, and a linked directory is refused (install 625e7bb4) | the same writer |
 

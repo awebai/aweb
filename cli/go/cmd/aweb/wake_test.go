@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/awconfig"
+	"github.com/awebai/aw/awid"
 	"github.com/awebai/aw/internal/standinghome"
 	"github.com/awebai/aw/internal/standingwake"
 	"github.com/awebai/aw/internal/wake"
@@ -242,19 +244,6 @@ func TestWakeRegisterRefusesPresenceIdentitiesWhateverTheirValue(t *testing.T) {
 	}
 }
 
-func TestWakeRegisterRefusesAnUnbackedTeamClaim(t *testing.T) {
-	w := newWakeWorld(t)
-	primary := w.verifiedHome("primary")
-	seat := w.verifiedHome("seat")
-	doc := `{"home":"` + w.instance + `","runtime_delivery":"external-session","delivery":"session","receive_identities":[{"identity_home":"` + seat + `","team_id":"aweb:awebai.org","controls":true}],"identity_home":"` + primary + `"}`
-	wantRefused(t, w.run(doc, "wake", "register", "--registration-json", "-"), "wake_binding_unverified")
-	w.wantNoStore()
-	r := w.run("", "wake", "register", "--home", w.instance, "--runtime-delivery", "native-channel", "--primary-identity-home", primary,
-		"--receive-identity-json", `{"identity_home":"`+seat+`","team_id":"aweb:awebai.org"}`)
-	wantRefused(t, r, "wake_binding_unverified")
-	w.wantNoStore()
-}
-
 // A standing home whose marker is all it holds is also an unfinished create:
 // with no identity record, no binding of it is verified. A linked record makes
 // the home linked, which the resolver refuses first.
@@ -320,25 +309,142 @@ func TestWakeRegisterNativeControlsClaimIsRefusedWithoutEffect(t *testing.T) {
 	w.wantNoStore()
 }
 
-// The released normalization derives a binding's team from the home's
-// teams.yaml when none is claimed. No reader verifies that membership yet, so
-// a derived team refuses like a claimed one. A grant.yaml is not a standing
-// home's file, so the resolver refuses that home first.
-func TestWakeRegisterRefusesATeamDerivedFromTheIdentityHome(t *testing.T) {
-	w := newWakeWorld(t)
-	seat := w.verifiedHome("seat")
-	if err := os.WriteFile(filepath.Join(seat, "teams.yaml"), []byte("active_team: aweb:awebai.org\n"), 0o600); err != nil {
-		t.Fatal(err)
+// memberOf writes aw's team state and certificate for team into a standing
+// home, as team admission writes them.
+func (w *wakeWorld) memberOf(home, team string, withCertificate bool) {
+	w.t.Helper()
+	named := awconfig.TeamCertificateRelativePath(team)
+	written := ""
+	if withCertificate {
+		written = named
 	}
-	wantRefused(t, w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"), "wake_binding_unverified")
-	w.wantNoStore()
+	w.memberWithCertificate(home, team, named, written)
+}
 
-	granted := w.verifiedHome("granted-seat")
-	if err := os.WriteFile(filepath.Join(granted, "grant.yaml"), []byte("team_id: aweb:awebai.org\n"), 0o600); err != nil {
-		t.Fatal(err)
+// memberWithCertificate writes a membership of team whose teams.yaml names
+// the certificate at named, and writes the certificate at written ("" for
+// none), both relative to the home.
+func (w *wakeWorld) memberWithCertificate(home, team, named, written string) {
+	w.t.Helper()
+	_, teamKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		w.t.Fatal(err)
 	}
-	wantRefused(t, w.run("", "wake", "register", "--home", w.instance, "--identity-home", granted, "--delivery", "session"), "identity_home_not_standing")
-	w.wantNoStore()
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home, "identity.yaml"))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if written != "" {
+		cert, err := awid.SignTeamCertificate(teamKey, awid.TeamCertificateFields{Team: team, MemberDIDKey: identity.DID, Alias: "seat", IdentityScope: awid.IdentityModeLocal})
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(home, written)), 0o700); err != nil {
+			w.t.Fatal(err)
+		}
+		if err := awid.SaveTeamCertificate(filepath.Join(home, written), cert); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	state := &awconfig.TeamState{ActiveTeam: team, Memberships: []awconfig.TeamMembership{{TeamID: team, Alias: "seat", CertPath: named}}}
+	if err := awconfig.SaveTeamStateToIdentityHome(home, state); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// A binding's team, claimed or taken from the home's teams.yaml, is confirmed
+// with aw's own team-certificate check: the membership in teams.yaml and its
+// certificate in team-certs/.
+func TestWakeRegisterConfirmsABindingsTeamWithAwsCertificateCheck(t *testing.T) {
+	const team = "backend:acme.example"
+	t.Run("derived team with its certificate", func(t *testing.T) {
+		w := newWakeWorld(t)
+		seat := w.verifiedHome("seat")
+		w.memberOf(seat, team, true)
+		if r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
+			t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
+		}
+		w.wantRegistered(w.instance)
+	})
+	t.Run("claimed team with its certificate", func(t *testing.T) {
+		w := newWakeWorld(t)
+		primary, seat := w.verifiedHome("primary"), w.verifiedHome("seat")
+		w.memberOf(seat, team, true)
+		doc := `{"home":"` + w.instance + `","runtime_delivery":"external-session","delivery":"session","identity_home":"` + primary + `","receive_identities":[{"identity_home":"` + seat + `","team_id":"` + team + `","controls":true}]}`
+		if r := w.run(doc, "wake", "register", "--registration-json", "-"); r.exit != 0 {
+			t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
+		}
+		w.wantRegistered(w.instance)
+	})
+	t.Run("membership without its certificate", func(t *testing.T) {
+		w := newWakeWorld(t)
+		seat := w.verifiedHome("seat")
+		w.memberOf(seat, team, false)
+		wantRefused(t, w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"), "wake_binding_unverified")
+		w.wantNoStore()
+	})
+	t.Run("claimed team the home is not a member of", func(t *testing.T) {
+		w := newWakeWorld(t)
+		primary, seat := w.verifiedHome("primary"), w.verifiedHome("seat")
+		w.memberOf(seat, team, true)
+		doc := `{"home":"` + w.instance + `","runtime_delivery":"external-session","delivery":"session","identity_home":"` + primary + `","receive_identities":[{"identity_home":"` + seat + `","team_id":"other:acme.example","controls":true}]}`
+		wantRefused(t, w.run(doc, "wake", "register", "--registration-json", "-"), "wake_binding_unverified")
+		w.wantNoStore()
+	})
+	t.Run("the certificate the membership names, under another file name", func(t *testing.T) {
+		w := newWakeWorld(t)
+		seat := w.verifiedHome("seat")
+		w.memberWithCertificate(seat, team, "team-certs/selected.pem", "team-certs/selected.pem")
+		if r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
+			t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
+		}
+	})
+	t.Run("the named certificate is missing beside a derived file name", func(t *testing.T) {
+		w := newWakeWorld(t)
+		seat := w.verifiedHome("seat")
+		w.memberWithCertificate(seat, team, "team-certs/selected.pem", awconfig.TeamCertificateRelativePath(team))
+		wantRefused(t, w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"), "wake_binding_unverified")
+		w.wantNoStore()
+	})
+	t.Run("the checked team is the team the broker is sent", func(t *testing.T) {
+		w := newWakeWorld(t)
+		seat := w.verifiedHome("seat")
+		w.memberOf(seat, team, true)
+		if err := standingwake.Initialize(w.defaultStore()); err != nil {
+			t.Fatal(err)
+		}
+		requests := make(chan wake.ControlRequest, 1)
+		listener := w.listenControl()
+		go func() {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			var req wake.ControlRequest
+			if err := json.NewDecoder(conn).Decode(&req); err == nil {
+				requests <- req
+			}
+			data, _ := json.Marshal(wake.ControlResponse{OK: true})
+			_, _ = conn.Write(append(data, '\n'))
+		}()
+		if r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
+			t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
+		}
+		req := <-requests
+		if req.Registration == nil || len(req.Registration.ReceiveIdentities) != 1 || req.Registration.ReceiveIdentities[0].TeamID != team {
+			t.Fatalf("the broker was not sent the checked team: %+v", req.Registration)
+		}
+	})
+	t.Run("a grant home is not standing", func(t *testing.T) {
+		w := newWakeWorld(t)
+		granted := w.verifiedHome("granted-seat")
+		if err := os.WriteFile(filepath.Join(granted, "grant.yaml"), []byte("team_id: aweb:awebai.org\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		wantRefused(t, w.run("", "wake", "register", "--home", w.instance, "--identity-home", granted, "--delivery", "session"), "identity_home_not_standing")
+		w.wantNoStore()
+	})
 }
 
 // A fresh store is never published while the control socket it would use is

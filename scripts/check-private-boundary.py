@@ -113,6 +113,9 @@ HOSTED_ENDPOINT_BASELINE = {
     # one-organisation server no longer serves it (aweb-adzb.8); aw is frozen
     # and talks only to the frozen service, so this is not new hosted coupling.
     "/api/v1/instructions/active",
+    # The same for the frozen service's roles route, which the one-organisation
+    # server dropped with team roles.
+    "/api/v1/roles/active",
     # The frozen service's task route, which the one-organisation server no
     # longer serves (aweb-adzb.8). It survives as the example path signed in the
     # team-auth envelope v2 vector and its consumers' tests, which are protocol

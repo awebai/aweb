@@ -7395,7 +7395,7 @@ async function resolveConfig(workdir, options = {}) {
   if (identityHome.external) preflightFile(workspacePath, "workspace config");
   const workspace = await readYAML(workspacePath);
   if (!workspace) {
-    throw new Error("current directory is not initialized for aw; run `aw init` first");
+    throw new Error("current directory is not initialized for aw; run `aw init` or `aw run` first");
   }
   const baseURL = (workspace.aweb_url || "").trim();
   const legacyTeamAddress = (workspace.team_address || "").trim();
@@ -7407,7 +7407,7 @@ async function resolveConfig(workdir, options = {}) {
   if (identityHome.external) preflightFile(teamsPath, "team state");
   const teamState = await readYAML(teamsPath);
   if (!teamState) {
-    throw new Error("worktree team state is missing .aw/teams.yaml; run `aw init` or `aw team join <token>` first");
+    throw new Error("worktree team state is missing .aw/teams.yaml; run `aw init` or `aw id team add` first");
   }
   const activeTeam = (options.teamID || teamState.active_team || "").trim();
   const teamMembership = (teamState.memberships || []).find((item) => (item.team_id || "").trim() === activeTeam);
@@ -10928,6 +10928,41 @@ async function dispatchAgentEvent(options, dispatched, event, log = (message) =>
         }
       });
       break;
+    case "work_available":
+      await deliverAwakening(options, {
+        kind: "work",
+        content: event.title || "",
+        deliveryIntent: "ambient",
+        meta: {
+          type: "work",
+          task_id: event.task_id || ""
+        }
+      });
+      break;
+    case "claim_update":
+      await deliverAwakening(options, {
+        kind: "claim",
+        content: event.title || "",
+        deliveryIntent: "ambient",
+        meta: {
+          type: "claim",
+          task_id: event.task_id || "",
+          title: event.title || "",
+          status: event.status || ""
+        }
+      });
+      break;
+    case "claim_removed":
+      await deliverAwakening(options, {
+        kind: "claim_removed",
+        content: "",
+        deliveryIntent: "ambient",
+        meta: {
+          type: "claim_removed",
+          task_id: event.task_id || ""
+        }
+      });
+      break;
     case "app_event":
       await dispatchAppEvent(options, dispatched, event);
       break;
@@ -11087,10 +11122,12 @@ async function dispatchChatEvent(options, dispatched, event) {
     }
     const transport = { session_id: event.session_id, message_id: msg.message_id };
     if (conversationID) transport.conversation_id = conversationID;
+    const encrypted = isEncryptedMessage(msg);
     emitTrace(options, "decrypt_started", messageEvent, lane);
     const decrypt = await resolveChatForDelivery(options, event.session_id, msg);
     emitTrace(options, "decrypt_completed", messageEvent, lane);
     if (!decrypt) {
+      options.onChatPresented?.(event.session_id, { encrypted });
       await deliverAwakening(options, presentMessageAwakening({
         kind: "chat",
         content: "",
@@ -11124,6 +11161,7 @@ async function dispatchChatEvent(options, dispatched, event) {
     if (event.sender_waiting) meta.sender_waiting = "true";
     if (msg.sender_leaving) meta.sender_leaving = "true";
     emitTrace(options, "notification_started", messageEvent, lane);
+    options.onChatPresented?.(event.session_id, { encrypted });
     await deliverAwakening(options, presentMessageAwakening({
       kind: "chat",
       content: msg.body,
@@ -11463,7 +11501,7 @@ function messageRecoveryCommand(awakening, awCommand) {
   return void 0;
 }
 function safeAwakeningNotice(awakening, awCommand = "aw") {
-  const id = validatedNoticeID(awakening.meta.message_id || awakening.meta.event_id) || "id-unavailable";
+  const id = validatedNoticeID(awakening.meta.message_id || awakening.meta.event_id || awakening.meta.task_id) || "id-unavailable";
   return `aweb: new event ${id} waiting \u2014 run ${awCommand} events stream --json`;
 }
 function textForTerminalAwakening(awakening, receivingIdentityHome) {
@@ -11509,7 +11547,7 @@ function raceAbort(promise, signal) {
   });
 }
 function ambientKey(awakening) {
-  return awakening.meta.event_id || awakening.meta.message_id || `${awakening.kind}:${awakening.meta.type || "ambient"}`;
+  return awakening.meta.event_id || awakening.meta.task_id || awakening.meta.message_id || `${awakening.kind}:${awakening.meta.type || "ambient"}`;
 }
 function rejectItem(item, error) {
   item.reject(error);

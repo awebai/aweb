@@ -56,6 +56,17 @@ MANAGED_PUBLIC_COPIES = {
     ),
 }
 
+# Copies of a public vector as main's frozen aw reads it, held to the exact
+# bytes of origin/main. The authority in docs/vectors moves with the new
+# registry; aw is frozen with the released one, so its test keeps these.
+FROZEN_RELEASED_COPIES = {
+    PurePosixPath("cli/go/awid/testdata/awid-controller-writes-v1.json"): (
+        PUBLIC_ROOT / "awid-controller-writes-v1.json",
+        17957,
+        "71f287a1e8393c6fbde5f37bd598ac2137afa00406c773f177ddeed6a8e881ea",
+    ),
+}
+
 
 @dataclass(frozen=True)
 class ConsumerSpec:
@@ -296,6 +307,14 @@ ROOT_CONSUMERS = {
         "id-certificates-v1.json",
         '"../../../../docs/vectors/id-certificates-v1.json"',
     ),
+    PurePosixPath("cli/go/cmd/aw/agent_status_test.go"): _consumer(
+        "agent-status-v1.json",
+        '"../../../../docs/vectors/agent-status-v1.json"',
+    ),
+    PurePosixPath("cli/go/cmd/aw/activity_hook_test.go"): _consumer(
+        "agent-activity-v1.json",
+        '"../../../../docs/vectors/agent-activity-v1.json"',
+    ),
     PurePosixPath("cli/go/cmd/aw/who_test.go"): _consumer(
         "id-certificates-v1.json",
         '"../../../../docs/vectors/id-certificates-v1.json"',
@@ -306,7 +325,7 @@ ROOT_CONSUMERS = {
     ),
     PurePosixPath("cli/go/awid/controller_write_vectors_test.go"): _consumer(
         "awid-controller-writes-v1.json",
-        'filepath.Join("..", "..", "..", "docs", "vectors", "awid-controller-writes-v1.json")',
+        'filepath.Join("testdata", "awid-controller-writes-v1.json")',
     ),
     PurePosixPath("awid/tests/test_controller_request_v2_http.py"): _consumer(
         "awid-controller-request-v2.json",
@@ -914,6 +933,7 @@ def check(
             path.parent == PUBLIC_ROOT
             or path.suffix != ".json"
             or path in MANAGED_PUBLIC_COPIES
+            or path in FROZEN_RELEASED_COPIES
         ):
             continue
         if path.name in public_vectors:
@@ -1060,6 +1080,16 @@ def check(
         body = read(path)
         if len(body) != size or hashlib.sha256(body).hexdigest() != digest:
             failures.append(f"pre-activation input changed: {path}")
+
+    for copy, (authority, size, digest) in FROZEN_RELEASED_COPIES.items():
+        if copy not in tracked_set:
+            failures.append(f"missing frozen released copy: {copy}")
+            continue
+        if authority not in tracked_set:
+            failures.append(f"missing authority for frozen released copy: {copy}")
+        body = read(copy)
+        if len(body) != size or hashlib.sha256(body).hexdigest() != digest:
+            failures.append(f"frozen released copy changed: {copy}")
 
     return sorted(set(failures))
 
@@ -1220,6 +1250,14 @@ def self_test(root: Path) -> None:
             a2a_mirror: read_bytes(root, PUBLIC_ROOT / a2a_mirror.name),
         },
         expected="does not resolve the repository-root authority",
+    )
+    frozen_copy = next(iter(FROZEN_RELEASED_COPIES))
+    _expect_mutation(
+        "rewritten frozen released copy",
+        root,
+        tracked,
+        overrides={frozen_copy: read_bytes(root, frozen_copy) + b"\n"},
+        expected="frozen released copy changed",
     )
     _expect_rewritten_input_refused(root, tracked)
 

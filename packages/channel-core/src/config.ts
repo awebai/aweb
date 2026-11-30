@@ -17,6 +17,14 @@ export interface AgentConfig {
   alias: string;
   teamID: string;
   registryURL: string;
+  /** workspace.yaml's aweb_url exactly as stored, before baseURL's trim. */
+  storedBaseURL?: string;
+  /** identity.yaml's registry_url exactly as stored, before registryURL's trim. */
+  storedIdentityRegistryURL?: string;
+  /** The selected membership's teams.yaml aweb_url exactly as stored ("" when none). */
+  teamServiceURL?: string;
+  /** The selected membership's teams.yaml registry_url exactly as stored ("" when none). */
+  teamRegistryURL?: string;
   signingKey: Uint8Array;
   teamCertificateHeader: string;
   authMode?: "team" | "grant";
@@ -44,6 +52,8 @@ interface TeamMembership {
   alias?: string;
   cert_path?: string;
   joined_at?: string;
+  aweb_url?: string;
+  registry_url?: string;
 }
 
 interface TeamStateConfig {
@@ -227,6 +237,10 @@ export async function resolveConfig(workdir: string, options: ResolveConfigOptio
     alias,
     teamID,
     registryURL,
+    storedBaseURL: workspace.aweb_url || "",
+    storedIdentityRegistryURL: identity?.registry_url || "",
+    teamServiceURL: teamMembership.aweb_url || "",
+    teamRegistryURL: teamMembership.registry_url || "",
     signingKey,
     teamCertificateHeader: encodeTeamCertificateHeader(certificate),
   };

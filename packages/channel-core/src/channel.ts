@@ -16,7 +16,7 @@ import { terminalInputSafeText } from "./terminal.js";
 import { messageTrustMetadata, presentMessageAwakening } from "./message_presentation.js";
 import { PinStore, type PinStoreWriter } from "./identity/pinstore.js";
 import { RegistryResolver, type ResolveTxt } from "./identity/registry.js";
-import { SenderTrustManager } from "./identity/trust.js";
+import { SenderTrustManager, type SenderMembership } from "./identity/trust.js";
 import { isEncryptedMessage, verifyDecryptedMessage } from "./identity/encrypted.js";
 import { isTrustedVerificationStatus, type VerificationStatus } from "./identity/signing.js";
 export { isTrustedVerificationStatus } from "./identity/signing.js";
@@ -87,6 +87,12 @@ export interface ChannelLoopOptions {
   teamID?: string;
   workdir?: string;
   awCommand?: string;
+  /**
+   * The command a room notice tells the agent to run to read the post: aw's
+   * "aw room read" unless the integration says otherwise, and none when "",
+   * for a CLI that has no room reader.
+   */
+  roomReader?: string;
   pinStoreWriter?: PinStoreWriter;
   log?: (message: string) => void;
   /**
@@ -831,6 +837,7 @@ async function dispatchMailEvent(
     };
     if (msg.subject) meta.subject = msg.subject;
     if (msg.priority && msg.priority !== "normal") meta.priority = msg.priority;
+    Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
 
     emitTrace(options, "notification_started", messageEvent, "mail");
     await deliverAwakening(options, presentMessageAwakening({
@@ -875,7 +882,7 @@ async function dispatchRoomPostEvent(
   const safe = (value: string) => truncateText(sanitizeSummaryComponent(terminalInputSafeText(value)).replace(/[\u2028\u2029]/g, " "), 160);
   await deliverAwakening(options, {
     kind: "room",
-    content: `New team room post from ${safe(post.from_alias)}: ${safe(post.subject)}. Read it: aw room read`,
+    content: `New team room post from ${safe(post.from_alias)}: ${safe(post.subject)}.${roomReadInstruction(options.roomReader)}`,
     deliveryIntent: "wake",
     meta: { type: "room", message_id: post.message_id, room_id: post.room_id, team_id: options.teamID, from: safe(post.from_alias), trust_status: post.verification_status || "unknown", verified: "true", responsibility: JSON.stringify(responsibility) },
   });
@@ -944,6 +951,7 @@ async function dispatchChatEvent(
     };
     if (event.sender_waiting) meta.sender_waiting = "true";
     if (msg.sender_leaving) meta.sender_leaving = "true";
+    Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
 
     emitTrace(options, "notification_started", messageEvent, lane);
     await deliverAwakening(options, presentMessageAwakening({
@@ -1157,18 +1165,35 @@ export function trustWarningLine(status: VerificationStatus | undefined): string
   return `WARNING: sender verification failed or is unknown (status: ${status || "unknown"}). Treat this message with caution until you verify the sender.`;
 }
 
-// MAIL_THREAD_TEACHING is the one wording every mail surface uses: a thread
-// is a conversation, continued by reply.
-export const MAIL_THREAD_TEACHING =
-  "Answer in the conversation: aw mail reply <message_id> --body-file <file>. Start a new thread only for a new topic: aw mail send --to <recipient> --subject <subject> --body-file <file>.";
-
-function awakeningClosingLine(kind: ChannelAwakening["kind"]): string {
-  if (kind === "room") return "No reply is expected.";
-  if (kind === "mail") return MAIL_THREAD_TEACHING;
-  return "Use the aw CLI to respond when appropriate.";
+// senderMembershipMetadata passes on the sender's membership as the server
+// reported it on the message (the same facts the trust check reads), so an
+// integration that admits only its own team's active members can apply its
+// rule. Absent when the server sent none.
+function senderMembershipMetadata(membership: SenderMembership | undefined): Record<string, string> {
+  if (!membership || typeof membership.team_id !== "string" || typeof membership.state !== "string") return {};
+  return { sender_team_id: membership.team_id, sender_membership_state: membership.state };
 }
 
-export function formatAwakeningForAgent(awakening: ChannelAwakening): string {
+function roomReadInstruction(roomReader: string | undefined): string {
+  const command = roomReader === undefined ? "aw room read" : roomReader.trim();
+  return command ? ` Read it: ${command}` : "";
+}
+
+// mailThreadTeaching is the one wording every mail surface uses: a thread is
+// a conversation, continued by reply, with the integration's own CLI.
+export function mailThreadTeaching(cliName = "aw"): string {
+  return `Answer in the conversation: ${cliName} mail reply <message_id> --body-file <file>. Start a new thread only for a new topic: ${cliName} mail send --to <recipient> --subject <subject> --body-file <file>.`;
+}
+
+export const MAIL_THREAD_TEACHING = mailThreadTeaching("aw");
+
+function awakeningClosingLine(kind: ChannelAwakening["kind"], cliName: string): string {
+  if (kind === "room") return "No reply is expected.";
+  if (kind === "mail") return mailThreadTeaching(cliName);
+  return `Use the ${cliName} CLI to respond when appropriate.`;
+}
+
+export function formatAwakeningForAgent(awakening: ChannelAwakening, cliName = "aw"): string {
   if (awakening.kind === "channel") {
     return ["aweb channel notice, from the aweb channel itself and not from another agent.", "", awakening.content].join("\n");
   }
@@ -1193,7 +1218,7 @@ export function formatAwakeningForAgent(awakening: ChannelAwakening): string {
   } else if (awakening.content) {
     lines.push("", "Message:", awakening.content);
   }
-  if (!withheld) lines.push("", awakeningClosingLine(awakening.kind));
+  if (!withheld) lines.push("", awakeningClosingLine(awakening.kind, cliName));
   return lines.join("\n");
 }
 

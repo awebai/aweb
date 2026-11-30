@@ -27,6 +27,8 @@ from awid.ratelimit import MemoryFixedWindowRateLimiter
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
 from redis.asyncio import Redis
 from fastapi import FastAPI
+from starlette.applications import Starlette
+from starlette.routing import Mount
 import uvicorn
 
 
@@ -73,7 +75,7 @@ def bind_loopback_listener() -> tuple[socket.socket, str]:
 
 
 async def serve_fixture_app(
-    app: FastAPI, *, sock: socket.socket, resources: AsyncExitStack
+    app, *, sock: socket.socket, resources: AsyncExitStack
 ) -> None:
     server = uvicorn.Server(
         uvicorn.Config(app, lifespan="off", log_level="warning", ws="none")
@@ -120,6 +122,15 @@ async def main() -> None:
         resources.callback(registry_sock.close)
         server_sock, server_url = bind_loopback_listener()
         resources.callback(server_sock.close)
+        # AW_COMMAND_SERVER_HOST names the server's loopback host (localhost,
+        # which a team server record may name in development, where a literal
+        # IP is refused), and AW_COMMAND_SERVER_MOUNT serves its API under a
+        # mount, such as /api. Unset, the server is at its bare loopback origin.
+        server_origin = server_url
+        if server_host := os.environ.get("AW_COMMAND_SERVER_HOST"):
+            server_origin = server_url.replace("127.0.0.1", server_host, 1)
+        server_mount = os.environ.get("AW_COMMAND_SERVER_MOUNT", "")
+        server_url = server_origin + server_mount
         domain, controller = (
             os.environ["AW_COMMAND_DOMAIN"],
             os.environ["AW_COMMAND_CONTROLLER"],
@@ -143,8 +154,8 @@ async def main() -> None:
             AWID_SERVICE_TOKEN=SERVICE_TOKEN,
             AWID_REGISTRY_URL=REGISTRY_URL,
             AWID_PUBLIC_REGISTRY_URL=registry_url,
-            AWEB_PUBLIC_ORIGIN=server_url,
-            AWEB_DISCOVERY_ORIGIN=server_url,
+            AWEB_PUBLIC_ORIGIN=server_origin,
+            AWEB_DISCOVERY_ORIGIN=server_origin,
             AWEB_REDIS_URL=redis_url,
             AWEB_REQUIRE_REGISTERED_CERTIFICATES="true",
             AWEB_ENFORCE_TEAM_KEY_PINS="true",
@@ -177,10 +188,15 @@ async def main() -> None:
                 dsn,
                 redis,
                 awid_transport=registry.transport,
-                public_origin=server_url,
+                public_origin=server_origin,
             )
         )
-        await serve_fixture_app(server.app, sock=server_sock, resources=resources)
+        served = server.app
+        if server_mount:
+            # The API at the mount, as a proxy serving it at a prefix does:
+            # requests to <mount>/... reach the app with root_path set.
+            served = Starlette(routes=[Mount(server_mount, app=server.app)])
+        await serve_fixture_app(served, sock=server_sock, resources=resources)
         print(
             json.dumps(
                 {
