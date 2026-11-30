@@ -185,12 +185,19 @@ async def _publish_names(env, domain, names):
 
 
 async def _registry_traffic(env, payload):
-    """One suggestion's registry requests, and the bytes they sent and received."""
+    """One suggestion's address reads, and the bytes they sent and received.
+
+    Authentication's own team and revocation reads are not the suggestion's.
+    """
     transport = env.registry.transport
     received = []
 
+    def is_address_read(request):
+        return "/addresses" in request.url.path
+
     def observe(request, response):
-        received.append(len(response.content))
+        if is_address_read(request):
+            received.append(len(response.content))
 
     transport.calls.clear()
     transport.fault = observe
@@ -198,7 +205,7 @@ async def _registry_traffic(env, payload):
         response = await _suggest(env, payload)
     finally:
         transport.fault = None
-    calls = list(transport.calls)
+    calls = [call for call in transport.calls if is_address_read(call)]
     return response, {
         "requests": len(calls),
         "sent": sum(len(call.content) for call in calls),
