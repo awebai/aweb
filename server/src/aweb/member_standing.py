@@ -31,6 +31,7 @@ import httpx
 from nacl.exceptions import BadSignatureError
 
 from awid.did import public_key_from_did
+from awid.registry import RegistryError
 from awid.signature_wire import verify_bytes
 from awid.signing import canonical_json_bytes
 
@@ -377,6 +378,26 @@ class FeedView:
             )
 
 
+class RegistryFeedReader:
+    """Read one issuer's key and feed through the app's registry client.
+
+    The registry client owns the HTTP: the configured registry's client, or
+    its override transport for another selected registry origin.
+    """
+
+    def __init__(self, registry_client, issuer: str) -> None:
+        self._client = registry_client
+        self._issuer = issuer
+
+    async def read_signing_key(self) -> str:
+        return await self._client.registry_signing_key(registry_url=self._issuer)
+
+    async def read_range(self, after: int) -> dict:
+        return await self._client.revocation_feed_range(
+            registry_url=self._issuer, after=after
+        )
+
+
 class FeedFollower:
     """Follow one registry's feed in the background for one process.
 
@@ -394,7 +415,7 @@ class FeedFollower:
         self,
         *,
         issuer: str,
-        http,
+        reader,
         clock: Callable[[], datetime | None],
         pinned_key: bytes | None = None,
         key_retry: timedelta = timedelta(minutes=1),
@@ -402,7 +423,7 @@ class FeedFollower:
     ) -> None:
         self.issuer = issuer
         self._monotonic = monotonic
-        self._http = http
+        self._reader = reader
         self._clock = clock
         self._pinned = pinned_key is not None
         self._key_retry = key_retry
@@ -417,12 +438,7 @@ class FeedFollower:
         )
 
     async def _read_key(self) -> bytes:
-        response = await self._http.get("/v1/registry/signing-key")
-        response.raise_for_status()
-        did_key = response.json().get("did_key")
-        if not isinstance(did_key, str):
-            raise ValueError("registry signing key response has no did_key")
-        return public_key_from_did(did_key)
+        return public_key_from_did(await self._reader.read_signing_key())
 
     async def _discover_key(self, *, after_failure: bool = False) -> bool:
         """Read the key when needed and allowed; True once a read has run."""
@@ -472,11 +488,7 @@ class FeedFollower:
         for _page in range(self.MAX_PAGES_PER_SYNC):
             if after is None:
                 return
-            response = await self._http.get(
-                "/v1/revocation-feed", params={"after": str(after)}
-            )
-            response.raise_for_status()
-            signed = response.json()
+            signed = await self._reader.read_range(after)
             try:
                 view.apply(signed, now=self._clock())
             except StandingRefusal as exc:
@@ -504,7 +516,7 @@ class FeedFollower:
         while True:
             try:
                 await self.sync_once()
-            except (httpx.HTTPError, ValueError, StandingRefusal):
+            except (RegistryError, httpx.HTTPError, ValueError, StandingRefusal):
                 logger.warning(
                     "Standing feed read failed for %s; ordinary admission refuses once the view is stale",
                     self.issuer,
