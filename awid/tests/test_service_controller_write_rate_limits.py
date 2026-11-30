@@ -40,6 +40,7 @@ async def _controller_operation(client, controller_identity, operation):
                 ns_did,
                 domain=DOMAIN,
                 operation="create_team",
+                team_did_key=did_from_public_key(public),
                 name=f"gone-{attempt}",
             )
             response = await client.post(

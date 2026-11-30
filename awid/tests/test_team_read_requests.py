@@ -315,13 +315,19 @@ async def test_accepted_auth_is_logged_by_form_operation_and_client(
     members = await _private_team(env)
     caplog.set_level(logging.INFO, logger="awid.controller_request")
     agent = {"User-Agent": "aw/9.8.7 (plan9/arm)"}
+    team_key = keypair()[1]
     legacy = await env.client.post(
         "/v1/namespaces/local/teams",
-        content=b'{"name":"logged","team_did_key":"' + keypair()[1].encode() + b'"}',
+        content=b'{"name":"logged","team_did_key":"' + team_key.encode() + b'"}',
         headers={
             **headers(
                 *env.controller,
-                {"domain": "local", "operation": "create_team", "name": "logged"},
+                {
+                    "domain": "local",
+                    "operation": "create_team",
+                    "name": "logged",
+                    "team_did_key": team_key,
+                },
                 "POST",
                 "/v1/namespaces/local/teams",
                 covering=False,

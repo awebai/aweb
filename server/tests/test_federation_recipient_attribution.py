@@ -56,6 +56,7 @@ async def test_inbound_identity_keeps_local_attribution_and_delivers_its_event(
         await target.registry_client.rotate_team_key(
             domain,
             name,
+            expected_team_did_key=world.target.env.team_did,
             new_team_did_key=new_did,
             namespace_controller_signing_key=bytes(controller),
         )

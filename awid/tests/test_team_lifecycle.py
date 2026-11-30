@@ -101,7 +101,12 @@ async def test_full_team_lifecycle(client, controller_identity):
     team_did = did_from_public_key(team_pub)
 
     headers = _sign(
-        ns_key, ns_did, domain=domain, operation="create_team", name="platform"
+        ns_key,
+        ns_did,
+        domain=domain,
+        operation="create_team",
+        team_did_key=team_did,
+        name="platform",
     )
     resp = await client.post(
         f"/v1/namespaces/{domain}/teams",
@@ -310,11 +315,12 @@ async def test_full_team_lifecycle(client, controller_identity):
         domain=domain,
         operation="rotate_team_key",
         name="platform",
+        expected_team_did_key=team_did,
         new_team_did_key=new_team_did,
     )
     resp = await client.post(
         f"/v1/namespaces/{domain}/teams/platform/rotate",
-        json={"new_team_did_key": new_team_did},
+        json={"expected_team_did_key": team_did, "new_team_did_key": new_team_did},
         headers=headers,
     )
     assert resp.status_code == 200
