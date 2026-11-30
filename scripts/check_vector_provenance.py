@@ -749,6 +749,15 @@ PACKAGE_GUARDS = {
     ),
 }
 NON_CONSUMING_CODE_REFERENCES = {
+    PurePosixPath("cli/go/cmd/aweb/wake.go"): (
+        "docs/vectors/standing-wake-delta-v1.json",
+    ),
+    PurePosixPath("cli/go/cmd/aweb/wake_test.go"): (
+        "docs/vectors/standing-wake-delta-v1.json",
+    ),
+    PurePosixPath("cli/go/internal/standingwake/store.go"): (
+        "docs/vectors/standing-wake-delta-v1.json",
+    ),
     PurePosixPath("cli/go/awid/registry_origin.go"): (
         "vectors/atomic-address-claim-v1.json",
     ),
