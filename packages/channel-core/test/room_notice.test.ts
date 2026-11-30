@@ -117,3 +117,17 @@ test("joined-identity room notice retries at idle with its framed content and ro
   expect(text).not.toContain("events stream");
   expect(f.client.post).toHaveBeenCalledTimes(1);
 });
+
+test("a room notice teaches its reader only where the CLI has one, and keeps its IDs", async () => {
+  const f=await fixture();
+  await dispatchAgentEvent({...f.options,roomReader:""},new Set(),f.event);
+  const notice=f.presented[0];
+  expect(notice.content).toMatch(/^New team room post from alice: Release .*\.$/);
+  expect(notice.content).not.toContain("Read it");
+  expect(notice.meta.message_id).toBe(f.event.message_id);
+  expect(notice.meta.room_id).toBe(f.event.room_id);
+
+  const aw=await fixture();
+  await dispatchAgentEvent(aw.options,new Set(),aw.event);
+  expect(aw.presented[0].content).toContain("Read it: aw room read");
+});

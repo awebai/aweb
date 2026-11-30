@@ -11624,7 +11624,7 @@ async function dispatchRoomPostEvent(options, dispatched, event) {
   const safe = (value) => truncateText(sanitizeSummaryComponent(terminalInputSafeText(value)).replace(/[\u2028\u2029]/g, " "), 160);
   await deliverAwakening(options, {
     kind: "room",
-    content: `New team room post from ${safe(post.from_alias)}: ${safe(post.subject)}. Read it: aw room read`,
+    content: `New team room post from ${safe(post.from_alias)}: ${safe(post.subject)}.${roomReadInstruction(options.roomReader)}`,
     deliveryIntent: "wake",
     meta: { type: "room", message_id: post.message_id, room_id: post.room_id, team_id: options.teamID, from: safe(post.from_alias), trust_status: post.verification_status || "unknown", verified: "true", responsibility: JSON.stringify(responsibility) }
   });
@@ -11840,6 +11840,14 @@ async function resolveChatForDelivery(options, sessionID, msg) {
     return false;
   }
 }
+function roomReadInstruction(roomReader) {
+  const command = roomReader === void 0 ? "aw room read" : roomReader.trim();
+  return command ? ` Read it: ${command}` : "";
+}
+function mailThreadTeaching(cliName = "aw") {
+  return `Answer in the conversation: ${cliName} mail reply <message_id> --body-file <file>. Start a new thread only for a new topic: ${cliName} mail send --to <recipient> --subject <subject> --body-file <file>.`;
+}
+var MAIL_THREAD_TEACHING = mailThreadTeaching("aw");
 function pruneDispatched(dispatched) {
   if (dispatched.size <= MAX_DISPATCHED_IDS) return;
   const excess = dispatched.size - MAX_DISPATCHED_IDS;
@@ -11978,6 +11986,8 @@ async function main() {
     teamID: config.teamID,
     workdir,
     awCommand: init.aw_command,
+    // aweb has no room reader: the notice keeps its IDs and teaches none.
+    roomReader: "",
     reloadCredentials: createChannelCredentialReload({ client, config, load: load2, self, trust }),
     log: (message) => console.error(message)
   });

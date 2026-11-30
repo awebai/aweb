@@ -108,6 +108,8 @@ async function main(): Promise<void> {
     teamID: config.teamID,
     workdir,
     awCommand: init.aw_command,
+    // aweb has no room reader: the notice keeps its IDs and teaches none.
+    roomReader: "",
     reloadCredentials: createChannelCredentialReload({ client, config, load, self, trust }),
     log: (message) => console.error(message),
   });

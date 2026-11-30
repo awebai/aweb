@@ -2213,6 +2213,13 @@ describe("channel-core dispatchAgentEvent", () => {
       meta: { type: "chat", from: "acme.com/alice", session_id: "session-1" },
     });
     expect(chat.endsWith("Use the aw CLI to respond when appropriate.")).toBe(true);
+    // An integration on another CLI names its own.
+    expect(formatAwakeningForAgent({ kind: "mail", content: "hello", deliveryIntent: "wake", meta: { type: "mail", message_id: "mail-1" } }, "aweb").endsWith(
+      "Answer in the conversation: aweb mail reply <message_id> --body-file <file>. Start a new thread only for a new topic: aweb mail send --to <recipient> --subject <subject> --body-file <file>.",
+    )).toBe(true);
+    expect(formatAwakeningForAgent({ kind: "chat", content: "hello", deliveryIntent: "wake", meta: { type: "chat", session_id: "s" } }, "aweb").endsWith(
+      "Use the aweb CLI to respond when appropriate.",
+    )).toBe(true);
   });
 
   test("chat trust uses signed-payload did:key when envelope carries stable did:aw", async () => {
