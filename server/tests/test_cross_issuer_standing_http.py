@@ -10,6 +10,7 @@ qualification cases.
 
 from __future__ import annotations
 
+import socket
 import subprocess
 import time
 from datetime import timedelta
@@ -21,16 +22,18 @@ from cross_issuer_stack import ID_ORIGIN, TEAM_ORIGIN, cross_issuer_stack
 
 
 @pytest.fixture(scope="module")
-def redis_url(tmp_path_factory):
-    """This module's own redis-server: no persistence, a private socket."""
-    socket = tmp_path_factory.mktemp("redis") / "redis.sock"
+def redis_url():
+    """This module's own redis-server: no persistence, a free loopback port."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
     server = subprocess.Popen(
         [
             "redis-server",
+            "--bind",
+            "127.0.0.1",
             "--port",
-            "0",
-            "--unixsocket",
-            str(socket),
+            str(port),
             "--save",
             "",
             "--appendonly",
@@ -39,11 +42,12 @@ def redis_url(tmp_path_factory):
         stdout=subprocess.DEVNULL,
     )
     try:
-        for _ in range(200):
-            if socket.exists():
-                break
+        for _ in range(300):
+            with socket.socket() as attempt:
+                if attempt.connect_ex(("127.0.0.1", port)) == 0:
+                    break
             time.sleep(0.01)
-        yield f"unix://{socket}"
+        yield f"redis://127.0.0.1:{port}/0"
     finally:
         server.terminate()
         server.wait(timeout=5)
@@ -64,6 +68,7 @@ async def _connected(stack, alias="gina"):
     """A global member at ID_ORIGIN connected to the team at TEAM_ORIGIN."""
     member = await stack.global_member(alias)
     id_statement = await stack.id_statement(member)
+    await stack.follow(ID_ORIGIN, id_statement)
     response = await stack.connect(member, standing=[id_statement])
     assert response.status_code == 200, response.text
     return member, id_statement
@@ -111,10 +116,14 @@ async def test_statements_out_of_order_or_from_the_wrong_registry_refuse(stack):
     member, _ = await _connected(stack)
     team, identity = await _both(stack, member)
 
+    # A statement signed by the other registry fails its signature under this
+    # slot's registry key; the shared verifier answers that, for an unpinned
+    # key, by re-reading the key outside the request.
     for standing in ([identity, team], [team, team], [identity, identity]):
         response = await stack.get_team(member, standing)
-        assert response.status_code == 401, (standing, response.text)
-        assert _code(response) == "standing_invalid"
+        assert response.status_code == 503, (standing, response.text)
+        assert _code(response) == "standing_unavailable"
+        assert "registry key is being re-read" in response.text
     admitted = await stack.get_team(member, [team, identity])
     assert admitted.status_code == 200, admitted.text
 
@@ -193,10 +202,12 @@ async def test_a_connect_with_a_wrong_id_statement_refuses_and_records_nothing(s
     team = await stack.team_statement(member)
     await stack.follow(ID_ORIGIN, other_statement)
 
-    for standing in ([other_statement], [team]):
-        response = await stack.connect(member, standing=standing)
-        assert response.status_code == 401, (standing, response.text)
-        assert _code(response) == "standing_invalid"
+    response = await stack.connect(member, standing=[other_statement])
+    assert response.status_code == 401, response.text
+    assert _code(response) == "standing_invalid"
+    response = await stack.connect(member, standing=[team])
+    assert response.status_code == 503, response.text
+    assert "ID statement: the registry key is being re-read" in response.text
     assert await stack.row(member) is None
 
 

@@ -607,7 +607,9 @@ async def resolve_team_membership(
                     "standing_certificate_sha256 = NULL, standing_issuer = NULL, "
                     "standing_did_aw = NULL, standing_address = NULL, "
                     "standing_identity_issuer = NULL, standing_id_chain = NULL, "
-                    "standing_id_chain_result = NULL WHERE agent_id = $1",
+                    "standing_id_chain_result = NULL, standing_id_certificate_sha256 = NULL, "
+                    "standing_id_did_key = NULL, standing_id_handle = NULL "
+                    "WHERE agent_id = $1",
                     row["agent_id"],
                     presented_certificate_id,
                     verified_team_did_key,
@@ -827,6 +829,9 @@ async def verify_request_certificate(
     cert_info["did_aw_verified_key"] = did_key if binding.did_aw else ""
     # Include the registry-resolved team key (not the certificate's claim)
     cert_info["verified_team_did_key"] = team_did_key
+    # The standing value the member signed, for an act that consumes it
+    # outside ordinary admission (cross-issuer connect records its handle).
+    cert_info["signed_standing"] = envelope.payload.get("standing")
     if envelope.version == 1:
         count_legacy_request_auth(request, "certificate")
     set_verified_audit_actor(
@@ -856,7 +861,8 @@ async def _admit_by_standing(
         """
         SELECT accepted_team_did_key, standing_certificate_sha256, standing_issuer,
                standing_did_aw, standing_address, standing_identity_issuer,
-               standing_id_chain, standing_id_chain_result
+               standing_id_chain, standing_id_chain_result,
+               standing_id_certificate_sha256, standing_id_did_key, standing_id_handle
         FROM {{tables.agents}}
         WHERE team_id = $1 AND did_key = $2 AND deleted_at IS NULL
         """,
@@ -876,15 +882,20 @@ async def _admit_by_standing(
     request.state.member_standing = (feeds, admitted)
     cert_info = project_verified_team_certificate(admitted.certificate.claims)
     cert_info["certificate_fingerprint"] = admitted.certificate.fingerprint
-    return cert_info, row["accepted_team_did_key"], _reusable_identity(row, cert_info)
+    return (
+        cert_info,
+        row["accepted_team_did_key"],
+        _reusable_identity(row, cert_info, admitted),
+    )
 
 
-def _reusable_identity(row, cert_info: dict) -> dict | None:
-    """The row's live-connect identity evidence, where its issuer covers it.
+def _reusable_identity(row, cert_info: dict, admitted) -> dict | None:
+    """The row's live-connect identity evidence, where an admitted statement covers it.
 
-    Reused only for a local identity or one whose own registry is the team's
-    standing issuer, and only when the certificate claims that identity. An
-    identity committed by another registry keeps its live checks.
+    Reused only when the certificate claims that identity, and the identity
+    is local, or its registry is the team's standing issuer, or this request's
+    ID statement from that registry was admitted. Otherwise the identity
+    keeps its live checks.
     """
     result = stored_id_chain(row["standing_id_chain_result"])
     if result is None:
@@ -892,10 +903,14 @@ def _reusable_identity(row, cert_info: dict) -> dict | None:
     did_aw = row["standing_did_aw"] or ""
     if (cert_info.get("member_did_aw") or "") != did_aw:
         return None
-    # Any global fact, or a chain a local seat carries, must be committed by
-    # the team's standing issuer (docs/awid-sot.md, the commit rule).
+    # Any global fact, or a chain a local seat carries, must be committed by a
+    # registry whose admitted statement this request carries (docs/awid-sot.md,
+    # the commit rule).
     has_facts = bool(did_aw or row["standing_address"] or row["standing_id_chain"])
-    if has_facts and row["standing_identity_issuer"] != row["standing_issuer"]:
+    covering = {admitted.team.statement.issuer}
+    if admitted.identity is not None:
+        covering.add(admitted.identity.statement.issuer)
+    if has_facts and row["standing_identity_issuer"] not in covering:
         return None
     return {
         "did_aw": did_aw,

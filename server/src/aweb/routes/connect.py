@@ -12,7 +12,7 @@ from aweb.member_team_key import current_member_sql
 import json
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
 
@@ -37,6 +37,11 @@ from aweb.identity_scope import normalize_identity_scope
 from aweb.inbound_modes import effective_inbound_mode
 from aweb.service_errors import ServiceError, ValidationError
 from aweb.team_admission import admit_team
+from aweb.standing_admission import (
+    admit_connect_id_statement,
+    cross_issuer_identity_registry,
+    standing_unavailable,
+)
 from aweb.team_auth_deps import get_team_identity, verify_request_certificate
 from aweb.id_chain_auth import SUPERSEDED_ID_CHAIN_RECOVERY
 
@@ -231,6 +236,22 @@ class StandingIdentityEvidence:
     issuer: str | None
     id_chain: Any
     id_chain_result: dict | None
+    id_standing: IDStanding | None = None
+
+
+@dataclass(frozen=True)
+class IDStanding:
+    """The cross-issuer ID statement this live connect verified.
+
+    Its handle is the identity issuer's handle for the binding of the
+    member's nearest registered identity, whose exact certificate digest and
+    key ordinary admission matches the ID statement against
+    (docs/team-auth-envelope-v2.md, "Ordinary member standing").
+    """
+
+    certificate_sha256: str
+    did_key: str
+    handle: str
 
 
 @dataclass(frozen=True)
@@ -242,10 +263,11 @@ class _StandingRow:
 
 def _standing_columns(standing: _StandingRow | None) -> tuple:
     if standing is None:
-        return (None,) * 7
+        return (None,) * 10
     identity = standing.identity or StandingIdentityEvidence(
         None, None, None, None, None
     )
+    id_standing = identity.id_standing
     return (
         standing.fingerprint,
         standing.issuer,
@@ -256,6 +278,9 @@ def _standing_columns(standing: _StandingRow | None) -> tuple:
         None
         if identity.id_chain_result is None
         else json.dumps(identity.id_chain_result),
+        None if id_standing is None else id_standing.certificate_sha256,
+        None if id_standing is None else id_standing.did_key,
+        None if id_standing is None else id_standing.handle,
     )
 
 
@@ -318,7 +343,9 @@ async def _ensure_agent(
                 accepted_team_did_key = $10, standing_certificate_sha256 = $11,
                 standing_issuer = $12, standing_did_aw = $13, standing_address = $14,
                 standing_identity_issuer = $15, standing_id_chain = $16::jsonb,
-                standing_id_chain_result = $17::jsonb
+                standing_id_chain_result = $17::jsonb,
+                standing_id_certificate_sha256 = $18, standing_id_did_key = $19,
+                standing_id_handle = $20
             WHERE agent_id = $6
             """,
             did_aw or None,
@@ -376,9 +403,12 @@ async def _ensure_agent(
                      certificate_id, did_aw_verified_key, human_verified_key, accepted_team_did_key,
                      name_prefix, standing_certificate_sha256, standing_issuer,
                      standing_did_aw, standing_address, standing_identity_issuer,
-                     standing_id_chain, standing_id_chain_result)
+                     standing_id_chain, standing_id_chain_result,
+                     standing_id_certificate_sha256, standing_id_did_key,
+                     standing_id_handle)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $12, $10, $11, $13, $14,
-                        $15, $16, $17, $18, $19, $20, $21::jsonb, $22::jsonb)
+                        $15, $16, $17, $18, $19, $20, $21::jsonb, $22::jsonb,
+                        $23, $24, $25)
                 ON CONFLICT (team_id, did_key) WHERE deleted_at IS NULL DO NOTHING
                 """,
                 agent_id,
@@ -949,6 +979,55 @@ async def _verified_standing_identity(
     )
 
 
+def _with_id_standing(
+    request: Request,
+    cert_info: dict,
+    *,
+    team_issuer: str | None,
+    identity: StandingIdentityEvidence | None,
+) -> StandingIdentityEvidence | None:
+    """Add the handle a cross-issuer connect's ID statement names.
+
+    docs/team-auth-envelope-v2.md, "Ordinary member standing": when the
+    member's nearest registered identity selects another registry than its
+    team, connect carries [ID statement] only as the source of the handle it
+    records. Without one the row records no handle and ordinary admission
+    refuses until a live connect records it. A same-issuer connect records
+    none.
+    """
+    if identity is None:
+        return None
+    identity_issuer = cross_issuer_identity_registry(
+        team_issuer=team_issuer,
+        identity_issuer=identity.issuer,
+        id_chain_result=identity.id_chain_result,
+    )
+    standing = cert_info.get("signed_standing")
+    if identity_issuer is None or standing is None:
+        return identity
+    registered = getattr(cert_info.get("identity_kind"), "registered", None)
+    if registered is None:
+        raise standing_unavailable(
+            "this connect's identity evidence names no registered certificate"
+        )
+    feeds = getattr(request.app.state, "standing_feeds", None)
+    if feeds is None:
+        raise standing_unavailable("this server is not following a standing feed")
+    statement = admit_connect_id_statement(
+        feeds,
+        standing,
+        issuer=identity_issuer,
+        certificate_fingerprint=registered.certificate_sha256,
+        member_did_key=registered.did_key,
+    )
+    return replace(
+        identity,
+        id_standing=IDStanding(
+            registered.certificate_sha256, registered.did_key, statement.handle
+        ),
+    )
+
+
 async def _selected_registry_origin(request: Request, team_id: str) -> str | None:
     """The registry selected for the team's domain during this live connect.
 
@@ -994,7 +1073,12 @@ async def connect_endpoint(
     # Use the registry-resolved team key (verified by verify_request_certificate)
     team_did_key = cert_info.get("verified_team_did_key", "")
     standing_issuer = await _selected_registry_origin(request, cert_info["team_id"])
-    standing_identity = await _verified_standing_identity(request, cert_info)
+    standing_identity = _with_id_standing(
+        request,
+        cert_info,
+        team_issuer=standing_issuer,
+        identity=await _verified_standing_identity(request, cert_info),
+    )
 
     try:
         result = await connect_agent(
