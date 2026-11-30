@@ -274,7 +274,7 @@ func TestResolveKeepsARecognizedCreateAttempt(t *testing.T) {
 func TestResolveAcceptsEveryLayoutEntry(t *testing.T) {
 	isolate(t)
 	root := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "full"))
-	for _, name := range []string{CreateAttemptFile, "signing.ed25519", "identity.json", "id-chain.json"} {
+	for _, name := range []string{CreateAttemptFile, "signing.ed25519", "identity.json", "id-chain.json", ServiceFile} {
 		writeFile(t, filepath.Join(root, name), "{}")
 	}
 	for _, dir := range []string{"requests", "invitations", "id-issuance"} {

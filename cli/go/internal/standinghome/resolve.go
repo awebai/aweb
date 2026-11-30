@@ -44,6 +44,7 @@ var entries = map[string]bool{
 	"requests":        true,
 	"invitations":     true,
 	"id-issuance":     true,
+	ServiceFile:       true,
 }
 
 // stagingName is the shared atomic writer's same-directory temporary file
