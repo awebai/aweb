@@ -65,7 +65,10 @@ async def test_contacts_only_real_delivery(
     recipient = await admit_privacy_actor(
         env, "bob", address="example.test/bob", kind=IdentityKind.AGENT
     )
-    async with registry_listener(env) as (_registry, registry_origin):
+    async with registry_listener(env, answer_from=env.registry) as (
+        _registry,
+        registry_origin,
+    ):
         identities = {"alice": sender.stable_id, "bob": recipient.stable_id}
         for name, actor in (("alice", sender), ("bob", recipient)):
             address, stable_id = actor.address, actor.stable_id
@@ -552,7 +555,10 @@ async def test_contact_creation_paths_bind_identity_before_delivery(
         env, "bob", address="example.test/bob", kind=IdentityKind.AGENT
     )
     await set_messaging_inbound_mode(env, bob.registered, mode=mode)
-    async with registry_listener(env) as (registry, registry_origin):
+    async with registry_listener(env, answer_from=env.registry) as (
+        registry,
+        registry_origin,
+    ):
         identities = {"alice": alice.stable_id, "bob": bob.stable_id}
         # Publish the hosted route through the namespace controller's SDK writer.
         from aweb.application_state import application_registry_client
