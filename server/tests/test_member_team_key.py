@@ -71,7 +71,6 @@ async def _connect(env, member, certificate):
             "hostname": "host",
             "workspace_path": f"/work/{did[-8:]}",
             "repo_origin": "",
-            "role": "developer",
             "human_name": "member",
             "agent_type": "agent",
         }
