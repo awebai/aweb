@@ -136,12 +136,13 @@ const credentialCaptureWait = 2 * time.Second
 
 // lockHomeShared takes the shared side of the standing home's lock on its
 // marker, waiting at most credentialCaptureWait for a writer to finish, as
-// aw's reader waits for its credential lock. The marker exists in every
-// resolved standing home, so no file is created.
+// aw's reader waits for its credential lock. It opens the existing marker
+// only, so a read never creates a file, and a home moved or removed after it
+// was resolved is refused, not recreated.
 func lockHomeShared(home Home) (io.Closer, error) {
 	deadline := time.Now().Add(credentialCaptureWait)
 	for {
-		lock, err := awconfig.TryLockShared(filepath.Join(home.Root, MarkerFile))
+		lock, err := tryLockExistingShared(filepath.Join(home.Root, MarkerFile))
 		if err == nil {
 			return lock, nil
 		}

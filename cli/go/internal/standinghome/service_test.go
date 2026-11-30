@@ -320,3 +320,19 @@ func TestLoadServiceLeavesTheHomeUnchanged(t *testing.T) {
 		t.Fatalf("reading the binding changed the home: %s -> %s", names(before), names(after))
 	}
 }
+
+// A home moved after it was resolved is not recreated by reading it: the read
+// refuses, and the old path stays absent.
+func TestLoadServiceDoesNotRecreateAMovedHome(t *testing.T) {
+	home := boundHome(t, pilotBase, pilotRegistry, pilotBase, pilotRegistry)
+	moved := home.Root + "-moved"
+	if err := os.Rename(home.Root, moved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadService(home, pilotTeam); err == nil {
+		t.Fatal("a moved home was read")
+	}
+	if _, err := os.Lstat(home.Root); !os.IsNotExist(err) {
+		t.Fatalf("reading the moved home recreated %s: %v", home.Root, err)
+	}
+}
