@@ -9,6 +9,7 @@ certificate list.
 
 from __future__ import annotations
 
+import json
 import os
 from contextlib import aclosing
 from uuid import uuid4
@@ -157,3 +158,65 @@ async def test_an_unavailable_status_read_is_an_error_not_a_standing(test_db_fac
                 await redis.delete(*own)
 
     assert getattr(raised.value, "status_code", None) == 503, raised.value
+
+
+@pytest.mark.asyncio
+async def test_a_cached_standing_is_current_as_of_its_read_start(
+    test_db_factory, monkeypatch
+):
+    # Freshness ages from before acquisition: a slow status read must not
+    # extend the cached answer's window (coordination 9db0185f).
+    from awid import registry as registry_module
+
+    clock = [2_000_000]
+    monkeypatch.setattr(registry_module, "_cache_now", lambda: clock[0])
+    domain = f"standing-{uuid4().hex}.example"
+    team_id = f"{NAME}:{domain}"
+    database = await test_db_factory.create_db(suffix="certificate_standing_age")
+    async with (
+        Redis.from_url(
+            os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
+            decode_responses=True,
+        ) as redis,
+        running_registry(database.config.get_dsn(), redis=redis) as registry,
+    ):
+        team_key = SigningKey.generate()
+        await registry.add_team(team_id, _did_key(team_key))
+        await registry.add_certificate(
+            _certificate(team_id, team_key, "kept"), team_key=team_key
+        )
+
+        async def resolve(_domain):
+            return REGISTRY_URL
+
+        def slow_status(request, response):
+            if request.url.path.endswith("/status"):
+                clock[0] += 5
+            return None
+
+        client = CachedRegistryClient(
+            REGISTRY_URL,
+            redis,
+            transport=registry.transport,
+            domain_registry_resolver=resolve,
+        )
+        registry.transport.fault = slow_status
+        try:
+            async with aclosing(client):
+                started = clock[0]
+                await client.team_certificate_standing(domain, NAME, "kept")
+            keys = [
+                k
+                async for k in redis.scan_iter(
+                    match=f"*team_certificate_status*{domain}/{NAME}*"
+                )
+            ]
+            assert len(keys) == 1, keys
+            entry = json.loads(await redis.get(keys[0]))
+        finally:
+            registry.transport.fault = None
+            own = [k async for k in redis.scan_iter(match=f"*{domain}*")]
+            if own:
+                await redis.delete(*own)
+
+    assert entry["fetched_at"] == started, (entry, started)
