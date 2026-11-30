@@ -4,11 +4,26 @@ from __future__ import annotations
 
 import httpx
 import pytest
+from awid.registry import RegistryClient
 
 from aweb_naapp.runtime.team_server import TeamServerUnavailable
-from tests.real_stack import AWEB_URL
+from tests.real_stack import AWEB_URL, REGISTRY_URL
 
 TEAM = "ops:stack.example"
+
+
+@pytest.mark.asyncio
+async def test_team_fixture_registers_a_live_namespace(real_stack):
+    await real_stack.add_team(TEAM)
+    name, domain = TEAM.split(":", 1)
+    client = RegistryClient(REGISTRY_URL, transport=real_stack.awid)
+    try:
+        namespace = await client.get_namespace(domain)
+        assert namespace is not None
+        assert namespace.verification_status == "verified"
+        assert (await client.get_team(domain, name)).team_id == TEAM
+    finally:
+        await client.aclose()
 
 
 @pytest.mark.asyncio

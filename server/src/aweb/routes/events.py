@@ -53,6 +53,7 @@ from aweb.messaging.room_notices import (
     RoomAuthorityUnavailable,
     RoomAuthorityWindow,
     current_room_events,
+    room_delivery_standing_reason,
 )
 from aweb.messaging.waiting import get_waiting_agents, get_waiting_agents_by_session
 from aweb.internal_auth import parse_internal_auth_context, resolve_internal_actor
@@ -711,6 +712,11 @@ async def _sse_agent_events(
         # The caller deadline bounds waiting, not the initial scoped snapshot.
         # Grant expiry still blocks delivery above, even for an expired deadline.
 
+        if any(evt["type"] == "actionable_room_post" for evt in initial):
+            reason = await room_delivery_standing_reason(request, db, identity)
+            if reason:
+                yield grant_terminal_sse(reason)
+                return
         delivered = False
         for evt in initial:
             if evt["type"] == "actionable_room_post" and not room_authority.fresh():
@@ -845,6 +851,11 @@ async def _sse_agent_events(
             if datetime.now(timezone.utc) >= deadline:
                 break
 
+            if any(evt["type"] == "actionable_room_post" for evt in emitted):
+                reason = await room_delivery_standing_reason(request, db, identity)
+                if reason:
+                    yield grant_terminal_sse(reason)
+                    return
             delivered = False
             for evt in emitted:
                 if evt["type"] == "actionable_room_post" and not room_authority.fresh():
