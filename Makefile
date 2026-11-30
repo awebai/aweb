@@ -486,8 +486,12 @@ test-cli: production-awid-sync
 	cd cli/go && go mod download
 	cd awid && uv sync --frozen
 	# A short, canonical temp root avoids macOS /var symlinks and socket limits.
-	cd cli/go && TMPDIR="$$(python3 -c 'import os; print(os.path.realpath("/tmp"))')" \
-		GOCACHE=/tmp/go-build $(TEST_EGRESS_RUNNER) go test ./... -count=1 -timeout 20m
+	# The frozen aw's main-only tests need main's service, so they run in main's
+	# gate, not here (scripts/frozen-aw-main-only-tests.txt).
+	skip="$$(scripts/frozen-aw-skip.sh)" && cd cli/go && \
+		TMPDIR="$$(python3 -c 'import os; print(os.path.realpath("/tmp"))')" \
+		GOCACHE=/tmp/go-build $(TEST_EGRESS_RUNNER) go test $$(go list ./... | grep -vx 'github.com/awebai/aw/cmd/aw') ./cmd/aw \
+		-skip "$$skip" -count=1 -timeout 20m
 
 # The candidate image prepares the locked old writer before the unit stage.
 # A native run can point this target at a separately prepared artifact directory.

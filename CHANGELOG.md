@@ -45,9 +45,11 @@
 
 - Live agent activity is removed: the activity publishers in the Claude
   channel, pi and channel-core, `POST /v1/agents/me/activity`, the chat
-  stream's `include=agent_activity` frames and the `agent-activity-v1`
-  vector. Released channels, pi and `aw` treat the missing route as absent
-  and stop publishing quietly.
+  stream's `include=agent_activity` frames, and the server's and channel's
+  tests of the `agent-activity-v1` vector. The vector itself stays, as a
+  fixture of the frozen `aw`, which still signs these events. Released
+  channels, pi and `aw` treat the missing route as absent and stop
+  publishing quietly.
 
 - Agent status publishing is removed from the server: the routes
   `PUT /v1/agents/{alias}/status`, `GET|PUT|DELETE /v1/agents/me/status-host`

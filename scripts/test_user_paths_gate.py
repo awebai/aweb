@@ -570,9 +570,51 @@ if args[:2] in [['network','create'],['volume','create']]: print('owned');sys.ex
                 self.assertNotEqual(
                     changed[-1].split("\t")[0], ledger[0].split("\t")[0]
                 )
-                self.assertEqual(server.requests, ["/@awebai%2faw/latest"] * 6)
+                # A main whose only change is its wake bundle invalidates the
+                # key: freshness holds the candidate's bundle to main's.
+                wake_blob = run_fixture(
+                    ["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+                    input="export const changed = 1;\n",
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+                wake_index = {"GIT_INDEX_FILE": str(root / "wake-main.index")}
+                git_wake = lambda *args: run_fixture(
+                    ["git", "-C", str(repo), *args],
+                    env={**os.environ, **wake_index},
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+                git_wake("read-tree", reviewed_main)
+                git_wake(
+                    "update-index",
+                    "--cacheinfo",
+                    f"100644,{wake_blob},cli/go/internal/wake/channel_core_runner_bundle.mjs",
+                )
+                wake_main = git(
+                    "commit-tree",
+                    git_wake("write-tree"),
+                    "-p",
+                    reviewed_main,
+                    "-m",
+                    "wake bundle",
+                )
+                self.assertEqual(
+                    git("diff", "--name-only", reviewed_main, wake_main),
+                    "cli/go/internal/wake/channel_core_runner_bundle.mjs",
+                )
+                git("update-ref", "refs/remotes/origin/main", wake_main)
+                self.assertNotIn("no stages run", invoke("checks"))
+                woken = ledger_rows()
+                self.assertEqual(len(woken), 9)
+                self.assertNotEqual(
+                    woken[-1].split("\t")[0], changed[-1].split("\t")[0]
+                )
+                self.assertEqual(server.requests, ["/@awebai%2faw/latest"] * 7)
                 owned_runs = list(run_logs.iterdir())
-                self.assertEqual(len(owned_runs), 4)
+                self.assertEqual(len(owned_runs), 5)
                 for run in owned_runs:
                     run_id = (run / "run-id").read_text().strip()
                     self.assertEqual(
