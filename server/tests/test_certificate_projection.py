@@ -18,6 +18,7 @@ from aweb.routes.connect import PlannedIdentityIds, WorkspaceProfile, connect_ag
 from awid.did import did_key_from_signing_key
 from awid.team_certificate import issue_team_certificate
 from test_certificate_generation import _context, _registered_team
+from messaging_actor_support import verified_member_chain
 
 
 @pytest_asyncio.fixture
@@ -47,6 +48,10 @@ async def projection_member(real_stack):
         arguments = dict(
             db=real_stack.aweb_db,
             generation=initial,
+            # The verified chain an embedding host supplies with the proof.
+            member_chain=verified_member_chain(
+                {"did_key": did_key_from_signing_key(member)}
+            ),
             planned_ids=planned,
             hostname="preserve-host",
             workspace_path="/preserve",

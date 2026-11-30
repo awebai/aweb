@@ -76,7 +76,14 @@ async def test_metadata_import_projects_exact_independent_resources_without_arti
     proof, _, _, member = await checked_member(real_stack)
     planned = PlannedIdentityIds(agent_id=uuid4(), workspace_id=uuid4())
     result = await connect_agent(
-        **arguments(real_stack, planned), controller_import=proof
+        **arguments(real_stack, planned),
+        controller_import=proof,
+        member_chain=verified_member_chain(
+            {
+                "did_key": proof.certificate.member_did_key,
+                "member_did_aw": proof.certificate.member_did_aw,
+            }
+        ),
     )
     assert result["agent_id"] == str(planned.agent_id)
     assert result["workspace_id"] == str(planned.workspace_id)
@@ -92,7 +99,16 @@ async def test_metadata_import_projects_exact_independent_resources_without_arti
         accepted_team_did_key=proof.verified_team_did_key,
     )
     assert (
-        await connect_agent(**arguments(real_stack, planned), controller_import=proof)
+        await connect_agent(
+            **arguments(real_stack, planned),
+            controller_import=proof,
+            member_chain=verified_member_chain(
+                {
+                    "did_key": proof.certificate.member_did_key,
+                    "member_did_aw": proof.certificate.member_did_aw,
+                }
+            ),
+        )
         == result
     )
 
@@ -135,7 +151,13 @@ async def test_import_reuse_preserves_member_and_repository_workspace_profiles(
             encoded_certificate=encoded,
             member_did_key=did_key_from_signing_key(member),
         )
-    await connect_agent(**initial, generation=generation)
+    await connect_agent(
+        **initial,
+        generation=generation,
+        member_chain=verified_member_chain(
+            {"did_key": did_key_from_signing_key(member)}
+        ),
+    )
     before_agent = dict(
         await real_stack.aweb_db.fetch_one(
             "SELECT human_name,role,agent_type,human_verified_key FROM {{tables.agents}} WHERE agent_id=$1",
@@ -149,7 +171,14 @@ async def test_import_reuse_preserves_member_and_repository_workspace_profiles(
         )
     )
     result = await connect_agent(
-        **arguments(real_stack, planned), controller_import=proof
+        **arguments(real_stack, planned),
+        controller_import=proof,
+        member_chain=verified_member_chain(
+            {
+                "did_key": proof.certificate.member_did_key,
+                "member_did_aw": proof.certificate.member_did_aw,
+            }
+        ),
     )
     assert result["role"] == "Existing role"
     assert result["agent_type"] == "worker"
@@ -179,7 +208,14 @@ async def test_import_conflicts_preserve_exact_existing_projection(real_stack):
     proof, _, _, _ = await checked_member(real_stack)
     planned = PlannedIdentityIds(agent_id=uuid4(), workspace_id=uuid4())
     initial = await connect_agent(
-        **arguments(real_stack, planned), controller_import=proof
+        **arguments(real_stack, planned),
+        controller_import=proof,
+        member_chain=verified_member_chain(
+            {
+                "did_key": proof.certificate.member_did_key,
+                "member_did_aw": proof.certificate.member_did_aw,
+            }
+        ),
     )
     before = dict(
         await real_stack.aweb_db.fetch_one(
@@ -198,8 +234,13 @@ async def test_import_conflicts_preserve_exact_existing_projection(real_stack):
             await connect_agent(
                 **arguments(real_stack, planned),
                 controller_import=proof,
+                member_chain=verified_member_chain(
+                    {
+                        "did_key": proof.certificate.member_did_key,
+                        "member_did_aw": proof.certificate.member_did_aw,
+                    }
+                ),
                 cert_info=supplied,
-                member_chain=verified_member_chain(supplied),
             )
         assert refusal.value.reason is ConnectIdentityRefusalReason.IMPORT_MISMATCH
         assert refusal.value.message == (
@@ -211,7 +252,14 @@ async def test_import_conflicts_preserve_exact_existing_projection(real_stack):
     ):
         with pytest.raises(PlannedIdentityConflict):
             await connect_agent(
-                **arguments(real_stack, changed_ids), controller_import=proof
+                **arguments(real_stack, changed_ids),
+                controller_import=proof,
+                member_chain=verified_member_chain(
+                    {
+                        "did_key": proof.certificate.member_did_key,
+                        "member_did_aw": proof.certificate.member_did_aw,
+                    }
+                ),
             )
     assert (
         dict(
@@ -240,7 +288,16 @@ async def test_import_uses_the_callers_transaction_and_rolls_back_projection(
         async with real_stack.aweb_db.transaction() as tx:
             values = arguments(real_stack, planned)
             values["db"] = tx
-            await connect_agent(**values, controller_import=proof)
+            await connect_agent(
+                **values,
+                controller_import=proof,
+                member_chain=verified_member_chain(
+                    {
+                        "did_key": proof.certificate.member_did_key,
+                        "member_did_aw": proof.certificate.member_did_aw,
+                    }
+                ),
+            )
             raise RuntimeError("completion failed")
     assert not await real_stack.aweb_db.fetch_value(
         "SELECT EXISTS(SELECT 1 FROM {{tables.agents}} WHERE agent_id=$1)",
@@ -287,7 +344,16 @@ async def test_controller_move_after_import_snapshot_refuses_old_projection(
         )
     planned = PlannedIdentityIds(agent_id=uuid4(), workspace_id=uuid4())
     with pytest.raises(ConnectIdentityRefusal) as refusal:
-        await connect_agent(**arguments(real_stack, planned), controller_import=proof)
+        await connect_agent(
+            **arguments(real_stack, planned),
+            controller_import=proof,
+            member_chain=verified_member_chain(
+                {
+                    "did_key": proof.certificate.member_did_key,
+                    "member_did_aw": proof.certificate.member_did_aw,
+                }
+            ),
+        )
     assert refusal.value.reason is ConnectIdentityRefusalReason.IMPORT_STALE
     assert refusal.value.message == (
         "Read and verify the import again under the team's current controller, then retry importing."
@@ -297,7 +363,14 @@ async def test_controller_move_after_import_snapshot_refuses_old_projection(
         planned.agent_id,
     )
     result = await connect_agent(
-        **arguments(real_stack, planned), controller_import=current.members[0]
+        **arguments(real_stack, planned),
+        controller_import=current.members[0],
+        member_chain=verified_member_chain(
+            {
+                "did_key": current.members[0].certificate.member_did_key,
+                "member_did_aw": current.members[0].certificate.member_did_aw,
+            }
+        ),
     )
     assert result["workspace_id"] == str(planned.workspace_id)
 
@@ -353,7 +426,16 @@ async def test_import_global_claims_still_require_actual_independent_binding(
         )
     planned = PlannedIdentityIds(agent_id=uuid4(), workspace_id=uuid4())
     with pytest.raises(ConnectIdentityRefusal) as refusal:
-        await connect_agent(**arguments(real_stack, planned), controller_import=proof)
+        await connect_agent(
+            **arguments(real_stack, planned),
+            controller_import=proof,
+            member_chain=verified_member_chain(
+                {
+                    "did_key": proof.certificate.member_did_key,
+                    "member_did_aw": proof.certificate.member_did_aw,
+                }
+            ),
+        )
     assert refusal.value.reason is ConnectIdentityRefusalReason.BINDING_MISMATCH
     assert refusal.value.message == (
         "Verify the certificate's exact identity and address before connecting this agent."
@@ -365,6 +447,12 @@ async def test_import_global_claims_still_require_actual_independent_binding(
     result = await connect_agent(
         **arguments(real_stack, planned),
         controller_import=proof,
+        member_chain=verified_member_chain(
+            {
+                "did_key": proof.certificate.member_did_key,
+                "member_did_aw": proof.certificate.member_did_aw,
+            }
+        ),
         identity_binding=binding,
     )
     assert result["agent_id"] == str(planned.agent_id)
