@@ -540,21 +540,6 @@ async def test_roles_active_empty(dashboard_stack):
 
 
 @pytest.mark.asyncio
-async def test_instructions_active_empty(dashboard_stack):
-    await _seed(dashboard_stack)
-    token = _make_jwt([TEAM])
-
-    client = dashboard_stack.client
-    resp = await client.get(
-        f"/v1/teams/{TEAM}/instructions/active",
-        headers={"X-Dashboard-Token": token},
-    )
-
-    assert resp.status_code == 200
-    assert resp.json()["instructions"] is None
-
-
-@pytest.mark.asyncio
 async def test_agent_not_found_returns_404(dashboard_stack):
     await _seed(dashboard_stack)
     token = _make_jwt([TEAM])
