@@ -493,37 +493,12 @@ async def test_alias_prefix_backfill_late_batch_work_does_not_grow_before_vacuum
 
 
 @pytest.mark.asyncio
-async def test_patch_agent_workspace_accepts_canonical_role_name(privacy_app):
-    env = privacy_app
-    await env.db.execute(
-        "UPDATE {{tables.workspaces}} SET role='developer',workspace_type='manual' WHERE workspace_id=$1",
-        env.actors["alice"].workspace,
-    )
-    response = await request_as(
-        env,
-        alias="alice",
-        method="PATCH",
-        path="/v1/agents/me",
-        payload={"role_name": "Reviewer"},
-    )
-    assert response.status_code == 200, response.text
-    assert response.json()["role_name"] == "reviewer"
-    assert response.json()["role"] == "reviewer"
-    row = await env.db.fetch_one(
-        "SELECT role,workspace_type FROM {{tables.workspaces}} WHERE workspace_id=$1",
-        env.actors["alice"].workspace,
-    )
-    assert row["role"] == "reviewer"
-    assert row["workspace_type"] == "manual"
-
-
-@pytest.mark.asyncio
 async def test_patch_agent_workspace_omission_preserves_concurrent_repo_binding(
     privacy_app, monkeypatch
 ):
     env = privacy_app
     await env.db.execute(
-        "UPDATE {{tables.workspaces}} SET role='developer',workspace_type='manual' WHERE workspace_id=$1",
+        "UPDATE {{tables.workspaces}} SET workspace_type='manual' WHERE workspace_id=$1",
         env.actors["alice"].workspace,
     )
     reached, resume = asyncio.Event(), asyncio.Event()
@@ -541,13 +516,13 @@ async def test_patch_agent_workspace_omission_preserves_concurrent_repo_binding(
 
     # Pause only scheduling after the actual SQL read; every result/write stays real.
     monkeypatch.setattr(env.db, "fetch_one", hold_read)
-    role_request = asyncio.create_task(
+    hostname_request = asyncio.create_task(
         request_as(
             env,
             alias="alice",
             method="PATCH",
             path="/v1/agents/me",
-            payload={"role_name": "Reviewer"},
+            payload={"hostname": "reviewer-host"},
         )
     )
     try:
@@ -562,15 +537,15 @@ async def test_patch_agent_workspace_omission_preserves_concurrent_repo_binding(
         assert repair.status_code == 200, repair.text
     finally:
         resume.set()
-        role = await asyncio.wait_for(role_request, 5)
-    assert role.status_code == 200, role.text
+        renamed = await asyncio.wait_for(hostname_request, 5)
+    assert renamed.status_code == 200, renamed.text
     row = await env.db.fetch_one(
-        "SELECT w.role,w.repo_id,w.workspace_type,r.canonical_origin "
+        "SELECT w.hostname,w.repo_id,w.workspace_type,r.canonical_origin "
         "FROM {{tables.workspaces}} w LEFT JOIN {{tables.repos}} r ON r.id=w.repo_id "
         "WHERE w.workspace_id=$1",
         env.actors["alice"].workspace,
     )
-    assert row["role"] == "reviewer"
+    assert row["hostname"] == "reviewer-host"
     assert str(row["repo_id"]) == repair.json()["repo_id"]
     assert row["workspace_type"] == "agent"
     assert row["canonical_origin"] == "github.com/acme/backend"

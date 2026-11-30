@@ -45,8 +45,8 @@ async def _insert_agent(
 ):
     row = await aweb_db.fetch_one(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, role, inbound_mode)
-        VALUES ($1, $2, $3, $4, $5, 'global', 'developer', 'open')
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode)
+        VALUES ($1, $2, $3, $4, $5, 'global', 'open')
         RETURNING agent_id
         """,
         team_id,
@@ -453,22 +453,22 @@ async def _multi_team_alice_setup(aweb_cloud_db):
     )
     alice_a = await aweb_db.fetch_one(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, role, inbound_mode)
-        VALUES ('team-a:acme.com', 'did:key:z6Mkalice', 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'developer', 'open')
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode)
+        VALUES ('team-a:acme.com', 'did:key:z6Mkalice', 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'open')
         RETURNING agent_id
         """
     )
     alice_b = await aweb_db.fetch_one(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, role, inbound_mode)
-        VALUES ('team-b:acme.com', 'did:key:z6Mkalice', 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'developer', 'open')
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode)
+        VALUES ('team-b:acme.com', 'did:key:z6Mkalice', 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'open')
         RETURNING agent_id
         """
     )
     bob_b = await aweb_db.fetch_one(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, role, inbound_mode)
-        VALUES ('team-b:acme.com', 'did:key:z6Mkbob', 'did:aw:bob', 'acme.com/bob', 'bob', 'global', 'developer', 'open')
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode)
+        VALUES ('team-b:acme.com', 'did:key:z6Mkbob', 'did:aw:bob', 'acme.com/bob', 'bob', 'global', 'open')
         RETURNING agent_id
         """
     )

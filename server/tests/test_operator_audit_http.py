@@ -54,7 +54,7 @@ async def _request(env, method, path, body=None, *, version=1):
 async def _audit_rows(env):
     return await env.db.fetch_all(
         "SELECT * FROM {{tables.audit_log}} WHERE event_type IN "
-        "('roles.create','roles.activate','roles.reset','roles.deactivate','repos.delete') ORDER BY created_at, id"
+        "('repos.delete','reservations.revoke') ORDER BY created_at, id"
     )
 
 
@@ -90,26 +90,9 @@ async def test_sensitive_success_writes_one_attributed_row_per_operation(
 ):
     env = privacy_app
     env.app.state.public_origin = str(env.client.base_url).rstrip("/")
-    sentinel = "content-never-in-audit"
-    created = await _request(
-        env,
-        "POST",
-        "/v1/roles",
-        {"bundle": {"roles": {"dev": {"playbook_md": sentinel}}}},
-        version=version,
-    )
-    assert created.status_code == 200, created.text
-    roles_id = created.json()["team_roles_id"]
     repo_id = await _repo(env)
     workspace = str(env.actors["alice"].workspace)
     try:
-        for path in (
-            f"/v1/roles/{roles_id}/activate",
-            "/v1/roles/reset",
-            "/v1/roles/deactivate",
-        ):
-            response = await _request(env, "POST", path, version=version)
-            assert response.status_code == 200, response.text
         deleted = await _request(env, "DELETE", f"/v1/repos/{repo_id}", version=version)
         assert deleted.status_code == 200, deleted.text
         assert (
@@ -119,21 +102,9 @@ async def test_sensitive_success_writes_one_attributed_row_per_operation(
         )
         assert await get_agent_presence(env.redis, workspace) is None
         rows = await _audit_rows(env)
-        assert [r["event_type"] for r in rows] == [
-            "roles.create",
-            "roles.activate",
-            "roles.reset",
-            "roles.deactivate",
-            "repos.delete",
-        ]
-        assert [r["resource"] for r in rows] == [
-            f"roles:{TEAM}",
-            f"roles:{roles_id}",
-            f"roles:{TEAM}",
-            f"roles:{TEAM}",
-            f"repo:{repo_id}",
-        ]
-        assert len({r["request_id"] for r in rows}) == 5
+        assert [r["event_type"] for r in rows] == ["repos.delete"]
+        assert [r["resource"] for r in rows] == [f"repo:{repo_id}"]
+        assert rows[0]["request_id"] is not None
         for row in rows:
             assert row["team_id"] == TEAM
             assert row["actor_did_key"] == env.actors["alice"].did
@@ -145,16 +116,12 @@ async def test_sensitive_success_writes_one_attributed_row_per_operation(
             assert row["outcome"] == "success" and row["created_at"] <= datetime.now(
                 timezone.utc
             )
-            assert row["details"] is None and sentinel not in str(dict(row))
+            assert row["details"] is None
     finally:
         await clear_workspace_presence(env.redis, [workspace])
 
 
 OPERATIONS = [
-    ("POST", "/v1/roles", {"bundle": {}}, "roles.create"),
-    ("POST", "/v1/roles/{id}/activate", None, "roles.activate"),
-    ("POST", "/v1/roles/reset", None, "roles.reset"),
-    ("POST", "/v1/roles/deactivate", None, "roles.deactivate"),
     ("DELETE", "/v1/repos/{id}", None, "repos.delete"),
 ]
 
@@ -179,34 +146,15 @@ async def test_verified_but_unconnected_refusal_has_one_denied_row(
         "c",
     )
     assert rows[0]["actor_did_key"] == env.actors["alice"].did
-    assert await env.db.fetch_value("SELECT count(*) FROM {{tables.team_roles}}") == 0
 
 
 @pytest.mark.asyncio
-async def test_conflict_hidden_validation_and_unverified_refusals(privacy_app):
+async def test_hidden_and_unverified_refusals(privacy_app):
     env = privacy_app
-    created = await _request(env, "POST", "/v1/roles", {"bundle": {}})
-    assert created.status_code == 200, created.text
-    active = created.json()["team_roles_id"]
-    assert (
-        await _request(env, "POST", f"/v1/roles/{active}/activate")
-    ).status_code == 200
-    conflict = await _request(
-        env, "POST", "/v1/roles", {"base_team_roles_id": str(uuid4()), "bundle": {}}
-    )
-    assert conflict.status_code == 409, conflict.text
     hidden = await _request(env, "DELETE", f"/v1/repos/{uuid4()}")
     assert hidden.status_code == 404
-    invalid = await _request(env, "POST", "/v1/roles", {"bundle": "invalid"})
-    assert invalid.status_code == 422
     rows = await _audit_rows(env)
-    assert [r["outcome"] for r in rows] == [
-        "success",
-        "success",
-        "denied",
-        "denied",
-        "denied",
-    ]
+    assert [r["outcome"] for r in rows] == ["denied"]
     # Neither a forged certificate/signature nor claimed actor headers establish attribution.
     for headers in (
         {},
@@ -215,10 +163,9 @@ async def test_conflict_hidden_validation_and_unverified_refusals(privacy_app):
             "X-AWEB-User-ID": str(uuid4()),
         },
     ):
-        response = await env.client.post("/v1/roles/reset", headers=headers)
+        response = await env.client.delete(f"/v1/repos/{uuid4()}", headers=headers)
         assert response.status_code == 401
     assert len(await _audit_rows(env)) == len(rows)
-    assert await env.db.fetch_value("SELECT count(*) FROM {{tables.team_roles}}") == 1
 
 
 @pytest.mark.asyncio
@@ -227,23 +174,15 @@ async def test_audit_failure_rolls_back_mutation_and_preserves_presence(
     privacy_app, method, path, body, action
 ):
     env = privacy_app
-    created = await _request(env, "POST", "/v1/roles", {"bundle": {}})
-    roles_id = created.json()["team_roles_id"]
     repo_id = await _repo(env)
     workspace = str(env.actors["alice"].workspace)
-    before = await env.db.fetch_all("SELECT * FROM {{tables.team_roles}} ORDER BY id")
     await env.db.execute(
         "ALTER TABLE {{tables.audit_log}} ADD CONSTRAINT audit_test_failure "
-        "CHECK (event_type NOT LIKE 'roles.%' AND event_type <> 'repos.delete') NOT VALID"
+        "CHECK (event_type <> 'repos.delete') NOT VALID"
     )
     try:
-        target = repo_id if action == "repos.delete" else roles_id
-        response = await _request(env, method, path.format(id=target), body)
+        response = await _request(env, method, path.format(id=repo_id), body)
         assert response.status_code == 500, response.text
-        assert (
-            await env.db.fetch_all("SELECT * FROM {{tables.team_roles}} ORDER BY id")
-            == before
-        )
         assert (
             await env.db.fetch_value(
                 "SELECT deleted_at FROM {{tables.repos}} WHERE id=$1", repo_id
@@ -265,7 +204,7 @@ async def test_audit_failure_rolls_back_mutation_and_preserves_presence(
             == 1
         )
         assert await get_agent_presence(env.redis, workspace) is not None
-        assert len(await _audit_rows(env)) == 1
+        assert len(await _audit_rows(env)) == 0
     finally:
         await env.db.execute(
             "ALTER TABLE {{tables.audit_log}} DROP CONSTRAINT audit_test_failure"
@@ -305,7 +244,7 @@ async def test_valid_grant_denial_attributes_subject_and_grant_not_session_key(
         )
         assert response.status_code == 403, response.text
     rows = await _audit_rows(env)
-    assert len(rows) == 5
+    assert len(rows) == len(OPERATIONS)
     for row in rows:
         assert row["outcome"] == "denied" and row["principal_type"] == "c"
         assert (
@@ -319,7 +258,7 @@ async def test_valid_grant_denial_attributes_subject_and_grant_not_session_key(
     )
     response = await env.client.request(method, path, content=content, headers=headers)
     assert response.status_code in (401, 403)
-    assert len(await _audit_rows(env)) == 5
+    assert len(await _audit_rows(env)) == len(OPERATIONS)
 
 
 @pytest.mark.asyncio
@@ -342,8 +281,8 @@ async def test_embedding_helper_is_insert_only_and_obeys_callers_transaction(
             await record_coordination_audit(
                 tx,
                 actor=actor,
-                action="roles.reset",
-                target=f"roles:{TEAM}",
+                action="reservations.revoke",
+                target=f"reservations:{TEAM}",
                 outcome="denied",
                 request_id=str(uuid4()),
             )

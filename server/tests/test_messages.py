@@ -127,8 +127,8 @@ async def _insert_agent(
 ):
     row = await aweb_db.fetch_one(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, role, inbound_mode, did_aw_verified_key)
-        VALUES ($1, $2, $3, $4, $5, 'global', 'developer', $6, CASE WHEN NULLIF($3, '') IS NOT NULL THEN $2 END)
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode, did_aw_verified_key)
+        VALUES ($1, $2, $3, $4, $5, 'global', $6, CASE WHEN NULLIF($3, '') IS NOT NULL THEN $2 END)
         RETURNING agent_id
         """,
         team_id,

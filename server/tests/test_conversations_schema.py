@@ -25,8 +25,8 @@ async def _insert_agent(
 ):
     row = await aweb_db.fetch_one(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, role, inbound_mode)
-        VALUES ($1, $2, $3, $4, $5, 'global', 'developer', 'open')
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode)
+        VALUES ($1, $2, $3, $4, $5, 'global', 'open')
         RETURNING agent_id
         """,
         team_id,

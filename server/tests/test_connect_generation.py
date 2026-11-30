@@ -28,7 +28,6 @@ def _arguments(stack, planned):
         hostname="hosted",
         workspace_path="",
         repo_origin="",
-        role="",
         human_name="",
         agent_type="agent",
     )

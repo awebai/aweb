@@ -525,36 +525,6 @@ async def test_usage_endpoint(dashboard_stack):
 
 
 @pytest.mark.asyncio
-async def test_roles_active_empty(dashboard_stack):
-    await _seed(dashboard_stack)
-    token = _make_jwt([TEAM])
-
-    client = dashboard_stack.client
-    resp = await client.get(
-        f"/v1/teams/{TEAM}/roles/active",
-        headers={"X-Dashboard-Token": token},
-    )
-
-    assert resp.status_code == 200
-    assert resp.json()["roles"] is None
-
-
-@pytest.mark.asyncio
-async def test_instructions_active_empty(dashboard_stack):
-    await _seed(dashboard_stack)
-    token = _make_jwt([TEAM])
-
-    client = dashboard_stack.client
-    resp = await client.get(
-        f"/v1/teams/{TEAM}/instructions/active",
-        headers={"X-Dashboard-Token": token},
-    )
-
-    assert resp.status_code == 200
-    assert resp.json()["instructions"] is None
-
-
-@pytest.mark.asyncio
 async def test_agent_not_found_returns_404(dashboard_stack):
     await _seed(dashboard_stack)
     token = _make_jwt([TEAM])
@@ -604,7 +574,6 @@ async def test_list_agents_and_detail_keep_workspace_and_identity_fields(privacy
         body={
             "workspace_path": "/workspace/alice",
             "human_name": "Alice",
-            "role": "developer",
             "agent_type": "coder",
         },
     )
@@ -622,16 +591,15 @@ async def test_list_agents_and_detail_keep_workspace_and_identity_fields(privacy
     assert agents["alice"]["workspace_path"] == "/workspace/alice"
     assert agents["alice"]["last_seen"] == seen.isoformat()
     assert agents["alice"]["address"] == "example.test/alice"
-    assert (
-        agents["alice"]["human_name"],
-        agents["alice"]["role"],
-        agents["alice"]["agent_type"],
-    ) == ("Alice", "developer", "coder")
+    assert (agents["alice"]["human_name"], agents["alice"]["agent_type"]) == (
+        "Alice",
+        "coder",
+    )
     assert agents["bob"]["last_seen"] is None
     assert agents["bob"]["address"] is None
     detail = await env.client.get(f"/v1/teams/{TEAM}/agents/alice", headers=headers)
     assert detail.status_code == 200, detail.text
-    for field in ("alias", "did_key", "human_name", "role", "agent_type", "address"):
+    for field in ("alias", "did_key", "human_name", "agent_type", "address"):
         assert detail.json()[field] == agents["alice"][field]
 
 

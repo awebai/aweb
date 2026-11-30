@@ -152,8 +152,8 @@ async def _send_chat(
     agent_id = await db.fetch_value(
         """
         INSERT INTO {{tables.agents}}
-            (team_id, alias, did_key, did_aw, address, identity_scope, role, inbound_mode, did_aw_verified_key)
-        VALUES ('backend:acme.com', 'alice', $1, 'did:aw:alice', 'acme.com/alice', 'global', 'developer', 'open', $1)
+            (team_id, alias, did_key, did_aw, address, identity_scope, inbound_mode, did_aw_verified_key)
+        VALUES ('backend:acme.com', 'alice', $1, 'did:aw:alice', 'acme.com/alice', 'global', 'open', $1)
         RETURNING agent_id
         """,
         alice_did,

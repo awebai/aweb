@@ -54,17 +54,17 @@ async def test_agent_deleted_cascade_releases_claims_events_and_presence(
     )
     await aweb_cloud_db.aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, identity_scope, role, inbound_mode)
-        VALUES ($1, 'backend:acme.com', 'did:key:z6Mkdeleted', 'alice', 'local', 'developer', 'open')
+        INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, identity_scope, inbound_mode)
+        VALUES ($1, 'backend:acme.com', 'did:key:z6Mkdeleted', 'alice', 'local', 'open')
         """,
         agent_id,
     )
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.workspaces}} (
-            workspace_id, team_id, agent_id, alias, human_name, role, workspace_type
+            workspace_id, team_id, agent_id, alias, human_name, workspace_type
         )
-        VALUES ($1, 'backend:acme.com', $2, 'alice', 'Alice', 'developer', 'manual')
+        VALUES ($1, 'backend:acme.com', $2, 'alice', 'Alice', 'manual')
         """,
         workspace_id,
         agent_id,
@@ -148,8 +148,8 @@ async def test_mutation_handler_backfills_from_did_aw_from_agent_id(
     )
     await aweb_cloud_db.aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, did_aw, alias, identity_scope, role, inbound_mode)
-        VALUES ($1, 'backend:acme.com', 'did:key:z6Mkalice', 'did:aw:alice', 'alice', 'global', 'developer', 'open')
+        INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, did_aw, alias, identity_scope, inbound_mode)
+        VALUES ($1, 'backend:acme.com', 'did:key:z6Mkalice', 'did:aw:alice', 'alice', 'global', 'open')
         """,
         agent_id,
     )

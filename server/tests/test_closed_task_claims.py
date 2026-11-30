@@ -31,10 +31,10 @@ async def _seed(db) -> dict:
         await db.execute(
             """
             INSERT INTO {{tables.workspaces}} (
-                workspace_id, team_id, agent_id, alias, human_name, role,
+                workspace_id, team_id, agent_id, alias, human_name,
                 workspace_type, focus_task_ref
             )
-            VALUES ($1, $2, $3, $4, '', 'developer', 'manual', $5)
+            VALUES ($1, $2, $3, $4, '', 'manual', $5)
             """,
             ws[name],
             team_id,

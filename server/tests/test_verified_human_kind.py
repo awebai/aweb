@@ -361,7 +361,6 @@ async def test_connect_rejects_kind_observation_for_another_subject(aweb_cloud_d
         hostname="",
         workspace_path="",
         repo_origin="",
-        role="",
         human_name="",
         agent_type="human",
     )
