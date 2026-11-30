@@ -28,6 +28,7 @@ from starlette.requests import Request
 from test_dashboard_privacy import privacy_app as privacy_app
 from awid.identity_observation import IdentityKind
 from messaging_actor_support import verified_member_chain
+from messaging_actor_support import carried_chain_header, register_creator_chain
 
 __all__ = ["privacy_app"]
 
@@ -520,8 +521,13 @@ class TestResolveTeamIdentity:
             )
         )
         await _register_fixture_certificate(env, replacement)
+        # Accepting the replacement certificate is an admission: bob carries
+        # his root-issued chain.
         request = _request_with_headers(
-            _signed_team_headers(member.sk, member.did, TEAM, replacement, b"")
+            {
+                **_signed_team_headers(member.sk, member.did, TEAM, replacement, b""),
+                "X-AWID-ID-Chain": await carried_chain_header(env, member.did),
+            }
         )
         request.scope["app"] = env.app
         checked = await verify_request_certificate(request, env.infra, fresh=True)
@@ -700,9 +706,13 @@ async def test_mounted_certificate_retains_routing_after_its_verified_address_is
     member = env.actors["bob"]
     registry = application_registry_client(env.app.state)
     stable = (await registry.register_did(member.did, member.sk)).did_aw
+    await register_creator_chain(
+        env, kind=IdentityKind.AGENT, stable_id=stable, key=SigningKey(member.sk)
+    )
     resolution = await registry.resolve_key_fresh(stable)
     assert resolution.current_did_key == member.did
-    assert resolution.id_tree is not None and not resolution.id_tree.enrolled
+    # An admitted global member is enrolled: its creator chain is registered.
+    assert resolution.id_tree is not None and resolution.id_tree.enrolled
 
     def certificate_for(certificate_id, address=""):
         return _encode_certificate(
@@ -1069,7 +1079,7 @@ async def test_team_and_messaging_dependencies_use_registered_identity(privacy_a
     signing_key, _, did_key = _make_keypair()
     actor = SimpleNamespace(sk=signing_key, did=did_key)
     address = "example.test/raw-manager"
-    async with registry_listener(env) as (registry, _):
+    async with registry_listener(env, answer_from=env.registry) as (registry, _):
         stable = await register_global_identity(
             env, actor, address, kind=IdentityKind.AGENT
         )
