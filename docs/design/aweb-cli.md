@@ -550,13 +550,15 @@ and protocol coordination (d9d5d856).
     Status reports it as readiness `registration_mismatch`, with
     `ready: false` and a `wake_binding_unverified: …` detail;
   - one identity is never delivered by both brokers on a host. The standing
-    broker refuses an `aw` home. The frozen `aw` broker has no `aw`
-    credentials for a standing home, so it can't open its stream. The provider
-    registers a standing home only with the standing broker. The proof runs a
-    real frozen `aw` broker beside the standing one, each with a valid seat of
-    its own. A message to each seat is delivered exactly once, through its own
-    broker. With the crossed registrations added, nothing is delivered
-    through the crossed broker;
+    broker refuses an `aw` home, which has no standing marker. The frozen
+    `aw` broker doesn't check the marker, and a standing home has `aw`'s file
+    names. So the provider refuses the other direction: its verified binding
+    of each seat to the standing client refuses to register a standing home
+    with the frozen broker, before registration (section 2.1). The proof runs
+    a real frozen `aw` broker beside the standing one, each with a valid seat
+    of its own. A message to each seat is delivered exactly once, through its
+    own broker. Each crossed registration is refused at its boundary, and
+    nothing is delivered through the crossed broker;
   - presence bindings are not admitted. The released provider declares none.
     A document that carries `presence_identities` is refused with
     `wake_registration_unsupported` before anything is stored. Admitting them later is a separate, reviewed input delta;

@@ -52,7 +52,7 @@
         "a frozen identity home is stored",
         "an HTTP request before the refusal",
         "normalization runs before the resolver",
-        "a stored registration whose home stopped resolving is streamed"
+        "a stored registration whose home stopped resolving is streamed, or reported as ready, or other than as registration_mismatch with an identity_home_not_standing detail"
       ]
     },
     "store": {
@@ -87,15 +87,15 @@
     },
     "receive_bindings": {
       "rule": "home, team and issuer are confirmed from the selected standing home's verified binding and certificate before the binding is stored and again when it is loaded; team_id, delivery_owner and controls in the document are claims checked against those facts; one delivery owner per receive binding, as in aw. A claim the facts do not back refuses with wake_binding_unverified, exit 2, nothing stored and no request. Until a standing layout entry records a verified membership binding, every claimed team_id refuses this way; the released provider claims none (oats-aweb 1c5c972382 lib/wake-receive.mjs:206). A controls claim is backed by the released structural rules (cli/go/internal/wake/store.go:240-246, 309-333): when runtime_delivery is native-channel or native-pi, every receive binding has controls false, a disjoint broker-owned one included; in external-session mode at most one receive identity has controls true; the legacy external-session primary gets controls true. A stored binding whose claim no longer holds when it is loaded is not streamed; status reports it as readiness registration_mismatch with ready false and a detail of wake_binding_unverified: <field>: <reason> (protocol coordination c1d9acdb), while the register-time refusal stays exit 2 with wake_binding_unverified",
-      "two_brokers": "on a host where the frozen aw broker and the standing broker both run, one identity is never delivered by both: each broker delivers only identities whose home is its own client's. The standing broker refuses an aw home (identity_home_not_standing); the frozen broker holds no aw credentials for a standing home, so it cannot open that home's stream even if a registration names it; the provider registers a standing home only with the standing broker. The two stores are disjoint (rules.store)",
+      "two_brokers": "on a host where the frozen aw broker and the standing broker both run, one identity is never delivered by both: each broker delivers only identities whose home is its own client's. The standing broker refuses an aw home, which has no standing marker (identity_home_not_standing). The frozen broker does not check the marker, and a standing home has aw's file names, so the other direction is refused by the provider: its verified binding of each seat to the standing client refuses to register a standing home with the frozen broker, before the registration (B9 section 2.1). The two stores are disjoint (rules.store)",
       "presence": "not admitted in this delta: the released provider declares no presence_identities (oats-aweb 1c5c972382), and v1's wake_register input has none. A document carrying presence_identities is refused, exit 2, error.code wake_registration_unsupported, before anything is stored or any request is made, and status and the guarded receipt never carry it. Admitting presence later is its own input delta, with a heartbeat for the exact verified standing home, service, issuer and its own team only, the released no-overlap and no-duplicate rules, a recheck on load, and two-side review",
       "service": "never from an inherited AWID_REGISTRY_URL or AWEB_URL, or from a locator in a response",
       "controls": [
         "a team, issuer or controls claim the home's facts do not back is stored",
         "a document carrying presence_identities is stored, or produces a heartbeat, or refuses with any code other than wake_registration_unsupported",
         "with a real frozen aw broker and the standing broker both live on one host, each with a valid seat of its own, a message to either seat is not delivered exactly once through its own broker",
-        "with the crossed registrations added, anything is delivered through the crossed broker",
-        "a stored binding whose claim stopped holding is streamed, or reported other than as registration_mismatch with a wake_binding_unverified detail",
+        "a crossed registration is not refused at its boundary: the standing broker for an aw home, the provider's binding for a standing home offered to the frozen broker; or anything is delivered through the crossed broker",
+        "a stored binding whose claim stopped holding is streamed, or reported as ready, or other than as registration_mismatch with a wake_binding_unverified detail",
         "a verified external-session primary with no team claim is refused (it must be accepted)",
         "the same binding with an unverified team_id claim is stored (it must refuse with wake_binding_unverified)",
         "a native runtime with controls true on a disjoint receive binding is stored",
