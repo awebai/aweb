@@ -25,6 +25,9 @@ import (
 const (
 	codeIdentityHomeNotStanding = "identity_home_not_standing"
 	codeWakeBindingUnverified   = "wake_binding_unverified"
+	// codeRegistrationUnsupported refuses a registration member this
+	// edition does not admit.
+	codeRegistrationUnsupported = "wake_registration_unsupported"
 	// wakeRestartCommand starts this client's broker; it is named when a
 	// wedged daemon has to be restarted.
 	wakeRestartCommand = "aweb wake run"
@@ -239,7 +242,7 @@ func checkRegistrationDocument(data []byte) error {
 		return usage("invalid wake registration JSON: %v", err)
 	}
 	if _, present := fields["presence_identities"]; present {
-		return usage("presence_identities is not admitted by the standing client")
+		return refuse(codeRegistrationUnsupported, "presence_identities is not admitted by the standing client")
 	}
 	allowed := map[string]bool{}
 	for key := range registrationKeys {

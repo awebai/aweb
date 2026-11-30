@@ -226,7 +226,7 @@ func TestWakeRegisterRefusesPresenceIdentitiesWhateverTheirValue(t *testing.T) {
 			w := newWakeWorld(t)
 			id := w.standingHome("seat")
 			doc := `{"home":"` + w.instance + `","delivery":"session","identity_home":"` + id + `","presence_identities":` + value + `}`
-			wantRefused(t, w.run(doc, "wake", "register", "--registration-json", "-"), "error")
+			wantRefused(t, w.run(doc, "wake", "register", "--registration-json", "-"), "wake_registration_unsupported")
 			w.wantNoStore()
 		})
 	}
