@@ -1,6 +1,7 @@
 package standinghome
 
 import (
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
@@ -52,8 +53,34 @@ type Service struct {
 //   - a registry value that is not a canonical registry origin;
 //   - registries that disagree, no registry, or the frozen registry.
 func LoadService(home Home, team string) (Service, error) {
+	read, err := readService(home, team, false)
+	return read.Service, err
+}
+
+// SignedService is a service binding together with what a request to it is
+// signed with: the checked team's certificate, from the path its teams.yaml
+// membership names, and the home's signing key, which the certificate is
+// issued to, with the workspace record. All of it is read in the binding's
+// one locked reading.
+type SignedService struct {
+	Service
+	Certificate *awid.TeamCertificate
+	SigningKey  ed25519.PrivateKey
+	Workspace   *awconfig.WorktreeWorkspace
+}
+
+// LoadSignedService is LoadService for a request signed under the checked
+// team's certificate. Besides what LoadService refuses, it refuses a
+// certificate for another team, or issued to another key than the home's, as
+// workspace connect's selection does.
+func LoadSignedService(home Home, team string) (SignedService, error) {
+	return readService(home, team, true)
+}
+
+// readService is LoadService's and LoadSignedService's one locked reading.
+func readService(home Home, team string, signed bool) (SignedService, error) {
 	if home.State != StateStanding {
-		return Service{}, fmt.Errorf("no standing identity at %s", filepath.ToSlash(home.Root))
+		return SignedService{}, fmt.Errorf("no standing identity at %s", filepath.ToSlash(home.Root))
 	}
 	// The binding is read as aw's credential reader reads a home
 	// (cli/go/cmd/aw/custody.go:413-433 at 8a93651be7): under the shared side
@@ -66,68 +93,102 @@ func LoadService(home Home, team string) (Service, error) {
 	// changed while it was read is refused.
 	lock, err := lockHomeShared(home)
 	if err != nil {
-		return Service{}, err
+		return SignedService{}, err
 	}
 	defer lock.Close()
 	before, err := publishedCredentials(home)
 	if err != nil {
-		return Service{}, err
+		return SignedService{}, err
 	}
 	workspacePath := filepath.Join(home.Root, "workspace.yaml")
 	workspace, err := awconfig.LoadWorktreeWorkspaceFrom(workspacePath)
 	if err != nil {
-		return Service{}, fmt.Errorf("read the service binding of %s: %w", filepath.ToSlash(home.Root), err)
+		return SignedService{}, fmt.Errorf("read the service binding of %s: %w", filepath.ToSlash(home.Root), err)
 	}
 	stored, err := storedAwebURL(workspacePath)
 	if err != nil {
-		return Service{}, err
+		return SignedService{}, err
 	}
 	// Refusals name the field, never the refused value, which may carry
 	// credentials.
 	base, audience, err := awid.CanonicalTeamServerURL(stored)
 	if err != nil {
-		return Service{}, fmt.Errorf("the service binding of %s: workspace.yaml aweb_url is not a canonical base: %w", filepath.ToSlash(home.Root), err)
+		return SignedService{}, fmt.Errorf("the service binding of %s: workspace.yaml aweb_url is not a canonical base: %w", filepath.ToSlash(home.Root), err)
 	}
 	if stored != workspace.AwebURL {
-		return Service{}, fmt.Errorf("the service binding of %s: workspace.yaml aweb_url is not stored exactly as its canonical base", filepath.ToSlash(home.Root))
+		return SignedService{}, fmt.Errorf("the service binding of %s: workspace.yaml aweb_url is not stored exactly as its canonical base", filepath.ToSlash(home.Root))
 	}
 
 	teams, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
 	if err != nil {
-		return Service{}, fmt.Errorf("read the teams of %s: %w", filepath.ToSlash(home.Root), err)
+		return SignedService{}, fmt.Errorf("read the teams of %s: %w", filepath.ToSlash(home.Root), err)
 	}
 	if team = strings.TrimSpace(team); team == "" {
 		team = strings.TrimSpace(teams.ActiveTeam)
 	}
 	selected := selectedMembership(teams, team)
 	if team == "" || selected == nil {
-		return Service{}, fmt.Errorf("%s is not a member of team %q", filepath.ToSlash(home.Root), team)
+		return SignedService{}, fmt.Errorf("%s is not a member of team %q", filepath.ToSlash(home.Root), team)
 	}
 	if selected.AwebURL != base {
-		return Service{}, fmt.Errorf("the service binding of %s: team %s records another service than workspace.yaml, or none", filepath.ToSlash(home.Root), team)
+		return SignedService{}, fmt.Errorf("the service binding of %s: team %s records another service than workspace.yaml, or none", filepath.ToSlash(home.Root), team)
 	}
 
 	registry, err := TeamRegistry(home, team)
 	if err != nil {
-		return Service{}, err
+		return SignedService{}, err
 	}
 	// The registry spellings as recorded, read in this same locked reading.
 	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
 	if err != nil {
-		return Service{}, fmt.Errorf("read the identity of %s: %w", filepath.ToSlash(home.Root), err)
+		return SignedService{}, fmt.Errorf("read the identity of %s: %w", filepath.ToSlash(home.Root), err)
+	}
+	var read SignedService
+	if signed {
+		if read.Certificate, read.SigningKey, err = memberCredentials(home, team, selected); err != nil {
+			return SignedService{}, err
+		}
+		read.Workspace = workspace
 	}
 	if afterServiceRead != nil {
 		afterServiceRead()
 	}
 	after, err := publishedCredentials(home)
 	if err != nil {
-		return Service{}, err
+		return SignedService{}, err
 	}
 	if after.State.Current != before.State.Current {
-		return Service{}, fmt.Errorf("the service binding of %s changed while it was read; run the command again", filepath.ToSlash(home.Root))
+		return SignedService{}, fmt.Errorf("the service binding of %s changed while it was read; run the command again", filepath.ToSlash(home.Root))
 	}
-	return Service{Base: base, Audience: audience, Registry: registry,
-		Team: team, RecordedIdentityRegistry: identity.RegistryURL, RecordedTeamRegistry: selected.RegistryURL}, nil
+	read.Service = Service{Base: base, Audience: audience, Registry: registry,
+		Team: team, RecordedIdentityRegistry: identity.RegistryURL, RecordedTeamRegistry: selected.RegistryURL}
+	return read, nil
+}
+
+// memberCredentials reads the certificate membership names, as aw's
+// stored-path loader reads it (cli/go/cmd/aw/helpers.go:712-733 at
+// 8a93651be7), and the home's signing key, refusing a certificate that is not
+// for team or not issued to that key.
+func memberCredentials(home Home, team string, membership *awconfig.TeamMembership) (*awid.TeamCertificate, ed25519.PrivateKey, error) {
+	certFile, err := awconfig.IdentityHomeStoredPath(awconfig.IdentityHome{Root: home.Root}, membership.CertPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	cert, err := awid.LoadTeamCertificate(certFile)
+	if err != nil {
+		return nil, nil, fmt.Errorf("load team certificate for %s: %w", team, err)
+	}
+	if strings.TrimSpace(cert.Team) != team {
+		return nil, nil, fmt.Errorf("the certificate the membership in %s names is for team %q", team, cert.Team)
+	}
+	signingKey, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key"))
+	if err != nil {
+		return nil, nil, fmt.Errorf("load signing key: %w", err)
+	}
+	if didKey := awid.ComputeDIDKey(signingKey.Public().(ed25519.PublicKey)); didKey != cert.MemberDIDKey {
+		return nil, nil, fmt.Errorf("signing key did:key %s does not match certificate member_did_key %s", didKey, cert.MemberDIDKey)
+	}
+	return cert, signingKey, nil
 }
 
 // credentialCaptureWait is aw's custodyCaptureWait: how long a reader waits
