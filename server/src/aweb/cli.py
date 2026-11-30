@@ -208,7 +208,7 @@ def revalidate_human_kind_command(
     schema: str = typer.Option(
         "aweb",
         "--schema",
-        help="Existing canonical agents schema; migration 047 must be applied",
+        help="Existing canonical agents schema",
     ),
 ) -> None:
     """Report historical human kinds. Exit 1 if active rows remain unresolved."""

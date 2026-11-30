@@ -326,9 +326,8 @@ Older certificate/config inputs may still use
 `lifetime=ephemeral|persistent`. Readers normalize those legacy values at the
 boundary; new registry storage and normal output use `identity_scope`.
 
-AWID migration `003_drop_address_reachability.sql` removed the old
-`reachability` and `visible_to_team_id` columns after refusing any active
-non-neutral rows. Current clients may still accept those old request/response
+The registry has no `reachability` or `visible_to_team_id` columns. Current
+clients may still accept those old request/response
 fields as ignored compatibility input, but they are not current schema,
 resolver visibility, routing, or delivery policy. `inbound_mode` is the live
 delivery policy.

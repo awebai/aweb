@@ -6,8 +6,8 @@ certificate proves membership and key possession, not a Cloud owner/admin human
 role. Cloud applies that policy before the mounted OSS route. Standalone OSS
 retains its existing certificate-authorized operations.
 
-Migration `023_operator_audit.sql` adds nullable actor fields, so older audit
-writers and historical rows remain valid. Records contain team, action, target,
+The actor fields are nullable, so audit writers that do not supply them remain
+valid. Records contain team, action, target,
 outcome, database server time, request UUID and verified-context actor metadata.
 They contain no bodies, credential headers or free-form details.
 Certificate `actor_did_aw` is a controller assertion; it is not an independent
