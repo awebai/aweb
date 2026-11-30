@@ -5,6 +5,7 @@ from hashlib import sha256
 from uuid import uuid4
 
 import pytest
+from messaging_actor_support import install_carried_chain
 
 from aweb.e2ee_messages import _inner_payload_map
 from test_dashboard_privacy import _request, privacy_app  # noqa: F401
@@ -382,6 +383,9 @@ async def test_actual_aw_fetches_exact_bytes_from_participant_endpoint(
         path.chmod(0o600)
 
     pem(aw / "signing.key", "ED25519 PRIVATE KEY", actor.sk)
+    # The local certificate is new to the server: aw's installed chain is the
+    # evidence that admits it.
+    await install_carried_chain(env, aw, actor.did)
     key = env.attachment_keys["bob"]
     assertion = key["encryption_key"]
     pem(aw / "encryption-keys/local.key", "X25519 PRIVATE KEY", key["private_key"])

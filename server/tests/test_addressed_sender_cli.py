@@ -9,6 +9,8 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
+from messaging_actor_support import install_carried_chain, register_creator_chain
+from nacl.signing import SigningKey
 from awid.did import stable_id_from_did_key
 from awid.signing import canonical_json_bytes, sign_message
 from test_cli_human_reply import _cli, _pem
@@ -58,6 +60,14 @@ async def test_cli_preserves_explicit_address_with_signed_alias(
         )
         if stable:
             await env.app.state.awid_registry_client.register_did(actor.did, actor.sk)
+            # The global certificate is admitted on the identity's registered
+            # creator chain.
+            await register_creator_chain(
+                env,
+                kind=IdentityKind.AGENT,
+                stable_id=stable,
+                key=SigningKey(actor.sk),
+            )
         cert = _make_certificate(
             team_sk,
             team_did,
@@ -96,6 +106,9 @@ async def test_cli_preserves_explicit_address_with_signed_alias(
             )
         )
         _pem(home / "signing.key", "ED25519 PRIVATE KEY", actor.sk)
+        if not stable:
+            # The local certificate is admitted on aw's installed chain.
+            await install_carried_chain(env, home, actor.did)
         if stable:
             assert (
                 await register_global_identity(
