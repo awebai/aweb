@@ -337,6 +337,19 @@ class AddressOccupancyRequest(BaseModel):
         Annotated[str, Field(min_length=1, max_length=ADDRESS_NAME_KEY_MAX_CHARS)]
     ] = Field(..., min_length=1, max_length=OCCUPANCY_BATCH_LIMIT)
 
+    @field_validator("keys")
+    @classmethod
+    def keys_are_storable_text(cls, keys: list[str]) -> list[str]:
+        """Refuse U+0000, which PostgreSQL text can't hold or bind.
+
+        No stored name key contains it, so such a key is malformed, not free.
+        (Lone surrogates never reach here: request parsing refuses them.)
+        """
+        for key in keys:
+            if "\x00" in key:
+                raise ValueError("key contains U+0000")
+        return keys
+
 
 class AddressOccupancyResponse(BaseModel):
     occupied: list[bool]
