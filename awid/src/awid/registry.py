@@ -3840,6 +3840,8 @@ class CachedRegistryClient(RegistryClient):
         registry_url: str,
         cache_key: str,
     ) -> TeamCertificateStanding:
+        # A point answer is current as of the moment its read began.
+        started = _cache_now()
         status = await self._exact_team_certificate_status(
             domain, name, certificate_id, registry_url=registry_url
         )
@@ -3854,6 +3856,7 @@ class CachedRegistryClient(RegistryClient):
             cache_key,
             value=standing,
             ttl_seconds=ttl,
+            fetched_at=started,
             retention_seconds=ttl,
             encode=lambda value: value,
             require_write=True,
