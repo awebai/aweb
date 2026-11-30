@@ -205,7 +205,13 @@ async def test_certificate_authenticated_request_refreshes_recorded_certificate(
     # The per-request agent resolution sees the replacement certificate and
     # updates the projection, so identity-only enforcement checks the current
     # certificate rather than the one from the original connect.
-    await resolve_team_identity(db, {**cert_info, "certificate_id": "cert-new"})
+    replacement = {**cert_info, "certificate_id": "cert-new"}
+    # A changed certificate is accepted on the verifier's admission of the
+    # exact member, which the request dependency records.
+    await resolve_team_identity(
+        db,
+        {**replacement, "member_chain_observation": verified_member_chain(replacement)},
+    )
     row = await read_member_projection(
         db, team_id=TEAM_ID, did_key="did:key:z6MkRefresher"
     )
