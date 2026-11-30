@@ -144,51 +144,51 @@ func requireSendKey(keys *standinghome.EncryptionKey, signingDID, stableID strin
 
 // requirePublishedKey is an encrypted send's whole key check, aw's
 // prerequisite of publication evidence (cli/go/cmd/aw/mail.go:683-689),
-// without publishing: the local key is valid now, the team's roster at the
-// service publishes exactly this active key for this identity, and for an
-// identity with a did:aw the home's pinned registry has it current
-// (registryHasCurrentEncryptionKey, cli/go/cmd/aw/id_encryption_key.go).
+// without publishing. The local key must be valid now. Its publication is
+// then read where the contract places it (docs/e2e-messaging-contract.md:
+// 223-243): for an identity with a did:aw, the home's pinned registry must
+// hold the exact stable ID, signing key and active key
+// (registryHasCurrentEncryptionKey, cli/go/cmd/aw/id_encryption_key.go:
+// 893-901); for a local identity, the team's roster at the service must
+// publish exactly the active key. The roster is not read for a did:aw
+// identity: it omits people by design.
 func requirePublishedKey(ctx context.Context, c messaging) error {
 	if err := requireSendKey(c.Keys, c.DID(), c.StableID()); err != nil {
 		return err
 	}
 	activeKeyID := c.Keys.Assertion.EncryptionKeyID
+	stableID := strings.TrimSpace(c.StableID())
+	if strings.HasPrefix(stableID, "did:aw:") {
+		registry := awid.NewAWIDRegistryClient(nil, nil)
+		if err := registry.Resolver.TrustRegistryOrigin(c.Service.Registry); err != nil {
+			return err
+		}
+		resolved, err := registry.ResolveKeyAtOnce(ctx, c.Service.Registry, stableID)
+		if err != nil {
+			return fmt.Errorf("check that the encryption key is published at the registry: %w", err)
+		}
+		if resolved.DIDAW != stableID || resolved.CurrentDIDKey != c.DID() {
+			return errors.New(sendKeyRefusal)
+		}
+		if err := validatePublishedEncryptionKey(resolved.EncryptionKey, c.DID(), stableID, activeKeyID); err != nil {
+			return fmt.Errorf("%s: %w", sendKeyRefusal, err)
+		}
+		return nil
+	}
 	agents, err := c.Client.Client.ListAgents(ctx)
 	if err != nil {
 		return fmt.Errorf("check that the encryption key is published: %w", err)
 	}
-	var self *awid.AgentView
-	for i := range agents.Agents {
-		if strings.TrimSpace(agents.Agents[i].DIDKey) == c.DID() {
-			self = &agents.Agents[i]
-			break
+	for _, agent := range agents.Agents {
+		if strings.TrimSpace(agent.DIDKey) != c.DID() {
+			continue
 		}
-	}
-	if self == nil || self.EncryptionKey == nil {
-		return errors.New(sendKeyRefusal)
-	}
-	if err := validatePublishedEncryptionKey(self.EncryptionKey, c.DID(), c.StableID(), activeKeyID); err != nil {
-		return fmt.Errorf("%s: %w", sendKeyRefusal, err)
-	}
-	stableID := strings.TrimSpace(c.StableID())
-	if !strings.HasPrefix(stableID, "did:aw:") {
+		if err := validatePublishedEncryptionKey(agent.EncryptionKey, c.DID(), stableID, activeKeyID); err != nil {
+			return fmt.Errorf("%s: %w", sendKeyRefusal, err)
+		}
 		return nil
 	}
-	registry := awid.NewAWIDRegistryClient(nil, nil)
-	if err := registry.Resolver.TrustRegistryOrigin(c.Service.Registry); err != nil {
-		return err
-	}
-	resolved, err := registry.ResolveKeyAtOnce(ctx, c.Service.Registry, stableID)
-	if err != nil {
-		return fmt.Errorf("check that the encryption key is published at the registry: %w", err)
-	}
-	if resolved.DIDAW != stableID || resolved.CurrentDIDKey != c.DID() {
-		return errors.New(sendKeyRefusal)
-	}
-	if err := validatePublishedEncryptionKey(resolved.EncryptionKey, c.DID(), stableID, activeKeyID); err != nil {
-		return fmt.Errorf("%s: %w", sendKeyRefusal, err)
-	}
-	return nil
+	return errors.New(sendKeyRefusal)
 }
 
 // validatePublishedEncryptionKey is aw's (cli/go/cmd/aw/id_encryption_key.go):

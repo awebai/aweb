@@ -24,6 +24,7 @@ type teamWorld struct {
 	domain, team string
 	teamID       string
 	teamKey      ed25519.PrivateKey
+	namespaceKey ed25519.PrivateKey
 	// serverRecords counts the team server records published, so each is
 	// issued a second after the last.
 	serverRecords int
@@ -45,7 +46,7 @@ func newTeamWorld(t *testing.T, ctx context.Context, env ...string) *teamWorld {
 	if _, err := standingregistry.CreateTeam(ctx, stack.TXTResolver(), stack.RegistryURL, domain, "crew", "Crew", didOf(teamKey), namespaceKey); err != nil {
 		t.Fatalf("create the team: %v", err)
 	}
-	return &teamWorld{stack: stack, registry: registry, domain: domain, team: "crew", teamID: awid.BuildTeamID(domain, "crew"), teamKey: teamKey}
+	return &teamWorld{stack: stack, registry: registry, domain: domain, team: "crew", teamID: awid.BuildTeamID(domain, "crew"), teamKey: teamKey, namespaceKey: namespaceKey}
 }
 
 // admit signs and registers a local member certificate for key.

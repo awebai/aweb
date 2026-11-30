@@ -2,14 +2,19 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/awconfig"
 	"github.com/awebai/aw/awid"
+	"github.com/awebai/aw/internal/idexchange"
 	"github.com/awebai/aw/internal/standinghome"
 )
 
@@ -342,5 +347,114 @@ func TestPlaintextNewThreadDoesNotReadTheKeyring(t *testing.T) {
 		"--identity-home", alice.Root, "--team", w.teamID, "mail", "send", "--conversation-id", sent.ConversationID, "--body-file", bodyFile(t, "x"), "--json")
 	if cont.exit != 2 {
 		t.Fatalf("a continuation with a damaged keyring: exit %d; stdout=%s", cont.exit, cont.stdout)
+	}
+}
+
+// registeredMember is a member with a registered did:aw of kind (agent or
+// human): its ID certificate issued by the namespace and registered, its
+// address bound, a global team certificate claiming both, connected with its
+// ID chain so the service observes the kind, and a bound home in aw's
+// global-identity form. It has no keyring.
+func registeredMember(t *testing.T, ctx context.Context, w *teamWorld, alias, kind string) (standinghome.Home, ed25519.PrivateKey, string) {
+	t.Helper()
+	key := newKey(t)
+	didKey := didOf(key)
+	didAW := awid.ComputeStableID(key.Public().(ed25519.PublicKey))
+	url := w.stack.RegistryURL
+	if _, err := w.registry.RegisterIdentity(ctx, url, didKey, didAW, key); err != nil {
+		t.Fatalf("register %s: %v", alias, err)
+	}
+	evidence := idexchange.StatusAt(w.registry, w.stack.TXTResolver(), url).IDChainEvidence(ctx, nil, awid.IDChainSubject{ID: didAW, DIDKey: didKey}, w.domain)
+	bundle, err := awid.IssueIDChild(awconfig.IDIssuanceFileStore{Dir: filepath.Join(t.TempDir(), "issuance")}, awid.IDChild{
+		ID: didAW, Domain: w.domain, Parent: map[string]any{"kind": "namespace", "id": w.domain}, Kind: kind,
+	}, nil, evidence, awid.KeySigner(w.namespaceKey), time.Now())
+	if err != nil {
+		t.Fatalf("issue %s as %s: %v", alias, kind, err)
+	}
+	if _, err := w.registry.RegisterIDCertificateAt(ctx, url, bundle, awid.KeySigner(key), nil, nil); err != nil {
+		t.Fatalf("register %s's ID certificate: %v", alias, err)
+	}
+	address := w.domain + "/" + alias
+	if _, err := w.registry.RegisterAddressAt(ctx, url, w.domain, alias, didAW, didKey, w.namespaceKey); err != nil {
+		t.Fatalf("register %s's address: %v", alias, err)
+	}
+	cert, err := awid.SignTeamCertificate(w.teamKey, awid.TeamCertificateFields{
+		Team: w.teamID, MemberDIDKey: didKey, MemberDIDAW: didAW, MemberAddress: address, Alias: alias, IdentityScope: awid.IdentityModeGlobal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.registry.RegisterCertificate(ctx, url, w.domain, w.team, cert, w.teamKey); err != nil {
+		t.Fatalf("register %s's team certificate: %v", alias, err)
+	}
+	client, err := awid.NewWithCertificate(w.stack.ServerURL, key, cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SetIDChain(bundle); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.DoRaw(ctx, http.MethodPost, "/v1/connect", "application/json",
+		map[string]string{"hostname": "test-host", "workspace_path": t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	connected, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		t.Fatalf("connect %s: %d %s", alias, resp.StatusCode, connected)
+	}
+	home := boundMember(t, w, alias, key, cert, w.stack.ServerURL)
+	writeIdentity(t, home.Root, awconfig.WorktreeIdentity{DID: didKey, StableID: didAW, Address: address, RegistryURL: url})
+	if err := awconfig.SaveInstalledIDChain(home.Root, bundle); err != nil {
+		t.Fatal(err)
+	}
+	return home, key, string(connected)
+}
+
+// publishAtRegistry adds a key to the home's keyring for its did:aw and
+// publishes it at the registry only.
+func publishAtRegistry(t *testing.T, ctx context.Context, w *teamWorld, home standinghome.Home, key ed25519.PrivateKey) {
+	t.Helper()
+	didAW := awid.ComputeStableID(key.Public().(ed25519.PublicKey))
+	assertion, err := standinghome.AddEncryptionKey(ctx, home.Root, key, standinghome.Bound{DIDKey: didOf(key), DIDAW: didAW}, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.registry.PublishEncryptionKey(ctx, w.stack.RegistryURL, didAW, assertion); err != nil {
+		t.Fatalf("publish at the registry: %v", err)
+	}
+}
+
+// A registered person, whom the service's agent list omits by design, sends
+// encrypted mail once its pinned registry publishes the active key. A
+// registered agent whose key the registry lacks is refused.
+func TestEncryptedMailFromARegisteredIdentityNeedsTheRegistryKey(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	_, _, bob := keyedMember(t, ctx, w, "bob")
+
+	person, personKey, connected := registeredMember(t, ctx, w, "pat", "human")
+	if !strings.Contains(connected, "human") {
+		t.Fatalf("the service did not observe pat as a person: %s", connected)
+	}
+	publishAtRegistry(t, ctx, w, person, personKey)
+	sent := decodeSend(t, runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", person.Root, "--team", w.teamID, "mail", "send", "--to", "bob", "--subject", "s", "--e2ee", "--body-file", bodyFile(t, "sealed by a person"), "--json"))
+	got := received(t, ctx, bob, sent.MessageID)
+	if got.ContentMode != awid.ContentModeEncryptedV2 || got.Body != "sealed by a person" {
+		t.Fatalf("bob received %+v", got)
+	}
+
+	agent, agentKey, _ := registeredMember(t, ctx, w, "rae", "agent")
+	if _, err := standinghome.AddEncryptionKey(ctx, agent.Root, agentKey, standinghome.Bound{DIDKey: didOf(agentKey), DIDAW: awid.ComputeStableID(agentKey.Public().(ed25519.PublicKey))}, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	refused := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", agent.Root, "--team", w.teamID, "mail", "send", "--to", "bob", "--subject", "s", "--e2ee", "--body-file", bodyFile(t, "x"), "--json")
+	if refused.exit != 2 || !strings.Contains(string(refused.stdout), "published") {
+		t.Fatalf("a registered agent whose key the registry lacks: exit %d; stdout=%s stderr=%s", refused.exit, refused.stdout, refused.stderr)
 	}
 }
