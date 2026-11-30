@@ -8,6 +8,7 @@ import hashlib
 import io
 import tokenize
 import json
+import re
 import subprocess
 import sys
 from collections.abc import Callable, Iterable, Mapping
@@ -743,9 +744,9 @@ ROOT_CONSUMERS = {
         "federation-authority-state-v1.json",
         'VECTOR = ROOT / "docs/vectors/federation-authority-state-v1.json"',
     ),
-    PurePosixPath("cli/go/cmd/aweb/id_grant_test.go"): _consumer(
+    PurePosixPath("cli/go/aweb/cmd/aweb/id_grant_test.go"): _consumer(
         "standing-integration-codes-v1.json",
-        'filepath.Join("..", "..", "..", "..", "docs", "vectors", "standing-integration-codes-v1.json")',
+        'filepath.Join("..", "..", "..", "..", "..", "docs", "vectors", "standing-integration-codes-v1.json")',
     ),
 }
 PACKAGE_GUARDS = {
@@ -764,13 +765,13 @@ PACKAGE_GUARDS = {
     ),
 }
 NON_CONSUMING_CODE_REFERENCES = {
-    PurePosixPath("cli/go/cmd/aweb/wake.go"): (
+    PurePosixPath("cli/go/aweb/cmd/aweb/wake.go"): (
         "docs/vectors/standing-wake-delta-v1.json",
     ),
-    PurePosixPath("cli/go/cmd/aweb/wake_test.go"): (
+    PurePosixPath("cli/go/aweb/cmd/aweb/wake_test.go"): (
         "docs/vectors/standing-wake-delta-v1.json",
     ),
-    PurePosixPath("cli/go/internal/standingwake/store.go"): (
+    PurePosixPath("cli/go/aweb/internal/standingwake/store.go"): (
         "docs/vectors/standing-wake-delta-v1.json",
     ),
     PurePosixPath("cli/go/awid/registry_origin.go"): (
@@ -796,6 +797,45 @@ NON_CONSUMING_CODE_REFERENCES = {
         "docs/vectors/human-channels-profile-v1.json",
     ),
 }
+# aweb's own copy of the Go packages it shares with the frozen aw
+# (scripts/copy-aweb-go-packages.py) sits under cli/go/aweb/, one directory
+# deeper than its source. A tracked copy is classified as its source is, with
+# each repository-root path one directory deeper.
+AWEB_COPY_ROOT = PurePosixPath("cli/go/aweb")
+GO_ROOT = PurePosixPath("cli/go")
+
+
+def _one_directory_deeper(marker: str) -> str:
+    """Add one ".." argument to a filepath.Join run, or one "../" to a
+    relative string; a marker with neither is unchanged."""
+    deeper = re.sub(r'"\.\.",(\s*)', r'"..",\1"..",\1', marker, count=1)
+    if deeper != marker:
+        return deeper
+    return re.sub(r'"((?:\.\./)+)', r'"../\1', marker, count=1)
+
+
+def _with_aweb_copies(
+    table: Mapping[PurePosixPath, object],
+    tracked: set[PurePosixPath],
+    classify: Callable[[object], object] = lambda value: value,
+) -> dict[PurePosixPath, object]:
+    copies = {
+        AWEB_COPY_ROOT / path.relative_to(GO_ROOT): classify(value)
+        for path, value in table.items()
+        if path.is_relative_to(GO_ROOT)
+        and not path.is_relative_to(AWEB_COPY_ROOT)
+        and AWEB_COPY_ROOT / path.relative_to(GO_ROOT) in tracked
+    }
+    return {**table, **copies}
+
+
+def _deeper_consumer(spec: ConsumerSpec) -> ConsumerSpec:
+    return ConsumerSpec(
+        spec.vector_names,
+        tuple(_one_directory_deeper(marker) for marker in spec.root_markers),
+    )
+
+
 CODE_SUFFIXES = {".go", ".js", ".mjs", ".py", ".ts", ".tsx"}
 TEXT_SUFFIXES = {
     ".go",
@@ -905,6 +945,11 @@ def check(
     tracked_set = set(tracked_files)
     read = _reader(root, overrides)
     failures: list[str] = []
+    root_consumers = _with_aweb_copies(ROOT_CONSUMERS, tracked_set, _deeper_consumer)
+    non_consuming_code_references = _with_aweb_copies(
+        NON_CONSUMING_CODE_REFERENCES, tracked_set
+    )
+    frozen_released_copies = _with_aweb_copies(FROZEN_RELEASED_COPIES, tracked_set)
 
     vector_roots = {
         candidate for path in tracked_files if (candidate := _vector_root(path))
@@ -937,7 +982,7 @@ def check(
             path.parent == PUBLIC_ROOT
             or path.suffix != ".json"
             or path in MANAGED_PUBLIC_COPIES
-            or path in FROZEN_RELEASED_COPIES
+            or path in frozen_released_copies
         ):
             continue
         if path.name in public_vectors:
@@ -977,15 +1022,15 @@ def check(
             )
 
     required_files = (
-        *ROOT_CONSUMERS,
+        *root_consumers,
         *PACKAGE_GUARDS,
-        *NON_CONSUMING_CODE_REFERENCES,
+        *non_consuming_code_references,
     )
     for path in required_files:
         if path not in tracked_set:
             failures.append(f"missing declared vector consumer: {path}")
 
-    for consumer, spec in ROOT_CONSUMERS.items():
+    for consumer, spec in root_consumers.items():
         if consumer not in tracked_set:
             continue
         source = read(consumer).decode("utf-8")
@@ -1007,8 +1052,8 @@ def check(
                 )
 
     classified_code_references = (
-        set(ROOT_CONSUMERS)
-        | set(NON_CONSUMING_CODE_REFERENCES)
+        set(root_consumers)
+        | set(non_consuming_code_references)
         | {PurePosixPath("scripts/check_vector_provenance.py")}
     )
     for path in tracked_files:
@@ -1027,7 +1072,7 @@ def check(
                 f"{', '.join(unclassified_vector_names)}"
             )
 
-    for reference_guard, markers in NON_CONSUMING_CODE_REFERENCES.items():
+    for reference_guard, markers in non_consuming_code_references.items():
         if reference_guard not in tracked_set:
             continue
         source = read(reference_guard).decode("utf-8")
@@ -1085,7 +1130,7 @@ def check(
         if len(body) != size or hashlib.sha256(body).hexdigest() != digest:
             failures.append(f"pre-activation input changed: {path}")
 
-    for copy, (authority, size, digest) in FROZEN_RELEASED_COPIES.items():
+    for copy, (authority, size, digest) in frozen_released_copies.items():
         if copy not in tracked_set:
             failures.append(f"missing frozen released copy: {copy}")
             continue
@@ -1119,6 +1164,28 @@ def self_test(root: Path) -> None:
     baseline = check(root, tracked)
     if baseline:
         raise AssertionError(f"baseline provenance check is not green: {baseline}")
+
+    # aweb's copy of a consumer is classified as its source, one directory
+    # deeper: the deeper root passes and the source's own depth is refused.
+    source_consumer = PurePosixPath("cli/go/awid/team_claim_artifact_test.go")
+    copy_consumer = AWEB_COPY_ROOT / source_consumer.relative_to(GO_ROOT)
+    with_copy = tuple(dict.fromkeys((*tracked, copy_consumer)))
+    source_bytes = read_bytes(root, source_consumer)
+    deeper_copy = source_bytes.replace(
+        b'filepath.Join("..", "..", "..", "docs"',
+        b'filepath.Join("..", "..", "..", "..", "docs"',
+    )
+    if deeper_copy == source_bytes:
+        raise AssertionError("copy control must deepen the consumer's root")
+    if failures := check(root, with_copy, {copy_consumer: deeper_copy}):
+        raise AssertionError(f"aweb copy one directory deeper refused: {failures}")
+    _expect_mutation(
+        "aweb copy reading at its source's depth",
+        root,
+        with_copy,
+        overrides={copy_consumer: source_bytes},
+        expected="does not resolve the repository-root authority",
+    )
 
     formatted_consumer = PurePosixPath("server/tests/test_id_chain_request_auth.py")
     original = read_bytes(root, formatted_consumer)

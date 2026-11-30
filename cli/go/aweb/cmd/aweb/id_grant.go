@@ -1,0 +1,370 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+
+	aweb "github.com/awebai/aw/aweb"
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/termtext"
+	"github.com/spf13/cobra"
+)
+
+// The resident's scoped grants, read and revoked under its team certificate
+// (docs/aweb-sot.md:393-409): aw's id grant list, show and revoke
+// (cli/go/cmd/aw/id_grant.go:495-622), with the typed release receipt of
+// d89f2c5e0e (cli/go/cmd/aw/release_receipt.go). What differs from aw is the
+// client: the standing team client of the selected home and team, so the
+// request goes to the home's checked binding.
+
+const (
+	codeGrantNotFound   = "grant_not_found"
+	codeSubjectMismatch = "subject_mismatch"
+	codeOutcomeUnknown  = "outcome_unknown"
+
+	releaseRevokeGrant = "revoke_grant"
+	releaseConfirmed   = "confirmed"
+	releaseUnknown     = "unknown"
+	releaseRefused     = "refused"
+)
+
+// grantTarget is the one grant a revoke names.
+type grantTarget struct {
+	GrantID string `json:"grant_id"`
+}
+
+// grantRelease is the release a grant revoke reports: its one effect, on
+// which exact team, resident and grant, and what is known of it.
+type grantRelease struct {
+	Effect   string         `json:"effect"`
+	TeamID   string         `json:"team_id"`
+	Subject  releaseSubject `json:"subject"`
+	Target   grantTarget    `json:"target"`
+	Outcome  string         `json:"outcome"`
+	Code     string         `json:"code"`
+	NextStep string         `json:"next_step"`
+}
+
+// grantRevokeOutput is a confirmed revoke: aw's status and grant_id, the
+// revocation time and the release.
+type grantRevokeOutput struct {
+	Status    string       `json:"status"`
+	GrantID   string       `json:"grant_id"`
+	RevokedAt string       `json:"revoked_at"`
+	Release   grantRelease `json:"release"`
+}
+
+// grantRevocation is the revoke route's reply. A repeat on an already
+// revoked grant returns the same reply with its original revoked_at.
+type grantRevocation struct {
+	GrantID   string `json:"grant_id"`
+	Status    string `json:"status"`
+	RevokedAt string `json:"revoked_at"`
+}
+
+func newIDGrantCommand() *cobra.Command {
+	grant := &cobra.Command{
+		Use:   "grant",
+		Short: "Scoped, revocable session grants derived from this identity",
+	}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List this identity's session grants",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			client, _, err := grantClient(cmd, nil)
+			if err != nil {
+				return err
+			}
+			resp, err := client.ListIdentityGrants(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return printOutput(cmd, resp, formatIdentityGrants)
+		},
+	}
+	show := &cobra.Command{
+		Use:   "show <grant-id>",
+		Short: "Show one session grant",
+		Args:  cobra.ExactArgs(1),
+		RunE:  runGrantShow,
+	}
+	var expectSubject string
+	revoke := &cobra.Command{
+		Use:   "revoke <grant-id>",
+		Short: "Revoke a session grant",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runGrantRevoke(cmd, args[0], expectSubject)
+		},
+	}
+	revoke.Flags().StringVar(&expectSubject, "expect-subject", "", "Refuse before sending unless the selected identity has this alias")
+	grant.AddCommand(list, show, revoke)
+	return grant
+}
+
+// grantClient is the selected home's team client for the selected team.
+// selection, when set, sees the home's locked reading before any network
+// use.
+func grantClient(cmd *cobra.Command, selection func(standinghome.SignedService) error) (*aweb.Client, standinghome.SignedService, error) {
+	home, err := selectedHome(cmd)
+	if err != nil {
+		return nil, standinghome.SignedService{}, err
+	}
+	return signedTeamClient(cmd.Context(), home, selectedTeam(cmd), selection)
+}
+
+func runGrantShow(cmd *cobra.Command, args []string) error {
+	grantID := strings.TrimSpace(args[0])
+	if grantID == "" {
+		return usage("grant id is required")
+	}
+	client, signed, err := grantClient(cmd, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.ListIdentityGrants(cmd.Context())
+	if err != nil {
+		return err
+	}
+	for i := range resp.Grants {
+		if strings.TrimSpace(resp.Grants[i].GrantID) == grantID {
+			return printOutput(cmd, &resp.Grants[i], formatIdentityGrant)
+		}
+	}
+	return grantNotFoundInTeam(grantID, signed.Team)
+}
+
+// grantNotFoundInTeam keeps the selected-team boundary (docs/aweb-sot.md:346)
+// and names the recovery in that same team.
+func grantNotFoundInTeam(grantID, teamID string) *refusal {
+	r := refuse(codeGrantNotFound, "Grant %s was not found in team %s. Run `aweb --team %s id grant list` with the same identity home to choose a grant ID.", termtext.Line(grantID), termtext.Line(teamID), termtext.Line(teamID))
+	r.exit = 1
+	return r
+}
+
+// runGrantRevoke revokes one grant and reports the release. Every outcome
+// but a confirmed one is a *refusal carrying the release: subject_mismatch
+// before sending (exit 2), a definitive refusal or a request never sent
+// (exit 1), and outcome_unknown when nothing settles a sent request (exit 1).
+// The release names the team and resident wherever the home's reading could
+// be made.
+func runGrantRevoke(cmd *cobra.Command, rawGrantID, expectSubject string) error {
+	grantID := strings.TrimSpace(rawGrantID)
+	release := grantRelease{Effect: releaseRevokeGrant, Target: grantTarget{GrantID: grantID}}
+	refused := func(r *refusal) *refusal {
+		rel := release
+		rel.Outcome, rel.Code = releaseRefused, r.code
+		r.release = &rel
+		return r
+	}
+	if grantID == "" {
+		return refused(usage("grant id is required"))
+	}
+	home, err := selectedHome(cmd)
+	if err != nil {
+		return refused(failed(err))
+	}
+	client, _, err := signedTeamClient(cmd.Context(), home, selectedTeam(cmd), func(s standinghome.SignedService) error {
+		release.TeamID = s.Team
+		release.Subject = releaseSubject{Alias: strings.TrimSpace(s.Certificate.Alias), DID: strings.TrimSpace(s.Certificate.MemberDIDKey), StableID: strings.TrimSpace(s.Identity.StableID)}
+		return grantRevocationPrecondition(release.Subject, expectSubject)
+	})
+	if err != nil {
+		return refused(failed(err))
+	}
+
+	ctx := cmd.Context()
+	var reply grantRevocation
+	sendErr := client.Post(ctx, "/v1/identity-grants/"+url.PathEscape(grantID)+"/revoke", nil, &reply)
+	replied := &reply
+	if sendErr != nil {
+		replied = nil
+	}
+	kind, revokedAt := classifyGrantRevocation(grantID, replied, sendErr)
+	if kind == revocationAmbiguous {
+		// An exact read-back of the same grant from the same service, team
+		// and resident is the only evidence that settles a lost or unusable
+		// reply.
+		listed, readErr := client.ListIdentityGrants(ctx)
+		var grants []aweb.IdentityGrantView
+		if listed != nil {
+			grants = listed.Grants
+		}
+		if at, confirmed := confirmRevocationByReadBack(grantID, release.TeamID, grants, readErr); confirmed {
+			kind, revokedAt = revocationConfirmed, at
+		}
+	}
+	switch kind {
+	case revocationConfirmed:
+		release.Outcome = releaseConfirmed
+		return printOutput(cmd, grantRevokeOutput{Status: "revoked", GrantID: grantID, RevokedAt: revokedAt, Release: release}, func(any) string {
+			return fmt.Sprintf("Revoked identity grant %s.\n", grantID)
+		})
+	case revocationAmbiguous:
+		release.Outcome, release.Code = releaseUnknown, codeOutcomeUnknown
+		release.NextStep = grantRevokeRetry(home.Root, grantID, release.TeamID, expectSubject)
+		cause := "the revoke reply was not the route's exact answer"
+		if sendErr != nil {
+			cause = sendErr.Error()
+		}
+		r := refuse(codeOutcomeUnknown, "%s; grant %s may be revoked: the read-back found no recorded revocation, so retain this identity home and run `%s`", cause, termtext.Line(grantID), release.NextStep)
+		r.exit = 1
+		r.release = &release
+		return r
+	}
+	if status, isHTTP := awid.HTTPStatusCode(sendErr); isHTTP && status == http.StatusNotFound && awid.DescribeError(sendErr).Detail == "grant not found" {
+		return refused(grantNotFoundInTeam(grantID, release.TeamID))
+	}
+	return refused(failed(sendErr))
+}
+
+// failed is err as a refusal: a typed refusal as it is, anything else with
+// the code its error envelope reports and exit 1.
+func failed(err error) *refusal {
+	var typed *refusal
+	if errors.As(err, &typed) {
+		return typed
+	}
+	r := refuse(errorEnvelope(err, err.Error()).Error.Code, "%s", err.Error())
+	r.exit = 1
+	return r
+}
+
+// grantRevocationPrecondition is the caller's check on the selected
+// resident, before anything is sent. The service's exact grant id, team and
+// resident scope carry the binding of the operation itself.
+func grantRevocationPrecondition(subject releaseSubject, expectAlias string) error {
+	expect := strings.TrimSpace(expectAlias)
+	if expect == "" {
+		return nil
+	}
+	alias := strings.TrimSpace(subject.Alias)
+	if alias == "" {
+		return refuse(codeSubjectMismatch, "the selected identity's alias cannot be read, so --expect-subject %s cannot be proved; select the resident's identity home", termtext.Line(expect))
+	}
+	if !strings.EqualFold(alias, expect) {
+		return refuse(codeSubjectMismatch, "the selected identity is %s, not %s; select the identity home of %s", termtext.Line(alias), termtext.Line(expect), termtext.Line(expect))
+	}
+	return nil
+}
+
+type revocationAttemptKind int
+
+const (
+	revocationConfirmed revocationAttemptKind = iota
+	revocationRefused
+	revocationNotSent
+	revocationAmbiguous
+)
+
+// classifyGrantRevocation says what one revoke request established. Only the
+// route's exact reply confirms; a definitive refusal or a connection that was
+// never made establishes that nothing was revoked; anything after dispatch
+// that is not an exact reply (a server failure, a lost or unusable response)
+// establishes nothing.
+func classifyGrantRevocation(grantID string, reply *grantRevocation, err error) (revocationAttemptKind, string) {
+	if err == nil {
+		if reply != nil && sameGrantID(reply.GrantID, grantID) && reply.Status == "revoked" && strings.TrimSpace(reply.RevokedAt) != "" {
+			return revocationConfirmed, reply.RevokedAt
+		}
+		return revocationAmbiguous, ""
+	}
+	if status, isHTTP := awid.HTTPStatusCode(err); isHTTP {
+		if status >= 500 {
+			return revocationAmbiguous, ""
+		}
+		return revocationRefused, ""
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return revocationNotSent, ""
+	}
+	return revocationAmbiguous, ""
+}
+
+// confirmRevocationByReadBack confirms an ambiguous attempt only from the
+// service's recorded revocation of that exact grant in the selected team.
+// Expiry, absence or a failed read confirm nothing.
+func confirmRevocationByReadBack(grantID, teamID string, grants []aweb.IdentityGrantView, err error) (string, bool) {
+	if err != nil {
+		return "", false
+	}
+	for _, grant := range grants {
+		if sameGrantID(grant.GrantID, grantID) && strings.EqualFold(strings.TrimSpace(grant.TeamID), strings.TrimSpace(teamID)) && strings.TrimSpace(grant.RevokedAt) != "" {
+			return grant.RevokedAt, true
+		}
+	}
+	return "", false
+}
+
+// sameGrantID compares grant ids as the route writes them, the canonical
+// hyphenated UUID, whatever case the caller typed.
+func sameGrantID(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	return a != "" && strings.EqualFold(a, b)
+}
+
+// grantRevokeRetry is the same revoke as one shell command: the same
+// executable, identity home, grant, team and --expect-subject.
+func grantRevokeRetry(homeRoot, grantID, teamID, expectSubject string) string {
+	argv := []string{"aweb", "--identity-home", homeRoot, "id", "grant", "revoke", grantID, "--team", teamID}
+	if expect := strings.TrimSpace(expectSubject); expect != "" {
+		argv = append(argv, "--expect-subject", expect)
+	}
+	return shellCommand(append(argv, "--json")...)
+}
+
+func formatIdentityGrant(v any) string {
+	grant := v.(*aweb.IdentityGrantView)
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("Grant:     %s\n", grant.GrantID))
+	if grant.Status != "" {
+		sb.WriteString(fmt.Sprintf("Status:    %s\n", grant.Status))
+	}
+	if grant.Label != "" {
+		sb.WriteString(fmt.Sprintf("Label:     %s\n", grant.Label))
+	}
+	sb.WriteString(fmt.Sprintf("Team:      %s\n", grant.TeamID))
+	if grant.SubjectAlias != "" {
+		sb.WriteString(fmt.Sprintf("Subject:   %s\n", grant.SubjectAlias))
+	}
+	if grant.SubjectDIDAW != "" {
+		sb.WriteString(fmt.Sprintf("Stable ID: %s\n", grant.SubjectDIDAW))
+	}
+	if grant.GrantDIDKey != "" {
+		sb.WriteString(fmt.Sprintf("Session:   %s\n", grant.GrantDIDKey))
+	}
+	sb.WriteString(fmt.Sprintf("Scopes:    %s\n", strings.Join(grant.Scopes, ", ")))
+	if grant.IssuedAt != "" {
+		sb.WriteString(fmt.Sprintf("Issued:    %s\n", grant.IssuedAt))
+	}
+	sb.WriteString(fmt.Sprintf("Expires:   %s\n", grant.ExpiresAt))
+	return sb.String()
+}
+
+func formatIdentityGrants(v any) string {
+	resp := v.(*aweb.IdentityGrantListResponse)
+	if len(resp.Grants) == 0 {
+		return "No identity grants.\n"
+	}
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("GRANTS: %d\n", len(resp.Grants)))
+	for _, grant := range resp.Grants {
+		status := grant.Status
+		if status == "" {
+			status = "active"
+		}
+		line := fmt.Sprintf("  %s  %s  scopes=%s  expires=%s", grant.GrantID, status, strings.Join(grant.Scopes, ","), grant.ExpiresAt)
+		if grant.Label != "" {
+			line += fmt.Sprintf("  label=%s", grant.Label)
+		}
+		sb.WriteString(line + "\n")
+	}
+	return sb.String()
+}
