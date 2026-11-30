@@ -126,18 +126,22 @@ func TestMailReplyEncryptsAnEncryptedConversation(t *testing.T) {
 	}
 }
 
-// --e2ee from a home with no keyring is refused before any request: this
-// client does not yet set up or publish encryption keys.
-func TestMailReplyRefusesE2EEWithoutAKeyringBeforeAnyRequest(t *testing.T) {
+// --e2ee from a home whose keyring is damaged is refused before any
+// request: the key is set up and published only from a sound keyring.
+func TestMailReplyRefusesE2EEWithADamagedKeyringBeforeAnyRequest(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	bin := buildAweb(t, ctx)
 	w := newTeamWorld(t, ctx)
-	home, _, requests := unconfirmedHome(t, ctx, w)
+	home, key, requests := unconfirmedHome(t, ctx, w)
+	addKey(t, ctx, home, key)
+	if err := os.Remove(activeKeyPath(t, home)); err != nil {
+		t.Fatal(err)
+	}
 	r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
 		"--identity-home", home.Root, "--team", w.teamID, "mail", "reply", "m-1", "--e2ee", "--body-file", bodyFile(t, "x"), "--json")
-	if r.exit != 2 || !strings.Contains(string(r.stdout), "--plaintext") || requests() != 0 {
-		t.Fatalf("--e2ee without a keyring: exit %d, %d requests; stdout=%s", r.exit, requests(), r.stdout)
+	if r.exit != 2 || !strings.Contains(string(r.stdout), "encryption keys") || requests() != 0 {
+		t.Fatalf("--e2ee with a damaged keyring: exit %d, %d requests; stdout=%s", r.exit, requests(), r.stdout)
 	}
 }
 
@@ -232,14 +236,18 @@ func TestMailSendRefusesAnUnknownAlias(t *testing.T) {
 	}
 }
 
-// Malformed sends are usage refusals, and --e2ee from a home with no keyring
-// is refused among the local checks: none sends a request.
+// Malformed sends are usage refusals, and --e2ee from a home with a damaged
+// keyring is refused among the local checks: none sends a request.
 func TestMailSendRefusesBeforeAnyRequest(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	bin := buildAweb(t, ctx)
 	w := newTeamWorld(t, ctx)
-	home, _, requests := unconfirmedHome(t, ctx, w)
+	home, key, requests := unconfirmedHome(t, ctx, w)
+	addKey(t, ctx, home, key)
+	if err := os.Remove(activeKeyPath(t, home)); err != nil {
+		t.Fatal(err)
+	}
 	body := bodyFile(t, "x")
 	for _, c := range []struct {
 		args []string
@@ -251,7 +259,7 @@ func TestMailSendRefusesBeforeAnyRequest(t *testing.T) {
 		{[]string{"--conversation-id", "c-1", "--to", "bob", "--body-file", body}, "--conversation-id"},
 		{[]string{"--conversation-id", "c-1", "--subject", "s", "--body-file", body}, "title is fixed"},
 		{[]string{"--to", "bob", "--subject", "s", "--e2ee", "--plaintext", "--body-file", body}, "mutually exclusive"},
-		{[]string{"--to", "bob", "--subject", "s", "--e2ee", "--body-file", body}, "--plaintext"},
+		{[]string{"--to", "bob", "--subject", "s", "--e2ee", "--body-file", body}, "encryption keys"},
 	} {
 		args := append([]string{"--identity-home", home.Root, "--team", w.teamID, "mail", "send"}, c.args...)
 		r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil, append(args, "--json")...)
@@ -284,43 +292,75 @@ func TestMailSendConfirmsAnAliasByTheLiveRoster(t *testing.T) {
 	}
 }
 
-// An encrypted send needs the active key published, as aw's does: a valid
-// keyring the service has never seen is refused for mail send --e2ee and for
-// an inherited encrypted reply, and the published neighbour sends encrypted.
-func TestEncryptedMailNeedsThePublishedKey(t *testing.T) {
+// publishedKeyID is the encryption key ID the team's roster publishes for
+// did, as client reads it, or "" when it publishes none.
+func publishedKeyID(t *testing.T, ctx context.Context, client *awid.Client, did string) string {
+	t.Helper()
+	agents, err := client.ListAgents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range agents.Agents {
+		if agent.DIDKey == did && agent.EncryptionKey != nil {
+			return agent.EncryptionKey.EncryptionKeyID
+		}
+	}
+	return ""
+}
+
+func activeKeyID(t *testing.T, home standinghome.Home) string {
+	t.Helper()
+	active, err := standinghome.LoadActiveEncryptionKey(home.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return active.Assertion.EncryptionKeyID
+}
+
+// An encrypted send sets up and publishes the key as aw's does: a home with
+// no keyring, one with a valid key the service has never seen, and one that
+// rotated locally after its last publication each send encrypted mail its
+// recipient opens, and the team's roster then publishes each home's exact
+// active key.
+func TestEncryptedMailSetsUpAndPublishesTheKey(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	bin := buildAweb(t, ctx)
 	w := newTeamWorld(t, ctx)
-	unpublished, key, _ := member(t, ctx, w, "alice")
-	addKey(t, ctx, unpublished, key)
 	_, _, bob := keyedMember(t, ctx, w, "bob")
-	published, _, _ := keyedMember(t, ctx, w, "carol")
+	keyless, keylessKey, _ := member(t, ctx, w, "alice")
+	unpublished, unpublishedKey, _ := member(t, ctx, w, "carol")
+	addKey(t, ctx, unpublished, unpublishedKey)
 
-	send := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
-		"--identity-home", unpublished.Root, "--team", w.teamID, "mail", "send", "--to", "bob", "--subject", "s", "--e2ee", "--body-file", bodyFile(t, "x"), "--json")
-	if send.exit != 2 || !strings.Contains(string(send.stdout), "published") {
-		t.Fatalf("send --e2ee with an unpublished key: exit %d; stdout=%s", send.exit, send.stdout)
+	for _, c := range []struct {
+		home standinghome.Home
+		key  ed25519.PrivateKey
+	}{{keyless, keylessKey}, {unpublished, unpublishedKey}} {
+		sent := decodeSend(t, runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+			"--identity-home", c.home.Root, "--team", w.teamID, "mail", "send", "--to", "bob", "--subject", "s", "--e2ee", "--body-file", bodyFile(t, "sealed"), "--json"))
+		if got := received(t, ctx, bob, sent.MessageID); got.ContentMode != awid.ContentModeEncryptedV2 || got.Body != "sealed" {
+			t.Fatalf("bob received %+v", got)
+		}
+		if published := publishedKeyID(t, ctx, bob, didOf(c.key)); published == "" || published != activeKeyID(t, c.home) {
+			t.Fatalf("the roster publishes %q, not the active key %q", published, activeKeyID(t, c.home))
+		}
 	}
+
 	// dave's first key is published, so bob can encrypt to it; dave then
-	// rotates locally to a key the service has not seen.
+	// rotates locally, and the inherited encrypted reply publishes the new key.
 	dave, daveKey, _ := keyedMember(t, ctx, w, "dave")
 	source, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "dave", Subject: "sealed", Body: "secret", EncryptE2EE: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	addKey(t, ctx, dave, daveKey)
-	reply := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
-		"--identity-home", dave.Root, "--team", w.teamID, "mail", "reply", source.MessageID, "--body-file", bodyFile(t, "x"), "--json")
-	if reply.exit != 2 || !strings.Contains(string(reply.stdout), "published") {
-		t.Fatalf("an encrypted reply with an unpublished key: exit %d; stdout=%s stderr=%s", reply.exit, reply.stdout, reply.stderr)
-	}
-
-	sent := decodeSend(t, runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
-		"--identity-home", published.Root, "--team", w.teamID, "mail", "send", "--to", "bob", "--subject", "s", "--e2ee", "--body-file", bodyFile(t, "sealed by carol"), "--json"))
-	got := received(t, ctx, bob, sent.MessageID)
-	if got.ContentMode != awid.ContentModeEncryptedV2 || got.Body != "sealed by carol" {
+	reply := decodeSend(t, runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", dave.Root, "--team", w.teamID, "mail", "reply", source.MessageID, "--body-file", bodyFile(t, "sealed reply"), "--json"))
+	if got := received(t, ctx, bob, reply.MessageID); got.ContentMode != awid.ContentModeEncryptedV2 || got.Body != "sealed reply" {
 		t.Fatalf("bob received %+v", got)
+	}
+	if published := publishedKeyID(t, ctx, bob, didOf(daveKey)); published != activeKeyID(t, dave) {
+		t.Fatalf("the roster publishes %q, not dave's rotated key %q", published, activeKeyID(t, dave))
 	}
 }
 
@@ -426,10 +466,11 @@ func publishAtRegistry(t *testing.T, ctx context.Context, w *teamWorld, home sta
 	}
 }
 
-// A registered person, whom the service's agent list omits by design, sends
-// encrypted mail once its pinned registry publishes the active key. A
-// registered agent whose key the registry lacks is refused.
-func TestEncryptedMailFromARegisteredIdentityNeedsTheRegistryKey(t *testing.T) {
+// A registered identity's key is published at its pinned registry as aw's
+// is: a person whose key the registry already holds sends encrypted mail, and
+// a registered agent with no keyring sets one up, publishes it at the
+// registry, and sends.
+func TestEncryptedMailFromARegisteredIdentityPublishesAtItsRegistry(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	bin := buildAweb(t, ctx)
@@ -443,18 +484,94 @@ func TestEncryptedMailFromARegisteredIdentityNeedsTheRegistryKey(t *testing.T) {
 	publishAtRegistry(t, ctx, w, person, personKey)
 	sent := decodeSend(t, runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
 		"--identity-home", person.Root, "--team", w.teamID, "mail", "send", "--to", "bob", "--subject", "s", "--e2ee", "--body-file", bodyFile(t, "sealed by a person"), "--json"))
-	got := received(t, ctx, bob, sent.MessageID)
-	if got.ContentMode != awid.ContentModeEncryptedV2 || got.Body != "sealed by a person" {
+	if got := received(t, ctx, bob, sent.MessageID); got.ContentMode != awid.ContentModeEncryptedV2 || got.Body != "sealed by a person" {
 		t.Fatalf("bob received %+v", got)
 	}
 
 	agent, agentKey, _ := registeredMember(t, ctx, w, "rae", "agent")
-	if _, err := standinghome.AddEncryptionKey(ctx, agent.Root, agentKey, standinghome.Bound{DIDKey: didOf(agentKey), DIDAW: awid.ComputeStableID(agentKey.Public().(ed25519.PublicKey))}, time.Now); err != nil {
+	sent = decodeSend(t, runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", agent.Root, "--team", w.teamID, "mail", "send", "--to", "bob", "--subject", "s", "--e2ee", "--body-file", bodyFile(t, "sealed by rae"), "--json"))
+	if got := received(t, ctx, bob, sent.MessageID); got.ContentMode != awid.ContentModeEncryptedV2 || got.Body != "sealed by rae" {
+		t.Fatalf("bob received %+v", got)
+	}
+	resolved, err := w.registry.ResolveKeyAtOnce(ctx, w.stack.RegistryURL, awid.ComputeStableID(agentKey.Public().(ed25519.PublicKey)))
+	if err != nil {
 		t.Fatal(err)
 	}
-	refused := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
-		"--identity-home", agent.Root, "--team", w.teamID, "mail", "send", "--to", "bob", "--subject", "s", "--e2ee", "--body-file", bodyFile(t, "x"), "--json")
-	if refused.exit != 2 || !strings.Contains(string(refused.stdout), "published") {
-		t.Fatalf("a registered agent whose key the registry lacks: exit %d; stdout=%s stderr=%s", refused.exit, refused.stdout, refused.stderr)
+	if resolved.EncryptionKey == nil || resolved.EncryptionKey.EncryptionKeyID != activeKeyID(t, agent) {
+		t.Fatalf("the registry publishes %+v, not rae's active key %q", resolved.EncryptionKey, activeKeyID(t, agent))
 	}
+}
+
+// A keyring whose assertion names another identity binding is re-signed for
+// this identity by an encrypted send, as aw rebinds it: the key itself is
+// kept, published under this identity, and the send is opened.
+func TestEncryptedMailRebindsAKeyForAnotherBinding(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	_, _, bob := keyedMember(t, ctx, w, "bob")
+	alice, aliceKey, _ := member(t, ctx, w, "alice")
+	addKey(t, ctx, alice, newKey(t))
+	kept := activeKeyID(t, alice)
+
+	sent := decodeSend(t, runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", alice.Root, "--team", w.teamID, "mail", "send", "--to", "bob", "--subject", "s", "--e2ee", "--body-file", bodyFile(t, "rebound"), "--json"))
+	if got := received(t, ctx, bob, sent.MessageID); got.ContentMode != awid.ContentModeEncryptedV2 || got.Body != "rebound" {
+		t.Fatalf("bob received %+v", got)
+	}
+	if activeKeyID(t, alice) != kept {
+		t.Fatal("the send replaced the key instead of re-signing it")
+	}
+	if published := publishedKeyID(t, ctx, bob, didOf(aliceKey)); published != kept {
+		t.Fatalf("the roster publishes %q, not the re-signed key %q", published, kept)
+	}
+}
+
+// A messaging command renews an assertion that expires within the renewal
+// window, as aw does before a command: after an ordinary mail show, the
+// home's assertion and the one the roster publishes run for a new window, for
+// the same key.
+func TestMessagingRenewsAnExpiringKey(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, aliceKey, aliceClient := member(t, ctx, w, "alice")
+	_, _, bob := member(t, ctx, w, "bob")
+	publishKey(t, ctx, alice, aliceKey, aliceClient, func() time.Time { return time.Now().Add(-80 * 24 * time.Hour) })
+	key := activeKeyID(t, alice)
+	source, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "s", Body: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	show := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", alice.Root, "--team", w.teamID, "mail", "show", "--message-id", source.MessageID, "--json")
+	if show.exit != 0 || strings.Contains(string(show.stderr), "renewal failed") {
+		t.Fatalf("mail show: exit %d; stderr=%s", show.exit, show.stderr)
+	}
+	renewedBy := time.Now().Add(80 * 24 * time.Hour)
+	active, err := standinghome.LoadActiveEncryptionKey(alice.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expiry, _ := time.Parse(time.RFC3339, active.Assertion.ExpiresAt); active.Assertion.EncryptionKeyID != key || expiry.Before(renewedBy) {
+		t.Fatalf("the home's assertion was not renewed: %s expires %s", active.Assertion.EncryptionKeyID, active.Assertion.ExpiresAt)
+	}
+	agents, err := bob.ListAgents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range agents.Agents {
+		if agent.DIDKey != didOf(aliceKey) {
+			continue
+		}
+		if agent.EncryptionKey == nil || agent.EncryptionKey.Signature != active.Assertion.Signature {
+			t.Fatalf("the roster publishes %+v, not the renewed assertion", agent.EncryptionKey)
+		}
+		return
+	}
+	t.Fatal("alice is not on the roster")
 }
