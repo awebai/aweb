@@ -1,4 +1,4 @@
--- A revoked ID is permanent across incarnations of the same domain and team.
+-- Revocation survives deletion and recreation under the same domain and name.
 -- Copy the immutable scope onto revoked rows so the first timestamp is an
 -- exact indexed lookup even when the name has a long history.
 ALTER TABLE {{tables.team_certificates}}
