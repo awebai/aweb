@@ -471,6 +471,14 @@ def load_corpus(corpus: Any) -> list[Case]:
 DISAGREEMENTS: dict[str, str] = {
     "mint-grant-after-removal-refused": "aweb-adyz.2",
     "remove-member-ends-its-grant": "aweb-adyz.2",
+    # The v2 model admits a member with no identity in the tree; the server
+    # now requires the member's verified creator chain (B8). The v3 corpus
+    # models the server's acceptance and supersedes these.
+    "admit-member": "aweb-adyx.4",
+    "mint-grant": "aweb-adyx.4",
+    "remove-by-other-team-key-refused": "aweb-adyx.4",
+    "remove-member": "aweb-adyx.4",
+    "revoke-grant": "aweb-adyx.4",
 }
 
 
