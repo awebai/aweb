@@ -401,10 +401,6 @@ def _translate(event_type: str, ctx: dict) -> Event | None:
     return builder(ctx) if builder is not None else None
 
 
-def _team_id_from_context(ctx: dict) -> str:
-    return str(ctx.get("team_id", "")).strip()
-
-
 _TEAM_BUILDERS: dict[str, Callable[[dict], TeamEvent | None]] = {}
 
 

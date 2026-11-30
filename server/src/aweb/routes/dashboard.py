@@ -24,7 +24,6 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from awid.team_ids import parse_team_id
-from aweb.claims import list_active_claims
 from aweb.awid_error_handling import (
     AWID_DEPENDENCY_ERRORS,
     awid_dependency_http_exception,
@@ -180,17 +179,9 @@ class UsageMetrics(BaseModel):
     until: Optional[str]
 
 
-class DashboardClaimSummary(BaseModel):
-    task_ref: str
-    workspace_id: str
-    alias: str
-    claimed_at: str
-
-
 class DashboardEventSnapshot(BaseModel):
     team_id: str
     online_aliases: list[str]
-    active_claims: list[DashboardClaimSummary]
     timestamp: str
 
 
@@ -218,19 +209,9 @@ async def _build_dashboard_snapshot(
         request=request,
         failure_policy=GrantLivenessFailurePolicy.OMIT_UNPROVEN,
     )
-    claim_rows = await list_active_claims(db, team_id=team_id, limit=200)
     snapshot = DashboardEventSnapshot(
         team_id=team_id,
         online_aliases=online_aliases,
-        active_claims=[
-            DashboardClaimSummary(
-                task_ref=row["task_ref"],
-                workspace_id=str(row["workspace_id"]),
-                alias=row["alias"],
-                claimed_at=row["claimed_at"].isoformat(),
-            )
-            for row in claim_rows
-        ],
         timestamp=_utc_now_iso(),
     )
     return snapshot.model_dump()

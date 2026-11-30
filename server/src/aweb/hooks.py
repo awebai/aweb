@@ -73,13 +73,6 @@ def mutation_callback(request: Request) -> MutationCallback | None:
     return getattr(native_application_state(request.app.state), "on_mutation", None)
 
 
-async def fire_mutation_hook(
-    request: Request, event_type: str, context: dict
-) -> MutationDeliveryOutcome:
-    """Call app.state.on_mutation if registered. Never raises."""
-    return await fire_mutation_callback(mutation_callback(request), event_type, context)
-
-
 async def fire_mutation_callback(
     callback: MutationCallback | None, event_type: str, context: dict
 ) -> MutationDeliveryOutcome:
