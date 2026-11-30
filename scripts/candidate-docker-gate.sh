@@ -136,8 +136,9 @@ USER_PATHS_LATEST_METADATA="$(python3 "$ROOT/scripts/fetch_released_aw.py" --fre
 USER_PATHS_RESOLVE_SECONDS=$((SECONDS - resolve_started))
 released_identity="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$USER_PATHS_LATEST_METADATA")"
 USER_PATHS_LATEST_SHA256="$released_identity"
-# Main's commit is not itself a gate input: the product-table check reads only
-# main's reviewed ceilings, so an unchanged tree reuses its pass until they change.
+# Key reuse by the parts of main that the static and checks stages read.
+FROZEN_AW_TREE="$(git -C "$ROOT" ls-tree "$SYNCHRONIZED_MAIN_SHA" -- cli/go/cmd/aw)"
+external_inputs+="FROZEN_AW_TREE=$FROZEN_AW_TREE"$'\n'
 REVIEWED_PRODUCT_TABLE_CEILINGS="$(python3 "$ROOT/scripts/product_table_writes.py" --root "$ROOT" --reviewed-identity)" \
   || refuse "cannot read synchronized main's product-table ceilings. Synchronize main and start a new gate invocation."
 external_inputs+="REVIEWED_PRODUCT_TABLE_CEILINGS=$REVIEWED_PRODUCT_TABLE_CEILINGS"$'\n'
