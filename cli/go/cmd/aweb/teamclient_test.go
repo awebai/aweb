@@ -141,17 +141,22 @@ func TestTeamClientRefusesAnUnboundHome(t *testing.T) {
 	}
 }
 
-// A membership changed after the binding was checked is refused: the client
-// uses only credentials whose binding still matches the checked service and
-// registry.
-func TestTeamClientRefusesACredentialChangedAfterTheCheck(t *testing.T) {
+// The client is built only from what the home's locked reading returned:
+// a membership pointed at another service and a certificate swapped once the
+// reading is over are never used. The client still signs with the
+// certificate it read and sends to the service it checked, which accepts
+// it, and the other service receives nothing. A swap during the reading is
+// refused there (TestLoadSignedServiceIsNotChangedDuringTheReading).
+func TestTeamClientUsesOnlyWhatItReadUnderTheLock(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	t.Setenv("HOME", canonicalDir(t))
 	w := newTeamWorld(t, ctx)
 	server, requests := countingServer(t)
 	key := newKey(t)
-	home := boundMember(t, w, "alice", key, w.admit(t, ctx, "alice", key), w.stack.ServerURL)
+	cert := w.admit(t, ctx, "alice", key)
+	connectMember(t, ctx, w.stack.ServerURL, key, cert)
+	home := boundMember(t, w, "alice", key, cert, w.stack.ServerURL)
 	afterBindingRead = func() {
 		state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
 		if err != nil {
@@ -161,13 +166,82 @@ func TestTeamClientRefusesACredentialChangedAfterTheCheck(t *testing.T) {
 		if err := awconfig.SaveTeamStateToIdentityHome(home.Root, state); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := awconfig.SaveTeamCertificateForTeamToIdentityHome(home.Root, w.teamID, w.admit(t, ctx, "mallory", newKey(t))); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Cleanup(func() { afterBindingRead = nil })
-	if _, _, err := newTeamClient(ctx, home, ""); err == nil || !strings.Contains(err.Error(), "changed") {
-		t.Fatalf("a membership changed after the check: %v", err)
+
+	c, service, err := newTeamClient(ctx, home, "")
+	if err != nil {
+		t.Fatalf("newTeamClient: %v", err)
+	}
+	if service.Base != w.stack.ServerURL {
+		t.Fatalf("service %+v, want the checked %s", service, w.stack.ServerURL)
+	}
+	if _, err := c.Inbox(ctx, awid.InboxParams{Limit: 1}); err != nil {
+		t.Fatalf("the checked service refused the client: %v", err)
 	}
 	if got := requests.Load(); got != 0 {
 		t.Fatalf("%d requests reached the other service", got)
+	}
+}
+
+// Team key evidence is recorded in teams.yaml under the standing home's
+// lock: while another writer holds it, the reconfirmation is refused and
+// teams.yaml is unchanged; once it is free, the evidence is recorded.
+func TestTeamClientRecordsTeamKeyEvidenceUnderTheHomeLock(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	w := newTeamWorld(t, ctx)
+	key := newKey(t)
+	cert := w.admit(t, ctx, "alice", key)
+	home := boundMember(t, w, "alice", key, cert, w.stack.ServerURL)
+	state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Memberships[0].TeamKey = &awid.TeamKeyEvidence{DIDKey: cert.TeamDIDKey, State: awid.TeamKeyUnconfirmed}
+	if err := awconfig.SaveTeamStateToIdentityHome(home.Root, state); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { afterBindingRead = nil })
+	teamsPath := filepath.Join(home.Root, "teams.yaml")
+	before, err := os.ReadFile(teamsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Another writer takes the home once the reading is over, before the
+	// reconfirmation records anything.
+	var lock interface{ Close() error }
+	afterBindingRead = func() {
+		if lock, err = awconfig.TryLockExistingExclusive(filepath.Join(home.Root, standinghome.MarkerFile)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, _, err = newTeamClient(ctx, home, "")
+	afterBindingRead = nil
+	if lock != nil {
+		lock.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "lock") {
+		t.Fatalf("reconfirmation while another writer holds the home: %v, want it refused", err)
+	}
+	if after, err := os.ReadFile(teamsPath); err != nil || string(after) != string(before) {
+		t.Fatalf("teams.yaml changed while another writer held the home (%v)", err)
+	}
+
+	if _, _, err := newTeamClient(ctx, home, ""); err != nil {
+		t.Fatalf("reconfirmation once the home is free: %v", err)
+	}
+	state, err = awconfig.LoadTeamStateFromIdentityHome(home.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evidence := state.Memberships[0].TeamKey; evidence == nil || evidence.State != awid.TeamKeyConfirmed || evidence.DIDKey != cert.TeamDIDKey {
+		t.Fatalf("team key evidence %+v, want it confirmed", evidence)
 	}
 }
 
