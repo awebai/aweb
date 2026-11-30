@@ -329,12 +329,11 @@ answer-route checks cover:
    the role gets no receipt, so the others can still answer.
 2. **Answer the task.** The same member answers the task with that
    `answer_key`, `body_md`, `answer_sha256` and `stage_receipt` ([app-task-requests.md](app-task-requests.md)
-   §4). A host that embeds the task service calls `answer_task_on`; any other
-   caller uses `POST /v1/tasks/{ref}/answer`. The result is the answer receipt.
+   §4). The result is the answer receipt.
 3. **Confirm.** A body `{"confirm": {answer_key, task_answer_ref, proof}}`,
    where `proof` is the adapter's proof. A body carrying both or neither of
    `stage` and `confirm` is 422 `schema_invalid`. The naapp reads the
-   receipt itself (`GET /v1/tasks/answers/{task_answer_ref}`) and requires it
+   receipt itself and requires it
    to be `current`, with the staged `answer_sha256`, `choice` and proposal
    fields, and `answered_by` equal to the signer. It then decides the approval
    (§6) in one local transaction.
