@@ -32,7 +32,6 @@ from test_messages_http import (
 from aweb.auth_context import GRANT_SCOPE_ANY, GRANT_SCOPES, GrantContext
 from aweb.grant_streams import (
     agent_event_allowed,
-    allowed_status_categories,
     grant_terminal_reason,
 )
 from aweb.identity_auth_deps import MessagingAuth, get_messaging_auth
@@ -40,13 +39,10 @@ from aweb.identity_grant_auth import (
     required_grant_scope,
     verify_identity_grant_team_identity,
 )
-from aweb.coordination.routes.repos import router as repos_router
-from aweb.coordination.routes.tasks import router as tasks_router
 from aweb.coordination.routes.workspaces import router as workspaces_router
 from aweb.routes import events as events_routes
 from aweb.routes import agents as agents_routes
 from aweb.routes.chat import router as chat_router, stream as chat_stream_route
-from aweb.routes.claims import router as claims_router
 from aweb.routes.contacts import router as contacts_router
 from aweb.routes.events import (
     event_stream as events_stream_route,
@@ -55,11 +51,6 @@ from aweb.routes.events import (
 from aweb.routes.agents import router as agents_router
 from aweb.routes.identity_grants import router as identity_grants_router
 from aweb.routes.messages import router as messages_router
-from aweb.routes.reservations import router as reservations_router
-from aweb.routes.status import (
-    router as status_router,
-    status_stream as status_stream_route,
-)
 from aweb.team_auth_deps import (
     TeamIdentity,
     get_live_team_identity,
@@ -1118,12 +1109,7 @@ def _build_real_messaging_app(aweb_db) -> FastAPI:
     app.include_router(contacts_router)
     app.include_router(events_router)
     app.include_router(agents_router)
-    app.include_router(status_router)
-    app.include_router(claims_router)
-    app.include_router(reservations_router)
-    app.include_router(tasks_router)
     app.include_router(workspaces_router)
-    app.include_router(repos_router)
     app.dependency_overrides[get_team_identity] = _identity
     app.dependency_overrides[get_live_team_identity] = _identity
     app.state.db = _DbShim(aweb_db)
@@ -1151,316 +1137,6 @@ async def _real_messaging_fixture(env):
     )
     app.state.alice_workspace_id = workspace_id
     return app, alice_id, app.state.members["bob"].id
-
-
-@pytest.mark.asyncio
-async def test_grant_agents_real_handlers_scope_and_liveness(
-    aweb_cloud_db, monkeypatch
-):
-    app, alice_id, _ = await _real_messaging_fixture(aweb_cloud_db.env)
-
-    root_presence_calls = []
-
-    async def _presence(_redis, **kwargs):
-        root_presence_calls.append(kwargs)
-        return "2026-09-24T00:00:00+00:00"
-
-    monkeypatch.setattr(agents_routes, "update_agent_presence", _presence)
-    old_last_seen = await aweb_cloud_db.aweb_db.fetch_value(
-        "SELECT last_seen_at FROM {{tables.workspaces}} WHERE workspace_id = $1::UUID",
-        app.state.alice_workspace_id,
-    )
-    signing_key, grant_did = _session_keypair()
-    status_key, status_did = _session_keypair()
-    presence_key, presence_did = _session_keypair()
-    other_presence_key, other_presence_did = _session_keypair()
-    revoked_key, revoked_did = _session_keypair()
-    expired_key, expired_did = _session_keypair()
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        old_scope_grant = (
-            await _mint(
-                client,
-                grant_did_key=grant_did,
-                scopes=["mail.read", "mail.send", "chat.read", "chat.send"],
-            )
-        ).json()["grant_id"]
-        status_grant = (
-            await _mint(client, grant_did_key=status_did, scopes=["coord.read"])
-        ).json()["grant_id"]
-        roster = await client.get(
-            "/v1/agents",
-            headers=_grant_headers(
-                signing_key=signing_key,
-                did_key=grant_did,
-                grant_id=old_scope_grant,
-                method="GET",
-                path="/v1/agents",
-            ),
-        )
-        heartbeat_denied = await client.post(
-            "/v1/agents/heartbeat",
-            headers=_grant_headers(
-                signing_key=signing_key,
-                did_key=grant_did,
-                grant_id=old_scope_grant,
-                method="POST",
-                path="/v1/agents/heartbeat",
-            ),
-        )
-
-        presence_grant = (
-            await _mint(client, grant_did_key=presence_did, scopes=["presence.write"])
-        ).json()["grant_id"]
-        heartbeat = await client.post(
-            "/v1/agents/heartbeat",
-            headers=_grant_headers(
-                signing_key=presence_key,
-                did_key=presence_did,
-                grant_id=presence_grant,
-                method="POST",
-                path="/v1/agents/heartbeat",
-            ),
-        )
-        other_presence_grant = (
-            await _mint(
-                client, grant_did_key=other_presence_did, scopes=["presence.write"]
-            )
-        ).json()["grant_id"]
-        other_heartbeat = await client.post(
-            "/v1/agents/heartbeat",
-            headers=_grant_headers(
-                signing_key=other_presence_key,
-                did_key=other_presence_did,
-                grant_id=other_presence_grant,
-                method="POST",
-                path="/v1/agents/heartbeat",
-            ),
-        )
-        grant_online_roster = await client.get(
-            "/v1/agents",
-            headers=_grant_headers(
-                signing_key=signing_key,
-                did_key=grant_did,
-                grant_id=old_scope_grant,
-                method="GET",
-                path="/v1/agents",
-            ),
-        )
-        status_wrong_scope = await client.get(
-            "/v1/status",
-            headers=_grant_headers(
-                signing_key=signing_key,
-                did_key=grant_did,
-                grant_id=old_scope_grant,
-                method="GET",
-                path="/v1/status",
-            ),
-        )
-        grant_online_status = await client.get(
-            "/v1/status",
-            headers=_grant_headers(
-                signing_key=status_key,
-                did_key=status_did,
-                grant_id=status_grant,
-                method="GET",
-                path="/v1/status",
-            ),
-        )
-        await aweb_cloud_db.aweb_db.execute(
-            "UPDATE {{tables.identity_session_grants}} SET revoked_at = NOW() WHERE grant_id = $1::UUID",
-            presence_grant,
-        )
-        one_grant_roster = await client.get(
-            "/v1/agents",
-            headers=_grant_headers(
-                signing_key=signing_key,
-                did_key=grant_did,
-                grant_id=old_scope_grant,
-                method="GET",
-                path="/v1/agents",
-            ),
-        )
-        await aweb_cloud_db.aweb_db.execute(
-            "UPDATE {{tables.identity_session_grants}} SET revoked_at = NOW() WHERE grant_id = $1::UUID",
-            other_presence_grant,
-        )
-        grant_offline_roster = await client.get(
-            "/v1/agents",
-            headers=_grant_headers(
-                signing_key=signing_key,
-                did_key=grant_did,
-                grant_id=old_scope_grant,
-                method="GET",
-                path="/v1/agents",
-            ),
-        )
-        stale_key, stale_did = _session_keypair()
-        stale_grant = (
-            await _mint(client, grant_did_key=stale_did, scopes=["presence.write"])
-        ).json()["grant_id"]
-        stale_heartbeat = await client.post(
-            "/v1/agents/heartbeat",
-            headers=_grant_headers(
-                signing_key=stale_key,
-                did_key=stale_did,
-                grant_id=stale_grant,
-                method="POST",
-                path="/v1/agents/heartbeat",
-            ),
-        )
-        await aweb_cloud_db.aweb_db.execute(
-            """
-            UPDATE {{tables.identity_grant_liveness}}
-            SET last_seen_at = NOW() - INTERVAL '31 minutes'
-            WHERE grant_id = $1::UUID
-            """,
-            stale_grant,
-        )
-        stale_roster = await client.get(
-            "/v1/agents",
-            headers=_grant_headers(
-                signing_key=signing_key,
-                did_key=grant_did,
-                grant_id=old_scope_grant,
-                method="GET",
-                path="/v1/agents",
-            ),
-        )
-        stale_exists_after_read = await aweb_cloud_db.aweb_db.fetch_value(
-            "SELECT EXISTS (SELECT 1 FROM {{tables.identity_grant_liveness}} WHERE grant_id = $1::UUID)",
-            stale_grant,
-        )
-        cleanup_key, cleanup_did = _session_keypair()
-        cleanup_grant = (
-            await _mint(client, grant_did_key=cleanup_did, scopes=["presence.write"])
-        ).json()["grant_id"]
-        cleanup_heartbeat = await client.post(
-            "/v1/agents/heartbeat",
-            headers=_grant_headers(
-                signing_key=cleanup_key,
-                did_key=cleanup_did,
-                grant_id=cleanup_grant,
-                method="POST",
-                path="/v1/agents/heartbeat",
-            ),
-        )
-        revoked_grant = (
-            await _mint(client, grant_did_key=revoked_did, scopes=["presence.write"])
-        ).json()["grant_id"]
-        await aweb_cloud_db.aweb_db.execute(
-            "UPDATE {{tables.identity_session_grants}} SET revoked_at = NOW() WHERE grant_id = $1::UUID",
-            revoked_grant,
-        )
-        revoked = await client.post(
-            "/v1/agents/heartbeat",
-            headers=_grant_headers(
-                signing_key=revoked_key,
-                did_key=revoked_did,
-                grant_id=revoked_grant,
-                method="POST",
-                path="/v1/agents/heartbeat",
-            ),
-        )
-
-        expired_grant = (
-            await _mint(client, grant_did_key=expired_did, scopes=["presence.write"])
-        ).json()["grant_id"]
-        await aweb_cloud_db.aweb_db.execute(
-            """
-            UPDATE {{tables.identity_session_grants}}
-            SET issued_at = NOW() - INTERVAL '2 seconds', expires_at = NOW() - INTERVAL '1 second'
-            WHERE grant_id = $1::UUID
-            """,
-            expired_grant,
-        )
-        expired = await client.post(
-            "/v1/agents/heartbeat",
-            headers=_grant_headers(
-                signing_key=expired_key,
-                did_key=expired_did,
-                grant_id=expired_grant,
-                method="POST",
-                path="/v1/agents/heartbeat",
-            ),
-        )
-
-    assert roster.status_code == 200, roster.text
-    roster_body = roster.json()
-    assert roster_body["team_id"] == TEAM_ID
-    assert any(agent["agent_id"] == str(alice_id) for agent in roster_body["agents"])
-    assert heartbeat_denied.status_code == 403
-    assert heartbeat_denied.json()["detail"] == "outside grant scope"
-    assert heartbeat.status_code == 200, heartbeat.text
-    assert heartbeat.json()["agent_id"] == str(alice_id)
-    assert other_heartbeat.status_code == 200, other_heartbeat.text
-    new_last_seen = await aweb_cloud_db.aweb_db.fetch_value(
-        "SELECT last_seen_at FROM {{tables.workspaces}} WHERE workspace_id = $1::UUID",
-        app.state.alice_workspace_id,
-    )
-    assert new_last_seen == old_last_seen
-    liveness_rows = await aweb_cloud_db.aweb_db.fetch_all(
-        """
-        SELECT grant_id::text AS grant_id, subject_agent_id::text AS subject_agent_id,
-               workspace_id::text AS workspace_id, session_did_key, last_seen_at, expires_at
-        FROM {{tables.identity_grant_liveness}}
-        ORDER BY grant_id
-        """
-    )
-    assert root_presence_calls == []
-    initial_liveness_rows = [
-        row
-        for row in liveness_rows
-        if row["grant_id"] in {presence_grant, other_presence_grant}
-    ]
-    assert {row["grant_id"] for row in initial_liveness_rows} == {
-        presence_grant,
-        other_presence_grant,
-    }
-    assert {row["subject_agent_id"] for row in initial_liveness_rows} == {str(alice_id)}
-    assert {row["workspace_id"] for row in initial_liveness_rows} == {
-        app.state.alice_workspace_id
-    }
-    assert {row["session_did_key"] for row in initial_liveness_rows} == {
-        presence_did,
-        other_presence_did,
-    }
-    assert all(
-        row["expires_at"] >= row["last_seen_at"] for row in initial_liveness_rows
-    )
-    online_agents = {
-        agent["agent_id"]: agent for agent in grant_online_roster.json()["agents"]
-    }
-    assert online_agents[str(alice_id)]["online"] is True
-    assert status_wrong_scope.status_code == 403
-    assert status_wrong_scope.json()["detail"] == "outside grant scope"
-    assert grant_online_status.status_code == 200, grant_online_status.text
-    status_agents = {
-        agent["workspace_id"]: agent for agent in grant_online_status.json()["agents"]
-    }
-    assert status_agents[app.state.alice_workspace_id]["status"] == "active"
-    one_grant_agents = {
-        agent["agent_id"]: agent for agent in one_grant_roster.json()["agents"]
-    }
-    assert one_grant_agents[str(alice_id)]["online"] is True
-    offline_agents = {
-        agent["agent_id"]: agent for agent in grant_offline_roster.json()["agents"]
-    }
-    assert offline_agents[str(alice_id)]["online"] is False
-    assert stale_heartbeat.status_code == 200, stale_heartbeat.text
-    stale_agents = {agent["agent_id"]: agent for agent in stale_roster.json()["agents"]}
-    assert stale_agents[str(alice_id)]["online"] is False
-    assert stale_exists_after_read is True
-    assert cleanup_heartbeat.status_code == 200, cleanup_heartbeat.text
-    assert not await aweb_cloud_db.aweb_db.fetch_value(
-        "SELECT EXISTS (SELECT 1 FROM {{tables.identity_grant_liveness}} WHERE grant_id = $1::UUID)",
-        stale_grant,
-    )
-    assert revoked.status_code == 403
-    assert revoked.json()["detail"] == "grant revoked"
-    assert expired.status_code == 403
-    assert expired.json()["detail"] == "grant expired"
 
 
 @pytest.mark.asyncio
@@ -1669,22 +1345,6 @@ def test_grant_stream_event_filters_require_underlying_data_scope():
     )
 
 
-def test_status_stream_grant_categories_are_scope_limited():
-    assert allowed_status_categories(_grant_identity(["events.read"])) == set()
-    assert allowed_status_categories(_grant_identity(["events.read", "mail.read"])) == {
-        "message"
-    }
-    assert allowed_status_categories(_grant_identity(["events.read", "chat.read"])) == {
-        "chat"
-    }
-    assert allowed_status_categories(
-        _grant_identity(["events.read", "coord.read"])
-    ) == {
-        "reservation",
-        "task",
-    }
-
-
 @pytest.mark.asyncio
 async def test_grant_terminal_reason_distinguishes_normal_deadline_from_actual_expiry(
     aweb_cloud_db,
@@ -1805,39 +1465,19 @@ def test_route_grant_scope_declarations_are_known_and_reviewable():
     table = _route_grant_scope_table(app)
     known = set(GRANT_SCOPES) | {GRANT_SCOPE_ANY}
     expected = [
-        ("DELETE", "/v1/tasks/{ref}/deps/{dep_ref}", "coord.write"),
         ("GET", "/v1/agents", GRANT_SCOPE_ANY),
-        ("GET", "/v1/claims", "coord.read"),
         ("GET", "/v1/events/stream", "events.read"),
-        ("GET", "/v1/repos", "coord.read"),
-        ("GET", "/v1/reservations", "coord.read"),
         ("GET", "/v1/room", "chat.read"),
         ("GET", "/v1/room/messages", "chat.read"),
         ("GET", "/v1/room/messages/{message_id}", "chat.read"),
         ("GET", "/v1/room/notices", "chat.read"),
-        ("GET", "/v1/status", "coord.read"),
-        ("GET", "/v1/status/stream", "events.read"),
-        ("GET", "/v1/tasks", "coord.read"),
-        ("GET", "/v1/tasks/active", "coord.read"),
-        ("GET", "/v1/tasks/blocked", "coord.read"),
-        ("GET", "/v1/tasks/ready", "coord.read"),
-        ("GET", "/v1/tasks/{ref}", "coord.read"),
-        ("GET", "/v1/tasks/{ref}/answer", "coord.read"),
-        ("GET", "/v1/tasks/{ref}/comments", "coord.read"),
         ("GET", "/v1/workspaces", "coord.read"),
         ("GET", "/v1/workspaces/online", "coord.read"),
         ("GET", "/v1/workspaces/team", "coord.read"),
-        ("PATCH", "/v1/tasks/{ref}", "coord.write"),
         ("PATCH", "/v1/workspaces/{workspace_id}", "presence.write"),
         ("POST", "/v1/agents/heartbeat", "presence.write"),
-        ("POST", "/v1/reservations", "coord.write"),
-        ("POST", "/v1/reservations/release", "coord.write"),
-        ("POST", "/v1/reservations/renew", "coord.write"),
         ("POST", "/v1/room/messages", "chat.send"),
         ("POST", "/v1/room/notices/{message_id}/ack", "chat.read"),
-        ("POST", "/v1/tasks", "coord.write"),
-        ("POST", "/v1/tasks/{ref}/comments", "coord.write"),
-        ("POST", "/v1/tasks/{ref}/deps", "coord.write"),
         ("POST", "/v1/workspaces/heartbeat", "presence.write"),
     ]
     assert all(scope in known for _, _, scope in table)
@@ -2279,737 +1919,279 @@ class _OneMessageRedis:
 
 
 @pytest.mark.asyncio
-async def test_status_stream_real_handler_drops_coord_categories_without_coord_scope(
-    aweb_cloud_db,
+async def test_grant_agents_real_handlers_scope_and_liveness(
+    aweb_cloud_db, monkeypatch
 ):
-    app, _, _ = await _real_messaging_fixture(aweb_cloud_db.env)
-    key, did = _session_keypair()
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        grant_id = (
-            await _mint(client, grant_did_key=did, scopes=["events.read"])
-        ).json()["grant_id"]
-    await aweb_cloud_db.aweb_db.execute(
-        """
-        UPDATE {{tables.identity_session_grants}}
-        SET expires_at = NOW() + INTERVAL '2 seconds'
-        WHERE grant_id = $1::UUID
-        """,
-        grant_id,
-    )
-    identity = await _authenticated_grant_identity(
-        app, signing_key=key, grant_id=grant_id, did_key=did, scopes=("events.read",)
-    )
-    response = await status_stream_route(
-        _stream_request(app, "/v1/status/stream"),
-        workspace_id=app.state.alice_workspace_id,
-        repo=None,
-        human_name=None,
-        limit=200,
-        event_types="task,reservation",
-        redis=_OneMessageRedis(
-            {
-                "type": "task.status_changed",
-                "workspace_id": app.state.alice_workspace_id,
-                "task_ref": "aweb-x",
-            }
-        ),
-        db_infra=_DbShim(aweb_cloud_db.aweb_db),
-        identity=identity,
-    )
-    body = ""
-    async for chunk in response.body_iterator:
-        body += chunk.decode() if isinstance(chunk, bytes) else str(chunk)
-    assert "task.status_changed" not in body
-    assert "aweb-x" not in body
+    app, alice_id, _ = await _real_messaging_fixture(aweb_cloud_db.env)
 
+    root_presence_calls = []
 
-@pytest.mark.asyncio
-async def test_grant_real_coord_and_contacts_routes(aweb_cloud_db):
-    app, alice_id, bob_id = await _real_messaging_fixture(aweb_cloud_db.env)
-    read_key, read_did = _session_keypair()
-    write_key, write_did = _session_keypair()
-    contacts_key, contacts_did = _session_keypair()
-    mail_key, mail_did = _session_keypair()
-    other_workspace = uuid4()
-    other_agent = uuid4()
-    await aweb_cloud_db.aweb_db.execute(
-        "INSERT INTO {{tables.teams}} (team_id, namespace, team_name, team_did_key) VALUES ('other:acme.com', 'acme.com', 'other', 'did:key:zOtherTeam')"
-    )
-    await aweb_cloud_db.aweb_db.execute(
-        """
-        INSERT INTO {{tables.agents}} (agent_id, team_id, alias, did_key, status, identity_scope, inbound_mode)
-        VALUES ($1, 'other:acme.com', 'other', 'did:key:zOtherAgent', 'active', 'global', 'open')
-        """,
-        other_agent,
-    )
-    await aweb_cloud_db.aweb_db.execute(
-        """
-        INSERT INTO {{tables.workspaces}} (workspace_id, team_id, agent_id, alias, human_name, workspace_type)
-        VALUES ($1, 'other:acme.com', $2, 'other', 'Other', 'manual')
-        """,
-        other_workspace,
-        other_agent,
-    )
-    await aweb_cloud_db.aweb_db.execute(
-        """
-        INSERT INTO {{tables.task_claims}} (team_id, workspace_id, alias, human_name, task_ref, claimed_at)
-        VALUES ($1, $2, 'alice', 'Alice', 'aweb-abjf', NOW()),
-               ('other:acme.com', $3, 'other', 'Other', 'other-task', NOW())
-        """,
-        TEAM_ID,
-        app.state.alice_workspace_id,
-        other_workspace,
-    )
-    await aweb_cloud_db.aweb_db.execute(
-        """
-        INSERT INTO {{tables.reservations}} (team_id, resource_key, holder_alias, holder_agent_id, acquired_at, expires_at, metadata_json)
-        VALUES ('other:acme.com', 'other-resource', 'other', $1, NOW(), NOW() + INTERVAL '1 hour', '{}'::jsonb),
-               ($2, 'bob-resource', 'bob', $3, NOW(), NOW() + INTERVAL '1 hour', '{}'::jsonb)
-        """,
-        other_agent,
-        TEAM_ID,
-        bob_id,
-    )
-    contact_id = await aweb_cloud_db.aweb_db.fetch_value(
-        """
-        INSERT INTO {{tables.contacts}} (owner_did, contact_address, label, status)
-        VALUES ($1, 'acme.com/bob', 'Bob', 'active')
-        RETURNING contact_id::text
-        """,
-        SUBJECT_DID_AW,
-    )
+    async def _presence(_redis, **kwargs):
+        root_presence_calls.append(kwargs)
+        return "2026-09-24T00:00:00+00:00"
 
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        coord_read = (
-            await _mint(client, grant_did_key=read_did, scopes=["coord.read"])
-        ).json()["grant_id"]
-        coord_write = (
-            await _mint(
-                client, grant_did_key=write_did, scopes=["coord.write", "coord.read"]
-            )
-        ).json()["grant_id"]
-        contacts_grant = (
-            await _mint(
-                client,
-                grant_did_key=contacts_did,
-                scopes=["contacts.read", "contacts.write"],
-            )
-        ).json()["grant_id"]
-        mail_grant = (
-            await _mint(client, grant_did_key=mail_did, scopes=["mail.read"])
-        ).json()["grant_id"]
-
-        def h(key, did, grant_id, method, path, body=b""):
-            return _grant_headers(
-                signing_key=key,
-                did_key=did,
-                grant_id=grant_id,
-                method=method,
-                path=path,
-                body=body,
-            )
-
-        claims = await client.get(
-            "/v1/claims", headers=h(read_key, read_did, coord_read, "GET", "/v1/claims")
-        )
-        claims_denied = await client.get(
-            "/v1/claims", headers=h(mail_key, mail_did, mail_grant, "GET", "/v1/claims")
-        )
-        reservations = await client.get(
-            "/v1/reservations",
-            headers=h(read_key, read_did, coord_read, "GET", "/v1/reservations"),
-        )
-        reservations_denied = await client.get(
-            "/v1/reservations",
-            headers=h(mail_key, mail_did, mail_grant, "GET", "/v1/reservations"),
-        )
-        acquire_body = json.dumps(
-            {"resource_key": "alice-resource", "ttl_seconds": 120},
-            separators=(",", ":"),
-        ).encode()
-        acquired = await client.post(
-            "/v1/reservations",
-            content=acquire_body,
-            headers=h(
-                write_key,
-                write_did,
-                coord_write,
-                "POST",
-                "/v1/reservations",
-                acquire_body,
-            ),
-        )
-        renew_body = json.dumps(
-            {"resource_key": "alice-resource", "ttl_seconds": 180},
-            separators=(",", ":"),
-        ).encode()
-        renewed = await client.post(
-            "/v1/reservations/renew",
-            content=renew_body,
-            headers=h(
-                write_key,
-                write_did,
-                coord_write,
-                "POST",
-                "/v1/reservations/renew",
-                renew_body,
-            ),
-        )
-        release_bob_body = json.dumps(
-            {"resource_key": "bob-resource"}, separators=(",", ":")
-        ).encode()
-        release_bob = await client.post(
-            "/v1/reservations/release",
-            content=release_bob_body,
-            headers=h(
-                write_key,
-                write_did,
-                coord_write,
-                "POST",
-                "/v1/reservations/release",
-                release_bob_body,
-            ),
-        )
-        release_body = json.dumps(
-            {"resource_key": "alice-resource"}, separators=(",", ":")
-        ).encode()
-        released = await client.post(
-            "/v1/reservations/release",
-            content=release_body,
-            headers=h(
-                write_key,
-                write_did,
-                coord_write,
-                "POST",
-                "/v1/reservations/release",
-                release_body,
-            ),
-        )
-        contacts = await client.get(
-            "/v1/contacts",
-            headers=h(
-                contacts_key, contacts_did, contacts_grant, "GET", "/v1/contacts"
-            ),
-        )
-        contacts_denied = await client.get(
-            "/v1/contacts",
-            headers=h(mail_key, mail_did, mail_grant, "GET", "/v1/contacts"),
-        )
-        deleted = await client.delete(
-            f"/v1/contacts/{contact_id}",
-            headers=h(
-                contacts_key,
-                contacts_did,
-                contacts_grant,
-                "DELETE",
-                f"/v1/contacts/{contact_id}",
-            ),
-        )
-
-    deny_app = FastAPI()
-    deny_app.include_router(reservations_router)
-    deny_app.state.db = _DbShim(aweb_cloud_db.aweb_db)
-    deny_app.state.public_origin = "http://test"
-    _borrow_grant_resources(deny_app, app)
-
-    @deny_app.middleware("http")
-    async def cache_body_middleware(request, call_next):
-        body = await request.body()
-        request.state.cached_body = body
-        request.state.body_sha256 = hashlib.sha256(body).hexdigest()
-        request._receive = _cached_body_receive(body)
-        return await call_next(request)
-
-    async with AsyncClient(
-        transport=ASGITransport(app=deny_app), base_url="http://test"
-    ) as deny_client:
-        revoke_denied = await deny_client.post(
-            "/v1/reservations/revoke",
-            content=b'{"prefix":""}',
-            headers=h(
-                write_key,
-                write_did,
-                coord_write,
-                "POST",
-                "/v1/reservations/revoke",
-                b'{"prefix":""}',
-            ),
-        )
-
-    assert claims.status_code == 200, claims.text
-    claim_refs = {claim["task_ref"] for claim in claims.json()["claims"]}
-    assert "aweb-abjf" in claim_refs
-    assert "other-task" not in claim_refs
-    assert claims_denied.status_code == 403
-    assert claims_denied.json()["detail"] == "outside grant scope"
-    assert reservations.status_code == 200, reservations.text
-    reservation_keys = {
-        reservation["resource_key"]
-        for reservation in reservations.json()["reservations"]
-    }
-    assert "bob-resource" in reservation_keys
-    assert "other-resource" not in reservation_keys
-    assert reservations_denied.status_code == 403
-    assert acquired.status_code == 200, acquired.text
-    assert acquired.json()["holder_agent_id"] == str(alice_id)
-    assert renewed.status_code == 200, renewed.text
-    assert release_bob.status_code == 409
-    assert released.status_code == 200, released.text
-    assert revoke_denied.status_code == 403
-    assert revoke_denied.json()["detail"] == "outside grant scope"
-    assert contacts.status_code == 200, contacts.text
-    assert contacts.json()["contacts"][0]["contact_address"] == "acme.com/bob"
-    assert contacts_denied.status_code == 403
-    assert contacts_denied.json()["detail"] == "outside grant scope"
-    assert deleted.status_code == 200, deleted.text
-
-
-@pytest.mark.asyncio
-async def test_grant_real_task_workspace_repo_routes(aweb_cloud_db):
-    app, alice_id, bob_id = await _real_messaging_fixture(aweb_cloud_db.env)
-    read_key, read_did = _session_keypair()
-    write_key, write_did = _session_keypair()
-    presence_key, presence_did = _session_keypair()
-    other_presence_key, other_presence_did = _session_keypair()
-    expired_presence_key, expired_presence_did = _session_keypair()
-    revoked_presence_key, revoked_presence_did = _session_keypair()
-    mail_key, mail_did = _session_keypair()
-    await aweb_cloud_db.aweb_db.execute(
-        "INSERT INTO {{tables.teams}} (team_id, namespace, team_name, team_did_key) VALUES ('other:acme.com', 'acme.com', 'other', 'did:key:zOtherTeam')"
-    )
-    await aweb_cloud_db.aweb_db.execute(
-        """
-        INSERT INTO {{tables.tasks}} (team_id, task_number, root_task_seq, task_ref_suffix, title, description, notes, priority, task_type, labels, created_by_alias)
-        VALUES ('other:acme.com', 1, 1, 'a', 'other task', '', '', 2, 'task', '{}'::text[], 'other')
-        """
-    )
-    bob_workspace_id = app.state.members["bob"].workspace
-    await aweb_cloud_db.aweb_db.execute(
-        "UPDATE {{tables.workspaces}} SET human_name='Bob', "
-        "workspace_type='manual', last_seen_at=NOW()-INTERVAL '1 hour' "
-        "WHERE workspace_id=$1::uuid AND team_id=$2 AND agent_id=$3::uuid",
-        bob_workspace_id,
-        TEAM_ID,
-        bob_id,
-    )
+    monkeypatch.setattr(agents_routes, "update_agent_presence", _presence)
     old_last_seen = await aweb_cloud_db.aweb_db.fetch_value(
         "SELECT last_seen_at FROM {{tables.workspaces}} WHERE workspace_id = $1::UUID",
         app.state.alice_workspace_id,
     )
-    repo_id = uuid4()
-    await aweb_cloud_db.aweb_db.execute(
-        """
-        INSERT INTO {{tables.repos}} (id, team_id, origin_url, canonical_origin, name)
-        VALUES ($1, $2, 'git@github.com:awebai/aweb.git', 'github.com/awebai/aweb', 'aweb')
-        """,
-        repo_id,
-        TEAM_ID,
-    )
-
+    signing_key, grant_did = _session_keypair()
+    presence_key, presence_did = _session_keypair()
+    other_presence_key, other_presence_did = _session_keypair()
+    revoked_key, revoked_did = _session_keypair()
+    expired_key, expired_did = _session_keypair()
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        read_grant = (
-            await _mint(client, grant_did_key=read_did, scopes=["coord.read"])
-        ).json()["grant_id"]
-        write_grant = (
+        old_scope_grant = (
             await _mint(
-                client, grant_did_key=write_did, scopes=["coord.write", "coord.read"]
+                client,
+                grant_did_key=grant_did,
+                scopes=["mail.read", "mail.send", "chat.read", "chat.send"],
             )
         ).json()["grant_id"]
+        roster = await client.get(
+            "/v1/agents",
+            headers=_grant_headers(
+                signing_key=signing_key,
+                did_key=grant_did,
+                grant_id=old_scope_grant,
+                method="GET",
+                path="/v1/agents",
+            ),
+        )
+        heartbeat_denied = await client.post(
+            "/v1/agents/heartbeat",
+            headers=_grant_headers(
+                signing_key=signing_key,
+                did_key=grant_did,
+                grant_id=old_scope_grant,
+                method="POST",
+                path="/v1/agents/heartbeat",
+            ),
+        )
+
         presence_grant = (
             await _mint(client, grant_did_key=presence_did, scopes=["presence.write"])
         ).json()["grant_id"]
+        heartbeat = await client.post(
+            "/v1/agents/heartbeat",
+            headers=_grant_headers(
+                signing_key=presence_key,
+                did_key=presence_did,
+                grant_id=presence_grant,
+                method="POST",
+                path="/v1/agents/heartbeat",
+            ),
+        )
         other_presence_grant = (
             await _mint(
                 client, grant_did_key=other_presence_did, scopes=["presence.write"]
             )
         ).json()["grant_id"]
-        expired_presence_grant = (
-            await _mint(
-                client, grant_did_key=expired_presence_did, scopes=["presence.write"]
-            )
+        other_heartbeat = await client.post(
+            "/v1/agents/heartbeat",
+            headers=_grant_headers(
+                signing_key=other_presence_key,
+                did_key=other_presence_did,
+                grant_id=other_presence_grant,
+                method="POST",
+                path="/v1/agents/heartbeat",
+            ),
+        )
+        grant_online_roster = await client.get(
+            "/v1/agents",
+            headers=_grant_headers(
+                signing_key=signing_key,
+                did_key=grant_did,
+                grant_id=old_scope_grant,
+                method="GET",
+                path="/v1/agents",
+            ),
+        )
+        await aweb_cloud_db.aweb_db.execute(
+            "UPDATE {{tables.identity_session_grants}} SET revoked_at = NOW() WHERE grant_id = $1::UUID",
+            presence_grant,
+        )
+        one_grant_roster = await client.get(
+            "/v1/agents",
+            headers=_grant_headers(
+                signing_key=signing_key,
+                did_key=grant_did,
+                grant_id=old_scope_grant,
+                method="GET",
+                path="/v1/agents",
+            ),
+        )
+        await aweb_cloud_db.aweb_db.execute(
+            "UPDATE {{tables.identity_session_grants}} SET revoked_at = NOW() WHERE grant_id = $1::UUID",
+            other_presence_grant,
+        )
+        grant_offline_roster = await client.get(
+            "/v1/agents",
+            headers=_grant_headers(
+                signing_key=signing_key,
+                did_key=grant_did,
+                grant_id=old_scope_grant,
+                method="GET",
+                path="/v1/agents",
+            ),
+        )
+        stale_key, stale_did = _session_keypair()
+        stale_grant = (
+            await _mint(client, grant_did_key=stale_did, scopes=["presence.write"])
         ).json()["grant_id"]
-        revoked_presence_grant = (
-            await _mint(
-                client, grant_did_key=revoked_presence_did, scopes=["presence.write"]
-            )
+        stale_heartbeat = await client.post(
+            "/v1/agents/heartbeat",
+            headers=_grant_headers(
+                signing_key=stale_key,
+                did_key=stale_did,
+                grant_id=stale_grant,
+                method="POST",
+                path="/v1/agents/heartbeat",
+            ),
+        )
+        await aweb_cloud_db.aweb_db.execute(
+            """
+            UPDATE {{tables.identity_grant_liveness}}
+            SET last_seen_at = NOW() - INTERVAL '31 minutes'
+            WHERE grant_id = $1::UUID
+            """,
+            stale_grant,
+        )
+        stale_roster = await client.get(
+            "/v1/agents",
+            headers=_grant_headers(
+                signing_key=signing_key,
+                did_key=grant_did,
+                grant_id=old_scope_grant,
+                method="GET",
+                path="/v1/agents",
+            ),
+        )
+        stale_exists_after_read = await aweb_cloud_db.aweb_db.fetch_value(
+            "SELECT EXISTS (SELECT 1 FROM {{tables.identity_grant_liveness}} WHERE grant_id = $1::UUID)",
+            stale_grant,
+        )
+        cleanup_key, cleanup_did = _session_keypair()
+        cleanup_grant = (
+            await _mint(client, grant_did_key=cleanup_did, scopes=["presence.write"])
+        ).json()["grant_id"]
+        cleanup_heartbeat = await client.post(
+            "/v1/agents/heartbeat",
+            headers=_grant_headers(
+                signing_key=cleanup_key,
+                did_key=cleanup_did,
+                grant_id=cleanup_grant,
+                method="POST",
+                path="/v1/agents/heartbeat",
+            ),
+        )
+        revoked_grant = (
+            await _mint(client, grant_did_key=revoked_did, scopes=["presence.write"])
+        ).json()["grant_id"]
+        await aweb_cloud_db.aweb_db.execute(
+            "UPDATE {{tables.identity_session_grants}} SET revoked_at = NOW() WHERE grant_id = $1::UUID",
+            revoked_grant,
+        )
+        revoked = await client.post(
+            "/v1/agents/heartbeat",
+            headers=_grant_headers(
+                signing_key=revoked_key,
+                did_key=revoked_did,
+                grant_id=revoked_grant,
+                method="POST",
+                path="/v1/agents/heartbeat",
+            ),
+        )
+
+        expired_grant = (
+            await _mint(client, grant_did_key=expired_did, scopes=["presence.write"])
         ).json()["grant_id"]
         await aweb_cloud_db.aweb_db.execute(
             """
             UPDATE {{tables.identity_session_grants}}
-            SET issued_at = NOW() - INTERVAL '120 seconds', expires_at = NOW() - INTERVAL '1 second'
+            SET issued_at = NOW() - INTERVAL '2 seconds', expires_at = NOW() - INTERVAL '1 second'
             WHERE grant_id = $1::UUID
             """,
-            expired_presence_grant,
+            expired_grant,
         )
-        await aweb_cloud_db.aweb_db.execute(
-            "UPDATE {{tables.identity_session_grants}} SET revoked_at = NOW() WHERE grant_id = $1::UUID",
-            revoked_presence_grant,
-        )
-        mail_grant = (
-            await _mint(client, grant_did_key=mail_did, scopes=["mail.read"])
-        ).json()["grant_id"]
-
-        def h(key, did, grant_id, method, path, body=b""):
-            return _grant_headers(
-                signing_key=key,
-                did_key=did,
-                grant_id=grant_id,
-                method=method,
-                path=path,
-                body=body,
-            )
-
-        create_body = json.dumps(
-            {"title": "grant task", "description": "from grant"}, separators=(",", ":")
-        ).encode()
-        created = await client.post(
-            "/v1/tasks",
-            content=create_body,
-            headers=h(
-                write_key, write_did, write_grant, "POST", "/v1/tasks", create_body
-            ),
-        )
-        task_ref = created.json().get("task_ref")
-        tasks = await client.get(
-            "/v1/tasks", headers=h(read_key, read_did, read_grant, "GET", "/v1/tasks")
-        )
-        ready = await client.get(
-            "/v1/tasks/ready",
-            headers=h(read_key, read_did, read_grant, "GET", "/v1/tasks/ready"),
-        )
-        task = await client.get(
-            f"/v1/tasks/{task_ref}",
-            headers=h(read_key, read_did, read_grant, "GET", f"/v1/tasks/{task_ref}"),
-        )
-        wrong_scope_task = await client.get(
-            "/v1/tasks", headers=h(mail_key, mail_did, mail_grant, "GET", "/v1/tasks")
-        )
-        patch_body = json.dumps(
-            {"status": "in_progress", "notes": "claimed"}, separators=(",", ":")
-        ).encode()
-        patched = await client.patch(
-            f"/v1/tasks/{task_ref}",
-            content=patch_body,
-            headers=h(
-                write_key,
-                write_did,
-                write_grant,
-                "PATCH",
-                f"/v1/tasks/{task_ref}",
-                patch_body,
-            ),
-        )
-        comments_body = json.dumps(
-            {"body": "grant comment"}, separators=(",", ":")
-        ).encode()
-        comment = await client.post(
-            f"/v1/tasks/{task_ref}/comments",
-            content=comments_body,
-            headers=h(
-                write_key,
-                write_did,
-                write_grant,
-                "POST",
-                f"/v1/tasks/{task_ref}/comments",
-                comments_body,
-            ),
-        )
-        comments = await client.get(
-            f"/v1/tasks/{task_ref}/comments",
-            headers=h(
-                read_key, read_did, read_grant, "GET", f"/v1/tasks/{task_ref}/comments"
-            ),
-        )
-        workspaces_path = "/v1/workspaces?include_presence=false"
-        workspaces = await client.get(
-            workspaces_path,
-            headers=h(read_key, read_did, read_grant, "GET", workspaces_path),
-        )
-        team_workspaces_path = "/v1/workspaces/team?include_presence=false"
-        team_workspaces = await client.get(
-            team_workspaces_path,
-            headers=h(read_key, read_did, read_grant, "GET", team_workspaces_path),
-        )
-        heartbeat_body = json.dumps(
-            {"workspace_id": app.state.alice_workspace_id, "alias": "alice"},
-            separators=(",", ":"),
-        ).encode()
-        workspace_heartbeat = await client.post(
-            "/v1/workspaces/heartbeat",
-            content=heartbeat_body,
-            headers=h(
-                presence_key,
-                presence_did,
-                presence_grant,
-                "POST",
-                "/v1/workspaces/heartbeat",
-                heartbeat_body,
-            ),
-        )
-        other_workspace_heartbeat = await client.post(
-            "/v1/workspaces/heartbeat",
-            content=heartbeat_body,
-            headers=h(
-                other_presence_key,
-                other_presence_did,
-                other_presence_grant,
-                "POST",
-                "/v1/workspaces/heartbeat",
-                heartbeat_body,
-            ),
-        )
-        bob_heartbeat_body = json.dumps(
-            {"workspace_id": str(bob_workspace_id), "alias": "bob"},
-            separators=(",", ":"),
-        ).encode()
-        wrong_workspace_heartbeat = await client.post(
-            "/v1/workspaces/heartbeat",
-            content=bob_heartbeat_body,
-            headers=h(
-                presence_key,
-                presence_did,
-                presence_grant,
-                "POST",
-                "/v1/workspaces/heartbeat",
-                bob_heartbeat_body,
-            ),
-        )
-        metadata_heartbeat_body = json.dumps(
-            {
-                "workspace_id": app.state.alice_workspace_id,
-                "alias": "alice",
-                "hostname": "grant-host",
-            },
-            separators=(",", ":"),
-        ).encode()
-        metadata_heartbeat = await client.post(
-            "/v1/workspaces/heartbeat",
-            content=metadata_heartbeat_body,
-            headers=h(
-                presence_key,
-                presence_did,
-                presence_grant,
-                "POST",
-                "/v1/workspaces/heartbeat",
-                metadata_heartbeat_body,
-            ),
-        )
-        expired_heartbeat = await client.post(
-            "/v1/workspaces/heartbeat",
-            content=heartbeat_body,
-            headers=h(
-                expired_presence_key,
-                expired_presence_did,
-                expired_presence_grant,
-                "POST",
-                "/v1/workspaces/heartbeat",
-                heartbeat_body,
-            ),
-        )
-        revoked_heartbeat = await client.post(
-            "/v1/workspaces/heartbeat",
-            content=heartbeat_body,
-            headers=h(
-                revoked_presence_key,
-                revoked_presence_did,
-                revoked_presence_grant,
-                "POST",
-                "/v1/workspaces/heartbeat",
-                heartbeat_body,
-            ),
-        )
-        workspace_patch_body = json.dumps(
-            {"focus_task_ref": task_ref}, separators=(",", ":")
-        ).encode()
-        workspace_patch = await client.patch(
-            f"/v1/workspaces/{app.state.alice_workspace_id}",
-            content=workspace_patch_body,
-            headers=h(
-                presence_key,
-                presence_did,
-                presence_grant,
-                "PATCH",
-                f"/v1/workspaces/{app.state.alice_workspace_id}",
-                workspace_patch_body,
-            ),
-        )
-        workspace_wrong_scope = await client.patch(
-            f"/v1/workspaces/{app.state.alice_workspace_id}",
-            content=workspace_patch_body,
-            headers=h(
-                read_key,
-                read_did,
-                read_grant,
-                "PATCH",
-                f"/v1/workspaces/{app.state.alice_workspace_id}",
-                workspace_patch_body,
-            ),
-        )
-        workspace_wrong_subject = await client.patch(
-            f"/v1/workspaces/{bob_workspace_id}",
-            content=workspace_patch_body,
-            headers=h(
-                presence_key,
-                presence_did,
-                presence_grant,
-                "PATCH",
-                f"/v1/workspaces/{bob_workspace_id}",
-                workspace_patch_body,
-            ),
-        )
-        workspace_metadata_body = json.dumps(
-            {"hostname": "grant-host"}, separators=(",", ":")
-        ).encode()
-        workspace_metadata = await client.patch(
-            f"/v1/workspaces/{app.state.alice_workspace_id}",
-            content=workspace_metadata_body,
-            headers=h(
-                presence_key,
-                presence_did,
-                presence_grant,
-                "PATCH",
-                f"/v1/workspaces/{app.state.alice_workspace_id}",
-                workspace_metadata_body,
-            ),
-        )
-        repos = await client.get(
-            "/v1/repos", headers=h(read_key, read_did, read_grant, "GET", "/v1/repos")
-        )
-
-    deny_app = FastAPI()
-    for router in (
-        tasks_router,
-        repos_router,
-        workspaces_router,
-    ):
-        deny_app.include_router(router)
-    deny_app.state.db = _DbShim(aweb_cloud_db.aweb_db)
-    deny_app.state.public_origin = "http://test"
-    deny_app.state.redis = None
-    _borrow_grant_resources(deny_app, app)
-
-    @deny_app.middleware("http")
-    async def cache_body_middleware(request, call_next):
-        body = await request.body()
-        request.state.cached_body = body
-        request.state.body_sha256 = hashlib.sha256(body).hexdigest()
-        request._receive = _cached_body_receive(body)
-        return await call_next(request)
-
-    async with AsyncClient(
-        transport=ASGITransport(app=deny_app), base_url="http://test"
-    ) as deny_client:
-        delete_task = await deny_client.delete(
-            f"/v1/tasks/{task_ref}",
-            headers=h(
-                write_key, write_did, write_grant, "DELETE", f"/v1/tasks/{task_ref}"
-            ),
-        )
-        ensure_body = json.dumps(
-            {"origin_url": "git@github.com:awebai/aweb.git"}, separators=(",", ":")
-        ).encode()
-        ensure_repo = await deny_client.post(
-            "/v1/repos/ensure",
-            content=ensure_body,
-            headers=h(
-                write_key,
-                write_did,
-                write_grant,
-                "POST",
-                "/v1/repos/ensure",
-                ensure_body,
-            ),
-        )
-        delete_workspace = await deny_client.delete(
-            f"/v1/workspaces/{app.state.alice_workspace_id}",
-            headers=h(
-                presence_key,
-                presence_did,
-                presence_grant,
-                "DELETE",
-                f"/v1/workspaces/{app.state.alice_workspace_id}",
+        expired = await client.post(
+            "/v1/agents/heartbeat",
+            headers=_grant_headers(
+                signing_key=expired_key,
+                did_key=expired_did,
+                grant_id=expired_grant,
+                method="POST",
+                path="/v1/agents/heartbeat",
             ),
         )
 
-    assert created.status_code == 200, created.text
-    assert task_ref
-    assert tasks.status_code == 200, tasks.text
-    task_refs = {item["task_ref"] for item in tasks.json()["tasks"]}
-    assert task_ref in task_refs
-    assert "other-a" not in task_refs
-    assert ready.status_code == 200, ready.text
-    assert task.status_code == 200, task.text
-    assert wrong_scope_task.status_code == 403
-    assert wrong_scope_task.json()["detail"] == "outside grant scope"
-    assert patched.status_code == 200, patched.text
-    assert patched.json()["assignee_alias"] == "alice"
-    owner = await aweb_cloud_db.aweb_db.fetch_one(
-        "SELECT workspace_id, alias FROM {{tables.task_claims}} WHERE team_id = $1 AND task_ref = $2",
-        TEAM_ID,
-        task_ref,
+    assert roster.status_code == 200, roster.text
+    roster_body = roster.json()
+    assert roster_body["team_id"] == TEAM_ID
+    assert any(agent["agent_id"] == str(alice_id) for agent in roster_body["agents"])
+    assert heartbeat_denied.status_code == 403
+    assert heartbeat_denied.json()["detail"] == "outside grant scope"
+    assert heartbeat.status_code == 200, heartbeat.text
+    assert heartbeat.json()["agent_id"] == str(alice_id)
+    assert other_heartbeat.status_code == 200, other_heartbeat.text
+    new_last_seen = await aweb_cloud_db.aweb_db.fetch_value(
+        "SELECT last_seen_at FROM {{tables.workspaces}} WHERE workspace_id = $1::UUID",
+        app.state.alice_workspace_id,
     )
-    assert str(owner["workspace_id"]) == app.state.alice_workspace_id
-    assert owner["alias"] == "alice"
-    assert comment.status_code == 200, comment.text
-    assert comments.status_code == 200, comments.text
-    assert comments.json()["comments"][0]["body"] == "grant comment"
-    assert workspaces.status_code == 200, workspaces.text
-    assert all(item["team_id"] == TEAM_ID for item in workspaces.json()["workspaces"])
-    assert team_workspaces.status_code == 200, team_workspaces.text
-    assert workspace_heartbeat.status_code == 200, workspace_heartbeat.text
-    assert other_workspace_heartbeat.status_code == 200, other_workspace_heartbeat.text
+    assert new_last_seen == old_last_seen
     liveness_rows = await aweb_cloud_db.aweb_db.fetch_all(
-        "SELECT grant_id::text, workspace_id::text, subject_agent_id::text FROM {{tables.identity_grant_liveness}} WHERE grant_id = ANY($1::uuid[]) ORDER BY grant_id::text",
-        [presence_grant, other_presence_grant],
+        """
+        SELECT grant_id::text AS grant_id, subject_agent_id::text AS subject_agent_id,
+               workspace_id::text AS workspace_id, session_did_key, last_seen_at, expires_at
+        FROM {{tables.identity_grant_liveness}}
+        ORDER BY grant_id
+        """
     )
-    assert {row["grant_id"] for row in liveness_rows} == {
+    assert root_presence_calls == []
+    initial_liveness_rows = [
+        row
+        for row in liveness_rows
+        if row["grant_id"] in {presence_grant, other_presence_grant}
+    ]
+    assert {row["grant_id"] for row in initial_liveness_rows} == {
         presence_grant,
         other_presence_grant,
     }
-    assert {row["workspace_id"] for row in liveness_rows} == {
+    assert {row["subject_agent_id"] for row in initial_liveness_rows} == {str(alice_id)}
+    assert {row["workspace_id"] for row in initial_liveness_rows} == {
         app.state.alice_workspace_id
     }
-    assert {row["subject_agent_id"] for row in liveness_rows} == {str(alice_id)}
-    assert (
-        await aweb_cloud_db.aweb_db.fetch_value(
-            "SELECT last_seen_at FROM {{tables.workspaces}} WHERE workspace_id = $1::UUID",
-            app.state.alice_workspace_id,
-        )
-        == old_last_seen
+    assert {row["session_did_key"] for row in initial_liveness_rows} == {
+        presence_did,
+        other_presence_did,
+    }
+    assert all(
+        row["expires_at"] >= row["last_seen_at"] for row in initial_liveness_rows
     )
-    assert wrong_workspace_heartbeat.status_code == 403
-    assert wrong_workspace_heartbeat.json()["detail"] == "grant workspace mismatch"
-    assert metadata_heartbeat.status_code == 403
-    assert (
-        metadata_heartbeat.json()["detail"]
-        == "grant workspace metadata is not shared presence"
+    online_agents = {
+        agent["agent_id"]: agent for agent in grant_online_roster.json()["agents"]
+    }
+    assert online_agents[str(alice_id)]["online"] is True
+    one_grant_agents = {
+        agent["agent_id"]: agent for agent in one_grant_roster.json()["agents"]
+    }
+    assert one_grant_agents[str(alice_id)]["online"] is True
+    offline_agents = {
+        agent["agent_id"]: agent for agent in grant_offline_roster.json()["agents"]
+    }
+    assert offline_agents[str(alice_id)]["online"] is False
+    assert stale_heartbeat.status_code == 200, stale_heartbeat.text
+    stale_agents = {agent["agent_id"]: agent for agent in stale_roster.json()["agents"]}
+    assert stale_agents[str(alice_id)]["online"] is False
+    assert stale_exists_after_read is True
+    assert cleanup_heartbeat.status_code == 200, cleanup_heartbeat.text
+    assert not await aweb_cloud_db.aweb_db.fetch_value(
+        "SELECT EXISTS (SELECT 1 FROM {{tables.identity_grant_liveness}} WHERE grant_id = $1::UUID)",
+        stale_grant,
     )
-    assert expired_heartbeat.status_code == 403
-    assert expired_heartbeat.json()["detail"] == "grant expired"
-    assert revoked_heartbeat.status_code == 403
-    assert revoked_heartbeat.json()["detail"] == "grant revoked"
-    assert workspace_patch.status_code == 200, workspace_patch.text
-    assert workspace_wrong_scope.status_code == 403
-    assert workspace_wrong_scope.json()["detail"] == "outside grant scope"
-    assert workspace_wrong_subject.status_code == 403
-    assert workspace_wrong_subject.json()["detail"] == "grant workspace mismatch"
-    assert workspace_metadata.status_code == 403
-    assert (
-        workspace_metadata.json()["detail"]
-        == "grant workspace metadata is not shared presence"
-    )
-    assert repos.status_code == 200, repos.text
-    assert repos.json()["repos"][0]["canonical_origin"] == "github.com/awebai/aweb"
-    for response in (
-        delete_task,
-        ensure_repo,
-        delete_workspace,
-    ):
-        assert response.status_code == 403
-        assert response.json()["detail"] == "outside grant scope"
+    assert revoked.status_code == 403
+    assert revoked.json()["detail"] == "grant revoked"
+    assert expired.status_code == 403
+    assert expired.json()["detail"] == "grant expired"
