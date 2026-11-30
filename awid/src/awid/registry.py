@@ -595,6 +595,29 @@ async def _stream_registry_request(
         )
 
 
+def _team_certificate_standing_from_status(
+    domain: str, name: str, status: Any
+) -> TeamCertificateStanding:
+    """Standing from an exact status answer; None is an unregistered certificate."""
+    if status is None:
+        return evaluate_team_certificate_standing(revoked=False, registered=False)
+    if not isinstance(status, dict):
+        raise RegistryError("Invalid AWID certificate status response", status_code=502)
+    state, revoked_at = status.get("status"), status.get("revoked_at")
+    reported_team_key = status.get("team_did_key")
+    if (
+        status.get("team_id") != build_team_id(domain, name)
+        or not isinstance(reported_team_key, str)
+        or not reported_team_key
+        or (state, revoked_at is None) not in (("active", True), ("revoked", False))
+        or (revoked_at is not None and not isinstance(revoked_at, str))
+    ):
+        raise RegistryError("Invalid AWID certificate status response", status_code=502)
+    return evaluate_team_certificate_standing(
+        revoked=state == "revoked", registered=True
+    )
+
+
 @dataclass(frozen=True)
 class RegistryClient:
     """One registry client with a bounded original budget for each request.
@@ -2131,6 +2154,46 @@ class RegistryClient:
             ):
                 return None
             raise
+
+    async def _exact_team_certificate_status(
+        self, domain: str, name: str, certificate_id: str, *, registry_url: str
+    ) -> dict[str, Any] | None:
+        """The exact status read, its refusals mapped to unavailable evidence."""
+        try:
+            return await self.get_team_certificate_status_fresh(
+                domain,
+                name,
+                certificate_id,
+                registry_url=registry_url,
+                budgeted=True,
+            )
+        except RegistryError as exc:
+            if 400 <= exc.status_code < 500 and exc.status_code != 429:
+                raise RegistryError(
+                    "AWID certificate status unavailable", status_code=503
+                ) from exc
+            raise
+        except ValueError as exc:
+            raise RegistryError(
+                "Invalid AWID certificate status response", status_code=502
+            ) from exc
+
+    async def team_certificate_standing(
+        self, domain: str, name: str, certificate_id: str
+    ) -> TeamCertificateStanding:
+        """One certificate's standing from its exact public status read.
+
+        One bounded lookup for one certificate (docs/awid-sot.md, the narrow
+        anonymous status exception), never the team's revocation or
+        certificate list. Unavailable evidence raises RegistryError.
+        """
+        status = await self._exact_team_certificate_status(
+            domain,
+            name,
+            certificate_id,
+            registry_url=await self._registry_url_for_domain(domain),
+        )
+        return _team_certificate_standing_from_status(domain, name, status)
 
     async def list_team_certificates(
         self,
@@ -3777,52 +3840,15 @@ class CachedRegistryClient(RegistryClient):
         registry_url: str,
         cache_key: str,
     ) -> TeamCertificateStanding:
-        try:
-            status = await self.get_team_certificate_status_fresh(
-                domain,
-                name,
-                certificate_id,
-                registry_url=registry_url,
-                budgeted=True,
-            )
-        except RegistryError as exc:
-            if 400 <= exc.status_code < 500 and exc.status_code != 429:
-                raise RegistryError(
-                    "AWID certificate status unavailable", status_code=503
-                ) from exc
-            raise
-        except ValueError as exc:
-            raise RegistryError(
-                "Invalid AWID certificate status response", status_code=502
-            ) from exc
-        if status is None:
-            standing = evaluate_team_certificate_standing(
-                revoked=False, registered=False
-            )
-            ttl = _TEAM_CERTIFICATES_NEGATIVE_TTL_SECONDS
-        else:
-            if not isinstance(status, dict):
-                raise RegistryError(
-                    "Invalid AWID certificate status response", status_code=502
-                )
-            state, revoked_at = status.get("status"), status.get("revoked_at")
-            reported_team_key = status.get("team_did_key")
-            if (
-                status.get("team_id") != build_team_id(domain, name)
-                or not isinstance(reported_team_key, str)
-                or not reported_team_key
-                or (state, revoked_at is None)
-                not in (("active", True), ("revoked", False))
-                or (revoked_at is not None and not isinstance(revoked_at, str))
-            ):
-                raise RegistryError(
-                    "Invalid AWID certificate status response", status_code=502
-                )
-            standing = evaluate_team_certificate_standing(
-                revoked=state == "revoked",
-                registered=True,
-            )
-            ttl = _TEAM_CERTIFICATES_POINT_TTL_SECONDS
+        status = await self._exact_team_certificate_status(
+            domain, name, certificate_id, registry_url=registry_url
+        )
+        standing = _team_certificate_standing_from_status(domain, name, status)
+        ttl = (
+            _TEAM_CERTIFICATES_NEGATIVE_TTL_SECONDS
+            if status is None
+            else _TEAM_CERTIFICATES_POINT_TTL_SECONDS
+        )
         # A point observation never changes the age or completeness of a list.
         await self._write_cache_entry(
             cache_key,
@@ -3944,10 +3970,15 @@ class CachedRegistryClient(RegistryClient):
         certificate_id: str,
     ) -> None:
         """Invalidate revocation evidence around the exact certificate revocation."""
+        status_key = self._team_certificate_status_cache_key(
+            domain, name, certificate_id
+        )
         await self._invalidate_team_certificate_cache_keys(
             domain, name, tolerate_unavailable=True
         )
-        await self._invalidate_keys(self._team_revocations_cache_key(domain, name))
+        await self._invalidate_keys(
+            self._team_revocations_cache_key(domain, name), status_key
+        )
         try:
             await super().revoke_team_certificate(
                 domain,
@@ -3961,7 +3992,30 @@ class CachedRegistryClient(RegistryClient):
                 name,
                 tolerate_unavailable=True,
             )
-            await self._invalidate_keys(self._team_revocations_cache_key(domain, name))
+            await self._invalidate_keys(
+                self._team_revocations_cache_key(domain, name), status_key
+            )
+
+    async def team_certificate_standing(
+        self, domain: str, name: str, certificate_id: str
+    ) -> TeamCertificateStanding:
+        """One certificate's exact standing, cached by answering registry and certificate."""
+        origin = await self._team_read_origin(
+            domain, name, fresh_seconds=_TEAM_CERTIFICATES_CACHE_TTL_SECONDS
+        )
+        cache_key = self._team_certificate_status_cache_key(
+            domain, name, certificate_id, registry_url=origin.registry_url
+        )
+        cached = await self._read_cache_entry(cache_key, decode=TeamCertificateStanding)
+        if cached is not None and cached["fresh"]:
+            return cached["value"]
+        return await self._cache_exact_team_certificate_standing(
+            domain,
+            name,
+            certificate_id=certificate_id,
+            registry_url=origin.registry_url,
+            cache_key=cache_key,
+        )
 
     async def invalidate_team_certificate_cache(self, domain: str, name: str) -> None:
         """Invalidate certificate generations and the team revocation and key cache entries."""
@@ -4747,6 +4801,18 @@ class CachedRegistryClient(RegistryClient):
     ) -> str:
         origin = canonical_server_origin(registry_url or self.registry_url)
         return f"{self._team_revocations_cache_key_prefix()}{origin}:{domain}/{name}{self._team_reader_cache_suffix(domain, name)}"
+
+    def _team_certificate_status_cache_key(
+        self,
+        domain: str,
+        name: str,
+        certificate_id: str,
+        *,
+        registry_url: str | None = None,
+    ) -> str:
+        origin = canonical_server_origin(registry_url or self.registry_url)
+        digest = hashlib.sha256(certificate_id.encode()).hexdigest()
+        return f"awid:registry_cache:v1:team_certificate_status:{origin}:{domain}/{name}:{digest}"
 
     def _team_public_key_cache_key(
         self, domain: str, name: str, *, registry_url: str | None = None
