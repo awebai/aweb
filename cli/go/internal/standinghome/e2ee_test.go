@@ -139,7 +139,7 @@ func TestLoadEncryptionKeyReadsOnlyTheKeyringsFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := awid.SaveX25519PrivateKeyExclusive(filepath.Join(root, EncryptionKeysDir, "sha256-orphan.x25519.key"), orphan); err != nil {
+	if err := saveX25519KeyExclusive(filepath.Join(root, EncryptionKeysDir, "sha256-orphan.x25519.key"), orphan); err != nil {
 		t.Fatal(err)
 	}
 	active, err := LoadActiveEncryptionKey(root)

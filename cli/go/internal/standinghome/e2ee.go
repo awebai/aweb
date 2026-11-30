@@ -136,7 +136,7 @@ func AddEncryptionKey(root string, signing ed25519.PrivateKey, bound Bound, now 
 	if err != nil {
 		return nil, err
 	}
-	if err := awid.SaveX25519PrivateKeyExclusive(filepath.Join(dir, record.PrivateKey), priv); err != nil {
+	if err := saveX25519KeyExclusive(filepath.Join(dir, record.PrivateKey), priv); err != nil {
 		return nil, err
 	}
 	if err := atomicfile.WriteExclusive(filepath.Join(dir, record.Assertion), append(assertionData, '\n'), 0o600); err != nil {
@@ -208,7 +208,7 @@ func loadKey(root string, ring keyring, keyID string) (EncryptionKey, error) {
 	if err != nil {
 		return EncryptionKey{}, err
 	}
-	priv, err := awid.ParseX25519PrivateKey(keyData)
+	priv, err := parseX25519Key(keyData)
 	if err != nil {
 		return EncryptionKey{}, fmt.Errorf("read the private key of %s: %w", keyID, err)
 	}
