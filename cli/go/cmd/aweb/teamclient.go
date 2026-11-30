@@ -154,6 +154,22 @@ var afterBindingRead func()
 // reading names. The chain was read through the standing record reader in the
 // reading itself.
 func checkLocalTrust(signed standinghome.SignedService, checks []localCheck) (*awid.PinStore, string, error) {
+	pins, pinPath, err := loadTrustPins()
+	if err != nil {
+		return nil, "", err
+	}
+	signingDID := awid.ComputeDIDKey(signed.SigningKey.Public().(ed25519.PublicKey))
+	for _, check := range checks {
+		if err := check(signingDID, strings.TrimSpace(signed.Identity.StableID)); err != nil {
+			return nil, "", err
+		}
+	}
+	return pins, pinPath, nil
+}
+
+// loadTrustPins is the trust database, failing closed as aw's does: a
+// corrupt or unreadable store refuses rather than reopen first-contact trust.
+func loadTrustPins() (*awid.PinStore, string, error) {
 	userHome, err := os.UserHomeDir()
 	if err != nil {
 		return nil, "", err
@@ -165,12 +181,6 @@ func checkLocalTrust(signed standinghome.SignedService, checks []localCheck) (*a
 	pins, err := awid.LoadPinStore(pinPath)
 	if err != nil {
 		return nil, "", fmt.Errorf("%w; refusing to continue without the trust database", err)
-	}
-	signingDID := awid.ComputeDIDKey(signed.SigningKey.Public().(ed25519.PublicKey))
-	for _, check := range checks {
-		if err := check(signingDID, strings.TrimSpace(signed.Identity.StableID)); err != nil {
-			return nil, "", err
-		}
 	}
 	return pins, pinPath, nil
 }
@@ -198,17 +208,24 @@ func configureStandingClient(c *aweb.Client, signed standinghome.SignedService, 
 		}
 	}
 
+	return configureSenderResolution(c, pins, pinPath, service.Registry, identity.Address, service.Team)
+}
+
+// configureSenderResolution sets how c verifies the senders it presents: the
+// trust pins, and aw's resolver chain with every registry the home's pinned
+// one. Members and grant seats resolve senders the same way.
+func configureSenderResolution(c *aweb.Client, pins *awid.PinStore, pinPath, registryURL, address, team string) error {
 	c.SetPinStore(pins, pinPath)
 	c.SetPinStorePersister(compareAndSetPinStore)
 
-	registry, err := pinnedRegistryResolver(c, service.Registry, identity.Address)
+	registry, err := pinnedRegistryResolver(c, registryURL, address)
 	if err != nil {
 		return err
 	}
 	registry.TeamReadSigningKey = c.SigningKey()
 	// Received addressless identities are verified at the selected team's
 	// registry, which for a standing home is the same pinned registry.
-	teamRegistry, err := pinnedRegistryResolver(c, service.Registry, "")
+	teamRegistry, err := pinnedRegistryResolver(c, registryURL, "")
 	if err != nil {
 		return err
 	}
@@ -217,7 +234,7 @@ func configureStandingClient(c *aweb.Client, signed standinghome.SignedService, 
 		DIDKey:               &awid.DIDKeyResolver{},
 		Registry:             registry,
 		Pin:                  &awid.PinResolver{Store: pins},
-		Team:                 &awid.TeamRosterResolver{Client: c.Client, TeamID: service.Team},
+		Team:                 &awid.TeamRosterResolver{Client: c.Client, TeamID: team},
 	})
 	return nil
 }

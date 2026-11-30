@@ -48,11 +48,11 @@ func runEventsStream(cmd *cobra.Command, timeoutSeconds int) error {
 		defer cancel()
 	}
 
-	home, err := selectedHome(cmd)
+	home, err := selectedMessagingHome(cmd)
 	if err != nil {
 		return err
 	}
-	client, _, err := newTeamClient(ctx, home, selectedTeam(cmd))
+	client, _, err := teamOrSeatClient(ctx, home, selectedTeam(cmd), newTeamClient)
 	if err != nil {
 		return err
 	}

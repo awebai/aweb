@@ -101,9 +101,18 @@ func newContinuationClient(ctx context.Context, cmd *cobra.Command, use keyUse) 
 }
 
 func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, build func(context.Context, standinghome.Home, string, ...localCheck) (*aweb.Client, standinghome.Service, error)) (messaging, error) {
-	home, err := selectedHome(cmd)
+	home, err := selectedMessagingHome(cmd)
 	if err != nil {
 		return messaging{}, err
+	}
+	if home.State == standinghome.StateGrantSeat {
+		// A seat holds no keyring: it encrypts and decrypts through its
+		// resident's custody, never with keys of its own.
+		c, service, err := grantSeatClient(ctx, home, selectedTeam(cmd))
+		if err != nil {
+			return messaging{}, err
+		}
+		return messaging{Client: c, Service: service, Home: home}, nil
 	}
 	var keys *standinghome.EncryptionKey
 	if use != keysUnused {

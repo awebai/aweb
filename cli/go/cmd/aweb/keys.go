@@ -30,6 +30,9 @@ import (
 // assertion is still the active one. Publication goes only to the home's
 // pinned registry and its checked service.
 func (c *messaging) prepareToEncrypt(ctx context.Context) error {
+	if c.Home.State == standinghome.StateGrantSeat {
+		return usage("a grant seat encrypts through its resident's custody service, which aweb does not serve yet; send in plaintext, or from the resident's own standing home")
+	}
 	// aw renews an expiring assertion first; a binding mismatch is left for
 	// prepareSendKey to re-sign.
 	if err := c.renewEncryptionKey(ctx, true); err != nil && !shouldRefreshEncryptionKeyForIdentityBinding(err) {

@@ -11,16 +11,7 @@ import (
 // selectedHome resolves the standing home through the one resolver, passing
 // --identity-home by presence so an empty value is refused, not ignored.
 func selectedHome(cmd *cobra.Command) (standinghome.Home, error) {
-	var explicit *string
-	if flag := cmd.Flag("identity-home"); flag != nil && flag.Changed {
-		value := flag.Value.String()
-		explicit = &value
-	}
-	wd, err := os.Getwd()
-	if err != nil {
-		return standinghome.Home{}, err
-	}
-	home, err := standinghome.Resolve(wd, explicit)
+	home, err := resolveSelectedHome(cmd)
 	if err != nil {
 		return standinghome.Home{}, err
 	}
@@ -33,4 +24,31 @@ func selectedHome(cmd *cobra.Command) (standinghome.Home, error) {
 		return standinghome.Home{}, fmt.Errorf("no standing identity at %s", home.Root)
 	}
 	return home, nil
+}
+
+// selectedMessagingHome is the selected home for a messaging command: a
+// standing member home, or a grant seat, which messages as its grant's
+// subject.
+func selectedMessagingHome(cmd *cobra.Command) (standinghome.Home, error) {
+	home, err := resolveSelectedHome(cmd)
+	if err != nil {
+		return standinghome.Home{}, err
+	}
+	if home.State != standinghome.StateStanding && home.State != standinghome.StateGrantSeat {
+		return standinghome.Home{}, fmt.Errorf("no standing identity at %s", home.Root)
+	}
+	return home, nil
+}
+
+func resolveSelectedHome(cmd *cobra.Command) (standinghome.Home, error) {
+	var explicit *string
+	if flag := cmd.Flag("identity-home"); flag != nil && flag.Changed {
+		value := flag.Value.String()
+		explicit = &value
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return standinghome.Home{}, err
+	}
+	return standinghome.Resolve(wd, explicit)
 }

@@ -1,0 +1,104 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	aweb "github.com/awebai/aw"
+	"github.com/awebai/aw/awid"
+	"github.com/awebai/aw/internal/standinghome"
+)
+
+// teamOrSeatClient is the client a messaging command acts through: a grant
+// seat's grant client, or build's team client for a member home.
+func teamOrSeatClient(ctx context.Context, home standinghome.Home, team string, build func(context.Context, standinghome.Home, string, ...localCheck) (*aweb.Client, standinghome.Service, error), checks ...localCheck) (*aweb.Client, standinghome.Service, error) {
+	if home.State == standinghome.StateGrantSeat {
+		return grantSeatClient(ctx, home, team)
+	}
+	return build(ctx, home, team, checks...)
+}
+
+// grantSeatClient is aw's grant client (cli/go/cmd/aw/id_grant.go:173-240)
+// for a standing grant seat: signed by the seat's session key under its
+// grant, acting for the grant's subject. Its service and registry are the
+// binding mint verified (standinghome.LoadGrantSeat); senders are verified
+// as the resident verifies them, at that pinned registry.
+func grantSeatClient(ctx context.Context, home standinghome.Home, team string) (*aweb.Client, standinghome.Service, error) {
+	seat, err := standinghome.LoadGrantSeat(home, team)
+	if err != nil {
+		return nil, standinghome.Service{}, err
+	}
+	grant := seat.Grant
+	if err := checkGrantExpiry(grant.ExpiresAt, time.Now()); err != nil {
+		return nil, standinghome.Service{}, fmt.Errorf("identity grant %s: %w (expires_at=%s)", grant.GrantID, err, grant.ExpiresAt)
+	}
+	pins, pinPath, err := loadTrustPins()
+	if err != nil {
+		return nil, standinghome.Service{}, err
+	}
+	c, err := aweb.NewWithGrant(seat.Service.Base, seat.SessionKey, strings.TrimSpace(grant.GrantID))
+	if err != nil {
+		return nil, standinghome.Service{}, err
+	}
+	subject := grant.Subject
+	stableID, address := strings.TrimSpace(subject.DIDAW), strings.TrimSpace(subject.Address)
+	c.SetGrantSubject(seat.Service.Team, stableID, strings.TrimSpace(subject.DIDKey), address, strings.TrimSpace(subject.Alias))
+	if socket := strings.TrimSpace(grant.Custody.SocketPath); socket != "" {
+		if grant.ExpiresAt == "never" {
+			// Custody status is a short local authority probe, not an API request.
+			probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			var status struct {
+				Ops []string `json:"ops"`
+			}
+			if err := custodyHTTP(probe, socket, http.MethodGet, "/status", nil, &status); err != nil {
+				return nil, standinghome.Service{}, fmt.Errorf("never-grant custody status: %w", err)
+			}
+			if err := requireNeverGrantCustody(status.Ops); err != nil {
+				return nil, standinghome.Service{}, err
+			}
+		}
+		c.SetPlainMessageSigner(&awid.UnixCustodyClient{SocketPath: socket})
+	}
+	c.SetAddress(address)
+	// A grant subject signs no E2EE sender address of its own, as in aw.
+	c.SetE2EESenderAddress("")
+	if stableID != "" {
+		c.SetStableID(stableID)
+	}
+	c.SetRequireRecipientBindingForDirectAddresses(stableID != "")
+	if err := configureSenderResolution(c, pins, pinPath, seat.Service.Registry, address, seat.Service.Team); err != nil {
+		return nil, standinghome.Service{}, err
+	}
+	return c, seat.Service, nil
+}
+
+// checkGrantExpiry is aw's (cli/go/cmd/aw/id_grant.go:76-89): never is an
+// explicit duration, not a malformed timestamp or missing freshness.
+func checkGrantExpiry(raw string, now time.Time) error {
+	if raw == "never" {
+		return nil
+	}
+	expires, err := time.Parse(time.RFC3339, strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("grant_freshness_unavailable")
+	}
+	if !now.Before(expires) {
+		return fmt.Errorf("grant_expired")
+	}
+	return nil
+}
+
+// requireNeverGrantCustody is aw's (cli/go/cmd/aw/id_grant.go:42-49): a grant
+// that never expires needs a custody host that supports it.
+func requireNeverGrantCustody(ops []string) error {
+	for _, op := range ops {
+		if op == "grant_never_ttl.v1" {
+			return nil
+		}
+	}
+	return fmt.Errorf("the custody host does not support grant_never_ttl.v1; upgrade and restart the custody service")
+}
