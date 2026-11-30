@@ -109,6 +109,7 @@ async def test_identity_policy_rejects_invalid_but_ignores_deleted_rows(aweb_clo
 async def test_identity_writer_unifies_rows_and_connect_inherits(aweb_cloud_db, mode):
     from aweb.inbound_modes import effective_inbound_mode, set_identity_inbound_mode
     from aweb.routes.connect import _ensure_agent
+    from messaging_actor_support import verified_member_chain
     from test_messages import _insert_team
 
     manager = aweb_cloud_db.aweb_db
@@ -135,6 +136,10 @@ async def test_identity_writer_unifies_rows_and_connect_inherits(aweb_cloud_db, 
             "third-certificate",
             human_verified_key=None,
             accepted_team_did_key="did:key:zTeam",
+            # The route's verifier admitted this exact subject as an agent.
+            member_chain=verified_member_chain(
+                {"did_key": key, "member_did_aw": "did:aw:policy"}
+            ),
         )
     assert (
         await manager.fetch_value(
