@@ -4,7 +4,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/awebai/aw/awconfig"
+	"github.com/awebai/aw/awid"
 )
 
 // canonicalTempDir resolves the platform's ambient temp symlinks (macOS
@@ -96,20 +100,34 @@ func TestResolvePrecedence(t *testing.T) {
 	}
 }
 
-func TestResolveIgnoresInheritedFrozenSelectors(t *testing.T) {
-	isolate(t)
-	work := canonicalTempDir(t)
-	makeFrozenHome(t, filepath.Join(work, ".aw"))
-	inherited := makeFrozenHome(t, filepath.Join(canonicalTempDir(t), "inherited"))
-	t.Setenv("AWEB_IDENTITY_HOME", inherited)
+func TestResolveRefusesTheDefaultBesideAFrozenSelector(t *testing.T) {
+	for _, selector := range []string{awconfig.IdentityHomeEnv, ".aw"} {
+		t.Run(selector, func(t *testing.T) {
+			isolate(t)
+			work := canonicalTempDir(t)
+			standing := makeStandingHome(t, filepath.Join(work, DefaultDirName))
+			if selector == awconfig.IdentityHomeEnv {
+				t.Setenv(selector, "")
+			} else {
+				makeFrozenHome(t, filepath.Join(work, selector))
+			}
 
-	got, err := Resolve(work, nil)
-	if err != nil {
-		t.Fatalf("an inherited frozen selector must be ignored: %v", err)
-	}
-	want := filepath.Join(work, DefaultDirName)
-	if got.Root != want || got.Source != SourceDefault || got.State != StateFresh {
-		t.Fatalf("got %+v, want fresh default %s", got, want)
+			_, err := Resolve(work, nil)
+			var refusal *NotStandingError
+			if !errors.As(err, &refusal) || !strings.Contains(refusal.Error(), selector) {
+				t.Fatalf("want refusal naming %s, got %v", selector, err)
+			}
+
+			got, err := Resolve(work, &standing)
+			if err != nil || got.Root != standing || got.Source != SourceFlag {
+				t.Fatalf("explicit selection: got %+v, %v", got, err)
+			}
+			t.Setenv(EnvVar, standing)
+			got, err = Resolve(work, nil)
+			if err != nil || got.Root != standing || got.Source != SourceEnvironment {
+				t.Fatalf("environment selection: got %+v, %v", got, err)
+			}
+		})
 	}
 }
 
@@ -137,7 +155,7 @@ func TestResolveRefusesHomesThatAreNotStanding(t *testing.T) {
 	frozen := makeFrozenHome(t, filepath.Join(canonicalTempDir(t), "frozen"))
 
 	mixed := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "mixed"))
-	writeFile(t, filepath.Join(mixed, "signing.key"), "frozen key")
+	writeFile(t, filepath.Join(mixed, "identity.json"), "{}")
 
 	linkTarget := makeFrozenHome(t, filepath.Join(canonicalTempDir(t), "link-target"))
 	linkedHome := filepath.Join(canonicalTempDir(t), "linked-home")
@@ -166,7 +184,7 @@ func TestResolveRefusesHomesThatAreNotStanding(t *testing.T) {
 		root   string
 		reason Reason
 	}{
-		{"frozen", frozen, ReasonFrozen},
+		{"frozen", frozen, ReasonUnrecognized},
 		{"mixed", mixed, ReasonMixed},
 		{"linked home", linkedHome, ReasonLinked},
 		{"linked entry", linkedEntry, ReasonLinked},
@@ -213,7 +231,7 @@ func TestResolveRefusesFrozenDefaultInPlace(t *testing.T) {
 	makeFrozenHome(t, filepath.Join(work, DefaultDirName))
 	_, err := Resolve(work, nil)
 	var refusal *NotStandingError
-	if !errors.As(err, &refusal) || refusal.Reason != ReasonFrozen {
+	if !errors.As(err, &refusal) || refusal.Reason != ReasonUnrecognized {
 		t.Fatalf("want frozen refusal, got %v", err)
 	}
 }
@@ -273,32 +291,70 @@ func TestResolveKeepsARecognizedCreateAttempt(t *testing.T) {
 
 func TestResolveAcceptsEveryLayoutEntry(t *testing.T) {
 	isolate(t)
-	root := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "full"))
-	for _, name := range []string{CreateAttemptFile, "signing.ed25519", "identity.json", "id-chain.json"} {
-		writeFile(t, filepath.Join(root, name), "{}")
+	work := canonicalTempDir(t)
+	standing := makeStandingHome(t, filepath.Join(work, "standing"))
+	unmarked := filepath.Join(work, "unmarked")
+	for _, root := range []string{standing, unmarked} {
+		writeSharedLayout(t, root)
 	}
-	for _, dir := range []string{"requests", "invitations", "id-issuance"} {
-		writeFile(t, filepath.Join(root, dir, "entry.json"), "{}")
+
+	got, err := Resolve(work, &standing)
+	if err != nil || got.Root != standing || got.State != StateStanding {
+		t.Fatalf("marked home: got %+v, %v", got, err)
 	}
-	got, err := Resolve(canonicalTempDir(t), &root)
-	if err != nil || got.State != StateStanding {
-		t.Fatalf("got %+v, %v", got, err)
+	var refusal *NotStandingError
+	if _, err := Resolve(work, &unmarked); !errors.As(err, &refusal) || refusal.Reason != ReasonUnrecognized {
+		t.Fatalf("same files without the marker: want refusal, got %v", err)
 	}
-	for _, name := range []string{"received", "chain.json", "home.lock", "issuance"} {
+
+	for _, name := range []string{"chain.json", "create.json", "service.json", "e2ee-keyring.json", "signing.ed25519"} {
 		extra := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "extra"))
 		writeFile(t, filepath.Join(extra, name), "{}")
-		_, err := Resolve(canonicalTempDir(t), &extra)
-		var refusal *NotStandingError
+		_, err := Resolve(work, &extra)
 		if !errors.As(err, &refusal) || refusal.Reason != ReasonMixed {
 			t.Fatalf("%s: want mixed refusal, got %v", name, err)
 		}
 	}
 }
 
+func writeSharedLayout(t *testing.T, root string) {
+	t.Helper()
+	identity := awconfig.WorktreeIdentity{
+		DID:           "did:key:z6MkhWJkphy1P7xT5PY9reJBtZi4TTnaTZjuyA8RwMfYDart",
+		Custody:       awid.CustodySelf,
+		IdentityScope: awid.IdentityModeLocal,
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := awconfig.SaveWorktreeIdentityTo(filepath.Join(root, "identity.yaml"), &identity); err != nil {
+		t.Fatal(err)
+	}
+	workspace := awconfig.WorktreeWorkspace{
+		AwebURL: "https://dashboard.example.test/api",
+		Memberships: []awconfig.WorktreeMembership{{
+			TeamID:   "pilot:example.test",
+			CertPath: "team-certs/pilot.pem",
+		}},
+	}
+	if err := awconfig.SaveWorktreeWorkspaceTo(filepath.Join(root, "workspace.yaml"), &workspace); err != nil {
+		t.Fatal(err)
+	}
+	if err := awconfig.SaveEncryptionKeyStateTo(filepath.Join(root, "encryption.yaml"), &awconfig.EncryptionKeyState{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"unaddressed-identity-create.json", "unaddressed-identity-create.json.lock", "signing.key", "teams.yaml", "id-chain.json"} {
+		writeFile(t, filepath.Join(root, name), "{}")
+	}
+	for _, dir := range []string{"requests", "invitations", "id-issuance", "team-certs", "encryption-keys"} {
+		writeFile(t, filepath.Join(root, dir, "entry.json"), "{}")
+	}
+}
+
 func TestResolveKeepsAnAttemptWithOnlyItsKey(t *testing.T) {
 	isolate(t)
 	root := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "key-only"))
-	writeFile(t, filepath.Join(root, "signing.ed25519"), "key")
+	writeFile(t, filepath.Join(root, "signing.key"), "key")
 	got, err := Resolve(canonicalTempDir(t), &root)
 	if err != nil || got.State != StateStanding {
 		t.Fatalf("a create interrupted after its key must resolve for resumption: %+v, %v", got, err)
@@ -448,8 +504,8 @@ func TestResolveTreatsAPreMarkerInterruptionAsFresh(t *testing.T) {
 
 	frozen := makeFrozenHome(t, filepath.Join(canonicalTempDir(t), "pre-marker-frozen"))
 	writeFile(t, filepath.Join(frozen, ".tmp.2"), "partial")
-	if _, err := Resolve(canonicalTempDir(t), &frozen); !errors.As(err, &refusal) || refusal.Reason != ReasonFrozen {
-		t.Fatalf("staging in a frozen home: want frozen, got %v", err)
+	if _, err := Resolve(canonicalTempDir(t), &frozen); !errors.As(err, &refusal) || refusal.Reason != ReasonUnrecognized {
+		t.Fatalf("staging in an unmarked home: want unrecognized, got %v", err)
 	}
 
 	linked := filepath.Join(canonicalTempDir(t), "pre-marker-linked")
