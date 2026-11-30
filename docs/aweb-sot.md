@@ -1699,7 +1699,13 @@ needed for two rare administrative events:
 
 - **Agent key rotation** (`aw id rotate-key`): the old certificate
   has the old did:key. The team controller issues a new certificate
-  for the new did:key.
+  for the new did:key. In the released product, a self-custodial global
+  member with one installed membership can continue an existing mail
+  conversation with the current key for the same `did:aw`. Use
+  `aw mail reply <message-id> --body-file <file>` without `--team`.
+  A new certificate alone leaves the aweb runtime projection bound to the
+  old key. While that binding occupies the previous alias, sending new team
+  mail requires re-admission under a new alias.
 - **Team key rotation**: the old certificates were signed by the old
   team key. All active members need new certificates signed by the
   new key.

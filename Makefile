@@ -19,8 +19,8 @@ SERVER_PYTEST_PARALLEL = $(if $(filter-out 0,$(SERVER_TEST_WORKERS)),-n $(SERVER
 
 SERVER_VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' server/pyproject.toml | head -n 1)
 AWID_VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' awid/pyproject.toml | head -n 1)
-CHANNEL_VERSION := $(shell node -p "require('./channel/package.json').version" 2>/dev/null)
-CHANNEL_PLUGIN_VERSION := $(shell node -p "require('./channel/.claude-plugin/plugin.json').version" 2>/dev/null)
+CHANNEL_VERSION := $(shell node -p "const v = require('./packages/channel/package.json').version; typeof v === 'string' ? v : ''" 2>/dev/null)
+CHANNEL_PLUGIN_VERSION := $(shell node -p "const v = require('./packages/channel/.claude-plugin/plugin.json').version; typeof v === 'string' ? v : ''" 2>/dev/null)
 # The gateway is a Go artifact with independent patch history.
 A2A_GATEWAY_VERSION ?= $(shell python3 scripts/next_tag_version.py a2a-gw-v)
 # OATS seam tests default to an immutable reviewed upstream commit materialized
@@ -185,7 +185,7 @@ test-identity-primitives:
 	python3 -m unittest discover -s scripts -p "test_check_identity_python_inventory.py" -v
 	cd cli/go && GOTOOLCHAIN=local go run ./internal/identityinventory ../..
 	cd cli/go && GOTOOLCHAIN=local go test ./internal/identityinventory
-	cd channel-core && npm ci --ignore-scripts --no-audit --no-fund
+	cd packages/channel-core && npm ci --ignore-scripts --no-audit --no-fund
 	node scripts/check_identity_ts_inventory.mjs
 	node --test scripts/test_check_identity_ts_inventory.mjs
 
@@ -361,7 +361,7 @@ HERMES_PLATFORM_TESTS := test_adapter test_content_boundary test_hermes_lifecycl
 # environment, in make test and the gate.
 test-hermes-platform-source:
 	cd server && uv sync --frozen
-	cd server && for test in test_fixture_registry test_probe_timing; do \
+	cd server && for test in test_fixture_registry test_probe_timing test_hermes_output; do \
 		PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync \
 			python -m unittest discover -s ../packages/hermes-aweb-platform/tests -p "$$test.py" -v || exit 1; \
 	done
@@ -371,7 +371,9 @@ test-hermes-platform-source:
 # resolves through its own uv overrides, so it is not a dependency of any aweb
 # project, nor part of make test or the gate image; releasing the plugin
 # requires this target. A build that stopped part-way is refused, never
-# deleted here. The live tests skip unless their environment is set.
+# deleted here. The live tests skip unless their environment is set. The
+# tests run with HERMES_HOME unset and HOME at a new empty directory, which
+# must still be empty afterwards: the suite never acts on a real Hermes home.
 test-hermes-platform:
 	set -e; dir="$(HERMES_CACHE)"; \
 	if [ ! -f "$$dir/.aweb-hermes-ready" ]; then \
@@ -385,9 +387,16 @@ test-hermes-platform:
 		touch "$$dir/.aweb-hermes-ready"; \
 	fi; \
 	test "$$(git -C "$$dir" rev-parse HEAD)" = "$(HERMES_SOURCE_SHA)"; \
-	cd packages/hermes-aweb-platform && for test in $(HERMES_PLATFORM_TESTS); do \
-		PYTHONPYCACHEPREFIX=/tmp/pycache "$$dir/.venv/bin/python" -m unittest discover -s tests -p "$$test.py" -v || exit 1; \
-	done
+	home="$$(mktemp -d "$${TMPDIR:-/tmp}/aweb-hermes-test-home.XXXXXX")"; \
+	status=0; \
+	cd packages/hermes-aweb-platform; \
+	for test in $(HERMES_PLATFORM_TESTS); do \
+		env -u HERMES_HOME HOME="$$home" PYTHONPYCACHEPREFIX=/tmp/pycache "$$dir/.venv/bin/python" -m unittest discover -s tests -p "$$test.py" -v || { status=1; break; }; \
+	done; \
+	if [ -n "$$(ls -A "$$home")" ]; then \
+		echo "the Hermes plugin tests wrote under HOME ($$home):" >&2; (cd "$$home" && find . -mindepth 1 | sort) >&2; status=1; \
+	fi; \
+	exit $$status
 
 # awid's database session tests through a real transaction-mode PgBouncer.
 test-awid-pooler:
@@ -450,21 +459,21 @@ test-wake-channel-core-bundle:
 	bash scripts/check-wake-channel-core-bundle.sh --self-test
 
 test-channel:
-	cd channel && $(TEST_EGRESS_RUNNER) npm test
+	cd packages/channel && $(TEST_EGRESS_RUNNER) npm test
 
-# channel/package.json excludes test/integration.test.ts from `npm test`, so
+# packages/channel/package.json excludes test/integration.test.ts from `npm test`, so
 # `make test` never ran the one test that drives Channel against a REAL aweb
 # server. It was green by absence: the first time it ran it failed on a stale
 # assertion that contradicted shipped acknowledgement behaviour. It needs Docker
 # and Postgres, so it belongs with the other real-stack journeys rather than in
 # `make test` - but it belongs somewhere, and this is somewhere.
 test-channel-integration:
-	cd channel && npm run test:integration
+	cd packages/channel && npm run test:integration
 
 # channel-core holds the identity, trust, pinstore and signature-decode logic
 # that channel and pi-extension are both built from, so its suite gates them.
 test-channel-core:
-	cd channel-core && $(TEST_EGRESS_RUNNER) npm test
+	cd packages/channel-core && $(TEST_EGRESS_RUNNER) npm test
 
 # The multi-process DeliveryStore guard spawns 16 real subprocesses, enough to
 # blow unrelated timing deadlines elsewhere on a shared machine (default-aadj),
@@ -472,10 +481,10 @@ test-channel-core:
 # off `make test`, which agents run constantly and interrupt freely, and runs
 # from the release path instead.
 test-channel-core-process-guard:
-	cd channel-core && npm run test:process-guard
+	cd packages/channel-core && npm run test:process-guard
 
 test-pi-extension:
-	cd pi-extension && $(TEST_EGRESS_RUNNER) npm test
+	cd packages/pi-extension && $(TEST_EGRESS_RUNNER) npm test
 
 prepare-oats-test-root:
 	@if [ "$(abspath $(OATS_TEST_ROOT))" = "$(abspath $(OATS_PINNED_ROOT))" ]; then \
@@ -498,7 +507,7 @@ check-oats-pi-launch-order: prepare-oats-test-root
 # Pi runtime even with --no-launch. Use only tools built/locked by this checkout;
 # ambient developer installs must not decide whether the release test passes.
 test-oats: check-oats-launch-environment-contract check-oats-pi-launch-order build test-node-deps
-	PATH="$(CURDIR)/cli/go:$(CURDIR)/pi-extension/node_modules/.bin:$$PATH" OATS_TEST_ROOT="$(OATS_TEST_ROOT)" node --test oats/test/*.test.mjs
+	PATH="$(CURDIR)/cli/go:$(CURDIR)/packages/pi-extension/node_modules/.bin:$$PATH" OATS_TEST_ROOT="$(OATS_TEST_ROOT)" node --test oats/test/*.test.mjs
 
 test-oats-proof-helpers: prepare-oats-test-root
 	OATS_TEST_ROOT="$(OATS_TEST_ROOT)" python3 scripts/e2e/test_oats_pinned_checkout.py
@@ -656,25 +665,29 @@ _candidate-gate-docker-boundaries:
 	python3 scripts/test-egress/test_awid_fixture.py -v
 
 _candidate-channel-version:
+	@test -n "$(CHANNEL_VERSION)" || \
+		(echo "packages/channel/package.json has no readable version"; exit 1)
+	@test -n "$(CHANNEL_PLUGIN_VERSION)" || \
+		(echo "packages/channel/.claude-plugin/plugin.json has no readable version"; exit 1)
 	@test "$(CHANNEL_VERSION)" = "$(CHANNEL_PLUGIN_VERSION)" || \
 		(echo "channel package.json != plugin.json"; exit 1)
 
 _candidate-node-deps:
-	cd channel-core && npm ci --no-audit --no-fund
-	cd channel && npm ci --no-audit --no-fund
-	cd pi-extension && npm ci --no-audit --no-fund
+	cd packages/channel-core && npm ci --no-audit --no-fund
+	cd packages/channel && npm ci --no-audit --no-fund
+	cd packages/pi-extension && npm ci --no-audit --no-fund
 
 _candidate-unit-channel:
-	cd channel && $(TEST_EGRESS_RUNNER) npm test
+	cd packages/channel && $(TEST_EGRESS_RUNNER) npm test
 
 _candidate-unit-channel-core:
-	cd channel-core && $(TEST_EGRESS_RUNNER) npm test
+	cd packages/channel-core && $(TEST_EGRESS_RUNNER) npm test
 
 _candidate-unit-pi:
-	cd pi-extension && $(TEST_EGRESS_RUNNER) npm test
+	cd packages/pi-extension && $(TEST_EGRESS_RUNNER) npm test
 
 _candidate-oats: check-oats-launch-environment-contract check-oats-pi-launch-order
-	PATH="$(CURDIR)/cli/go:$(CURDIR)/pi-extension/node_modules/.bin:$$PATH" OATS_TEST_ROOT="$(OATS_TEST_ROOT)" node --test oats/test/*.test.mjs
+	PATH="$(CURDIR)/cli/go:$(CURDIR)/packages/pi-extension/node_modules/.bin:$$PATH" OATS_TEST_ROOT="$(OATS_TEST_ROOT)" node --test oats/test/*.test.mjs
 
 _candidate-oats-proof-helpers:
 	OATS_TEST_ROOT="$(OATS_TEST_ROOT)" python3 scripts/e2e/test_oats_pinned_checkout.py
@@ -699,13 +712,13 @@ _candidate-artifact-awid-image:
 
 _candidate-artifact-channel:
 	@mkdir -p /tmp/aweb-candidate-gate
-	cd channel && npm run build
-	cd channel && npm pack --ignore-scripts --pack-destination /tmp/aweb-candidate-gate
+	cd packages/channel && npm run build
+	cd packages/channel && npm pack --ignore-scripts --pack-destination /tmp/aweb-candidate-gate
 
 _candidate-artifact-pi:
 	@mkdir -p /tmp/aweb-candidate-gate
-	cd pi-extension && npm run build
-	cd pi-extension && npm pack --ignore-scripts --pack-destination /tmp/aweb-candidate-gate
+	cd packages/pi-extension && npm run build
+	cd packages/pi-extension && npm pack --ignore-scripts --pack-destination /tmp/aweb-candidate-gate
 
 _candidate-artifact-skills: sync-doc-copies
 	@mkdir -p /tmp/aweb-candidate-gate
@@ -748,8 +761,8 @@ clean:
 	rm -rf server/.ruff_cache/
 	rm -f  cli/go/aw
 	chmod -R u+w cli/go/.cache/ 2>/dev/null; rm -rf cli/go/.cache/
-	rm -rf channel/dist/
-	rm -rf channel/node_modules/
+	rm -rf packages/channel/dist/
+	rm -rf packages/channel/node_modules/
 	find . -type d -name __pycache__ -not -path '*/.venv/*' -not -path '*/node_modules/*' -exec rm -rf {} + 2>/dev/null || true
 	find . -type d -name playwright-report -exec rm -rf {} + 2>/dev/null || true
 	find . -type d -name test-results -exec rm -rf {} + 2>/dev/null || true

@@ -370,7 +370,7 @@ async def refresh_holding_certificate(
   through `human-role-holding/1`, a public digest that grants nothing. It is
   defined only while `subject` is not `None`: during a replace's cooling-off
   no session can log in, so there is nothing to bind. Its input is the strict
-  canonical JSON ([canonical-json-v1](../vectors/canonical-json-v1.json)) of
+  canonical JSON ([canonical-json-v1](../../vectors/canonical-json-v1.json)) of
   nine nonempty strings: `app_id`, `team_id`, `installation_id`, `generation`
   (the admitted installation's integer generation rendered as ASCII
   `[1-9][0-9]*`, with no sign and no leading zero),
@@ -384,7 +384,7 @@ async def refresh_holding_certificate(
   generation advances; a session bound to the earlier value then fails its
   holding comparison. It carries no credential, certificate, key or session
   material, and a change of any of those is checked elsewhere. The vector is
-  [human-role-holding-v1](../vectors/human-role-holding-v1.json).
+  [human-role-holding-v1](../../vectors/human-role-holding-v1.json).
 - **The certificate.** `certificate` is the exact bytes of the holder's
   team certificate, retained with the holding
   ([Membership evidence](../human-confirmation-from-aw.md#membership-evidence)).
