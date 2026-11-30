@@ -7,6 +7,7 @@ import (
 	"syscall"
 
 	"github.com/awebai/aw/internal/channelstdio"
+	"github.com/awebai/aw/internal/standinghome"
 	"github.com/awebai/aw/internal/wake"
 	"github.com/spf13/cobra"
 )
@@ -26,6 +27,13 @@ func newChannelCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// Every signed request goes to the home's verified binding: the
+			// exact service base and the pinned registry, checked before node
+			// starts (docs/design/aweb-cli.md:129-135, 660).
+			service, err := standinghome.LoadService(home, "")
+			if err != nil {
+				return err
+			}
 			userHome, err := os.UserHomeDir()
 			if err != nil {
 				return err
@@ -38,6 +46,7 @@ func newChannelCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			init.ServiceBase, init.Registry = service.Base, service.Registry
 			// An interrupt or termination stops node with the channel.
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()

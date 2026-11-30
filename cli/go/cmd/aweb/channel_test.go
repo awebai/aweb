@@ -57,21 +57,15 @@ func TestChannelStdioInitKeepsItsStoresInAwebsConfig(t *testing.T) {
 	}
 }
 
-// The embedded bundle runs under node with the init aweb passes, and fails
-// closed on a standing home with no service binding, writing nothing into
-// the home or the frozen client's config.
-func TestChannelStdioRunsTheEmbeddedBundleAndFailsClosed(t *testing.T) {
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Fatal("node is required for the channel stdio bundle")
-	}
+// A standing home with no service binding is refused before node starts,
+// and nothing is written into the home or the frozen client's config.
+func TestChannelStdioRefusesAHomeWithNoServiceBinding(t *testing.T) {
 	w := newWakeWorld(t)
 	seat := w.verifiedHome("seat")
 	before := homeEntries(t, seat)
 	r := w.run("", "channel", "stdio", "--identity-home", seat)
-	// channel-core's own config resolution refuses a home with no service
-	// binding (workspace.yaml).
-	if r.exit == 0 || !strings.Contains(r.stderr, "[aweb-channel] fatal") || !strings.Contains(r.stderr, "not initialized") {
-		t.Fatalf("the bundle did not run and fail closed: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
+	if r.exit == 0 || strings.Contains(r.stderr+r.stdout, "[aweb-channel]") || !strings.Contains(r.stderr+r.stdout, "service binding") {
+		t.Fatalf("an unbound home was not refused before node: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
 	}
 	if after := homeEntries(t, seat); !slices.Equal(before, after) {
 		t.Fatalf("the standing home was written: %v -> %v", before, after)
@@ -205,7 +199,7 @@ func TestChannelStdioRefusesAnUnverifiedBindingBeforeAnyRequest(t *testing.T) {
 	bound, other, frozen := newRecordingService(t), newRecordingService(t), newRecordingService(t)
 	seat := w.boundSeat("seat", bound.URL+"/mount", other.URL+"/mount")
 	exit, stderr := w.startChannel(seat, frozen, 10*time.Second)
-	if exit == 0 || strings.Contains(stderr, "[aweb-channel]") || !strings.Contains(stderr, "crossed") {
+	if exit == 0 || strings.Contains(stderr, "[aweb-channel]") || !strings.Contains(stderr, "records the service") {
 		t.Fatalf("a crossed binding was not refused before node: exit %d stderr %q", exit, stderr)
 	}
 	for name, service := range map[string]*recordingService{"bound": bound, "other": other, "frozen": frozen} {

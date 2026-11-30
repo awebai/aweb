@@ -11921,7 +11921,7 @@ function terminalInputSafeText(text2) {
 function parseInit(raw) {
   if (!raw) throw new Error("missing init");
   const init = JSON.parse(raw);
-  for (const key of ["identity_home", "aw_command", "pin_store_path", "delivery_store_path", "undelivered_log_path"]) {
+  for (const key of ["identity_home", "aw_command", "pin_store_path", "delivery_store_path", "undelivered_log_path", "service_base", "registry"]) {
     if (typeof init[key] !== "string" || !init[key]) throw new Error(`init needs ${key}`);
   }
   return init;
@@ -11929,7 +11929,13 @@ function parseInit(raw) {
 async function main() {
   const init = parseInit(process.argv[2]);
   const workdir = process.cwd();
-  const load2 = () => resolveConfig(workdir, { identityHome: init.identity_home });
+  const load2 = async () => {
+    const loaded = await resolveConfig(workdir, { identityHome: init.identity_home });
+    if (loaded.baseURL !== init.service_base) {
+      throw new Error(`the service binding changed: ${loaded.baseURL} is not the verified ${init.service_base}`);
+    }
+    return { ...loaded, registryURL: init.registry };
+  };
   const config = await load2();
   const client = createChannelClient(config);
   const abort = new AbortController();

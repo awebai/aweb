@@ -30,12 +30,14 @@ interface Init {
   pin_store_path: string;
   delivery_store_path: string;
   undelivered_log_path: string;
+  service_base: string;
+  registry: string;
 }
 
 function parseInit(raw: string | undefined): Init {
   if (!raw) throw new Error("missing init");
   const init = JSON.parse(raw) as Partial<Init>;
-  for (const key of ["identity_home", "aw_command", "pin_store_path", "delivery_store_path", "undelivered_log_path"] as const) {
+  for (const key of ["identity_home", "aw_command", "pin_store_path", "delivery_store_path", "undelivered_log_path", "service_base", "registry"] as const) {
     if (typeof init[key] !== "string" || !init[key]) throw new Error(`init needs ${key}`);
   }
   return init as Init;
@@ -44,7 +46,16 @@ function parseInit(raw: string | undefined): Init {
 async function main(): Promise<void> {
   const init = parseInit(process.argv[2]);
   const workdir = process.cwd();
-  const load = () => resolveConfig(workdir, { identityHome: init.identity_home });
+  // The configuration channel-core reads must name the binding aweb verified,
+  // at launch and at every credential reload, or nothing is sent. The
+  // registry is the home's pinned one.
+  const load = async () => {
+    const loaded = await resolveConfig(workdir, { identityHome: init.identity_home });
+    if (loaded.baseURL !== init.service_base) {
+      throw new Error(`the service binding changed: ${loaded.baseURL} is not the verified ${init.service_base}`);
+    }
+    return { ...loaded, registryURL: init.registry };
+  };
   const config = await load();
   const client = createChannelClient(config);
   const abort = new AbortController();
