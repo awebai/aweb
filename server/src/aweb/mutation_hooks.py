@@ -74,7 +74,6 @@ async def _enrich_identity_context(
     identity_fields = (
         ("actor_agent_id", "actor_did", "actor_did_aw"),
         ("from_agent_id", "from_did", "from_did_aw"),
-        ("holder_agent_id", "holder_did", "holder_did_aw"),
     )
 
     agent_ids = [
@@ -112,10 +111,7 @@ async def _enrich_workspace_context(
     db_infra: "DatabaseInfrastructure", context: dict
 ) -> dict:
     ctx = dict(context)
-    workspace_fields = (
-        ("actor_workspace_id", "actor_agent_id", "team_id"),
-        ("holder_workspace_id", "holder_agent_id", "team_id"),
-    )
+    workspace_fields = (("actor_workspace_id", "actor_agent_id", "team_id"),)
 
     agent_ids = [
         str(ctx.get(agent_key, "")).strip()

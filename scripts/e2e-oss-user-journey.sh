@@ -9,7 +9,7 @@
 #   4. Both agents connect to aweb via certificate auth
 #   5. Registers an externally controlled AWID team with the aweb service
 #   6. Connects existing team members through aw workspace connect
-#   7. Exercises mail, chat, tasks, locks
+#   7. Exercises mail, chat
 #   8. Revokes bob's membership and verifies rejection
 #
 # Usage:
@@ -875,17 +875,6 @@ assert_eq "whoami alias" "alice" "$whoami_alias"
 echo ""
 
 # ---------------------------------------------------------------------------
-# Phase 8: workspace status
-# ---------------------------------------------------------------------------
-echo "=== Phase 8: Workspace status ==="
-
-capture_success ws_out "ws_out" run_aw_in "$ALICE_DIR" workspace status
-ws_exit=$?
-assert_eq "workspace status exit" "0" "$ws_exit"
-assert_contains "workspace status shows alice" "$ws_out" "alice"
-echo ""
-
-# ---------------------------------------------------------------------------
 # Phase 9: Create bob and join team via invite
 # ---------------------------------------------------------------------------
 echo "=== Phase 9: Create bob and join team ==="
@@ -1453,7 +1442,7 @@ run_success "customer member fetch cert" run_aw_with_home_in "$CUSTOMER_MEMBER_H
   --cert-id "$CUSTOMER_MEMBER_CERT_ID" \
   --json
 run_success "member connects to the customer server" run_aw_with_home_in "$CUSTOMER_MEMBER_HOME" "$CUSTOMER_MEMBER_DIR" init --url "$CUSTOMER_URL"
-run_success "member's signed request is answered by the customer server" run_aw_with_home_in "$CUSTOMER_MEMBER_HOME" "$CUSTOMER_MEMBER_DIR" workspace status
+run_success "member's signed request is answered by the customer server" run_aw_with_home_in "$CUSTOMER_MEMBER_HOME" "$CUSTOMER_MEMBER_DIR" room read
 
 # Revoking the server's membership ends its reads of the team. What it read
 # before stays in its registry cache until it expires, so the cache is
@@ -1471,7 +1460,7 @@ for _ in $(seq 1 90); do
   fi
   sleep 2
 done
-if customer_revoked_out="$(run_aw_with_home_in "$CUSTOMER_MEMBER_HOME" "$CUSTOMER_MEMBER_DIR" workspace status 2>&1)"; then
+if customer_revoked_out="$(run_aw_with_home_in "$CUSTOMER_MEMBER_HOME" "$CUSTOMER_MEMBER_DIR" room read 2>&1)"; then
   customer_revoked_exit=0
 else
   customer_revoked_exit=1
@@ -2527,37 +2516,6 @@ if [[ "$partner_bob_bare_chat_exit" != "0" ]]; then
 fi
 partner_bob_bare_chat_address="$(psql_scalar "SELECT COALESCE(cp.address, '') FROM aweb.chat_messages cm JOIN aweb.chat_participants cp ON cp.session_id = cm.session_id AND cp.alias = 'alice' WHERE cm.body = 'Bare alias duplicate partner chat' ORDER BY cm.created_at DESC LIMIT 1;")"
 assert_eq "partner bob bare-alias chat routes to active team alice" "partner.local/alice" "$partner_bob_bare_chat_address"
-echo ""
-
-# ---------------------------------------------------------------------------
-# Phase 13: Tasks
-# ---------------------------------------------------------------------------
-echo "=== Phase 13: Tasks ==="
-
-capture_success task_create_out "task_create_out" run_aw_in "$ALICE_DIR" task create \
-  --title "E2E test task" --json
-TASK_REF="$(echo "$task_create_out" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('task_ref') or d.get('task_id',''))" 2>/dev/null || echo "")"
-assert_not_empty "task created" "$TASK_REF"
-
-capture_success task_list_out "task_list_out" run_aw_in "$ALICE_DIR" task list
-assert_contains "task list shows our task" "$task_list_out" "E2E test task"
-echo ""
-
-# ---------------------------------------------------------------------------
-# Phase 14: Locks
-# ---------------------------------------------------------------------------
-echo "=== Phase 14: Locks ==="
-
-run_success "lock acquire" run_aw_in "$ALICE_DIR" lock acquire --resource-key test-file
-lock_exit=$?
-assert_eq "lock acquire exit" "0" "$lock_exit"
-
-capture_success lock_list "lock_list" run_aw_in "$ALICE_DIR" lock list
-assert_contains "lock list shows test-file" "$lock_list" "test-file"
-
-run_success "lock release" run_aw_in "$ALICE_DIR" lock release --resource-key test-file
-pass=$((pass + 1))
-echo "  PASS: lock released"
 echo ""
 
 # ---------------------------------------------------------------------------

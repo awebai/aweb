@@ -31,23 +31,6 @@ CANONICAL_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Presence", ("list_agents", "heartbeat")),
     ("Chat", ("send_chat", "check_chats", "read_chat", "mark_chat_read")),
     (
-        "Tasks",
-        (
-            "task_create",
-            "task_list",
-            "task_ready",
-            "task_get",
-            "task_close",
-            "task_update",
-            "task_reopen",
-            "task_claim",
-            "task_comment_add",
-            "task_comment_list",
-        ),
-    ),
-    ("Work Discovery", ("work_ready", "work_active", "work_blocked")),
-    ("Workspace Coordination", ("workspace_status",)),
-    (
         "Contacts",
         (
             "list_contacts",
