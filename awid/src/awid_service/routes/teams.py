@@ -122,6 +122,7 @@ async def _require_team_controller(
     domain: str,
     name: str,
     operation: str,
+    capture_namespace: bool = False,
     **extra,
 ) -> tuple[str, dict]:
     """Verify auth against the team's own public key. Returns (caller_did, team_row)."""
@@ -133,12 +134,15 @@ async def _require_team_controller(
     )
     row = await db.fetch_one(
         """
-        SELECT team_uuid, team_did_key
+        SELECT team_uuid, team_did_key, key_tenure,
+               (SELECT namespace_id FROM {{tables.dns_namespaces}}
+                WHERE $3::boolean AND domain = $1 AND deleted_at IS NULL) AS namespace_id
         FROM {{tables.teams}}
         WHERE domain = $1 AND name = $2 AND deleted_at IS NULL
         """,
         domain,
         name,
+        capture_namespace,
     )
     if row is None:
         raise HTTPException(status_code=404, detail="Team not found")
@@ -149,26 +153,36 @@ async def _require_team_controller(
     return caller_did, row
 
 
-async def _require_team_key_unchanged(
-    tx, *, domain: str, name: str, team_did_key: str
-) -> None:
-    """Lock the team row, as rotate_team_key does, and refuse 409
-    team_key_not_current when the team's key is no longer ``team_did_key``,
-    the key the request was authorized and verified under. Held to the end
-    of ``tx``, so a key change cannot commit between this check and the
-    write."""
+async def _lock_certificate_authority(tx, team: dict) -> None:
+    """Keep the observed namespace and team live through the certificate write."""
+    # Retirement takes its exclusive namespace lock before checking for live
+    # certificates. Take the shared lock before any team lock to order the
+    # insert and the guard without reversing the cascade's lock order.
+    namespace = await tx.fetch_value(
+        """
+        SELECT namespace_id FROM {{tables.dns_namespaces}}
+        WHERE namespace_id = $1 AND deleted_at IS NULL
+        FOR SHARE
+        """,
+        team["namespace_id"],
+    )
+    if namespace is None:
+        raise HTTPException(status_code=404, detail="Team not found")
+
     row = await tx.fetch_one(
         """
-        SELECT team_did_key FROM {{tables.teams}}
-        WHERE domain = $1 AND name = $2 AND deleted_at IS NULL
+        SELECT team_did_key, key_tenure FROM {{tables.teams}}
+        WHERE team_uuid = $1 AND deleted_at IS NULL
         FOR UPDATE
         """,
-        domain,
-        name,
+        team["team_uuid"],
     )
     if row is None:
         raise HTTPException(status_code=404, detail="Team not found")
-    if row["team_did_key"] != team_did_key:
+    if (
+        row["team_did_key"] != team["team_did_key"]
+        or row["key_tenure"] != team["key_tenure"]
+    ):
         raise HTTPException(
             status_code=409,
             detail={
@@ -1173,13 +1187,14 @@ async def rotate_team_key(
         row = await tx.fetch_one(
             """
             UPDATE {{tables.teams}}
-            SET team_did_key = $3
+            SET team_did_key = $3, key_tenure = key_tenure + $4::bigint
             WHERE domain = $1 AND name = $2 AND deleted_at IS NULL
             RETURNING team_uuid, domain, name, display_name, team_did_key, visibility, created_at
             """,
             domain,
             name,
             body.new_team_did_key,
+            int(key_changed),
         )
         await _replace_member_certificates(
             tx,
@@ -1230,6 +1245,7 @@ async def register_certificate(
         domain=domain,
         name=name,
         operation="register_certificate",
+        capture_namespace=True,
         certificate_id=body.certificate_id,
     )
     await _require_member_address_owned_by_did_aw(
@@ -1247,9 +1263,9 @@ async def register_certificate(
 
     try:
         async with db.transaction() as tx:
-            await _require_team_key_unchanged(
-                tx, domain=domain, name=name, team_did_key=team_row["team_did_key"]
-            )
+            # A namespace or team retired while we waited must resolve as absent.
+            await tx.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            await _lock_certificate_authority(tx, team_row)
             await tx.execute(
                 """
                 INSERT INTO {{tables.team_certificates}}

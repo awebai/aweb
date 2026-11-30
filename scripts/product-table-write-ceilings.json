@@ -168,7 +168,6 @@
     "server/tests/chat_pair_support.py": 4,
     "server/tests/federation_activation_support.py": 2,
     "server/tests/installation_fixtures.py": 4,
-    "server/tests/real_stack.py": 1,
     "server/tests/test_addressed_sender_cli.py": 4,
     "server/tests/test_addressless_sender_cli.py": 14,
     "server/tests/test_agent_wake_recovery.py": 5,
