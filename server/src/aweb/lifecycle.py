@@ -966,9 +966,9 @@ async def replay_lifecycle_side_effects(
     Rows are locked while publishing so concurrent replay workers cannot deliver
     the same committed row. Operation-specific replay waits for competing
     workers and drains the complete operation by default; global replay uses a
-    bounded 100-row batch. A crash after Redis accepts a publication but before
-    PostgreSQL records ``delivered_at`` may replay that event; consumers must
-    continue treating lifecycle events as state-change hints and read SQL truth.
+    bounded 100-row batch. A crash after Redis applies an effect but before
+    PostgreSQL records ``delivered_at`` replays that effect; presence and
+    chat-waiting clears are idempotent, so a replay repeats no visible change.
     """
     operation_uuid = UUID(str(operation_id)) if operation_id is not None else None
     row_limit = (

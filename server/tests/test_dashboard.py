@@ -41,7 +41,7 @@ async def dashboard_stack(shared_test_pool, monkeypatch):
 
 
 async def _seed(env):
-    """Actual member admission/mail write; fixed task rows are pagination inputs."""
+    """Actual member admission and mail write."""
     for alias in ("alice", "bob"):
         await admit_room_member(env, alias=alias)
     alice, bob = env.actors["alice"], env.actors["bob"]
@@ -53,12 +53,6 @@ async def _seed(env):
         {"to_did": bob.did, "subject": "Hello", "body": "Hi Bob!"},
     )
     assert sent.status_code == 200, sent.text
-    await env.db.execute(
-        """INSERT INTO {{tables.tasks}}
-           (team_id,task_number,root_task_seq,task_ref_suffix,title,status,priority,task_type,created_at)
-           VALUES ($1,1,1,'aaaa','Fix bug','open',2,'task',TIMESTAMPTZ '2026-04-08T12:03:00Z')""",
-        TEAM,
-    )
     return str(alice.id), str(bob.id)
 
 
