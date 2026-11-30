@@ -8,6 +8,7 @@ a TeamIdentity from the request's certificate headers.
 from __future__ import annotations
 
 import asyncio
+from types import MappingProxyType
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -39,7 +40,12 @@ from aweb.auth_metrics import count_legacy_request_auth
 from aweb.certificate_evidence import EvidenceMode
 from aweb.connection_scope import request_memo
 from aweb.deps import get_db
-from aweb.id_chain_auth import authenticate_id_chain, read_id_chain_header
+from awid.identity_observation import IdentityKindObservation
+from aweb.id_chain_auth import (
+    authenticate_id_chain,
+    read_id_chain_header,
+    stored_id_chain,
+)
 from aweb.identity_address import AddressResolution, AddressResolutionState
 from aweb.identity_binding import (
     BindingFallback,
@@ -65,6 +71,13 @@ from aweb.service_errors import (
     CurrentMembershipRefusal,
     IdentityBindingCode,
     IdentityBindingError,
+)
+from aweb.config import require_member_standing
+from aweb.standing_admission import (
+    admit_member_standing,
+    recheck_member_standing,
+    require_bound_row,
+    standing_unavailable,
 )
 from aweb.team_auth import certificate_refusal, project_verified_team_certificate
 from aweb.team_auth_envelope import team_auth_signature_payload
@@ -573,6 +586,8 @@ async def resolve_team_membership(
                 identity_evidence=identity_evidence,
             )
             row = snapshot._require_current_member()
+            # The UPDATE lock may have waited: re-decide standing at its end.
+            await recheck_request_standing(request, tx, agent_id=row["agent_id"])
             update_certificate = _changes_certificate(
                 row, presented_certificate_id, verified_team_did_key
             )
@@ -585,7 +600,13 @@ async def resolve_team_membership(
             )
             if update_certificate:
                 await tx.execute(
-                    "UPDATE {{tables.agents}} SET certificate_id = $2, accepted_team_did_key = $3 WHERE agent_id = $1",
+                    # An ordinary request cannot fill standing evidence; the
+                    # replacement credential needs a live connect.
+                    "UPDATE {{tables.agents}} SET certificate_id = $2, accepted_team_did_key = $3, "
+                    "standing_certificate_sha256 = NULL, standing_issuer = NULL, "
+                    "standing_did_aw = NULL, standing_address = NULL, "
+                    "standing_identity_issuer = NULL, standing_id_chain = NULL, "
+                    "standing_id_chain_result = NULL WHERE agent_id = $1",
                     row["agent_id"],
                     presented_certificate_id,
                     verified_team_did_key,
@@ -660,8 +681,15 @@ async def verify_request_certificate(
     *,
     fresh: bool = False,
     identity_evidence: IdentityEvidencePolicy = IdentityEvidencePolicy.ENFORCE,
+    ordinary_member: bool = False,
 ) -> dict:
     """Verify a request's DIDKey signature and team certificate.
+
+    An ordinary member request (``ordinary_member``) at the standing cutover
+    (config.require_member_standing) is admitted by its standing statement
+    and the member's live-connect row instead of steps 4-5: no team-key
+    read and no registry certificate standing check. Identity evidence keeps
+    its own checks.
 
     Steps 1-5 of the auth pipeline:
     1. Parse Authorization: DIDKey <did:key> <signature>
@@ -741,16 +769,32 @@ async def verify_request_certificate(
     except ValueError:
         raise HTTPException(status_code=401, detail="Invalid DIDKey signature")
 
-    cert_info, team_did_key = await _verify_admitting_certificate(
-        request,
-        db=db,
-        cert_team_id=cert_team_id,
-        cert_header=cert_header,
-        cert_data=cert_data,
-        did_key=did_key,
-    )
+    standing_identity = None
+    if ordinary_member and require_member_standing():
+        cert_info, team_did_key, standing_identity = await _admit_by_standing(
+            request,
+            db=db,
+            cert_team_id=cert_team_id,
+            cert_header=cert_header,
+            did_key=did_key,
+            payload=envelope.payload,
+        )
+    else:
+        cert_info, team_did_key = await _verify_admitting_certificate(
+            request,
+            db=db,
+            cert_team_id=cert_team_id,
+            cert_header=cert_header,
+            cert_data=cert_data,
+            did_key=did_key,
+        )
 
-    if identity_evidence is IdentityEvidencePolicy.PREFER_LIVE:
+    if standing_identity is not None:
+        # The identity evidence verified at this credential's live connect,
+        # covered by the issuer's feed: no live binding or chain read
+        # (docs/awid-sot.md, the commit rule).
+        binding = _reuse_standing_identity(request, did_key, standing_identity)
+    elif identity_evidence is IdentityEvidencePolicy.PREFER_LIVE:
         deadline = (
             asyncio.get_running_loop().time() + _OPTIONAL_IDENTITY_EVIDENCE_SECONDS
         )
@@ -795,6 +839,97 @@ async def verify_request_certificate(
         ),
     )
     return cert_info
+
+
+async def _admit_by_standing(
+    request: Request,
+    *,
+    db,
+    cert_team_id: str,
+    cert_header: str,
+    did_key: str,
+    payload: dict,
+) -> tuple[dict, str]:
+    """Admit the member by its statement, the live-connect row and the feed."""
+    row = await _aweb_db(db).fetch_one(
+        """
+        SELECT accepted_team_did_key, standing_certificate_sha256, standing_issuer,
+               standing_did_aw, standing_address, standing_identity_issuer,
+               standing_id_chain, standing_id_chain_result
+        FROM {{tables.agents}}
+        WHERE team_id = $1 AND did_key = $2 AND deleted_at IS NULL
+        """,
+        cert_team_id,
+        did_key,
+    )
+    feeds = getattr(request.app.state, "standing_feeds", None)
+    if feeds is None:
+        raise standing_unavailable("this server is not following a standing feed")
+    admitted = await admit_member_standing(
+        feeds,
+        payload=payload,
+        cert_header=cert_header,
+        did_key=did_key,
+        row=None if row is None else dict(row),
+    )
+    request.state.member_standing = (feeds, admitted)
+    cert_info = project_verified_team_certificate(admitted.certificate.claims)
+    cert_info["certificate_fingerprint"] = admitted.certificate.fingerprint
+    return cert_info, row["accepted_team_did_key"], _reusable_identity(row, cert_info)
+
+
+def _reusable_identity(row, cert_info: dict) -> dict | None:
+    """The row's live-connect identity evidence, where its issuer covers it.
+
+    Reused only for a local identity or one whose own registry is the team's
+    standing issuer, and only when the certificate claims that identity. An
+    identity committed by another registry keeps its live checks.
+    """
+    result = stored_id_chain(row["standing_id_chain_result"])
+    if result is None:
+        return None
+    did_aw = row["standing_did_aw"] or ""
+    if (cert_info.get("member_did_aw") or "") != did_aw:
+        return None
+    # Any global fact, or a chain a local seat carries, must be committed by
+    # the team's standing issuer (docs/awid-sot.md, the commit rule).
+    has_facts = bool(did_aw or row["standing_address"] or row["standing_id_chain"])
+    if has_facts and row["standing_identity_issuer"] != row["standing_issuer"]:
+        return None
+    return {
+        "did_aw": did_aw,
+        "address": row["standing_address"] or "",
+        "id_chain": stored_id_chain(row["standing_id_chain"]),
+        "id_chain_result": result,
+    }
+
+
+def _reuse_standing_identity(request: Request, did_key: str, evidence: dict):
+    request.state.id_chain = evidence["id_chain"]
+    request.state.id_chain_result = evidence["id_chain_result"]
+    request.state.identity_kind = IdentityKindObservation(
+        did_key, evidence["did_aw"], MappingProxyType(dict(evidence["id_chain_result"]))
+    )
+    return IdentityBinding(
+        did_aw=evidence["did_aw"],
+        address=evidence["address"],
+        fresh_observation=False,
+        did_key=did_key,
+    )
+
+
+async def recheck_request_standing(request: Request | None, db, *, agent_id) -> None:
+    """Re-decide standing for this request after a lock wait.
+
+    The member's row must still bind the exact admitted credential, and the
+    statement must still admit against the applied feed.
+    """
+    admitted = getattr(getattr(request, "state", None), "member_standing", None)
+    if admitted is None:
+        return
+    feeds, receipt = admitted
+    await require_bound_row(db, agent_id=agent_id, admitted=receipt)
+    recheck_member_standing(feeds, receipt)
 
 
 async def _verify_admitting_certificate(
@@ -870,6 +1005,7 @@ async def _verify_admitting_certificate(
             )
         raise certificate_refusal(exc) from None
     cert_info = project_verified_team_certificate(checked.claims)
+    cert_info["certificate_fingerprint"] = checked.fingerprint
     cert_info["registration_decision"] = standing.registration
     cert_info["_standing_registry_client"] = registry_client
     cert_info["_certificate_standing"] = standing
@@ -882,8 +1018,13 @@ async def resolve_team_identity_with_grant_scope(
     *,
     grant_scope: str | None,
     membership_refusal_detail: str | None = None,
+    ordinary_member: bool = True,
 ) -> TeamIdentity:
     """Resolve native certificate/grant authority under a declared grant scope.
+
+    ``ordinary_member=False`` keeps an authority-creating act on its live
+    path: it carries no standing statement even at the standing cutover
+    (docs/team-auth-envelope-v2.md, "Ordinary member standing").
 
     docs/identity.md:770-781: delegation cannot widen the operation's scope.
     Embedding hosts apply their own account fences to this same native result.
@@ -916,7 +1057,9 @@ async def resolve_team_identity_with_grant_scope(
             request, db, required_scope=grant_scope
         )
 
-    cert_info = await verify_request_certificate(request, db)
+    cert_info = await verify_request_certificate(
+        request, db, ordinary_member=ordinary_member
+    )
 
     aweb_db = _aweb_db(db)
     try:
@@ -943,6 +1086,18 @@ async def get_team_identity(request: Request, db=Depends(get_db)) -> TeamIdentit
     closed for grants.
     """
     return await resolve_team_identity_with_grant_scope(request, db, grant_scope=None)
+
+
+async def get_live_team_identity(request: Request, db=Depends(get_db)) -> TeamIdentity:
+    """FastAPI dependency for an act that creates authority.
+
+    Grant mint, app installation and approval, task answers and hook owner
+    acts use their existing request contract and a live check at the
+    standing cutover; they carry no standing statement.
+    """
+    return await resolve_team_identity_with_grant_scope(
+        request, db, grant_scope=None, ordinary_member=False
+    )
 
 
 def team_identity_with_grant_scope(

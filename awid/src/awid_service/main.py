@@ -25,8 +25,10 @@ from .routes.did import router as did_router
 from .routes.dns_addresses import router as dns_addresses_router
 from .routes.dns_namespaces import router as dns_namespaces_router
 from .routes.id_certificates import router as id_certificates_router
+from .routes.revocation_feed import router as revocation_feed_router
 from .routes.teams import router as teams_router
 from .db import AwidDatabaseInfra
+from .standing_feed import load_standing_signer
 
 logger = logging.getLogger(__name__)
 
@@ -255,6 +257,9 @@ def mount_registry(app: FastAPI) -> None:
         for value in os.getenv("AWID_PUBLIC_ORIGINS", "").split(",")
         if value.strip()
     )
+    app.state.standing_signer = load_standing_signer(
+        os.getenv("AWID_STANDING_SIGNING_KEY_FILE"), app.state.awid_public_origins
+    )
 
     app.include_router(did_router)
     app.include_router(dns_namespaces_router)
@@ -263,6 +268,7 @@ def mount_registry(app: FastAPI) -> None:
     app.include_router(teams_router)
     app.include_router(attestation_records_router)
     app.include_router(id_certificates_router)
+    app.include_router(revocation_feed_router)
 
 
 app = create_app()

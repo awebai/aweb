@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 
 from aweb.team_auth_deps import (
     TeamIdentity,
+    get_live_team_identity,
     get_team_identity,
     team_identity_with_grant_scope,
 )
@@ -193,7 +194,7 @@ async def answer_task_route(
     request: Request,
     ref: str,
     db_infra: DatabaseInfra = Depends(get_db_infra),
-    identity: TeamIdentity = Depends(get_team_identity),
+    identity: TeamIdentity = Depends(get_live_team_identity),
 ):
     """Commit a signed task answer with its revision preconditions and mutation events."""
     if not request.headers.get("X-AWEB-Signed-Payload"):

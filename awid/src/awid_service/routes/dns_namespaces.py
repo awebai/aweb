@@ -928,6 +928,9 @@ async def delete_namespace(
 
     # Transactional: lock the row, verify ownership, then delete
     async with db.transaction() as tx:
+        # The certificate guard needs a snapshot taken after the namespace lock
+        # wait, including any registration that committed while we waited.
+        await tx.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         row = await tx.fetch_one(
             """
             SELECT namespace_id, controller_did, parent_domain, parent_controller_key

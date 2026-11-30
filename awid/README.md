@@ -76,6 +76,24 @@ Optional environment:
   timeouts (`statement_timeout`, `lock_timeout`,
   `idle_in_transaction_session_timeout`, `jit`).
 
+### Deploy the standing feed
+
+Set `AWID_STANDING_SIGNING_KEY_FILE` to the path of a mounted Ed25519 seed PEM
+readable by the AWID process. The file uses the aw seed format, with a 32-byte
+seed and the `ED25519 PRIVATE KEY` PEM label. Reuse the same file contents
+across restarts and replicas of the same registry. AWID loads the key at
+process startup.
+
+Set `AWID_PUBLIC_ORIGINS` to a single canonical HTTPS origin for that registry,
+for example `https://registry.example`. Use just the origin, with a lowercase
+host, no path or trailing slash, and no explicit default port. Use that same
+origin for controller writes and public feed reads when standing is enabled.
+
+After startup, verify that `GET /v1/registry/signing-key` returns the expected
+public `did:key` and that `GET /v1/revocation-feed?after=0` returns a signed
+range naming that origin. Without a configured signing key, both reads return
+503. See [the feed contract](../docs/awid-sot.md#registry-revocation-feed).
+
 ### Private teams and public certificate status
 
 Private team metadata remains permission-gated. Anyone who knows a certificate
