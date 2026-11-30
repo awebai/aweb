@@ -350,10 +350,16 @@ func LoadActiveEncryptionKey(root string) (EncryptionKey, error) {
 	}
 	record := state.ActiveRecord()
 	if record == nil {
-		return EncryptionKey{}, fmt.Errorf("the encryption state of %s has no active key", filepath.ToSlash(root))
+		return EncryptionKey{}, fmt.Errorf("the encryption state of %s: %w", filepath.ToSlash(root), ErrNoActiveEncryptionKey)
 	}
 	return loadKey(root, record)
 }
+
+// ErrNoActiveEncryptionKey is a valid keyring that names no active key, aw's
+// "no active encryption key in state": reads go without decryption, and
+// setup creates the key (cli/go/cmd/aw/mail.go:640-645,
+// id_encryption_key.go:239-276).
+var ErrNoActiveEncryptionKey = errors.New("has no active key")
 
 // LoadEncryptionKey reads the key with exactly keyID, active or archived, as a
 // wrap names it.
@@ -418,6 +424,12 @@ func loadAssertion(root string, record *awconfig.EncryptionKeyRecord) (*awid.Enc
 		return nil, fmt.Errorf("parse the assertion of key %s: %w", record.KeyID, err)
 	}
 	return &assertion, nil
+}
+
+// EncryptionKeyFiles are the absolute paths of key keyID's private key and
+// assertion in the home, as aw files them.
+func EncryptionKeyFiles(root, keyID string) (privateKey, assertion string) {
+	return filepath.Join(root, keyFilePath(keyID)), filepath.Join(root, assertionFilePath(keyID))
 }
 
 // keyFilePath and assertionFilePath are aw's paths for a key ID, relative to an
