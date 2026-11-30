@@ -102,6 +102,8 @@ async def stalled_address_read(env):
         timeout_seconds=1,
         transport=httpx.ASGITransport(app=env.registry_app),
         service_token=original.service_token,
+        # Namespace authority as the fixture's own client answers it.
+        domain_verifier=env.registry.namespace_authority,
     )
     try:
         # Only the locked address exercise uses the short deadline. Healthy
