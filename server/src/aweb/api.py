@@ -27,7 +27,6 @@ from .certificate_error_transport import install_certificate_error_handlers
 from .team_control_error_transport import install_team_control_error_handlers
 from .config import get_public_origin, get_settings
 from .connection_scope import ConnectionScopeMiddleware
-from .coordination.routes.repos import router as repos_router
 from .coordination.routes.tasks import router as tasks_router
 from .coordination.routes.workspaces import router as workspaces_router
 from .db import DatabaseInfrastructure
@@ -55,11 +54,9 @@ from .routes.federation import router as federation_router
 from .routes.hook_bindings import router as hook_bindings_router
 from .routes.identity_grants import router as identity_grants_router
 from .routes.messages import router as messages_router
-from .routes.reservations import router as reservations_router
 from .routes.room import router as room_router
 from .routes.service_registration import router as service_registration_router
 from .routes.session_leases import router as session_leases_router
-from .routes.status import router as status_router
 from .routing_utils import move_mount_before_spa_fallback
 from .error_responses import install_service_error_handlers
 
@@ -586,13 +583,10 @@ def create_app(
     app.include_router(messaging_router)
     app.include_router(messages_router)
     app.include_router(room_router)
-    app.include_router(reservations_router)
     app.include_router(session_leases_router)
     app.include_router(service_registration_router)
-    app.include_router(status_router)
     app.include_router(tasks_router)
     app.include_router(workspaces_router)
-    app.include_router(repos_router)
 
     if not host_runs_outbox_recovery:
         app.add_middleware(OutboxRecoveryStarter)

@@ -31,9 +31,6 @@ from aweb.mcp.registration import (
     identity,
     mail,
     room,
-    tasks,
-    work,
-    workspace,
 )
 from aweb.mcp.registration.dependencies import ToolDependencies
 from aweb.mcp.signing import (
@@ -179,9 +176,6 @@ def register_tools(
     mail.register_tools(mcp, dependencies)
     agents.register_tools(mcp, dependencies)
     chat.register_tools(mcp, dependencies)
-    tasks.register_tools(mcp, dependencies)
-    work.register_tools(mcp, dependencies)
-    workspace.register_tools(mcp, dependencies)
     contacts.register_tools(mcp, dependencies)
 
 

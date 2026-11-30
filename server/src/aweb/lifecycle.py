@@ -2,7 +2,7 @@
 
 This module intentionally owns only OSS coordination lifecycle cleanup:
 workspace lifecycle state, agent lifecycle row state when explicitly requested,
-task claim and reservation release, chat participant cleanup, task/team unclaim
+task claim release, chat participant cleanup, task/team unclaim
 events, and presence cleanup. Registry/address operations, custody material
 outside the aweb.agents row, API keys, and audit records belong to callers.
 """
@@ -168,7 +168,6 @@ class LifecycleCascadeResult:
     planned_mutations: tuple[str, ...] = ()
     completed_mutations: tuple[str, ...] = ()
     task_unclaim_count: int = 0
-    reservation_release_count: int = 0
     chat_participant_cleanup_count: int = 0
     chat_waiting_cleanup_status: PresenceCleanupStatus = "not_run"
     chat_waiting_session_clear_count: int = 0
@@ -200,7 +199,6 @@ def _planned_mutations(request: LifecycleCascadeRequest) -> tuple[str, ...]:
     mutations = [
         "workspace.soft_delete",
         "task_claims.release",
-        "reservations.release",
         "chat_participants.remove",
         "session_admission_leases.release",
         "grant_liveness.clear",
@@ -224,7 +222,6 @@ def _error_result(
     *,
     workspace_changes: tuple[WorkspaceLifecycleChange, ...] = (),
     task_unclaim_count: int = 0,
-    reservation_release_count: int = 0,
     chat_participant_cleanup_count: int = 0,
     presence_cleanup_status: PresenceCleanupStatus = "not_run",
 ) -> LifecycleCascadeResult:
@@ -235,7 +232,6 @@ def _error_result(
         workspace_changes=workspace_changes,
         planned_mutations=_planned_mutations(request),
         task_unclaim_count=task_unclaim_count,
-        reservation_release_count=reservation_release_count,
         chat_participant_cleanup_count=chat_participant_cleanup_count,
         presence_cleanup_status=presence_cleanup_status,
         errors=tuple(errors),
@@ -734,22 +730,6 @@ def _target_agent_ids(
     return agent_ids
 
 
-async def _plan_reservation_count(db, agent_ids: list[UUID], team_id: str) -> int:
-    if not agent_ids:
-        return 0
-    count = await db.fetch_value(
-        """
-        SELECT COUNT(*)
-        FROM {{tables.reservations}}
-        WHERE holder_agent_id = ANY($1::uuid[])
-          AND team_id = $2
-        """,
-        agent_ids,
-        team_id,
-    )
-    return int(count or 0)
-
-
 async def _plan_chat_participant_count(db, agent_ids: list[UUID], team_id: str) -> int:
     if not agent_ids:
         return 0
@@ -766,22 +746,6 @@ async def _plan_chat_participant_count(db, agent_ids: list[UUID], team_id: str) 
         team_id,
     )
     return int(count or 0)
-
-
-async def _release_reservations(db, agent_ids: list[UUID], team_id: str) -> int:
-    if not agent_ids:
-        return 0
-    rows = await db.fetch_all(
-        """
-        DELETE FROM {{tables.reservations}}
-        WHERE holder_agent_id = ANY($1::uuid[])
-          AND team_id = $2
-        RETURNING resource_key
-        """,
-        agent_ids,
-        team_id,
-    )
-    return len(rows)
 
 
 async def _cleanup_chat_participants(
@@ -926,7 +890,6 @@ async def plan_lifecycle_cascade(
         )
     )
     claim_count = await _plan_claim_count(db, claim_ids)
-    reservation_count = await _plan_reservation_count(db, agent_ids, targets.team_id)
     chat_participant_count = await _plan_chat_participant_count(
         db, agent_ids, targets.team_id
     )
@@ -937,7 +900,6 @@ async def plan_lifecycle_cascade(
             precondition_errors,
             workspace_changes=workspace_changes,
             task_unclaim_count=claim_count,
-            reservation_release_count=reservation_count,
             chat_participant_cleanup_count=chat_participant_count,
             presence_cleanup_status="planned",
         )
@@ -949,7 +911,6 @@ async def plan_lifecycle_cascade(
         workspace_changes=workspace_changes,
         planned_mutations=_planned_mutations(request),
         task_unclaim_count=claim_count,
-        reservation_release_count=reservation_count,
         chat_participant_cleanup_count=chat_participant_count,
         chat_waiting_cleanup_status="planned" if chat_participant_count else "not_run",
         presence_cleanup_status="planned" if workspace_ids else "not_run",
@@ -1661,7 +1622,6 @@ async def apply_lifecycle_cascade(
     operation_id = uuid4()
     event_intents: list[LifecycleEventIntent] = []
     task_unclaim_count = 0
-    reservation_release_count = 0
     chat_participants: tuple[tuple[str, str], ...] = ()
     chat_participant_cleanup_count = 0
     chat_waiting_session_clear_count = 0
@@ -1690,9 +1650,6 @@ async def apply_lifecycle_cascade(
                     precondition_errors,
                     workspace_changes=workspace_changes,
                     task_unclaim_count=await _plan_claim_count(tx, workspace_ids),
-                    reservation_release_count=await _plan_reservation_count(
-                        tx, agent_ids, targets.team_id
-                    ),
                     chat_participant_cleanup_count=await _plan_chat_participant_count(
                         tx, agent_ids, targets.team_id
                     ),
@@ -1711,9 +1668,6 @@ async def apply_lifecycle_cascade(
             task_unclaim_count += removed_cleanup.claim_count
             event_intents.extend(removed_cleanup.events)
 
-            reservation_release_count = await _release_reservations(
-                tx, agent_ids, targets.team_id
-            )
             (
                 chat_participants,
                 chat_waiting_session_clear_count,
@@ -1798,8 +1752,6 @@ async def apply_lifecycle_cascade(
         )
     if disposition_count:
         completed_mutations.append(f"agent.{disposition.value}")
-    if reservation_release_count:
-        completed_mutations.append("reservations.release")
     if chat_participant_cleanup_count:
         completed_mutations.append("chat_participants.remove")
     if chat_waiting_session_clear_count:
@@ -1816,7 +1768,6 @@ async def apply_lifecycle_cascade(
         planned_mutations=_planned_mutations(request),
         completed_mutations=tuple(completed_mutations),
         task_unclaim_count=task_unclaim_count,
-        reservation_release_count=reservation_release_count,
         chat_participant_cleanup_count=chat_participant_cleanup_count,
         chat_waiting_session_clear_count=chat_waiting_session_clear_count,
         event_intents=tuple(event_intents),

@@ -20,17 +20,11 @@ from .events import (
     Event,
     MessageAcknowledgedEvent,
     MessageDeliveredEvent,
-    ReservationAcquiredEvent,
-    ReservationReleasedEvent,
-    ReservationRenewedEvent,
     TaskClaimedEvent,
     TaskCreatedEvent,
     TaskStatusChangedEvent,
     TaskUnclaimedEvent,
     TeamEvent,
-    TeamReservationAcquiredEvent,
-    TeamReservationReleasedEvent,
-    TeamReservationRenewedEvent,
     TeamTaskAssigneeChangedEvent,
     TeamTaskClaimedEvent,
     TeamTaskCreatedEvent,
@@ -511,12 +505,6 @@ async def _enrich(
         else:
             event.alias = await _alias_for(redis, event.workspace_id)
 
-    elif isinstance(
-        event,
-        (ReservationAcquiredEvent, ReservationReleasedEvent, ReservationRenewedEvent),
-    ):
-        event.alias = await _alias_for(redis, event.workspace_id)
-
 
 def _workspace_mail_sent(ctx: dict) -> Event | None:
     encrypted = _event_is_encrypted(ctx)
@@ -578,29 +566,6 @@ def _workspace_task_unclaimed(ctx: dict) -> Event | None:
     )
 
 
-def _workspace_reservation_acquired(ctx: dict) -> Event | None:
-    return ReservationAcquiredEvent(
-        workspace_id=ctx.get("holder_workspace_id", ""),
-        paths=[ctx["resource_key"]] if ctx.get("resource_key") else [],
-        ttl_seconds=ctx.get("ttl_seconds", 0),
-    )
-
-
-def _workspace_reservation_released(ctx: dict) -> Event | None:
-    return ReservationReleasedEvent(
-        workspace_id=ctx.get("holder_workspace_id", ""),
-        paths=[ctx["resource_key"]] if ctx.get("resource_key") else [],
-    )
-
-
-def _workspace_reservation_renewed(ctx: dict) -> Event | None:
-    return ReservationRenewedEvent(
-        workspace_id=ctx.get("holder_workspace_id", ""),
-        paths=[ctx["resource_key"]] if ctx.get("resource_key") else [],
-        ttl_seconds=ctx.get("ttl_seconds", 0),
-    )
-
-
 _WORKSPACE_BUILDERS: dict[str, Callable[[dict], Event | None]] = {
     MutationEventType.MAIL_SENT: _workspace_mail_sent,
     MutationEventType.MAIL_ACKNOWLEDGED: _workspace_mail_acknowledged,
@@ -608,9 +573,6 @@ _WORKSPACE_BUILDERS: dict[str, Callable[[dict], Event | None]] = {
     MutationEventType.TASK_CREATED: _workspace_task_created,
     MutationEventType.TASK_CLAIMED: _workspace_task_claimed,
     MutationEventType.TASK_UNCLAIMED: _workspace_task_unclaimed,
-    MutationEventType.RESERVATION_ACQUIRED: _workspace_reservation_acquired,
-    MutationEventType.RESERVATION_RELEASED: _workspace_reservation_released,
-    MutationEventType.RESERVATION_RENEWED: _workspace_reservation_renewed,
 }
 
 
@@ -622,14 +584,6 @@ def _translate(event_type: str, ctx: dict) -> Event | None:
 
 def _team_id_from_context(ctx: dict) -> str:
     return str(ctx.get("team_id", "")).strip()
-
-
-def _paths_from_context(ctx: dict) -> list[str]:
-    paths = ctx.get("paths")
-    if isinstance(paths, list):
-        return [str(path).strip() for path in paths if str(path).strip()]
-    resource_key = str(ctx.get("resource_key", "")).strip()
-    return [resource_key] if resource_key else []
 
 
 def _team_task_created(ctx: dict) -> TeamEvent | None:
@@ -699,48 +653,12 @@ def _team_task_unclaimed(ctx: dict) -> TeamEvent | None:
     )
 
 
-def _team_reservation_acquired(ctx: dict) -> TeamEvent | None:
-    team_id = _team_id_from_context(ctx)
-    if not team_id:
-        return None
-    return TeamReservationAcquiredEvent(
-        team_id=team_id,
-        alias=str(ctx.get("alias", "") or ctx.get("holder_alias", "")).strip(),
-        paths=_paths_from_context(ctx),
-    )
-
-
-def _team_reservation_released(ctx: dict) -> TeamEvent | None:
-    team_id = _team_id_from_context(ctx)
-    if not team_id:
-        return None
-    return TeamReservationReleasedEvent(
-        team_id=team_id,
-        alias=str(ctx.get("alias", "") or ctx.get("holder_alias", "")).strip(),
-        paths=_paths_from_context(ctx),
-    )
-
-
-def _team_reservation_renewed(ctx: dict) -> TeamEvent | None:
-    team_id = _team_id_from_context(ctx)
-    if not team_id:
-        return None
-    return TeamReservationRenewedEvent(
-        team_id=team_id,
-        alias=str(ctx.get("alias", "") or ctx.get("holder_alias", "")).strip(),
-        paths=_paths_from_context(ctx),
-    )
-
-
 _TEAM_BUILDERS: dict[str, Callable[[dict], TeamEvent | None]] = {
     MutationEventType.TASK_CREATED: _team_task_created,
     MutationEventType.TASK_STATUS_CHANGED: _team_task_status_changed,
     MutationEventType.TASK_ASSIGNEE_CHANGED: _team_task_assignee_changed,
     MutationEventType.TASK_CLAIMED: _team_task_claimed,
     MutationEventType.TASK_UNCLAIMED: _team_task_unclaimed,
-    MutationEventType.RESERVATION_ACQUIRED: _team_reservation_acquired,
-    MutationEventType.RESERVATION_RELEASED: _team_reservation_released,
-    MutationEventType.RESERVATION_RENEWED: _team_reservation_renewed,
 }
 
 

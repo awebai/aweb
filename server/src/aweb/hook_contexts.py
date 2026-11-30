@@ -33,41 +33,6 @@ class CoordinationContext:
 
 
 @dataclass(frozen=True, kw_only=True)
-class ReservationAcquiredContext(CoordinationContext):
-    """Producer projection for reservation.acquired."""
-
-    event_type: ClassVar[MutationEventType] = MutationEventType.RESERVATION_ACQUIRED
-    team_id: str | None | AbsentContextField = AbsentContextField.ABSENT
-    holder_agent_id: str | None | AbsentContextField = AbsentContextField.ABSENT
-    alias: str | None | AbsentContextField = AbsentContextField.ABSENT
-    resource_key: str | None | AbsentContextField = AbsentContextField.ABSENT
-    ttl_seconds: int | AbsentContextField = AbsentContextField.ABSENT
-
-
-@dataclass(frozen=True, kw_only=True)
-class ReservationReleasedContext(CoordinationContext):
-    """Producer projection for reservation.released."""
-
-    event_type: ClassVar[MutationEventType] = MutationEventType.RESERVATION_RELEASED
-    team_id: str | None | AbsentContextField = AbsentContextField.ABSENT
-    holder_agent_id: str | None | AbsentContextField = AbsentContextField.ABSENT
-    alias: str | None | AbsentContextField = AbsentContextField.ABSENT
-    resource_key: str | None | AbsentContextField = AbsentContextField.ABSENT
-
-
-@dataclass(frozen=True, kw_only=True)
-class ReservationRenewedContext(CoordinationContext):
-    """Producer projection for reservation.renewed."""
-
-    event_type: ClassVar[MutationEventType] = MutationEventType.RESERVATION_RENEWED
-    team_id: str | None | AbsentContextField = AbsentContextField.ABSENT
-    holder_agent_id: str | None | AbsentContextField = AbsentContextField.ABSENT
-    alias: str | None | AbsentContextField = AbsentContextField.ABSENT
-    resource_key: str | None | AbsentContextField = AbsentContextField.ABSENT
-    ttl_seconds: int | AbsentContextField = AbsentContextField.ABSENT
-
-
-@dataclass(frozen=True, kw_only=True)
 class TaskCreatedContext(CoordinationContext):
     """Producer projection for task.created."""
 

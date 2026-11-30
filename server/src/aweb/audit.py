@@ -23,7 +23,6 @@ AuthMode = Literal[
 AuditOutcome = Literal["success", "denied"]
 _ACTIONS = {
     "delete_repo": "repos.delete",
-    "revoke_reservations": "reservations.revoke",
     "install_app_route": "apps.install",
     "approve_installation_request_route": "apps.requests.approve",
     "decline_installation_request_route": "apps.requests.decline",

@@ -255,34 +255,6 @@ def agent_event_allowed(identity: TeamIdentity, event: dict[str, Any]) -> bool:
     return grant_has_scope(identity, "coord.read")
 
 
-_STATUS_CATEGORY_SCOPE = {
-    "message": "mail.read",
-    "chat": "chat.read",
-    "reservation": "coord.read",
-    "task": "coord.read",
-}
-
-
-def allowed_status_categories(identity: TeamIdentity) -> set[str] | None:
-    if identity.grant is None:
-        return None
-    scopes = set(identity.grant.scopes or ())
-    return {
-        category
-        for category, scope in _STATUS_CATEGORY_SCOPE.items()
-        if scope in scopes
-    }
-
-
-def status_event_allowed(identity: TeamIdentity, event: dict[str, Any]) -> bool:
-    if identity.grant is None:
-        return True
-    event_type = str(event.get("type") or "")
-    category = event_type.split(".", 1)[0]
-    allowed = allowed_status_categories(identity) or set()
-    return category in allowed
-
-
 class NeverGrantStreamGuard:
     """Revalidate certificate and never-grant streams on the shared 30s cadence."""
 
