@@ -99,7 +99,8 @@ def mail_content_for_storage(
     """Keep canonical plaintext storage without narrowing accepted metadata.
 
     docs/aw-hooks-sot.md:92 retains received metadata in callbacks and signed
-    bytes; migration003 defines the two persisted content shapes.
+    bytes; the messages table's constraints define the two persisted content
+    shapes.
     """
     if payload.content_mode == ContentMode.ENCRYPTED:
         if payload.encrypted_envelope is None:

@@ -280,11 +280,10 @@ Read APIs must not require authenticated caller identity for public directory ve
 
 ## Schema and migration rules
 
-The current tables were introduced by
-`awid/src/awid_service/migrations/007_a2a_publications.sql`. That migration and
-every already-applied migration are immutable. Any later storage change must be
-a new ordered migration after the current latest file. Never edit
-`001_registry.sql` or fold A2A DDL back into an applied file.
+The current tables are created by
+`awid/src/awid_service/migrations/001_registry.sql`. Every applied migration is
+immutable. Any later storage change must be a new ordered migration after the
+current latest file.
 
 ## Operational Observability
 
