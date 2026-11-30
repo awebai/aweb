@@ -514,7 +514,6 @@ class Lane:
                 actor["server"],
                 "--name",
                 name,
-                "--do-not-touch-agents-md",
             )
             self.command(
                 name,
@@ -543,7 +542,6 @@ class Lane:
                 "http://server:8000",
                 "--name",
                 name,
-                "--do-not-touch-agents-md",
             )
             self.actors[name]["address"] = ""
         for name in self.actors:

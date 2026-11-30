@@ -219,10 +219,8 @@ falling back to generic workspace deletion. `aw workspace connect --service
 root for previously accepted local identities, and hosted external local
 `accept-invite` auto-connects that root when the invite names a service.
 
-`aw instructions show` and `aw id team members` also honor the selected
-identity home. Instructions use its authenticated service client; grant reads
-remain subject to the service's `coord.read` check. Native identities continue
-to read team certificates from AWID. Grant homes instead read their bound
+`aw id team members` also honors the selected identity home. Native identities
+continue to read team certificates from AWID. Grant homes instead read their bound
 team's existing service roster, available to any valid grant. This output is
 marked `source: service-roster` with a limitations note: agents only (no humans),
 with no certificate IDs or issued/revoked metadata. Grant roster reads reject

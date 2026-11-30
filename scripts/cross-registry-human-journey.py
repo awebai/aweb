@@ -1023,7 +1023,6 @@ def deployment_root_attribution(human):
             "http://aweb-a:8000",
             "--name",
             root_name,
-            "--do-not-touch-agents-md",
             "--json",
         ]
     )
@@ -1043,7 +1042,6 @@ def deployment_root_attribution(human):
                 created["team_id"],
                 "--name",
                 name,
-                "--do-not-touch-agents-md",
                 "--json",
             ],
             cwd=name,

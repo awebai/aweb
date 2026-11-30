@@ -118,7 +118,6 @@ def provision():
             "http://front:8000",
             "--name",
             actor,
-            "--do-not-touch-agents-md",
         )
         cli(
             actor,

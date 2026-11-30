@@ -108,7 +108,7 @@ func TestHostedSiblingCreateBinary(t *testing.T) {
 				defer server.Close()
 				writeMessagingPrincipalForTest(t, principalRoot, server.URL+prefix+"/api", "alice", awid.ComputeDIDKey(pub), key)
 				if shadow {
-					writeTestConfig(t, cwd, "http://127.0.0.1:1")
+					writeDefaultWorkspaceBindingForTest(t, cwd, "http://127.0.0.1:1")
 				}
 				beforePrincipal := fileDigestsForTest(t, principalRoot)
 				beforeCWD := fileDigestsForTest(t, cwd)
@@ -312,8 +312,6 @@ func TestHostedSiblingInviteAcceptsIntoFreshExternalHome(t *testing.T) {
 				t.Error("connect used source identity")
 			}
 			json.NewEncoder(w).Encode(map[string]any{"team_id": teamID, "alias": "bob", "agent_id": "agent-bob", "workspace_id": "workspace-bob", "repo_id": "", "team_did_key": awid.ComputeDIDKey(teamPub)})
-		case "/api/v1/instructions/active":
-			json.NewEncoder(w).Encode(map[string]any{"team_instructions_id": "instructions-1", "version": 1, "document": map[string]any{"body_md": "Fixture instructions."}})
 		case "/api/v1/agents/me/encryption-key":
 			writePublishEncryptionKeyResponseForTest(t, w, "agent-bob", teamID, "bob")
 		case "/api/v1/discovery":

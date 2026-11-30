@@ -13,12 +13,11 @@ import (
 // Setup is separate from admission: a failed installer must never cause another
 // redemption of a single-use invite or imply rollback of installed membership.
 type joinHarnessResult struct {
-	Harness      string            `json:"harness"`
-	Status       string            `json:"status"`
-	Docs         *injectDocsResult `json:"docs,omitempty"`
-	Delivery     string            `json:"delivery,omitempty"`
-	StartCommand string            `json:"start_command,omitempty"`
-	RetryCommand string            `json:"retry_command,omitempty"`
+	Harness      string `json:"harness"`
+	Status       string `json:"status"`
+	Delivery     string `json:"delivery,omitempty"`
+	StartCommand string `json:"start_command,omitempty"`
+	RetryCommand string `json:"retry_command,omitempty"`
 }
 
 func validateTeamJoinArgs(cmd *cobra.Command, args []string) error {
@@ -84,11 +83,6 @@ func setupJoinHarness(workingDir string, home awconfig.IdentityHome, harness str
 	}
 	if _, _, err := resolveClientSelectionAtIdentityHome(workingDir, home); err != nil {
 		return result, err
-	}
-	// Join targets this directory, even if it happens to sit inside a larger repo.
-	result.Docs = InjectAgentDocsAtIdentityHome(workingDir, home)
-	if len(result.Docs.Errors) > 0 {
-		return result, fmt.Errorf("team docs: %s", strings.Join(result.Docs.Errors, "; "))
 	}
 	switch harness {
 	case "claude":

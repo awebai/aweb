@@ -29,7 +29,7 @@ func TestOATSRealBareAliasSendReachesAMemberRespawnedWithANewKey(t *testing.T) {
 	spawn := func(dir string) spawned {
 		t.Helper()
 		home := filepath.Join(t.TempDir(), dir)
-		world.requireCommand(t, home, "init", "--join-from", root.Home, "--join-team", world.TeamID, "--name", "worker", "--do-not-touch-agents-md")
+		world.requireCommand(t, home, "init", "--join-from", root.Home, "--join-team", world.TeamID, "--name", "worker")
 		var status identityStatusOutput
 		out := world.requireCommand(t, home, "id", "status", "--team", world.TeamID)
 		if err := json.Unmarshal([]byte(out), &status); err != nil {

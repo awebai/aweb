@@ -43,12 +43,12 @@ func TestReservedAppIDsArtifactMatchesLiveCobraReservedNames(t *testing.T) {
 	}
 }
 
-// Released aw binaries still carry `aw agent`, `aw blueprint`, `aw role-name`,
-// `aw roles` and `aw run`, so an app with one of those ids would collide with
-// that command for their users.
+// Released aw binaries still carry `aw agent`, `aw blueprint`, `aw instructions`,
+// `aw role-name`, `aw roles` and `aw run`, so an app with one of those ids would
+// collide with that command for their users.
 func TestReservedAppIDsKeepTheCommandNamesOfReleasedAw(t *testing.T) {
 	reserved := reservedRootCommandNames()
-	for _, name := range []string{"agent", "blueprint", "role-name", "roles", "run"} {
+	for _, name := range []string{"agent", "blueprint", "instructions", "role-name", "roles", "run"} {
 		if !reserved[name] {
 			t.Errorf("app id %q is not reserved", name)
 		}

@@ -150,7 +150,7 @@ func TestLockCommandsUseExternalIdentityHome(t *testing.T) {
 						}
 					}
 					if cwdKind == "shadow" {
-						writeTestConfig(t, instance, fallback.URL)
+						writeDefaultWorkspaceBindingForTest(t, instance, fallback.URL)
 					}
 					before, shadowBefore := fileDigestsForTest(t, home), fileDigestsForTest(t, instance)
 					run := func(args ...string) (string, error) {

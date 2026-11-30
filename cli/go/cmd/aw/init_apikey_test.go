@@ -215,7 +215,7 @@ func TestInitAPIKeyAliasCreatesLocalSelfCustodialCLIWorkspace(t *testing.T) {
 			if keyKind != creationKeyKindUnspecified {
 				bin := filepath.Join(t.TempDir(), "aw")
 				buildAwBinary(t, context.Background(), bin)
-				command := exec.Command(bin, "init", "--name", "requested-alias", "--json", "--do-not-touch-agents-md")
+				command := exec.Command(bin, "init", "--name", "requested-alias", "--json")
 				command.Dir = tmp
 				command.Env = append(testCommandEnv(t.TempDir()), "AWEB_URL="+externalLikeTestURL(t, server.URL), "AWEB_API_KEY="+apiKey, "AWID_REGISTRY_URL="+server.URL)
 				var stderr bytes.Buffer
@@ -454,7 +454,7 @@ func TestInitAPIKeyGlobalNameCreatesSelfCustodialGlobalCLIIdentity(t *testing.T)
 	tmp := t.TempDir()
 	bin := filepath.Join(t.TempDir(), "aw")
 	buildAwBinary(t, t.Context(), bin)
-	command := exec.CommandContext(t.Context(), bin, "init", "--global", "--name", "alice", "--do-not-touch-agents-md", "--json", "--human-name", "Alice", "--agent-type", "codex")
+	command := exec.CommandContext(t.Context(), bin, "init", "--global", "--name", "alice", "--json", "--human-name", "Alice", "--agent-type", "codex")
 	command.Dir = tmp
 	command.Env = append(testCommandEnv(t.TempDir()), "AWEB_URL="+externalLikeTestURL(t, server.URL), "AWEB_API_KEY="+apiKey, "AWID_REGISTRY_URL="+server.URL)
 	var stderr bytes.Buffer

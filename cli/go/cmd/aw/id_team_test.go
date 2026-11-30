@@ -1572,15 +1572,6 @@ func TestTeamInviteJoinConnectsWorkspaceByDefault(t *testing.T) {
 				"repo_id":      "",
 				"team_did_key": "did:key:z6MkiTeam",
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/instructions/active":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"team_instructions_id":        "instructions-1",
-				"active_team_instructions_id": "instructions-1",
-				"version":                     1,
-				"document": map[string]any{
-					"body_md": "Use aw mail inbox and aw chat pending.",
-				},
-			})
 		case r.Method == http.MethodPut && r.URL.Path == "/v1/agents/me/encryption-key":
 			writePublishEncryptionKeyResponseForTest(t, w, "agent-bob", "backend:acme.com", "bob")
 		default:
@@ -1957,15 +1948,6 @@ func TestTeamInviteHostedUsesCloudAuthorityWithoutLocalTeamKey(t *testing.T) {
 				"workspace_id": "workspace-bob",
 				"repo_id":      "",
 				"team_did_key": "did:key:z6MkiTeam",
-			})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/instructions/active":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"team_instructions_id":        "instructions-1",
-				"active_team_instructions_id": "instructions-1",
-				"version":                     1,
-				"document": map[string]any{
-					"body_md": "Use aw mail inbox and aw chat pending.",
-				},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/discovery":
 			_ = json.NewEncoder(w).Encode(map[string]any{

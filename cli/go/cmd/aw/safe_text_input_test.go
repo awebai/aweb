@@ -22,7 +22,6 @@ func TestInlineLongTextFlagHelpWarnsAboutShellExpansion(t *testing.T) {
 		{name: "mail reply body", cmd: mailReplyCmd, flag: "body", safeFlag: "--body-file"},
 		{name: "exact-session chat body", cmd: chatSendCmd, flag: "body", safeFlag: "--body-file"},
 		{name: "task comment body", cmd: taskCommentAddCmd, flag: "body", safeFlag: "--body-file"},
-		{name: "instructions body", cmd: instructionsSetCmd, flag: "body", safeFlag: "--body-file"},
 		{name: "signed request body", cmd: idRequestCmd, flag: "body", safeFlag: "--body-file"},
 		{name: "task close reason", cmd: taskCloseCmd, flag: "reason", safeFlag: "--reason-file"},
 		{name: "task create description", cmd: taskCreateCmd, flag: "description", safeFlag: "--description-file"},

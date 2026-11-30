@@ -28,9 +28,6 @@ team-architecture flows:
 - create a hosted aweb.ai account when this directory is still clean
 - use --byod to create an identity under a domain you control
 
-By default, init creates or updates the clearly marked aweb section in
-AGENTS.md or CLAUDE.md. Use --do-not-touch-agents-md to skip that file update.
-
 A supplied AWEB_API_KEY, including a workspace key returned by CLI signup,
 joins the team selected by the service. An aw team invite can also join it.
 Creating a new account/team in a fresh directory creates a separate team.
@@ -50,36 +47,34 @@ creator workspace.`,
 }
 
 var (
-	initURL                string
-	initAwebURL            string
-	initAWIDRegistry       string
-	initBYOD               bool
-	initUsername           string
-	initDomain             string
-	initAlias              string
-	initName               string
-	initInjectDocs         bool
-	initSetupHooks         bool
-	initRemoveNotifyHook   bool
-	initSetupChannel       bool
-	initDoNotTouchAgentsMD bool
-	initHumanName          string
-	initAgentType          string
-	initWriteContext       bool
-	initPrintExports       bool
-	initGlobal             bool
-	initInboundMode        string
-	initJoinFrom           string
-	initInvite             string
-	initParent             string
-	initJoinTeam           string
-	initAdmissionTeamID    string
-	initWorkspaceTeam      bool
-	initWorkspaceKey       string
-	initExpectedAccountID  string
-	initNewAccount         bool
-	initNewTeam            bool
-	initTeam               string
+	initURL               string
+	initAwebURL           string
+	initAWIDRegistry      string
+	initBYOD              bool
+	initUsername          string
+	initDomain            string
+	initAlias             string
+	initName              string
+	initSetupHooks        bool
+	initRemoveNotifyHook  bool
+	initSetupChannel      bool
+	initHumanName         string
+	initAgentType         string
+	initWriteContext      bool
+	initPrintExports      bool
+	initGlobal            bool
+	initInboundMode       string
+	initJoinFrom          string
+	initInvite            string
+	initParent            string
+	initJoinTeam          string
+	initAdmissionTeamID   string
+	initWorkspaceTeam     bool
+	initWorkspaceKey      string
+	initExpectedAccountID string
+	initNewAccount        bool
+	initNewTeam           bool
+	initTeam              string
 )
 
 var (
@@ -129,8 +124,6 @@ func init() {
 	initCmd.Flags().StringVar(&initAlias, "alias", "", "Deprecated alias for --name")
 	markDeprecatedHiddenFlag(initCmd, "alias", "name")
 	initCmd.Flags().StringVar(&initName, "name", "", "Identity/member name (global address name with --global, local routing name otherwise)")
-	initCmd.Flags().BoolVar(&initInjectDocs, "inject-docs", false, "Inject aw coordination instructions into CLAUDE.md and AGENTS.md")
-	initCmd.Flags().BoolVar(&initDoNotTouchAgentsMD, "do-not-touch-agents-md", false, "Do not create or update AGENTS.md or CLAUDE.md during init")
 	initCmd.Flags().BoolVar(&initSetupHooks, "setup-hooks", false, "Enable Claude Code chat-only polling after tool calls (explicit fallback; no mail or idle wake-ups)")
 	initCmd.Flags().BoolVar(&initRemoveNotifyHook, "remove-notify-hook", false, "Remove only the exact aw notify PostToolUse hook from current directory and repository root settings, with backups (standalone local action)")
 	initCmd.Flags().BoolVar(&initSetupChannel, "setup-channel", false, "Set up Claude Code aweb-channel plugin for real-time coordination")
@@ -676,9 +669,6 @@ func runInit(cmd *cobra.Command, args []string) error {
 	if initSetupChannel && initSetupHooks {
 		return fmt.Errorf("--setup-channel and --setup-hooks are mutually exclusive: the channel supersedes the notify hook")
 	}
-	if initInjectDocs && initDoNotTouchAgentsMD {
-		return fmt.Errorf("--inject-docs and --do-not-touch-agents-md are mutually exclusive")
-	}
 	if err := validateInitInboundMode(); err != nil {
 		return err
 	}
@@ -700,9 +690,9 @@ func runInit(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// When only --inject-docs, --setup-hooks, or --setup-channel are requested,
-	// operate on the existing workspace without running the full init flow.
-	if initInjectDocs || initSetupHooks || initSetupChannel {
+	// When only --setup-hooks or --setup-channel is requested, operate on the
+	// existing workspace without running the full init flow.
+	if initSetupHooks || initSetupChannel {
 		needsFullInit, err := initNeedsFullInitForAddonOnly()
 		if err != nil {
 			return err
@@ -817,8 +807,6 @@ func runInit(cmd *cobra.Command, args []string) error {
 			AgentType:          identity.AgentType,
 			Global:             initGlobal,
 			InboundMode:        canonicalInitInboundModeForWire(initInboundMode),
-			InjectAgentDocs:    !initDoNotTouchAgentsMD && !jsonFlag,
-			DoNotTouchAgentsMD: initDoNotTouchAgentsMD,
 			AskPostCreateSetup: askPostCreateSetup,
 			NonInteractive:     !canPrompt,
 		})
@@ -839,9 +827,6 @@ func runInitAddons() error {
 		return err
 	}
 	repoRoot := resolveRepoRoot(wd)
-	if initInjectDocs {
-		printInjectDocsResult(InjectAgentDocs(repoRoot))
-	}
 	if initSetupChannel {
 		channelResult := SetupChannelMCP(repoRoot, initIsTTY())
 		printChannelMCPResult(channelResult)
@@ -1242,17 +1227,6 @@ func canonicalInitInboundModeForWire(flag string) string {
 	return mode
 }
 
-// runDefaultInitDocsInjection writes the default aweb docs and returns what
-// it did, or nil when init does not write them by default.
-func runDefaultInitDocsInjection(workingDir string) *injectDocsResult {
-	if jsonFlag || initDoNotTouchAgentsMD || initInjectDocs {
-		return nil
-	}
-	result := InjectAgentDocs(resolveRepoRoot(workingDir))
-	printInjectDocsResult(result)
-	return result
-}
-
 func printPostInitActions(result *initResult, workingDir string) initSetupDone {
 	var done initSetupDone
 	if !jsonFlag && result.ServerAssignedName && strings.TrimSpace(result.Alias) != "" {
@@ -1267,11 +1241,6 @@ func printPostInitActions(result *initResult, workingDir string) initSetupDone {
 		}
 	}
 	repoRoot := resolveRepoRoot(workingDir)
-	if initInjectDocs {
-		docs := InjectAgentDocs(repoRoot)
-		printInjectDocsResult(docs)
-		done.DocsInjected = docsInjected(docs)
-	}
 	if initSetupChannel {
 		channelResult := SetupChannelMCP(repoRoot, isTTY())
 		printChannelMCPResult(channelResult)
@@ -1295,16 +1264,10 @@ const initGuideURL = "https://aweb.ai/docs/cli-tutorial.md"
 
 // initSetupDone is what init's setup after connecting actually did.
 type initSetupDone struct {
-	DocsInjected bool
 	ChannelSetUp bool
 	// ChannelGuidancePrinted is set when channel setup already printed how to
 	// start Claude Code with the channel and the Pi alternative.
 	ChannelGuidancePrinted bool
-}
-
-// docsInjected reports whether docs injection wrote its instructions.
-func docsInjected(result *injectDocsResult) bool {
-	return result != nil && len(result.Errors) == 0
 }
 
 // channelReady reports whether channel setup installed the Claude Code
@@ -1343,14 +1306,12 @@ func printInitOutcome(out connectOutput, result *initResult, workingDir string, 
 	return outputFailure(outputErr)
 }
 
-// initDefaultSetup injects the default docs and runs the requested post-init
-// actions.
+// initDefaultSetup runs the requested post-init actions.
 func initDefaultSetup(result *initResult, workingDir string) func() (initSetupDone, error) {
 	return func() (initSetupDone, error) {
-		done := initSetupDone{DocsInjected: docsInjected(runDefaultInitDocsInjection(workingDir))}
+		var done initSetupDone
 		if !jsonFlag {
 			post := printPostInitActions(result, workingDir)
-			done.DocsInjected = done.DocsInjected || post.DocsInjected
 			done.ChannelSetUp = post.ChannelSetUp
 			done.ChannelGuidancePrinted = post.ChannelGuidancePrinted
 		}
@@ -1397,9 +1358,6 @@ func initNextStepsAfter(result *initResult, workingDir string, done initSetupDon
 	}
 	if !done.ChannelGuidancePrinted {
 		steps = append(steps, initNextStep{"claude --dangerously-load-development-channels " + claudeChannelSpec, "Start Claude Code with the channel loaded"})
-	}
-	if !done.DocsInjected {
-		steps = append(steps, initNextStep{"aw init --inject-docs", "Add aweb instructions to CLAUDE.md / AGENTS.md"})
 	}
 	return steps
 }
@@ -1484,4 +1442,13 @@ func hostFromBaseURL(raw string) string {
 		return ""
 	}
 	return strings.ToLower(strings.TrimSpace(u.Hostname()))
+}
+
+// resolveRepoRoot is the git worktree root containing workingDir, or
+// workingDir itself outside a git worktree.
+func resolveRepoRoot(workingDir string) string {
+	if root, err := currentGitWorktreeRootFromDir(workingDir); err == nil {
+		return root
+	}
+	return workingDir
 }

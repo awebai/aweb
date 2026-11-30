@@ -51,7 +51,6 @@ func TestInitUsesGuidedOnboardingInTTY(t *testing.T) {
 
 	initURL = "https://app.aweb.ai"
 	initGlobal = false
-	initInjectDocs = false
 	initSetupHooks = false
 	initWriteContext = true
 	initIsTTY = func() bool { return true }
@@ -671,7 +670,7 @@ func TestOATSSpawnJoinFromStoredWorkspaceKeyPreservesCreator(t *testing.T) {
 	target := t.TempDir()
 	bin := filepath.Join(t.TempDir(), "aw")
 	buildAwBinary(t, context.Background(), bin)
-	command := exec.Command(bin, "init", "--join-from="+source, "--join-team="+teamID, "--name=target", "--json", "--do-not-touch-agents-md")
+	command := exec.Command(bin, "init", "--join-from="+source, "--join-team="+teamID, "--name=target", "--json")
 	command.Dir = target
 	command.Env = withoutEnvForTest(testCommandEnv(t.TempDir()), "AWEB_URL", "AWEB_API_KEY")
 	if out, err := command.CombinedOutput(); err != nil {
@@ -701,14 +700,14 @@ func TestInitJoinFromControllerKeySuccessPreservesSourceAndConnectsTarget(t *tes
 	assertInitJoinTarget(t, target, teamID, "target", cert.MemberDIDKey, sourceBefore, source)
 }
 
-// In text, --join-from writes the default aweb docs like every init path,
-// and its next steps say only what is left to do.
-func TestInitJoinFromTextInjectsDocsAndListsWhatIsLeft(t *testing.T) {
+// In text, --join-from leaves the agent docs alone, and its next steps say
+// only what is left to do.
+func TestInitJoinFromTextLeavesAgentDocsAndListsWhatIsLeft(t *testing.T) {
 	target, _, _, _, stdout := runControllerKeyJoinFromForTest(t, false)
-	if _, err := os.Stat(filepath.Join(target, "AGENTS.md")); err != nil {
-		t.Fatalf("--join-from did not write AGENTS.md: %v\n%s", err, stdout)
+	if _, err := os.Stat(filepath.Join(target, "AGENTS.md")); !os.IsNotExist(err) {
+		t.Fatalf("--join-from wrote AGENTS.md: %v\n%s", err, stdout)
 	}
-	if strings.Contains(stdout, "aw init --inject-docs") || !strings.Contains(stdout, "aw mail send --to <teammate>") {
+	if !strings.Contains(stdout, "aw mail send --to <teammate>") {
 		t.Fatalf("next steps do not fit what --join-from did:\n%s", stdout)
 	}
 }
@@ -769,13 +768,6 @@ func runControllerKeyJoinFromForTest(t *testing.T, asJSON bool, interruptBeforeC
 			_ = json.NewEncoder(w).Encode(map[string]any{"team_id": teamID, "alias": "target", "agent_id": "agent-target", "workspace_id": "workspace-target", "team_did_key": teamDID})
 		case strings.HasSuffix(r.URL.Path, "/encryption-key") && (r.Method == http.MethodPost || r.Method == http.MethodPut):
 			writePublishEncryptionKeyResponseForTest(t, w, "agent-target", teamID, "target")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/instructions/active":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"team_instructions_id":        "instructions-1",
-				"active_team_instructions_id": "instructions-1",
-				"version":                     1,
-				"document":                    map[string]any{"body_md": "Use aw mail inbox and aw chat pending."},
-			})
 		default:
 			t.Fatalf("unexpected aweb %s %s", r.Method, r.URL.Path)
 		}
@@ -1099,7 +1091,7 @@ func TestInitGlobalHostedJoinWithExistingIdentityInstallsGlobalCert(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			args := []string{"init", "--global", "--name", "alice", "--do-not-touch-agents-md", "--json"}
+			args := []string{"init", "--global", "--name", "alice", "--json"}
 			if outcome == "join-from" {
 				args = append(args, "--join-from", source)
 			} else if outcome == "admission" {
@@ -1337,7 +1329,6 @@ func TestInitFailsNonInteractiveHostedWhenRequiredFlagsMissing(t *testing.T) {
 	}
 	defer os.Chdir(origWd)
 
-	initInjectDocs = false
 	initSetupHooks = false
 	initIsTTY = func() bool { return false }
 	initNewAccount = true

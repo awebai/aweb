@@ -73,7 +73,7 @@ func resumeSignupFromInit(input initSignupResumeInput) (initDispatchResult, erro
 		Username: strings.TrimSpace(initUsername), Alias: firstNonEmptyString(initName, initAlias),
 		HumanName: input.Identity.HumanName, AgentType: input.Identity.AgentType,
 		Global: initGlobal, InboundMode: canonicalInitInboundModeForWire(initInboundMode),
-		InjectAgentDocs: initInjectDocs, DoNotTouchAgentsMD: initDoNotTouchAgentsMD, NonInteractive: !initIsTTY() || jsonFlag,
+		NonInteractive: !initIsTTY() || jsonFlag,
 	}, state)
 	if err == nil && !jsonFlag {
 		initPrintGuidedOnboardingReady(result)

@@ -520,8 +520,6 @@ func runTeamHumanCreateHostedInitBundle(input hostedTeamCreation) (*guidedOnboar
 		AgentType:          resolveAgentTypeValue(strings.TrimSpace(initAgentType)),
 		Global:             firstAgentGlobal,
 		InboundMode:        canonicalInitInboundModeForWire(initInboundMode),
-		InjectAgentDocs:    !initDoNotTouchAgentsMD && !jsonFlag,
-		DoNotTouchAgentsMD: initDoNotTouchAgentsMD,
 		AskPostCreateSetup: askPostCreateSetup,
 		NonInteractive:     !canPrompt,
 	}

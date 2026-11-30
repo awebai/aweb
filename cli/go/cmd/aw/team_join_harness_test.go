@@ -52,8 +52,8 @@ func TestTeamJoinHarnessCommand(t *testing.T) {
 	defer cancel()
 	bin := filepath.Join(t.TempDir(), "aw")
 	buildAwBinary(t, ctx, bin)
-	var admissionCalls, connectCalls, docsCalls atomic.Int32
-	var docsFailure, connectFailure atomic.Bool
+	var admissionCalls, connectCalls atomic.Int32
+	var connectFailure atomic.Bool
 	server := newLocalHTTPServerHandlerWithURL(t, func(serverURL string, w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/api/v1/discovery":
@@ -68,13 +68,6 @@ func TestTeamJoinHarnessCommand(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"team_id": "backend:acme.com", "alias": "bob", "agent_id": "agent-bob", "workspace_id": "workspace-bob", "team_did_key": "did:key:z6MkiTeam"})
-		case r.Method == "GET" && r.URL.Path == "/v1/instructions/active":
-			docsCalls.Add(1)
-			if docsFailure.Load() {
-				http.Error(w, "instructions unavailable", 503)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"document": map[string]any{"body_md": "Use aw mail inbox and aw chat pending."}})
 		case r.Method == "PUT" && r.URL.Path == "/v1/agents/me/encryption-key":
 			writePublishEncryptionKeyResponseForTest(t, w, "agent-bob", "backend:acme.com", "bob")
 		default:
@@ -82,14 +75,12 @@ func TestTeamJoinHarnessCommand(t *testing.T) {
 			http.Error(w, "unexpected", 500)
 		}
 	})
-	for _, harness := range []string{"", "claude", "codex", "pi", "missing-claude", "failed-claude", "failed-pi", "failed-docs", "failed-connect"} {
+	for _, harness := range []string{"", "claude", "codex", "pi", "missing-claude", "failed-claude", "failed-pi", "failed-connect"} {
 		t.Run(harness, func(t *testing.T) {
 			home, err := filepath.EvalSymlinks(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
-			docsFailure.Store(false)
-			defer docsFailure.Store(false)
 			defer connectFailure.Store(false)
 			wd := filepath.Join(home, "work")
 			toolDir := filepath.Join(home, "bin")
@@ -145,11 +136,6 @@ func TestTeamJoinHarnessCommand(t *testing.T) {
 			if harness == "failed-pi" {
 				actual = "pi"
 				writeTool("pi", "printf '%s\\n' installer-failed >&2\nexit 7\n")
-			}
-			if harness == "failed-docs" {
-				actual = "codex"
-				docsFailure.Store(true)
-				defer docsFailure.Store(false)
 			}
 			run := func(extraEnv []string, args ...string) (map[string]any, string, error) {
 				t.Helper()
@@ -247,9 +233,8 @@ func TestTeamJoinHarnessCommand(t *testing.T) {
 			}
 			writeTool("claude", claudeScript)
 			writeTool("pi", piScript)
-			docsFailure.Store(false)
 			identityBefore := snapshotJoinFiles(t, filepath.Join(wd, ".aw"))
-			var docsBefore, pluginBefore map[string][32]byte
+			var workBefore, pluginBefore map[string][32]byte
 			for i := 0; i < 2; i++ {
 				retried, diagnostic, err := run(nil, "team", "join", "--setup-only", "--harness", actual, "--json")
 				if err != nil || retried["status"] != "prepared" {
@@ -258,18 +243,11 @@ func TestTeamJoinHarnessCommand(t *testing.T) {
 				if !reflect.DeepEqual(identityBefore, snapshotJoinFiles(t, filepath.Join(wd, ".aw"))) {
 					t.Fatal("setup retry changed identity files")
 				}
-				content, err := os.ReadFile(filepath.Join(wd, "AGENTS.md"))
-				if err != nil {
-					t.Fatal(err)
-				}
 				if i == 0 {
-					docsBefore = snapshotJoinFiles(t, wd)
+					workBefore = snapshotJoinFiles(t, wd)
 					pluginBefore = snapshotJoinFiles(t, configDir)
-				} else if !reflect.DeepEqual(docsBefore, snapshotJoinFiles(t, wd)) || !reflect.DeepEqual(pluginBefore, snapshotJoinFiles(t, configDir)) {
+				} else if !reflect.DeepEqual(workBefore, snapshotJoinFiles(t, wd)) || !reflect.DeepEqual(pluginBefore, snapshotJoinFiles(t, configDir)) {
 					t.Fatal("repeat setup changed files")
-				}
-				if strings.Count(string(content), awDocsMarkerStart) != 1 {
-					t.Fatalf("docs duplicated: %s", content)
 				}
 			}
 			if admissionCalls.Load() != admissions+1 || connectCalls.Load() != connections+1 {
@@ -296,14 +274,14 @@ func TestTeamJoinHarnessCommand(t *testing.T) {
 						joinArgs = append([]string{"--identity-home", external}, joinArgs...)
 						env = []string{"AWEB_IDENTITY_HOME=" + filepath.Join(wd, ".aw")}
 					}
-					a, c, d := admissionCalls.Load(), connectCalls.Load(), docsCalls.Load()
+					a, c := admissionCalls.Load(), connectCalls.Load()
 					result, diagnostic, err := run(env, joinArgs...)
 					setupOnly := strings.Join(joinArgs, " ")
 					if strings.Contains(setupOnly, "--setup-only") {
-						if err != nil || result["status"] != "prepared" || docsCalls.Load() != d+1 {
+						if err != nil || result["status"] != "prepared" {
 							t.Fatalf("selected-principal harness setup: %v %v %s", result, err, diagnostic)
 						}
-					} else if err == nil || docsCalls.Load() != d {
+					} else if err == nil {
 						t.Fatalf("local join must not overwrite selected identity: %v %s", err, diagnostic)
 					}
 					if admissionCalls.Load() != a || connectCalls.Load() != c {
@@ -324,7 +302,7 @@ func TestTeamJoinHarnessCommand(t *testing.T) {
 		} {
 			home := t.TempDir()
 			before := snapshotJoinFiles(t, home)
-			a, c, d := admissionCalls.Load(), connectCalls.Load(), docsCalls.Load()
+			a, c := admissionCalls.Load(), connectCalls.Load()
 			command := exec.CommandContext(ctx, bin, append([]string{"team", "join"}, args...)...)
 			command.Dir = home
 			command.Env = append(testCommandEnv(home), "AWEB_IDENTITY_HOME=", "AWEB_URL="+server.URL, "AW_NO_UPDATE_CHECK=1")
@@ -335,7 +313,7 @@ func TestTeamJoinHarnessCommand(t *testing.T) {
 			if !reflect.DeepEqual(before, snapshotJoinFiles(t, home)) {
 				t.Fatalf("refusal wrote files: %v", args)
 			}
-			if admissionCalls.Load() != a || connectCalls.Load() != c || docsCalls.Load() != d {
+			if admissionCalls.Load() != a || connectCalls.Load() != c {
 				t.Fatalf("refusal performed network work: %v", args)
 			}
 		}

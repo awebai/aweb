@@ -24,7 +24,6 @@ var (
 	guidedOnboardingProvisionBYODIdentity = provisionBYODIdentity
 	guidedOnboardingCheckUsername         = awid.CheckUsername
 	guidedOnboardingClaimHuman            = claimHumanWithOptions
-	guidedOnboardingInjectDocs            = InjectAgentDocs
 	guidedOnboardingSetupHooks            = SetupClaudeHooks
 	guidedOnboardingSetupChannel          = SetupChannelMCP
 )
@@ -52,8 +51,6 @@ type guidedOnboardingRequest struct {
 	// Global is true. Forwarded to whichever creation endpoint
 	// the wizard ends up calling.
 	InboundMode        string
-	InjectAgentDocs    bool
-	DoNotTouchAgentsMD bool
 	AskPostCreateSetup bool
 	NonInteractive     bool
 }
@@ -277,11 +274,6 @@ func guidedSetup(req guidedOnboardingRequest) func() (initSetupDone, error) {
 func runGuidedSetup(req guidedOnboardingRequest) (initSetupDone, error) {
 	var done initSetupDone
 	repoRoot := resolveRepoRoot(req.WorkingDir)
-	if req.InjectAgentDocs && !req.DoNotTouchAgentsMD {
-		docs := guidedOnboardingInjectDocs(repoRoot)
-		printInjectDocsResult(docs)
-		done.DocsInjected = docsInjected(docs)
-	}
 	if !req.AskPostCreateSetup {
 		return done, nil
 	}

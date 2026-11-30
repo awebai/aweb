@@ -66,7 +66,7 @@ func TestInitNextStepsFitThePathTaken(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result := tc.result
-			steps := initNextStepsAfter(&result, wd, initSetupDone{DocsInjected: false, ChannelSetUp: false})
+			steps := initNextStepsAfter(&result, wd, initSetupDone{ChannelSetUp: false})
 			commands := initNextStepCommands(steps)
 			for _, step := range steps {
 				if strings.TrimSpace(step.Command) == "" || strings.TrimSpace(step.Why) == "" {
@@ -94,17 +94,17 @@ func TestInitNextStepsFitThePathTaken(t *testing.T) {
 	}
 }
 
-// Docs injection and channel setup that already happened are not suggested.
+// Channel setup that already happened is not suggested.
 func TestInitNextStepsOmitWhatInitAlreadyDid(t *testing.T) {
 	result := initResult{Path: initPathNewTeam, ServerName: "localhost", ExportBaseURL: "http://localhost:8000"}
-	commands := initNextStepCommands(initNextStepsAfter(&result, "/work/alice", initSetupDone{DocsInjected: true, ChannelSetUp: true}))
-	for _, absent := range []string{"aw init --inject-docs", "aw init --setup-channel"} {
+	commands := initNextStepCommands(initNextStepsAfter(&result, "/work/alice", initSetupDone{ChannelSetUp: true}))
+	for _, absent := range []string{"aw init --setup-channel"} {
 		if strings.Contains(commands, absent) {
 			t.Fatalf("unexpected %q in:\n%s", absent, commands)
 		}
 	}
-	commands = initNextStepCommands(initNextStepsAfter(&result, "/work/alice", initSetupDone{DocsInjected: false, ChannelSetUp: false}))
-	for _, want := range []string{"aw init --inject-docs", "aw init --setup-channel"} {
+	commands = initNextStepCommands(initNextStepsAfter(&result, "/work/alice", initSetupDone{ChannelSetUp: false}))
+	for _, want := range []string{"aw init --setup-channel"} {
 		if !strings.Contains(commands, want) {
 			t.Fatalf("missing %q in:\n%s", want, commands)
 		}
@@ -180,7 +180,7 @@ func TestInitJSONOnTheSelfHostedPathPrintsItsNextSteps(t *testing.T) {
 func TestInitNextStepsStartWithAServerCheck(t *testing.T) {
 	for _, path := range []initPath{initPathNewTeam, initPathAPIKey, initPathJoined, initPathReconnect} {
 		result := initResult{ServerName: "localhost", ExportBaseURL: "http://localhost:8000", Path: path}
-		steps := initNextStepsAfter(&result, t.TempDir(), initSetupDone{DocsInjected: true, ChannelSetUp: true})
+		steps := initNextStepsAfter(&result, t.TempDir(), initSetupDone{ChannelSetUp: true})
 		if len(steps) == 0 || steps[0].Command != "aw workspace status" {
 			t.Fatalf("path %q does not start with the server check: %+v", path, steps)
 		}
@@ -191,7 +191,7 @@ func TestInitNextStepsStartWithAServerCheck(t *testing.T) {
 // aw team list, which lists only this agent's own memberships.
 func TestInitNextStepsJoinedPointToTheTeamNotTeamList(t *testing.T) {
 	result := initResult{ServerName: "localhost", ExportBaseURL: "http://localhost:8000", Path: initPathJoined}
-	commands := initNextStepCommands(initNextStepsAfter(&result, t.TempDir(), initSetupDone{DocsInjected: true, ChannelSetUp: true}))
+	commands := initNextStepCommands(initNextStepsAfter(&result, t.TempDir(), initSetupDone{ChannelSetUp: true}))
 	if strings.Contains(commands, "aw team list") {
 		t.Fatalf("joined steps point to aw team list:\n%s", commands)
 	}
@@ -201,13 +201,13 @@ func TestInitNextStepsJoinedPointToTheTeamNotTeamList(t *testing.T) {
 // stack the step only says how to add an agent to this team.
 func TestInitNextStepsSelfHostedDoNotClaimASeparateAccount(t *testing.T) {
 	result := initResult{Path: initPathNewTeam, ServerName: "localhost", ExportBaseURL: "http://localhost:8000"}
-	for _, step := range initNextStepsAfter(&result, t.TempDir(), initSetupDone{DocsInjected: true, ChannelSetUp: true}) {
+	for _, step := range initNextStepsAfter(&result, t.TempDir(), initSetupDone{ChannelSetUp: true}) {
 		if strings.Contains(step.Why, "account") || strings.Contains(step.Why, "separate team") {
 			t.Fatalf("self-hosted step claims hosted behaviour: %+v", step)
 		}
 	}
 	hosted := initResult{Path: initPathNewTeam, ServerName: "app.aweb.ai", ExportBaseURL: "https://app.aweb.ai/api"}
-	text := strings.Join(initStepLines(initNextStepsAfter(&hosted, t.TempDir(), initSetupDone{DocsInjected: true, ChannelSetUp: true}), true), "\n")
+	text := strings.Join(initStepLines(initNextStepsAfter(&hosted, t.TempDir(), initSetupDone{ChannelSetUp: true}), true), "\n")
 	if !strings.Contains(text, "creates a separate account and team instead") || strings.Contains(text, "cannot message") {
 		t.Fatalf("hosted steps do not say init elsewhere creates a separate account and team, or claim it cannot be reached:\n%s", text)
 	}
@@ -217,14 +217,14 @@ func TestInitNextStepsSelfHostedDoNotClaimASeparateAccount(t *testing.T) {
 func TestInitNextStepsOfferWorktreesOnlyInAGitRepo(t *testing.T) {
 	result := initResult{Path: initPathNewTeam, ServerName: "localhost", ExportBaseURL: "http://localhost:8000"}
 	plain := t.TempDir()
-	if commands := initNextStepCommands(initNextStepsAfter(&result, plain, initSetupDone{DocsInjected: true, ChannelSetUp: true})); strings.Contains(commands, "aw workspace add-worktree") {
+	if commands := initNextStepCommands(initNextStepsAfter(&result, plain, initSetupDone{ChannelSetUp: true})); strings.Contains(commands, "aw workspace add-worktree") {
 		t.Fatalf("worktree step outside a git repo:\n%s", commands)
 	}
 	repo := t.TempDir()
 	if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
-	if commands := initNextStepCommands(initNextStepsAfter(&result, repo, initSetupDone{DocsInjected: true, ChannelSetUp: true})); !strings.Contains(commands, "aw workspace add-worktree") {
+	if commands := initNextStepCommands(initNextStepsAfter(&result, repo, initSetupDone{ChannelSetUp: true})); !strings.Contains(commands, "aw workspace add-worktree") {
 		t.Fatalf("no worktree step inside a git repo:\n%s", commands)
 	}
 }
@@ -233,7 +233,7 @@ func TestInitNextStepsOfferWorktreesOnlyInAGitRepo(t *testing.T) {
 // install is not a second step; Pi is named once.
 func TestInitNextStepsNameEachChannelPathOnce(t *testing.T) {
 	result := initResult{Path: initPathNewTeam, ServerName: "localhost", ExportBaseURL: "http://localhost:8000"}
-	text := strings.Join(initStepLines(initNextStepsAfter(&result, t.TempDir(), initSetupDone{DocsInjected: true, ChannelSetUp: false}), true), "\n")
+	text := strings.Join(initStepLines(initNextStepsAfter(&result, t.TempDir(), initSetupDone{ChannelSetUp: false}), true), "\n")
 	if !strings.Contains(text, "aw init --setup-channel") || strings.Contains(text, "claude plugin install") {
 		t.Fatalf("channel install listed twice:\n%s", text)
 	}
@@ -290,33 +290,28 @@ func TestInitTextPrintsSideEffectsBeforeNextSteps(t *testing.T) {
 // actionable, and channel guidance that setup printed is not repeated.
 func TestInitOutcomeFollowsWhatGuidedSetupDid(t *testing.T) {
 	// Cannot use t.Parallel(): needs stdout and the setup seams.
-	oldDocs, oldChannel, oldHooks, oldJSON := guidedOnboardingInjectDocs, guidedOnboardingSetupChannel, guidedOnboardingSetupHooks, jsonFlag
+	oldChannel, oldHooks, oldJSON := guidedOnboardingSetupChannel, guidedOnboardingSetupHooks, jsonFlag
 	t.Cleanup(func() {
-		guidedOnboardingInjectDocs, guidedOnboardingSetupChannel, guidedOnboardingSetupHooks, jsonFlag = oldDocs, oldChannel, oldHooks, oldJSON
+		guidedOnboardingSetupChannel, guidedOnboardingSetupHooks, jsonFlag = oldChannel, oldHooks, oldJSON
 	})
 	jsonFlag = false
 	guidedOnboardingSetupHooks = func(string, bool) *claudeHooksResult { return &claudeHooksResult{Skipped: true} }
 	for _, tc := range []struct {
 		name          string
 		answers       string
-		docs          *injectDocsResult
 		channel       *claudeHooksResult
 		wantSetupStep bool
-		wantDocsStep  bool
 	}{
-		{"channel installed, docs written", "y\n", &injectDocsResult{Created: []string{"AGENTS.md"}}, &claudeHooksResult{Created: true}, false, false},
-		{"channel declined", "n\nn\n", &injectDocsResult{Created: []string{"AGENTS.md"}}, &claudeHooksResult{Created: true}, true, false},
-		{"channel failed", "y\n", &injectDocsResult{Created: []string{"AGENTS.md"}}, &claudeHooksResult{Error: io.ErrUnexpectedEOF}, true, false},
-		{"docs failed", "y\n", &injectDocsResult{Errors: []string{"not initialized"}}, &claudeHooksResult{Created: true}, false, true},
+		{"channel installed", "y\n", &claudeHooksResult{Created: true}, false},
+		{"channel declined", "n\nn\n", &claudeHooksResult{Created: true}, true},
+		{"channel failed", "y\n", &claudeHooksResult{Error: io.ErrUnexpectedEOF}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			guidedOnboardingInjectDocs = func(string) *injectDocsResult { return tc.docs }
 			guidedOnboardingSetupChannel = func(string, bool) *claudeHooksResult { return tc.channel }
 			req := guidedOnboardingRequest{
 				WorkingDir:         t.TempDir(),
 				PromptIn:           &singleByteReader{data: tc.answers},
 				PromptOut:          io.Discard,
-				InjectAgentDocs:    true,
 				AskPostCreateSetup: true,
 			}
 			result := &initResult{ServerName: "localhost", ExportBaseURL: "http://localhost:8000", Path: initPathReconnect}
@@ -331,9 +326,6 @@ func TestInitOutcomeFollowsWhatGuidedSetupDid(t *testing.T) {
 			if got := strings.Contains(steps, "aw init --setup-channel"); got != tc.wantSetupStep {
 				t.Fatalf("setup-channel step shown=%t, want %t:\n%s", got, tc.wantSetupStep, text)
 			}
-			if got := strings.Contains(steps, "aw init --inject-docs"); got != tc.wantDocsStep {
-				t.Fatalf("inject-docs step shown=%t, want %t:\n%s", got, tc.wantDocsStep, text)
-			}
 			if n := strings.Count(text, "pi install npm:@awebai/pi@latest"); n > 1 {
 				t.Fatalf("Pi install named %d times:\n%s", n, text)
 			}
@@ -341,23 +333,6 @@ func TestInitOutcomeFollowsWhatGuidedSetupDid(t *testing.T) {
 				t.Fatalf("channel launch named %d times:\n%s", n, text)
 			}
 		})
-	}
-}
-
-// Default init setup reports docs as written only when injection succeeded.
-func TestInitDefaultSetupReportsFailedDocsInjection(t *testing.T) {
-	oldJSON, oldInject, oldTouch := jsonFlag, initInjectDocs, initDoNotTouchAgentsMD
-	t.Cleanup(func() { jsonFlag, initInjectDocs, initDoNotTouchAgentsMD = oldJSON, oldInject, oldTouch })
-	jsonFlag, initInjectDocs, initDoNotTouchAgentsMD = false, false, false
-	t.Setenv("HOME", t.TempDir())
-	// A folder with no aw workspace: injection fails.
-	dir := t.TempDir()
-	var done initSetupDone
-	_ = captureStdout(t, func() {
-		done, _ = initDefaultSetup(&initResult{}, dir)()
-	})
-	if done.DocsInjected {
-		t.Fatal("failed docs injection reported as done")
 	}
 }
 
@@ -372,7 +347,7 @@ func TestInitNextStepsRequireAnExplicitCreationOutcome(t *testing.T) {
 		{name: "created team", result: &initResult{ServerName: "aweb.ai", ExportBaseURL: "https://app.aweb.ai", Path: initPathNewTeam}, created: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			commands := initNextStepCommands(initNextStepsAfter(tc.result, t.TempDir(), initSetupDone{DocsInjected: true, ChannelSetUp: true}))
+			commands := initNextStepCommands(initNextStepsAfter(tc.result, t.TempDir(), initSetupDone{ChannelSetUp: true}))
 			if strings.Contains(commands, "aw init --join-from") != tc.created {
 				t.Fatalf("creation guidance without its outcome: %s", commands)
 			}

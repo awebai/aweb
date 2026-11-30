@@ -34,12 +34,11 @@ func TestInitNextStepLinesHostedPromoteChannelAndDashboard(t *testing.T) {
 		Path:          initPathNewTeam,
 		ServerName:    "app.aweb.ai",
 		ExportBaseURL: "https://app.aweb.ai/api",
-	}, t.TempDir(), initSetupDone{DocsInjected: false, ChannelSetUp: false}), true)
+	}, t.TempDir(), initSetupDone{ChannelSetUp: false}), true)
 	text := strings.Join(lines, "\n")
 
 	for _, want := range []string{
 		"aw init --setup-channel",
-		"aw init --inject-docs",
 		"aw claim-human --email <your-email>",
 		"claude --dangerously-load-development-channels plugin:aweb-channel@awebai-marketplace",
 		"Channel delivery works in any permission mode, including auto and plan.",
@@ -62,7 +61,7 @@ func TestInitNextStepLinesLocalDirAllDoneStillShowsChannelLaunch(t *testing.T) {
 		Path:          initPathNewTeam,
 		ServerName:    "localhost",
 		ExportBaseURL: "http://127.0.0.1:8000/api",
-	}, t.TempDir(), initSetupDone{DocsInjected: true, ChannelSetUp: true}), true)
+	}, t.TempDir(), initSetupDone{ChannelSetUp: true}), true)
 	text := strings.Join(lines, "\n")
 
 	if !strings.Contains(text, "claude --dangerously-load-development-channels plugin:aweb-channel@awebai-marketplace") {
@@ -77,7 +76,7 @@ func TestInitNextStepLinesLocalDirAllDoneStillShowsChannelLaunch(t *testing.T) {
 	if !strings.Contains(text, "https://aweb.ai/docs/cli-tutorial.md") {
 		t.Fatalf("missing CLI tutorial URL:\n%s", text)
 	}
-	for _, unwanted := range []string{"--dangerously-skip-permissions", "aw init --inject-docs", "aw init --setup-channel", "aw claim-human", "docs/agent-guide.md", "https://aweb.ai/agent-guide.md"} {
+	for _, unwanted := range []string{"--dangerously-skip-permissions", "aw init --setup-channel", "aw claim-human", "docs/agent-guide.md", "https://aweb.ai/agent-guide.md"} {
 		if strings.Contains(text, unwanted) {
 			t.Fatalf("unexpected %q in next steps:\n%s", unwanted, text)
 		}
@@ -90,7 +89,7 @@ func TestInitNextStepLinesAPIKeyAuthSuppressesClaimHuman(t *testing.T) {
 		ServerName:    "app.aweb.ai",
 		ExportBaseURL: "https://app.aweb.ai/api",
 		APIKeyAuth:    true,
-	}, t.TempDir(), initSetupDone{DocsInjected: false, ChannelSetUp: false}), true)
+	}, t.TempDir(), initSetupDone{ChannelSetUp: false}), true)
 	text := strings.Join(lines, "\n")
 
 	if strings.Contains(text, "aw claim-human") {
@@ -98,7 +97,6 @@ func TestInitNextStepLinesAPIKeyAuthSuppressesClaimHuman(t *testing.T) {
 	}
 	for _, want := range []string{
 		"aw init --setup-channel",
-		"aw init --inject-docs",
 		"https://aweb.ai/docs/cli-tutorial.md",
 	} {
 		if !strings.Contains(text, want) {
@@ -118,7 +116,7 @@ func TestInitNextStepLinesTellHowToAddASecondAgentToThisTeam(t *testing.T) {
 		{"local-all-done", &initResult{Path: initPathNewTeam, ServerName: "localhost", ExportBaseURL: "http://127.0.0.1:8000/api"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			text := strings.Join(initStepLines(initNextStepsAfter(tc.result, t.TempDir(), initSetupDone{DocsInjected: tc.done, ChannelSetUp: tc.done}), true), "\n")
+			text := strings.Join(initStepLines(initNextStepsAfter(tc.result, t.TempDir(), initSetupDone{ChannelSetUp: tc.done}), true), "\n")
 			if tc.result.APIKeyAuth {
 				if !strings.Contains(text, "create one from the dashboard") || strings.Contains(text, "separate account and team") {
 					t.Fatalf("API-key second-agent advice contradicts same-team creation:\n%s", text)
