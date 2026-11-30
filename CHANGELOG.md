@@ -37,6 +37,17 @@
     `IsProtocolEvent`, `IsCoordinationEvent`, `ProtocolWakeFilter`,
     `CoordinationWakeFilter` and `DefaultWakeFilter`. Their only user was
     `aw run`.
+- The server drops team roles.
+  - Gone: the `/v1/roles` routes and the dashboard's
+    `/v1/teams/{team_id}/roles/active`. Each former route answers 404.
+  - `POST /v1/connect`, `POST /v1/workspaces/heartbeat`,
+    `PATCH /v1/workspaces/{workspace_id}` and `PATCH /v1/agents/me` no longer
+    take a role, and the agent, workspace, status and dashboard views no longer
+    return one. `PATCH /v1/agents/me` refuses a `role` field, since it refuses
+    unknown fields.
+  - Migration 066 drops `team_roles` and the `role` column of `agents` and
+    `workspaces`.
+  - aw is unchanged: it talks to the frozen service.
 - The server drops shared team instructions.
   - Gone: the `/v1/instructions` routes, the dashboard's
     `/v1/teams/{team_id}/instructions/active`, the `instructions_show` and
