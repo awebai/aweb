@@ -74,6 +74,7 @@ func run() int {
 	root.AddCommand(newMailCommand())
 	root.AddCommand(newChatCommand())
 	root.AddCommand(newEventsCommand())
+	root.AddCommand(newPluginCommand())
 
 	if err := root.Execute(); err != nil {
 		var retained *retainedResult

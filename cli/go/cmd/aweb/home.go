@@ -11,16 +11,7 @@ import (
 // selectedHome resolves the standing home through the one resolver, passing
 // --identity-home by presence so an empty value is refused, not ignored.
 func selectedHome(cmd *cobra.Command) (standinghome.Home, error) {
-	var explicit *string
-	if flag := cmd.Flag("identity-home"); flag != nil && flag.Changed {
-		value := flag.Value.String()
-		explicit = &value
-	}
-	wd, err := os.Getwd()
-	if err != nil {
-		return standinghome.Home{}, err
-	}
-	home, err := standinghome.Resolve(wd, explicit)
+	home, err := resolveSelectedHome(cmd)
 	if err != nil {
 		return standinghome.Home{}, err
 	}
@@ -33,4 +24,19 @@ func selectedHome(cmd *cobra.Command) (standinghome.Home, error) {
 		return standinghome.Home{}, fmt.Errorf("no standing identity at %s", home.Root)
 	}
 	return home, nil
+}
+
+// resolveSelectedHome is the one resolver's answer for the selection, a
+// grant seat included, for a caller that refuses a seat with its own code.
+func resolveSelectedHome(cmd *cobra.Command) (standinghome.Home, error) {
+	var explicit *string
+	if flag := cmd.Flag("identity-home"); flag != nil && flag.Changed {
+		value := flag.Value.String()
+		explicit = &value
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return standinghome.Home{}, err
+	}
+	return standinghome.Resolve(wd, explicit)
 }
