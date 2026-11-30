@@ -46,16 +46,15 @@ names do not collide with each other because they are different kinds of rows.
 The registry invariants are:
 
 - active addresses are unique per namespace and name
-  (`awid/src/awid_service/migrations/001_registry.sql:83`,
+  (`awid/src/awid_service/migrations/001_registry.sql`,
   `idx_public_addresses_namespace_name_active`);
 - active teams are unique per domain and name
-  (`001_registry.sql:119`, `idx_teams_domain_name_active`);
+  (`001_registry.sql`, `idx_teams_domain_name_active`);
 - active team-member names are unique per team
-  (`001_registry.sql:145`, `idx_team_certificates_alias_active`).
+  (`001_registry.sql`, `idx_team_certificates_alias_active`).
 
-The team-certificate scope column is the canonical `identity_scope` added by
-`awid/src/awid_service/migrations/004_team_certificate_identity_scope.sql:5`.
-That migration removed the old registry `lifetime` column. Legacy certificate,
+The team-certificate scope column is the canonical `identity_scope`; the
+registry has no `lifetime` column. Legacy certificate,
 config, or wire fields named `lifetime` remain deprecated-read-compat inputs
 only and are normalized to `identity_scope=local|global` at boundaries.
 
@@ -766,7 +765,7 @@ live local row contributes no local delivery or policy check; a retired group
 member does not prevent continuation for the remaining members. Single-recipient
 mail without a live recipient is not delivered.
 
-After migration 034, operators run `aweb verify-identity-bindings --dry-run`, then
+Operators run `aweb verify-identity-bindings --dry-run`, then
 `aweb verify-identity-bindings` before resuming stable-DID/address delivery. The
 command reads pending live identity projections, observes current AWID evidence
 outside locks, then rechecks the row's key, stable DID and address under a row

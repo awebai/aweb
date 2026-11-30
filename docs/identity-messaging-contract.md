@@ -73,9 +73,7 @@ or invalid row policy fails closed with the migration-required refusal. A mode
 change by the identity updates all those rows; a new membership inherits the
 current effective mode. Team ownership alone does not authorize a policy change.
 A global-scope row without a raw `did:aw` has no link to other memberships:
-its policy is its own explicit mode. Migration 056 backfills legacy NULL rows
-to `contacts_only` and preserves explicitly selected policies. The old rows
-were closed to delivery and their original policy cannot be recovered.
+its policy is its own explicit mode.
 This does not grant it authority to set an identity-wide policy.
 The identity-signed "my inbound mode" route uses the authenticated, AWID-bound
 `did:aw` for the change; a stored membership claim cannot select its write scope.
@@ -132,12 +130,10 @@ scope and continuation use that participant reference. Hosted plaintext signing
 keeps the original key in the signed payload without replacing the participant
 or stored author identity with that key.
 
-Migration 045 normalizes historical participant keys to a global DID only from
-an unambiguous current verified key binding. Duplicate participant rows merge
-without losing join/read state; signed message identity fields remain unchanged.
-The normalized participant retains its key as thread-local attribution evidence,
-not as another participant authority. An ambiguous verified mapping aborts the
-migration rather than guessing the owner.
+A participant row holds its global DID and may record the key it took part with
+(`current_did_key`) as thread-local attribution evidence, not as another
+participant authority. Signed message identity fields keep the key they were
+signed with.
 
 Inside a thread, canonical participant membership authorizes exact message reads
 as well as the whole thread. A message's original sender/recipient matches that

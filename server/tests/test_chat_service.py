@@ -8,7 +8,6 @@ from nacl.signing import SigningKey
 from uuid import UUID
 
 from awid.did import did_from_public_key
-from aweb.service_errors import NotFoundError
 from aweb.messaging.chat import (
     ensure_session,
     get_pending_conversations,
@@ -224,115 +223,6 @@ async def test_ensure_session_isolates_reused_alias(aweb_cloud_db, replaced_inde
         )
         is not None
     )
-
-
-@pytest.mark.asyncio
-async def test_legacy_session_does_not_adopt_a_new_local_key(
-    pre_chat_coverage_db, chat_coverage_upgrade
-):
-    aweb_db = pre_chat_coverage_db.aweb_db
-    alice, bob = await _setup_team_and_agents(aweb_db)
-    # A new local key is a new identity; the retained actor ID grants no continuity.
-    await aweb_db.execute(
-        "UPDATE {{tables.agents}} SET did_aw=NULL, did_aw_verified_key=NULL",
-    )
-    for participant in (alice, bob):
-        participant["did_aw"] = None
-    session = await aweb_db.fetch_one(
-        """
-        INSERT INTO {{tables.chat_sessions}} (team_id, created_by)
-        VALUES ('backend:acme.com', 'alice') RETURNING session_id
-        """
-    )
-    for participant in (alice, bob):
-        await aweb_db.execute(
-            """
-            INSERT INTO {{tables.chat_participants}} (session_id, did, agent_id, alias)
-            VALUES ($1, $2, $3, $4)
-            """,
-            session["session_id"],
-            participant["did_key"],
-            participant["agent_id"],
-            participant["alias"],
-        )
-        participant["did_key"] = _make_did_key()
-        participant["did_aw"] = None
-        await aweb_db.execute(
-            "UPDATE {{tables.agents}} SET did_key = $2, did_aw = NULL WHERE agent_id = $1",
-            participant["agent_id"],
-            participant["did_key"],
-        )
-    await chat_coverage_upgrade.apply()
-    new_session = await ensure_session(
-        _DbShim(aweb_db),
-        team_id="backend:acme.com",
-        participant_rows=[alice, bob],
-        created_by="alice",
-    )
-    assert new_session != session["session_id"]
-    with pytest.raises(NotFoundError):
-        await get_message_history(
-            _DbShim(aweb_db),
-            session_id=session["session_id"],
-            participant_did=alice["did_key"],
-        )
-
-
-@pytest.mark.asyncio
-async def test_ensure_session_reuses_the_migrated_chat_conversation(
-    pre_chat_coverage_db,
-    chat_coverage_upgrade,
-):
-    db_shim = _DbShim(pre_chat_coverage_db.aweb_db)
-    alice, bob = await _setup_team_and_agents(pre_chat_coverage_db.aweb_db)
-
-    session = await pre_chat_coverage_db.aweb_db.fetch_one(
-        """
-        INSERT INTO {{tables.chat_sessions}} (team_id, created_by)
-        VALUES ('backend:acme.com', 'alice')
-        RETURNING session_id
-        """
-    )
-    await pre_chat_coverage_db.aweb_db.execute(
-        """
-        INSERT INTO {{tables.chat_participants}} (session_id, did, agent_id, alias, address)
-        VALUES
-            ($1, 'did:aw:alice', $2, 'alice', NULL),
-            ($1, 'did:aw:bob', $3, 'bob', NULL)
-        """,
-        session["session_id"],
-        alice["agent_id"],
-        bob["agent_id"],
-    )
-
-    await chat_coverage_upgrade.apply()
-    reused = await ensure_session(
-        db_shim,
-        team_id="backend:acme.com",
-        participant_rows=[alice, bob],
-        created_by="alice",
-    )
-
-    assert reused == session["session_id"]
-    conversation = await pre_chat_coverage_db.aweb_db.fetch_one(
-        """
-        SELECT conversation_id, conversation_type
-        FROM {{tables.conversations}}
-        WHERE conversation_id = $1
-        """,
-        reused,
-    )
-    participants = await pre_chat_coverage_db.aweb_db.fetch_all(
-        """
-        SELECT did, transport_hint
-        FROM {{tables.conversation_participants}}
-        WHERE conversation_id = $1
-        """,
-        reused,
-    )
-    assert conversation["conversation_type"] == "chat"
-    assert {row["did"] for row in participants} == {"did:aw:alice", "did:aw:bob"}
-    assert {row["transport_hint"] for row in participants} == {"local"}
 
 
 @pytest.mark.asyncio
@@ -607,35 +497,25 @@ async def test_ensure_session_reuses_the_same_identity_across_membership_project
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "state", ["time_expired", "closed", "expired", "active", "migrated_history"]
-)
+@pytest.mark.parametrize("state", ["time_expired", "closed", "expired", "active"])
 async def test_session_reuse_respects_canonical_conversation_lifecycle(
-    pre_chat_coverage_db, state, chat_coverage_upgrade
+    aweb_cloud_db, state
 ):
-    if state != "migrated_history":
-        await chat_coverage_upgrade.apply()
-    db = _DbShim(pre_chat_coverage_db.aweb_db)
-    alice, bob = await _setup_team_and_agents(pre_chat_coverage_db.aweb_db)
+    db = _DbShim(aweb_cloud_db.aweb_db)
+    alice, bob = await _setup_team_and_agents(aweb_cloud_db.aweb_db)
     old_id = await ensure_session(
         db,
         team_id="backend:acme.com",
         participant_rows=[alice, bob],
         created_by="alice",
     )
-    if state == "migrated_history":
-        await pre_chat_coverage_db.aweb_db.execute(
-            "DELETE FROM {{tables.conversations}} WHERE conversation_id = $1",
-            old_id,
-        )
-        await chat_coverage_upgrade.apply()
-    elif state == "time_expired":
-        await pre_chat_coverage_db.aweb_db.execute(
+    if state == "time_expired":
+        await aweb_cloud_db.aweb_db.execute(
             "UPDATE {{tables.conversations}} SET expires_at = NOW() - INTERVAL '1 day' WHERE conversation_id = $1",
             old_id,
         )
     elif state in {"closed", "expired"}:
-        await pre_chat_coverage_db.aweb_db.execute(
+        await aweb_cloud_db.aweb_db.execute(
             "UPDATE {{tables.conversations}} SET status = $2 WHERE conversation_id = $1",
             old_id,
             state,
@@ -647,12 +527,12 @@ async def test_session_reuse_respects_canonical_conversation_lifecycle(
         participant_rows=[alice, bob],
         created_by="alice",
     )
-    if state in {"active", "migrated_history"}:
+    if state == "active":
         assert new_id == old_id
     else:
         assert new_id != old_id
     assert (
-        await pre_chat_coverage_db.aweb_db.fetch_value(
+        await aweb_cloud_db.aweb_db.fetch_value(
             "SELECT status FROM {{tables.conversations}} WHERE conversation_id = $1",
             new_id,
         )
