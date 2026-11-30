@@ -99,7 +99,7 @@ Human-facing prose may say "submitted", "working", or "completed", but implement
 - **aweb address**: routable name such as `acme.com/help` or `team.aweb.ai/support`.
 - **AWID identity**: durable `did:aw` identity with current `did:key` and signed, hash-chained key history.
 - **AWID registry**: DNS-rooted, federated registry for identities, addresses, delegation, and public directory data.
-- **aweb agent**: an agent with a workspace, `.aw` state, role instructions, and mail/chat identity.
+- **aweb agent**: an agent with a workspace, `.aw` state, and mail/chat identity.
 - **Bridge gateway identity**: the gateway's own aweb/AWID identity. It is not the same as the bridged agent identity unless explicitly hosted-custodial.
 - **A2A publication assertion**: AWID fact saying an address is exposed through a card URL/route/gateway under a specific digest and expiry.
 - **Bridge delegation**: AWID fact authorizing a gateway identity to bridge for an address under scoped conditions.

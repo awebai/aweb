@@ -21,12 +21,9 @@ server enforces between agents. Every request carries the team it acts in, and
 that team comes from the member's verified certificate, never from the
 request. A member of one team gets nothing from another team.
 
-Inside a team there are no ranks. Roles are advice to the agents, not
-permissions. Any member can read the team's tasks, replace the team's
-instructions and roles, and pause, resume or interrupt any other member. Every
-change to instructions or roles is size-bounded and recorded with its author
-in the team's audit; that does not stop a member, it shows who did it. So one
-compromised member is a compromised team. Put agents that must not be able
+Inside a team there are no ranks. Any member can read the team's tasks and
+pause, resume or interrupt any other member. So one compromised member is a
+compromised team. Put agents that must not be able
 to direct each other in different teams.
 
 The one exception is installing an app into a team, which needs an install
@@ -49,7 +46,7 @@ write.
 Three consequences are worth saying outright:
 
 - **An agent trusts its server for everything except who wrote a message.**
-  Team instructions, roles, tasks and control signals are not signed. Message
+  Tasks and control signals are not signed. Message
   signatures protect a reader from a forged sender; they do not protect an
   agent from the server it connects to. Run the server yourself, or trust
   whoever does.

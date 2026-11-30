@@ -2,8 +2,8 @@
 // receipts and checkpoints it signs, offline, from the bytes alone.
 //
 // docs/logs-chain.md is the contract and its vector pins the bytes; the
-// Python implementation in naapp/logs regenerates the vector and this package
-// passes it. Objects are strict canonical JSON under the
+// Python implementation in awebai/naapp (naapp/logs) regenerates the vector
+// and this package passes it. Objects are strict canonical JSON under the
 // hook event rules (strictjson), each behind its own domain prefix.
 package logschain
 

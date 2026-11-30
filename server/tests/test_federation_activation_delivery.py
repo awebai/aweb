@@ -27,6 +27,7 @@ from chat_pair_support import route_pair as route_pair
 from messaging_actor_support import admit_messaging_actor, set_messaging_inbound_mode
 from test_messages_http import _federated_mail_payload, _registered_routing_pair
 from awid.identity_observation import IdentityKind
+from member_rows import member_name_prefix
 
 __all__ = ["route_pair"]
 
@@ -83,14 +84,15 @@ async def _seed_recipient_and_authority(
         """
         INSERT INTO {{tables.agents}} (
             team_id, did_key, did_aw, address, alias, inbound_mode, identity_scope
-        , did_aw_verified_key) VALUES (
+        , did_aw_verified_key, name_prefix) VALUES (
             'backend:beta.example', $1, $2, $3, 'bob', 'open', 'global'
-        , CASE WHEN NULLIF($2, '') IS NOT NULL THEN $1 END)
+        , CASE WHEN NULLIF($2, '') IS NOT NULL THEN $1 END, $4)
         RETURNING agent_id, team_id, did_key, did_aw, address, alias, inbound_mode
         """,
         envelope.target_current_did_key,
         envelope.target_did_aw,
         envelope.target_address,
+        member_name_prefix("bob"),
     )
     return dict(recipient), await _seed_sender_authority(db, envelope)
 
@@ -1064,23 +1066,25 @@ async def test_phase_b_contacts_only_requires_exact_active_contact(
         """)
         await manager.execute(
             """
-            INSERT INTO {{tables.agents}} (team_id, alias, did_key, did_aw, address, identity_scope, inbound_mode, status)
-            VALUES ('second:beta.example', 'bob2', $1, $2, $3, 'global', $4, 'retired')
+            INSERT INTO {{tables.agents}} (team_id, alias, did_key, did_aw, address, identity_scope, inbound_mode, status, name_prefix)
+            VALUES ('second:beta.example', 'bob2', $1, $2, $3, 'global', $4, 'retired', $5)
         """,
             envelope.target_current_did_key,
             envelope.target_did_aw,
             envelope.target_address,
             mode,
+            member_name_prefix("bob2"),
         )
     if same_team:
         await manager.execute(
             """
-            INSERT INTO {{tables.agents}} (team_id, alias, did_key, did_aw, address, identity_scope, inbound_mode, did_aw_verified_key)
-            VALUES ('backend:beta.example', 'alice', $1, $2, $3, 'global', 'open', $1)
+            INSERT INTO {{tables.agents}} (team_id, alias, did_key, did_aw, address, identity_scope, inbound_mode, did_aw_verified_key, name_prefix)
+            VALUES ('backend:beta.example', 'alice', $1, $2, $3, 'global', 'open', $1, $4)
         """,
             envelope.sender_current_did_key,
             envelope.sender_did_aw,
             envelope.sender_address,
+            member_name_prefix("alice"),
         )
 
     async def deliver(current=envelope, **kwargs):
@@ -1152,12 +1156,13 @@ async def test_phase_b_contacts_only_requires_exact_active_contact(
         recipient = dict(
             await manager.fetch_one(
                 """
-            INSERT INTO {{tables.agents}} (team_id, alias, did_key, did_aw, address, identity_scope, inbound_mode, did_aw_verified_key)
-            VALUES ('after:beta.example', 'bob-after', $1, $2, $3, 'global', 'open', $1) RETURNING *
+            INSERT INTO {{tables.agents}} (team_id, alias, did_key, did_aw, address, identity_scope, inbound_mode, did_aw_verified_key, name_prefix)
+            VALUES ('after:beta.example', 'bob-after', $1, $2, $3, 'global', 'open', $1, $4) RETURNING *
         """,
                 envelope.target_current_did_key,
                 envelope.target_did_aw,
                 envelope.target_address,
+                member_name_prefix("bob-after"),
             )
         )
     assert await deliver() == accepted
@@ -1204,13 +1209,14 @@ async def test_identity_policy_share_locks_allow_opposite_team_deliveries(
     alice = dict(
         await manager.fetch_one(
             """
-        INSERT INTO {{tables.agents}} (team_id, alias, did_key, did_aw, address, identity_scope, inbound_mode, did_aw_verified_key)
-        VALUES ('backend:beta.example', 'alice', $1, $2, $3, 'global', 'team_and_contacts', $1)
+        INSERT INTO {{tables.agents}} (team_id, alias, did_key, did_aw, address, identity_scope, inbound_mode, did_aw_verified_key, name_prefix)
+        VALUES ('backend:beta.example', 'alice', $1, $2, $3, 'global', 'team_and_contacts', $1, $4)
         RETURNING *
     """,
             forward.sender_current_did_key,
             forward.sender_did_aw,
             forward.sender_address,
+            member_name_prefix("alice"),
         )
     )
     # This positive lock-order neighbor needs two admitted current members;
@@ -1270,11 +1276,12 @@ async def test_recipient_lock_reads_identity_from_current_storage(
     """)
     await manager.execute(
         """
-        INSERT INTO {{tables.agents}} (team_id, alias, did_key, did_aw, identity_scope, inbound_mode)
-        VALUES ('second:beta.example', 'bob2', $1, $2, 'global', 'contacts_only')
+        INSERT INTO {{tables.agents}} (team_id, alias, did_key, did_aw, identity_scope, inbound_mode, name_prefix)
+        VALUES ('second:beta.example', 'bob2', $1, $2, 'global', 'contacts_only', $3)
     """,
         envelope.target_current_did_key,
         envelope.target_did_aw,
+        member_name_prefix("bob2"),
     )
     if not marked:
         await manager.execute(

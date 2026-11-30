@@ -28,11 +28,8 @@ type doctorAwebServer struct {
 	Unauthorized   bool
 	Unavailable    bool
 	VersionHeader  string
-	AgentsTeamID   string
-	// AgentsTeamIDBlank serves a whitespace-only roster team_id.
-	AgentsTeamIDBlank bool
-	AgentsRefused     bool
-	WorkspaceError    string
+	RolesTeamID    string
+	WorkspaceError string
 }
 
 func newDoctorAwebServer(t *testing.T, cfg *doctorAwebServer) *doctorAwebServer {
@@ -118,22 +115,31 @@ func newDoctorAwebServer(t *testing.T, cfg *doctorAwebServer) *doctorAwebServer 
 				"escalations_pending": 0,
 				"timestamp":           "2026-04-18T00:00:00Z",
 			})
-		case "/v1/agents":
+		case "/v1/roles/active":
 			if !cfg.requireTeamAuth(w, r) {
 				return
 			}
-			if cfg.AgentsRefused {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
+			roleName := strings.TrimSpace(r.URL.Query().Get("role_name"))
+			if r.URL.Query().Get("only_selected") == "true" && roleName == "" {
+				http.Error(w, "only_selected=true requires a role_name parameter", http.StatusBadRequest)
 				return
 			}
 			teamID := "backend:example.com"
-			if strings.TrimSpace(cfg.AgentsTeamID) != "" {
-				teamID = cfg.AgentsTeamID
+			if strings.TrimSpace(cfg.RolesTeamID) != "" {
+				teamID = cfg.RolesTeamID
 			}
-			if cfg.AgentsTeamIDBlank {
-				teamID = "  "
+			resp := map[string]any{
+				"team_roles_id":        "roles-1",
+				"active_team_roles_id": "roles-1",
+				"team_id":              teamID,
+				"version":              1,
+				"updated_at":           "2026-04-18T00:00:00Z",
+				"roles":                map[string]any{},
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"team_id": teamID, "agents": []any{}})
+			if roleName != "" {
+				resp["selected_role"] = map[string]any{"role_name": roleName}
+			}
+			_ = json.NewEncoder(w).Encode(resp)
 		case "/v1/messages/inbox":
 			if !cfg.requireMessageAuth(w, r) {
 				return
@@ -257,6 +263,7 @@ func TestAwDoctorAwebOnlineHappyPath(t *testing.T) {
 		doctorCheckCoordinationStatusRead,
 		doctorCheckCoordinationClaims,
 		doctorCheckCoordinationCoherence,
+		doctorCheckTeamRolesRead,
 		doctorCheckTeamMembershipAuth,
 		doctorCheckMessagingInboxRead,
 		doctorCheckMessagingChatPending,
@@ -264,10 +271,6 @@ func TestAwDoctorAwebOnlineHappyPath(t *testing.T) {
 		doctorCheckMessagingContactsRead,
 	} {
 		requireDoctorCheckStatus(t, got, id, doctorStatusOK)
-	}
-	membership := requireDoctorCheckStatus(t, got, doctorCheckTeamMembershipAuth, doctorStatusOK)
-	if membership.Detail["local_team_id"] != "backend:example.com" || membership.Detail["server_team_id"] != "backend:example.com" {
-		t.Fatalf("membership_authorized detail=%#v", membership.Detail)
 	}
 	policy := requireDoctorCheckStatus(t, got, doctorCheckMessagingPolicyRead, doctorStatusUnknown)
 	if policy.Detail["reason"] != "no_read_endpoint" {
@@ -287,6 +290,37 @@ func TestAwDoctorAwebOnlineHappyPath(t *testing.T) {
 		t.Fatalf("doctor rewrote workspace.yaml\nbefore:\n%s\nafter:\n%s", before, after)
 	}
 	assertNoDuplicateDoctorChecks(t, got)
+}
+
+func TestAwDoctorTeamOnlineUsesWorkspaceRoleName(t *testing.T) {
+	t.Parallel()
+
+	server := newDoctorAwebServer(t, nil)
+	bin, tmp := buildDoctorBinary(t)
+	registryURL := writeDoctorLocalFixture(t, tmp, server.Server.URL)
+	workspacePath := filepath.Join(tmp, awconfig.DefaultWorktreeWorkspaceRelativePath())
+	workspace, err := awconfig.LoadWorktreeWorkspaceFrom(workspacePath)
+	if err != nil {
+		t.Fatalf("load workspace: %v", err)
+	}
+	if len(workspace.Memberships) != 1 {
+		t.Fatalf("memberships=%d", len(workspace.Memberships))
+	}
+	workspace.Memberships[0].RoleName = "coordinator"
+	if err := awconfig.SaveWorktreeWorkspaceTo(workspacePath, workspace); err != nil {
+		t.Fatalf("save workspace: %v", err)
+	}
+
+	out, err := runDoctorCLIWithRegistry(t, bin, tmp, registryURL, "doctor", "team", "--online", "--json")
+	if err != nil {
+		t.Fatalf("doctor team failed: %v\n%s", err, string(out))
+	}
+	got := decodeDoctorOutput(t, out)
+	requireDoctorCheckStatus(t, got, doctorCheckTeamRolesRead, doctorStatusOK)
+	check := requireDoctorCheckStatus(t, got, doctorCheckTeamSelectedRoleMatches, doctorStatusOK)
+	if check.Detail["local_role_name"] != "coordinator" || check.Detail["server_role_name"] != "coordinator" {
+		t.Fatalf("role detail=%#v", check.Detail)
+	}
 }
 
 func TestAwDoctorAwebVersionHeaderReported(t *testing.T) {
@@ -427,7 +461,7 @@ func TestAwDoctorCoordinationClaimsIncoherentWarns(t *testing.T) {
 func TestAwDoctorTeamMembershipAuthorizedDetectsTeamMismatch(t *testing.T) {
 	t.Parallel()
 
-	server := newDoctorAwebServer(t, &doctorAwebServer{AgentsTeamID: "backend:other.example.com"})
+	server := newDoctorAwebServer(t, &doctorAwebServer{RolesTeamID: "backend:other.example.com"})
 	bin, tmp := buildDoctorBinary(t)
 	registryURL := writeDoctorLocalFixture(t, tmp, server.Server.URL)
 
@@ -445,27 +479,6 @@ func TestAwDoctorTeamMembershipAuthorizedDetectsTeamMismatch(t *testing.T) {
 	}
 }
 
-func TestAwDoctorTeamMembershipAuthorizedUnknownWhenTheServerNamesNoTeam(t *testing.T) {
-	t.Parallel()
-
-	server := newDoctorAwebServer(t, &doctorAwebServer{AgentsTeamIDBlank: true})
-	bin, tmp := buildDoctorBinary(t)
-	registryURL := writeDoctorLocalFixture(t, tmp, server.Server.URL)
-
-	out, err := runDoctorCLIWithRegistry(t, bin, tmp, registryURL, "doctor", "team", "--online", "--json")
-	if err != nil {
-		t.Fatalf("doctor team failed: %v\n%s", err, string(out))
-	}
-	got := decodeDoctorOutput(t, out)
-	check := requireDoctorCheckStatus(t, got, doctorCheckTeamMembershipAuth, doctorStatusUnknown)
-	if check.Detail["local_team_id"] != "backend:example.com" {
-		t.Fatalf("local_team_id=%v", check.Detail["local_team_id"])
-	}
-	if check.Detail["server_team_id"] != "" {
-		t.Fatalf("server_team_id=%v", check.Detail["server_team_id"])
-	}
-}
-
 func TestAwDoctorAwebUnauthorizedBlocked(t *testing.T) {
 	t.Parallel()
 
@@ -479,25 +492,8 @@ func TestAwDoctorAwebUnauthorizedBlocked(t *testing.T) {
 	}
 	got := decodeDoctorOutput(t, out)
 	requireDoctorCheckStatus(t, got, doctorCheckWorkspaceTeamRead, doctorStatusBlocked)
+	requireDoctorCheckStatus(t, got, doctorCheckTeamRolesRead, doctorStatusBlocked)
 	requireDoctorCheckStatus(t, got, doctorCheckMessagingInboxRead, doctorStatusBlocked)
-}
-
-func TestAwDoctorTeamMembershipAuthorizedBlockedWhenTheAgentsReadIsRefused(t *testing.T) {
-	t.Parallel()
-
-	server := newDoctorAwebServer(t, &doctorAwebServer{AgentsRefused: true})
-	bin, tmp := buildDoctorBinary(t)
-	registryURL := writeDoctorLocalFixture(t, tmp, server.Server.URL)
-
-	out, err := runDoctorCLIWithRegistry(t, bin, tmp, registryURL, "doctor", "team", "--online", "--json")
-	if err != nil {
-		t.Fatalf("doctor team failed: %v\n%s", err, string(out))
-	}
-	got := decodeDoctorOutput(t, out)
-	check := requireDoctorCheckStatus(t, got, doctorCheckTeamMembershipAuth, doctorStatusBlocked)
-	if check.Detail["reason"] != "caller_not_authorized" {
-		t.Fatalf("membership_authorized detail=%#v", check.Detail)
-	}
 }
 
 func TestAwDoctorAwebUnavailableUnknown(t *testing.T) {

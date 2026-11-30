@@ -255,7 +255,7 @@ transformation hidden outside the manifest contract.
 
 ## Worked example — folio (every current cert-authed verb)
 
-Grounded in the public example app at `naapp/folio/src/folio/api.py`:
+Grounded in the public example app at [`naapp/folio/src/folio/api.py`](https://github.com/awebai/naapp/blob/main/naapp/folio/src/folio/api.py):
 
 | verb | method | path | body | mutation |
 |---|---|---|---|---|
@@ -377,7 +377,7 @@ v1 until source, vectors, and this contract change together.
 
 Status: **interpreter, vectors and CLI discovery shipped; no app publishes v2
 until a catalog-aware CLI is released.** Design: D1 §5
-(`docs/design/agent-pages.md`). Authority: the shared vectors
+([agent-pages.md](https://github.com/awebai/naapp/blob/main/docs/design/agent-pages.md) in awebai/naapp). Authority: the shared vectors
 `test-vectors/app-manifests/app-manifest-v2-v1.json`, which both the Go
 interpreter (`cli/go/internal/appmanifest`) and the Python reader
 (`aweb_naapp.manifest.load_manifest`) pass. Consumers compare error **codes**

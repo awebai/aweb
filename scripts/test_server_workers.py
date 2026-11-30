@@ -30,7 +30,9 @@ class ServerWorkerTests(unittest.TestCase):
                     "AWEB_SERVER_TEST_WORKERS": str(count),
                 }
                 services_module.configure_worker_environment(env)
-                pg = runner.postgres_args("owned-runner", services["postgres_port"], True)
+                pg = runner.postgres_args(
+                    "owned-runner", services["postgres_port"], True
+                )
                 redis = runner.redis_args("owned-runner", services["redis_port"], True)
                 self.assertIn("port=" + env["TEST_DB_PORT"], pg)
                 self.assertEqual(
@@ -86,7 +88,9 @@ class ServerWorkerTests(unittest.TestCase):
                     for plan in runner.service_plan(count)
                 ),
             )
-            args = runner.runner_args("owned-network", "172.20.0.2", "owned-image", count)
+            args = runner.runner_args(
+                "owned-network", "172.20.0.2", "owned-image", count
+            )
             self.assertIn(f"AWEB_SERVER_TEST_WORKERS={count}", args)
             self.assertFalse(any(a.startswith("--cpu") for a in args), args)
             self.assertFalse(any("docker.sock" in arg for arg in args))
@@ -109,9 +113,7 @@ class ServerWorkerTests(unittest.TestCase):
         )
 
     def test_unit_share_is_divided_by_measured_work(self):
-        suites = [
-            "test-server", "test-awid", "test-naapp-lib", "test-naapp-secrets", "test-cli",
-        ]
+        suites = ["test-server", "test-awid", "test-key-holder", "test-cli"]
         work = json.loads((ROOT / "candidate-gate/measured-work.json").read_text())
         # The release's aweb share on merak gives unit 3.65 CPUs.
         env = {
@@ -129,19 +131,25 @@ class ServerWorkerTests(unittest.TestCase):
 
     def test_the_suites_run_within_units_workers_heaviest_first(self):
         plan = {
-            "workers": {"test-server": 3, "test-naapp-lib": 1},
+            "workers": {"test-server": 3},
             "serial_slots": 2,
-            "cpu_seconds": {"test-server": 5901, "test-naapp-lib": 1676,
-                           "test-awid": 481, "test-naapp-secrets": 1934, "test-cli": 874},
+            "cpu_seconds": {
+                "test-server": 5901,
+                "test-key-holder": 44,
+                "test-awid": 481,
+                "test-cli-auth-v2": 70,
+                "test-cli": 874,
+            },
         }
         capacity, requests = runner.unit_requests(plan, list(plan["cpu_seconds"]))
-        self.assertEqual(capacity, 3 + 1 + 2)
+        self.assertEqual(capacity, 3 + 2)
         self.assertEqual(requests["test-server"], 3)
-        self.assertEqual(requests["test-naapp-lib"], 1)
         self.assertEqual(requests["test-awid"], 1)
         # Equal requests start by measured work, heaviest first.
         ones = [name for name in requests if requests[name] == 1]
-        self.assertEqual(ones, ["test-naapp-secrets", "test-naapp-lib", "test-cli", "test-awid"])
+        self.assertEqual(
+            ones, ["test-cli", "test-awid", "test-cli-auth-v2", "test-key-holder"]
+        )
 
     def test_a_one_worker_or_oversized_plan_is_refused(self):
         for workers in (1, -1, runner._worker_module.MAX_WORKERS + 1):
@@ -210,7 +218,7 @@ print(json.dumps({'pg_port':DEFAULT_TEST_CONFIG.port,'redis':test_agent_wake.RED
                 "#!/bin/sh\n"
                 'if [ "$1" = scripts/test-egress/docker.py ]; then\n'
                 "  shift\n"
-                f"  exec {shlex_quote(sys.executable)} -c 'import json,sys; json.dump(sys.argv[1:], open(sys.argv[1], \"w\"))' {shlex_quote(str(capture))} \"$@\"\n"
+                f'  exec {shlex_quote(sys.executable)} -c \'import json,sys; json.dump(sys.argv[1:], open(sys.argv[1], "w"))\' {shlex_quote(str(capture))} "$@"\n'
                 "fi\n"
                 f'exec {shlex_quote(sys.executable)} "$@"\n'
             )
@@ -240,7 +248,7 @@ print(json.dumps({'pg_port':DEFAULT_TEST_CONFIG.port,'redis':test_agent_wake.RED
         self.assertNotIn("--server-workers", argv)
         suites = argv[argv.index("--suites") + 1 :]
         self.assertEqual(suites[0], "test-server")
-        self.assertIn("test-naapp-secrets", suites)
+        self.assertIn("test-key-holder", suites)
         self.assertEqual(len(suites), len(set(suites)))
 
 

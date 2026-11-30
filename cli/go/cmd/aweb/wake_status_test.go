@@ -464,20 +464,20 @@ func TestWakeGuardedDeregisterJudgesTheExpectedReceiverAsGiven(t *testing.T) {
 	w.wantRegistrationKept()
 }
 
-// A team the released normalization derives on load, from teams.yaml written
-// after registration, is as unbacked as a claimed one: the registration is
-// reported, not delivered.
-func TestWakeStatusRejectsATeamDerivedOnLoad(t *testing.T) {
+// A team whose certificate is gone when the registration is loaded no longer
+// holds: the registration is reported, not delivered.
+func TestWakeStatusRejectsATeamWhoseCertificateIsGoneOnLoad(t *testing.T) {
 	w := newWakeWorld(t)
 	seat := w.verifiedHome("seat")
+	w.memberOf(seat, "backend:acme.example", true)
 	w.seedRegistrationFor(w.instance, seat)
-	if err := os.WriteFile(filepath.Join(seat, "teams.yaml"), []byte("active_team: aweb:awebai.org\n"), 0o600); err != nil {
+	if err := os.RemoveAll(filepath.Join(seat, "team-certs")); err != nil {
 		t.Fatal(err)
 	}
 	var one homeStatusAnswer
 	decodeOK(t, w.run("", "wake", "status", "--home", w.instance, "--json"), &one)
 	if one.Readiness.Code != "registration_mismatch" || !strings.HasPrefix(one.Readiness.Detail, "wake_binding_unverified: ") {
-		t.Fatalf("a derived team on load: %+v", one.Readiness)
+		t.Fatalf("a team whose certificate is gone: %+v", one.Readiness)
 	}
 }
 

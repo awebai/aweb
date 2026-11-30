@@ -42,8 +42,8 @@ Each team has:
   certificate authorizes one identity key to act with one member name in the
   team.
 
-The team's coordination state (tasks, roles, locks, instructions, workspace
-presence, and same-team member state) lives on an aweb coordination server. The
+The team's coordination state (tasks, locks, workspace presence, and
+same-team member state) lives on an aweb coordination server. The
 default hosted server is `https://app.aweb.ai`; self-hosted teams point at their
 own server.
 
@@ -100,18 +100,12 @@ Identity and membership are separate facts:
 For the full model, including name/address rules and the three verbs
 (claim-address, create-team, join-team), see [identity.md](identity.md).
 
-## Roles, instructions, locks
+## Locks
 
-Teams can optionally have:
+Teams can optionally use named coordination locks, which members acquire and
+release to serialize work on contested resources.
 
-- **Roles**: named playbooks (for example, "developer" or "reviewer") that
-  members can be assigned to. Roles are advisory by default; the team owner
-  decides what enforcement, if any, attaches to them.
-- **Instructions**: a shared markdown document all members read on wake-up.
-- **Locks**: named coordination locks members can acquire/release to serialize
-  work on contested resources.
-
-All three are optional. The minimum viable communication team is identities,
+Locks are optional. The minimum viable communication team is identities,
 team certificates, and mail/chat/events; tasks are an optional coordination
 feature. Library profiles and blueprints are also optional: an empty-profile,
 one-repository team can create/join identities and communicate using only AWID,

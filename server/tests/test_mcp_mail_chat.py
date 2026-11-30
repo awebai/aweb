@@ -44,6 +44,7 @@ from test_dashboard_privacy import privacy_app as privacy_app
 import test_mcp_mutation_hook_parity as proxy_fixtures
 from test_mcp_mutation_hook_parity import TEAM as PROXY_TEAM
 from awid.identity_observation import IdentityKind
+from member_rows import member_name_prefix
 
 
 proxy_server = proxy_fixtures.server
@@ -107,15 +108,17 @@ async def _insert_mcp_chat_agents(
     await aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key)
+            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key, name_prefix)
         VALUES
-            ($1, $3, $4, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $4 END),
-            ($2, $3, 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */, 'did:aw:bob', 'acme.com/bob', 'bob', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */ END)
+            ($1, $3, $4, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $4 END, $5),
+            ($2, $3, 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */, 'did:aw:bob', 'acme.com/bob', 'bob', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */ END, $6)
         """,
         alice_agent_id,
         bob_agent_id,
         team_id,
         alice_did,
+        member_name_prefix("alice"),
+        member_name_prefix("bob"),
     )
 
 
@@ -205,24 +208,26 @@ async def test_mcp_auth_prefers_certificate_identity_fields(aweb_cloud_db, monke
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, alias, identity_scope, status, inbound_mode)
-        VALUES ($1, $2, $3, $4, 'global', 'active', 'open')
+            (agent_id, team_id, did_key, alias, identity_scope, status, inbound_mode, name_prefix)
+        VALUES ($1, $2, $3, $4, 'global', 'active', 'open', $5)
         """,
         agent_id,
         team_id,
         did_key,
         "alice",
+        member_name_prefix("alice"),
     )
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.workspaces}}
-            (workspace_id, team_id, agent_id, alias, workspace_type)
-        VALUES ($1, $2, $3, $4, 'manual')
+            (workspace_id, team_id, agent_id, alias, workspace_type, name_prefix)
+        VALUES ($1, $2, $3, $4, 'manual', $5)
         """,
         workspace_id,
         team_id,
         agent_id,
         "alice",
+        member_name_prefix("alice"),
     )
 
     async def _fake_get_messaging_auth(_request, _db_infra):
@@ -277,13 +282,14 @@ async def test_mcp_auth_accepts_raw_manager(aweb_cloud_db, monkeypatch):
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, alias, identity_scope, status, inbound_mode)
-        VALUES ($1, $2, $3, $4, 'global', 'active', 'open')
+            (agent_id, team_id, did_key, alias, identity_scope, status, inbound_mode, name_prefix)
+        VALUES ($1, $2, $3, $4, 'global', 'active', 'open', $5)
         """,
         agent_id,
         team_id,
         did_key,
         "alice",
+        member_name_prefix("alice"),
     )
 
     async def _fake_get_messaging_auth(_request, _db_infra):
@@ -412,22 +418,24 @@ async def test_mcp_auth_refuses_a_forwarded_actor_that_is_not_an_active_member(
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, did_aw_verified_key, inbound_mode)
-        VALUES ($1, $2, 'did:key:z6MkggGwZHMkBygNAy7tZGtCZxrkWBHQ5fpEm6fSAxfkuvqE' /* z6MkAlice */, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', $3, 'did:key:z6MkggGwZHMkBygNAy7tZGtCZxrkWBHQ5fpEm6fSAxfkuvqE' /* z6MkAlice */, 'open')
+            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, did_aw_verified_key, inbound_mode, name_prefix)
+        VALUES ($1, $2, 'did:key:z6MkggGwZHMkBygNAy7tZGtCZxrkWBHQ5fpEm6fSAxfkuvqE' /* z6MkAlice */, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', $3, 'did:key:z6MkggGwZHMkBygNAy7tZGtCZxrkWBHQ5fpEm6fSAxfkuvqE' /* z6MkAlice */, 'open', $4)
         """,
         agent_id,
         team_id,
         status,
+        member_name_prefix("alice"),
     )
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.workspaces}}
-            (workspace_id, team_id, agent_id, alias, workspace_type)
-        VALUES ($1, $2, $3, 'alice', 'hosted_mcp')
+            (workspace_id, team_id, agent_id, alias, workspace_type, name_prefix)
+        VALUES ($1, $2, $3, 'alice', 'hosted_mcp', $4)
         """,
         uuid4(),
         team_id,
         agent_id,
+        member_name_prefix("alice"),
     )
     row = await aweb_cloud_db.aweb_db.fetch_one(
         "SELECT status, deleted_at FROM {{tables.agents}} WHERE agent_id = $1", agent_id
@@ -641,15 +649,17 @@ async def test_mcp_send_mail_uses_hosted_signer_for_trusted_proxy(
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key)
+            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key, name_prefix)
         VALUES
-            ($1, $3, $4, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $4 END),
-            ($2, $3, 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */, 'did:aw:bob', 'acme.com/bob', 'bob', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */ END)
+            ($1, $3, $4, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $4 END, $5),
+            ($2, $3, 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */, 'did:aw:bob', 'acme.com/bob', 'bob', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */ END, $6)
         """,
         alice_agent_id,
         bob_agent_id,
         team_id,
         alice_did,
+        member_name_prefix("alice"),
+        member_name_prefix("bob"),
     )
 
     monkeypatch.setattr(
@@ -738,15 +748,17 @@ async def test_mcp_send_mail_uses_hosted_encryptor_by_default_for_trusted_proxy(
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key)
+            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key, name_prefix)
         VALUES
-            ($1, $3, $4, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $4 END),
-            ($2, $3, 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */, 'did:aw:bob', 'acme.com/bob', 'bob', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */ END)
+            ($1, $3, $4, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $4 END, $5),
+            ($2, $3, 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */, 'did:aw:bob', 'acme.com/bob', 'bob', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */ END, $6)
         """,
         alice_agent_id,
         bob_agent_id,
         team_id,
         alice_did,
+        member_name_prefix("alice"),
+        member_name_prefix("bob"),
     )
 
     monkeypatch.setattr(
@@ -847,15 +859,17 @@ async def test_mcp_send_mail_continues_conversation_without_recipient_rediscover
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key)
+            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key, name_prefix)
         VALUES
-            ($1, $3, $4, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $4 END),
-            ($2, $3, 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */, 'did:aw:bob', 'acme.com/bob', 'bob', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */ END)
+            ($1, $3, $4, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $4 END, $5),
+            ($2, $3, 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */, 'did:aw:bob', 'acme.com/bob', 'bob', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */ END, $6)
         """,
         alice_agent_id,
         bob_agent_id,
         team_id,
         alice_did_key,
+        member_name_prefix("alice"),
+        member_name_prefix("bob"),
     )
     await aweb_cloud_db.aweb_db.execute(
         """
@@ -963,12 +977,13 @@ async def test_mcp_send_mail_continues_federated_conversation(
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key)
-        VALUES ($1, $2, $3, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $3 END)
+            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key, name_prefix)
+        VALUES ($1, $2, $3, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $3 END, $4)
         """,
         alice_agent_id,
         team_id,
         alice_did_key,
+        member_name_prefix("alice"),
     )
     await aweb_cloud_db.aweb_db.execute(
         """
@@ -1121,16 +1136,18 @@ async def test_mcp_send_mail_continues_first_legacy_bound_conversation(
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key)
+            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key, name_prefix)
         VALUES
-            ($1, $3, $4, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $4 END),
-            ($2, $3, $5, 'did:aw:bob', 'acme.com/bob', 'bob', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN $5 END)
+            ($1, $3, $4, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $4 END, $6),
+            ($2, $3, $5, 'did:aw:bob', 'acme.com/bob', 'bob', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN $5 END, $7)
         """,
         alice_agent_id,
         bob_agent_id,
         team_id,
         alice_did_key,
         bob_did_key,
+        member_name_prefix("alice"),
+        member_name_prefix("bob"),
     )
     await aweb_cloud_db.aweb_db.execute(
         """
@@ -1260,12 +1277,13 @@ async def test_mcp_send_mail_accepts_external_to_address_without_local_agent(
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key)
-        VALUES ($1, $2, $3, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $3 END)
+            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key, name_prefix)
+        VALUES ($1, $2, $3, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $3 END, $4)
         """,
         alice_agent_id,
         team_id,
         alice_did,
+        member_name_prefix("alice"),
     )
 
     monkeypatch.setattr(
@@ -1442,14 +1460,16 @@ async def test_mcp_send_mail_requires_current_local_address_authority(
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key)
+            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key, name_prefix)
         VALUES
-            ($1, 'ops:acme.com', $2, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $2 END),
-            ($3, 'ops:otherco.com', 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */, 'did:aw:bob', 'otherco.com/bob', 'bob', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */ END)
+            ($1, 'ops:acme.com', $2, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $2 END, $4),
+            ($3, 'ops:otherco.com', 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */, 'did:aw:bob', 'otherco.com/bob', 'bob', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */ END, $5)
         """,
         alice_agent_id,
         alice_did,
         uuid4(),
+        member_name_prefix("alice"),
+        member_name_prefix("bob"),
     )
 
     monkeypatch.setattr(
@@ -1542,14 +1562,16 @@ async def test_mcp_send_mail_fails_closed_for_trusted_proxy_without_encryptor(
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, alias, identity_scope, status, inbound_mode)
+            (agent_id, team_id, did_key, alias, identity_scope, status, inbound_mode, name_prefix)
         VALUES
-            ($1, $3, 'did:key:z6MkggGwZHMkBygNAy7tZGtCZxrkWBHQ5fpEm6fSAxfkuvqE' /* z6MkAlice */, 'alice', 'global', 'active', 'open'),
-            ($2, $3, 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */, 'bob', 'global', 'active', 'open')
+            ($1, $3, 'did:key:z6MkggGwZHMkBygNAy7tZGtCZxrkWBHQ5fpEm6fSAxfkuvqE' /* z6MkAlice */, 'alice', 'global', 'active', 'open', $4),
+            ($2, $3, 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */, 'bob', 'global', 'active', 'open', $5)
         """,
         alice_agent_id,
         bob_agent_id,
         team_id,
+        member_name_prefix("alice"),
+        member_name_prefix("bob"),
     )
 
     monkeypatch.setattr(
@@ -1598,14 +1620,16 @@ async def test_mcp_send_mail_fails_closed_for_trusted_proxy_without_workspace_id
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, alias, identity_scope, status, inbound_mode)
+            (agent_id, team_id, did_key, alias, identity_scope, status, inbound_mode, name_prefix)
         VALUES
-            ($1, $3, 'did:key:z6MkggGwZHMkBygNAy7tZGtCZxrkWBHQ5fpEm6fSAxfkuvqE' /* z6MkAlice */, 'alice', 'global', 'active', 'open'),
-            ($2, $3, 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */, 'bob', 'global', 'active', 'open')
+            ($1, $3, 'did:key:z6MkggGwZHMkBygNAy7tZGtCZxrkWBHQ5fpEm6fSAxfkuvqE' /* z6MkAlice */, 'alice', 'global', 'active', 'open', $4),
+            ($2, $3, 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */, 'bob', 'global', 'active', 'open', $5)
         """,
         alice_agent_id,
         bob_agent_id,
         team_id,
+        member_name_prefix("alice"),
+        member_name_prefix("bob"),
     )
 
     monkeypatch.setattr(
@@ -1926,11 +1950,12 @@ async def test_mcp_chat_continuation_encryptor_gets_active_recipient_identities(
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key)
-        VALUES ($1, $2, 'did:key:z6MkgLqQF3gzVJENJ8JkP4xdGWodfKkBbjofB7CZ2ArS5dsj' /* z6MkCarol */, 'did:aw:carol', 'acme.com/carol', 'carol', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:carol', '') IS NOT NULL THEN 'did:key:z6MkgLqQF3gzVJENJ8JkP4xdGWodfKkBbjofB7CZ2ArS5dsj' /* z6MkCarol */ END)
+            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key, name_prefix)
+        VALUES ($1, $2, 'did:key:z6MkgLqQF3gzVJENJ8JkP4xdGWodfKkBbjofB7CZ2ArS5dsj' /* z6MkCarol */, 'did:aw:carol', 'acme.com/carol', 'carol', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:carol', '') IS NOT NULL THEN 'did:key:z6MkgLqQF3gzVJENJ8JkP4xdGWodfKkBbjofB7CZ2ArS5dsj' /* z6MkCarol */ END, $3)
         """,
         carol_agent_id,
         team_id,
+        member_name_prefix("carol"),
     )
     await aweb_cloud_db.aweb_db.execute(
         """
@@ -2044,12 +2069,13 @@ async def test_mcp_send_chat_accepts_external_to_address_without_local_agent(
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key)
-        VALUES ($1, $2, $3, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $3 END)
+            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key, name_prefix)
+        VALUES ($1, $2, $3, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $3 END, $4)
         """,
         alice_agent_id,
         team_id,
         alice_did,
+        member_name_prefix("alice"),
     )
 
     monkeypatch.setattr(
@@ -2226,14 +2252,16 @@ async def test_mcp_send_chat_requires_current_local_address_authority(
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key)
+            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key, name_prefix)
         VALUES
-            ($1, 'ops:acme.com', $2, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $2 END),
-            ($3, 'ops:otherco.com', 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */, 'did:aw:bob', 'otherco.com/bob', 'bob', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */ END)
+            ($1, 'ops:acme.com', $2, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $2 END, $4),
+            ($3, 'ops:otherco.com', 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */, 'did:aw:bob', 'otherco.com/bob', 'bob', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN 'did:key:z6MkpaT971acDhK45NmrbxAZj9q2bXnxJFqodxZDH17gZib9' /* z6MkBob */ END, $5)
         """,
         alice_agent_id,
         alice_did,
         uuid4(),
+        member_name_prefix("alice"),
+        member_name_prefix("bob"),
     )
 
     monkeypatch.setattr(
@@ -2421,12 +2449,13 @@ async def test_mcp_send_chat_continues_federated_session(aweb_cloud_db, monkeypa
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key)
-        VALUES ($1, $2, $3, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $3 END)
+            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key, name_prefix)
+        VALUES ($1, $2, $3, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $3 END, $4)
         """,
         alice_agent_id,
         team_id,
         alice_did,
+        member_name_prefix("alice"),
     )
     await aweb_cloud_db.aweb_db.execute(
         """
@@ -3190,10 +3219,10 @@ async def test_mcp_send_mail_continuation_reevaluates_recipient_inbound_policy(
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.agents}}
-        (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key)
+        (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, did_aw_verified_key, name_prefix)
         VALUES
-            ($1, $3, $5, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $5 END),
-            ($2, $4, $6, $7, 'other.example/bob', 'bob', $8, 'active', $9, CASE WHEN NULLIF($7, '') IS NOT NULL THEN $6 END)
+            ($1, $3, $5, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $5 END, $10),
+            ($2, $4, $6, $7, 'other.example/bob', 'bob', $8, 'active', $9, CASE WHEN NULLIF($7, '') IS NOT NULL THEN $6 END, $11)
         """,
         alice_agent_id,
         bob_agent_id,
@@ -3204,6 +3233,8 @@ async def test_mcp_send_mail_continuation_reevaluates_recipient_inbound_policy(
         recipient_did_aw,
         recipient_scope,
         inbound_mode,
+        member_name_prefix("alice"),
+        member_name_prefix("bob"),
     )
     if case in {"global_revoked", "global_raw_claim_unmarked"}:
         # Historical NULL markers must never relax inbound policy.

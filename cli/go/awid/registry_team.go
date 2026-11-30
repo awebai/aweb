@@ -150,22 +150,17 @@ func (c *RegistryClient) CreateTeam(
 	}
 
 	path := "/v1/namespaces/" + urlPathEscape(domain) + "/teams"
-	teamDIDKey = strings.TrimSpace(teamDIDKey)
-	claims := map[string]any{"name": name}
-	if !c.FrozenTeamClaims {
-		claims["team_did_key"] = teamDIDKey
-	}
 	var out RegistryTeam
 	if err := c.controllerWrite(
 		ctx,
 		http.MethodPost,
 		registryURL,
 		path,
-		domain, "create_team", claims,
+		domain, "create_team", map[string]any{"name": name},
 		teamCreateRequest{
 			Name:        name,
 			DisplayName: strings.TrimSpace(displayName),
-			TeamDIDKey:  teamDIDKey,
+			TeamDIDKey:  strings.TrimSpace(teamDIDKey),
 			Visibility:  "private",
 		},
 		KeySigner(controllerKey), nil,

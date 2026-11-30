@@ -61,6 +61,7 @@ from aweb.routes.messages import router as messages_router
 from federation_activation_support import TestFederationAuthority
 from did_key_fixtures import named_did_key, named_signing_key
 from awid.identity_observation import IdentityKind
+from member_rows import member_name_prefix
 
 
 # Pytest loads the canonical fixture after this module's shared helpers exist.
@@ -435,8 +436,8 @@ async def _insert_agent(
 ):
     row = await aweb_db.fetch_one(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, role, inbound_mode, did_aw_verified_key)
-        VALUES ($1, $2, $3, $4, $5, 'global', 'developer', $6, CASE WHEN NULLIF($3, '') IS NOT NULL THEN $2 END)
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode, did_aw_verified_key, name_prefix)
+        VALUES ($1, $2, $3, $4, $5, 'global', $6, CASE WHEN NULLIF($3, '') IS NOT NULL THEN $2 END, $7)
         RETURNING agent_id
         """,
         team_id,
@@ -445,6 +446,7 @@ async def _insert_agent(
         address,
         alias,
         inbound_mode,
+        member_name_prefix(alias),
     )
     return str(row["agent_id"])
 
@@ -2609,12 +2611,13 @@ async def test_retired_mail_recipient_refuses_even_with_a_learned_return_route(
     retired_routed_agent_id = await aweb_cloud_db.aweb_db.fetch_value(
         """
         INSERT INTO {{tables.agents}}
-            (team_id, did_key, alias, identity_scope, role, status, deleted_at, inbound_mode)
+            (team_id, did_key, alias, identity_scope, status, deleted_at, inbound_mode, name_prefix)
         VALUES
-            ('backend:remote.example', $1, 'retired-routed', 'local', 'developer', 'deleted', NOW(), 'open')
+            ('backend:remote.example', $1, 'retired-routed', 'local', 'deleted', NOW(), 'open', $2)
         RETURNING agent_id
         """,
         local_did_key,
+        member_name_prefix("retired-routed"),
     )
     conversation_id = uuid4()
     await aweb_cloud_db.aweb_db.execute(
@@ -2717,11 +2720,12 @@ async def test_retired_mail_recipient_refuses_even_with_a_learned_return_route(
     retired_local_agent_id = await aweb_cloud_db.aweb_db.fetch_value(
         """
         INSERT INTO {{tables.agents}}
-            (team_id, did_key, alias, identity_scope, role, status, deleted_at, inbound_mode)
+            (team_id, did_key, alias, identity_scope, status, deleted_at, inbound_mode, name_prefix)
         VALUES
-            ('backend:remote.example', 'did:key:z6Mkgm6L6rFHRZFt7PKhqFhJygpzWYudLHjpg88q7Kw2yqmQ' /* z6MkNoRoute */, 'retired-local', 'local', 'developer', 'deleted', NOW(), 'open')
+            ('backend:remote.example', 'did:key:z6Mkgm6L6rFHRZFt7PKhqFhJygpzWYudLHjpg88q7Kw2yqmQ' /* z6MkNoRoute */, 'retired-local', 'local', 'deleted', NOW(), 'open', $1)
         RETURNING agent_id
-        """
+        """,
+        member_name_prefix("retired-local"),
     )
     blocked_conversation_id = uuid4()
     await aweb_cloud_db.aweb_db.execute(
@@ -5045,10 +5049,11 @@ async def test_send_message_to_current_did_remains_visible_after_recipient_rotat
     )
     await aweb_cloud_db.aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, role, inbound_mode, did_aw_verified_key)
-        VALUES ('ops:otherco.com', $1, 'did:aw:bob', 'otherco.com/bob', 'bob', 'global', 'developer', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN $1 END)
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode, did_aw_verified_key, name_prefix)
+        VALUES ('ops:otherco.com', $1, 'did:aw:bob', 'otherco.com/bob', 'bob', 'global', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN $1 END, $2)
         """,
         bob_old_did_key,
+        member_name_prefix("bob"),
     )
 
     app = _build_test_app(aweb_cloud_db.aweb_db, AsyncMock())
@@ -7030,10 +7035,11 @@ async def test_send_message_accepts_signed_local_address_binding_without_registr
     )
     await aweb_cloud_db.aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, role, inbound_mode, did_aw_verified_key)
-        VALUES ('ops:test.local', $1, 'did:aw:bob', 'test.local/gsk', 'gsk', 'local', 'developer', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN $1 END)
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode, did_aw_verified_key, name_prefix)
+        VALUES ('ops:test.local', $1, 'did:aw:bob', 'test.local/gsk', 'gsk', 'local', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN $1 END, $2)
         """,
         bob_did_key,
+        member_name_prefix("gsk"),
     )
 
     # Direct Address Send Protocol (docs/identity-messaging-contract.md:150-165): verified
@@ -7112,13 +7118,15 @@ async def test_send_message_rejects_mismatched_local_to_address_binding_when_awi
     )
     await aweb_cloud_db.aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, role, inbound_mode, did_aw_verified_key)
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode, did_aw_verified_key, name_prefix)
         VALUES
-            ('ops:test.local', $1, 'did:aw:bob', 'test.local/gsk', 'gsk', 'local', 'developer', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN $1 END),
-            ('ops:test.local', $2, 'did:aw:carol', 'test.local/carol', 'carol', 'local', 'developer', 'open', CASE WHEN NULLIF('did:aw:carol', '') IS NOT NULL THEN $2 END)
+            ('ops:test.local', $1, 'did:aw:bob', 'test.local/gsk', 'gsk', 'local', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN $1 END, $3),
+            ('ops:test.local', $2, 'did:aw:carol', 'test.local/carol', 'carol', 'local', 'open', CASE WHEN NULLIF('did:aw:carol', '') IS NOT NULL THEN $2 END, $4)
         """,
         bob_did_key,
         carol_did_key,
+        member_name_prefix("gsk"),
+        member_name_prefix("carol"),
     )
 
     registry = AsyncMock()
@@ -7198,12 +7206,14 @@ async def test_send_message_accepts_to_address_alias_binding_with_duplicate_iden
     )
     await aweb_cloud_db.aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, role, inbound_mode, created_at, did_aw_verified_key)
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode, created_at, did_aw_verified_key, name_prefix)
         VALUES
-            ('ops:otherco.com', $1, 'did:aw:bob', 'otherco.com/bob', 'bob', 'global', 'developer', 'open', '2026-04-25T00:00:00Z', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN $1 END),
-            ('stable:identity.local', $1, 'did:aw:bob', NULL, 'bob-stable', 'global', 'developer', 'open', '2026-04-26T00:00:00Z', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN $1 END)
+            ('ops:otherco.com', $1, 'did:aw:bob', 'otherco.com/bob', 'bob', 'global', 'open', '2026-04-25T00:00:00Z', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN $1 END, $2),
+            ('stable:identity.local', $1, 'did:aw:bob', NULL, 'bob-stable', 'global', 'open', '2026-04-26T00:00:00Z', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN $1 END, $3)
         """,
         bob_did_key,
+        member_name_prefix("bob"),
+        member_name_prefix("bob-stable"),
     )
 
     registry = AsyncMock()
@@ -7268,13 +7278,15 @@ async def test_send_message_accepts_to_agent_id_alias_binding_with_duplicate_ide
     )
     await aweb_cloud_db.aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, role, inbound_mode, created_at, did_aw_verified_key)
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode, created_at, did_aw_verified_key, name_prefix)
         VALUES
-            ('ops:otherco.com', $1, 'did:aw:bob', 'otherco.com/bob', 'bob', 'global', 'developer', 'open', '2026-04-25T00:00:00Z', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN $1 END),
-            ('ops:otherco.com', $2, 'did:aw:bob', NULL, 'bob-stable', 'global', 'developer', 'open', '2026-04-26T00:00:00Z', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN $2 END)
+            ('ops:otherco.com', $1, 'did:aw:bob', 'otherco.com/bob', 'bob', 'global', 'open', '2026-04-25T00:00:00Z', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN $1 END, $3),
+            ('ops:otherco.com', $2, 'did:aw:bob', NULL, 'bob-stable', 'global', 'open', '2026-04-26T00:00:00Z', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN $2 END, $4)
         """,
         bob_old_did_key,
         bob_current_did_key,
+        member_name_prefix("bob"),
+        member_name_prefix("bob-stable"),
     )
     stable = await aweb_cloud_db.aweb_db.fetch_one(
         "SELECT agent_id FROM {{tables.agents}} WHERE alias = 'bob-stable'"
@@ -7432,12 +7444,14 @@ async def test_send_message_resolves_tilde_alias_cross_team(aweb_cloud_db):
     )
     await aweb_cloud_db.aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, role, inbound_mode, did_aw_verified_key)
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode, did_aw_verified_key, name_prefix)
         VALUES
-            ('ops:acme.com', $1, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'developer', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $1 END),
-            ('eng:acme.com', 'did:key:z6MkhjGZJUfS3HvzqmbwWDoehpXsNtnrcskFTpUYN727wRRH' /* bob */, 'did:aw:bob', 'acme.com/bob', 'bob', 'global', 'developer', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN 'did:key:z6MkhjGZJUfS3HvzqmbwWDoehpXsNtnrcskFTpUYN727wRRH' /* bob */ END)
+            ('ops:acme.com', $1, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $1 END, $2),
+            ('eng:acme.com', 'did:key:z6MkhjGZJUfS3HvzqmbwWDoehpXsNtnrcskFTpUYN727wRRH' /* bob */, 'did:aw:bob', 'acme.com/bob', 'bob', 'global', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN 'did:key:z6MkhjGZJUfS3HvzqmbwWDoehpXsNtnrcskFTpUYN727wRRH' /* bob */ END, $3)
         """,
         alice_did_key,
+        member_name_prefix("alice"),
+        member_name_prefix("bob"),
     )
 
     registry = AsyncMock()
@@ -7527,10 +7541,11 @@ async def test_send_message_rejects_invalid_tilde_alias_targets(
     )
     await aweb_cloud_db.aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, role, inbound_mode, did_aw_verified_key)
-        VALUES ('ops:acme.com', $1, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'developer', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $1 END)
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode, did_aw_verified_key, name_prefix)
+        VALUES ('ops:acme.com', $1, 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'open', CASE WHEN NULLIF('did:aw:alice', '') IS NOT NULL THEN $1 END, $2)
         """,
         alice_did_key,
+        member_name_prefix("alice"),
     )
 
     app = _build_test_app(aweb_cloud_db.aweb_db, AsyncMock())
@@ -8502,10 +8517,11 @@ async def test_send_message_to_address_uses_same_team_local_recipient_when_awid_
     )
     await aweb_cloud_db.aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, role, inbound_mode, did_aw_verified_key)
-        VALUES ('ops:otherco.com', 'did:key:z6MkhjGZJUfS3HvzqmbwWDoehpXsNtnrcskFTpUYN727wRRH' /* bob */, 'did:aw:bob', 'otherco.com/bob', 'bob', $1, 'developer', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN 'did:key:z6MkhjGZJUfS3HvzqmbwWDoehpXsNtnrcskFTpUYN727wRRH' /* bob */ END)
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode, did_aw_verified_key, name_prefix)
+        VALUES ('ops:otherco.com', 'did:key:z6MkhjGZJUfS3HvzqmbwWDoehpXsNtnrcskFTpUYN727wRRH' /* bob */, 'did:aw:bob', 'otherco.com/bob', 'bob', $1, 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN 'did:key:z6MkhjGZJUfS3HvzqmbwWDoehpXsNtnrcskFTpUYN727wRRH' /* bob */ END, $2)
         """,
         recipient_identity_scope,
+        member_name_prefix("bob"),
     )
 
     registry = AsyncMock()
@@ -8596,9 +8612,10 @@ async def test_send_message_to_address_uses_local_persistent_when_registry_uncon
     )
     await aweb_cloud_db.aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, role, inbound_mode, did_aw_verified_key)
-        VALUES ('ops:otherco.com', 'did:key:z6MkhjGZJUfS3HvzqmbwWDoehpXsNtnrcskFTpUYN727wRRH' /* bob */, 'did:aw:bob', 'otherco.com/bob', 'bob', 'global', 'developer', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN 'did:key:z6MkhjGZJUfS3HvzqmbwWDoehpXsNtnrcskFTpUYN727wRRH' /* bob */ END)
-        """
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode, did_aw_verified_key, name_prefix)
+        VALUES ('ops:otherco.com', 'did:key:z6MkhjGZJUfS3HvzqmbwWDoehpXsNtnrcskFTpUYN727wRRH' /* bob */, 'did:aw:bob', 'otherco.com/bob', 'bob', 'global', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN 'did:key:z6MkhjGZJUfS3HvzqmbwWDoehpXsNtnrcskFTpUYN727wRRH' /* bob */ END, $1)
+        """,
+        member_name_prefix("bob"),
     )
 
     app = _build_test_app(aweb_cloud_db.aweb_db, None)
@@ -8639,9 +8656,10 @@ async def test_send_message_to_stable_id_address_binding_uses_local_persistent_w
     )
     await aweb_cloud_db.aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, role, inbound_mode, did_aw_verified_key)
-        VALUES ('ops:otherco.com', 'did:key:z6MkhjGZJUfS3HvzqmbwWDoehpXsNtnrcskFTpUYN727wRRH' /* bob */, 'did:aw:bob', 'otherco.com/bob', 'bob', 'global', 'developer', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN 'did:key:z6MkhjGZJUfS3HvzqmbwWDoehpXsNtnrcskFTpUYN727wRRH' /* bob */ END)
-        """
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode, did_aw_verified_key, name_prefix)
+        VALUES ('ops:otherco.com', 'did:key:z6MkhjGZJUfS3HvzqmbwWDoehpXsNtnrcskFTpUYN727wRRH' /* bob */, 'did:aw:bob', 'otherco.com/bob', 'bob', 'global', 'open', CASE WHEN NULLIF('did:aw:bob', '') IS NOT NULL THEN 'did:key:z6MkhjGZJUfS3HvzqmbwWDoehpXsNtnrcskFTpUYN727wRRH' /* bob */ END, $1)
+        """,
+        member_name_prefix("bob"),
     )
 
     app = _build_test_app(aweb_cloud_db.aweb_db, None)

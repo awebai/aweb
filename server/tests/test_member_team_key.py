@@ -10,7 +10,6 @@ through the real server.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 from starlette.requests import Request
@@ -40,12 +39,9 @@ from test_team_key_pinning import (
     register_namespace_controller,
     rotate_team_key,
 )  # noqa: F401
+from member_rows import member_name_prefix
 
 __all__ = ["legacy_pinning", "pinning"]
-
-MIGRATIONS = (
-    Path(__file__).resolve().parents[1] / "src" / "aweb" / "migrations" / "aweb"
-)
 
 
 def _certificate(team_sk, team_did, member, certificate_id):
@@ -77,7 +73,6 @@ async def _connect(env, member, certificate, *, creator_chain):
             "hostname": "host",
             "workspace_path": f"/work/{did[-8:]}",
             "repo_origin": "",
-            "role": "developer",
             "human_name": "member",
             "agent_type": "agent",
         }
@@ -224,36 +219,6 @@ async def test_a_request_under_a_new_key_records_it_even_with_the_same_certifica
 
 
 @pytest.mark.asyncio
-async def test_the_fill_records_the_pin_for_every_existing_member_and_they_keep_passing(
-    pinning,
-):
-    env = pinning
-    member = _new_member("existing")
-    assert (
-        await _connect(
-            env,
-            member,
-            _certificate(env.team_sk, env.team_did, member, "existing-1"),
-            creator_chain=True,
-        )
-    ).status_code == 200
-    alice = env.actors["alice"]
-    without_certificate = (alice.sk, alice.did, "alice")
-    # As every member row stood before the key was recorded, with or without a certificate.
-    await env.db.execute(
-        "UPDATE {{tables.agents}} SET accepted_team_did_key = NULL WHERE did_key = ANY($1::text[])",
-        [member[1], alice.did],
-    )
-    [fill] = MIGRATIONS.glob("*_member_accepted_team_key.sql")
-
-    await env.db.execute(fill.read_text())
-
-    for each in (member, without_certificate):
-        assert (await _row(env, each))["accepted_team_did_key"] == env.team_did
-        assert (await _identity_membership(env, each))["team_id"] == TEAM
-
-
-@pytest.mark.asyncio
 async def test_a_member_row_written_without_the_key_takes_the_teams_key_of_that_moment(
     pinning,
 ):
@@ -261,9 +226,10 @@ async def test_a_member_row_written_without_the_key_takes_the_teams_key_of_that_
     did = _make_keypair()[2]
 
     await env.db.execute(
-        "INSERT INTO {{tables.agents}} (team_id, did_key, alias, identity_scope, inbound_mode) VALUES ($1, $2, 'written', 'local', 'open')",
+        "INSERT INTO {{tables.agents}} (team_id, did_key, alias, identity_scope, inbound_mode, name_prefix) VALUES ($1, $2, 'written', 'local', 'open', $3)",
         TEAM,
         did,
+        member_name_prefix("written"),
     )
 
     assert (
@@ -486,10 +452,11 @@ async def test_a_member_row_written_with_a_certificate_but_no_key_is_not_a_membe
 
     # Nothing verified this certificate under the team's key, so no key is recorded for it.
     await env.db.execute(
-        "INSERT INTO {{tables.agents}} (team_id, did_key, alias, identity_scope, certificate_id, inbound_mode) "
-        "VALUES ($1, $2, 'unverified', 'local', 'unverified-1', 'open')",
+        "INSERT INTO {{tables.agents}} (team_id, did_key, alias, identity_scope, certificate_id, inbound_mode, name_prefix) "
+        "VALUES ($1, $2, 'unverified', 'local', 'unverified-1', 'open', $3)",
         TEAM,
         did,
+        member_name_prefix("unverified"),
     )
 
     assert (await _row(env, member))["accepted_team_did_key"] is None

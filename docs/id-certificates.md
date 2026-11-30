@@ -283,8 +283,7 @@ canonical aweb schema, without a separate revalidation implementation.
 
 Release order is mandatory:
 
-1. Apply migration 047 **before** deploying the new application code. It is
-   additive and leaves old code unaffected.
+1. Apply the aweb migrations **before** deploying the new application code.
 2. From the new package in an operator environment, run
    `aweb revalidate-human-kind --apply` against that database.
 3. Compare before/after counts and all outcome buckets with the approved inventory;

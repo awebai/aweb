@@ -58,9 +58,7 @@ async def hosted_app(shared_test_pool, monkeypatch):
         yield env
 
 
-BODY = json.dumps(
-    {"hostname": "Mac.local", "workspace_path": "/tmp/repo", "role": "developer"}
-).encode()
+BODY = json.dumps({"hostname": "Mac.local", "workspace_path": "/tmp/repo"}).encode()
 
 
 @asynccontextmanager
@@ -365,7 +363,6 @@ async def test_a_standalone_service_keeps_implicit_local_onboarding_only(privacy
             hostname="Mac.local",
             workspace_path="/tmp/repo",
             repo_origin="",
-            role="developer",
             human_name="",
             agent_type="agent",
             admission=MemberAdmission.IMPLICIT_LOCAL,
@@ -403,7 +400,6 @@ async def test_a_direct_writer_call_defaults_to_the_chain(privacy_app):
             hostname="Mac.local",
             workspace_path="/tmp/repo",
             repo_origin="",
-            role="developer",
             human_name="",
             agent_type="agent",
         )
@@ -422,7 +418,6 @@ def test_the_embedding_paths_never_take_implicit_local():
                     hostname="",
                     workspace_path="",
                     repo_origin="",
-                    role="",
                     human_name="",
                     agent_type="agent",
                     admission=MemberAdmission.IMPLICIT_LOCAL,

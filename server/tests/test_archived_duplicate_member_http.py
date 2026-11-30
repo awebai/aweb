@@ -83,8 +83,10 @@ async def test_reconnected_member_is_admitted_beside_its_archived_row(
         "/v1/messages/inbox", headers=messaging_actor_headers(sender)
     )
     assert inbox.status_code == 200, inbox.text
-    tasks = await env.client.get("/v1/tasks", headers=messaging_actor_headers(sender))
-    assert tasks.status_code == 200, tasks.text
+    roster = await env.client.get(
+        "/v1/workspaces/team", headers=messaging_actor_headers(sender)
+    )
+    assert roster.status_code == 200, roster.text
     received = await env.client.get(
         f"/v1/messages/{sent.json()['message_id']}",
         headers=messaging_actor_headers(receiver),

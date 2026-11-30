@@ -18,16 +18,16 @@ class CandidateInputModesTests(unittest.TestCase):
         source = (ROOT / "scripts/candidate-docker-gate.sh").read_text()
         # Execute the production materialization/checks, not a second clone recipe.
         fragment = source.split('checkout="$work/aweb"\n', 1)[1].split(
-            "\nrecord_input() {", 1
+            '\nprintf \'%s\\n\' "$SOURCE_SHA" > "$LOG_DIR/source-sha"', 1
         )[0]
         with tempfile.TemporaryDirectory() as temporary:
             private = Path(temporary)
             repo = private / "source"
             repo.mkdir(mode=0o700)
             init_fixture_repo(repo)
-            sql = repo / "scripts/e2e/initdb/10-create-library-db.sql"
+            sql = repo / "scripts/e2e/initdb/10-create-database.sql"
             sql.parent.mkdir(parents=True, mode=0o700)
-            sql.write_text("CREATE DATABASE library;\n")
+            sql.write_text("CREATE DATABASE fixture;\n")
             sql.chmod(0o600)
             executable = repo / "probe.sh"
             executable.write_text("#!/bin/sh\nprintf 'tracked executable\\n'\n")
@@ -92,7 +92,7 @@ class CandidateInputModesTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             checkout = work / "aweb"
             mounted = checkout / sql.relative_to(repo)
-            self.assertEqual(mounted.read_bytes(), b"CREATE DATABASE library;\n")
+            self.assertEqual(mounted.read_bytes(), b"CREATE DATABASE fixture;\n")
             for path in (
                 checkout,
                 mounted.parent,

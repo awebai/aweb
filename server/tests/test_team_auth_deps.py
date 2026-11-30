@@ -29,6 +29,7 @@ from test_dashboard_privacy import privacy_app as privacy_app
 from awid.identity_observation import IdentityKind
 from messaging_actor_support import verified_member_chain
 from messaging_actor_support import carried_chain_header, register_creator_chain
+from member_rows import member_name_prefix
 
 __all__ = ["privacy_app"]
 
@@ -243,7 +244,6 @@ class TestResolveTeamIdentity:
                 hostname="Mac.local",
                 workspace_path="/project",
                 repo_origin="",
-                role="developer",
                 human_name="",
                 agent_type="agent",
                 member_chain=verified_member_chain(cert_info),
@@ -1172,11 +1172,12 @@ async def test_identity_auth_refuses_corrupt_duplicate_local_memberships(privacy
     )
     await env.db.execute(
         "INSERT INTO {{tables.agents}} "
-        "(team_id, did_key, alias, identity_scope, status, accepted_team_did_key, inbound_mode) "
-        "VALUES ($1, $2, 'bob', 'local', 'active', $3, 'open')",
+        "(team_id, did_key, alias, identity_scope, status, accepted_team_did_key, inbound_mode, name_prefix) "
+        "VALUES ($1, $2, 'bob', 'local', 'active', $3, 'open', $4)",
         duplicate_team,
         member.did,
         env.team_did,
+        member_name_prefix("bob"),
     )
     request = _request_with_app_state(headers)
     request.scope["app"] = env.app

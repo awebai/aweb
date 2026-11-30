@@ -31,6 +31,7 @@ from test_messages_http import (
     _signed_team_headers,
 )
 from awid.identity_observation import IdentityKind
+from member_rows import member_name_prefix
 
 __all__ = ["privacy_app"]
 
@@ -494,12 +495,13 @@ async def test_unverified_caller_cannot_change_another_identity_policy(privacy_a
     )
     await env.db.execute(
         """
-        INSERT INTO {{tables.agents}} (team_id, alias, did_key, did_aw, identity_scope, inbound_mode)
-        VALUES ($1, 'mallory', $2, $3, 'global', 'open')
+        INSERT INTO {{tables.agents}} (team_id, alias, did_key, did_aw, identity_scope, inbound_mode, name_prefix)
+        VALUES ($1, 'mallory', $2, $3, 'global', 'open', $4)
     """,
         evil_team,
         attacker.did,
         victim_id,
+        member_name_prefix("mallory"),
     )
     refused = await request(
         attacker,

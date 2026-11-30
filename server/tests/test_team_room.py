@@ -20,6 +20,7 @@ from test_messages_http import (
 from awid.identity_observation import IdentityKind
 from awid.id_certificates import encode_id_chain_header
 from messaging_actor_support import carried_agent_chain
+from member_rows import member_name_prefix
 
 __all__ = ["privacy_app"]
 
@@ -111,10 +112,11 @@ async def test_room_is_shared_and_history_includes_posts_before_join(privacy_app
     sk, _, did = _make_keypair()
     member = uuid4()
     await env.db.execute(
-        "INSERT INTO {{tables.agents}} (agent_id,team_id,did_key,alias,identity_scope,inbound_mode) VALUES ($1,$2,$3,'dave','local','open')",
+        "INSERT INTO {{tables.agents}} (agent_id,team_id,did_key,alias,identity_scope,inbound_mode, name_prefix) VALUES ($1,$2,$3,'dave','local','open', $4)",
         member,
         TEAM,
         did,
+        member_name_prefix("dave"),
     )
     certificate = _encode_certificate(
         _make_certificate(
@@ -420,10 +422,11 @@ async def test_room_cross_team_ids_and_cursors_do_not_authorize(privacy_app):
     )
     actor = env.actors["alice"]
     await env.db.execute(
-        "INSERT INTO {{tables.agents}} (agent_id,team_id,did_key,alias,identity_scope,inbound_mode) VALUES ($1,$2,$3,'alice','local','open')",
+        "INSERT INTO {{tables.agents}} (agent_id,team_id,did_key,alias,identity_scope,inbound_mode, name_prefix) VALUES ($1,$2,$3,'alice','local','open', $4)",
         uuid4(),
         other,
         actor.did,
+        member_name_prefix("alice"),
     )
     cert = _encode_certificate(
         _make_certificate(

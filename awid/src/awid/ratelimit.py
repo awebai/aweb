@@ -163,6 +163,7 @@ _BUCKET_DEFAULTS: dict[str, tuple[int, int]] = {
     "address_register": (30, 3600),
     "address_get": (60, 60),
     "address_list": (60, 60),
+    "address_occupancy": (60, 60),
     "address_update": (30, 3600),
     "address_delete": (30, 3600),
     "address_reassign": (30, 3600),

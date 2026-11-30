@@ -1843,6 +1843,41 @@ describe("channel-core dispatchAgentEvent", () => {
     expect(client.post).not.toHaveBeenCalled();
   });
 
+  test("a mail or chat awakening carries the sender's server-reported membership, when the server sent one", async () => {
+    const membership = { team_id: "backend:acme.com", state: "active" as const };
+    for (const withMembership of [true, false]) {
+      const onAwakening = vi.fn();
+      const deliveryStore = await DeliveryStore.load(join(await mkdtemp(join(tmpdir(), "aweb-channel-test-")), "delivered.json"));
+      const mail = {
+        message_id: "mail-member", conversation_id: "conv-member", from_agent_id: "agent-1", from_alias: "alice",
+        from_address: "acme.com/alice", to_alias: "eve", subject: "hello", body: "hi", priority: "normal",
+        created_at: "2025-01-01T00:00:00Z", ...(withMembership ? { sender_membership: membership } : {}),
+      };
+      const chat = {
+        message_id: "chat-member", conversation_id: "sess-member", from_agent: "alice", from_address: "acme.com/alice",
+        body: "hi", timestamp: "2025-01-01T00:00:00Z", sender_leaving: false,
+        ...(withMembership ? { sender_membership: membership } : {}),
+      };
+      const client = {
+        get: vi.fn().mockImplementation(async (path: string) => (path.includes("/chat/") ? { messages: [chat] } : { messages: [mail] })),
+        post: vi.fn().mockResolvedValue(undefined),
+      };
+      const options = { client: client as never, pinStore: new PinStore(), trust, self, deliveryStore, mailAcknowledgment: "manual" as const, onAwakening };
+      await dispatchAgentEvent(options, new Set(), { type: "mail_message", message_id: "mail-member" } satisfies AgentEvent);
+      await dispatchAgentEvent(options, new Set(), { type: "chat_message", message_id: "chat-member", session_id: "sess-member" } satisfies AgentEvent);
+      expect(onAwakening).toHaveBeenCalledTimes(2);
+      for (const [awakening] of onAwakening.mock.calls) {
+        if (withMembership) {
+          expect(awakening.meta.sender_team_id).toBe("backend:acme.com");
+          expect(awakening.meta.sender_membership_state).toBe("active");
+        } else {
+          expect(awakening.meta.sender_team_id).toBeUndefined();
+          expect(awakening.meta.sender_membership_state).toBeUndefined();
+        }
+      }
+    }
+  });
+
   test("retries chat read receipt without re-delivering when previous read failed after delivery", async () => {
     const onAwakening = vi.fn();
     const deliveryStore = await DeliveryStore.load(join(await mkdtemp(join(tmpdir(), "aweb-channel-test-")), "delivered.json"));
@@ -2213,6 +2248,13 @@ describe("channel-core dispatchAgentEvent", () => {
       meta: { type: "chat", from: "acme.com/alice", session_id: "session-1" },
     });
     expect(chat.endsWith("Use the aw CLI to respond when appropriate.")).toBe(true);
+    // An integration on another CLI names its own.
+    expect(formatAwakeningForAgent({ kind: "mail", content: "hello", deliveryIntent: "wake", meta: { type: "mail", message_id: "mail-1" } }, "aweb").endsWith(
+      "Answer in the conversation: aweb mail reply <message_id> --body-file <file>. Start a new thread only for a new topic: aweb mail send --to <recipient> --subject <subject> --body-file <file>.",
+    )).toBe(true);
+    expect(formatAwakeningForAgent({ kind: "chat", content: "hello", deliveryIntent: "wake", meta: { type: "chat", session_id: "s" } }, "aweb").endsWith(
+      "Use the aweb CLI to respond when appropriate.",
+    )).toBe(true);
   });
 
   test("chat trust uses signed-payload did:key when envelope carries stable did:aw", async () => {

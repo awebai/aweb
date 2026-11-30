@@ -5,6 +5,7 @@ from uuid import UUID
 import asyncpg
 import pytest
 from pgdbm.errors import QueryError
+from member_rows import member_name_prefix
 
 
 async def _insert_team(aweb_db, team_id: str = "backend:acme.com"):
@@ -25,8 +26,8 @@ async def _insert_agent(
 ):
     row = await aweb_db.fetch_one(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, role, inbound_mode)
-        VALUES ($1, $2, $3, $4, $5, 'global', 'developer', 'open')
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode, name_prefix)
+        VALUES ($1, $2, $3, $4, $5, 'global', 'open', $6)
         RETURNING agent_id
         """,
         team_id,
@@ -34,6 +35,7 @@ async def _insert_agent(
         did_aw,
         address,
         alias,
+        member_name_prefix(alias),
     )
     return row["agent_id"]
 
@@ -424,3 +426,66 @@ async def test_conversation_updated_at_trigger_preserves_explicit_updated_at(
     )
 
     assert updated["preserved"] is True
+
+
+@pytest.mark.asyncio
+async def test_chat_message_reads_reference_their_participant_and_message(
+    aweb_cloud_db,
+):
+    db = aweb_cloud_db.aweb_db
+    definitions = {
+        row["definition"]
+        for row in await db.fetch_all(
+            """
+            SELECT pg_get_constraintdef(oid) AS definition
+            FROM pg_constraint
+            WHERE conrelid = 'aweb.chat_message_reads'::regclass
+            """
+        )
+    }
+    assert any(
+        "FOREIGN KEY (session_id, did) REFERENCES aweb.chat_participants(session_id, did) ON DELETE CASCADE"
+        == definition
+        for definition in definitions
+    )
+    assert any(
+        "FOREIGN KEY (session_id, message_id) REFERENCES aweb.chat_messages(session_id, message_id) ON DELETE CASCADE"
+        == definition
+        for definition in definitions
+    )
+    message_constraints = {
+        row["conname"]
+        for row in await db.fetch_all(
+            "SELECT conname FROM pg_constraint WHERE conrelid = 'aweb.chat_messages'::regclass"
+        )
+    }
+    assert "chat_messages_session_message_unique" in message_constraints
+    assert "aapc_chat_messages_session_message_unique" not in message_constraints
+    assert (
+        await db.fetch_value(
+            """
+            SELECT COUNT(*) FROM pg_trigger
+            WHERE tgrelid = 'aweb.chat_message_reads'::regclass AND NOT tgisinternal
+            """
+        )
+        == 0
+    )
+    assert (
+        await db.fetch_value(
+            "SELECT to_regprocedure('aweb.aapc_skip_orphan_chat_message_read()')"
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_legacy_mail_index_orders_unthreaded_messages(aweb_cloud_db):
+    index = await aweb_cloud_db.aweb_db.fetch_one(
+        """SELECT indisvalid, indisready, pg_get_indexdef(indexrelid) AS definition,
+                  pg_get_expr(indpred, indrelid) AS predicate
+           FROM pg_index WHERE indexrelid = to_regclass('aweb.idx_messages_legacy_created_id')"""
+    )
+    assert index is not None
+    assert index["indisvalid"] and index["indisready"]
+    assert "(created_at DESC, message_id DESC)" in index["definition"]
+    assert index["predicate"] == "(conversation_id IS NULL)"

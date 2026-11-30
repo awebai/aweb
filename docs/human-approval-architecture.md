@@ -256,7 +256,7 @@ How quickly a change takes effect:
 | A server learns the new key | 60 seconds; up to 15 minutes if it cannot reach the registry |
 | Chat connections and grants | 30 seconds after that |
 | Room content | 60 seconds after that |
-| Event and status streams | 5 minutes after that |
+| Event streams | 5 minutes after that |
 
 ## What is and is not established
 

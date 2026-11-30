@@ -25,6 +25,7 @@ import pytest
 import aweb.routes.events as events_module
 from aweb.messaging.participant_succession import MailSuccessionScope
 from aweb.team_auth_deps import TeamIdentity
+from member_rows import member_name_prefix
 
 
 @pytest_asyncio.fixture
@@ -103,10 +104,11 @@ async def _create_test_event_recipient(aweb_db):
     )
     await aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (agent_id, team_id, did_aw, did_key, alias, address, inbound_mode)
-        VALUES ($1, 'backend:acme.com', 'did:aw:bob', 'did:key:z6MkBob', 'bob', 'acme.com/bob', 'open')
+        INSERT INTO {{tables.agents}} (agent_id, team_id, did_aw, did_key, alias, address, inbound_mode, name_prefix)
+        VALUES ($1, 'backend:acme.com', 'did:aw:bob', 'did:key:z6MkBob', 'bob', 'acme.com/bob', 'open', $2)
         """,
         agent_id,
+        member_name_prefix("bob"),
     )
     await aweb_db.execute(
         "UPDATE {{tables.agents}} SET did_aw_verified_key=did_key WHERE agent_id=$1",
@@ -247,10 +249,11 @@ async def test_current_actionable_mail_includes_from_stable_id_for_current_sende
     )
     await aweb_cloud_db.aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (agent_id, team_id, did_aw, did_key, alias, address, inbound_mode)
-        VALUES ($1, 'backend:acme.com', 'did:aw:alice', 'did:key:z6MkAliceCurrent', 'alice', 'acme.com/alice', 'open')
+        INSERT INTO {{tables.agents}} (agent_id, team_id, did_aw, did_key, alias, address, inbound_mode, name_prefix)
+        VALUES ($1, 'backend:acme.com', 'did:aw:alice', 'did:key:z6MkAliceCurrent', 'alice', 'acme.com/alice', 'open', $2)
         """,
         uuid4(),
+        member_name_prefix("alice"),
     )
 
     await aweb_cloud_db.aweb_db.execute(
@@ -421,15 +424,18 @@ async def test_current_actionable_chat_uses_per_session_participant_lists(
     )
     await aweb_cloud_db.aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (agent_id, team_id, did_aw, did_key, alias, address, inbound_mode)
+        INSERT INTO {{tables.agents}} (agent_id, team_id, did_aw, did_key, alias, address, inbound_mode, name_prefix)
         VALUES
-            ($1, 'backend:acme.com', 'did:aw:alice', 'did:key:z6MkAlice', 'alice', 'acme.com/alice', 'open'),
-            ($2, 'backend:acme.com', 'did:aw:bob', 'did:key:z6MkBob', 'bob', 'acme.com/bob', 'open'),
-            ($3, 'frontend:acme.com', 'did:aw:carol', 'did:key:z6MkCarol', 'carol', NULL, 'open')
+            ($1, 'backend:acme.com', 'did:aw:alice', 'did:key:z6MkAlice', 'alice', 'acme.com/alice', 'open', $4),
+            ($2, 'backend:acme.com', 'did:aw:bob', 'did:key:z6MkBob', 'bob', 'acme.com/bob', 'open', $5),
+            ($3, 'frontend:acme.com', 'did:aw:carol', 'did:key:z6MkCarol', 'carol', NULL, 'open', $6)
         """,
         uuid4(),
         uuid4(),
         uuid4(),
+        member_name_prefix("alice"),
+        member_name_prefix("bob"),
+        member_name_prefix("carol"),
     )
 
     seen: dict[str, list[str]] = {}
@@ -522,10 +528,11 @@ async def test_current_actionable_chat_includes_from_stable_id_for_current_sende
     )
     await aweb_cloud_db.aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (agent_id, team_id, did_aw, did_key, alias, address, inbound_mode)
-        VALUES ($1, 'backend:acme.com', 'did:aw:alice', 'did:key:z6MkAliceCurrent', 'alice', 'acme.com/alice', 'open')
+        INSERT INTO {{tables.agents}} (agent_id, team_id, did_aw, did_key, alias, address, inbound_mode, name_prefix)
+        VALUES ($1, 'backend:acme.com', 'did:aw:alice', 'did:key:z6MkAliceCurrent', 'alice', 'acme.com/alice', 'open', $2)
         """,
         uuid4(),
+        member_name_prefix("alice"),
     )
 
     async def _fake_get_waiting_agents(

@@ -15,7 +15,7 @@ A holder can use a terminal security key under the
 is bound to that profile.
 
 [Human-role acts](app-approvals/human-role-holders.md) bind the holding. The
-[shared approval and passkey runtime](../../naapp-lib/README.md#approvals-and-passkeys)
+[shared approval and passkey runtime](https://github.com/awebai/naapp/blob/main/naapp-lib/README.md#approvals-and-passkeys)
 verifies the user-verified WebAuthn assertion for each approval.
 
 ## Trust

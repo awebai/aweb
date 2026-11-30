@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 
 from aweb.gc import DEAD_ROW_RULES, delete_dead_rows
+from member_rows import member_name_prefix
 
 QUIET = "quiet:acme.com"
 BUSY = "busy:acme.com"
@@ -49,13 +50,14 @@ async def _seed(db) -> dict[str, set]:
         )
         await db.execute(
             """
-            INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, created_at, inbound_mode)
-            VALUES ($1, $2, $3, 'alice', $4, 'open')
+            INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, created_at, inbound_mode, name_prefix)
+            VALUES ($1, $2, $3, 'alice', $4, 'open', $5)
             """,
             agent_id,
             team_id,
             f"did:key:agent-{slug}",
             _ago(60),
+            member_name_prefix("alice"),
         )
 
         for days, is_dead in ((31, True), (29, False)):
@@ -155,14 +157,6 @@ async def _seed(db) -> dict[str, set]:
             if is_dead:
                 dead["federation_mutation_outbox"].add(outbox_id)
 
-    await db.execute(
-        """
-        INSERT INTO {{tables.tasks}} (team_id, task_number, task_ref_suffix, title, created_at)
-        VALUES ($1, 1, 'aaaa', 'task', $2)
-        """,
-        QUIET,
-        _ago(60),
-    )
     await db.execute(
         """
         INSERT INTO {{tables.messages}} (
@@ -282,7 +276,7 @@ async def test_apply_deletes_dead_rows_past_the_age_in_every_team_and_nothing_el
 
 
 @pytest.mark.asyncio
-async def test_quiet_team_keeps_its_tasks_mail_and_chat(aweb_cloud_db):
+async def test_quiet_team_keeps_its_mail_and_chat(aweb_cloud_db):
     db = aweb_cloud_db.aweb_db
     await _seed(db)
 
@@ -297,13 +291,6 @@ async def test_quiet_team_keeps_its_tasks_mail_and_chat(aweb_cloud_db):
     assert (
         await db.fetch_value(
             "SELECT COUNT(*) FROM {{tables.agents}} WHERE team_id = $1 AND deleted_at IS NULL",
-            QUIET,
-        )
-        == 1
-    )
-    assert (
-        await db.fetch_value(
-            "SELECT COUNT(*) FROM {{tables.tasks}} WHERE team_id = $1 AND deleted_at IS NULL",
             QUIET,
         )
         == 1

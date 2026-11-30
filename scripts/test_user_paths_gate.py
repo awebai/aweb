@@ -304,15 +304,17 @@ class FrozenGateInput(unittest.TestCase):
                 )
                 (repo / "candidate-gate").mkdir(exist_ok=True)
                 (repo / "candidate-gate/Dockerfile").write_text("FROM scratch\n")
-                (repo / "naapp/library/test-vectors/blueprints/team").mkdir(
-                    parents=True
+                frozen_aw = repo / "cli/go/cmd/aw"
+                frozen_aw.mkdir(parents=True)
+                (frozen_aw / "main.go").write_text("package main\nfunc main() {}\n")
+                frozen_wake = repo / "cli/go/internal/wake"
+                frozen_wake.mkdir(parents=True)
+                (frozen_wake / "channel_core_runner_bundle.mjs").write_text(
+                    "export {};\n"
                 )
-                (repo / "naapp/library/test-vectors/blueprints/team/proof").touch()
                 (repo / "Makefile").write_text(
                     """ .DEFAULT:
 \t@true
-naapp-e2e-packages:
-\t@echo proof/one
 e2e-user-paths:
 \t@python3 -c 'import os,pathlib,hashlib,json; p=pathlib.Path(os.environ["USER_PATHS_LATEST_METADATA"]); b=p.read_bytes(); pathlib.Path(os.environ["SNAPSHOT_RECEIPT"]).write_text(json.dumps(dict(body=b.decode(),digest=hashlib.sha256(b).hexdigest(),declared=os.environ.get("USER_PATHS_LATEST_SHA256"))))'
 \t@python3 scripts/coverage_fixture.py
@@ -336,15 +338,6 @@ test-federation-e2e:
                 git("commit", "-qm", "gate entrypoint fixture")
                 git("remote", "add", "origin", str(repo))
                 git("fetch", "--quiet", "origin", "main")
-                blueprints = repo / "naapp/library/test-vectors/blueprints/team"
-                self.assertEqual(
-                    subprocess.check_output(
-                        ["git", "-C", str(blueprints), "rev-parse", "--show-toplevel"],
-                        text=True,
-                        env=fixture_env(),
-                    ).strip(),
-                    str(repo.resolve()),
-                )
                 # Redirect only the registry transport to owned HTTP; run the real
                 # freeze implementation. Every other Python command is unchanged.
                 (commands / "python3").write_text(f"""#!{sys.executable}
@@ -400,7 +393,7 @@ if args[:2] in [['network','create'],['volume','create']]: print('owned');sys.ex
                     k: v
                     for k, v in os.environ.items()
                     if not k.startswith(
-                        ("AWEB_", "CANDIDATE_", "GATE_", "LIBRARY_E2E_", "USER_PATHS_")
+                        ("AWEB_", "CANDIDATE_", "GATE_", "CLI_E2E_", "USER_PATHS_")
                     )
                 }
                 (root / "home").mkdir()
@@ -477,7 +470,23 @@ if args[:2] in [['network','create'],['volume','create']]: print('owned');sys.ex
                 self.assertEqual(receipt["declared"], digest)
                 tree = git("rev-parse", "HEAD^{tree}")
                 main = git("rev-parse", "refs/remotes/origin/main")
-                external = f"CLI_VERSION=1.36.54\nA2A_GATEWAY_VERSION=1.27.6\nREVIEWED_PRODUCT_TABLE_CEILINGS=absent\nRELEASED_AW={digest}\n"
+                frozen_aw_entry = git("ls-tree", main, "--", "cli/go/cmd/aw")
+                self.assertTrue(frozen_aw_entry)
+                frozen_wake_entry = git(
+                    "ls-tree",
+                    main,
+                    "--",
+                    "cli/go/internal/wake/channel_core_runner_bundle.mjs",
+                )
+                self.assertTrue(frozen_wake_entry)
+                external = (
+                    "CLI_VERSION=1.36.54\n"
+                    "A2A_GATEWAY_VERSION=1.27.6\n"
+                    f"FROZEN_AW_TREE={frozen_aw_entry}\n"
+                    f"FROZEN_WAKE_BUNDLE={frozen_wake_entry}\n"
+                    "REVIEWED_PRODUCT_TABLE_CEILINGS=absent\n"
+                    f"RELEASED_AW={digest}\n"
+                )
                 self.assertEqual(
                     ledger[0].split("\t")[0],
                     tree + "-" + hashlib.sha256(external.encode()).hexdigest(),
@@ -546,9 +555,51 @@ if args[:2] in [['network','create'],['volume','create']]: print('owned');sys.ex
                 self.assertNotEqual(
                     changed[-1].split("\t")[0], ledger[0].split("\t")[0]
                 )
-                self.assertEqual(server.requests, ["/@awebai%2faw/latest"] * 6)
+                # A main whose only change is its wake bundle invalidates the
+                # key: freshness holds the candidate's bundle to main's.
+                wake_blob = run_fixture(
+                    ["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+                    input="export const changed = 1;\n",
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+                wake_index = {"GIT_INDEX_FILE": str(root / "wake-main.index")}
+                git_wake = lambda *args: run_fixture(
+                    ["git", "-C", str(repo), *args],
+                    env={**os.environ, **wake_index},
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+                git_wake("read-tree", reviewed_main)
+                git_wake(
+                    "update-index",
+                    "--cacheinfo",
+                    f"100644,{wake_blob},cli/go/internal/wake/channel_core_runner_bundle.mjs",
+                )
+                wake_main = git(
+                    "commit-tree",
+                    git_wake("write-tree"),
+                    "-p",
+                    reviewed_main,
+                    "-m",
+                    "wake bundle",
+                )
+                self.assertEqual(
+                    git("diff", "--name-only", reviewed_main, wake_main),
+                    "cli/go/internal/wake/channel_core_runner_bundle.mjs",
+                )
+                git("update-ref", "refs/remotes/origin/main", wake_main)
+                self.assertNotIn("no stages run", invoke("checks"))
+                woken = ledger_rows()
+                self.assertEqual(len(woken), 9)
+                self.assertNotEqual(
+                    woken[-1].split("\t")[0], changed[-1].split("\t")[0]
+                )
+                self.assertEqual(server.requests, ["/@awebai%2faw/latest"] * 7)
                 owned_runs = list(run_logs.iterdir())
-                self.assertEqual(len(owned_runs), 4)
+                self.assertEqual(len(owned_runs), 5)
                 for run in owned_runs:
                     run_id = (run / "run-id").read_text().strip()
                     self.assertEqual(

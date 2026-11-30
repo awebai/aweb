@@ -164,7 +164,6 @@ async def _connect_registered_member(
             team_did_key=env.team_did,
             member_chain=member_chain,
             contact=WorkspaceContact.NONE,
-            role="",
             human_name="",
             agent_type="agent",
             **profile,

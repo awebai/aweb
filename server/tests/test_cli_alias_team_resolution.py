@@ -347,11 +347,11 @@ async def memberships(env, tmp_path, registry_url, *, missing):
         binary, tmp_path, child_env, "id", "team", "switch", TEAM
     )
     assert code == 0, (switched, stderr)
-    code, status, stderr = await run_aw(
-        binary, tmp_path, child_env, "workspace", "status"
+    code, teams, stderr = await run_aw(
+        binary, tmp_path, child_env, "id", "team", "list"
     )
-    assert code == 0, (status, stderr)
-    assert status["selected_team"] == TEAM
+    assert code == 0, (teams, stderr)
+    assert teams["active_team"] == TEAM
     alpha_sender = await env.db.fetch_value(
         "SELECT agent_id FROM {{tables.agents}} WHERE team_id=$1 AND did_key=$2",
         TEAM,

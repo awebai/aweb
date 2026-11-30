@@ -98,14 +98,14 @@ else
   status=1
 fi
 
-# 6b. The aw wake broker embeds a committed channel-core build (go:embed). A
-#    channel-core trust fix that never reaches it ships in the plugin but not in
-#    aw wake, so one message gets two trust answers (aweb-abtq).
-section "aw wake channel-core bundle freshness"
+# 6b. The aw wake broker embeds a committed channel-core build (go:embed). aw is
+#    frozen on this branch, its wake bundle included, so the bundle must equal
+#    origin/main's.
+section "aw wake channel-core bundle (frozen with aw)"
 if scripts/check-wake-channel-core-bundle.sh; then
-  echo "wake channel-core bundle is up to date"
+  echo "wake channel-core bundle equals origin/main's"
 else
-  echo "FAIL: cli/go/internal/wake/channel_core_runner_bundle.mjs is stale; run scripts/check-wake-channel-core-bundle.sh --write and commit it"
+  echo "FAIL: cli/go/internal/wake/channel_core_runner_bundle.mjs differs from origin/main's; aw is frozen, so restore main's bundle"
   status=1
 fi
 
@@ -145,22 +145,7 @@ else
   status=1
 fi
 
-# 10. The moved fixtures' ignore negations must stay EFFECTIVE, measured as an effect:
-#    a new file written into a protected subtree has to be visible to git. Stripping a
-#    negation does not untrack the files already tracked, so the loss appears only at
-#    the next regeneration - and library builds its expected golden set from the
-#    working tree rather than from git, so it passes on the machine that made it.
-#    The self-test proves the gate reports both directions; note that until the
-#    aweb-aauv.2 merge lands the live arm reports NOT APPLICABLE rather than passing.
-section "moved fixture ignore negations (aweb-aauv.2 criterion 3)"
-if scripts/check-naapp-golden-visibility.sh --self-test && scripts/check-naapp-golden-visibility.sh; then
-  echo "protected subtrees are visible to git (or the movers are not here yet — read the notice above)"
-else
-  echo "FAIL: a moved fixture's ignore negations are no longer effective, so regenerating it silently loses files (or the checker's self-test failed)"
-  status=1
-fi
-
-# 11. Markdown cross-references between documents. check-doc-paths.sh above
+# 10. Markdown cross-references between documents. check-doc-paths.sh above
 #    validates backtick-quoted repository paths, which by construction start with
 #    a top-level directory; a bare relative link between two documents carries no
 #    such prefix and is invisible to it. That gap let a deleted document leave a
@@ -173,7 +158,7 @@ else
   status=1
 fi
 
-# 12. Private-infrastructure boundary. Public aweb may talk to a hosted
+# 11. Private-infrastructure boundary. Public aweb may talk to a hosted
 #    deployment; it may not carry the hosted product's private surface. The
 #    hosted coupling that exists today is frozen as an enumerated baseline
 #    because aweb-aazb.11 was retired, so this gate is about what is NEW.

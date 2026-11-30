@@ -431,6 +431,7 @@ Identity handles within namespaces. `acme.com/alice`.
 ```
 POST   /v1/namespaces/{domain}/addresses          Create (controller auth)
 GET    /v1/namespaces/{domain}/addresses           List (public, paginated)
+POST   /v1/namespaces/{domain}/addresses/occupancy Which name keys are held (public)
 GET    /v1/namespaces/{domain}/addresses/{name}    Read global address handle (public resolver)
 PUT    /v1/namespaces/{domain}/addresses/{name}    Compatibility no-op for legacy metadata fields (controller auth)
 DELETE /v1/namespaces/{domain}/addresses/{name}    Delete (controller auth)
@@ -491,14 +492,29 @@ by which a caller can safely retry after a failure whose outcome is
 ambiguous (e.g., cloud transaction commit failure after awid already
 accepted the address).
 
-**Removed reachability columns and request compatibility.** Ordered migration
-`003_drop_address_reachability.sql` refuses to run while an active address has
-non-neutral legacy state, then drops `public_addresses.reachability` and
-`visible_to_team_id`. Those columns are absent from the current schema and from
-address responses. The create/update request models still accept the two old
+**Removed reachability columns and request compatibility.**
+`public_addresses` has no `reachability` or `visible_to_team_id` column, and
+address responses carry neither. The create/update request models still accept the two old
 field names so old clients do not fail parsing, but the service ignores them;
 the `PUT` path performs no metadata mutation and returns the current public
 address resolution.
+
+**Address occupancy.** Each address stores `name_key`, its name's
+`address_name_key` (`awid/src/awid/address_names.py`: `name.strip().lower()`),
+computed in Python by the writer in the same INSERT. PostgreSQL's `lower()`
+follows the collation provider and `btrim()` strips spaces only, so no SQL
+expression is the same key. `POST …/addresses/occupancy` takes
+`{"keys": [...]}`, 1 to 100 keys of 1 to 512 characters, and answers
+`{"occupied": [...]}`, one boolean per key in request order. A key is occupied
+when an address the list would show has a byte-equal `name_key`: several
+addresses can share a key ("Maria-Alice" and "maria-alice"), and a deleted
+address holds nothing. Names are still stored and resolved exactly as
+registered. An unknown namespace is 404 and a malformed batch is 422; a caller
+never reads either as free. Each key is one probe on
+`(namespace_id, name_key) WHERE deleted_at IS NULL`, so the cost doesn't
+depend on the namespace's size. Rate bucket `address_occupancy`, with the
+trusted-service exemption. Alias suggestion in global scope asks it in
+batches and stops at the first free names.
 
 `GET /v1/namespaces/{domain}/addresses/{name}` is public. Legacy clients may
 still send old authorization/timestamp/team-certificate headers, but the read
@@ -1231,8 +1247,8 @@ document that the CLI stores and sends as `X-AWID-Team-Certificate`; it is not
 PEM and is not an inline JSON object.
 
 Compatibility note: pre-migration certificate blobs and legacy registration
-requests may still carry `lifetime`. Migration 004 removed `lifetime` from the
-current database schema; the registration boundary normalizes legacy input to
+requests may still carry `lifetime`. The database schema has no `lifetime`
+column; the registration boundary normalizes legacy input to
 `identity_scope`. The canonical contract for new docs, examples, and product
 language is `identity_scope=global|local`; services that accept the old field
 must normalize it at the boundary and must not teach it as product authority.
@@ -1805,40 +1821,29 @@ AWID applies the files in `awid/src/awid_service/migrations/` in filename order
 to the `awid` schema by default, with pgdbm module name `awid-service` and
 migration table `schema_migrations`. Applied files are immutable because pgdbm
 records their checksums. Any schema change after an applied migration is a new
-forward migration; in particular, `001_registry.sql` is not edited to retrofit
-later state.
+forward migration.
 
-Current ordered effects are:
+`001_registry.sql` creates the whole schema on a new database: the DID log;
+namespaces, with their address-route delivery origin and their parent domain
+and parent controller key for ancestor delegation; addresses; replacement
+announcements; teams and their certificate records, with canonical
+`identity_scope`; identity-signed **public** encryption key assertions and
+their custody signal (no private encryption keys are stored); digest-bound A2A
+delegation and publication records; the team-key-signed team-server record;
+the team-key-signed team custodian, member custody and member person records,
+deleted with their team or certificate; the identity tree's registered
+identities with their revocation, every registered ID-certificate revision and
+the namespace controller epochs ([identity certificates](id-certificates.md));
+the namespace controller's `rotate_team_key` acts, kept exactly as signed; and
+a per-team tenure counter for the certificate registration transaction, which a
+real key change advances under the team lock.
 
-1. `001_registry.sql` creates the base DID log, namespaces, addresses,
-   replacement announcements, teams, and certificate records.
-2. `002_namespace_delivery_origin.sql` adds namespace-level address-route
-   delivery origin.
-3. `003_drop_address_reachability.sql` guards and then drops the two legacy
-   address reachability columns.
-4. `004_team_certificate_identity_scope.sql` migrates `lifetime` to canonical
-   `identity_scope` and drops `lifetime` from storage.
-5. `005_identity_encryption_keys.sql` adds identity-signed **public** encryption
-   key assertions; it does not store private encryption keys.
-6. `006_identity_encryption_key_custody.sql` adds the assertion custody signal.
-7. `007_a2a_publications.sql` adds digest-bound A2A delegation/publication
-   records.
-8. `008_team_server_records.sql` adds the team-key-signed team-server record.
-9. `009_principal_attestation_records.sql` adds the team-key-signed team
-   custodian, member custody and member person records, deleted with their
-   team or certificate.
-10. `010_id_certificates.sql` adds the identity tree's registered identities
-    with their revocation, every registered ID-certificate revision, and the
-    namespace controller epochs ([identity certificates](id-certificates.md)).
-11. `011_namespace_delegation.sql` adds a namespace's parent domain and parent
-    controller key for ancestor delegation.
-17. `017_team_key_acts.sql` adds the namespace controller's `rotate_team_key`
-    acts, kept exactly as signed.
-19. `019_team_key_tenure.sql` adds a per-team tenure counter for the certificate
-    registration transaction. A real key change advances it under the team lock.
+`002_public_addresses_name_key.sql` adds each address's `name_key` and its
+active per-namespace index (see **Address occupancy**). The column is NOT NULL
+with no default, so a registry that already holds addresses refuses it.
 
 The following inventory is exhaustive for current **AWID application tables
-declared by** that ordered component chain. It intentionally excludes pgdbm's
+declared by** that migration chain. It intentionally excludes pgdbm's
 manager-created `schema_migrations` metadata table.
 `scripts/check_sot_source_inventories.py` derives it from the SQL, applies
 `CREATE`/`DROP` events, preserves first-creation order, and fails when source
@@ -1846,26 +1851,26 @@ and this list diverge. Current column, constraint, and index authority is the
 full ordered SQL, not a copied `001` snapshot.
 
 <!-- BEGIN SOURCE INVENTORY: awid-tables -->
-- `did_aw_mappings`
-- `did_aw_log`
-- `dns_namespaces`
-- `public_addresses`
-- `replacement_announcements`
-- `teams`
-- `team_certificates`
-- `identity_encryption_keys`
 - `a2a_bridge_delegations`
 - `a2a_route_publications`
-- `team_server_records`
-- `team_custodians`
+- `did_aw_log`
+- `did_aw_mappings`
+- `dns_namespaces`
+- `id_certificates`
+- `id_identities`
+- `id_namespace_epochs`
+- `identity_encryption_keys`
 - `member_custody`
 - `member_person`
-- `id_identities`
-- `id_certificates`
-- `id_namespace_epochs`
-- `team_key_acts`
-- `standing_feed_head`
+- `public_addresses`
+- `replacement_announcements`
 - `standing_feed_entries`
+- `standing_feed_head`
+- `team_certificates`
+- `team_custodians`
+- `team_key_acts`
+- `team_server_records`
+- `teams`
 <!-- END SOURCE INVENTORY: awid-tables -->
 
 ---

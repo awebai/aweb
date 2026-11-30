@@ -15,6 +15,7 @@ from aweb.mcp.tools import contacts as contacts_tools
 from aweb.mcp.tools import mail as mail_tools
 from test_mcp_chat_send_parity import chat_server
 from test_messages_http import _signed_team_headers
+from member_rows import member_name_prefix
 
 __all__ = ["chat_server"]
 
@@ -74,13 +75,15 @@ async def _seed_team(aweb_db) -> tuple[str, str]:
     )
     await aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, role, status, inbound_mode)
+        INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, name_prefix)
         VALUES
-            ($1, 'ops:acme.com', 'did:key:alice', 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'developer', 'active', 'open'),
-            ($2, 'ops:acme.com', 'did:key:bob', 'did:aw:bob', 'acme.com/bob', 'bob', 'global', 'developer', 'active', 'open')
+            ($1, 'ops:acme.com', 'did:key:alice', 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'active', 'open', $3),
+            ($2, 'ops:acme.com', 'did:key:bob', 'did:aw:bob', 'acme.com/bob', 'bob', 'global', 'active', 'open', $4)
         """,
         alice_agent_id,
         bob_agent_id,
+        member_name_prefix("alice"),
+        member_name_prefix("bob"),
     )
     await aweb_db.execute(
         "UPDATE {{tables.agents}} SET did_aw_verified_key=did_key WHERE agent_id=ANY($1::uuid[])",
@@ -99,10 +102,11 @@ async def _seed_hosted_target(aweb_db) -> str:
     )
     await aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, role, status, inbound_mode)
-        VALUES ($1, 'default:jane.aweb.ai', 'did:key:c3po', 'did:aw:c3po', 'jane.aweb.ai/c3po', 'c3po', 'global', 'developer', 'active', 'open')
+        INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, status, inbound_mode, name_prefix)
+        VALUES ($1, 'default:jane.aweb.ai', 'did:key:c3po', 'did:aw:c3po', 'jane.aweb.ai/c3po', 'c3po', 'global', 'active', 'open', $2)
         """,
         c3po_agent_id,
+        member_name_prefix("c3po"),
     )
     await aweb_db.execute(
         "UPDATE {{tables.agents}} SET did_aw_verified_key=did_key WHERE agent_id=$1",

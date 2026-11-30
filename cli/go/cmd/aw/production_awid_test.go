@@ -24,7 +24,6 @@ func TestInviteAcceptAgainstTheProductionAWIDRelease(t *testing.T) {
 	t.Setenv("AWID_REGISTRY_URL", registryURL)
 
 	registry := awid.NewAWIDRegistryClient(nil, nil)
-	registry.FrozenTeamClaims = true
 	controllerPub, controllerKey, err := awid.GenerateKeypair()
 	if err != nil {
 		t.Fatal(err)

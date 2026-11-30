@@ -1,6 +1,7 @@
 """The native SQL metadata reader agrees with the canonical row projection."""
 
 import pytest
+from awid.identity_observation import IdentityKind
 from aweb.identity_metadata import lookup_identity_metadata_by_agent_id
 from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
 from aweb.member_team_key import MemberProjection, read_member_projection
@@ -20,8 +21,8 @@ async def test_empty_signing_key_and_empty_marker_cannot_attribute_global_metada
     # marker equality needs an actual current key, not two empty strings.
     env = privacy_app
     actor = env.actors["bob"]
-    async with registry_listener(env) as (registry, _):
-        stable, address = await register(env, registry, actor)
+    async with registry_listener(env, answer_from=env.registry) as (registry, _):
+        stable, address = await register(env, registry, actor, kind=IdentityKind.AGENT)
         connected = await request(
             env,
             actor,

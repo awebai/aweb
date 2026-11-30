@@ -46,7 +46,6 @@ async def _connect(env, team_sk, team_did, team_id, alias):
             "hostname": "host",
             "workspace_path": f"/work/{alias}",
             "repo_origin": "",
-            "role": "developer",
             "human_name": alias,
             "agent_type": "agent",
         }

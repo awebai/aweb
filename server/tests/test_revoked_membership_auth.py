@@ -150,7 +150,6 @@ async def test_connect_records_certificate_and_lookup_returns_it(aweb_cloud_db):
         hostname="host",
         workspace_path="/tmp/w",
         repo_origin="",
-        role="",
         human_name="",
         agent_type="agent",
         member_chain=verified_member_chain(cert_info),
@@ -168,7 +167,6 @@ async def test_connect_records_certificate_and_lookup_returns_it(aweb_cloud_db):
         hostname="host",
         workspace_path="/tmp/w",
         repo_origin="",
-        role="",
         human_name="",
         agent_type="agent",
         member_chain=verified_member_chain(
@@ -200,7 +198,6 @@ async def test_certificate_authenticated_request_refreshes_recorded_certificate(
         hostname="host",
         workspace_path="/tmp/w2",
         repo_origin="",
-        role="",
         human_name="",
         agent_type="agent",
         member_chain=verified_member_chain(cert_info),

@@ -62,16 +62,6 @@ STATEMENTS = {
         "statement",
         ("analyze", "returns rows"),
     ),
-    "leave: removed workspaces holding claims": (
-        lambda q: (
-            "FROM{{tables.workspaces}}w" in q
-            and "w.agent_id=ANY($1::uuid[])ANDw.deleted_atISNOTNULL" in q
-        ),
-        "workspaces",
-        "agent_id",
-        "statement",
-        ("analyze", "may be empty"),
-    ),
     "leave: workspace presence": (
         lambda q: q.startswith(
             "SELECTworkspace_idFROM{{tables.workspaces}}WHEREagent_id=ANY($1::uuid[])"
@@ -115,16 +105,13 @@ STATEMENTS = {
 
 
 INDEX_ACCESS = {"Index Scan", "Index Only Scan", "Bitmap Heap Scan"}
-# The one disclosed exception: the removed-claims read may drive from
-# task_claims (empty in this world) and reach workspaces by primary key.
-ALTERNATE_ACCESS = {"leave: removed workspaces holding claims"}
 
 
 def _reached(name: str, measured: dict) -> bool:
     """An index condition on the filtered column, never a sequential scan."""
     if measured["seq_scan"]:
         return False
-    return measured["indexed"] or (name in ALTERNATE_ACCESS and measured["by_index"])
+    return measured["indexed"]
 
 
 def test_a_team_wide_index_walk_does_not_count_as_reaching_the_column():
@@ -439,7 +426,7 @@ async def test_leave_roster_and_activity_reads_do_not_grow_with_the_world(
                 "ANALYZE {{tables.workspaces}}, {{tables.chat_sessions}}, "
                 "{{tables.chat_participants}}, {{tables.identity_grant_liveness}}, "
                 "{{tables.identity_session_grants}}, {{tables.agents}}, "
-                "{{tables.teams}}, {{tables.repos}}, {{tables.task_claims}}"
+                "{{tables.teams}}, {{tables.repos}}"
             )
             plans = await _measure_leave(env, monkeypatch, leaver=leaver, sample=sample)
             # The real leave cleared the wait the leaver started.

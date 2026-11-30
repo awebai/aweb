@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/awebai/aw/awconfig"
+	"github.com/awebai/aw/awid"
 	"github.com/awebai/aw/internal/standinghome"
 	"github.com/awebai/aw/internal/standingwake"
 	"github.com/awebai/aw/internal/wake"
@@ -40,6 +41,9 @@ type refusal struct {
 	code    string
 	message string
 	exit    int
+	// release, when set, is the release a refused or unconfirmed retirement
+	// reports beside its error (the standing contract's retire_member_refused).
+	release *retireRelease
 }
 
 func (r *refusal) Error() string { return r.message }
@@ -57,6 +61,27 @@ func writeEnvelope(w io.Writer, code, message string) error {
 		"error": {"code": code, "message": message},
 	})
 }
+
+// writeRefusal writes r's envelope, with its release beside the error when
+// it has one.
+func writeRefusal(w io.Writer, r *refusal) error {
+	if r.release == nil {
+		return writeEnvelope(w, r.code, r.message)
+	}
+	return json.NewEncoder(w).Encode(map[string]any{
+		"error":   map[string]string{"code": r.code, "message": r.message},
+		"release": r.release,
+	})
+}
+
+// retainedResult is a command whose result was already printed and that
+// still exits nonzero: a retirement retained as pending or unknown.
+type retainedResult struct {
+	exit    int
+	message string
+}
+
+func (r *retainedResult) Error() string { return r.message }
 
 // resolveStandingIdentityHome runs the standing resolver on a field's
 // unmodified value, before any normalization, and requires a standing home.
@@ -99,18 +124,36 @@ func verifyIdentityRecords(reg wake.Registration) error {
 	return nil
 }
 
-// refuseBindingTeams refuses a normalized registration whose bindings carry
-// a team. The released normalization derives one from the home's teams.yaml
-// when none is claimed, and no reader verifies that membership yet, so a
-// derived team is as unbacked as a claimed one.
-func refuseBindingTeams(reg wake.Registration) error {
-	normalized, err := reg.Normalized()
-	if err != nil {
-		return usage("%s", err.Error())
-	}
-	for index, binding := range normalized.ReceiveIdentities {
-		if binding.TeamID != "" {
-			return refuse(codeWakeBindingUnverified, "receive_identities[%d] of %s takes team %s from the home's team state, which no verified membership backs", index, binding.IdentityHome, binding.TeamID)
+// verifyBindingTeams confirms each binding's team, claimed or taken from the
+// home's teams.yaml by the released normalization, with aw's own
+// team-certificate check: the home's teams.yaml holds a membership for that
+// team, and the certificate that membership names (cert_path, read through
+// aw's link-safe stored-path guard, as awconfig's selection reads it) loads
+// for that exact team. reg is already normalized, so the binding checked is
+// the binding that is sent and stored.
+func verifyBindingTeams(reg wake.Registration) error {
+	for index, binding := range reg.ReceiveIdentities {
+		if binding.TeamID == "" {
+			continue
+		}
+		state, err := awconfig.LoadTeamStateFromIdentityHome(binding.IdentityHome)
+		if err != nil {
+			return refuse(codeWakeBindingUnverified, "receive_identities[%d]: the team state of %s: %v", index, binding.IdentityHome, err)
+		}
+		membership := state.Membership(binding.TeamID)
+		if membership == nil {
+			return refuse(codeWakeBindingUnverified, "receive_identities[%d]: %s holds no membership of team %s", index, binding.IdentityHome, binding.TeamID)
+		}
+		certPath, err := awconfig.IdentityHomeStoredPath(awconfig.IdentityHome{Root: binding.IdentityHome}, membership.CertPath)
+		if err != nil {
+			return refuse(codeWakeBindingUnverified, "receive_identities[%d]: the certificate path of team %s in %s: %v", index, binding.TeamID, binding.IdentityHome, err)
+		}
+		cert, err := awid.LoadTeamCertificate(certPath)
+		if err != nil {
+			return refuse(codeWakeBindingUnverified, "receive_identities[%d]: the certificate of %s for team %s: %v", index, binding.IdentityHome, binding.TeamID, err)
+		}
+		if strings.TrimSpace(cert.Team) != binding.TeamID {
+			return refuse(codeWakeBindingUnverified, "receive_identities[%d]: the certificate of %s names team %s, not %s", index, binding.IdentityHome, cert.Team, binding.TeamID)
 		}
 	}
 	return nil
@@ -241,13 +284,11 @@ func readJSONSource(source string) ([]byte, error) {
 // rawReceiveIdentity is what the standing checks read from a receive
 // binding before the released decoding.
 type rawReceiveIdentity struct {
-	IdentityHome *string         `json:"identity_home"`
-	TeamID       json.RawMessage `json:"team_id"`
+	IdentityHome *string `json:"identity_home"`
 }
 
-// checkReceiveIdentity resolves a binding's identity home and refuses a team
-// claim: no standing record holds a verified membership yet, so a claimed
-// team_id is not backed by the home's facts.
+// checkReceiveIdentity checks a binding's keys and resolves its identity
+// home. Its team is confirmed after normalization (verifyBindingTeams).
 func checkReceiveIdentity(field string, raw json.RawMessage) error {
 	if err := checkExactKeys(field, raw, receiveIdentityKeys); err != nil {
 		return err
@@ -260,9 +301,6 @@ func checkReceiveIdentity(field string, raw json.RawMessage) error {
 		if err := resolveStandingIdentityHome(field+".identity_home", *binding.IdentityHome); err != nil {
 			return err
 		}
-	}
-	if len(binding.TeamID) > 0 && string(binding.TeamID) != "null" && string(binding.TeamID) != `""` {
-		return refuse(codeWakeBindingUnverified, "%s claims team_id %s, which no verified membership of its identity home backs", field, binding.TeamID)
 	}
 	return nil
 }
@@ -396,9 +434,16 @@ func newWakeCommand() *cobra.Command {
 			if err := reg.Validate(); err != nil {
 				return usage("%s", err.Error())
 			}
-			if err := refuseBindingTeams(reg); err != nil {
+			// Normalize once: the bindings checked are the ones sent to the
+			// broker and stored.
+			normalized, err := reg.Normalized()
+			if err != nil {
+				return usage("%s", err.Error())
+			}
+			if err := verifyBindingTeams(normalized); err != nil {
 				return err
 			}
+			reg = normalized
 			store, err := wakeStore(stateDir, true)
 			if err != nil {
 				return err

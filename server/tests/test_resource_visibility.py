@@ -280,47 +280,6 @@ async def test_installed_apps_hides_unauthorized_and_unknown_team(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "resource,column,payload",
-    [
-        ("roles", "team_roles_id", {"bundle": {"roles": {}}}),
-    ],
-)
-async def test_activation_hides_other_teams_version(
-    privacy_app, resource, column, payload
-):
-    env = privacy_app
-    other = await _foreign_team(env)
-    created = await _team_request(env, "alice", "POST", f"/v1/{resource}", payload)
-    assert created.status_code == 200, created.text
-    rid = created.json()[column]
-    table = "team_roles"
-    await env.db.execute(
-        f"UPDATE {{{{tables.{table}}}}} SET team_id=$2 WHERE id=$1", UUID(rid), other
-    )
-    before = await env.db.fetch_one(
-        f"SELECT * FROM {{{{tables.{table}}}}} WHERE id=$1", UUID(rid)
-    )
-
-    async def activate(target):
-        return await _team_request(
-            env, "alice", "POST", f"/v1/{resource}/{target}/activate"
-        )
-
-    _same_not_found(await activate(rid), await activate(str(uuid4())))
-    assert (
-        await env.db.fetch_one(
-            f"SELECT * FROM {{{{tables.{table}}}}} WHERE id=$1", UUID(rid)
-        )
-        == before
-    )
-    await env.db.execute(
-        f"UPDATE {{{{tables.{table}}}}} SET team_id=$2 WHERE id=$1", UUID(rid), TEAM
-    )
-    assert (await activate(rid)).status_code == 200
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("deleted", [False, True])
 async def test_heartbeat_hides_other_teams_workspace_before_state(
     privacy_app, monkeypatch, deleted

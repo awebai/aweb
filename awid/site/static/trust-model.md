@@ -705,7 +705,7 @@ and accepting the relationship are distinct operations.
 
 ## Identity grant streams and revocation
 
-Grant-backed agent event and status streams validate the grant before response
+Grant-backed agent event streams validate the grant before response
 headers and are capped at 300 seconds, or the grant expiry if sooner. They do
 not poll the registry or grant row after opening. Revocation of a grant, its
 subject, or its issuing certificate therefore stops notifications at the next

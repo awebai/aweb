@@ -51,7 +51,7 @@ class CandidateMainReference(unittest.TestCase):
     def materialize(self) -> subprocess.CompletedProcess[str]:
         source = (ROOT / "scripts/candidate-docker-gate.sh").read_text()
         fragment = source.split('checkout="$work/aweb"\n', 1)[1].split(
-            "\nrecord_input() {", 1
+            '\nprintf \'%s\\n\' "$SOURCE_SHA" > "$LOG_DIR/source-sha"', 1
         )[0]
         return subprocess.run(
             [

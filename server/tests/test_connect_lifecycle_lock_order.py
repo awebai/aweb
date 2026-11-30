@@ -31,7 +31,9 @@ async def test_reconnect_locks_its_workspace_before_waiting_for_its_member(priva
                 TEAM,
                 agent_id,
             )
-            reconnect = asyncio.create_task(_connect(env, member, actor.certificate))
+            reconnect = asyncio.create_task(
+                _connect(env, member, actor.certificate, creator_chain=False)
+            )
             # Observe the actual independent request transaction waiting on the
             # held agent row; no timing guess or authentication replacement.
             async with asyncio.timeout(10):

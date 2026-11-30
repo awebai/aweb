@@ -464,6 +464,10 @@ class MalformedIDStatusError(ValueError):
     """A successful status answer that is not a JSON object within the response bound."""
 
 
+class MalformedOccupancyError(ValueError):
+    """A successful occupancy answer that is not one boolean per requested key."""
+
+
 class MalformedTeamKeyError(ValueError):
     """A successful team read did not provide usable controller evidence."""
 
@@ -679,6 +683,30 @@ class RegistryClient:
         if registry_url is None and self.base_url:
             return self.base_url.rstrip("/")
         return canonical_server_origin(target_registry_url)
+
+    async def revocation_feed_range(
+        self, *, registry_url: str, after: int
+    ) -> dict[str, Any]:
+        """Read one signed revocation feed range after ``after``, uncached.
+
+        The caller verifies the range against the registry key it trusts
+        (docs/awid-sot.md, "Registry revocation feed").
+        """
+        return await self._request_json(
+            "GET", f"/v1/revocation-feed?after={int(after)}", registry_url=registry_url
+        )
+
+    async def registry_signing_key(self, *, registry_url: str) -> str:
+        """The registry's standing and feed signing key, as a did:key."""
+        data = await self._request_json(
+            "GET", "/v1/registry/signing-key", registry_url=registry_url
+        )
+        did_key = data.get("did_key") if isinstance(data, dict) else None
+        if not isinstance(did_key, str):
+            raise RegistryError(
+                "registry signing key response has no did_key", status_code=502
+            )
+        return did_key
 
     async def registry_audience(self, domain: str) -> str:
         """The domain-selected read origin; administrative writes keep the configured pin.
@@ -1843,6 +1871,30 @@ class RegistryClient:
             registry_url=registry_url,
         )
         return [_address_from_json(item) for item in items]
+
+    async def address_occupancy(self, domain: str, keys: list[str]) -> list[bool]:
+        """Whether each address_name_key is held in domain, in request order.
+
+        POST /v1/namespaces/{domain}/addresses/occupancy, at most
+        OCCUPANCY_BATCH_LIMIT keys. An answer that is not one boolean per key
+        raises MalformedOccupancyError; it never reads as free.
+        """
+        data = await self._request_json(
+            "POST",
+            f"/v1/namespaces/{domain}/addresses/occupancy",
+            json={"keys": list(keys)},
+            registry_url=await self._registry_url_for_domain(domain),
+        )
+        occupied = data.get("occupied") if isinstance(data, dict) else None
+        if (
+            not isinstance(occupied, list)
+            or len(occupied) != len(keys)
+            or not all(isinstance(value, bool) for value in occupied)
+        ):
+            raise MalformedOccupancyError(
+                "AWID occupancy response does not answer each key"
+            )
+        return occupied
 
     async def get_team_public_key(self, domain: str, name: str) -> str | None:
         """Fetch the team's public did:key from awid.

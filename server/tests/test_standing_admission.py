@@ -16,7 +16,7 @@ from fastapi import HTTPException
 from test_member_standing import OBSERVED, Registry
 from test_messages_http import _encode_certificate, _make_certificate, _make_keypair
 
-from aweb.member_standing import FeedFollower, FeedView
+from awid.member_standing import FeedFollower, FeedView
 from aweb.standing_admission import StandingFeeds, admit_member_standing
 
 
@@ -87,7 +87,7 @@ def clock() -> Clock:
 def feeds(registry, clock) -> StandingFeeds:
     feeds = StandingFeeds(clock=clock)
     follower = FeedFollower(
-        issuer=registry.issuer, http=None, clock=clock, pinned_key=registry.verify_key
+        issuer=registry.issuer, reader=None, clock=clock, pinned_key=registry.verify_key
     )
     follower.view.apply(registry.range(0, observed=OBSERVED), now=OBSERVED)
     feeds.add(follower)
@@ -227,7 +227,7 @@ async def test_cold_view_anchors_on_the_statement_and_is_unavailable(registry, c
     member = Member(registry)
     feeds = StandingFeeds(clock=clock)
     follower = FeedFollower(
-        issuer=registry.issuer, http=None, clock=clock, pinned_key=registry.verify_key
+        issuer=registry.issuer, reader=None, clock=clock, pinned_key=registry.verify_key
     )
     feeds.add(follower)
     refusal = await _refusal(_admit(feeds, member))
@@ -284,7 +284,7 @@ async def test_a_receipt_from_before_a_key_change_refuses_on_recheck(
 async def test_an_unpinned_bad_signature_signals_a_key_reread(registry, clock):
     member = Member(registry)
     feeds = StandingFeeds(clock=clock)
-    follower = FeedFollower(issuer=registry.issuer, http=None, clock=clock)
+    follower = FeedFollower(issuer=registry.issuer, reader=None, clock=clock)
     follower.registry_key = Registry().verify_key
     follower.view = FeedView(issuer=registry.issuer, registry_key=follower.registry_key)
     feeds.add(follower)
@@ -301,7 +301,10 @@ async def test_a_pinned_bad_signature_is_invalid(registry, clock):
     member = Member(registry)
     feeds = StandingFeeds(clock=clock)
     follower = FeedFollower(
-        issuer=registry.issuer, http=None, clock=clock, pinned_key=Registry().verify_key
+        issuer=registry.issuer,
+        reader=None,
+        clock=clock,
+        pinned_key=Registry().verify_key,
     )
     feeds.add(follower)
     refusal = await _refusal(_admit(feeds, member))
@@ -336,7 +339,7 @@ class Sources:
 
 
 def _clock(sources: "Sources"):
-    from aweb.standing_admission import QualifiedClock
+    from awid.standing_clock import QualifiedClock
 
     return QualifiedClock(
         wall=lambda: sources.wall,
@@ -399,7 +402,7 @@ def test_known_sync_loss_stays_unqualified_until_requalified():
 
 
 def test_unknown_sync_state_is_unqualified():
-    from aweb.standing_admission import QualifiedClock
+    from awid.standing_clock import QualifiedClock
 
     clock = QualifiedClock(
         wall=lambda: 1.0, monotonic=lambda: 1.0, synchronized=lambda: None
@@ -415,7 +418,7 @@ def test_through_a_step_and_recovery_stale_feeds_and_expired_statements_refuse(
     from awid.did import did_key_from_signing_key
     from nacl.signing import SigningKey
 
-    from aweb.member_standing import (
+    from awid.member_standing import (
         StandingRefusal,
         StandingRefusalReason,
         verify_statement,
@@ -468,19 +471,23 @@ async def test_a_configured_origin_pin_reaches_the_production_follower(monkeypat
         "AWEB_STANDING_KEY_PINS",
         json.dumps({"https://registry.example": did_key_from_signing_key(bytes(key))}),
     )
-    feeds = build_standing_feeds()
+    from awid.registry import RegistryClient
+
+    registry_client = RegistryClient(registry_url="https://registry.example")
+    feeds = build_standing_feeds(registry_client)
     try:
         follower = feeds.follower("https://registry.example")
         assert follower.pinned
         assert follower.registry_key == bytes(key.verify_key)
     finally:
         await feeds.aclose()
+        await registry_client.aclose()
 
 
 def test_the_kernel_sync_probe_answers_on_linux_and_is_unknown_elsewhere():
     import sys
 
-    from aweb.standing_admission import KernelClockSync
+    from awid.standing_clock import KernelClockSync
 
     state = KernelClockSync()()
     if sys.platform == "linux":

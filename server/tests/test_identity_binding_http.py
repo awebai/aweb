@@ -11,6 +11,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 
+from awid.address_names import address_name_key
 from awid.did import stable_id_from_did_key
 from awid.registry import CachedRegistryClient
 from awid.signing import canonical_json_bytes, sign_message
@@ -35,6 +36,7 @@ from test_messages_http import (
     _signed_team_headers,
 )
 from awid.identity_observation import IdentityKind
+from member_rows import member_name_prefix
 
 __all__ = ["privacy_app"]
 
@@ -89,9 +91,10 @@ async def register(env, registry, actor, name="bob", *, kind):
         env.team_did,
     )
     await env.registry_db.execute(
-        "INSERT INTO {{tables.public_addresses}} (namespace_id, name, did_aw) VALUES ($1, $2, $3)",
+        "INSERT INTO {{tables.public_addresses}} (namespace_id, name, name_key, did_aw) VALUES ($1, $2, $3, $4)",
         namespace["namespace_id"],
         name,
+        address_name_key(name),
         identity.did_aw,
     )
     return identity.did_aw, f"identity.test/{name}"
@@ -333,12 +336,13 @@ async def test_old_projections_require_verification_before_stable_resolution(
             env.team_did,
         )
         await env.db.execute(
-            "INSERT INTO {{tables.agents}} (team_id,did_key,did_aw,address,alias,identity_scope,inbound_mode) "
-            "VALUES ($1,$2,$3,$4,'other','global','open')",
+            "INSERT INTO {{tables.agents}} (team_id,did_key,did_aw,address,alias,identity_scope,inbound_mode, name_prefix) "
+            "VALUES ($1,$2,$3,$4,'other','global','open', $5)",
             other_team,
             other_key,
             stable,
             address,
+            member_name_prefix("other"),
         )
         assert await resolve_agent_by_did(env.infra, stable) is None
         assert await resolve_chat(env.infra, stable) is None
@@ -547,11 +551,12 @@ async def test_cached_prior_key_cannot_change_routing_markers(privacy_app):
         new_sk, _, new_key = _make_keypair()
         await registry.rotate_key(stable, new_key, bob.sk, new_sk)
         new_row = await env.db.fetch_one(
-            "INSERT INTO {{tables.agents}} (team_id,did_key,did_aw,alias,identity_scope, inbound_mode) "
-            "VALUES ($1,$2,$3,'new-bob','global', 'open') RETURNING agent_id",
+            "INSERT INTO {{tables.agents}} (team_id,did_key,did_aw,alias,identity_scope, inbound_mode, name_prefix) "
+            "VALUES ($1,$2,$3,'new-bob','global', 'open', $4) RETURNING agent_id",
             TEAM,
             new_key,
             stable,
+            member_name_prefix("new-bob"),
         )
         other_worker = Request(
             {
@@ -632,10 +637,11 @@ async def test_operator_verification_restores_only_bound_projections(privacy_app
             )
         _, _, claimless_key = _make_keypair()
         await env.db.execute(
-            "INSERT INTO {{tables.agents}} (team_id,did_key,alias,identity_scope, inbound_mode) "
-            "VALUES ($1,$2,'claimless','global', 'open')",
+            "INSERT INTO {{tables.agents}} (team_id,did_key,alias,identity_scope, inbound_mode, name_prefix) "
+            "VALUES ($1,$2,'claimless','global', 'open', $3)",
             TEAM,
             claimless_key,
+            member_name_prefix("claimless"),
         )
         db_name = await env.db.fetch_value("SELECT current_database()")
         child_env = dict(os.environ)
@@ -1432,7 +1438,6 @@ async def test_public_connect_requires_matching_fresh_observation(
                 hostname="hosted",
                 workspace_path="/hosted",
                 repo_origin="",
-                role="agent",
                 human_name="",
                 agent_type="agent",
                 member_chain=member_chain,

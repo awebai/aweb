@@ -44,7 +44,13 @@ docker create --name "$SEED" --user 0 --entrypoint /app/.venv/bin/python \
   -v "$FOLIO_WAKES_PROJECT-fixture:/fixture" -e PYTHONPATH=/fixture/test-support \
   "$FOLIO_WAKES_PROJECT-aweb" /fixture/e2e/folio_wakes_prepare.py >/dev/null
 docker cp "$ROOT/scripts/e2e/." "$SEED:/fixture/e2e"
-docker cp "$ROOT/naapp-lib/testing/src/." "$SEED:/fixture/test-support"
+# The test support is the aweb-naapp-testing release server/uv.lock pins.
+TEST_SUPPORT="$(cd "$ROOT/server" && uv run --frozen python -c \
+  'import aweb_naapp_testing, pathlib; print(pathlib.Path(aweb_naapp_testing.__file__).resolve().parent)')"
+SUPPORT_STAGE="$(mktemp -d)"
+cp -R "$TEST_SUPPORT" "$SUPPORT_STAGE/aweb_naapp_testing"
+docker cp "$SUPPORT_STAGE/." "$SEED:/fixture/test-support"
+rm -rf "$SUPPORT_STAGE"
 docker start -a "$SEED"
 docker container rm "$SEED" >/dev/null
 "${COMPOSE[@]}" up --no-build -d --wait postgres redis awid aweb

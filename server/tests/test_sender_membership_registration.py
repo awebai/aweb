@@ -3,17 +3,47 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+from datetime import datetime, timezone
 from enum import StrEnum
 
 import pytest
 from prometheus_client import REGISTRY
 from aweb.certificate_registration import RegistrationMode
+from awid.signing import canonical_json_bytes, sign_message
 from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app as privacy_app
 from test_member_team_key import _connect
-from test_task_answers import _v2_request
+
+
+async def _v2_request(env, alias, method, path, body=None):
+    actor = env.actors[alias]
+    content = canonical_json_bytes(body) if body is not None else b""
+    timestamp = datetime.now(timezone.utc).isoformat()
+    origin = str(env.client.base_url).rstrip("/")
+    env.app.state.public_origin = origin
+    signed = canonical_json_bytes(
+        dict(
+            v=2,
+            aud=origin,
+            method=method,
+            path=path,
+            team_id=TEAM,
+            timestamp=timestamp,
+            body_sha256=hashlib.sha256(content).hexdigest(),
+        )
+    )
+    headers = {
+        "Authorization": f"DIDKey {actor.did} {sign_message(actor.sk, signed)}",
+        "X-AWID-Team-Certificate": actor.certificate,
+        "X-AWEB-Signed-Payload": base64.urlsafe_b64encode(signed).decode().rstrip("="),
+        "X-AWEB-Timestamp": timestamp,
+        "Content-Type": "application/json",
+    }
+    return await env.client.request(method, path, content=content, headers=headers)
+
 
 __all__ = ["privacy_app"]
 

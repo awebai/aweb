@@ -111,7 +111,7 @@ to decrypt with the KMS key, prevents recovering the values sealed under it.**
 Secrets seals each retained value under the key in `secrets/custody-key` (or the
 KMS key `secrets.kmsKeyId` names); a database backup without that key is
 ciphertext no one can read. Keep compatible key backups, or the KMS access, at
-least as protected as the live key (`naapp/secrets/deploy/OPERATIONS.md`). A
+least as protected as the live key ([`naapp/secrets/deploy/OPERATIONS.md`](https://github.com/awebai/naapp/blob/main/naapp/secrets/deploy/OPERATIONS.md)). A
 running Secrets reads its key once: a missing or replaced file takes effect when
 it restarts. Whoever holds both the key and the database reads every value it
 seals.
@@ -195,7 +195,7 @@ database migrations when it starts; existing migrations are never edited.
 Before changing a digest, `stop` and `backup`. There is no supported rollback:
 starting an older image on a migrated database is not a migration rollback, and
 restore is not supported. The Secrets procedure is pending
-(`naapp/secrets/deploy/OPERATIONS.md`, "Upgrade and migration").
+([`naapp/secrets/deploy/OPERATIONS.md`](https://github.com/awebai/naapp/blob/main/naapp/secrets/deploy/OPERATIONS.md), "Upgrade and migration").
 
 ### Before upgrading Secrets to team-scoped installations (`aweb-acxc.45`)
 

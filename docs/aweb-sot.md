@@ -55,10 +55,10 @@ For supporting reference material that does not redefine the contract:
    public key + revocation list. The `aw` CLI may orchestrate AWID identity and
    membership operations, but that does not transfer identity authority or key
    custody to the coordination server.
-2. **aweb owns coordination.** Mail, chat, tasks, roles, locks,
+2. **aweb owns coordination.** Mail, chat, tasks, locks,
    workspaces, events. This is the only thing aweb does.
 3. **Team certificates are the credential for team-scoped coordination
-   endpoints.** Agents authenticate tasks, roles, locks, instructions,
+   endpoints.** Agents authenticate tasks, locks,
    workspace state, and other team-scoped requests with a DIDKey signature and
    team certificate. Identity-scoped mail/chat uses identity-only auth instead;
    a shared-team certificate is delivery authority only where the recipient's
@@ -66,8 +66,8 @@ For supporting reference material that does not redefine the contract:
    CLI mount. Hosted operators may layer additional auth modes (OAuth, opaque
    bearer tokens, etc.) on top of their own MCP surface, but those are
    operator-specific and outside the aweb OSS contract.
-4. **team_id is the coordination scope for non-messaging state.** Tasks,
-   claims, locks, roles, instructions, and presence are scoped to a
+4. **team_id is the coordination scope for non-messaging state.** Workspaces
+   and presence are scoped to a
    `team_id` (e.g., `backend:acme.com`). **Messaging is
    identity-scoped, not team-scoped.** First contact to a global recipient uses
    a concrete address route (`domain/name`); continuations use stored
@@ -406,7 +406,7 @@ aweb has three authentication classes:
   `coord.read`, `coord.write`, `presence.write`, `contacts.read`,
   `contacts.write`; `GET /v1/agents` is allowed for recipient resolution).
   Everything else — including minting or revoking grants, session leases,
-  team lifecycle, and admin reservation revoke — is refused. Actions resolve
+  and team lifecycle — is refused. Actions resolve
   to the subject identity for attribution and carry typed grant provenance;
   `certificate_id` is not overloaded with grant ids. Grants are minted and
   revoked only under team-certificate auth via `/v1/identity-grants`.
@@ -679,84 +679,21 @@ forward migration**, never editing an existing one. Concrete cases:
 The principle holds across every deployment using pgdbm (the aweb server,
 AWID service, and any hosted operator schema). Once shipped, immutable.
 
-**Migration 048 (`048_chat_session_seq.sql`) and server order.** It adds
-`chat_sessions.last_seq`, `chat_messages.seq` and `chat_read_receipts.seq`,
-numbers the existing rows, and installs the triggers that number every later
-write. Apply it before running a server release that reads `seq`: the chat
-stream, the MCP reply wait and `up_to_message_id` fail without the columns. A
-server release that predates the columns keeps working once the migration is
-applied, because the triggers number its inserts, so a rolling deploy applies
-the migration first and replaces processes afterwards. The migration holds
-`ACCESS EXCLUSIVE` on the three tables for its one transaction; chat reads and
-writes wait for it. A hosted deployment that keeps its own copy of the aweb
-migrations needs the same file in that copy.
-
-**Migration 049 (`049_dead_row_indexes.sql`).** It adds an index on
-`app_events.created_at`, `control_signals.consumed_at` and
-`federation_mutation_outbox.delivered_at` for
-[`aweb delete-dead-rows`](#garbage-collection). Each index build blocks writes
-to its table, and not reads, until the migration's transaction commits. No
-server code depends on the indexes. A hosted deployment that keeps its own copy
-of the aweb migrations needs the same file in that copy.
-
-**Migration 050 (`050_one_active_team_document.sql`).** It adds a partial
-unique index on `team_roles (team_id)` and on `team_instructions (team_id)`
-where `is_active`, so a team has at most one active version of each whoever
-writes the row. It first counts the teams that already have more than one
-active row in either table and, if there are any, stops with the count and
-changes nothing: which version stays active is a decision about that team's
-data. Deactivate all but one active version for those teams, then run it again.
-A hosted deployment that keeps its own copy of the aweb migrations needs the
-same file in that copy.
-
-Creation of a team's roles version takes the same per-team transaction
-advisory lock as activation (`team-roles-activation`). Version allocation and
-the optional active-base check run after taking that lock, so concurrent
-creators allocate distinct ordered versions rather than racing on
-`MAX(version) + 1`. The database's one-active
-indexes remain the final invariant for every writer.
-
-**Migration 057 (`057_legacy_mail_index.sql`).** The ordinary transactional
-build adds `idx_messages_legacy_created_id` on
-`messages (created_at DESC, message_id DESC)` for rows without a conversation
-ID. Message writes can wait while the index builds. The migration limits
-lock acquisition to two seconds and the whole CREATE INDEX statement to five
-seconds, including time spent acquiring its lock. If either timeout fires, the
-transaction rolls back and the migration remains pending. Retry through the
-migration manager after the writer completes or the build can meet its bound.
-The index changes query plans without rewriting messages or changing the
-conversation API.
-
-**Migration 061 (`061_leave_path_indexes.sql`).** The ordinary transactional
-build adds three indexes:
-- `idx_workspaces_agent` on `workspaces (agent_id)`;
-- `idx_chat_sessions_wait_started_by` on `chat_sessions (wait_started_by)`,
-  for open waits only;
-- `idx_identity_grant_liveness_workspace` on
-  `identity_grant_liveness (workspace_id)`.
-
-They serve an agent's leave (its workspaces and the chat waits it started), the
-roster's grant liveness and the workspace activity read, which otherwise read
-each table whole. Writes to the three tables can wait while the indexes build.
-The migration limits lock acquisition to two seconds and the whole statement to
-five, as 057 does. The indexes change query plans and nothing else.
-
-**Migration 062 (`062_messages_recipient_index.sql`).** The ordinary
-transactional build adds `idx_messages_recipient` on
-`messages (to_did, created_at)` for every message. `idx_messages_inbox` covers
-only unread mail, so this is the index that reads a reader's whole mailbox by
-recipient. It uses the same two-second lock and five-second statement bounds as
-migration 057, with the same rollback and retry. Because it covers the whole
-table, a deployment with a large existing messages table should expect the
-build to need its own window. The index changes query plans without rewriting
-messages or changing the mail API.
-
-**Migration 065 (`065_drop_team_instructions.sql`).** It drops
-`team_instructions` and the team instructions it holds. The server has no
-instructions routes or MCP tools, so nothing reads the table; the released
-`aw instructions` is a client of the frozen service, not of this one. A team
-that wants its current instructions text exports it before the deployment that
-applies this migration.
+`001_initial.sql` creates the whole schema on a new database. It includes the
+per-session chat numbering (`chat_sessions.last_seq`, `chat_messages.seq` and
+`chat_read_receipts.seq`, with the triggers that number every write), and these
+indexes:
+- `app_events.created_at`, `control_signals.consumed_at` and
+  `federation_mutation_outbox.delivered_at`, which
+  [`aweb delete-dead-rows`](#garbage-collection) reads by;
+- `idx_messages_legacy_created_id` on `messages (created_at DESC, message_id
+  DESC)` for rows without a conversation ID;
+- `idx_workspaces_agent`, `idx_chat_sessions_wait_started_by` (open waits only)
+  and `idx_identity_grant_liveness_workspace`, which serve an agent's leave, the
+  roster's grant liveness and the workspace activity read;
+- `idx_messages_recipient` on `messages (to_did, created_at)`, which reads a
+  reader's whole mailbox by recipient; `idx_messages_inbox` covers only unread
+  mail.
 
 ### Current table inventory
 
@@ -771,88 +708,75 @@ migration). Column, constraint, and index
 authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 
 <!-- BEGIN SOURCE INVENTORY: aweb-tables -->
-- `teams`
+- `agent_encryption_keys`
 - `agents`
-- `conversations`
-- `conversation_participants`
-- `messages`
-- `chat_sessions`
-- `chat_participants`
+- `app_event_subscriptions`
+- `app_events`
+- `app_hook_bindings`
+- `app_install_admin_audit`
+- `app_installation_requests`
+- `app_installation_verifications`
+- `app_registry_apps`
+- `app_registry_emit_keys`
+- `app_registry_entries`
+- `app_registry_event_types`
+- `audit_log`
+- `chat_message_reads`
 - `chat_messages`
+- `chat_participants`
 - `chat_read_receipts`
+- `chat_sessions`
 - `contacts`
 - `control_signals`
-- `repos`
-- `workspaces`
-- `tasks`
-- `task_comments`
-- `task_dependencies`
-- `task_counters`
-- `task_root_counters`
-- `task_claims`
-- `reservations`
-- `team_roles`
-- `audit_log`
+- `conversation_participant_successions`
+- `conversation_participants`
+- `conversations`
 - `federated_message_deliveries`
-- `agent_encryption_keys`
-- `app_registry_apps`
-- `app_registry_entries`
-- `team_app_installs`
-- `app_registry_event_types`
-- `app_registry_emit_keys`
-- `app_events`
-- `app_event_subscriptions`
-- `session_admission_leases`
-- `chat_message_reads`
-- `lifecycle_side_effect_outbox`
-- `federation_did_checkpoints`
 - `federation_address_authority_cohorts`
 - `federation_authority_fences`
 - `federation_authority_leases`
-- `federation_authority_results`
 - `federation_authority_permits`
+- `federation_authority_results`
 - `federation_authority_token_buckets`
-- `message_ingress_receipts`
+- `federation_did_checkpoints`
 - `federation_mutation_outbox`
-- `identity_session_grants`
-- `identity_grant_liveness`
-- `message_attachments`
-- `team_app_emit_keys`
-- `team_app_event_types`
-- `team_app_keys`
-- `app_hook_bindings`
-- `team_app_install_counters`
-- `app_installation_requests`
-- `app_installation_verifications`
-- `team_app_install_admins`
-- `app_install_admin_audit`
-- `task_answers`
-- `task_app_requests`
-- `task_answer_stage_nonces`
-- `human_channel_sends`
 - `human_channel_ingress`
 - `human_channel_mutations`
-- `team_rooms`
+- `human_channel_sends`
+- `identity_grant_liveness`
+- `identity_session_grants`
+- `lifecycle_side_effect_outbox`
+- `local_human_successions`
+- `maintenance_leases`
+- `message_attachments`
+- `message_ingress_receipts`
+- `messages`
+- `repos`
 - `room_messages`
 - `room_post_notices`
-- `local_human_successions`
-- `conversation_participant_successions`
-- `maintenance_leases`
-- `alias_prefix_backfill`
+- `session_admission_leases`
+- `team_app_emit_keys`
+- `team_app_event_types`
+- `team_app_install_admins`
+- `team_app_install_counters`
+- `team_app_installs`
+- `team_app_keys`
+- `team_rooms`
+- `teams`
+- `workspaces`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
-Migration `060_maintenance_leases` adds `maintenance_leases`: one row per periodic
+`maintenance_leases` holds one row per periodic
 maintenance stage. A serving process runs the stage only after it claims the
 row's passed interval, so the processes of one deployment run it once per
 interval between them.
 
-Migration `046_local_human_succession` adds:
+Local human succession uses two tables:
 
 - `local_human_successions` records authorized local human predecessor identities and their successors.
 - `conversation_participant_successions` scopes predecessor target and historical attribution evidence to existing mail threads.
 
-Migrations `035_team_app_installation_identity` and `036_app_installation_management`
-add installation identity and management. They use these tables:
+Installation identity and management use these tables:
 
 - `team_app_install_counters` keeps the last issued generation for each team and
   app, surviving installation and team deletion so generations are never reused.
@@ -867,10 +791,14 @@ add installation identity and management. They use these tables:
   including explicit forced removals.
 
 The server also applies the hooks kit's own migration module, `aweb_naapp_hooks`
-(`naapp-lib/src/aweb_naapp/hooks/migrations/*.sql`), to the same `aweb` schema,
-after its own chain, at startup and so on every upgrade. It is one
-implementation shared with the naapps that verify owner acts, not a copy in
-core's chain, and pgdbm records it under its own module name. Its tables:
+(`aweb_naapp/hooks/migrations/*.sql` in the aweb-naapp release that
+`server/uv.lock` pins, from
+[awebai/naapp](https://github.com/awebai/naapp/tree/main/naapp-lib/src/aweb_naapp/hooks/migrations)),
+to the same `aweb` schema, after its own chain, at startup and so on every
+upgrade. It is one implementation shared with the naapps that verify owner
+acts, not a copy in core's chain, and pgdbm records it under its own module
+name. `server/tests/test_sot_kit_tables.py` checks this list against the
+installed migrations. Its tables:
 
 <!-- BEGIN SOURCE INVENTORY: aweb-kit-tables -->
 - `owner_act_nonces`
@@ -898,7 +826,6 @@ router entry.
 - `connect`
 - `chat`
 - `dashboard`
-- `claims`
 - `contacts`
 - `conversations`
 - `events`
@@ -907,14 +834,9 @@ router entry.
 - `messaging`
 - `messages`
 - `room`
-- `reservations`
 - `session_leases`
 - `service_registration`
-- `status`
-- `roles`
-- `tasks`
 - `workspaces`
-- `repos`
 <!-- END SOURCE INVENTORY: aweb-routers -->
 
 ### Bootstrap and team metadata
@@ -1161,9 +1083,9 @@ failure bodies and exact HTTP/retryability compatibility are generated in
 [`federation-error-reference.md`](federation-error-reference.md). In short:
 awid is authoritative for `domain/name` address bindings, current keys, and
 address-route delivery metadata. Legacy reachability/visibility request fields
-are accepted and ignored at AWID compatibility boundaries; migration 003
-removed the corresponding stored columns, so they are not live delivery
-authority or current registry state. Aweb cached global
+are accepted and ignored at AWID compatibility boundaries; the registry stores
+no such columns, so they are not live delivery authority or current registry
+state. Aweb cached global
 identity rows are routing/cache state, not address authority. If a global
 direct-address send cannot be resolved through awid, aweb may use a local
 cached global row only when the client supplied a signed recipient binding that
@@ -1208,8 +1130,6 @@ transient `did:key`.
 | Route | Notes |
 |-------|-------|
 | `GET /v1/agents/{alias}/events` | SSE event stream |
-| `GET /v1/status` | Team status |
-| `GET /v1/status/stream` | Team coordination SSE. Message and chat events are restricted to the authenticated actor's own active workspaces. Certificate-authenticated streams check membership standing every 30 seconds and close on definite membership loss. A temporary AWID outage keeps the admitted connection open while its local membership and checked key still match. Certificate and grant connections close within 300 seconds, or at the grant's earlier expiry. Embedded public readers receive no messaging events. |
 | `POST /v1/agents/heartbeat` | Keep-alive |
 | `POST /v1/agents/suggest-alias-prefix` | Suggest the next available classic alias prefix |
 | `GET /v1/agents` | List team agents |
@@ -1262,89 +1182,35 @@ A member key — including the old key — cannot authorize this route.
 
 | Route | Notes |
 |-------|-------|
-| `GET/POST/PUT/DELETE /v1/tasks/*` | All task operations |
-| `GET/POST /v1/claims/*` | Task claims |
-| `GET/POST/DELETE /v1/reservations/*` | Locks |
-| `GET/POST /v1/roles/*` | Versioned roles |
-| `GET/POST /v1/repos/*` | Git repos |
 | `GET/POST/DELETE /v1/workspaces/*` | Workspace management |
 
-Role-publication POSTs and repo deletion record a structured operator audit in the
-existing `audit_log`, in the mutation transaction. Authenticated refusals are
+App installation, uninstall, reverification and installation-request decisions
+record a structured operator audit in the existing `audit_log`, in the mutation
+transaction. Authenticated refusals are
 recorded separately after rollback. Embedding hosts supply verified actor context
 and their own authorization policy; see [operator audit](operator-audit.md).
 
 `GET /v1/workspaces/team` is a bounded coordination roster. Active presence
-ranks ahead of offline workspace history; recency ranks next, and claims are a
-tiebreaker rather than evidence that an offline workspace is currently
-relevant. When more matching workspaces exist than the requested limit, the
+ranks ahead of offline workspace history, and recency ranks next. When more matching workspaces exist than the requested limit, the
 response sets `has_more=true`. Human CLI output must state plainly when this
 bounded response is incomplete.
-
-A task claim is made and released by the task's status change, in the same
-PostgreSQL transaction, for every caller of the task service (the HTTP routes,
-the MCP task tools and an embedding host alike). Setting `in_progress` records
-the claim of the acting member's workspace, or answers `409` when another
-workspace holds one. A change of status to `open` or `closed` releases every
-claim on the task, whichever workspace holds it, and sets each released
-workspace's focus to its most recent remaining claim, else to the released
-focus task while that task is not closed, else to none. A request that does not
-change the status releases nothing, and a change that rolls back leaves the
-claim. The release does not depend on the mutation
-hook; the hook only announces it, as `task.unclaimed` workspace and team
-events. Answering a task (`POST /v1/tasks/{ref}/answer`) and cancelling an app
-request close the task and release its claims the same way. Closing a parent
-also closes its open descendants and releases their claims in the same
-transaction. The close takes all affected task row locks before any claimant
-workspace lock. Deleting a task releases its claims in the delete transaction.
-After commit, the status and delete hooks announce the recorded releases.
-Retrying a team-scoped DELETE by ID or task reference returns the same deleted
-task identity. An announcement failure can still return
-`503 task_deleted_notification_failed` after deletion and claim release have
-committed. An embedding host holding events for an outer transaction retains
-the explicit deferred notification status until that transaction commits.
-
-Task claims have no time-based expiry or implicit lease in v1.
-`GET /v1/tasks/active` includes `owner_last_seen_at` for claim-backed tasks.
-Active-work reads report claim age together with the claimant workspace's last
-activity; workspace status also exposes claim age alongside workspace presence
-recency.
-`aw work active` human and JSON output use neutral evidence bands: `under a
-day` (<24 hours), `days` (<7 days), `weeks` (<30 days), `months` (30 days or
-more), or `unknown`. These boundaries are display groupings, not ownership or
-release policy. Claim age alone never makes a claim stale: an old claim held by
-a live or recently active workspace is not a review candidate merely because
-of its age. The coordinating role considers claim age and claimant inactivity
-together, contacts the claimant when practical, and records the disposition in
-a task comment before any explicit status or assignment change. This lifecycle
-is visibility-only: no request, heartbeat, scheduled job, or read path
-silently releases claims.
-
-Any future automatic release requires a separate policy amendment defining an
-explicit per-claim renewal signal, grace and notification behavior, human
-override, a durable actor-and-reason audit record, and atomic updates to claim,
-task status, assignment, and workspace focus. Display age bands must not be
-reused as automatic-release thresholds.
 
 `POST /v1/workspaces/heartbeat` and `PATCH /v1/workspaces/{workspace_id}`
 act only on the caller's own workspace: a team-certificate caller naming a
 workspace bound to another agent gets `403` and nothing changes, and a
 grant caller is limited to its subject's workspace. A grant caller also
-cannot set `role`, `hostname`, `workspace_path` or `human_name`; it may
-update its subject workspace's `focus_task_ref`. Team membership never
+cannot set `hostname`, `workspace_path` or `human_name`. Team membership never
 authorizes refreshing another member's presence or rewriting its workspace
 metadata.
 
 `DELETE /v1/workspaces/{workspace_id}` soft-deletes a gone local
-workspace and its bound agent row, plus releases any task claims held by
-the workspace. It returns `409` if the bound agent is global
+workspace and its bound agent row. It returns `409` if the bound agent is global
 (global identities outlive workspaces), or when another member targets a
 workspace whose activity is within the presence TTL (30 minutes by default,
 configured by `AWEB_PRESENCE_TTL_SECONDS`). Activity is the newest workspace
 `last_seen_at`, Redis heartbeat timestamp, or currently valid grant-liveness
 timestamp. For lifecycle planning and cleanup only, a workspace with no
-observed contact uses its `created_at` as the cutoff timestamp. Reservation
-alone provides no last-seen time or online status. Embedded callers pass their
+observed contact uses its `created_at` as the cutoff timestamp. Embedded callers pass their
 selected registry client explicitly to the lifecycle planner and cascade.
 Before a remote membership revocation,
 the host checks the workspace with the shared planner and preserves its
@@ -1363,20 +1229,6 @@ Expired, revoked or stale grants do not keep a workspace live. Self cleanup
 remains immediate. The caller must present a team certificate for the same
 `team_id` as the target workspace.
 
-Repo deletion applies that same local-workspace cleanup owner to every workspace
-in the repo. It reports ineligible targets in `skipped_workspaces` with their
-refusal codes. A repo with skipped live or global workspaces stays available
-(`repo_deleted: false`); eligible cleanup still commits and emits the lifecycle
-events. Redis cleanup failures remain in the outbox and set `cleanup_pending`.
-
-Ordinary reservation release protects another active holder. Emergency
-`POST /v1/reservations/revoke` remains available to any team-certificate member,
-including an empty prefix to revoke all active team reservations. It records the
-verified actor in the operator audit transaction, emits the ordinary
-`reservation.released` event for each affected reservation and notifies its
-holder's workspace. Grants cannot invoke emergency revoke. Neither operation
-deletes coordination history.
-
 The Python coordination lifecycle owner accepts a named `AgentDisposition`
 (`PRESERVED`, `DELETED`, `RETIRED`, `PREPARED_REMOVAL`) in
 `LifecycleCascadeRequest.agent_disposition`. This is an embedding API, not an
@@ -1388,13 +1240,10 @@ writing; omission never authorizes cross-team cleanup. The existing local-delete
 boolean remains a compatibility adapter for released embedding callers while they convert to the named choice;
 it is removed in a separate change after those callers have migrated. Native
 workspace cleanup already uses the named choice. Explicit `target_agent_id`
-cleanup works with zero or already-deleted workspaces; `all_for_agent` cleans all active workspace paths. Claims on deleted
-paths, reservations, session admission leases, grant liveness, pending controls,
-status and presence are also cleared. Pending controls become consumed history;
+cleanup works with zero or already-deleted workspaces; `all_for_agent` cleans all active workspace paths. Session admission leases, grant liveness,
+pending controls and presence are also cleared. Pending controls become consumed history;
 chat participants become left, retaining chat/mail/identity history. Cleanup
-locks the complete active/retained-claim workspace set in UUID order before
-claim/focus writes; claim acquisition/release uses the same workspace order.
-Bulk repo cleanup locks its combined target set before invoking each cleanup.
+locks the complete workspace set in UUID order before its writes.
 
 `DELETED` and `RETIRED` set the corresponding native status and `deleted_at`.
 `PREPARED_REMOVAL` atomically requires the agent still be active, then sets
@@ -1406,13 +1255,12 @@ state unchanged while cleaning coordination. Named dispositions never destroy
 host credentials. The released archive option still archives native state;
 hosted custody cleanup belongs to the embedding host in that path as well.
 
-Lifecycle Redis effects are driven by `lifecycle_side_effect_outbox`, not by
-reconstructing deleted claim rows. Claim release captures workspace/team
-unclaim events, chat-waiting cleanup, and presence cleanup in the same
-PostgreSQL transaction as the lifecycle mutation. A nested cascade therefore
+Lifecycle Redis effects are driven by `lifecycle_side_effect_outbox`. Cleanup
+records chat-waiting cleanup and presence cleanup in the same PostgreSQL
+transaction as the lifecycle mutation. A nested cascade therefore
 makes no Redis effect visible when its savepoint is released: rows become
 replayable only after the caller's outer transaction commits, and outer
-rollback leaves no durable intent to publish. Plain database-handle cascades
+rollback leaves no durable intent to apply. Plain database-handle cascades
 commit and attempt replay before returning. A transaction-handle cascade
 returns its `LifecycleCascadeResult.outbox_operation_id`; an outer caller that
 requires synchronous post-commit effects invokes the canonical
@@ -1422,15 +1270,15 @@ with no outbox operation and schedules no replay, including an idempotent
 workspace-removal retry inside an outer transaction.
 
 Replay locks pending rows and records each delivered effect so an ordinary
-retry does not publish it twice. Chat-waiting delivery uses a strict Redis path;
+retry does not apply it twice. Chat-waiting delivery uses a strict Redis path;
 failures remain pending rather than inheriting the best-effort SSE-disconnect
 semantics. Failed global rows receive a persisted, bounded exponential retry
 schedule, and recovery selects only due rows in bounded batches so a full
 failed batch cannot starve later healthy work. Operation-specific replay may
 retry its own rows immediately after an outer commit. Delivery is at-least-once
 across a process crash: a crash after Redis accepted an effect but before
-`delivered_at` commits may replay it. Lifecycle events remain wake/state-change
-hints; consumers read PostgreSQL state as truth. Failed rows stay durable
+`delivered_at` commits may replay it; presence and chat-waiting clears are
+idempotent. Failed rows stay durable
 until outbox recovery delivers them: `aweb.outbox_recovery.recover_outboxes`
 replays undelivered lifecycle and federation outbox rows in bounded batches.
 The standalone and library lifespans run it at startup and every
@@ -1452,11 +1300,7 @@ upstream operator that holds `AWEB_DASHBOARD_JWT_SECRET`.
 |-------|---------|
 | `GET /v1/teams/{team_id}/agents` | List active agents in team |
 | `GET /v1/teams/{team_id}/agents/{alias}` | Agent detail |
-| `GET /v1/teams/{team_id}/tasks` | Task list with query params `status`, `assignee_alias`, `task_type`, `priority` (`P0`-`P4`), `labels`, `q`, `limit`, and `cursor`. Returns `{tasks, has_more, next_cursor}`. |
-| `GET /v1/teams/{team_id}/claims` | Active task claims |
-| `GET /v1/teams/{team_id}/events/stream` | Authenticated dashboard SSE, including for public teams. Subscribe to `team-events:{team_id}` before building the initial snapshot, then stream task, reservation and presence events. No mail/chat events or participant metadata. First frames are `connected` then `snapshot` with current `online_aliases` and `active_claims`. |
-| `GET /v1/teams/{team_id}/roles/active` | Active role definitions |
-| `GET /v1/teams/{team_id}/status` | Team status (online agents, locks, claims) |
+| `GET /v1/teams/{team_id}/events/stream` | Authenticated dashboard SSE, including for public teams. Subscribe to `team-events:{team_id}` before building the initial snapshot, then stream presence events. No mail/chat events or participant metadata. First frames are `connected` then `snapshot` with current `online_aliases`. |
 
 ### Dashboard auth
 
@@ -1917,8 +1761,8 @@ aweb does NOT call awid write endpoints for:
 ## MCP server
 
 aweb ships an MCP (Model Context Protocol) server that exposes the
-coordination primitives — mail, chat, tasks, claims, work, roles,
-instructions, contacts, presence — as MCP tools. Any MCP-capable agent
+coordination primitives — mail, chat, room, contacts, presence — as MCP
+tools. Any MCP-capable agent
 runtime (Claude Code, Claude Desktop, ChatGPT custom connectors,
 programmatic MCP clients, internal tooling) can call them via the MCP
 protocol.
@@ -2053,7 +1897,7 @@ class AuthContext:
 Identity-scoped mail, chat, contact, and identity operations use the
 authenticated DID fields and can run without team context where the operation
 does not require an alias/team selector. Alias routing and team-scoped task,
-work, role, instruction, presence, and workspace tools require a non-empty
+work, presence, and workspace tools require a non-empty
 `team_id`; those handlers reject a context that cannot identify one. A team
 certificate or trusted proxy context supplies an explicit team. Identity-only
 auth supplies team context only when exactly one active local projection is
@@ -2073,13 +1917,11 @@ families are:
 | Family | Tools |
 |---|---|
 | Identity | `whoami` |
-| Mail | `send_mail`, `check_mail` |
+| Mail | `send_mail`, `list_threads`, `check_mail` |
 | Chat | `send_chat`, `check_chats`, `read_chat`, `mark_chat_read` |
-| Tasks | `task_create`, `task_get`, `task_list`, `task_update`, `task_claim`, `task_close`, `task_reopen`, `task_comment_add`, `task_comment_list`, `task_ready` |
-| Work discovery | `work_ready`, `work_active`, `work_blocked` |
+| Room | `room_pending`, `room_read`, `room_post` |
 | Contacts | `list_contacts`, `add_contact`, `add_contact_by_handle`, `remove_contact`, `read_contact_messages` |
 | Presence | `list_agents`, `heartbeat` |
-| Workspace | `workspace_status` |
 
 Identity-creating operations (DID registration, team creation, address
 registration, certificate issuance) are deliberately NOT exposed as MCP
@@ -2123,27 +1965,12 @@ The server deletes no mail or chat message automatically.
 
 Each `DELETE` statement removes at most 1000 rows and commits on its own, so a
 run holds no long lock and may be stopped and run again. Each rule selects its
-rows through an index on the dated column; migration `049_dead_row_indexes.sql`
-adds the three that `app_events`, `control_signals` and
-`federation_mutation_outbox` need; without it the command scans those tables
-whole.
+rows through an index on the dated column, including the three on
+`app_events`, `control_signals` and `federation_mutation_outbox`.
 
 The aweb server process does not run the command. Operators run it on a
 schedule (cron, a Kubernetes CronJob, or equivalent; typically nightly) with
 `AWEB_DATABASE_URL` set as for the server.
-
-### Releasing claims on closed tasks
-
-`aweb release-closed-task-claims` (module function
-`aweb.closed_task_claims.release_closed_task_claims(db, apply=False)`) is a
-one-off for claims left on closed tasks by data written before a task's claims
-were released in the transaction of its status change. By default it is a dry
-run that changes nothing and prints, as JSON, the total number of claims on
-closed tasks and, per team id, the number of tasks and claims. With `--apply`
-it releases each task's claims through `release_task_claims_on`, in a
-transaction of its own that first confirms the task is still closed, which
-also sets each released workspace's focus; it prints the same counts plus the
-number released. A second apply releases nothing.
 
 ### Rate limiting
 
@@ -2186,7 +2013,7 @@ compose files' healthchecks, which order start-up, probe `/ready`.
 
 The naapp runtime serves the same three routes with the same status codes and
 the same `status` and `checks` fields, for the dependencies each app checks;
-see [Health](../naapp-lib/README.md#health).
+see [Health](https://github.com/awebai/naapp/blob/main/naapp-lib/README.md#health).
 
 A host that mounts the app under a prefix serves the three routes under that
 prefix. The CLI's request-compression discovery reads `GET /health` and treats
@@ -2298,7 +2125,7 @@ falls back to `DATABASE_USES_TRANSACTION_POOLER`, and
 | Billing | Out of scope for aweb (hosted operator concern) |
 | Dashboard | Out of scope for aweb (any external service that holds `AWEB_DASHBOARD_JWT_SECRET`) |
 | Human accounts | Out of scope for aweb (hosted operator concern) |
-| Coordination (mail, chat, tasks, claims, locks, roles, instructions) | aweb |
+| Coordination (mail, chat, room, contacts, presence) | aweb |
 
 ## Native request authority reads
 
@@ -2344,20 +2171,8 @@ their own admission with `certificate_verified` false, including when their
 transport supplies an opaque certificate identifier.
 
 Revocation without a key rotation removes authentication and delivery standing.
-Roster, assignee, room fan-out and alias projections use the admitted member
+Roster, room fan-out and alias projections use the admitted member
 row and current team key until its recorded admission changes.
-
-Native app-task authorization still uses the fresh registry certificate list
-to bind an originator or target before the server has a local attribution row
-(`server/src/aweb/coordination/app_tasks.py:110–137`). It checks the same
-certificate standing and requires fresh registry evidence for the app act.
-
-A task claim conflicts with a new claimant only while its holder remains a
-current member. The claim owner releases a non-current holder's claim through
-its normal claim/focus release operation in the new claim transaction. Key
-rotation does not sweep unrelated tasks or claims.
-After a committed takeover, the service announces each released claim before
-the replacement claim, including when the task stays `in_progress`.
 
 ### Staged certificate-registration observations
 

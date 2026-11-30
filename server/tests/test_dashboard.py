@@ -42,7 +42,7 @@ async def dashboard_stack(shared_test_pool, monkeypatch):
 
 
 async def _seed(env):
-    """Actual member admission/mail write; fixed task rows are pagination inputs."""
+    """Actual member admission and mail write."""
     for alias in ("alice", "bob"):
         await admit_room_member(env, alias=alias)
     alice, bob = env.actors["alice"], env.actors["bob"]
@@ -54,81 +54,7 @@ async def _seed(env):
         {"to_did": bob.did, "subject": "Hello", "body": "Hi Bob!"},
     )
     assert sent.status_code == 200, sent.text
-    await env.db.execute(
-        """INSERT INTO {{tables.tasks}}
-           (team_id,task_number,root_task_seq,task_ref_suffix,title,status,priority,task_type,created_at)
-           VALUES ($1,1,1,'aaaa','Fix bug','open',2,'task',TIMESTAMPTZ '2026-04-08T12:03:00Z')""",
-        TEAM,
-    )
     return str(alice.id), str(bob.id)
-
-
-@pytest.mark.asyncio
-async def test_claims(dashboard_stack):
-    alice_id, _ = await _seed(dashboard_stack)
-    workspace_id = dashboard_stack.actors["alice"].workspace
-    assert workspace_id != uuid.UUID(alice_id)
-    await dashboard_stack.db.execute(
-        "UPDATE {{tables.workspaces}} SET workspace_path='/Users/alice/project' WHERE workspace_id=$1",
-        workspace_id,
-    )
-    await dashboard_stack.db.execute(
-        f"""
-        INSERT INTO {{{{tables.task_claims}}}} (
-            team_id, workspace_id, alias, human_name, task_ref, claimed_at
-        )
-        VALUES (
-            '{TEAM}', $1, 'alice', 'Alice', '{TEAM_NAME}-aaaa',
-            TIMESTAMPTZ '2026-04-08T12:15:00Z'
-        )
-        """,
-        workspace_id,
-    )
-    token = _make_jwt([TEAM])
-
-    client = dashboard_stack.client
-    resp = await client.get(
-        f"/v1/teams/{TEAM}/claims",
-        headers={"X-Dashboard-Token": token},
-    )
-
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data == {
-        "claims": [
-            {
-                "task_ref": f"{TEAM_NAME}-aaaa",
-                "workspace_id": str(workspace_id),
-                "alias": "alice",
-                "claimed_at": "2026-04-08T12:15:00+00:00",
-            }
-        ]
-    }
-
-
-@pytest.mark.asyncio
-async def test_claims_unauthorized_returns_403(dashboard_stack):
-    await _seed(dashboard_stack)
-    token = _make_jwt(["team:other.com"])
-
-    client = dashboard_stack.client
-    resp = await client.get(
-        f"/v1/teams/{TEAM}/claims",
-        headers={"X-Dashboard-Token": token},
-    )
-
-    assert resp.status_code == 403
-
-
-@pytest.mark.asyncio
-async def test_claims_missing_token_returns_401(privacy_app):
-    env = privacy_app
-    await env.registry_db.execute(
-        "UPDATE {{tables.teams}} SET visibility='private' WHERE domain='example.test' AND name=$1",
-        TEAM.split(":", 1)[0],
-    )
-    response = await env.client.get(f"/v1/teams/{TEAM}/claims")
-    assert response.status_code == 401, response.text
 
 
 @pytest.mark.asyncio
@@ -144,236 +70,6 @@ async def test_dashboard_messages_route_is_removed(dashboard_stack):
 
     assert resp.status_code == 404
     assert resp.json() == {"detail": "Not Found"}
-
-
-@pytest.mark.asyncio
-async def test_tasks(dashboard_stack):
-    await _seed(dashboard_stack)
-    token = _make_jwt([TEAM])
-
-    client = dashboard_stack.client
-    resp = await client.get(
-        f"/v1/teams/{TEAM}/tasks",
-        headers={"X-Dashboard-Token": token},
-    )
-
-    assert resp.status_code == 200
-    data = resp.json()
-    assert len(data["tasks"]) == 1
-    assert data["tasks"][0]["title"] == "Fix bug"
-    assert data["has_more"] is False
-    assert data["next_cursor"] is None
-
-
-@pytest.mark.asyncio
-async def test_tasks_filters_and_paginates(dashboard_stack):
-    await _seed(dashboard_stack)
-    parent_task_id = uuid.uuid4()
-    blocked_task_id = uuid.uuid4()
-    blocker_task_id = uuid.uuid4()
-    await dashboard_stack.db.execute(
-        f"""
-        INSERT INTO {{{{tables.tasks}}}} (
-            task_id, team_id, task_number, root_task_seq, task_ref_suffix, title, description,
-            status, priority, task_type, labels, assignee_alias, parent_task_id, created_at, updated_at
-        )
-        VALUES
-            ($1, '{TEAM}', 2, 2, 'aaab', 'Build dashboard', 'Add dashboard filters',
-             'in_progress', 0, 'feature', ARRAY['dashboard','backend']::text[], 'alice', $2,
-             TIMESTAMPTZ '2026-04-08T12:05:00Z', TIMESTAMPTZ '2026-04-08T12:06:00Z'),
-            ($2, '{TEAM}', 3, 3, 'aaac', 'Parent task', 'Parent for dashboard task',
-             'open', 1, 'epic', ARRAY['backend']::text[], NULL, NULL,
-             TIMESTAMPTZ '2026-04-08T12:04:30Z', TIMESTAMPTZ '2026-04-08T12:04:45Z'),
-            ($3, '{TEAM}', 4, 4, 'aaad', 'Blocked task', 'Blocked by dashboard task',
-             'open', 1, 'chore', ARRAY['docs']::text[], NULL, NULL,
-             TIMESTAMPTZ '2026-04-08T12:04:00Z', TIMESTAMPTZ '2026-04-08T12:04:10Z')
-        """,
-        blocked_task_id,
-        parent_task_id,
-        blocker_task_id,
-    )
-    await dashboard_stack.db.execute(
-        f"""
-        INSERT INTO {{{{tables.task_dependencies}}}} (task_id, depends_on_id, team_id)
-        VALUES ($1, $2, '{TEAM}')
-        """,
-        blocked_task_id,
-        blocker_task_id,
-    )
-    token = _make_jwt([TEAM])
-
-    client = dashboard_stack.client
-    resp = await client.get(
-        f"/v1/teams/{TEAM}/tasks",
-        params={
-            "status": "in_progress",
-            "assignee_alias": "alice",
-            "task_type": "feature",
-            "priority": "P0",
-            "labels": "dashboard,backend",
-            "q": "dashboard filters",
-            "limit": 1,
-        },
-        headers={"X-Dashboard-Token": token},
-    )
-
-    assert resp.status_code == 200
-    data = resp.json()
-    assert [task["title"] for task in data["tasks"]] == ["Build dashboard"]
-    assert data["tasks"][0]["parent_task_id"] == str(parent_task_id)
-    assert data["tasks"][0]["labels"] == ["dashboard", "backend"]
-    assert data["tasks"][0]["updated_at"] == "2026-04-08T12:06:00+00:00"
-    assert data["tasks"][0]["blocker_count"] == 1
-    assert data["has_more"] is False
-    assert data["next_cursor"] is None
-
-
-@pytest.mark.asyncio
-async def test_tasks_empty_result_set(dashboard_stack):
-    await _seed(dashboard_stack)
-    token = _make_jwt([TEAM])
-
-    client = dashboard_stack.client
-    resp = await client.get(
-        f"/v1/teams/{TEAM}/tasks",
-        params={"status": "closed"},
-        headers={"X-Dashboard-Token": token},
-    )
-
-    assert resp.status_code == 200
-    assert resp.json() == {"tasks": [], "has_more": False, "next_cursor": None}
-
-
-@pytest.mark.asyncio
-async def test_tasks_unknown_assignee_returns_empty_results(dashboard_stack):
-    await _seed(dashboard_stack)
-    token = _make_jwt([TEAM])
-
-    client = dashboard_stack.client
-    resp = await client.get(
-        f"/v1/teams/{TEAM}/tasks",
-        params={"assignee_alias": "someone-who-left"},
-        headers={"X-Dashboard-Token": token},
-    )
-
-    assert resp.status_code == 200
-    assert resp.json() == {"tasks": [], "has_more": False, "next_cursor": None}
-
-
-@pytest.mark.asyncio
-async def test_tasks_invalid_cursor_returns_422(dashboard_stack):
-    await _seed(dashboard_stack)
-    token = _make_jwt([TEAM])
-
-    client = dashboard_stack.client
-    resp = await client.get(
-        f"/v1/teams/{TEAM}/tasks",
-        params={"cursor": "not-base64"},
-        headers={"X-Dashboard-Token": token},
-    )
-
-    assert resp.status_code == 422
-    assert resp.json()["detail"] == "Invalid cursor"
-
-
-@pytest.mark.asyncio
-async def test_tasks_filters_in_isolation(dashboard_stack):
-    await _seed(dashboard_stack)
-    await dashboard_stack.db.execute(
-        f"""
-        INSERT INTO {{{{tables.tasks}}}} (
-            task_id, team_id, task_number, root_task_seq, task_ref_suffix, title, description,
-            status, priority, task_type, labels, assignee_alias, created_at
-        )
-        VALUES
-            ($1, '{TEAM}', 2, 2, 'aaab', 'Build dashboard', 'Add dashboard filters',
-             'in_progress', 0, 'feature', ARRAY['dashboard','backend']::text[], 'alice', TIMESTAMPTZ '2026-04-08T12:05:00Z'),
-            ($2, '{TEAM}', 3, 3, 'aaac', 'Document claims', 'Write pagination docs',
-             'open', 1, 'chore', ARRAY['docs']::text[], NULL, TIMESTAMPTZ '2026-04-08T12:04:00Z')
-        """,
-        uuid.uuid4(),
-        uuid.uuid4(),
-    )
-    token = _make_jwt([TEAM])
-
-    client = dashboard_stack.client
-    status_resp = await client.get(
-        f"/v1/teams/{TEAM}/tasks",
-        params={"status": "in_progress"},
-        headers={"X-Dashboard-Token": token},
-    )
-    assignee_resp = await client.get(
-        f"/v1/teams/{TEAM}/tasks",
-        params={"assignee_alias": "alice"},
-        headers={"X-Dashboard-Token": token},
-    )
-    priority_resp = await client.get(
-        f"/v1/teams/{TEAM}/tasks",
-        params={"priority": "P0"},
-        headers={"X-Dashboard-Token": token},
-    )
-    q_resp = await client.get(
-        f"/v1/teams/{TEAM}/tasks",
-        params={"q": "pagination docs"},
-        headers={"X-Dashboard-Token": token},
-    )
-
-    assert [task["title"] for task in status_resp.json()["tasks"]] == [
-        "Build dashboard"
-    ]
-    assert [task["title"] for task in assignee_resp.json()["tasks"]] == [
-        "Build dashboard"
-    ]
-    assert [task["title"] for task in priority_resp.json()["tasks"]] == [
-        "Build dashboard"
-    ]
-    assert [task["title"] for task in q_resp.json()["tasks"]] == ["Document claims"]
-
-
-@pytest.mark.asyncio
-async def test_tasks_cursor_pagination(dashboard_stack):
-    await _seed(dashboard_stack)
-    await dashboard_stack.db.execute(
-        f"""
-        INSERT INTO {{{{tables.tasks}}}} (
-            task_id, team_id, task_number, root_task_seq, task_ref_suffix, title,
-            status, priority, task_type, created_at
-        )
-        VALUES
-            ($1, '{TEAM}', 2, 2, 'aaab', 'Second task', 'open', 2, 'task', TIMESTAMPTZ '2026-04-08T12:05:00Z'),
-            ($2, '{TEAM}', 3, 3, 'aaac', 'Third task', 'open', 2, 'task', TIMESTAMPTZ '2026-04-08T12:04:00Z')
-        """,
-        uuid.uuid4(),
-        uuid.uuid4(),
-    )
-    token = _make_jwt([TEAM])
-
-    client = dashboard_stack.client
-    first = await client.get(
-        f"/v1/teams/{TEAM}/tasks",
-        params={"limit": 2},
-        headers={"X-Dashboard-Token": token},
-    )
-    assert first.status_code == 200
-    first_data = first.json()
-    assert [task["title"] for task in first_data["tasks"]] == [
-        "Second task",
-        "Third task",
-    ]
-    assert first_data["has_more"] is True
-    assert first_data["next_cursor"] is not None
-
-    second = await client.get(
-        f"/v1/teams/{TEAM}/tasks",
-        params={"limit": 2, "cursor": first_data["next_cursor"]},
-        headers={"X-Dashboard-Token": token},
-    )
-
-    assert second.status_code == 200
-    second_data = second.json()
-    assert [task["title"] for task in second_data["tasks"]] == ["Fix bug"]
-    assert second_data["has_more"] is False
-    assert second_data["next_cursor"] is None
 
 
 @pytest.mark.asyncio
@@ -526,21 +222,6 @@ async def test_usage_endpoint(dashboard_stack):
 
 
 @pytest.mark.asyncio
-async def test_roles_active_empty(dashboard_stack):
-    await _seed(dashboard_stack)
-    token = _make_jwt([TEAM])
-
-    client = dashboard_stack.client
-    resp = await client.get(
-        f"/v1/teams/{TEAM}/roles/active",
-        headers={"X-Dashboard-Token": token},
-    )
-
-    assert resp.status_code == 200
-    assert resp.json()["roles"] is None
-
-
-@pytest.mark.asyncio
 async def test_agent_not_found_returns_404(dashboard_stack):
     await _seed(dashboard_stack)
     token = _make_jwt([TEAM])
@@ -593,7 +274,6 @@ async def test_list_agents_and_detail_keep_workspace_and_identity_fields(
         body={
             "workspace_path": "/workspace/alice",
             "human_name": "Alice",
-            "role": "developer",
             "agent_type": "coder",
         },
     )
@@ -611,16 +291,15 @@ async def test_list_agents_and_detail_keep_workspace_and_identity_fields(
     assert agents["alice"]["workspace_path"] == "/workspace/alice"
     assert agents["alice"]["last_seen"] == seen.isoformat()
     assert agents["alice"]["address"] == "example.test/alice"
-    assert (
-        agents["alice"]["human_name"],
-        agents["alice"]["role"],
-        agents["alice"]["agent_type"],
-    ) == ("Alice", "developer", "coder")
+    assert (agents["alice"]["human_name"], agents["alice"]["agent_type"]) == (
+        "Alice",
+        "coder",
+    )
     assert agents["bob"]["last_seen"] is None
     assert agents["bob"]["address"] is None
     detail = await env.client.get(f"/v1/teams/{TEAM}/agents/alice", headers=headers)
     assert detail.status_code == 200, detail.text
-    for field in ("alias", "did_key", "human_name", "role", "agent_type", "address"):
+    for field in ("alias", "did_key", "human_name", "agent_type", "address"):
         assert detail.json()[field] == agents["alice"][field]
 
 
@@ -678,30 +357,6 @@ async def test_list_agents_prefers_live_workspace_over_newer_deleted_workspace(
     bob_row = next(row for row in response.json()["agents"] if row["alias"] == "bob")
     assert bob_row["workspace_path"] == "/workspace/live"
     assert bob_row["last_seen"] == live_seen.isoformat()
-
-
-@pytest.mark.asyncio
-async def test_status_endpoint_uses_shared_activity(legacy_privacy_app):
-    """Owns first-contact workspace state: members are not admitted beforehand."""
-    from test_coordination_state_http import request_as
-
-    env = legacy_privacy_app
-    heartbeat = await request_as(
-        env,
-        alias="alice",
-        method="POST",
-        path="/v1/agents/heartbeat",
-        creator_chain=True,
-    )
-    assert heartbeat.status_code == 200, heartbeat.text
-    await env.redis.delete(f"presence:{env.actors['alice'].workspace}")
-    response = await env.client.get(
-        f"/v1/teams/{TEAM}/status", headers={"X-Dashboard-Token": _make_jwt([TEAM])}
-    )
-    assert response.status_code == 200, response.text
-    assert response.json()["team_id"] == TEAM
-    assert response.json()["agent_count"] == len(env.actors)
-    assert response.json()["online_agents"] == ["alice"]
 
 
 @pytest.mark.asyncio

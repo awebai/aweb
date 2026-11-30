@@ -19,6 +19,7 @@ from awid.signing import canonical_json_bytes, sign_message
 from test_dashboard_privacy import privacy_app  # noqa: F401
 from messaging_actor_support import verified_member_chain
 from messaging_actor_support import carried_chain_header
+from member_rows import member_name_prefix
 
 __all__ = ["privacy_app"]
 
@@ -123,7 +124,6 @@ async def test_connect_http_first_time(connect_app):
         "hostname": "Mac.local",
         "workspace_path": "/Users/alice/project",
         "repo_origin": "",
-        "role": "developer",
         "human_name": "Alice",
         "agent_type": "agent",
     }
@@ -148,7 +148,6 @@ async def test_connect_http_first_time(connect_app):
     assert data["alias"] == "alice"
     assert data["agent_id"]
     assert data["workspace_id"]
-    assert data["role"] == "developer"
     assert (
         await connect_app.db.fetch_value(
             "SELECT last_seen_at FROM {{tables.workspaces}} WHERE workspace_id = $1",
@@ -184,7 +183,6 @@ async def test_reservation_stays_unseen_until_signed_connect_and_preserves_conta
         "hostname": "reserved-host",
         "workspace_path": "/reserved-work",
         "repo_origin": "",
-        "role": "",
         "human_name": "",
         "agent_type": "agent",
     }
@@ -258,7 +256,6 @@ async def test_connect_http_invalid_repo_origin_returns_422(connect_app):
         "hostname": "Mac.local",
         "workspace_path": "/Users/alice/project",
         "repo_origin": "/tmp/local-path-origin",
-        "role": "developer",
         "human_name": "Alice",
         "agent_type": "agent",
     }
@@ -278,61 +275,6 @@ async def test_connect_http_invalid_repo_origin_returns_422(connect_app):
     )
 
     assert resp.status_code == 422, resp.text
-
-
-@pytest.mark.asyncio
-async def test_connect_http_missing_role_stays_empty(connect_app):
-    """Missing role should not fall back to the certificate alias."""
-    team_sk, _, team_did_key = _make_keypair()
-    agent_sk, _, agent_did_key = _make_keypair()
-
-    cert = _make_certificate(
-        team_sk,
-        team_did_key,
-        agent_did_key,
-        team_id="backend:acme.com",
-        alias="alice",
-        identity_scope="global",
-    )
-    cert_header = _encode_certificate(cert)
-
-    body = {
-        "hostname": "Mac.local",
-        "workspace_path": "/Users/alice/project",
-        "repo_origin": "",
-        "human_name": "Alice",
-        "agent_type": "agent",
-    }
-
-    body_bytes = json.dumps(body).encode()
-    headers = _signed_request(agent_sk, agent_did_key, "backend:acme.com", body_bytes)
-    headers["X-AWID-Team-Certificate"] = cert_header
-    headers["X-AWID-ID-Chain"] = await carried_chain_header(connect_app, agent_did_key)
-
-    await _register_controller(connect_app, team_did_key)
-
-    client = connect_app.client
-    resp = await client.post(
-        "/v1/connect",
-        content=body_bytes,
-        headers={**headers, "Content-Type": "application/json"},
-    )
-
-    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
-    data = resp.json()
-    assert data["alias"] == "alice"
-    assert data["role"] == ""
-
-    row = await connect_app.db.fetch_one(
-        """
-        SELECT role FROM {{tables.agents}}
-        WHERE team_id = $1 AND did_key = $2 AND deleted_at IS NULL
-        """,
-        "backend:acme.com",
-        agent_did_key,
-    )
-    assert row is not None
-    assert row["role"] == ""
 
 
 @pytest.mark.asyncio
@@ -475,8 +417,8 @@ async def test_connect_http_reuses_existing_agent_for_same_alias(connect_app):
     await connect_app.db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, human_name, agent_type, role, status, inbound_mode)
-        VALUES ($1, $2, $3, $4, $5, $6, 'global', 'Old Name', 'old-type', 'old-role', 'retired', 'open')
+            (agent_id, team_id, did_key, did_aw, address, alias, identity_scope, human_name, agent_type, status, inbound_mode, name_prefix)
+        VALUES ($1, $2, $3, $4, $5, $6, 'global', 'Old Name', 'old-type', 'retired', 'open', $7)
         """,
         existing_agent_id,
         "backend:acme.com",
@@ -484,12 +426,12 @@ async def test_connect_http_reuses_existing_agent_for_same_alias(connect_app):
         "did:aw:old",
         "acme.com/alice",
         "alice",
+        member_name_prefix("alice"),
     )
 
     body = {
         "hostname": "Mac.local",
         "workspace_path": "/new-path",
-        "role": "developer",
         "human_name": "Alice Updated",
         "agent_type": "codex",
     }
@@ -511,7 +453,7 @@ async def test_connect_http_reuses_existing_agent_for_same_alias(connect_app):
 
     row = await connect_app.db.fetch_one(
         """
-        SELECT did_aw, address, human_name, agent_type, role, status
+        SELECT did_aw, address, human_name, agent_type, status
         FROM {{tables.agents}}
         WHERE agent_id = $1
         """,
@@ -521,7 +463,6 @@ async def test_connect_http_reuses_existing_agent_for_same_alias(connect_app):
     assert row["address"] is None
     assert row["human_name"] == "Alice Updated"
     assert row["agent_type"] == "codex"
-    assert row["role"] == "developer"
     assert row["status"] == "active"
 
 
@@ -619,26 +560,28 @@ async def test_connect_http_rejects_alias_collision_for_different_agent(connect_
     await connect_app.db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, alias, identity_scope, status, inbound_mode)
-        VALUES ($1, $2, $3, $4, 'global', 'active', 'open')
+            (agent_id, team_id, did_key, alias, identity_scope, status, inbound_mode, name_prefix)
+        VALUES ($1, $2, $3, $4, 'global', 'active', 'open', $5)
         """,
         first_agent_id,
         "backend:acme.com",
         first_did_key,
         "alice",
+        member_name_prefix("alice"),
     )
     existing_workspace_id = uuid4()
     await connect_app.db.execute(
         """
         INSERT INTO {{tables.workspaces}}
-            (workspace_id, team_id, agent_id, alias, workspace_type, workspace_path)
-        VALUES ($1, $2, $3, $4, 'agent', $5)
+            (workspace_id, team_id, agent_id, alias, workspace_type, workspace_path, name_prefix)
+        VALUES ($1, $2, $3, $4, 'agent', $5, $6)
         """,
         existing_workspace_id,
         "backend:acme.com",
         first_agent_id,
         "alice",
         "/existing",
+        member_name_prefix("alice"),
     )
 
     body = {"hostname": "Mac.local", "workspace_path": "/new-path"}
@@ -702,26 +645,28 @@ async def test_connect_http_rejects_alias_change_for_same_agent(connect_app):
     await connect_app.db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, alias, identity_scope, status, inbound_mode)
-        VALUES ($1, $2, $3, $4, 'global', 'active', 'open')
+            (agent_id, team_id, did_key, alias, identity_scope, status, inbound_mode, name_prefix)
+        VALUES ($1, $2, $3, $4, 'global', 'active', 'open', $5)
         """,
         existing_agent_id,
         "backend:acme.com",
         agent_did_key,
         "alice",
+        member_name_prefix("alice"),
     )
     existing_workspace_id = uuid4()
     await connect_app.db.execute(
         """
         INSERT INTO {{tables.workspaces}}
-            (workspace_id, team_id, agent_id, alias, workspace_type, workspace_path)
-        VALUES ($1, $2, $3, $4, 'agent', $5)
+            (workspace_id, team_id, agent_id, alias, workspace_type, workspace_path, name_prefix)
+        VALUES ($1, $2, $3, $4, 'agent', $5, $6)
         """,
         existing_workspace_id,
         "backend:acme.com",
         existing_agent_id,
         "alice",
         "/existing",
+        member_name_prefix("alice"),
     )
 
     body = {"hostname": "Mac.local", "workspace_path": "/new-path"}
@@ -786,13 +731,14 @@ async def test_connect_http_allows_rejoin_after_soft_deleted_agent(connect_app):
     await connect_app.db.execute(
         """
         INSERT INTO {{tables.agents}}
-            (agent_id, team_id, did_key, alias, identity_scope, status, deleted_at, inbound_mode)
-        VALUES ($1, $2, $3, $4, 'global', 'deleted', NOW(), 'open')
+            (agent_id, team_id, did_key, alias, identity_scope, status, deleted_at, inbound_mode, name_prefix)
+        VALUES ($1, $2, $3, $4, 'global', 'deleted', NOW(), 'open', $5)
         """,
         deleted_agent_id,
         "backend:acme.com",
         agent_did_key,
         "alice",
+        member_name_prefix("alice"),
     )
 
     body = {"hostname": "Mac.local", "workspace_path": "/new-path"}

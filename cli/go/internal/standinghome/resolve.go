@@ -45,18 +45,41 @@ var entries = map[string]bool{
 	"workspace.yaml":            true,
 	"teams.yaml":                true,
 	"team-certs":                true,
-	"encryption.yaml":           true,
-	"encryption-keys":           true,
-	"id-chain.json":             true,
-	"requests":                  true,
-	"invitations":               true,
-	"id-issuance":               true,
+	TeamKeysDir:                 true,
+	// aw's credential update files, written by workspace connect through
+	// awconfig.UpdateCredentials.
+	"credential-generation.json": true,
+	"credential-update.json":     true,
+	"credential-update.lock":     true,
+	"credential-reader.lock":     true,
+	"encryption.yaml":            true,
+	"encryption-keys":            true,
+	"id-chain.json":              true,
+	"requests":                   true,
+	"invitations":                true,
+	"id-issuance":                true,
+	"retirements":                true,
 }
 
 // stagingName is the shared atomic writer's same-directory temporary file
 // (os.CreateTemp with ".tmp.*"). A kill inside a top-level write leaves one;
 // it is never read, and create removes it first (B9 §3.1).
 var stagingName = regexp.MustCompile(`^\.tmp\.[0-9]+$`)
+
+// IsStagingFile reports whether path is the shared atomic writer's staging
+// file: a regular file, not a link, under its exact temporary name. A kill
+// inside a write leaves one beside its target; it holds nothing a reader
+// uses.
+func IsStagingFile(path string) (bool, error) {
+	if !stagingName.MatchString(filepath.Base(path)) {
+		return false, nil
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return false, err
+	}
+	return info.Mode().IsRegular(), nil
+}
 
 type Source string
 
@@ -209,14 +232,12 @@ func classify(root string) (State, error) {
 		if entries[name] {
 			continue
 		}
-		if stagingName.MatchString(name) {
-			info, err := os.Lstat(filepath.Join(root, name))
-			if err != nil {
-				return "", fmt.Errorf("read identity home %s: %w", filepath.ToSlash(root), err)
-			}
-			if info.Mode().IsRegular() {
-				continue
-			}
+		staging, err := IsStagingFile(filepath.Join(root, name))
+		if err != nil {
+			return "", fmt.Errorf("read identity home %s: %w", filepath.ToSlash(root), err)
+		}
+		if staging {
+			continue
 		}
 		return "", &NotStandingError{Root: root, Reason: ReasonMixed, Detail: "it also holds " + name}
 	}
@@ -255,6 +276,11 @@ func hasValidMarker(root string) bool {
 		return false
 	}
 	return m.Type == markerType && m.Version == markerVersion
+}
+
+// ReadRecord is readRecord, for a record a command keeps in the home itself.
+func ReadRecord(path string, limit int64) ([]byte, error) {
+	return readRecord(path, limit)
 }
 
 // readRecord reads a home record only as a regular file that is not a link,
@@ -306,14 +332,11 @@ func readNames(root string) ([]string, error) {
 
 func onlyStagingFiles(root string, names []string) (bool, error) {
 	for _, name := range names {
-		if !stagingName.MatchString(name) {
-			return false, nil
-		}
-		info, err := os.Lstat(filepath.Join(root, name))
+		staging, err := IsStagingFile(filepath.Join(root, name))
 		if err != nil {
 			return false, fmt.Errorf("read identity home %s: %w", filepath.ToSlash(root), err)
 		}
-		if !info.Mode().IsRegular() {
+		if !staging {
 			return false, nil
 		}
 	}

@@ -21,7 +21,7 @@ from messaging_actor_support import (
 from test_dashboard_privacy import TEAM, privacy_stack
 from test_mcp_mail_conversation_parity import mail_server  # noqa: F401
 from test_messages_http import _signed_identity_headers
-from test_participant_identity_migration import apply, seed_thread
+from test_participant_identity_migration import seed_thread
 from awid.identity_observation import IdentityKind
 
 __all__ = ["mail_server"]
@@ -289,9 +289,7 @@ async def test_inbox_reads_select_reader_mail_by_recipient(
 @pytest.mark.asyncio
 async def test_thread_keys_read_only_their_recorded_threads(mail_server, monkeypatch):
     env, db = mail_server, mail_server.db
-    _, [incoming], _ = await seed_thread(env, "mail")
-    # The reader becomes its global DID; its key stays this thread's evidence.
-    await apply(db)
+    _, [incoming] = await seed_thread(env, "mail")
     # Other agents' mail, so recipient statistics are not all the reader's key.
     neighbors = [
         await admit_messaging_actor(
@@ -329,7 +327,7 @@ async def test_thread_keys_read_only_their_recorded_threads(mail_server, monkeyp
     outside = 0
     for target in OUTSIDE_THREADS:
         while outside < target:
-            await seed_thread(env, "mail")
+            await seed_thread(env, "mail", recorded=False)
             outside += 1
         await db.execute("ANALYZE {{tables.messages}}")
         await db.execute("ANALYZE {{tables.conversation_participants}}")
@@ -375,8 +373,7 @@ async def test_exact_message_read_stays_one_probe_as_recorded_threads_grow(
     env, db = mail_server, mail_server.db
     # The message is addressed to the reader's key in its own recorded thread,
     # so the exact read must still attribute it through that thread's key.
-    _, [incoming], _ = await seed_thread(env, "mail")
-    await apply(db)
+    _, [incoming] = await seed_thread(env, "mail")
     headers = _signed_identity_headers(
         env.pilot_key, env.pilot_did, env.pilot_stable, b""
     )
@@ -387,8 +384,6 @@ async def test_exact_message_read_stays_one_probe_as_recorded_threads_grow(
         while recorded < target:
             await seed_thread(env, "mail")
             recorded += 1
-        # Normalize the new threads to the reader, as the first one was.
-        await apply(db)
         assert (
             await db.fetch_value(
                 "SELECT count(*) FROM {{tables.conversation_participants}}"

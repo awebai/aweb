@@ -80,7 +80,6 @@ async def test_host_admission_then_native_connect_reuses_team(aweb_cloud_db):
         hostname="",
         workspace_path="",
         repo_origin="",
-        role="",
         human_name="",
         agent_type="agent",
         member_chain=verified_member_chain({"did_key": member_key}),

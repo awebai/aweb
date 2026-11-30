@@ -17,17 +17,13 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timezone
-from uuid import UUID
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
-from awid.pagination import encode_cursor, validate_pagination_params
 from awid.team_ids import parse_team_id
-from aweb.claims import list_active_claims
-from aweb.coordination.tasks_service import list_tasks_paginated
 from aweb.awid_error_handling import (
     AWID_DEPENDENCY_ERRORS,
     awid_dependency_http_exception,
@@ -41,7 +37,6 @@ from aweb.grant_liveness_policy import GrantLivenessFailurePolicy
 from aweb.presence_transitions import team_online_aliases
 from aweb.workspace_activity import latest_workspace_activity, workspace_activity_by_id
 from aweb.redis_subscriptions import raw_subscription
-from aweb.service_errors import ValidationError
 from aweb.team_auth import verify_dashboard_token
 
 router = APIRouter(tags=["dashboard"])
@@ -156,7 +151,6 @@ class AgentSummary(BaseModel):
     human_name: str
     address: Optional[str]
     agent_type: str
-    role: str
     status: str
     identity_scope: str
     last_seen: Optional[str]
@@ -170,42 +164,11 @@ class AgentDetail(BaseModel):
     did_key: str
     did_aw: Optional[str]
     address: Optional[str]
-    role: str
     status: str
     identity_scope: str
     human_name: str
     agent_type: str
     created_at: str
-
-
-class TaskSummary(BaseModel):
-    task_id: str
-    task_ref: str
-    title: str
-    status: str
-    priority: int
-    task_type: str
-    parent_task_id: Optional[str] = None
-    labels: list[str] = Field(default_factory=list)
-    updated_at: Optional[str] = None
-    blocker_count: int = 0
-    created_by_alias: str = ""
-    assignee_alias: Optional[str]
-    created_at: str
-
-
-class TaskListResponse(BaseModel):
-    tasks: list[TaskSummary]
-    has_more: bool
-    next_cursor: Optional[str] = None
-
-
-class TeamStatus(BaseModel):
-    team_id: str
-    agent_count: int
-    online_agents: list[str]
-    active_claims: list[dict[str, Any]]
-    active_locks: list[dict[str, Any]]
 
 
 class UsageMetrics(BaseModel):
@@ -216,17 +179,9 @@ class UsageMetrics(BaseModel):
     until: Optional[str]
 
 
-class DashboardClaimSummary(BaseModel):
-    task_ref: str
-    workspace_id: str
-    alias: str
-    claimed_at: str
-
-
 class DashboardEventSnapshot(BaseModel):
     team_id: str
     online_aliases: list[str]
-    active_claims: list[DashboardClaimSummary]
     timestamp: str
 
 
@@ -254,19 +209,9 @@ async def _build_dashboard_snapshot(
         request=request,
         failure_policy=GrantLivenessFailurePolicy.OMIT_UNPROVEN,
     )
-    claim_rows = await list_active_claims(db, team_id=team_id, limit=200)
     snapshot = DashboardEventSnapshot(
         team_id=team_id,
         online_aliases=online_aliases,
-        active_claims=[
-            DashboardClaimSummary(
-                task_ref=row["task_ref"],
-                workspace_id=str(row["workspace_id"]),
-                alias=row["alias"],
-                claimed_at=row["claimed_at"].isoformat(),
-            )
-            for row in claim_rows
-        ],
         timestamp=_utc_now_iso(),
     )
     return snapshot.model_dump()
@@ -343,7 +288,7 @@ async def list_team_agents(request: Request, team_id: str, db=Depends(get_db)) -
     rows = await aweb_db.fetch_all(
         f"""
         SELECT a.agent_id, a.alias, a.did_key, a.human_name, {verified_identity_field_sql(IdentityProjectionField.ADDRESS, agent="a")} AS address, a.agent_type, a.human_verified_key,
-               a.role, a.status, a.identity_scope, a.created_at
+               a.status, a.identity_scope, a.created_at
         FROM {{{{tables.agents}}}} a
         WHERE a.team_id = $1 AND {current_member_sql("a")}
           AND {agent_listing_predicate_sql("a")}
@@ -376,7 +321,6 @@ async def list_team_agents(request: Request, team_id: str, db=Depends(get_db)) -
                 human_name=r["human_name"],
                 address=r.get("address"),
                 agent_type=effective_agent_type(r),
-                role=r["role"],
                 status=r["status"],
                 identity_scope=r["identity_scope"],
                 last_seen=(
@@ -396,28 +340,6 @@ async def list_team_agents(request: Request, team_id: str, db=Depends(get_db)) -
     }
 
 
-@router.get("/v1/teams/{team_id:path}/claims")
-async def list_team_claims(
-    request: Request,
-    team_id: str,
-    limit: int = Query(default=200, ge=1, le=200),
-    db=Depends(get_db),
-) -> dict:
-    await _require_dashboard_auth(request, team_id)
-    rows = await list_active_claims(db, team_id=team_id, limit=limit)
-    return {
-        "claims": [
-            DashboardClaimSummary(
-                task_ref=row["task_ref"],
-                workspace_id=str(row["workspace_id"]),
-                alias=row["alias"],
-                claimed_at=row["claimed_at"].isoformat(),
-            ).model_dump()
-            for row in rows
-        ]
-    }
-
-
 @router.get("/v1/teams/{team_id:path}/agents/{alias}")
 async def get_team_agent(
     request: Request, team_id: str, alias: str, db=Depends(get_db)
@@ -427,7 +349,7 @@ async def get_team_agent(
 
     row = await aweb_db.fetch_one(
         f"""
-        SELECT agent_id, alias, did_key, {verified_identity_field_sql(IdentityProjectionField.STABLE_DID)} AS did_aw, {verified_identity_field_sql(IdentityProjectionField.ADDRESS)} AS address, role, status, identity_scope,
+        SELECT agent_id, alias, did_key, {verified_identity_field_sql(IdentityProjectionField.STABLE_DID)} AS did_aw, {verified_identity_field_sql(IdentityProjectionField.ADDRESS)} AS address, status, identity_scope,
                human_name, agent_type, human_verified_key, created_at
         FROM {{{{tables.agents}}}} a
         WHERE a.team_id = $1 AND a.alias = $2 AND {current_member_sql("a")}
@@ -445,98 +367,11 @@ async def get_team_agent(
         did_key=row["did_key"],
         did_aw=row.get("did_aw"),
         address=row.get("address"),
-        role=row["role"],
         status=row["status"],
         identity_scope=row["identity_scope"],
         human_name=row["human_name"],
         agent_type=effective_agent_type(row),
         created_at=row["created_at"].isoformat(),
-    ).model_dump()
-
-
-@router.get("/v1/teams/{team_id:path}/tasks")
-async def list_team_tasks(
-    request: Request,
-    team_id: str,
-    status: Optional[str] = Query(default=None),
-    assignee_alias: Optional[str] = Query(default=None),
-    task_type: Optional[str] = Query(default=None),
-    priority: Optional[str] = Query(default=None, pattern="^P[0-4]$"),
-    labels: Optional[str] = Query(default=None),
-    q: Optional[str] = Query(default=None),
-    limit: Optional[int] = Query(default=None, ge=1, le=200),
-    cursor: Optional[str] = Query(default=None),
-    db=Depends(get_db),
-) -> dict:
-    await _require_dashboard_auth(request, team_id)
-    try:
-        validated_limit, cursor_data = validate_pagination_params(limit, cursor)
-    except ValueError:
-        raise HTTPException(status_code=422, detail="Invalid cursor")
-    label_list = [s.strip() for s in labels.split(",") if s.strip()] if labels else None
-    priority_value = None
-    if priority is not None:
-        priority_value = int(priority[1:])
-
-    cursor_created_at = None
-    cursor_task_id = None
-    if cursor_data is not None:
-        try:
-            cursor_created_at_raw = cursor_data["created_at"]
-            cursor_task_id_raw = cursor_data["task_id"]
-            cursor_created_at = datetime.fromisoformat(cursor_created_at_raw)
-            cursor_task_id = UUID(cursor_task_id_raw)
-        except (KeyError, TypeError, ValueError) as e:
-            raise HTTPException(status_code=422, detail=f"Invalid cursor: {e}")
-
-    try:
-        rows = await list_tasks_paginated(
-            db,
-            team_id=team_id,
-            status=status,
-            assignee_alias=assignee_alias,
-            task_type=task_type,
-            priority=priority_value,
-            labels=label_list,
-            q=q,
-            limit=validated_limit + 1,
-            created_before=cursor_created_at,
-            task_id_before=cursor_task_id,
-        )
-    except ValidationError:
-        return TaskListResponse(tasks=[], has_more=False, next_cursor=None).model_dump()
-
-    has_more = len(rows) > validated_limit
-    rows = rows[:validated_limit]
-
-    next_cursor = None
-    if has_more and rows:
-        last_row = rows[-1]
-        next_cursor = encode_cursor(
-            {"created_at": last_row["created_at"], "task_id": last_row["task_id"]}
-        )
-
-    return TaskListResponse(
-        tasks=[
-            TaskSummary(
-                task_id=r["task_id"],
-                task_ref=r["task_ref"],
-                title=r["title"],
-                status=r["status"],
-                priority=r["priority"],
-                task_type=r["task_type"],
-                parent_task_id=r.get("parent_task_id"),
-                labels=r.get("labels") or [],
-                updated_at=r.get("updated_at"),
-                blocker_count=r.get("blocker_count", 0),
-                created_by_alias=r.get("created_by_alias") or "",
-                assignee_alias=r.get("assignee_alias"),
-                created_at=r["created_at"],
-            )
-            for r in rows
-        ],
-        has_more=has_more,
-        next_cursor=next_cursor,
     ).model_dump()
 
 
@@ -564,94 +399,6 @@ async def stream_team_events(
             "X-Accel-Buffering": "no",
         },
     )
-
-
-@router.get("/v1/teams/{team_id:path}/roles/active")
-async def get_active_roles(request: Request, team_id: str, db=Depends(get_db)) -> dict:
-    await _require_dashboard_auth(request, team_id)
-    aweb_db = db.get_manager("aweb")
-
-    row = await aweb_db.fetch_one(
-        """
-        SELECT id, version, bundle_json, updated_at
-        FROM {{tables.team_roles}}
-        WHERE team_id = $1 AND is_active = true
-        """,
-        team_id,
-    )
-
-    if not row:
-        return {"roles": None}
-
-    return {
-        "roles": {
-            "id": str(row["id"]),
-            "version": row["version"],
-            "bundle": row["bundle_json"],
-            "updated_at": row["updated_at"].isoformat()
-            if row.get("updated_at")
-            else None,
-        }
-    }
-
-
-@router.get("/v1/teams/{team_id:path}/status")
-async def get_team_status(request: Request, team_id: str, db=Depends(get_db)) -> dict:
-    await _require_dashboard_auth(request, team_id)
-    aweb_db = db.get_manager("aweb")
-
-    agent_count_row = await aweb_db.fetch_one(
-        "SELECT COUNT(*)::int AS cnt FROM {{tables.agents}} a WHERE a.team_id = $1 AND "
-        + current_member_sql("a"),
-        team_id,
-    )
-    agent_count = agent_count_row["cnt"] if agent_count_row else 0
-
-    online_agents = await team_online_aliases(
-        aweb_db,
-        _state_redis(request),
-        team_id=team_id,
-        registry_client=application_registry_client(request.app.state),
-        request=request,
-        failure_policy=GrantLivenessFailurePolicy.OMIT_UNPROVEN,
-    )
-
-    claim_rows = await list_active_claims(db, team_id=team_id)
-
-    lock_rows = await aweb_db.fetch_all(
-        """
-        SELECT resource_key, holder_alias, acquired_at, expires_at
-        FROM {{tables.reservations}}
-        WHERE team_id = $1
-          AND (expires_at IS NULL OR expires_at > NOW())
-        """,
-        team_id,
-    )
-
-    return TeamStatus(
-        team_id=team_id,
-        agent_count=agent_count,
-        online_agents=online_agents,
-        active_claims=[
-            {
-                "task_ref": r["task_ref"],
-                "alias": r["alias"],
-                "claimed_at": r["claimed_at"].isoformat(),
-            }
-            for r in claim_rows
-        ],
-        active_locks=[
-            {
-                "resource_key": r["resource_key"],
-                "holder_alias": r["holder_alias"],
-                "acquired_at": r["acquired_at"].isoformat(),
-                "expires_at": r["expires_at"].isoformat()
-                if r.get("expires_at")
-                else None,
-            }
-            for r in lock_rows
-        ],
-    ).model_dump()
 
 
 @router.get("/v1/usage")

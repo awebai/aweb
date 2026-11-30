@@ -460,7 +460,6 @@ async def test_native_heartbeat_writes_presence_once(
             "human_name": "Fixture",
             "member_email": "seat@example.test",
             "repo_id": str(uuid4()),
-            "role": "analyst",
         }
         hosted = HostedHeartbeatPresence(
             str(uuid4()) if hosted_scope == "wrong-workspace" else workspace,

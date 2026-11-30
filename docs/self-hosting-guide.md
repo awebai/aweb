@@ -455,20 +455,6 @@ For `awid`:
 - optional `AWID_SKIP_DNS_VERIFY=1` for first-registration namespace bootstrap
   on internal networks; controller replacement still requires recovery proof
 
-### App Task Request Authority Reads
-
-Successful creation and replay checks on `POST /v1/tasks/app-requests` make
-three uncached AWID reads: the team key, revocations, and current certificates.
-The public member answer route repeats these fresh checks before its transaction.
-Paginated lists can require additional HTTP calls. Account for this traffic
-when sizing AWID's per-client rate limits. Registry failures return
-`503 authority_unavailable`; these checks do not use stale authority.
-
-If request volume warrants a future cache, it must have an explicit freshness
-bound measured in seconds and fail closed at expiry, with no stale fallback.
-The general registry outage-grace cache cannot serve this path. See the
-[app task request contract](app-task-requests.md#verification-in-order).
-
 ### Private Registries and the aw CLI
 
 The `aw` CLI and the A2A gateway reach a registry with their own HTTP client
@@ -544,23 +530,11 @@ origin. Source/domain/origin token buckets each burst to 5 and refill at 30 per
 minute. PostgreSQL leases last 10 seconds, followers wait at most 5 seconds, and
 a failed shared read publishes the same stable failure for 5 seconds.
 
-The additive aweb migration is `015_federation_delivery_policy.sql`; do not edit
-migration 014 or earlier. It adds the complete-or-null contact binding
-columns/constraint/index, receiver-wide
-`message_ingress_receipts` plus insertion triggers, historical unreplayable
-backfill, and `federation_mutation_outbox`. Before enabling it on an existing
-database:
-
-- resolve any UUID that exists in both historical mail and chat stores; the
-  migration fails rather than choosing one;
-- expect local-path and historical receipts to be `legacy_unreplayable`: they
-  cannot authorize federation replay and block UUID reuse after message deletion,
-  while existing local pre-insert idempotency remains unchanged;
-- explicitly bind address-only legacy contacts to a freshly resolved `did:aw`
-  before relying on them for `team_and_contacts`; and
-- treat address reassignment as a new trust decision. In-place replacement
-  requires namespace-controller proof and explicit authenticated recipient
-  acceptance; it never transfers automatically.
+The schema has the complete-or-null contact binding columns, constraint and
+index, the receiver-wide `message_ingress_receipts` with its insertion triggers,
+and `federation_mutation_outbox`. Treat address reassignment as a new trust
+decision: in-place replacement requires namespace-controller proof and explicit
+authenticated recipient acceptance, and it never transfers automatically.
 
 The mutation outbox uses `FOR UPDATE SKIP LOCKED` so concurrent workers do not
 publish one committed row concurrently. Publication remains at-least-once if a

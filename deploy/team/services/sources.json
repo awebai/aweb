@@ -1,0 +1,16 @@
+{
+  "compose.secrets.yaml": {
+    "repository": "https://github.com/awebai/naapp",
+    "path": "naapp/secrets/compose.secrets.yaml",
+    "commit": "010b2e052f5493eb9b4480913a62e014143ffddc",
+    "release": null,
+    "blob": "598093adb6309496743c0f41d4f3b61f9bb84298"
+  },
+  "compose.logs.yaml": {
+    "repository": "https://github.com/awebai/naapp",
+    "path": "naapp/logs/compose.logs.yaml",
+    "commit": "010b2e052f5493eb9b4480913a62e014143ffddc",
+    "release": null,
+    "blob": "bafc5b3aea06739d0c2a8d698f1ef9bf86e84489"
+  }
+}

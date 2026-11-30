@@ -20,7 +20,7 @@ signer = AppCredentialSigner(
         signing_key=key,
     ),
 )
-target = "http://127.0.0.1:38000/v1/apps/self/grant"
+target = "https://folio-wakes.test:38000/v1/apps/self/grant"
 request = urllib.request.Request(
     target,
     headers=signer.sign(method="GET", target=target, team_id=sys.argv[1]).headers,
