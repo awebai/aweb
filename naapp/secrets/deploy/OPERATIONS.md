@@ -179,10 +179,8 @@ or the full real-vault setup journey.
 **Gap: restore is not supported by this draft.** Secrets design §15 item 5
 requires a destroyed-version tombstone list outside restorable content,
 reapplied before a restored database serves, and a bounded backup-expiry
-policy. Logs must reapply its purge tombstones before a restored database serves
-(L5 acceptance in the [audit build plan](../../../docs/design/audit-substrate-build-plan.md),
-following the closed `aweb-acgg.13` backup-tombstone rule); this is not implemented.
-That Logs gap does not establish the Secrets tombstone implementation status.
+policy. [Logs reapplies its purge ledger](../../../docs/design/audit-substrate.md#b6-append-only-retention-and-erasure)
+before serving restored content. Secrets has its own version tombstone requirements.
 There is no exercised combined restore command or procedure. A database restore
 without the required controls must not be opened to customer traffic.
 

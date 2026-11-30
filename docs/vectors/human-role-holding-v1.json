@@ -2,7 +2,7 @@
   "name": "human-role-holding-v1",
   "status": "proposed (aweb-acwd.4.10); frozen once reviewed",
   "scheme": {
-    "authority": "docs/design/human-role-holders.md, 'The holding's identity'",
+    "authority": "docs/design/app-approvals/human-role-holders.md, 'The holding's identity'",
     "domain": "aweb.human-role-holding/1 followed by one newline",
     "canonical": "strict canonical JSON (canonical-json-v1) of the nine string fields",
     "identity": "'aweb.human-role-holding/1:' followed by the lowercase hex SHA-256 of domain || canonical",
