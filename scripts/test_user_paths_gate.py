@@ -91,6 +91,9 @@ class UserPathsAdmission(unittest.TestCase):
                 "aweb/encryption-key/setup",
                 "aweb/encryption-key/rotate",
                 "aweb/encryption-key/show",
+                "aweb/mail/show-conversation",
+                "aweb/mail/threads",
+                "aweb/mail/unread-count",
             ],
         )
         build = dict(case="aweb/version/head-build", status="PASSED")
