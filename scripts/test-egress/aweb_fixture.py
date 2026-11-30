@@ -183,6 +183,9 @@ async def main() -> None:
                 {
                     "registry_url": registry_url,
                     "server_url": server_url,
+                    # The authoritative zone, for clients that resolve the
+                    # domain's _awid record themselves.
+                    "dns_port": zone.port,
                     # The longest a revocation may take to reach this server:
                     # one fresh window of the cached revocation list plus its
                     # stale-while-revalidate window.

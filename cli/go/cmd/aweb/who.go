@@ -1,21 +1,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"time"
 
 	"github.com/awebai/aw/awconfig"
 	"github.com/awebai/aw/awid"
+	"github.com/awebai/aw/internal/idexchange"
 	"github.com/awebai/aw/internal/standinghome"
 	"github.com/spf13/cobra"
 )
-
-// whoLink is one verified certificate of the chain, root side first.
-type whoLink struct {
-	ID   string `json:"id"`
-	Kind string `json:"kind"`
-}
 
 // whoAnswer is the standing edition's who entry: the selected identity's own
 // chain, verified (docs/design/aweb-cli.md §3).
@@ -23,10 +19,8 @@ type whoAnswer struct {
 	ID     string `json:"id"`
 	Domain string `json:"domain"`
 	awid.IDChainResult
-	Chain []whoLink `json:"chain,omitempty"`
+	Chain []idexchange.WhoLink `json:"chain,omitempty"`
 }
-
-var errWhoNeedsRegistry = errors.New("verifying this identity's chain needs its pinned registry, which this build does not read yet")
 
 func newWhoCmd() *cobra.Command {
 	var registry string
@@ -39,7 +33,7 @@ func newWhoCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			answer, err := executeWho(home, registry)
+			answer, err := executeWho(cmd.Context(), home, registry, &awid.NetTXTResolver{})
 			if err != nil {
 				return err
 			}
@@ -50,13 +44,16 @@ func newWhoCmd() *cobra.Command {
 	return cmd
 }
 
-func executeWho(home standinghome.Home, registry string) (whoAnswer, error) {
+// executeWho verifies the home's own installed chain. Status is read only
+// from the home's pinned registry; the domain's root comes from its _awid
+// DNS record. A presentation that needs no evidence is answered offline.
+func executeWho(ctx context.Context, home standinghome.Home, registry string, resolver awid.TXTResolver) (whoAnswer, error) {
 	identity, err := standinghome.LoadIdentity(home.Root)
 	if err != nil {
 		return whoAnswer{}, err
 	}
-	if registry != "" && identity.Registry != "" && !awid.SameRegistryOrigin(registry, identity.Registry) {
-		return whoAnswer{}, fmt.Errorf("--registry %s is not this home's pinned registry %s", registry, identity.Registry)
+	if registry != "" && !awid.SameRegistryOrigin(registry, identity.Registry) {
+		return whoAnswer{}, fmt.Errorf("--registry %s is not this home's pinned registry %q", registry, identity.Registry)
 	}
 	installed, err := awconfig.LoadInstalledIDChain(home.Root)
 	if err != nil {
@@ -80,11 +77,39 @@ func executeWho(home standinghome.Home, registry string) (whoAnswer, error) {
 		}
 	}
 	subject := awid.IDChainSubject{ID: id, DIDKey: identity.DIDKey}
-	// Malformed or mismatched presentations, and a chainless local key, are
-	// answered before any DNS or HTTP.
-	preflight := awid.VerifyIDChain(bundle, subject, nil, domain)
-	if preflight.Reason != "evidence_unavailable" {
-		return whoAnswer{ID: id, Domain: domain, IDChainResult: preflight}, nil
+	opts := idexchange.WhoOptions{TXTResolver: resolver}
+	if identity.Registry != "" {
+		client := awid.NewAWIDRegistryClient(nil, resolver)
+		if err := client.Resolver.TrustRegistryOrigin(identity.Registry); err != nil {
+			return whoAnswer{}, err
+		}
+		opts.Registry = client
+		opts.Status = idexchange.StatusAt(client, resolver, identity.Registry)
+		if identity.DIDAW != "" {
+			opts.ReceivedEnrollment = func(ctx context.Context, id, key string) awid.IDTreeEnrollmentResult {
+				resolution, err := client.ResolveKeyAt(ctx, identity.Registry, id)
+				if err != nil {
+					return awid.IDTreeEnrollmentResult{State: "unknown"}
+				}
+				return resolution.IDTreeEnrollmentOf(id, key, time.Now())
+			}
+		}
+	} else {
+		// With no pinned registry there is no status to read: the verifier
+		// answers from the presentation alone.
+		opts.Status = noStatus{}
 	}
-	return whoAnswer{}, errWhoNeedsRegistry
+	result, err := idexchange.VerifyPresentation(ctx, subject, bundle, domain, opts)
+	if err != nil {
+		return whoAnswer{}, err
+	}
+	return whoAnswer{ID: result.ID, Domain: result.Domain, IDChainResult: result.IDChainResult, Chain: result.Chain}, nil
+}
+
+// noStatus is the evidence of a home with no pinned registry: none, so a
+// presentation that needs status reports it unavailable.
+type noStatus struct{}
+
+func (noStatus) IDChainEvidence(context.Context, map[string]any, awid.IDChainSubject, string) *awid.IDChainEvidence {
+	return &awid.IDChainEvidence{Status: map[string]any{}, NamespaceAuthority: map[string]any{}}
 }
