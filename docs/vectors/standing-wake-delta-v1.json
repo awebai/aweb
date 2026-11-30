@@ -8,7 +8,7 @@
   "proposal": "aweb-expert-wake-fixes, adyx25-step0-wake-contract.md revision 4 (8b4961e2)",
   "base": {
     "file": "docs/vectors/standing-integration-contract-v1.json",
-    "sha256": "6e87f50b5ba9b1a02e665d4e3c24b3e47c9677f1af3fb4600eef26a5c8e3e07f",
+    "sha256": "2bd9e77f4551c56df66fd0161e65e3dbc6f0b287f967201c4f5b6634559d20df",
     "codes": "docs/vectors/standing-integration-codes-v1.json",
     "codes_sha256": "b58e2796d16a089b0bda483ea8c70c56e6e75aa4ad889363abede8dc370574aa"
   },
@@ -93,7 +93,8 @@
       "controls": [
         "a team, issuer or controls claim the home's facts do not back is stored",
         "a document carrying presence_identities is stored, or produces a heartbeat, or refuses with any code other than wake_registration_unsupported",
-        "with a real frozen aw broker and the standing broker running on one host, one identity is delivered by both, or a message to a standing seat is delivered by the frozen broker",
+        "with a real frozen aw broker and the standing broker both live on one host, each with a valid seat of its own, a message to either seat is not delivered exactly once through its own broker",
+        "with the crossed registrations added, anything is delivered through the crossed broker",
         "a stored binding whose claim stopped holding is streamed, or reported without wake_binding_unverified",
         "a verified external-session primary with no team claim is refused (it must be accepted)",
         "the same binding with an unverified team_id claim is stored (it must refuse with wake_binding_unverified)",

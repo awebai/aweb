@@ -84,8 +84,13 @@ rename of the command tree, and no legacy alias.
   selection, update checks or network access, and emits one JSON object.
   `version`, `commit`, `commit_repo` and `built` are strings, empty for an
   unstamped field. A stamped `built` is RFC 3339, and `commit_repo` names the
-  repository where the commit resolves. The binary reports the integer
-  `integration_contract: 1` only after it keeps every v1 promise. The
+  repository where the commit resolves. The marker depends on the phase.
+  Before the cut, the clean client (`aweb`) reports the integer
+  `integration_contract: 1`, and only after it keeps every v1 promise. Its
+  pair for qualification is the provider release built for the standing
+  edition: that release accepts exactly 1 and is bound to this executable by
+  the binding record. From the cut the clean client reports 2 (section 1.7).
+  The
   framework rejects an absent, malformed, older or newer value before any
   effect, and after an upgrade re-probes or keeps the checked executable.
   The marker says which contract a binary keeps, not which binary it is.
@@ -225,7 +230,7 @@ The 1M harness is used only to answer a measured question.
 
 Protocol coordination settled the selector, the dispositions and the
 separately versioned service lifecycle (4e9b93bf). What remains before the
-clean client advertises `integration_contract: 1`:
+clean client advertises its marker (1 before the cut, 2 from the cut):
 
 - the consumer's approval of this standing edition: oats-integration-coordinator
   takes the exact executable and these vectors to Pepe's OATS consumer;
@@ -265,10 +270,16 @@ cut has three rules:
    conversion. Nothing replaces `aw` under a frozen caller.
 
 **The marker at the cut.** When only the standing edition is left, the clean
-client reports `integration_contract: 2`. A released provider accepts exactly
-1, so it refuses the clean `aw` at the probe, before any effect. The provider
-release built for the clean client accepts exactly 2. This change of marker is
-part of the standing edition's approval by both sides.
+client reports `integration_contract: 2`, and the provider release built for
+it accepts exactly 2. At a probe of the clean `aw`:
+
+- a converted provider gets 2 and proceeds;
+- a released provider gets the same 2, accepts only 1, and refuses before any
+  effect.
+
+The provider's reviewed binding of the exact absolute executable still decides
+which binary is probed. This change of marker is part of the standing edition's
+approval by both sides.
 
 ## 2. What the cohort needs beyond v1
 
@@ -537,8 +548,11 @@ and protocol coordination (d9d5d856).
   - one identity is never delivered by both brokers on a host. The standing
     broker refuses an `aw` home. The frozen `aw` broker has no `aw`
     credentials for a standing home, so it can't open its stream. The provider
-    registers a standing home only with the standing broker. A real frozen
-    `aw` broker running beside the standing one proves it;
+    registers a standing home only with the standing broker. The proof runs a
+    real frozen `aw` broker beside the standing one, each with a valid seat of
+    its own. A message to each seat is delivered exactly once, through its own
+    broker. With the crossed registrations added, nothing is delivered
+    through the crossed broker;
   - presence bindings are not admitted. The released provider declares none.
     A document that carries `presence_identities` is refused with
     `wake_registration_unsupported` before anything is stored. Admitting them later is a separate, reviewed input delta;

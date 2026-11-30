@@ -2,7 +2,16 @@
   "contract": "aw-framework",
   "edition": "standing",
   "version": 1,
-  "status": "requirements: the clean client advertises integration_contract 1 only when every entry holds and the consumer approves this edition",
+  "status": "requirements: the clean client advertises its marker (marker_phases) only when every entry holds and the consumer approves this edition",
+  "marker_phases": {
+    "before_cut": "the clean client, aweb, reports integration_contract 1; its qualification pair is the provider release built for the standing edition, which accepts exactly 1 and is bound to this executable by the binding record",
+    "from_cut": "the clean client, aw, reports integration_contract 2; the provider release built for it accepts exactly 2",
+    "examples": [
+      "from the cut, a converted provider probes the clean aw, gets 2 and proceeds",
+      "from the cut, a released provider probes the clean aw, gets the same 2, accepts only 1 and refuses before any effect"
+    ],
+    "binding": "the provider's reviewed binding of the exact absolute executable decides which binary is probed"
+  },
   "owner": "docs/design/aweb-cli.md",
   "executable": "CLIENT is the exact executable path the version probe checked. The clean client is built under the working name aweb and becomes aw at the cut; the framework binds to the name aw.",
   "binding": "the trusted edition and executable are bound by the provider's reviewed binding record (exact absolute path, edition, home, service and issuer), established independently of integration_contract: both editions may report the integer 1 and the basename aw, so neither identifies the selected binary",
@@ -2717,7 +2726,7 @@
     "the workspace roster as authority",
     "--preflight on invitation minting"
   ],
-  "advertisement": "integration_contract 1 only after every entry holds and the consumer (Pepe's side) approves this edition",
+  "advertisement": "the marker of the current phase (1 before the cut, 2 from the cut) only after every entry holds and the consumer (Pepe's side) approves this edition",
   "pending_requirements": [
     "wake and custody service install, remove and status (E6.2): a separately versioned surface with its own probe and vectors"
   ]
