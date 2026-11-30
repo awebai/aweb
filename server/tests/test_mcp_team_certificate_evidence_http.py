@@ -19,6 +19,7 @@ from aweb.internal_auth import build_internal_auth_header_value
 from aweb.mcp.server import create_mcp_app
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
 from test_messages_http import _signed_identity_headers, _signed_team_headers
+from messaging_actor_support import carried_chain_header
 
 __all__ = ["privacy_app"]
 
@@ -112,14 +113,19 @@ async def test_identity_only_mcp_cannot_use_projection_as_team_evidence(
         )
         assert http_identity.status_code == 401, http_identity.text
 
+        # A row with no recorded certificate (pre_017) accepts the presented
+        # one only on the member's chain; alice is a local key.
         http_certificate = await env.client.get(
             "/v1/agents",
-            headers=_signed_team_headers(
-                alice.sk,
-                alice.did,
-                TEAM,
-                alice.certificate,
-            ),
+            headers={
+                **_signed_team_headers(
+                    alice.sk,
+                    alice.did,
+                    TEAM,
+                    alice.certificate,
+                ),
+                "X-AWID-ID-Chain": await carried_chain_header(env, alice.did),
+            },
         )
         assert http_certificate.status_code == 200, http_certificate.text
         for tool in TEAM_TOOLS:
