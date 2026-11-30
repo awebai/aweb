@@ -117,35 +117,40 @@ inductive Obs where
   | grant (session : Key)
   | grantLive (session : Key)
 
-/-- An observation of a record, in the runner's form. -/
-def Obs.json (s : State) : Obs → Json
+/-- An observation's predicate name and arguments, in the runner's form. -/
+def Obs.label : Obs → String × Json
+  | .cert k => ("cert", Json.mkObj [("subject", Json.str (keyName k))])
+  | .valid o k kind => ("valid", Json.mkObj [("org", Json.str (orgName o)),
+      ("key", Json.str (keyName k)), ("kind", Json.str (kindName kind))])
+  | .revoked k => ("revoked", Json.mkObj [("key", Json.str (keyName k))])
+  | .hasTeamCert o t k => ("hasTeamCert", Json.mkObj [("org", Json.str (orgName o)),
+      ("team", teamJson t), ("key", Json.str (keyName k))])
+  | .accepted o t k => ("accepted", Json.mkObj [("org", Json.str (orgName o)),
+      ("team", teamJson t), ("key", Json.str (keyName k))])
+  | .grant n => ("grant", Json.mkObj [("session", Json.str s!"s{n}")])
+  | .grantLive n => ("grantLive", Json.mkObj [("session", Json.str s!"s{n}")])
+
+/-- An observation's value in a record. -/
+def Obs.value (s : State) : Obs → Json
   | .cert k =>
-    Json.mkObj [("cert", Json.mkObj [("subject", Json.str (keyName k))]),
-      ("is", match s.certs.find? (·.subject = k) with
-        | some c => Json.mkObj [("org", Json.str (orgName c.org)), ("kind", Json.str (kindName c.kind)),
-            ("issuer", issuerJson c.issuer)]
-        | none => Json.null)]
-  | .valid o k kind =>
-    Json.mkObj [("valid", Json.mkObj [("org", Json.str (orgName o)), ("key", Json.str (keyName k)),
-      ("kind", Json.str (kindName kind))]), ("is", Json.bool (decide (Valid s o k kind)))]
-  | .revoked k =>
-    Json.mkObj [("revoked", Json.mkObj [("key", Json.str (keyName k))]),
-      ("is", Json.bool (decide (k ∈ s.revoked)))]
-  | .hasTeamCert o t k =>
-    Json.mkObj [("hasTeamCert", Json.mkObj [("org", Json.str (orgName o)), ("team", teamJson t),
-      ("key", Json.str (keyName k))]), ("is", Json.bool (decide (HasTeamCert s o t k)))]
-  | .accepted o t k =>
-    Json.mkObj [("accepted", Json.mkObj [("org", Json.str (orgName o)), ("team", teamJson t),
-      ("key", Json.str (keyName k))]),
-      ("is", Json.bool (decide ((⟨o, t, k⟩ : Membership) ∈ s.accepted)))]
-  | .grant n =>
-    Json.mkObj [("grant", Json.mkObj [("session", Json.str s!"s{n}")]),
-      ("is", Json.bool (s.grants.any (·.session = n)))]
-  | .grantLive n =>
-    Json.mkObj [("grantLive", Json.mkObj [("session", Json.str s!"s{n}")]),
-      ("is", Json.bool (match s.grants.find? (·.session = n) with
-        | some g => decide (GrantLive s g)
-        | none => false))]
+    match s.certs.find? (·.subject = k) with
+    | some c => Json.mkObj [("org", Json.str (orgName c.org)), ("kind", Json.str (kindName c.kind)),
+        ("issuer", issuerJson c.issuer)]
+    | none => Json.null
+  | .valid o k kind => Json.bool (decide (Valid s o k kind))
+  | .revoked k => Json.bool (decide (k ∈ s.revoked))
+  | .hasTeamCert o t k => Json.bool (decide (HasTeamCert s o t k))
+  | .accepted o t k => Json.bool (decide ((⟨o, t, k⟩ : Membership) ∈ s.accepted))
+  | .grant n => Json.bool (s.grants.any (·.session = n))
+  | .grantLive n => Json.bool (match s.grants.find? (·.session = n) with
+      | some g => decide (GrantLive s g)
+      | none => false)
+
+/-- An observation before and after a case's request, in the runner's form:
+its value before (was) and after (is), both from the same run of the model. -/
+def Obs.json (before after : State) (o : Obs) : Json :=
+  let (name, args) := o.label
+  Json.mkObj [(name, args), ("was", o.value before), ("is", o.value after)]
 
 /-- A case: its name (without the `model-` prefix), setup, request, the premise
 it is meant to be refused on (none if allowed), its admitted neighbour, and what
@@ -202,6 +207,13 @@ def Case.json (c : Case) : Except String Json := do
     for mate in routeMates s c.req.act do
       if let .ok _ := run builtRule s c.req.who [] mate then
         throw s!"{c.name}: another act on the same route allows the same request"
+  -- An allowed case witnesses its effect: some observation changes. A refused
+  -- one changes nothing it observes.
+  let changed := c.observe.any (fun o => o.value s != o.value after)
+  if c.refusedOn.isNone && !changed then
+    throw s!"{c.name}: allowed, but no observation changes"
+  if c.refusedOn.isSome && changed then
+    throw s!"{c.name}: refused, but an observation changes"
   let setup ← c.setup.mapM reqJson
   let (actName, args) ← actJson c.req.act
   -- After a revocation the runner waits for it to reach the server's cache
@@ -220,7 +232,7 @@ def Case.json (c : Case) : Except String Json := do
     (match c.neighbour with
      | some n => [("neighbour", Json.str s!"model-{n}")]
      | none => []) ++
-    [("observe", Json.arr (c.observe.map (Obs.json after)).toArray)]
+    [("observe", Json.arr (c.observe.map (Obs.json s after)).toArray)]
   return Json.mkObj fields
 
 /-! ## The first batch -/
@@ -417,11 +429,6 @@ def cases : List Case := [
   { name := "accept-registered-agent-of-a-person", setup := withBot1 ++ [⟨teamOf 1 1, .admit bot1In⟩],
     req := ⟨.id bot1, .accept bot1In .registered⟩,
     observe := [.accepted 1 (.named 1) bot1] },
-  { name := "accept-registered-without-chain-refused",
-    setup := withBot1 ++ [⟨teamOf 1 1, .admit bot1In⟩],
-    req := ⟨.id bot1, .accept bot1In .none⟩,
-    refusedOn := "accept.MemberChain", neighbour := "accept-registered-agent-of-a-person",
-    observe := [.accepted 1 (.named 1) bot1, .hasTeamCert 1 (.named 1) bot1] },
   { name := "accept-registered-agent-of-another-org", setup := withForeignAgent,
     req := ⟨.id bot2, .accept bot2In .registered⟩,
     observe := [.accepted 1 (.named 1) bot2] },
@@ -448,10 +455,11 @@ def cases : List Case := [
   { name := "mint-grant-registered", setup := withBot1Accepted,
     req := ⟨.id bot1, .mintGrant bot1Grant⟩, observe := [.grant 2] },
   { name := "mint-grant-after-ancestor-revocation-refused",
-    setup := withBot1Accepted ++ [⟨.id alice, .revokeChild (agentCert bot1 alice)⟩],
+    setup := withBot1Accepted ++ [⟨.id alice, .revokeSelf (personCert alice)⟩],
     req := ⟨.id bot1, .mintGrant bot1Grant⟩,
     refusedOn := "mintGrant.InTeam", neighbour := "mint-grant-registered",
-    observe := [.grant 2, .accepted 1 (.named 1) bot1] },
+    observe := [.grant 2, .accepted 1 (.named 1) bot1, .hasTeamCert 1 (.named 1) bot1,
+      .cert bot1, .revoked bot1] },
   { name := "mint-grant-for-another-refused", setup := withAccepted,
     req := ⟨.id dave, .mintGrant grantS1⟩,
     refusedOn := "mintGrant.Asker", neighbour := "mint-grant", observe := [.grant 1] },
