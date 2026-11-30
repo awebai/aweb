@@ -217,17 +217,20 @@ def Case.json (c : Case) : Except String Json := do
   let setup ← c.setup.mapM reqJson
   let (actName, args) ← actJson c.req.act
   -- After a revocation the runner waits for it to reach the server's cache
-  -- ("after"). A grant mint refused because its subject is not in the team is
-  -- judged at once ("immediate"): creating authority reads revocation fresh
-  -- (the planned E7 rule), and after propagation nothing can read the result.
+  -- ("after"). A grant mint refused because its subject was removed from the
+  -- team is judged at once ("immediate"): creating authority reads revocation
+  -- fresh (the planned E7 rule), and after propagation nothing can read the
+  -- result. A mint refused after an identity revocation is judged after it.
   let revokes := (c.req :: c.setup).any (fun r => revokes r.act)
+  let removesMember := c.setup.any (fun r => match r.act with | .remove _ => true | _ => false)
   let fields : List (String × Json) :=
     [("id", Json.str s!"model-{c.name}"), ("source", Json.str "emitted"),
      ("status", Json.str "implemented"), ("rule", Json.str "any"),
      ("admission", Json.str (admissionName c.admission)),
      ("setup", Json.arr setup.toArray), ("who", ← partyJson c.req.who),
      ("act", Json.str actName), ("args", args), ("expect", expect)] ++
-    (if c.refusedOn = some "mintGrant.InTeam" then [("propagation", Json.str "immediate")]
+    (if c.refusedOn = some "mintGrant.InTeam" && removesMember then
+       [("propagation", Json.str "immediate")]
      else if revokes then [("propagation", Json.str "after")] else []) ++
     (match c.neighbour with
      | some n => [("neighbour", Json.str s!"model-{n}")]
