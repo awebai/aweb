@@ -252,6 +252,19 @@ func (s *custodyService) admit(ctx context.Context) context.Context {
 }
 
 // admitted wraps a credential-using handler so its request is admitted once.
+// routes is the custody socket's HTTP surface.
+func (s *custodyService) routes() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ping", s.handlePing)
+	mux.HandleFunc("/status", s.handleStatus)
+	mux.HandleFunc("/sign_plain_message", s.admitted(s.handleSignPlainMessage))
+	mux.HandleFunc("/create_e2ee_envelope", s.admitted(s.handleCreateE2EEEnvelope))
+	mux.HandleFunc("/unwrap_e2ee_message", s.admitted(s.handleUnwrapE2EEMessage))
+	mux.HandleFunc("/sign_app_request", s.admitted(s.handleSignAppRequest))
+	mux.HandleFunc("/stop", s.handleStop)
+	return mux
+}
+
 func (s *custodyService) admitted(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		handler(w, r.WithContext(s.admit(r.Context())))
@@ -716,14 +729,7 @@ func (s *custodyService) serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/ping", s.handlePing)
-	mux.HandleFunc("/status", s.handleStatus)
-	mux.HandleFunc("/sign_plain_message", s.admitted(s.handleSignPlainMessage))
-	mux.HandleFunc("/create_e2ee_envelope", s.admitted(s.handleCreateE2EEEnvelope))
-	mux.HandleFunc("/unwrap_e2ee_message", s.admitted(s.handleUnwrapE2EEMessage))
-	mux.HandleFunc("/sign_app_request", s.admitted(s.handleSignAppRequest))
-	mux.HandleFunc("/stop", s.handleStop)
+	mux := s.routes()
 
 	renewalCtx, stopRenewal := context.WithCancel(ctx)
 	defer stopRenewal()
@@ -1227,9 +1233,12 @@ func (s *custodyService) storedMailReplyRecipient(ctx context.Context, req *awid
 	if stored == nil || stored.Kind != "mail" || stored.MessageID != req.ReplyToMessageID || stored.ConversationID != req.ConversationID {
 		return refuse("stored_message_mismatch")
 	}
-	if err := awid.VerifyE2EEMessageEnvelopeSignature(stored); err != nil {
+	signed, err := awid.VerifySignedE2EEEnvelope(stored)
+	if err != nil {
 		return refuse("stored_message_signature_invalid")
 	}
+	// Every later decision reads the envelope whose signature was verified.
+	stored = signed.Envelope()
 	if stored.From.Address != "" {
 		return refuse("reply_requires_address_resolution")
 	}
@@ -1256,13 +1265,9 @@ func (s *custodyService) storedMailReplyRecipient(ctx context.Context, req *awid
 	if stored.From.DID == s.identity.DID || (s.identity.StableID != "" && stored.From.StableID == s.identity.StableID) {
 		return refuse("reply_source_is_resident")
 	}
-	decryptIdentity, err := s.decryptIdentityForE2EEEnvelope(stored)
+	plain, err := s.openE2EEEnvelope(signed)
 	if err != nil {
 		return awid.E2EERecipientKey{}, err
-	}
-	plain, err := awid.DecryptE2EEMessage(stored, decryptIdentity)
-	if err != nil {
-		return refuse("decrypt_failed")
 	}
 	if plain.Kind != "mail" || plain.MessageID != req.ReplyToMessageID || plain.ConversationID != req.ConversationID {
 		return refuse("stored_message_mismatch")
@@ -1401,72 +1406,32 @@ func e2eeEnvelopesEqual(a, b *awid.E2EEMessageEnvelope) bool {
 	return left == right
 }
 
-func custodyIdentityFieldMatches(wrapValue, localValue string) bool {
-	wrapValue = strings.TrimSpace(wrapValue)
-	localValue = strings.TrimSpace(localValue)
-	return wrapValue == "" || (localValue != "" && wrapValue == localValue)
-}
-
-func (s *custodyService) requiredE2EERecipientKeyID(envelope *awid.E2EEMessageEnvelope) (string, error) {
-	if envelope == nil {
-		return "", fmt.Errorf("bad_request")
+// openE2EEEnvelope opens a stored envelope whose signature was verified with
+// the resident's active or archived key, refusing with the custody host's
+// stable codes.
+func (s *custodyService) openE2EEEnvelope(signed *awid.SignedE2EEEnvelope) (*awid.E2EEInnerPayload, error) {
+	identity := awid.E2EEDecryptIdentity{Address: s.identity.Address, DID: s.identity.DID, StableID: s.identity.StableID}
+	if s.e2eeAssertion != nil && s.e2eePrivateKey != nil {
+		identity.EncryptionKeyID, identity.PrivateKey = strings.TrimSpace(s.e2eeAssertion.EncryptionKeyID), s.e2eePrivateKey
 	}
-	for i := range envelope.KeyWraps {
-		wrap := envelope.KeyWraps[i]
-		if !custodyIdentityFieldMatches(wrap.RecipientDID, s.identity.DID) {
-			continue
+	plain, err := signed.Open(identity, func(keyID string) (*ecdh.PrivateKey, error) {
+		statePath, err := awconfig.IdentityHomePath(awconfig.IdentityHome{Root: s.residentHome}, "encryption.yaml")
+		if err != nil {
+			return nil, err
 		}
-		if !custodyIdentityFieldMatches(wrap.RecipientStableID, s.identity.StableID) {
-			continue
-		}
-		if !custodyIdentityFieldMatches(wrap.RecipientAddress, s.identity.Address) {
-			continue
-		}
-		keyID := strings.TrimSpace(wrap.RecipientEncryptionKeyID)
-		if keyID == "" {
-			return "", fmt.Errorf("recipient_key_unavailable")
-		}
-		return keyID, nil
+		return loadEncryptionPrivateKeyForKeyID(statePath, "", s.residentHome, keyID)
+	})
+	var decryption *awid.DecryptionError
+	switch {
+	case err == nil:
+		return plain, nil
+	case errors.Is(err, awid.ErrE2EENotARecipient):
+		return nil, fmt.Errorf("not_a_recipient")
+	case errors.As(err, &decryption) && decryption.Code == "encryption_key_missing":
+		return nil, fmt.Errorf("archived_key_unavailable")
+	default:
+		return nil, fmt.Errorf("decrypt_failed")
 	}
-	return "", fmt.Errorf("not_a_recipient")
-}
-
-func (s *custodyService) decryptIdentityForE2EEEnvelope(envelope *awid.E2EEMessageEnvelope) (awid.E2EEDecryptIdentity, error) {
-	keyID, err := s.requiredE2EERecipientKeyID(envelope)
-	if err != nil {
-		return awid.E2EEDecryptIdentity{}, err
-	}
-	activeKeyID := ""
-	if s.e2eeAssertion != nil {
-		activeKeyID = strings.TrimSpace(s.e2eeAssertion.EncryptionKeyID)
-	}
-	if keyID == activeKeyID && s.e2eePrivateKey != nil {
-		return awid.E2EEDecryptIdentity{Address: s.identity.Address, DID: s.identity.DID, StableID: s.identity.StableID, EncryptionKeyID: keyID, PrivateKey: s.e2eePrivateKey}, nil
-	}
-	statePath, err := awconfig.IdentityHomePath(awconfig.IdentityHome{Root: s.residentHome}, "encryption.yaml")
-	if err != nil {
-		return awid.E2EEDecryptIdentity{}, fmt.Errorf("archived_key_unavailable")
-	}
-	state, err := awconfig.LoadEncryptionKeyStateFrom(statePath)
-	if err != nil {
-		return awid.E2EEDecryptIdentity{}, fmt.Errorf("archived_key_unavailable")
-	}
-	record := state.RecordForKeyID(keyID)
-	if record == nil {
-		return awid.E2EEDecryptIdentity{}, fmt.Errorf("archived_key_unavailable")
-	}
-	if _, err := validateEncryptionRecordPrivateKeyAt("", s.residentHome, record); err != nil {
-		return awid.E2EEDecryptIdentity{}, fmt.Errorf("archived_key_unavailable")
-	}
-	privatePath, err := resolveIdentityStoredPath("", s.residentHome, record.PrivateKeyPath)
-	if err != nil {
-		return awid.E2EEDecryptIdentity{}, fmt.Errorf("archived_key_unavailable")
-	}
-	privateKey, err := awid.LoadX25519PrivateKey(privatePath)
-	if err != nil {
-		return awid.E2EEDecryptIdentity{}, fmt.Errorf("archived_key_unavailable")
-	}
-	return awid.E2EEDecryptIdentity{Address: s.identity.Address, DID: s.identity.DID, StableID: s.identity.StableID, EncryptionKeyID: keyID, PrivateKey: privateKey}, nil
 }
 
 func (s *custodyService) unwrapE2EEMessage(ctx context.Context, req *awid.E2EEUnwrapRequest) (*awid.E2EEUnwrapResponse, error) {
@@ -1512,13 +1477,13 @@ func (s *custodyService) unwrapE2EEMessage(ctx context.Context, req *awid.E2EEUn
 	if !e2eeEnvelopesEqual(storedEnvelope, req.Envelope) {
 		return nil, fmt.Errorf("stored_message_mismatch")
 	}
-	decryptIdentity, err := s.decryptIdentityForE2EEEnvelope(storedEnvelope)
-	if err != nil {
-		return nil, err
-	}
-	plain, err := awid.DecryptE2EEMessage(storedEnvelope, decryptIdentity)
+	signed, err := awid.VerifySignedE2EEEnvelope(storedEnvelope)
 	if err != nil {
 		return nil, fmt.Errorf("decrypt_failed")
+	}
+	plain, err := s.openE2EEEnvelope(signed)
+	if err != nil {
+		return nil, err
 	}
 	out := &awid.E2EEUnwrapResponse{Kind: plain.Kind, MessageID: plain.MessageID, ConversationID: plain.ConversationID, CreatedAt: plain.CreatedAt, From: plain.From, Recipients: plain.Recipients, Subject: plain.Subject, Body: plain.Body, Attachments: plain.Attachments}
 	s.cacheCustodyReplayResult(key, out)

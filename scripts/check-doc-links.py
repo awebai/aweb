@@ -12,10 +12,11 @@ docs/messaging-contract-matrix.md declaring itself subordinate to authorities
 "listed in messaging.md", and six green gates said nothing. The document still
 read as complete while the route to what overrode it had 404'd.
 
-WHAT THIS CHECKS. Every relative Markdown link in every tracked .md file
-resolves to a file that exists, relative to the linking document's own
-directory. Anchors are stripped before resolution; a wrong anchor is not
-something this can see.
+WHAT THIS CHECKS. Every relative link in every tracked .md file resolves,
+relative to the linking document's own directory: a link to a .md document
+must reach a file, and a link to any other path (a directory, a source file)
+must reach something that exists. Anchors are stripped before resolution; a
+wrong anchor is not something this can see.
 
 WHAT IT DOES NOT CHECK. Absolute URLs are not fetched — a link to a published
 site may still 404 without this noticing. Link *text* is not compared to the
@@ -31,7 +32,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-LINK = re.compile(r"\]\(([^)\s]+?\.md)(#[^)\s]*)?\)")
+LINK = re.compile(r"\]\(([^)\s#]+)(#[^)\s]*)?\)")
+# A target with a URL scheme (https:, mailto:, ...) is not a repository path.
+SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
 # Link syntax inside a code span or fenced block is being shown, not followed.
 # Without this, any document that explains how links work fails the gate — which
@@ -107,11 +110,20 @@ def check(root: Path, extra: list[str] | None = None) -> tuple[list[str], int]:
         base = path.parent
         for match in LINK.finditer(strip_code(text)):
             target = match.group(1)
-            if target.startswith(("http://", "https://", "mailto:", "/")):
+            if target.startswith("/") or SCHEME.match(target):
+                continue
+            # A query (?raw=true, ?plain=1) selects a view of the file; only the
+            # path before it names the file.
+            linked = target.split("?", 1)[0]
+            if not linked:
                 continue
             checked += 1
-            if not (base / target).resolve().is_file():
-                failures.append(f"{rel} links to a missing document: {target}")
+            resolved = (base / linked).resolve()
+            present = (
+                resolved.is_file() if linked.endswith(".md") else resolved.exists()
+            )
+            if not present:
+                failures.append(f"{rel} links to a missing path: {target}")
 
     for slug, referrers in sorted(promised_doc_slugs(root).items()):
         if not (root / "docs" / f"{slug}.md").is_file():
@@ -168,6 +180,39 @@ def self_test(root: Path) -> int:
         (tmp / "docs/bad.md").unlink()
         subprocess.run(["git", "-C", str(tmp), "add", "-A"], check=True)
 
+        # A link to a directory or to a file that is not Markdown resolves like
+        # any other: present it passes, absent it fails. Moving a package
+        # directory leaves exactly such links behind in its siblings' READMEs.
+        write("pkg/real/index.ts", "export {};\n")
+        write("pkg/notes/README.md", "[d](../real/) [f](../real/index.ts)\n")
+        failures, _ = check(tmp)
+        if failures:
+            print(
+                f"self-test failed: a link to a present path was rejected: {failures[0]}"
+            )
+            return 1
+        # A query names a view of the file, not part of its path.
+        write(
+            "pkg/notes/README.md",
+            "[q](../real/index.ts?raw=true) [m](../../docs/real.md?plain=1#s)\n",
+        )
+        failures, _ = check(tmp)
+        if failures:
+            print(f"self-test failed: a link with a query was rejected: {failures[0]}")
+            return 1
+        for name, body in (
+            ("directory", "[d](../../real/)\n"),
+            ("non-Markdown file", "[f](../real/gone.ts)\n"),
+            ("query", "[q](../real/gone.ts?raw=true)\n"),
+        ):
+            write("pkg/notes/README.md", body)
+            failures, _ = check(tmp)
+            if not any("pkg/notes/README.md" in f for f in failures):
+                print(f"self-test failed: dangling {name} link was not detected")
+                return 1
+        (tmp / "pkg/notes/README.md").unlink()
+        subprocess.run(["git", "-C", str(tmp), "add", "-A"], check=True)
+
         # An anchor must not change resolution, and an absolute URL must not be
         # resolved as a path.
         write("docs/anchor.md", "[a](real.md#section) [b](https://example.com/x.md)\n")
@@ -218,7 +263,9 @@ def self_test(root: Path) -> int:
 
     print(
         "self-test passed: valid relative links accepted; sibling, subdirectory and "
-        "parent dangling links each rejected; anchors and absolute URLs handled; "
+        "parent dangling links each rejected; dangling directory and non-Markdown "
+        "file links rejected; queries excluded from the path; anchors and absolute "
+        "URLs handled; "
         "code spans and fenced blocks shown rather than followed, without "
         "swallowing a real link after a closed fence"
     )

@@ -227,7 +227,7 @@ async def test_recovery_withdraws_children_and_explicit_restore_keeps_data(
         (
             "teams",
             "create_team",
-            {"name": "kept"},
+            {"name": "kept", "team_did_key": did_key("bob")},
             {"name": "kept", "team_did_key": did_key("bob")},
         ),
         (

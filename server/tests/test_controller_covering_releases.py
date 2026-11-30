@@ -89,6 +89,7 @@ class World:
     answer the release is given for each domain."""
 
     registry: Any
+    frozen_team_claims: bool = False
     domain: str = field(default_factory=lambda: f"cov-{uuid4().hex[:12]}.test")
     namespace_key: SigningKey = field(default_factory=SigningKey.generate)
     team_key: SigningKey = field(default_factory=SigningKey.generate)
@@ -119,13 +120,39 @@ class World:
 
     async def with_team(self) -> None:
         await self.namespace()
-        await self.client().register_team(
+        await self.register_team(self.client())
+
+    async def register_team(self, client: RegistryClient):
+        fields = {
+            "name": self.team,
+            "display_name": "Team",
+            "team_did_key": _did(self.team_key),
+            "visibility": "public",
+        }
+        if self.frozen_team_claims:
+            return await self.frozen_team_write(
+                client,
+                path=f"/v1/namespaces/{self.domain}/teams",
+                operation="create_team",
+                claims={"name": self.team},
+                body=fields,
+            )
+        return await client.register_team(
             domain=self.domain,
-            name=self.team,
-            display_name="Team",
-            team_did_key=_did(self.team_key),
-            visibility="public",
             namespace_controller_signing_key=bytes(self.namespace_key),
+            **fields,
+        )
+
+    async def frozen_team_write(self, client, *, path, operation, claims, body):
+        return await client._controller_write(
+            "POST",
+            path,
+            registry_url=REGISTRY_URL,
+            domain=self.domain,
+            operation=operation,
+            signing_key=bytes(self.namespace_key),
+            claims=claims,
+            body=body,
         )
 
     def certificate(self, certificate_id: str) -> str:
@@ -293,6 +320,8 @@ async def _typed_namespace_reset(world, client):
 
 async def _typed_team_register(world, client):
     await world.namespace()
+    if world.frozen_team_claims:
+        return await world.register_team(client)
     return await _typed(
         client,
         world,
@@ -307,13 +336,23 @@ async def _typed_team_register(world, client):
 
 async def _typed_team_rotate(world, client):
     await world.with_team()
+    new_key = _did(SigningKey.generate())
+    if world.frozen_team_claims:
+        return await world.frozen_team_write(
+            client,
+            path=f"/v1/namespaces/{world.domain}/teams/{world.team}/rotate",
+            operation="rotate_team_key",
+            claims={"name": world.team, "new_team_did_key": new_key},
+            body={"new_team_did_key": new_key},
+        )
     return await _typed(
         client,
         world,
         "team_rotate",
         _namespace_signer(world),
         name=world.team,
-        new_team_did_key=_did(SigningKey.generate()),
+        expected_team_did_key=_did(world.team_key),
+        new_team_did_key=new_key,
     )
 
 
@@ -426,7 +465,7 @@ async def _check(
 ) -> None:
     database = await test_db_factory.create_db(suffix="covering")
     async with _release(release, database.config.get_dsn()) as registry:
-        world = World(registry)
+        world = World(registry, frozen_team_claims=release == "production")
         recorded = _Recorded(registry.transport)
         transport = _ChangedAfterSigning(recorded) if changed else recorded
         client = world.client(transport)
@@ -533,14 +572,7 @@ async def _method_namespace_reset_under_parent(world, client):
 
 async def _method_team_register(world, client):
     await world.namespace()
-    return await client.register_team(
-        domain=world.domain,
-        name=world.team,
-        display_name="Team",
-        team_did_key=_did(world.team_key),
-        visibility="public",
-        namespace_controller_signing_key=bytes(world.namespace_key),
-    )
+    return await world.register_team(client)
 
 
 async def _method_team_visibility(world, client):

@@ -74,7 +74,9 @@ async def test_registration_signed_by_a_key_the_controller_moved_to_is_synced(
     env = registering
     await register_namespace_controller(env, env.namespace_did)
     next_sk, _, next_did = _make_keypair()
-    await rotate_team_key(env, env.namespace_sk, env.namespace_did, next_did)
+    await rotate_team_key(
+        env, env.namespace_sk, env.namespace_did, env.team_did, next_did
+    )
 
     response = await _register(env, next_sk)
 
@@ -110,7 +112,9 @@ async def test_registration_refuses_a_served_key_that_does_not_match_the_admitte
     await register_namespace_controller(env, env.namespace_did)
     assert (await _register(env, env.team_sk)).status_code == 200
     stale_sk, _, stale_did = _make_keypair()
-    await rotate_team_key(env, env.namespace_sk, env.namespace_did, stale_did)
+    await rotate_team_key(
+        env, env.namespace_sk, env.namespace_did, env.team_did, stale_did
+    )
     async with aclosing(
         CachedRegistryClient(
             registry_url=f"http://registration-cache-{dry_run}.test".lower(),
@@ -125,7 +129,9 @@ async def test_registration_refuses_a_served_key_that_does_not_match_the_admitte
         # Another real rotation leaves the SDK cache behind the live act. The
         # server never admitted the intermediate key.
         _, _, current_did = _make_keypair()
-        await rotate_team_key(env, env.namespace_sk, env.namespace_did, current_did)
+        await rotate_team_key(
+            env, env.namespace_sk, env.namespace_did, stale_did, current_did
+        )
         stale = await _register(env, stale_sk, dry_run=dry_run)
 
     assert stale.status_code == 401, stale.text
@@ -258,7 +264,9 @@ async def test_invalid_registration_cannot_advance_the_pin(
     env = registering
     await register_namespace_controller(env, env.namespace_did)
     next_sk, _, next_did = _make_keypair()
-    await rotate_team_key(env, env.namespace_sk, env.namespace_did, next_did)
+    await rotate_team_key(
+        env, env.namespace_sk, env.namespace_did, env.team_did, next_did
+    )
     before = await env.db.fetch_one(
         "SELECT team_did_key, team_key_act_at FROM {{tables.teams}} WHERE team_id=$1",
         TEAM,

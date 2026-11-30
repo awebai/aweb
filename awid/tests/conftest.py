@@ -291,7 +291,12 @@ async def controller_app(awid_db_infra):
                     env,
                     "POST",
                     "/v1/namespaces/local/teams",
-                    {"domain": "local", "operation": "create_team", "name": "base"},
+                    {
+                        "domain": "local",
+                        "operation": "create_team",
+                        "name": "base",
+                        "team_did_key": env.team[1],
+                    },
                     {
                         "name": "base",
                         "team_did_key": env.team[1],

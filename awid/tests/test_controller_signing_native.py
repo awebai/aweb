@@ -180,6 +180,7 @@ async def test_typed_team_membership_and_address_lifecycle(controller_app):
         rotated = await sdk.rotate_team_key(
             "local",
             "typed",
+            expected_team_did_key=team.did_key,
             new_team_did_key=new_key,
             namespace_controller_signing_key=env.controller[0],
             resigned_records={"team_server": envelope},
