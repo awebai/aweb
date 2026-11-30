@@ -65,6 +65,7 @@ func run() int {
 
 	root.AddCommand(newWhoCmd())
 	root.AddCommand(newIDCommand())
+	root.AddCommand(newChannelCommand())
 	root.AddCommand(newWakeCommand())
 
 	if err := root.Execute(); err != nil {

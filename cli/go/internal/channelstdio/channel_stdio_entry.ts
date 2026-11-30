@@ -1,0 +1,94 @@
+// The standing client's channel on stdio: channel-core's own loop, as the
+// Claude Code channel runs it (packages/channel/src/index.ts main()), with
+// each awakening written as one JSON line on stdout instead of an MCP
+// notification. aweb embeds its build and runs it with node, as aw embeds
+// the wake runner (cli/go/internal/wake/channel_core_runner.go).
+//
+// Like the wake runner, it writes no receive receipt: a standing home holds
+// only the files its table names, and every store this channel keeps is at
+// the path aweb passes.
+import {
+  createChannelClient,
+  createChannelCredentialReload,
+  createLocalAWDecryptProvider,
+  createLocalAWPinStoreWriter,
+  createRegistryResolver,
+  loadPinStore,
+  loadSessionPinStore,
+  resolveConfig,
+  type SelfIdentity,
+  SenderTrustManager,
+  startChannelLoop,
+  startPresenceHeartbeat,
+} from "../../../../packages/channel-core/src/index.js";
+
+// Init is aweb's description of this run: the selected standing home, the
+// aweb binary core calls back into, and where each store lives.
+interface Init {
+  identity_home: string;
+  aw_command: string;
+  pin_store_path: string;
+  delivery_store_path: string;
+  undelivered_log_path: string;
+}
+
+function parseInit(raw: string | undefined): Init {
+  if (!raw) throw new Error("missing init");
+  const init = JSON.parse(raw) as Partial<Init>;
+  for (const key of ["identity_home", "aw_command", "pin_store_path", "delivery_store_path", "undelivered_log_path"] as const) {
+    if (typeof init[key] !== "string" || !init[key]) throw new Error(`init needs ${key}`);
+  }
+  return init as Init;
+}
+
+async function main(): Promise<void> {
+  const init = parseInit(process.argv[2]);
+  const workdir = process.cwd();
+  const load = () => resolveConfig(workdir, { identityHome: init.identity_home });
+  const config = await load();
+  const client = createChannelClient(config);
+  const abort = new AbortController();
+  process.once("SIGINT", () => abort.abort());
+  process.once("SIGTERM", () => abort.abort());
+  process.stdin.once("end", () => abort.abort());
+  process.stdin.resume();
+  startPresenceHeartbeat(client, abort.signal, console.error);
+
+  // Fail closed: a corrupt or unreadable trust store aborts startup, never a
+  // silent start with an empty store.
+  const pinStore = await loadSessionPinStore((message) => {
+    console.error(`[aweb-channel] fatal: trust pin store unreadable or corrupt: ${message}`);
+    process.exit(1);
+  }, () => loadPinStore(init.pin_store_path));
+  if (!pinStore) return;
+  const trust = new SenderTrustManager(client, createRegistryResolver(config), config.teamID, config.did, config.stableID);
+  const self: SelfIdentity = { alias: config.alias, address: config.address, did: config.did, stableID: config.stableID };
+
+  await startChannelLoop({
+    client,
+    pinStore,
+    pinStorePath: init.pin_store_path,
+    pinStoreWriter: createLocalAWPinStoreWriter({ workdir, awCommand: init.aw_command }),
+    trust,
+    self,
+    signal: abort.signal,
+    // Writing the line is the presentation: the reader owns the agent.
+    onAwakening: (awakening) => new Promise<void>((resolve, reject) => {
+      process.stdout.write(`${JSON.stringify(awakening)}\n`, (error) => (error ? reject(error) : resolve()));
+    }),
+    mailAcknowledgment: "delivery",
+    deliveryStorePath: init.delivery_store_path,
+    undeliveredLogPath: init.undelivered_log_path,
+    localDecrypt: createLocalAWDecryptProvider({ workdir, awCommand: init.aw_command, identityHome: init.identity_home, teamID: config.teamID }),
+    teamID: config.teamID,
+    workdir,
+    awCommand: init.aw_command,
+    reloadCredentials: createChannelCredentialReload({ client, config, load, self, trust }),
+    log: (message) => console.error(message),
+  });
+}
+
+main().catch((error) => {
+  console.error(`[aweb-channel] fatal: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+});

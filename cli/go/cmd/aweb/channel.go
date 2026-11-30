@@ -1,0 +1,62 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+
+	"github.com/awebai/aw/internal/channelstdio"
+	"github.com/awebai/aw/internal/wake"
+	"github.com/spf13/cobra"
+)
+
+// newChannelCommand is the standing client's channel. `channel stdio` runs
+// channel-core's channel loop for the selected standing home and writes each
+// awakening as one JSON line on stdout, for an integration that is not an MCP
+// host (the Hermes platform). It is hidden: integrations run it, people don't.
+func newChannelCommand() *cobra.Command {
+	channel := &cobra.Command{Use: "channel", Short: "Deliver aweb events to an integration", Hidden: true}
+	channel.AddCommand(&cobra.Command{
+		Use:   "stdio",
+		Short: "Write each awakening of the selected standing home as one JSON line on stdout",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			home, err := selectedHome(cmd)
+			if err != nil {
+				return err
+			}
+			userHome, err := os.UserHomeDir()
+			if err != nil {
+				return err
+			}
+			self, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			init, err := channelStdioInit(userHome, home.Root, self)
+			if err != nil {
+				return err
+			}
+			return channelstdio.Run(cmd.Context(), init, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+		},
+	})
+	return channel
+}
+
+// channelStdioInit places the channel's stores at aweb's own config
+// location, keyed by the home: the trust pin store the pin-store command
+// defaults to, and a delivery store and undelivered log per home.
+func channelStdioInit(userHome, identityHome, awCommand string) (channelstdio.Init, error) {
+	root := filepath.Join(userHome, ".config", "aweb-standing")
+	pins, err := defaultKnownAgentsPathUnder(userHome)
+	if err != nil {
+		return channelstdio.Init{}, err
+	}
+	perHome := filepath.Join(root, "channel", wake.HomeKey(identityHome))
+	return channelstdio.Init{
+		IdentityHome:       identityHome,
+		AwCommand:          awCommand,
+		PinStorePath:       pins,
+		DeliveryStorePath:  filepath.Join(perHome, "delivered-ids.json"),
+		UndeliveredLogPath: filepath.Join(perHome, "undelivered.jsonl"),
+	}, nil
+}
