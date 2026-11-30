@@ -95,11 +95,7 @@ func AddEncryptionKey(ctx context.Context, root string, signing ed25519.PrivateK
 	if err := awid.SaveX25519PrivateKey(filepath.Join(root, record.PrivateKeyPath), priv); err != nil {
 		return nil, err
 	}
-	data, err := json.MarshalIndent(assertion, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	if err := awid.AtomicWriteFile(filepath.Join(root, record.AssertionPath), append(data, '\n')); err != nil {
+	if err := saveAssertion(root, &record, assertion); err != nil {
 		return nil, err
 	}
 	state.ActiveKeyID = record.KeyID
@@ -108,6 +104,208 @@ func AddEncryptionKey(ctx context.Context, root string, signing ed25519.PrivateK
 		return nil, err
 	}
 	return assertion, nil
+}
+
+// RebindEncryptionKey re-signs the active key's assertion for bound, keeping
+// the key itself, as aw refreshes a key whose assertion names another
+// identity binding (cli/go/cmd/aw/id_encryption_key.go:691-726
+// rebindLocalEncryptionKeyRecord). The re-signed assertion has not been
+// published, so published_at is cleared. The caller holds the home lock.
+func RebindEncryptionKey(root string, signing ed25519.PrivateKey, bound Bound, now time.Time) (*awid.EncryptionKeyAssertion, error) {
+	statePath := filepath.Join(root, KeyringFile)
+	state, err := awconfig.LoadEncryptionKeyStateFrom(statePath)
+	if err != nil {
+		return nil, err
+	}
+	record := state.ActiveRecord()
+	if record == nil {
+		return nil, errors.New("cannot rebind: the home has no active encryption key")
+	}
+	key, err := loadKey(root, record)
+	if err != nil {
+		return nil, err
+	}
+	previousKeyID := ""
+	if key.Assertion.PreviousEncryptionKeyID != nil {
+		previousKeyID = strings.TrimSpace(*key.Assertion.PreviousEncryptionKeyID)
+	}
+	assertion, err := awid.BuildEncryptionKeyAssertion(signing, strings.TrimSpace(bound.DIDKey), strings.TrimSpace(bound.DIDAW), key.Private.PublicKey().Bytes(), previousKeyID, now.UTC())
+	if err != nil {
+		return nil, err
+	}
+	if assertion.EncryptionKeyID != record.KeyID {
+		return nil, errors.New("re-signed E2E assertion changed the active encryption key id")
+	}
+	if err := saveAssertion(root, record, assertion); err != nil {
+		return nil, err
+	}
+	next := *record
+	next.PublicKey = assertion.EncryptionPublicKey
+	next.CreatedAt, next.NotBefore, next.ExpiresAt = assertion.CreatedAt, assertion.NotBefore, assertion.ExpiresAt
+	next.PublishedAt = ""
+	state.UpsertRecord(next)
+	if err := awconfig.SaveEncryptionKeyStateTo(statePath, state); err != nil {
+		return nil, err
+	}
+	return assertion, nil
+}
+
+// RecordEncryptionKeyPublished records, as aw's published_at, that assertion
+// was published at. It is recorded only while assertion is still the active
+// key's saved assertion: a key rotated or re-signed while it was being
+// published is refused, and the next command publishes the current one. The
+// caller holds the home lock.
+func RecordEncryptionKeyPublished(root string, assertion *awid.EncryptionKeyAssertion, at time.Time) error {
+	statePath := filepath.Join(root, KeyringFile)
+	state, err := awconfig.LoadEncryptionKeyStateFrom(statePath)
+	if err != nil {
+		return err
+	}
+	record := state.ActiveRecord()
+	if record == nil || record.KeyID != assertion.EncryptionKeyID {
+		return fmt.Errorf("the active encryption key of %s changed while it was published", filepath.ToSlash(root))
+	}
+	saved, err := loadAssertion(root, record)
+	if err != nil {
+		return err
+	}
+	if saved.Signature != assertion.Signature {
+		return fmt.Errorf("the encryption key assertion of %s changed while it was published", filepath.ToSlash(root))
+	}
+	next := *record
+	next.PublishedAt = at.UTC().Format(time.RFC3339)
+	state.UpsertRecord(next)
+	return awconfig.SaveEncryptionKeyStateTo(statePath, state)
+}
+
+// Renewal is aw's (cli/go/cmd/aw/encryption_renewal.go): an assertion
+// expiring within the renewal window is re-signed for another
+// encryptionAssertionLifetime, at most once per failure backoff.
+const (
+	encryptionAssertionRenewalWindow  = 14 * 24 * time.Hour
+	encryptionAssertionFailureBackoff = time.Hour
+	encryptionAssertionLifetime       = 90 * 24 * time.Hour
+)
+
+// Renewal is a renewed assertion of the active key, signed and not yet saved,
+// with the signature of the assertion it renews.
+type Renewal struct {
+	Assertion *awid.EncryptionKeyAssertion
+	Renews    string
+}
+
+// PrepareRenewal is the local half of aw's
+// renewIdentityEncryptionAssertionWithBackoff
+// (cli/go/cmd/aw/encryption_renewal.go:26-109): when the active assertion
+// expires within the renewal window, and, unless force, no attempt was made
+// within the backoff, it is re-signed for a new window, copying every other
+// signed field, and the attempt is recorded before any publication. It
+// returns nil when nothing is due, including when the home has no keyring.
+// The assertion must be the key's, for this identity, as of just before its
+// expiry. The caller holds the home lock, publishes the renewal without it,
+// and then saves it with SaveRenewal.
+func PrepareRenewal(root string, signing ed25519.PrivateKey, did, stableID string, force bool, now time.Time) (*Renewal, error) {
+	statePath := filepath.Join(root, KeyringFile)
+	state, err := awconfig.LoadEncryptionKeyStateFrom(statePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	record := state.ActiveRecord()
+	if record == nil {
+		return nil, nil
+	}
+	if !force {
+		if last, err := time.Parse(time.RFC3339Nano, record.LastRenewalAttempt); err == nil && now.Before(last.Add(encryptionAssertionFailureBackoff)) {
+			return nil, nil
+		}
+	}
+	key, err := loadKey(root, record)
+	if err != nil {
+		return nil, err
+	}
+	expiry, err := time.Parse(time.RFC3339Nano, key.Assertion.ExpiresAt)
+	if err != nil {
+		return nil, err
+	}
+	if expiry.After(now.Add(encryptionAssertionRenewalWindow)) {
+		return nil, nil
+	}
+	at := now
+	if !expiry.After(now) {
+		at = expiry.Add(-time.Nanosecond)
+	}
+	if err := awid.VerifyEncryptionKeyAssertion(key.Assertion, did, stableID, at); err != nil {
+		return nil, err
+	}
+	if awid.ComputeDIDKey(signing.Public().(ed25519.PublicKey)) != did {
+		return nil, errors.New("identity signing key does not match assertion identity")
+	}
+	renewed := *key.Assertion
+	start := now.UTC().Truncate(time.Second)
+	renewed.CreatedAt = start.Format(time.RFC3339)
+	renewed.NotBefore = renewed.CreatedAt
+	renewed.ExpiresAt = start.Add(encryptionAssertionLifetime).Format(time.RFC3339)
+	if err := awid.SignEncryptionKeyAssertion(&renewed, signing); err != nil {
+		return nil, err
+	}
+	next := *record
+	next.LastRenewalAttempt = start.Format(time.RFC3339)
+	state.UpsertRecord(next)
+	if err := awconfig.SaveEncryptionKeyStateTo(statePath, state); err != nil {
+		return nil, err
+	}
+	return &Renewal{Assertion: &renewed, Renews: key.Assertion.Signature}, nil
+}
+
+// SaveRenewal saves a published renewal as the active key's assertion and
+// records it published at, as aw does once its renewal is published. It is
+// saved only while the assertion it renews is still the active key's: a key
+// rotated or re-signed while the renewal was published is refused. The caller
+// holds the home lock.
+func SaveRenewal(root string, renewal *Renewal, at time.Time) error {
+	statePath := filepath.Join(root, KeyringFile)
+	state, err := awconfig.LoadEncryptionKeyStateFrom(statePath)
+	if err != nil {
+		return err
+	}
+	record := state.ActiveRecord()
+	if record == nil || record.KeyID != renewal.Assertion.EncryptionKeyID {
+		return fmt.Errorf("the active encryption key of %s changed while its renewal was published", filepath.ToSlash(root))
+	}
+	saved, err := loadAssertion(root, record)
+	if err != nil {
+		return err
+	}
+	if saved.Signature != renewal.Renews {
+		return fmt.Errorf("the encryption key assertion of %s changed while its renewal was published", filepath.ToSlash(root))
+	}
+	if err := saveAssertion(root, record, renewal.Assertion); err != nil {
+		return err
+	}
+	next := *record
+	next.CreatedAt, next.NotBefore, next.ExpiresAt = renewal.Assertion.CreatedAt, renewal.Assertion.NotBefore, renewal.Assertion.ExpiresAt
+	next.PublishedAt = at.UTC().Format(time.RFC3339)
+	next.LastRenewalAttempt = ""
+	state.UpsertRecord(next)
+	return awconfig.SaveEncryptionKeyStateTo(statePath, state)
+}
+
+// saveAssertion writes assertion as record's assertion file, in aw's format.
+func saveAssertion(root string, record *awconfig.EncryptionKeyRecord, assertion *awid.EncryptionKeyAssertion) error {
+	if record.AssertionPath != assertionFilePath(record.KeyID) {
+		return fmt.Errorf("the encryption state of %s names another assertion than key %s's own", filepath.ToSlash(root), record.KeyID)
+	}
+	if _, err := keyDirectory(root, false); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(assertion, "", "  ")
+	if err != nil {
+		return err
+	}
+	return awid.AtomicWriteFile(filepath.Join(root, record.AssertionPath), append(data, '\n'))
 }
 
 // rotationCreatedAt is aw's (cli/go/cmd/aw/id_encryption_key.go:615-643): a

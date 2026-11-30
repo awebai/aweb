@@ -31,13 +31,16 @@ import (
 type localCheck func(signingDID, stableID string) error
 
 func newTeamClient(ctx context.Context, home standinghome.Home, team string, checks ...localCheck) (*aweb.Client, standinghome.Service, error) {
-	c, signed, err := signedTeamClient(ctx, home, team, checks...)
+	c, signed, err := signedTeamClient(ctx, home, team, nil, checks...)
 	return c, signed.Service, err
 }
 
 // signedTeamClient is newTeamClient returning the whole locked reading it
 // was built from, for a caller that also needs the home's workspace record.
-func signedTeamClient(ctx context.Context, home standinghome.Home, team string, checks ...localCheck) (*aweb.Client, standinghome.SignedService, error) {
+// selection, when set, checks that reading first, before every other check
+// and before any network use, so a caller's refusal is decided on the same
+// selection the client signs with.
+func signedTeamClient(ctx context.Context, home standinghome.Home, team string, selection func(standinghome.SignedService) error, checks ...localCheck) (*aweb.Client, standinghome.SignedService, error) {
 	// The binding and every credential record the client uses (the
 	// certificate, the signing key, the identity record, the membership's
 	// team key evidence and the installed chain) are read in the home's one
@@ -45,6 +48,11 @@ func signedTeamClient(ctx context.Context, home standinghome.Home, team string, 
 	signed, err := standinghome.LoadSignedService(home, team)
 	if err != nil {
 		return nil, standinghome.SignedService{}, err
+	}
+	if selection != nil {
+		if err := selection(signed); err != nil {
+			return nil, standinghome.SignedService{}, err
+		}
 	}
 	if afterBindingRead != nil {
 		afterBindingRead()
@@ -76,7 +84,7 @@ func signedTeamClient(ctx context.Context, home standinghome.Home, team string, 
 		}
 	}
 	// The one network check before the client is returned.
-	if err := recheckUnconfirmedTeamKey(ctx, home, &membership, service.Registry, cert); err != nil {
+	if err := recheckTeamKey(ctx, home, &membership, service.Registry, cert); err != nil {
 		return nil, standinghome.SignedService{}, err
 	}
 
@@ -147,6 +155,10 @@ func pinnedRegistryResolver(c *aweb.Client, registryURL, address string) (*awid.
 	}
 	return resolver, nil
 }
+
+// recheckTeamKey is the client's one network check; a variable so a test can
+// count it.
+var recheckTeamKey = recheckUnconfirmedTeamKey
 
 // recheckUnconfirmedTeamKey is aw's (cli/go/cmd/aw/team_key_confirmation.go):
 // a membership whose team key is not yet confirmed for this certificate's key

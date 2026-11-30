@@ -58,7 +58,7 @@ func newServiceTeam(t *testing.T, ctx context.Context) *serviceTeam {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := http.Post(world.stack.ServerURL+"/api/v1/teams/service-register", "application/json", bytes.NewReader(body))
+	resp, err := http.Post(world.stack.ServerURL+"/v1/teams/service-register", "application/json", bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("register the team with the service: %v", err)
 	}

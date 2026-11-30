@@ -26,7 +26,7 @@ from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import privacy_app as privacy_app
 from test_messages_http import _encode_certificate, _make_certificate, _make_keypair
 
-from aweb.member_standing import (
+from awid.member_standing import (
     FeedFollower,
     RegistryFeedReader,
     StandingRefusal,
