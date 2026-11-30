@@ -147,7 +147,8 @@ func validatePublishedEncryptionKey(assertion *awid.EncryptionKeyAssertion, did,
 }
 
 // loadReadKeys reads the home's active encryption key, or nil when the home
-// has no keyring at all. A reading command then reads without decryption,
+// has no keyring at all, or a valid keyring with no active key. A reading
+// command then reads without decryption,
 // warning when warn, as aw does; a command that will set up the key does not
 // warn. A keyring that is present but whose files are missing, linked or
 // wrong is refused (cli/go/cmd/aw/mail.go:621-650).
@@ -159,6 +160,12 @@ func loadReadKeys(cmd *cobra.Command, home standinghome.Home, warn bool) (*stand
 		return nil, nil
 	}
 	active, err := standinghome.LoadActiveEncryptionKey(home.Root)
+	if errors.Is(err, standinghome.ErrNoActiveEncryptionKey) {
+		if warn {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: E2E decryption unavailable: %s has no active encryption key\n", home.Root)
+		}
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read the home's encryption keys: %w", err)
 	}

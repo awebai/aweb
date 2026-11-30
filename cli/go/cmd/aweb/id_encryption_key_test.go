@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -112,5 +113,37 @@ func TestEncryptionKeySetupPublishesARegisteredIdentityAtItsRegistry(t *testing.
 	}
 	if resolved.EncryptionKey == nil || resolved.EncryptionKey.EncryptionKeyID != out.KeyID {
 		t.Fatalf("the registry publishes %+v, not %s", resolved.EncryptionKey, out.KeyID)
+	}
+}
+
+// A valid keyring with no active key is aw's "no active key" state, not a
+// damaged keyring: setup creates and publishes the key, as aw's does, and a
+// read before that reads without decryption with aw's warning.
+func TestEncryptionKeySetupInitializesAKeyringWithNoActiveKey(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, aliceKey, _ := member(t, ctx, w, "alice")
+	_, _, bob := member(t, ctx, w, "bob")
+	if err := awconfig.SaveEncryptionKeyStateTo(filepath.Join(alice.Root, standinghome.KeyringFile), &awconfig.EncryptionKeyState{}); err != nil {
+		t.Fatal(err)
+	}
+	source, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "s", Body: "plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	show := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", alice.Root, "--team", w.teamID, "mail", "show", "--message-id", source.MessageID, "--json")
+	if show.exit != 0 || !strings.Contains(string(show.stderr), "E2E decryption unavailable") {
+		t.Fatalf("a read with no active key: exit %d; stdout=%s stderr=%s", show.exit, show.stdout, show.stderr)
+	}
+
+	created, r := runKeyCommand(t, ctx, bin, alice, w.teamID, "setup")
+	if r.exit != 0 || created.Status != "created" {
+		t.Fatalf("setup with no active key: exit %d %+v; stdout=%s", r.exit, created, r.stdout)
+	}
+	if publishedKeyID(t, ctx, bob, didOf(aliceKey)) != created.KeyID {
+		t.Fatal("setup did not publish the created key")
 	}
 }
