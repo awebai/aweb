@@ -2021,9 +2021,14 @@ async def list_revocations(
     # A revocation is one-way: the list covers every team ever created under
     # this domain and name, so deleting a team or its namespace and creating
     # the team again does not revive a revoked certificate (docs/awid-sot.md,
-    # revocations).
+    # revocations). Every revoked row carries its team's domain and name
+    # (set_team_certificate_revocation_scope; no route changes a team's
+    # domain or name), so those two columns select exactly every
+    # incarnation's revocations, and idx_team_certificates_revocation_page
+    # serves each page in order.
     where_clauses = [
-        "team_uuid IN (SELECT team_uuid FROM {{tables.teams}} WHERE domain = $1 AND name = $2)",
+        "revoked_domain = $1",
+        "revoked_team_name = $2",
         "revoked_at IS NOT NULL",
     ]
     params: list[object] = [domain, name]

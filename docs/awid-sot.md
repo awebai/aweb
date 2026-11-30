@@ -1842,6 +1842,12 @@ real key change advances under the team lock.
 active per-namespace index (see **Address occupancy**). The column is NOT NULL
 with no default, so a registry that already holds addresses refuses it.
 
+`003_team_revocation_page_index.sql` indexes revoked certificates by
+`(revoked_domain, revoked_team_name, revoked_at, id)`. The revocations list
+selects a name's whole history by those two columns, which every revoked row
+carries for its team and which no route changes, so each page is one ordered
+index range.
+
 The following inventory is exhaustive for current **AWID application tables
 declared by** that migration chain. It intentionally excludes pgdbm's
 manager-created `schema_migrations` metadata table.
