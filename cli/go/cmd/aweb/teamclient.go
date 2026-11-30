@@ -25,7 +25,12 @@ import (
 // registry, and the trust pins are aweb's own store. aw's answering-mount
 // hint needs a configured server name, which a standing home does not have,
 // and aw itself skips it then.
-func newTeamClient(ctx context.Context, home standinghome.Home, team string) (*aweb.Client, standinghome.Service, error) {
+// localCheck is a caller's own local check against the identity the client
+// was checked for: its signing did:key and stable ID. It runs after the
+// client's local checks and before any network use.
+type localCheck func(signingDID, stableID string) error
+
+func newTeamClient(ctx context.Context, home standinghome.Home, team string, checks ...localCheck) (*aweb.Client, standinghome.Service, error) {
 	service, err := standinghome.LoadService(home, team)
 	if err != nil {
 		return nil, standinghome.Service{}, err
@@ -94,6 +99,11 @@ func newTeamClient(ctx context.Context, home standinghome.Home, team string) (*a
 	pins, err := awid.LoadPinStore(pinPath)
 	if err != nil {
 		return nil, standinghome.Service{}, fmt.Errorf("%w; refusing to continue without the trust database", err)
+	}
+	for _, check := range checks {
+		if err := check(signingDID, strings.TrimSpace(identity.StableID)); err != nil {
+			return nil, standinghome.Service{}, err
+		}
 	}
 	// The one network check before the client is returned.
 	if err := recheckUnconfirmedTeamKey(ctx, home, membership, service.Registry, cert); err != nil {

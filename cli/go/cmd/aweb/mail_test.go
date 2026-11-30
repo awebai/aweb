@@ -253,20 +253,7 @@ func TestMailShowRefusesALinkedKeyBeforeReconfirmation(t *testing.T) {
 	defer cancel()
 	bin := buildAweb(t, ctx)
 	w := newTeamWorld(t, ctx)
-	registry, registryRequests := countingServer(t)
-	service, serviceRequests := countingServer(t)
-	key := newKey(t)
-	cert := w.admit(t, ctx, "alice", key)
-	home := boundMember(t, w, "alice", key, cert, service.URL)
-	state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.Memberships[0].RegistryURL = registry.URL
-	state.Memberships[0].TeamKey = &awid.TeamKeyEvidence{DIDKey: cert.TeamDIDKey, State: awid.TeamKeyUnconfirmed}
-	if err := awconfig.SaveTeamStateToIdentityHome(home.Root, state); err != nil {
-		t.Fatal(err)
-	}
+	home, key, requests := unconfirmedHome(t, ctx, w)
 	if _, err := standinghome.AddEncryptionKey(ctx, home.Root, key, standinghome.Bound{DIDKey: didOf(key)}, time.Now); err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +269,90 @@ func TestMailShowRefusesALinkedKeyBeforeReconfirmation(t *testing.T) {
 	if show.exit != 2 {
 		t.Fatalf("a linked key: exit %d; stdout=%s stderr=%s", show.exit, show.stdout, show.stderr)
 	}
-	if got := registryRequests.Load() + serviceRequests.Load(); got != 0 {
+	if got := requests(); got != 0 {
 		t.Fatalf("%d requests were sent before the linked key was refused", got)
+	}
+}
+
+// unconfirmedHome is a member home whose team key is unconfirmed, so the team
+// client would reconfirm it at the registry, with a counting registry and
+// service; requests counts what reached either.
+func unconfirmedHome(t *testing.T, ctx context.Context, w *teamWorld) (standinghome.Home, ed25519.PrivateKey, func() int32) {
+	t.Helper()
+	registry, registryRequests := countingServer(t)
+	service, serviceRequests := countingServer(t)
+	key := newKey(t)
+	cert := w.admit(t, ctx, "alice", key)
+	home := boundMember(t, w, "alice", key, cert, service.URL)
+	state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Memberships[0].RegistryURL = registry.URL
+	state.Memberships[0].TeamKey = &awid.TeamKeyEvidence{DIDKey: cert.TeamDIDKey, State: awid.TeamKeyUnconfirmed}
+	if err := awconfig.SaveTeamStateToIdentityHome(home.Root, state); err != nil {
+		t.Fatal(err)
+	}
+	return home, key, func() int32 { return registryRequests.Load() + serviceRequests.Load() }
+}
+
+// A keyring whose assertion is for another identity, or carries a bad
+// signature, is refused before any request, with an unconfirmed team key that
+// would otherwise send the reconfirmation first.
+func TestMailShowRefusesAWrongAssertionBeforeReconfirmation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+
+	home, _, requests := unconfirmedHome(t, ctx, w)
+	stranger := newKey(t)
+	if _, err := standinghome.AddEncryptionKey(ctx, home.Root, stranger, standinghome.Bound{DIDKey: didOf(stranger)}, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	show := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", home.Root, "--team", w.teamID, "mail", "show", "--message-id", "m-1", "--json")
+	if show.exit != 2 || requests() != 0 {
+		t.Fatalf("another identity's assertion: exit %d, %d requests; stdout=%s", show.exit, requests(), show.stdout)
+	}
+}
+
+// The same, for an assertion with the right identity and key whose signature
+// does not verify.
+func TestMailShowRefusesABadAssertionSignatureBeforeReconfirmation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+
+	home, key, requests := unconfirmedHome(t, ctx, w)
+	if _, err := standinghome.AddEncryptionKey(ctx, home.Root, key, standinghome.Bound{DIDKey: didOf(key)}, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	state, err := awconfig.LoadEncryptionKeyStateFrom(filepath.Join(home.Root, standinghome.KeyringFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home.Root, state.ActiveRecord().AssertionPath)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var assertion awid.EncryptionKeyAssertion
+	if err := json.Unmarshal(data, &assertion); err != nil {
+		t.Fatal(err)
+	}
+	assertion.Signature = strings.Repeat("A", len(assertion.Signature))
+	tampered, err := json.Marshal(assertion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, tampered, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	show := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", home.Root, "--team", w.teamID, "mail", "show", "--message-id", "m-1", "--json")
+	if show.exit != 2 || requests() != 0 {
+		t.Fatalf("a bad assertion signature: exit %d, %d requests; stdout=%s", show.exit, requests(), show.stdout)
 	}
 }

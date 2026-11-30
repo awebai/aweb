@@ -51,13 +51,13 @@ func newMailShowCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			c, _, err := newTeamClient(ctx, home, selectedTeam(cmd))
+			c, _, err := newTeamClient(ctx, home, selectedTeam(cmd), func(signingDID, stableID string) error {
+				return verifyReadKey(cmd, keys, signingDID, stableID)
+			})
 			if err != nil {
 				return err
 			}
-			if err := configureE2EEForRead(cmd, c, home, keys); err != nil {
-				return err
-			}
+			configureE2EEForRead(c, home, keys)
 			resp, err := c.Message(ctx, messageID)
 			if err != nil {
 				return fmt.Errorf("show message %s: %w", messageID, err)
@@ -93,11 +93,12 @@ func loadReadKeys(cmd *cobra.Command, home standinghome.Home) (*standinghome.Enc
 	return &active, nil
 }
 
-// configureE2EEForRead is aw's read-side key setup (cli/go/cmd/aw/mail.go:578-660)
-// on the standing keyring: the active key opens new mail, an archived key is
-// loaded by the wrap's exact key ID, and an assertion is checked for this
-// identity as of just before its expiry, so expired keys still open old mail.
-func configureE2EEForRead(cmd *cobra.Command, c *aweb.Client, home standinghome.Home, active *standinghome.EncryptionKey) error {
+// verifyReadKey checks the active key's assertion, its signature and its
+// identity and stable ID, for the identity the team client was checked for,
+// before any network use. It is checked as of just before its expiry, so an
+// expired key still opens stored mail (docs/e2e-messaging-contract.md:223-230,
+// 256-268).
+func verifyReadKey(cmd *cobra.Command, active *standinghome.EncryptionKey, signingDID, stableID string) error {
 	if active == nil {
 		return nil
 	}
@@ -106,8 +107,18 @@ func configureE2EEForRead(cmd *cobra.Command, c *aweb.Client, home standinghome.
 		now = expiry.Add(-time.Nanosecond)
 		fmt.Fprintln(cmd.ErrOrStderr(), "Warning: local E2E encryption-key assertion is expired; existing messages remain decryptable.")
 	}
-	if err := awid.VerifyEncryptionKeyAssertion(active.Assertion, c.DID(), c.StableID(), now); err != nil {
+	if err := awid.VerifyEncryptionKeyAssertion(active.Assertion, signingDID, stableID, now); err != nil {
 		return fmt.Errorf("the home's active encryption key is not this identity's: %w", err)
+	}
+	return nil
+}
+
+// configureE2EEForRead is aw's read-side key setup (cli/go/cmd/aw/mail.go:578-660)
+// on the standing keyring, once verifyReadKey has passed: the active key opens
+// new mail, and an archived key is loaded by the wrap's exact key ID.
+func configureE2EEForRead(c *aweb.Client, home standinghome.Home, active *standinghome.EncryptionKey) {
+	if active == nil {
+		return
 	}
 	c.Client.SetE2EEArchivedKeyLoader(func(keyID string) (*ecdh.PrivateKey, error) {
 		key, err := standinghome.LoadEncryptionKey(home.Root, keyID)
@@ -117,5 +128,4 @@ func configureE2EEForRead(cmd *cobra.Command, c *aweb.Client, home standinghome.
 		return key.Private, nil
 	})
 	c.Client.SetE2EEKey(active.Assertion, active.Private)
-	return nil
 }
