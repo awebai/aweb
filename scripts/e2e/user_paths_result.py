@@ -29,6 +29,9 @@ PENDING_THROUGH_AWEB = [
     "delivery policy: same-team, contacts-only and nonresident controls",
     "retirement",
     "human paths: agent-to-human mail by address, human-to-agent mail, human chat refusal, hosted explicit encrypted refusal",
+    # No aweb command makes a chained registered issuer until the person lane;
+    # the person-to-machine head (aweb-adyx.5) adds the case that clears this.
+    "identity exchange: id child, id parent",
 ]
 COVERAGE_SUMMARY = (
     "covers no one-organisation user paths yet; aw's paths are covered by main's gate"
