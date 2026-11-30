@@ -65,7 +65,7 @@ func TestStandingBinaryFetchesAndReusesStatement(t *testing.T) {
 	key := newKey(t)
 	cert := world.admit(t, ctx, "seat", key)
 	connectMember(t, ctx, world.stack.ServerURL, key, cert)
-	home := boundMember(t, world, "seat", key, cert, world.stack.ServerURL)
+	home := boundMemberWithoutStanding(t, world, "seat", key, cert, world.stack.ServerURL)
 	binary := buildAweb(t, ctx)
 	for i := 0; i < 2; i++ {
 		run := runAweb(t, ctx, binary, canonicalDir(t), world.stack.ServerURL, []string{"SSL_CERT_FILE=" + world.stack.RegistryCAFile},
@@ -139,7 +139,7 @@ func TestStandingTeamClientReusesVerifiedRegistryEvidence(t *testing.T) {
 	key := newKey(t)
 	cert := world.admit(t, ctx, "seat", key)
 	connectMember(t, ctx, world.stack.ServerURL, key, cert)
-	home := boundMember(t, world, "seat", key, cert, world.stack.ServerURL)
+	home := boundMemberWithoutStanding(t, world, "seat", key, cert, world.stack.ServerURL)
 	for i := 0; i < 2; i++ {
 		client, selected, err := signedTeamClient(ctx, home, "", nil)
 		if err != nil {

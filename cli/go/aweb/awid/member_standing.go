@@ -25,6 +25,14 @@ type MemberStandingSource interface {
 	Renew()
 }
 
+// MemberStandingError means the selected client has no usable ordinary
+// standing to present. A subscription must surface this refusal rather than
+// hide it as an event-connection failure.
+type MemberStandingError struct{ Err error }
+
+func (e *MemberStandingError) Error() string { return "member standing: " + e.Err.Error() }
+func (e *MemberStandingError) Unwrap() error { return e.Err }
+
 // SetMemberStandingSource is used only by a team-certificate client for
 // ordinary effects, or by connect with its ID-only source. Other auth families
 // keep their own contracts and never consult it.
@@ -155,6 +163,9 @@ func VerifyMemberStanding(raw []byte, issuer, registryKey, fingerprint, memberDI
 // TeamCertificateFingerprint includes the complete signed certificate, as the
 // Python checked-certificate fingerprint does (awid-sot, member standing).
 func TeamCertificateFingerprint(cert *TeamCertificate) (string, error) {
+	if cert == nil {
+		return "", fmt.Errorf("team certificate is required")
+	}
 	raw, err := json.Marshal(cert)
 	if err != nil {
 		return "", err

@@ -35,7 +35,9 @@ func newTeamWorld(t *testing.T, ctx context.Context, env ...string) *teamWorld {
 	t.Helper()
 	domain := freshDomain(t)
 	namespaceKey := newKey(t)
-	stack := startRealStack(t, ctx, domain, didOf(namespaceKey), "", env...)
+	settings := append([]string{"AW_COMMAND_STANDING=true"}, env...)
+	stack := startRealStack(t, ctx, domain, didOf(namespaceKey), "", settings...)
+	t.Setenv("SSL_CERT_FILE", stack.RegistryCAFile)
 	if client := stack.RegistryHTTPClient(t); client != nil {
 		previous := http.DefaultClient
 		http.DefaultClient = client

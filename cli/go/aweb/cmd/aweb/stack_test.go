@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,10 +27,38 @@ import (
 // PostgreSQL, with an authoritative DNS zone for one domain
 // (scripts/test-egress/aweb_fixture.py).
 type realStack struct {
-	RegistryURL    string `json:"registry_url"`
-	ServerURL      string `json:"server_url"`
-	DNSPort        int    `json:"dns_port"`
-	RegistryCAFile string `json:"registry_ca_file"`
+	RegistryURL       string `json:"registry_url"`
+	ServerURL         string `json:"server_url"`
+	ServerListenerURL string `json:"server_listener_url"`
+	DNSPort           int    `json:"dns_port"`
+	RegistryCAFile    string `json:"registry_ca_file"`
+}
+
+var registryTLSOnce sync.Once
+var registryTLSDirectory string
+var registryTLSError error
+
+// One test process has one CA: Go reads system roots once. The fixtures share
+// that test-only certificate across listeners and retain it until TestMain's
+// cleanup, rather than replacing process trust between tests.
+func testRegistryTLSDirectory(t *testing.T) string {
+	t.Helper()
+	registryTLSOnce.Do(func() { registryTLSDirectory, registryTLSError = os.MkdirTemp("", "aweb-registry-tls-") })
+	if registryTLSError != nil {
+		t.Fatal(registryTLSError)
+	}
+	return registryTLSDirectory
+}
+
+func TestMain(m *testing.M) {
+	status := m.Run()
+	if registryTLSDirectory != "" {
+		if err := os.RemoveAll(registryTLSDirectory); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			status = 1
+		}
+	}
+	os.Exit(status)
 }
 
 // RegistryHTTPClient trusts only the throwaway CA selected by this fixture.
@@ -125,6 +154,7 @@ func startRealStack(t *testing.T, ctx context.Context, domain, controller, dnsRe
 		"AW_COMMAND_DOMAIN="+domain,
 		"AW_COMMAND_CONTROLLER="+controller,
 		"AW_COMMAND_DNS_REGISTRY="+dnsRegistry,
+		"AW_COMMAND_TLS_DIR="+testRegistryTLSDirectory(t),
 	)
 	command.Env = append(command.Env, env...)
 	command.Stderr = os.Stderr

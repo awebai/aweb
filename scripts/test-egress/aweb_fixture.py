@@ -24,16 +24,15 @@ import asyncpg
 import dns.asyncresolver
 from aweb.config import enforce_team_key_pins, require_registered_certificates
 from aweb.testing import running_server
-from aweb_naapp_testing.network import DnsServer, make_certificates
+from aweb_naapp_testing.network import Certificates, DnsServer, make_certificates
 from awid import registry as awid_registry
 from awid.ratelimit import MemoryFixedWindowRateLimiter
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
-from awid.did import did_key_from_signing_key
+from awid.did import did_key_from_signing_key, generate_keypair
 from awid.member_standing import FeedFollower, RegistryFeedReader
 from awid.standing_clock import QualifiedClock
 from awid_service.standing_feed import StandingSigner
 from aweb.application_state import application_registry_client
-from nacl.signing import SigningKey
 from redis.asyncio import Redis
 from fastapi import FastAPI
 from starlette.applications import Starlette
@@ -195,16 +194,29 @@ async def main() -> None:
         standing = os.environ.get("AW_COMMAND_STANDING") == "true"
         certificates = None
         if standing:
-            directory = resources.enter_context(
-                tempfile.TemporaryDirectory(prefix="aweb-standing-tls-")
-            )
-            certificates = make_certificates(Path(directory), ["localhost"], [])
+            if selected_tls := os.environ.get("AW_COMMAND_TLS_DIR"):
+                directory = Path(selected_tls)
+                certificates = Certificates(
+                    directory / "ca.pem",
+                    directory / "server.pem",
+                    directory / "server.key",
+                )
+                if not certificates.ca_file.exists():
+                    certificates = make_certificates(directory, ["localhost"], [])
+            else:
+                directory = Path(
+                    resources.enter_context(
+                        tempfile.TemporaryDirectory(prefix="aweb-standing-tls-")
+                    )
+                )
+                certificates = make_certificates(directory, ["localhost"], [])
         registry_sock, registry_url = bind_loopback_listener()
         resources.callback(registry_sock.close)
         if standing:
             registry_url = registry_url.replace("http://127.0.0.1", "https://localhost")
         server_sock, server_url = bind_loopback_listener()
         resources.callback(server_sock.close)
+        server_listener_origin = server_url
         # AW_COMMAND_SERVER_HOST names the server's loopback host (localhost,
         # which a team server record may name in development, where a literal
         # IP is refused), and AW_COMMAND_SERVER_MOUNT serves its API under a
@@ -212,6 +224,8 @@ async def main() -> None:
         server_origin = server_url
         if server_host := os.environ.get("AW_COMMAND_SERVER_HOST"):
             server_origin = server_url.replace("127.0.0.1", server_host, 1)
+        if public_origin := os.environ.get("AW_COMMAND_SERVER_PUBLIC_ORIGIN"):
+            server_origin = public_origin
         server_mount = os.environ.get("AW_COMMAND_SERVER_MOUNT", "")
         server_url = server_origin + server_mount
         domain, controller = (
@@ -260,7 +274,7 @@ async def main() -> None:
         if standing:
             # The fixture owns its loopback issuer and signing key. Use the
             # real issuer and feed code; no synthetic statement or deny state.
-            seed = bytes(SigningKey.generate())
+            seed, verify_key = generate_keypair()
             registry.app.state.standing_signer = StandingSigner(
                 registry_url, seed, did_key_from_signing_key(seed)
             )
@@ -302,7 +316,7 @@ async def main() -> None:
                 issuer=registry_url,
                 reader=reader,
                 clock=clock,
-                pinned_key=bytes(SigningKey(seed).verify_key),
+                pinned_key=verify_key,
             )
             # A verified complete head can initialize a cold floor. Read it
             # from the real registry before publishing fixture readiness.
@@ -330,6 +344,7 @@ async def main() -> None:
                 {
                     "registry_url": registry_url,
                     "server_url": server_url,
+                    "server_listener_url": server_listener_origin + server_mount,
                     # The authoritative zone, for clients that resolve the
                     # domain's _awid record themselves.
                     "dns_port": zone.port,

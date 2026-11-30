@@ -14,6 +14,9 @@ import (
 // acquired it. No lock spans the network read. Evidence is not authority and
 // does not change the credential projection or restart the signed lifetime.
 func StoreMemberStanding(home Home, expected SignedService, evidence *awid.CachedMemberStanding) error {
+	if home.State != StateStanding || evidence == nil {
+		return fmt.Errorf("a resolved standing home and its evidence are required")
+	}
 	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, MarkerFile))
 	if err != nil {
 		return err

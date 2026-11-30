@@ -2220,14 +2220,17 @@ func (c *Client) signRequest(req *http.Request, body []byte) error {
 	if teamCertHeader != "" && c.standingSource != nil {
 		statements, sourceErr := c.standingSource.Statements(req.Context())
 		if sourceErr != nil {
-			return fmt.Errorf("member standing: %w", sourceErr)
+			return &MemberStandingError{Err: sourceErr}
 		}
 		claims, claimsErr := standingClaims(statements)
 		if claimsErr != nil {
-			return fmt.Errorf("member standing: %w", claimsErr)
+			return &MemberStandingError{Err: claimsErr}
 		}
 		custom = map[string]any{"standing": claims}
 	}
+	// Acquisition can wait on the registry; timestamp the request at signing,
+	// without changing the statement's original producer expiry.
+	timestamp = time.Now().UTC().Format(time.RFC3339)
 	if c.interactiveSigner != nil {
 		didKey = c.did
 		description := c.interactiveMailContext + "; " + req.Method + " " + req.URL.String()

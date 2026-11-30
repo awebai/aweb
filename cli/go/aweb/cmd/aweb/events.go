@@ -305,6 +305,10 @@ func classifyStreamEnd(err error) (retryable error, fatal error) {
 // 4xx refusal (bad credentials, a revoked certificate, a malformed deadline),
 // except 408 and 429, whose meaning is to retry later.
 func isFatalStreamOpenError(err error) bool {
+	var standing *awid.MemberStandingError
+	if errors.As(err, &standing) {
+		return true
+	}
 	var apiErr *awid.APIError
 	if errors.As(err, &apiErr) {
 		switch apiErr.StatusCode {
