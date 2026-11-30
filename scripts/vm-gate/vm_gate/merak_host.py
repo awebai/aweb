@@ -17,6 +17,7 @@ ROOT = Path.home() / ".local/share/aweb-gates"
 LABEL = "aweb.merak.run"
 # QEMU's own memory beyond the guest's.
 QEMU_OVERHEAD_MIB = 4096
+DOCKER_TIMEOUT_SECONDS = 120
 
 
 def host_capacity():
@@ -43,12 +44,18 @@ def guest_size(host_cpus, host_memory_mib):
     if host_cpus < 1 or memory_mib < 1024:
         raise ValueError("this host is too small for a gate guest")
     return host_cpus, memory_mib
+
+
 RUN = re.compile(r"vm-[a-f0-9]{32}")
 
 
 def docker(*args):
     return subprocess.run(
-        ["docker", *args], check=True, capture_output=True, text=True, timeout=120
+        ["docker", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=DOCKER_TIMEOUT_SECONDS,
     ).stdout.strip()
 
 
@@ -147,7 +154,67 @@ def remove_guest(job):
     }
 
 
-def serve(spec):
+def harness_mounts(disks, operation):
+    args = [
+        "--env",
+        "VM_HARNESS_MODE=" + ("build" if operation == "build" else next(iter(disks))),
+    ]
+    for scale, disk in disks.items():
+        binding = f"type=bind,src={disk},dst=/harness-{scale}.disk"
+        args.extend(
+            ["--mount", binding if operation == "build" else binding + ",readonly"]
+        )
+    return args
+
+
+def settle_dataset(store, closure):
+    datasets = ROOT / "datasets"
+    if not datasets.is_dir():
+        return
+    # If the decision itself cannot be recovered, leave the provisional
+    # closure intact for reconcile and retain both generations.
+    store.recover_switch(datasets)
+    records = store.published(datasets, closure["run_id"])
+    if records is not None:
+        closure["published"] = records
+        closure.pop("publication_error", None)
+    try:
+        store.prune_generations(datasets)
+    except OSError as exc:
+        closure["dataset_cleanup_error"] = str(exc)
+
+
+def with_slot_receipt(run, closure):
+    timing = ROOT / (run + ".slot.json")
+    if timing.is_file():
+        closure.update(json.loads(timing.read_bytes()))
+    return closure
+
+
+def reconcile(run, store):
+    if not RUN.fullmatch(run):
+        raise ValueError("invalid reconciliation identity")
+    path = ROOT / (run + ".closure.json")
+    closure = json.loads(path.read_bytes()) if path.exists() else {}
+    if closure and not closure.get("finalization_pending"):
+        return with_slot_receipt(run, closure)
+    with (ROOT / "slot.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not path.exists():
+            closure = remove_guest(ROOT / "runs" / run)
+            path.write_text(json.dumps(closure))
+            return closure
+        closure = json.loads(path.read_bytes())
+        if closure.pop("finalization_pending", False):
+            settle_dataset(store, closure)
+            # The helper died before recording slot release. Preserve the
+            # exact resource and publication receipts, without inventing a time.
+            closure["slot_verdict"] = "unverified"
+            store.durable_json(path, closure)
+        return with_slot_receipt(run, closure)
+
+
+def serve(spec, dataset_store=None):
     run = spec["run"]
     if not RUN.fullmatch(run) or not re.fullmatch("[0-9a-f]{64}", spec["base"]):
         raise ValueError("invalid Merak run or image digest")
@@ -170,6 +237,7 @@ def serve(spec):
                     return
         # The exclusive lock is inherited by no guest. A stale directory belongs
         # to a previous interrupted controller; reconcile its exact run first.
+        slot_start = time.monotonic()
         for stale in sorted(runs.iterdir()):
             if RUN.fullmatch(stale.name):
                 receipt = remove_guest(stale)
@@ -185,7 +253,21 @@ def serve(spec):
         job.mkdir(mode=0o700)
         (job / "owner").write_text(run)
         metrics = {}
+        request = spec.get("harness")
+        publish = False
+        mounts = []
+        datasets = ROOT / "datasets"
         try:
+            if request:
+                try:
+                    deadline = slot_start + request["slot_seconds"]
+                    work_deadline = deadline - spec["cleanup_seconds"]
+                    disks = dataset_store.admit(datasets, run, request, work_deadline)
+                    dataset_store.check_deadline(work_deadline)
+                except (ValueError, FileNotFoundError) as exc:
+                    notify(run=run, refused=str(exc))
+                    return
+                mounts = harness_mounts(disks, request["operation"])
             egress = firewall("add", run)
             if egress["helper_sha256"] != spec["firewall_sha256"]:
                 raise ValueError(
@@ -267,6 +349,7 @@ def serve(spec):
                 f"type=bind,src={base},dst=/base/disk.raw,readonly",
                 "--mount",
                 f"type=bind,src={job},dst=/job",
+                *mounts,
                 spec["launcher"],
             )
             notify(
@@ -280,32 +363,69 @@ def serve(spec):
                 disk_free_before=before,
             )
             # EOF (including lost controller) and deadline take the same cleanup path.
+            if request:
+                duration = max(0, min(duration, work_deadline - time.monotonic()))
             metrics = observe_guest(job, duration)
-            try:
-                metrics["launcher_cgroup_peak_bytes"] = int(
-                    docker("exec", identifier, "cat", "/sys/fs/cgroup/memory.peak")
-                )
-            except (ValueError, OSError, subprocess.SubprocessError) as exc:
-                metrics["launcher_cgroup_error"] = type(exc).__name__
+            if request:
+                metrics["work_window_exhausted"] = time.monotonic() >= work_deadline
+            if (
+                request
+                and not metrics["work_window_exhausted"]
+                and request["operation"] == "build"
+                and select.select([sys.stdin], [], [], 0)[0]
+            ):
+                publish = sys.stdin.readline() == run + "\n"
+            if request and work_deadline - time.monotonic() <= DOCKER_TIMEOUT_SECONDS:
+                metrics["launcher_cgroup_sample"] = "skipped_for_cleanup"
+            else:
+                try:
+                    metrics["launcher_cgroup_peak_bytes"] = int(
+                        docker("exec", identifier, "cat", "/sys/fs/cgroup/memory.peak")
+                    )
+                except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                    metrics["launcher_cgroup_error"] = type(exc).__name__
         finally:
             closure = remove_guest(job)
+            path = ROOT / (run + ".closure.json")
             closure["capacity"] = metrics
-            (ROOT / (run + ".closure.json")).write_text(json.dumps(closure))
-            notify(cleanup=closure)
+            if request:
+                closure.update(
+                    finalization_pending=True,
+                    slot_limit_seconds=request["slot_seconds"],
+                    cleanup_reserve_seconds=spec["cleanup_seconds"],
+                )
+                dataset_store.durable_json(path, closure)
+                if publish:
+                    try:
+                        dataset_store.publish(datasets, run, request, deadline)
+                    except (ValueError, OSError) as exc:
+                        closure["publication_error"] = str(exc)
+                settle_dataset(dataset_store, closure)
+                # All resource cleanup, decision recovery and GC precede slot
+                # release. Reconciliation retains the removal IDs across a crash.
+                del closure["finalization_pending"]
+                closure["slot_verdict"] = "unverified"
+                dataset_store.durable_json(path, closure)
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                elapsed = time.monotonic() - slot_start
+                if elapsed > request["slot_seconds"]:
+                    verdict = "overrun"
+                elif metrics.get("work_window_exhausted"):
+                    verdict = "work_timeout"
+                else:
+                    verdict = "within_window"
+                dataset_store.durable_json(
+                    ROOT / (run + ".slot.json"),
+                    {"slot_seconds": elapsed, "slot_verdict": verdict},
+                )
+            else:
+                path.write_text(json.dumps(closure))
+            notify(cleanup=run if request else closure)
 
 
 if __name__ == "__main__":
     os.umask(0o077)
     if len(sys.argv) == 3 and sys.argv[1] == "--reconcile":
-        run = sys.argv[2]
-        if not RUN.fullmatch(run):
-            raise ValueError("invalid reconciliation identity")
-        path = ROOT / (run + ".closure.json")
-        if not path.is_file():
-            with (ROOT / "slot.lock").open("a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                if not path.is_file():
-                    path.write_text(json.dumps(remove_guest(ROOT / "runs" / run)))
-        print(path.read_text())
+        print(json.dumps(reconcile(sys.argv[2], globals().get("dataset_store"))))
     else:
-        serve(json.loads(sys.stdin.readline()))
+        serve(json.loads(sys.stdin.readline()), globals().get("dataset_store"))

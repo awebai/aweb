@@ -207,7 +207,9 @@ class Runtime:
                 source=source,
                 requested_command=self.command,
                 requested_stages=self.args.stages,
-                scope=source["scope"],
+                scope="pilot scale diagnostic"
+                if "diagnostic" in result
+                else source["scope"],
             )
             try:
                 after = self.directory / "evidence/var/log/vm-gate/ledger-after.tsv"

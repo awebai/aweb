@@ -126,6 +126,37 @@ def validate_cloud_config(host, image, seed, directory):
         )
 
 
+def judge_harness_closure(request, summary, closure):
+    if closure.get("slot_verdict") in {"overrun", "work_timeout"}:
+        summary["qualification"] = "slot_" + closure["slot_verdict"]
+        if summary["infrastructure"] is None:
+            summary["exit"] = 1
+    if closure.get("dataset_cleanup_error"):
+        summary.update(
+            exit=70,
+            infrastructure="infrastructure",
+            error=closure["dataset_cleanup_error"],
+        )
+    elif closure.get("slot_verdict") == "unverified" or (
+        "admission" in summary and "slot_verdict" not in closure
+    ):
+        summary.update(
+            exit=70,
+            infrastructure="infrastructure",
+            error="harness slot release unverified",
+        )
+    elif (
+        request["operation"] == "build"
+        and summary["exit"] == 0
+        and not closure.get("published")
+    ):
+        summary.update(
+            exit=70,
+            infrastructure="infrastructure",
+            error=closure.get("publication_error", "dataset pair was not published"),
+        )
+
+
 def run_guest(runtime, remote):
     cfg, run, directory = runtime.config, runtime.run_id, runtime.directory
     host, base, launcher = endpoint(cfg)
@@ -185,6 +216,24 @@ def run_guest(runtime, remote):
     if validator:
         validate_cloud_config(host, validator, spec["seed"], directory)
     helper = Path(__file__).with_name("merak_host.py").read_text()
+    request = (
+        cfg.get("harness")
+        if getattr(runtime.args, "action", None) == "harness"
+        else None
+    )
+    if request:
+        spec["cleanup_seconds"] = budget.steps["cleanup"]
+        if request["slot_seconds"] <= spec["cleanup_seconds"]:
+            raise Refused(
+                "harness slot must allow work in addition to the cleanup reserve"
+            )
+        spec["harness"] = request
+        store_code = Path(__file__).with_name("harness_store.py").read_text()
+        helper = (
+            "import types\ndataset_store = types.ModuleType('dataset_store')\n"
+            + f"exec({store_code!r}, dataset_store.__dict__)\n"
+            + helper
+        )
     command = "python3 -u -c " + shlex.quote(helper)
     summary = {
         "run_id": run,
@@ -203,6 +252,13 @@ def run_guest(runtime, remote):
         "infrastructure": "infrastructure",
         "state": "queued",
     }
+    if request:
+        summary.update(
+            sha=request["sha"],
+            tooling_sha=runtime.source["sha"],
+            diagnostic=request,
+            execution_budget_seconds=runtime.args.timeout,
+        )
     write_summary(directory, summary)
     with (directory / "merak-host.stderr").open("w") as errors:
         proc = subprocess.Popen(
@@ -220,6 +276,8 @@ def run_guest(runtime, remote):
             if not line:
                 raise Infrastructure("Merak host did not return a guest admission")
             admission = json.loads(line)
+            if request and admission.get("run") == run and admission.get("refused"):
+                raise Refused(admission["refused"])
             if (
                 admission.get("ready") is not True
                 or admission.get("run") != run
@@ -260,6 +318,20 @@ def run_guest(runtime, remote):
                     "guest image has a different Merak toolchain manifest"
                 )
             execute_guest(remote, {"run_id": run}, budget, summary)
+            if request and summary["exit"] == 0:
+                if request["operation"] == "build":
+                    proc.stdin.write(run + "\n")
+                    proc.stdin.flush()
+                else:
+                    report = directory / "evidence/var/log/vm-gate/harness/report.json"
+                    if not report.is_file():
+                        raise Infrastructure(
+                            "scenario completed without a retained report"
+                        )
+                    summary["report"] = {
+                        "path": str(report),
+                        "sha256": hashlib.sha256(report.read_bytes()).hexdigest(),
+                    }
         except BaseException as exc:
             summary.update(
                 exit=getattr(exc, "exit_code", 70),
@@ -270,9 +342,12 @@ def run_guest(runtime, remote):
             )
         finally:
             with handling(cleanup=True):
-                proc.stdin.close()
                 try:
-                    proc.wait(timeout=150)
+                    proc.stdin.close()
+                except BrokenPipeError:
+                    pass  # The host may already have torn down the guest.
+                try:
+                    proc.wait(timeout=request["slot_seconds"] + 150 if request else 150)
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
@@ -312,6 +387,8 @@ def run_guest(runtime, remote):
                     if closure.get("egress", {}).get("present") is not False:
                         raise Infrastructure("Merak closure lacks firewall removal")
                     summary.update(state="closed", cleanup=closure)
+                    if request:
+                        judge_harness_closure(request, summary, closure)
                 except (
                     ValueError,
                     OSError,
