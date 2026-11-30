@@ -85,4 +85,9 @@ func TestIDCreateResumesAfterAKillInsideTheKeyWrite(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "identity.yaml")); err != nil {
 		t.Fatalf("the resumed creation completes: %v", err)
 	}
+	// Create removes the writer's staging leftovers first, under the home
+	// lock (B9 §3.1).
+	if _, err := os.Lstat(filepath.Join(root, leftover)); !os.IsNotExist(err) {
+		t.Fatalf("the staging leftover %s must be removed by the resumed creation: %v", leftover, err)
+	}
 }

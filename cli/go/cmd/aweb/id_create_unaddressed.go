@@ -102,6 +102,11 @@ func executeUnaddressedCreate(ctx context.Context, home standinghome.Home, c una
 	var key ed25519.PrivateKey
 	var resumed bool
 	if err := withHomeLock(home, func() error {
+		// First, under the lock, the shared writer's staging leftovers go; a
+		// kill inside a write leaves one, and nothing reads it (B9 §3.1).
+		if err := removeStagingFiles(root); err != nil {
+			return err
+		}
 		var err error
 		key, resumed, err = unaddressedKey(root, c, statePath)
 		return err
@@ -171,6 +176,29 @@ func registerUnaddressedIdentity(ctx context.Context, c unaddressedCreate, key e
 	}
 	if resolution.DIDAW != stableID || resolution.CurrentDIDKey != didKey {
 		return fmt.Errorf("%s reads back at %s with key %s, not this identity's", stableID, c.RegistryURL, resolution.CurrentDIDKey)
+	}
+	return nil
+}
+
+// removeStagingFiles removes root's top-level staging files: the shared
+// atomic writer's regular .tmp.<digits> files and nothing else. The caller
+// holds the standing-home lock.
+func removeStagingFiles(root string) error {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		path := filepath.Join(root, entry.Name())
+		staging, err := standinghome.IsStagingFile(path)
+		if err != nil {
+			return err
+		}
+		if staging {
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
