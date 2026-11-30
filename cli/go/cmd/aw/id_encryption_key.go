@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -81,6 +82,9 @@ type idEncryptionKeyOutput struct {
 
 	registryCurrent bool
 }
+
+// encryptionKeyClock reads the time new encryption-key assertions are created at.
+var encryptionKeyClock = time.Now
 
 type encryptionKeyPublicationMode uint8
 
@@ -240,7 +244,16 @@ func prepareIdentityEncryptionKeyForDir(ctx context.Context, workingDir string, 
 	assertion := (*awid.EncryptionKeyAssertion)(nil)
 	status := "published"
 	if record == nil || rotate {
-		record, assertion, err = createLocalEncryptionKeyRecord(identity, signingKey, previousKeyID)
+		var createdAt time.Time
+		if rotate {
+			createdAt, err = rotationCreatedAt(ctx, identity, record)
+			if err != nil {
+				return idEncryptionKeyOutput{}, err
+			}
+		} else {
+			createdAt = encryptionKeyClock().UTC()
+		}
+		record, assertion, err = createLocalEncryptionKeyRecordAt(identity, signingKey, previousKeyID, createdAt)
 		if err != nil {
 			return idEncryptionKeyOutput{}, err
 		}
@@ -589,12 +602,55 @@ func resolveActiveCertificateIdentityForEncryptionKey(workingDir string) (*awcon
 	return resolved, nil
 }
 
+// rotationClockBudget bounds how long rotate waits for the clock to pass its
+// predecessor's creation second.
+const rotationClockBudget = 3 * time.Second
+
+// rotationCreatedAt returns a real clock reading whose whole UTC second is
+// strictly after the predecessor's signed created_at. Assertion times have
+// one-second resolution, and every newest-key projection orders by them, so a
+// rotation in its predecessor's second would tie with the key it replaces. It
+// waits for the next second, cancellably and within rotationClockBudget, and
+// never dates an assertion ahead of the clock.
+func rotationCreatedAt(ctx context.Context, identity *awconfig.ResolvedIdentity, predecessor *awconfig.EncryptionKeyRecord) (time.Time, error) {
+	predecessorCreatedAt := strings.TrimSpace(predecessor.CreatedAt)
+	if assertion, err := loadEncryptionAssertionAt(identity.WorkingDir, identity.IdentityHome, predecessor.AssertionPath); err == nil {
+		predecessorCreatedAt = strings.TrimSpace(assertion.CreatedAt)
+	}
+	after, err := time.Parse(time.RFC3339, predecessorCreatedAt)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("current E2E encryption key %s has no readable created_at (%q): %w", predecessor.KeyID, predecessorCreatedAt, err)
+	}
+	after = after.UTC().Truncate(time.Second)
+	deadline := time.NewTimer(rotationClockBudget)
+	defer deadline.Stop()
+	for {
+		now := encryptionKeyClock().UTC()
+		if err := ctx.Err(); err != nil {
+			return time.Time{}, err
+		}
+		if now.Truncate(time.Second).After(after) {
+			return now, nil
+		}
+		select {
+		case <-ctx.Done():
+			return time.Time{}, ctx.Err()
+		case <-deadline.C:
+			return time.Time{}, usageError("cannot rotate: the clock reads %s, not after the current E2E encryption key's created_at %s; a rotation must be strictly newer than the key it replaces. Check the system clock and retry", now.Format(time.RFC3339), after.Format(time.RFC3339))
+		case <-time.After(max(time.Until(now.Truncate(time.Second).Add(time.Second)), 0) + 10*time.Millisecond):
+		}
+	}
+}
+
 func createLocalEncryptionKeyRecord(identity *awconfig.ResolvedIdentity, signingKey ed25519.PrivateKey, previousKeyID string) (*awconfig.EncryptionKeyRecord, *awid.EncryptionKeyAssertion, error) {
+	return createLocalEncryptionKeyRecordAt(identity, signingKey, previousKeyID, encryptionKeyClock().UTC())
+}
+
+func createLocalEncryptionKeyRecordAt(identity *awconfig.ResolvedIdentity, signingKey ed25519.PrivateKey, previousKeyID string, now time.Time) (*awconfig.EncryptionKeyRecord, *awid.EncryptionKeyAssertion, error) {
 	priv, rawPub, err := awid.GenerateX25519Keypair()
 	if err != nil {
 		return nil, nil, err
 	}
-	now := time.Now().UTC()
 	assertion, err := awid.BuildEncryptionKeyAssertion(signingKey, strings.TrimSpace(identity.DID), strings.TrimSpace(identity.StableID), rawPub, previousKeyID, now)
 	if err != nil {
 		return nil, nil, err
@@ -717,6 +773,32 @@ func validateEncryptionRecordPrivateKeyAt(workingDir, identityHome string, recor
 		return nil, usageError("local E2E encryption private key at %s does not match active public key metadata; restore the matching archived key or rotate", privatePath)
 	}
 	return &encryptionRecordKeyMaterial{KeyID: keyID, PublicKey: publicKey}, nil
+}
+
+// loadEncryptionPrivateKeyForKeyID loads the private key the encryption state
+// at statePath records for keyID, active or archived, after checking that the
+// key file matches its record.
+func loadEncryptionPrivateKeyForKeyID(statePath, workingDir, identityHome, keyID string) (*ecdh.PrivateKey, error) {
+	state, err := awconfig.LoadEncryptionKeyStateFrom(statePath)
+	if err != nil {
+		return nil, err
+	}
+	record := state.RecordForKeyID(keyID)
+	if record == nil {
+		return nil, fmt.Errorf("%s records no encryption key %s", statePath, keyID)
+	}
+	privatePath, err := resolveIdentityStoredPath(workingDir, identityHome, record.PrivateKeyPath)
+	if err != nil {
+		return nil, err
+	}
+	privateKey, err := awid.LoadX25519PrivateKey(privatePath)
+	if err != nil {
+		return nil, fmt.Errorf("private key file %s is missing or unreadable", privatePath)
+	}
+	if got, err := awid.ComputeEncryptionKeyID(privateKey.PublicKey().Bytes()); err != nil || got != strings.TrimSpace(record.KeyID) {
+		return nil, fmt.Errorf("private key file %s does not match encryption key %s", privatePath, record.KeyID)
+	}
+	return privateKey, nil
 }
 
 func validateEncryptionRecordAssertion(identity *awconfig.ResolvedIdentity, record *awconfig.EncryptionKeyRecord, assertion *awid.EncryptionKeyAssertion, material *encryptionRecordKeyMaterial) error {
