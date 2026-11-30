@@ -16,7 +16,7 @@ from fastapi import HTTPException
 from test_member_standing import OBSERVED, Registry
 from test_messages_http import _encode_certificate, _make_certificate, _make_keypair
 
-from aweb.member_standing import FeedFollower, FeedView
+from awid.member_standing import FeedFollower, FeedView
 from aweb.standing_admission import StandingFeeds, admit_member_standing
 
 
@@ -418,7 +418,7 @@ def test_through_a_step_and_recovery_stale_feeds_and_expired_statements_refuse(
     from awid.did import did_key_from_signing_key
     from nacl.signing import SigningKey
 
-    from aweb.member_standing import (
+    from awid.member_standing import (
         StandingRefusal,
         StandingRefusalReason,
         verify_statement,
