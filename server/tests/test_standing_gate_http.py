@@ -991,6 +991,13 @@ def _record_registry_reads(monkeypatch, client, *, status_failure=None) -> list[
         return await exact(self, *args, **kwargs)
 
     monkeypatch.setattr(cls, "get_team_certificate_status_fresh", exact_status)
+    kept = cls.team_certificate_standing
+
+    async def kept_standing(self, *args, **kwargs):
+        calls.append("team_certificate_standing")
+        return await kept(self, *args, **kwargs)
+
+    monkeypatch.setattr(cls, "team_certificate_standing", kept_standing)
     return calls
 
 
@@ -1082,3 +1089,122 @@ async def test_a_replacement_credential_connects_on_its_exact_status_not_the_tea
     # The helper asserts the live connect's 200 and binds the replacement row.
     await _replace_and_reconnect(env)
     assert "get_team_certificate_status_fresh" in calls
+
+
+async def _chat_to_bob(env, monkeypatch, *, status_failure=None):
+    import json as jsonlib
+
+    from test_chat_http import _signed_local_chat_payload
+
+    from aweb.application_state import application_registry_client
+
+    _registry, _follower, _handle, statement = await _standing_setup(env, monkeypatch)
+    calls = _record_registry_reads(
+        monkeypatch,
+        application_registry_client(env.app.state),
+        status_failure=status_failure,
+    )
+    alice = env.actors["alice"]
+    timestamp = _now().replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    message_id, payload = _signed_local_chat_payload(
+        alice.sk, alice.did, timestamp=timestamp
+    )
+    body = jsonlib.dumps(payload).encode()
+    response = await env.client.post(
+        "/v1/chat/sessions",
+        content=body,
+        headers={
+            **_actor_v2_headers(
+                env,
+                alice,
+                method="POST",
+                path="/v1/chat/sessions",
+                body=body,
+                standing=[statement],
+            ),
+            "Content-Type": "application/json",
+        },
+    )
+    stored = await env.db.fetch_val(
+        "SELECT count(*) FROM {{tables.chat_messages}} WHERE message_id=$1::uuid",
+        message_id,
+    )
+    return response, stored, calls
+
+
+@pytest.mark.asyncio
+async def test_a_participant_is_checked_by_its_kept_exact_status_not_the_team_list(
+    registered_privacy_app, monkeypatch
+):
+    response, stored, calls = await _chat_to_bob(registered_privacy_app, monkeypatch)
+    assert response.status_code == 200, response.text
+    assert stored == 1
+    assert "team_certificate_standing" in calls
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_participant_loses_its_team_context_by_its_exact_status(
+    registered_privacy_app, monkeypatch
+):
+    env = registered_privacy_app
+    await _revoke_current_certificate(env, "bob")
+    response, stored, calls = await _chat_to_bob(env, monkeypatch)
+    assert response.status_code != 200, response.text
+    assert stored == 0
+    assert "team_certificate_standing" in calls
+
+
+@pytest.mark.asyncio
+async def test_a_participant_whose_status_cannot_be_read_is_unavailable(
+    registered_privacy_app, monkeypatch
+):
+    from awid.registry import RegistryError
+
+    # The shared owner's read goes through the fresh read on this client: fail it.
+    response, stored, _calls = await _chat_to_bob(
+        registered_privacy_app,
+        monkeypatch,
+        status_failure=RegistryError("registry down", status_code=503),
+    )
+    assert response.status_code == 503, response.text
+    assert stored == 0
+
+
+@pytest.mark.asyncio
+async def test_mail_delivery_checks_shared_teams_by_exact_status_not_the_team_list(
+    registered_privacy_app, monkeypatch
+):
+    import json as jsonlib
+
+    from test_mail_retry_after_lost_completion import RetryPath, signed_mail
+
+    from aweb.application_state import application_registry_client
+
+    env = registered_privacy_app
+    _registry, _follower, _handle, statement = await _standing_setup(env, monkeypatch)
+    calls = _record_registry_reads(
+        monkeypatch, application_registry_client(env.app.state)
+    )
+    payload = signed_mail(
+        env,
+        path=RetryPath.NAMED_RECIPIENT,
+        recipient_stable_id=env.actors["bob"].stable_id,
+    )
+    body = jsonlib.dumps(payload).encode()
+    response = await env.client.post(
+        "/v1/messages",
+        content=body,
+        headers={
+            **_actor_v2_headers(
+                env,
+                env.actors["alice"],
+                method="POST",
+                path="/v1/messages",
+                body=body,
+                standing=[statement],
+            ),
+            "Content-Type": "application/json",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert "team_certificate_standing" in calls
