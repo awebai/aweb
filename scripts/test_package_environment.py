@@ -33,7 +33,7 @@ class ProjectPreparation(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.receipt = self.root / "receipt.json"
-        for name in ("server", "naapp/folio"):
+        for name in ("server", "awid"):
             project = self.root / name
             project.mkdir(parents=True)
             (project / "pyproject.toml").write_text(
@@ -70,7 +70,7 @@ class ProjectPreparation(unittest.TestCase):
             patch.object(preparation.os, "getuid", return_value=1000),
         ):
             preparation.provision(
-                self.root, "a" * 40, ["server", "naapp/folio"], mode, self.receipt
+                self.root, "a" * 40, ["server", "awid"], mode, self.receipt
             )
 
     def test_preparation_syncs_each_project_lock_and_installs_no_browser(self):
@@ -81,7 +81,7 @@ class ProjectPreparation(unittest.TestCase):
         # Each selected project's lock is synced once, in any order.
         self.assertEqual(
             sorted(args[-1] for args in syncs),
-            sorted(str(self.root / name) for name in ("server", "naapp/folio")),
+            sorted(str(self.root / name) for name in ("server", "awid")),
         )
         self.assertEqual([args for args, _ in self.commands if "install" in args], [])
         self.assertTrue(
@@ -98,7 +98,7 @@ class ProjectPreparation(unittest.TestCase):
             for args, kwargs in self.commands
             if args[:2] == ["uv", "sync"]
         ]
-        projects = sorted(str(self.root / name) for name in ("server", "naapp/folio"))
+        projects = sorted(str(self.root / name) for name in ("server", "awid"))
         self.assertEqual(
             sorted(args[args.index("--project") + 1] for args, _ in syncs), projects
         )
@@ -396,7 +396,7 @@ class SourceImagePreparation(unittest.TestCase):
             for name, text in {
                 "candidate-gate/Dockerfile": "FROM python:3.12\n",
                 "scripts/test-egress/Dockerfile": "WORKDIR /src\nCOPY . .\n",
-                "naapp/folio/uv.lock": "version=1\n",
+                "awid/uv.lock": "version=1\n",
             }.items():
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -492,8 +492,8 @@ class PackageReceipts(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name) / "source"
-        (self.root / "naapp/folio").mkdir(parents=True)
-        (self.root / "naapp/folio/uv.lock").write_text("version=1\n")
+        (self.root / "awid").mkdir(parents=True)
+        (self.root / "awid/uv.lock").write_text("version=1\n")
         (self.root / "server").mkdir()
         (self.root / "server/uv.lock").write_text("version=1\nserver\n")
         for args in (
@@ -551,12 +551,12 @@ class PackageReceipts(unittest.TestCase):
     def coverage(self, receipt):
         """The project rows and lock digests prepare_projects.py writes."""
         receipt["projects"] = [
-            dict(project="naapp/folio", playwright=None),
+            dict(project="awid", playwright=None),
             dict(project="server", playwright=None),
         ]
         receipt["locks"] = {
             lock: hashlib.sha256((self.root / lock).read_bytes()).hexdigest()
-            for lock in ("naapp/folio/uv.lock", "server/uv.lock")
+            for lock in ("awid/uv.lock", "server/uv.lock")
         }
         return receipt
 
@@ -631,18 +631,18 @@ class PackageReceipts(unittest.TestCase):
             "dropped project": (
                 verified,
                 "projects",
-                [dict(project="naapp/folio", playwright=None)],
+                [dict(project="awid", playwright=None)],
             ),
             "no projects": (prepared, "projects", None),
             "wrong lock digest": (
                 prepared,
                 "locks",
-                {"naapp/folio/uv.lock": "0" * 64, "server/uv.lock": "1" * 64},
+                {"awid/uv.lock": "0" * 64, "server/uv.lock": "1" * 64},
             ),
             "dropped lock": (
                 verified,
                 "locks",
-                {"naapp/folio/uv.lock": hashlib.sha256(b"version=1\n").hexdigest()},
+                {"awid/uv.lock": hashlib.sha256(b"version=1\n").hexdigest()},
             ),
             "no locks": (verified, "locks", None),
         }
@@ -671,7 +671,7 @@ class PackageReceipts(unittest.TestCase):
             # The complete ordered names, so only the row shape is wrong.
             "project rows not objects": (
                 prepared,
-                lambda receipt: dict(receipt, projects=["naapp/folio", "server"]),
+                lambda receipt: dict(receipt, projects=["awid", "server"]),
                 "prepared",
             ),
             "parents not an object": (
@@ -705,7 +705,7 @@ class PackageReceipts(unittest.TestCase):
 
     def test_a_build_without_projects_reads_nothing(self):
         subprocess.run(
-            ["git", "rm", "-q", "naapp/folio/uv.lock", "server/uv.lock"],
+            ["git", "rm", "-q", "awid/uv.lock", "server/uv.lock"],
             cwd=self.root,
             check=True,
         )

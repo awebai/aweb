@@ -18,7 +18,7 @@ five vectors:
   bytes of [the decision 84 proof contract](#passkey-evidence-commitments-and-console-actors).
 
 The strict catalog reader is `aweb_naapp.hooks.catalog`
-(`naapp-lib/src/aweb_naapp/hooks/catalog.py`). The envelope and credential
+([`naapp-lib/src/aweb_naapp/hooks/catalog.py`](https://github.com/awebai/naapp/blob/main/naapp-lib/src/aweb_naapp/hooks/catalog.py)). The envelope and credential
 authority is the Go package `cli/go/internal/hookevent`, which regenerates both of
 their vectors byte for byte. The Python reading is `aweb_naapp.hooks.envelope`
 and `aweb_naapp.hooks.delivery`, behind the dependency-light `hooks` extra, and
@@ -92,7 +92,7 @@ Every hook's payload is a **flat allowlist**:
 The `host` bound was added to v1 in place, under decision 93's
 pre-deployment exception (coordinator ruling for aweb-acgh.16.47): no secrets
 or logs installation is deployed, and the secrets broker already refuses a
-host name over 253 characters (`naapp-lib/src/aweb_naapp/egress/urls.py`), so
+host name over 253 characters ([`naapp-lib/src/aweb_naapp/egress/urls.py`](https://github.com/awebai/naapp/blob/main/naapp-lib/src/aweb_naapp/egress/urls.py)), so
 the bound refuses nothing a producer emits.
 
 Values are references, identifiers, enums, digests and bounded integers. A
@@ -267,7 +267,7 @@ no-use-event treatment; their installation/tool authority is not proven.
 consumer uses `post-secret-use-hook`, and there are no deployed pending uses.
 The catalog stays at version 1: its public file and package copy are
 byte-identical, and transition fixtures and consumer expectations match them.
-S13 emits this shape (`naapp/secrets/src/aweb_secrets/broker_audit.py`); there
+S13 emits this shape ([`naapp/secrets/src/aweb_secrets/broker_audit.py`](https://github.com/awebai/naapp/blob/main/naapp/secrets/src/aweb_secrets/broker_audit.py)); there
 is no parallel catalog or cutover. Once a consumer is deployed, the normal versioning
 rule applies to subsequent payload changes.
 
@@ -318,7 +318,7 @@ stored: its receipt and state handle are new, without claiming a newly
 inserted body or a secret-value version. The actual admitted approval,
 system actor, widening gate and atomic transition/enqueue remain mandatory;
 the receipt grants no execution or historical-fallback authority. See the
-[job consumer mapping](design/secrets.md#115-operational-record-and-the-post-secret-use-hook-outbox).
+[job consumer mapping](https://github.com/awebai/naapp/blob/main/docs/design/secrets.md#115-operational-record-and-the-post-secret-use-hook-outbox).
 
 **Logs' own acts.** Logs records the owner's retention, erasure and legal-hold
 acts (audit-substrate §B6) as `logs.*` acts, each with `authority`
@@ -415,7 +415,7 @@ enqueue without network under the locks. A prior successful designation or
 scheduling receipt cannot substitute for the completion's audit gate.
 
 The exhaustive B3 consumer stage mapping is in
-[secrets §11.5](design/secrets.md#115-operational-record-and-the-post-secret-use-hook-outbox).
+[secrets §11.5](https://github.com/awebai/naapp/blob/main/docs/design/secrets.md#115-operational-record-and-the-post-secret-use-hook-outbox).
 It uses the existing acts, directions and authority values; operational B3
 audit notifications are not automatically governance effects.
 
@@ -428,7 +428,7 @@ or envelope libraries alone do not establish a deployed producer or consumer.
 Once such a deployment exists, a payload addition requires the next ordered
 catalog version with explicit consumer updates. Secrets emits
 `resource.version_observed`
-(`naapp/secrets/src/aweb_secrets/onepassword_reconciliation.py`).
+([`naapp/secrets/src/aweb_secrets/onepassword_reconciliation.py`](https://github.com/awebai/naapp/blob/main/naapp/secrets/src/aweb_secrets/onepassword_reconciliation.py)).
 
 For a 1Password-backed secret, the grant authorizes the immutable vault, item
 and field reference. The vault is the owner's value-ingress and rotation path.
@@ -514,7 +514,7 @@ It does not authorize producer-local hook actions.
 
 **Decision 84.** The proof is kept: secrets §10.4's promise of later checking
 with the approver's public key stays intact. B3 implements it in
-`naapp-lib/src/aweb_naapp/runtime/passkeys/proof.py` (`RetainedPasskeyProof`,
+[`naapp-lib/src/aweb_naapp/runtime/passkeys/proof.py`](https://github.com/awebai/naapp/blob/main/naapp-lib/src/aweb_naapp/runtime/passkeys/proof.py) (`RetainedPasskeyProof`,
 `passkey_evidence_commitment`). S13/S14 use that shared helper; they build no
 local serializer.
 
@@ -926,7 +926,7 @@ installation and its generation.
 **Revocation** is the exfiltration remedy. It takes effect immediately: a
 revoked binding leaves the team's registration view, and a producer whose fresh
 view lacks it cancels each delivery to it with reason `binding_revoked`
-(`naapp-lib/src/aweb_naapp/hooks/transport.py`). **After the first release
+([`naapp-lib/src/aweb_naapp/hooks/transport.py`](https://github.com/awebai/naapp/blob/main/naapp-lib/src/aweb_naapp/hooks/transport.py)). **After the first release
 (aweb-acgh.16.30, aweb-acgh.16.32):** the terminal record, tombstones,
 cancellation records and receiver seal below, which explain each gap a
 revocation leaves. Without them, `verify` reports such a gap as unexplained.

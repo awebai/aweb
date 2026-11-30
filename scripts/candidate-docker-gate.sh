@@ -78,23 +78,6 @@ if [[ "${1:-}" == --wait-for-disk && "$#" == 1 ]]; then
   wait_for_disk
   exit 0
 fi
-# Library builds from the candidate checkout, with its awid and naapp-lib.
-[[ -z "${LIBRARY_E2E_LIBRARY_CONTEXT:-}" ]] \
-  || refuse "LIBRARY_E2E_LIBRARY_CONTEXT is not an input: Library builds from the candidate checkout"
-LIBRARY_E2E_BLUEPRINT_SRC="${LIBRARY_E2E_BLUEPRINT_SRC:-$ROOT/naapp/library/test-vectors/blueprints/team}"
-canonical_git_input() {
-  local name="$1" path="$2" top canonical
-  top="$(git -C "$path" rev-parse --show-toplevel 2>/dev/null)" \
-    || refuse "$name input is not a git checkout"
-  top="$(cd "$top" && pwd -P)"
-  canonical="$(cd "$path" && pwd -P)"
-  case "$canonical" in
-    "$top"|"$top"/*) ;;
-    *) refuse "$name input escapes its git checkout" ;;
-  esac
-  printf '%s\n' "$canonical"
-}
-LIBRARY_E2E_BLUEPRINT_SRC="$(canonical_git_input blueprints "$LIBRARY_E2E_BLUEPRINT_SRC")"
 run_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 log_root="${AWEB_GATE_RUN_LOG_ROOT:-/tmp}"
 [[ "$log_root" == /* && -d "$log_root" ]] || refuse "AWEB_GATE_RUN_LOG_ROOT must be an existing absolute directory"
@@ -118,7 +101,6 @@ fi
 # supply this ref during preparation.
 SYNCHRONIZED_MAIN_SHA="$(git -C "$ROOT" rev-parse --verify 'refs/remotes/origin/main^{commit}')" \
   || refuse "synchronized origin/main is missing. Synchronize main and start a new gate invocation."
-[[ -d "$LIBRARY_E2E_BLUEPRINT_SRC" ]] || refuse "blueprint input is missing"
 CLI_VERSION="${CLI_VERSION:-$(python3 "$ROOT/scripts/next_tag_version.py" aw-v)}"
 A2A_GATEWAY_VERSION="${A2A_GATEWAY_VERSION:-$(python3 "$ROOT/scripts/next_tag_version.py" a2a-gw-v)}"
 
@@ -158,22 +140,6 @@ if [[ -n "$RELEASE_FILES" ]]; then
     || refuse "AWEB_CANDIDATE_RELEASE_FILES is not one release's built files"
   external_inputs+="RELEASE_FILES=$(printf '%s\n' "$release_listing" | python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"$'\n'
 fi
-input_identity() {
-  local name="$1" path="$2" default="$3" repo sha relative
-  repo="$(git -C "$path" rev-parse --show-toplevel)"
-  repo="$(cd "$repo" && pwd -P)"
-  [[ -z "$(git -C "$repo" status --porcelain --untracked-files=all)" ]] \
-    || refuse "$name input checkout is dirty"
-  sha="$(git -C "$repo" rev-parse HEAD)"
-  relative="${path#"$repo"}"
-  printf -v "${name}_input_sha" '%s' "$sha"
-  if [[ "$repo" != "$ROOT" ]]; then
-    external_inputs+="$name=$sha$relative"$'\n'
-  elif [[ "$path" != "$ROOT/$default" ]]; then
-    external_inputs+="$name=source$relative"$'\n'
-  fi
-}
-input_identity blueprints "$LIBRARY_E2E_BLUEPRINT_SRC" naapp/library/test-vectors/blueprints/team
 gate_setting() {
   local name="$1" default="$2" value
   value="${!name:-$default}"
@@ -296,7 +262,7 @@ suite_projects=(
   "$gate_run_id-user"
   "$gate_run_id-fed-auth"
   "aweb-fed-e2e-${SOURCE_SHA:0:12}${run_suffix}"
-  "$gate_run_id-library"
+  "$gate_run_id-cli"
 )
 # Install cleanup before the first Docker allocation. Logs outlive the run.
 : > "$LOG_DIR/owned-resources.tsv"
@@ -353,34 +319,8 @@ git -C "$checkout" diff --quiet && git -C "$checkout" diff --cached --quiet \
 [[ -z "$(git -C "$checkout" status --porcelain --untracked-files=all)" ]] \
   || refuse "cloned checkout contains untracked input"
 
-record_input() {
-  local name="$1" path="$2" repo sha tree
-  repo="$(git -C "$path" rev-parse --show-toplevel 2>/dev/null)" \
-    || refuse "$name input is not a git checkout"
-  [[ -z "$(git -C "$repo" status --porcelain --untracked-files=all)" ]] \
-    || refuse "$name input checkout is dirty"
-  sha="$(git -C "$repo" rev-parse HEAD)"
-  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || refuse "$name input has no exact SHA"
-  local selected="${name}_input_sha"
-  [[ "$sha" == "${!selected}" ]] || refuse "$name input changed after the ledger lookup"
-  printf '%s\n' "$sha" > "$LOG_DIR/$name-sha"
-  repo="$(cd "$repo" && pwd -P)"
-  tree="$sha"
-  [[ "$path" == "$repo" ]] || tree="$sha:${path#"$repo"/}"
-  mkdir -p "$work/inputs/$name"
-  chmod 0755 "$work/inputs" "$work/inputs/$name"
-  (
-    umask 0022
-    # Drain Git padding on BSD/GNU tar; pipefail still reports archive errors.
-    git -C "$repo" archive "$tree" | tar --ignore-zeros -xf - -C "$work/inputs/$name"
-  )
-}
-record_input blueprints "$LIBRARY_E2E_BLUEPRINT_SRC"
-LIBRARY_E2E_BLUEPRINT_SRC="$work/inputs/blueprints"
 printf '%s\n' "$SOURCE_SHA" > "$LOG_DIR/source-sha"
 mark_gate phase source-preparation end
-printf 'NOT RELEVANT: OSS packages do not bundle Library; it is built only for its activation journey.\n' \
-  > "$LOG_DIR/compatibility.txt"
 
 python3 "$ROOT/scripts/candidate-host-pressure.py" capture "$LOG_DIR/host-before.json"
 # The published socket belongs to the Docker host, not the bridge runner.
@@ -527,13 +467,6 @@ socket_gid="$(docker run --rm \
   --memory "$redis_memory" --pids-limit "$redis_pids" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   "$IMAGE" stat -c '%g' /var/run/docker.sock)"
-naapp_packages_text="$(make -s --no-print-directory -C "$ROOT" naapp-e2e-packages)"
-read -r -a naapp_packages <<<"$(printf '%s\n' "$naapp_packages_text" | tr '\n' ' ')"
-naapp_e2e_allocations=""
-for package in "${naapp_packages[@]}"; do
-  # These are container ports; no host socket is allocated or published.
-  naapp_e2e_allocations+="$package $gate_run_id-naapp-${package##*/} 8010 5432"$'\n'
-done
 for lane in $pending; do
   mark_gate lane-setup "$lane" begin
   start_lane_services "$lane"
@@ -578,7 +511,6 @@ run_lane() {
     -e GIT_CONFIG_VALUE_0="$checkout" \
     -e CLI_VERSION="${CLI_VERSION:-}" \
     -e A2A_GATEWAY_VERSION="${A2A_GATEWAY_VERSION:-}" \
-    -e LIBRARY_E2E_BLUEPRINT_SRC="$LIBRARY_E2E_BLUEPRINT_SRC" \
     -e CANDIDATE_LOG_DIR="$LOG_DIR" \
     -e AWEB_CANDIDATE_RELEASE_FILES="$lane_release_files" \
     -e CANDIDATE_HOST_PORT_STATUS="$host_port_status" \
@@ -599,9 +531,7 @@ run_lane() {
     -e AWEB_E2E_PROJECT="${suite_projects[1]}" \
     -e AWEB_FED_AUTH_PROJECT="${suite_projects[2]}" \
     -e AWEB_FED_E2E_PROJECT="${suite_projects[3]}" \
-    -e LIBRARY_E2E_PROJECT="${suite_projects[4]}" \
-    -e NAAPP_E2E_CONTAINER_NETWORK=1 \
-    -e NAAPP_E2E_ALLOCATIONS="$naapp_e2e_allocations" \
+    -e CLI_E2E_PROJECT="${suite_projects[4]}" \
     -e TEST_DB_HOST="$pg" \
     -e TEST_DB_PORT=5432 \
     -e TEST_DB_USER=postgres \

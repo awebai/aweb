@@ -143,8 +143,8 @@ integration) and their `stage/target` results in one host ledger,
 `~/.cache/aweb-oss/candidate-gate-ledger.tsv`. The run's `summary.tsv` has both
 row types. Target rows include the duration, log and any failure or skip
 reason. A failed target leaves its stage red while the stage's independent
-targets continue. Integration skips the OATS and naapp targets if its lane's
-CLI build fails, and names that prerequisite in their rows. Other journeys
+targets continue. Integration skips the OATS target if its lane's CLI build
+fails, and names that prerequisite in its row. Other journeys
 build their own inputs or use no stage artifact. Only passing stages are
 reusable. Each stage is recorded as soon as it passes, so a run killed later
 keeps its completed stages. Only after all stages pass does the command create
@@ -170,7 +170,7 @@ weights are `candidate-gate/measured-work.json`, taken from a named receipt.
 After static, the pending lanes share the budget, and each lane's runner and
 sibling containers are capped at its share; with fewer CPUs than lanes they run
 one at a time, each with the budget. Unit's share is divided between the server
-suite, naapp-lib and a pool for the serial suites; a scheduler starts a suite
+suite and a pool for the serial suites; a scheduler starts a suite
 only when its slots are free, so the running suites' caps never exceed the
 share. A parallel suite's xdist workers are its slots. The unit stage first
 builds aw once (`_candidate-unit-aw`, its own target row), and every suite uses
@@ -182,9 +182,10 @@ The release command puts no deadline on the gate. The machine that runs it
 bounds the run and stops it with TERM, which lets the gate clean up and record
 its verdict.
 
-Integration includes `make e2e-folio-wakes`, the same real document-change and
-browser-wake acceptance script run by Folio CI. Its services share a private
-network namespace and publish no host ports. In the candidate it reuses the
+Integration includes `make e2e-folio-wakes`, the real document-change and
+browser-wake acceptance of aweb's server and channel-core against the released
+Folio image that `scripts/e2e/folio-wakes.compose.yml` pins. Its services share
+a private network namespace and publish no host ports. In the candidate it reuses the
 gate's bounded builder, scopes its Compose project, images and fixture volume
 to that run, and retains its evidence under the integration log directory's
 `folio-wakes/`. Standalone runs can select a project with `FOLIO_WAKES_PROJECT`;
@@ -192,19 +193,17 @@ they create and remove their own bounded builder when none is supplied.
 
 `make candidate-gate`, direct `scripts/candidate-docker-gate.sh` calls and the
 release command use that same ledger. The key includes the source tree,
-effective CLI/A2A versions, external Library/blueprint revisions, explicit
-per-container resource overrides, and three parts of synchronized main that a
-stage reads: its product-table write ceilings, its `cli/go/cmd/aw` tree
-(`check-aw-frozen`) and its aw wake bundle (freshness holds the candidate's
-bundle to main's). Commit metadata, main's commit,
+effective CLI/A2A versions, explicit per-container resource overrides, and three
+parts of synchronized main that a stage reads: its product-table write
+ceilings, its `cli/go/cmd/aw` tree (`check-aw-frozen`) and its aw wake bundle
+(freshness holds the candidate's bundle to main's). Commit metadata, main's commit,
 stage selection and log paths do not create another key. `AWEB_GATE_LEDGER` and `AWEB_GATE_LOG_DIR` relocate the ledger and
 retained logs; all callers must share them.
 
 The static stage runs first: the identity and source-of-truth inventories,
-vector provenance, the private boundary and the Secrets shard manifest. When it
-fails, no later stage starts; they are reported as NOT-RUN and nothing is
-recorded for them. The gate checks neither types nor style: pull-request CI
-type-checks the naapp packages (`make typecheck-naapp`).
+vector provenance and the private boundary. When it fails, no later stage
+starts; they are reported as NOT-RUN and nothing is recorded for them. The gate
+checks neither types nor style.
 
 For focused pre-landing checks, use `AWEB_CANDIDATE_STAGES='checks unit' make
 candidate-gate`. Release candidates always require all six stages, even if that
@@ -217,17 +216,6 @@ logs. Cleanup failures also block reuse. After an interruption, completed stages
 are reusable only if the wrapper records successful cleanup. A missing cleanup
 verdict is recorded as a cleanup failure. A run killed outright records no
 cleanup verdict, so the stages it recorded before the kill stay reusable.
-
-Given AWEB_SECRETS_SHARD_SERVICES, the Secrets package target runs two
-whole-module shards on two Postgres and Redis pairs. The candidate
-gate runs it unsharded, as one of the serial suites in unit's pool. The
-measured partition is in `candidate-gate/secrets-shards.json`. The static stage
-qualifies it by collecting tests without starting services. It reports modules
-missing from collection and collected modules missing from the manifest. The
-runner compares the ordered shard collections to the unsharded collection under the
-same unit selector before it executes either shard. Both shard outcomes and
-logs reach the unit stage. A serial budget and the standalone package
-target run the complete Secrets unit suite in one process.
 
 `main` may move while the gate runs. The tested SHA and its local tags do not.
 

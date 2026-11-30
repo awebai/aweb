@@ -5,7 +5,7 @@ does with the actions an `aweb.page/1` page declares
 ([page-format.md](page-format.md)), how a person's decision on a proposal
 becomes an approval, and which approval adapters accept it. Task creation and
 task answers are [app-task-requests.md](app-task-requests.md). The design is
-[agent-pages.md](design/agent-pages.md) §4.
+[agent-pages.md](https://github.com/awebai/naapp/blob/main/docs/design/agent-pages.md) §4.
 
 Routes are the pages naapp's. A manifest maps tools to them, and other apps
 may use other paths. Every member request is team-auth v2
@@ -75,7 +75,7 @@ operation by an authorized member.
   action depends on.
 - `idempotency_key` (`^[A-Za-z0-9._-]{1,128}$`) is scoped to
   `(installation_id, team_id, principal_id, key)`, as for every mutation
-  ([agent-pages.md §3](design/agent-pages.md)). It is stored with the
+  ([agent-pages.md §3](https://github.com/awebai/naapp/blob/main/docs/design/agent-pages.md)). It is stored with the
   canonical hash of the request's identity (below). The same key with the
   same identity returns the first result. With a different identity,
   including the same key on another page or action, it is 409
@@ -113,7 +113,7 @@ action gets (policy, input, revisions):
 
 **A replay** is the same key with the same identity after acceptance. The
 naapp recognizes it before any other check, so a revision that the request
-itself moved does not refuse it ([agent-pages.md §3](design/agent-pages.md)).
+itself moved does not refuse it ([agent-pages.md §3](https://github.com/awebai/naapp/blob/main/docs/design/agent-pages.md)).
 It re-checks the caller's current read permission, then returns the stored
 receipt and admits nothing new. When it carries an authorization not yet
 stored and the request's `delivery` is still `pending`, the naapp verifies it
