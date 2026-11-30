@@ -1,6 +1,7 @@
 package standinghome
 
 import (
+	"crypto/ed25519"
 	"os"
 	"path/filepath"
 	"strings"
@@ -334,5 +335,74 @@ func TestLoadServiceDoesNotRecreateAMovedHome(t *testing.T) {
 	}
 	if _, err := os.Lstat(home.Root); !os.IsNotExist(err) {
 		t.Fatalf("reading the moved home recreated %s: %v", home.Root, err)
+	}
+}
+
+// signedHome is boundHome with the seat's signing key and its certificate for
+// certTeam, signed by a team key, stored where the membership names.
+func signedHome(t *testing.T, certTeam string) (Home, ed25519.PrivateKey) {
+	t.Helper()
+	home := boundHome(t, pilotBase, pilotRegistry, pilotBase, pilotRegistry)
+	_, key, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := awid.SaveSigningKey(filepath.Join(home.Root, "signing.key"), key); err != nil {
+		t.Fatal(err)
+	}
+	_, teamKey, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := awid.SignTeamCertificate(teamKey, awid.TeamCertificateFields{
+		Team: certTeam, MemberDIDKey: awid.ComputeDIDKey(key.Public().(ed25519.PublicKey)), Alias: "seat", IdentityScope: awid.IdentityModeLocal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := awid.SaveTeamCertificate(filepath.Join(home.Root, awconfig.TeamCertificateRelativePath(pilotTeam)), cert); err != nil {
+		t.Fatal(err)
+	}
+	return home, key
+}
+
+// A signed read takes, in the binding's own locked reading, the checked
+// team's certificate from where its membership names, the home's key, and the
+// workspace record.
+func TestLoadSignedServiceSelectsTheCheckedTeamsCertificate(t *testing.T) {
+	home, key := signedHome(t, pilotTeam)
+	signed, err := LoadSignedService(home, "")
+	if err != nil {
+		t.Fatalf("LoadSignedService: %v", err)
+	}
+	if signed.Team != pilotTeam || signed.Base != pilotBase || signed.Certificate.Team != pilotTeam || !signed.SigningKey.Equal(key) {
+		t.Fatalf("signed service %+v", signed)
+	}
+	if signed.Workspace == nil || signed.Workspace.Membership(pilotTeam) == nil {
+		t.Fatalf("workspace record %+v", signed.Workspace)
+	}
+}
+
+// A certificate for another team where the membership names is refused, as
+// connect refuses it, so nothing is signed under it.
+func TestLoadSignedServiceRefusesAnotherTeamsCertificate(t *testing.T) {
+	home, _ := signedHome(t, "other:awebai.org")
+	if _, err := LoadSignedService(home, ""); err == nil || !strings.Contains(err.Error(), "is for team") {
+		t.Fatalf("LoadSignedService: %v, want the certificate's team to refuse it", err)
+	}
+}
+
+// A certificate issued to another key than the home's is refused.
+func TestLoadSignedServiceRefusesAnotherMembersCertificate(t *testing.T) {
+	home, _ := signedHome(t, pilotTeam)
+	_, other, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := awid.SaveSigningKey(filepath.Join(home.Root, "signing.key"), other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSignedService(home, ""); err == nil || !strings.Contains(err.Error(), "does not match certificate") {
+		t.Fatalf("LoadSignedService: %v, want the member key to refuse it", err)
 	}
 }

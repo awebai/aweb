@@ -1,14 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
+	aweb "github.com/awebai/aw"
 	"github.com/awebai/aw/awconfig"
 	"github.com/awebai/aw/awid"
+	"github.com/spf13/cobra"
 )
 
 // connected admits and connects one more seat of world's team, returning its
@@ -170,5 +173,52 @@ func TestWorkspaceStatusRefusesAnotherTeamsCertificate(t *testing.T) {
 	_, err = executeWorkspaceStatus(ctx, resolvedHome(t, home), 50)
 	if err == nil || !strings.Contains(err.Error(), "is for team") {
 		t.Fatalf("status: %v, want the certificate's team to refuse it", err)
+	}
+}
+
+// The plain roster is written through aw's terminal filter: a control
+// sequence in a service-provided field is escaped, never sent to the
+// terminal, and --json keeps the field as the service gave it.
+func TestWorkspaceStatusEscapesTerminalControls(t *testing.T) {
+	hostile := "peer\x1b]0;owned\a"
+	out := workspaceStatusOutput{SelectedTeam: "backend:example.com", Workspace: aweb.WorkspaceInfo{Alias: "seat", Status: "active"},
+		Team: []aweb.WorkspaceInfo{{Alias: hostile, Status: "active"}}, TeamLimit: 50}
+
+	var plain bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.Flags().Bool("json", false, "")
+	cmd.SetOut(&plain)
+	if err := printOutput(cmd, out, formatWorkspaceStatus); err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsAny(plain.String(), "\x1b\a") || !strings.Contains(plain.String(), "peer") {
+		t.Fatalf("plain status wrote %q", plain.String())
+	}
+
+	var encoded bytes.Buffer
+	cmd.SetOut(&encoded)
+	if err := cmd.Flags().Set("json", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := printOutput(cmd, out, formatWorkspaceStatus); err != nil {
+		t.Fatal(err)
+	}
+	var decoded workspaceStatusOutput
+	if err := json.Unmarshal(encoded.Bytes(), &decoded); err != nil || decoded.Team[0].Alias != hostile {
+		t.Fatalf("--json roster %+v (%v), want the alias as given", decoded.Team, err)
+	}
+}
+
+// --limit is the bound status reports, so a bound the service would not
+// apply is refused before any request.
+func TestWorkspaceStatusRefusesANonpositiveLimit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newServiceTeam(t, ctx)
+	home := world.connected(t, ctx, "seat")
+	for _, limit := range []int{0, -1} {
+		if _, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), limit); err == nil || !strings.Contains(err.Error(), "--limit") {
+			t.Fatalf("status with --limit %d: %v, want it refused", limit, err)
+		}
 	}
 }

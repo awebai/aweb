@@ -10,7 +10,6 @@ import (
 
 	aweb "github.com/awebai/aw"
 	"github.com/awebai/aw/awconfig"
-	"github.com/awebai/aw/awid"
 	"github.com/awebai/aw/internal/standinghome"
 	"github.com/spf13/cobra"
 )
@@ -56,37 +55,26 @@ func newWorkspaceStatusCmd() *cobra.Command {
 
 // executeWorkspaceStatus reads at most limit workspaces of the home's active
 // team from its bound service, signed with the home's key under that team's
-// certificate. The team is the one LoadService checked the binding for.
+// certificate. The team, the certificate, the key and the workspace record
+// are those LoadSignedService checked with the binding, in one reading.
 func executeWorkspaceStatus(ctx context.Context, home standinghome.Home, limit int) (workspaceStatusOutput, error) {
-	service, err := standinghome.LoadService(home, "")
+	if limit <= 0 {
+		return workspaceStatusOutput{}, fmt.Errorf("--limit must be positive")
+	}
+	service, err := standinghome.LoadSignedService(home, "")
 	if err != nil {
 		return workspaceStatusOutput{}, err
 	}
 	if afterStatusServiceLoaded != nil {
 		afterStatusServiceLoaded()
 	}
+	client, err := aweb.NewWithCertificate(service.Base, service.SigningKey, service.Certificate)
+	if err != nil {
+		return workspaceStatusOutput{}, err
+	}
 	teamID := service.Team
-	cert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(home.Root, teamID)
-	if err != nil {
-		return workspaceStatusOutput{}, fmt.Errorf("load team certificate: %w", err)
-	}
-	if cert.Team != teamID {
-		return workspaceStatusOutput{}, fmt.Errorf("the certificate the membership in %s names is for team %q", teamID, cert.Team)
-	}
-	signingKey, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key"))
-	if err != nil {
-		return workspaceStatusOutput{}, fmt.Errorf("load signing key: %w", err)
-	}
-	client, err := aweb.NewWithCertificate(service.Base, signingKey, cert)
-	if err != nil {
-		return workspaceStatusOutput{}, err
-	}
-	workspace, err := awconfig.LoadWorktreeWorkspaceFrom(filepath.Join(home.Root, "workspace.yaml"))
-	if err != nil {
-		return workspaceStatusOutput{}, err
-	}
 	selfID := ""
-	if membership := workspace.Membership(teamID); membership != nil {
+	if membership := service.Workspace.Membership(teamID); membership != nil {
 		selfID = strings.TrimSpace(membership.WorkspaceID)
 	}
 
@@ -108,12 +96,12 @@ func executeWorkspaceStatus(ctx context.Context, home standinghome.Home, limit i
 		team = append(team, info)
 	}
 	if self.WorkspaceID == "" {
-		self = fallbackWorkspaceInfo(workspace, teamID)
+		self = fallbackWorkspaceInfo(service.Workspace, teamID)
 	}
 	return workspaceStatusOutput{
 		SelectedTeam: teamID,
 		Workspace:    self,
-		ContextKind:  inferWorkspaceContextKind(self, workspace),
+		ContextKind:  inferWorkspaceContextKind(self, service.Workspace),
 		Team:         team,
 		TeamHasMore:  teamResp.HasMore,
 		TeamLimit:    limit,

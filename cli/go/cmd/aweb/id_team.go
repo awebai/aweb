@@ -17,6 +17,7 @@ import (
 	"github.com/awebai/aw/awid"
 	"github.com/awebai/aw/internal/registrysel"
 	"github.com/awebai/aw/internal/standinghome"
+	"github.com/awebai/aw/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -335,7 +336,9 @@ func printOutput(cmd *cobra.Command, v any, format func(any) string) error {
 	if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(v)
 	}
-	_, err := io.WriteString(cmd.OutOrStdout(), format(v))
+	// Text goes through aw's terminal filter, as aw writes it
+	// (cli/go/cmd/aw/helpers.go:1498-1517 at 8a93651be7).
+	_, err := io.WriteString(cmd.OutOrStdout(), termtext.Body(format(v)))
 	return err
 }
 
