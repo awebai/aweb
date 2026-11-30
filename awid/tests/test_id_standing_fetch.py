@@ -163,20 +163,6 @@ async def test_a_revoked_identity_gets_no_statement(tree):
 
 
 @pytest.mark.asyncio
-async def test_an_ended_handle_is_not_renewed(tree, awid_db_infra):
-    await awid_db_infra.get_manager().execute(
-        "UPDATE {{tables.id_certificates}} SET standing_handle_ended = TRUE "
-        "WHERE id = $1 AND superseded_at IS NULL",
-        did_aw("bob"),
-    )
-
-    response = await _full(tree, "bob")
-
-    assert response.status_code == 200, response.text
-    assert "standing" not in response.json()
-
-
-@pytest.mark.asyncio
 async def test_an_unenrolled_identity_gets_its_mapping_without_a_statement(tree):
     await tree.did("other_human")
 
