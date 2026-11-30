@@ -132,7 +132,6 @@ async def test_roster_projects_presence_for_listed_agent_workspaces(
         alias="alice",
         team_id=TEAM,
         status="listening",
-        role="alternate-role",
     )
     await env.redis.hset(f"presence:{alternate_workspace}", "unshown_blob", "x" * 4096)
     presence_reads = []
@@ -152,15 +151,13 @@ async def test_roster_projects_presence_for_listed_agent_workspaces(
     alice = next(agent for agent in agents if agent["alias"] == "alice")
     assert alice["last_seen"] == seen
     assert alice["status"] == "listening"
-    assert alice["role"] == "alternate-role"
     keys = {command[1] for command in presence_reads}
     assert f"presence:{hidden.workspace_id}" not in keys
     assert f"presence:{env.actors['carol'].workspace}" not in keys
     assert {f"presence:{alice_workspace}", f"presence:{alternate_workspace}"} <= keys
     assert all(
         command[0] == "HMGET"
-        and set(command[2:])
-        == {"workspace_id", "team_id", "last_seen", "status", "role"}
+        and set(command[2:]) == {"workspace_id", "team_id", "last_seen", "status"}
         for command in presence_reads
     )
 

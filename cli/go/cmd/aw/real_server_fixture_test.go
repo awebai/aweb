@@ -76,7 +76,7 @@ func realCommandStack(t *testing.T, ctx context.Context, authority commandStackA
 }
 
 // realCommandWorld owns setup through the same writers installed clients use.
-// R11c: docs/identity.md:97 and docs/identity-messaging-contract.md:526.
+// R11c: docs/identity.md:97 and docs/identity-messaging-contract.md:434.
 type realCommandWorld struct {
 	Context      context.Context
 	Binary       string
@@ -97,6 +97,11 @@ type commandMember struct {
 func newRealCommandWorld(t *testing.T) *realCommandWorld {
 	t.Helper()
 	return newRealCommandWorldWithRecipientFault(t, "", false)
+}
+
+func newRealCommandWorldWithCertificateObstruction(t *testing.T, recipientHome string) *realCommandWorld {
+	t.Helper()
+	return newRealCommandWorldWithRecipientFault(t, recipientHome, false)
 }
 
 func newRealCommandWorldWithRecipientFault(t *testing.T, recipientHome string, loseCertificateResponse bool) *realCommandWorld {

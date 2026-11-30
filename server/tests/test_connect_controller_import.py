@@ -35,7 +35,6 @@ def arguments(stack, planned):
         hostname="",
         workspace_path="",
         repo_origin="",
-        role="",
         human_name="",
         agent_type="agent",
     )
@@ -50,7 +49,6 @@ async def test_import_requires_the_actual_checked_member_before_any_storage():
             hostname="",
             workspace_path="",
             repo_origin="",
-            role="",
             human_name="",
             agent_type="agent",
         )
@@ -105,7 +103,6 @@ async def test_import_reuse_preserves_member_and_repository_workspace_profiles(
     initial = arguments(real_stack, planned)
     initial.update(
         human_name="Existing display",
-        role="Existing role",
         agent_type="worker",
         hostname="workstation",
         workspace_path="/work/project",
@@ -137,26 +134,25 @@ async def test_import_reuse_preserves_member_and_repository_workspace_profiles(
     await connect_agent(**initial, generation=generation)
     before_agent = dict(
         await real_stack.aweb_db.fetch_one(
-            "SELECT human_name,role,agent_type,human_verified_key FROM {{tables.agents}} WHERE agent_id=$1",
+            "SELECT human_name,agent_type,human_verified_key FROM {{tables.agents}} WHERE agent_id=$1",
             planned.agent_id,
         )
     )
     before_workspace = dict(
         await real_stack.aweb_db.fetch_one(
-            "SELECT agent_id,repo_id,workspace_type,human_name,role,hostname,workspace_path FROM {{tables.workspaces}} WHERE workspace_id=$1",
+            "SELECT agent_id,repo_id,workspace_type,human_name,hostname,workspace_path FROM {{tables.workspaces}} WHERE workspace_id=$1",
             planned.workspace_id,
         )
     )
     result = await connect_agent(
         **arguments(real_stack, planned), controller_import=proof
     )
-    assert result["role"] == "Existing role"
     assert result["agent_type"] == "worker"
     assert result["workspace_type"] == "agent"
     assert (
         dict(
             await real_stack.aweb_db.fetch_one(
-                "SELECT human_name,role,agent_type,human_verified_key FROM {{tables.agents}} WHERE agent_id=$1",
+                "SELECT human_name,agent_type,human_verified_key FROM {{tables.agents}} WHERE agent_id=$1",
                 planned.agent_id,
             )
         )
@@ -165,7 +161,7 @@ async def test_import_reuse_preserves_member_and_repository_workspace_profiles(
     assert (
         dict(
             await real_stack.aweb_db.fetch_one(
-                "SELECT agent_id,repo_id,workspace_type,human_name,role,hostname,workspace_path FROM {{tables.workspaces}} WHERE workspace_id=$1",
+                "SELECT agent_id,repo_id,workspace_type,human_name,hostname,workspace_path FROM {{tables.workspaces}} WHERE workspace_id=$1",
                 planned.workspace_id,
             )
         )

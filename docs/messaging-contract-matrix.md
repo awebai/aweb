@@ -179,7 +179,7 @@ Cover these cases for mail and chat wherever the operation exists:
 | `/v1/events/stream` | Authenticated agent identity; mail snapshot by recipient DID and chat snapshot by participant. |
 | `/v1/status/stream` | Team coordination events; messaging restricted to the authenticated actor's active workspace IDs, never to embedded public readers. |
 | MCP `check_mail`, chat open/history/wait, contact history | Authenticated identity DIDs scope inbox and chat membership; contact history additionally checks contact ownership and conversation/session participation. Trusted host attribution is not dashboard-token authority. |
-| Dashboard agents, tasks, claims, roles, instructions, status; `/v1/status`; federation ingress | No mail/chat content read. Public coordination data does not establish messaging participation; federation ingress is a write surface. |
+| Dashboard agents, tasks, claims, status; `/v1/status`; federation ingress | No mail/chat content read. Public coordination data does not establish messaging participation; federation ingress is a write surface. |
 
 Executable regression: `server/tests/test_dashboard_privacy.py` uses real aweb
 and AWID application routes, PostgreSQL, environment-provided Redis and signed

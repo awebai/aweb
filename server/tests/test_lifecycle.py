@@ -33,8 +33,8 @@ async def _seed_workspace_with_claim(aweb_db, *, identity_scope: str = "local"):
     )
     await aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, identity_scope, role, inbound_mode)
-        VALUES ($1, $2, 'did:key:z6Mkalice', 'alice', $3, 'developer', 'open')
+        INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, identity_scope, inbound_mode)
+        VALUES ($1, $2, 'did:key:z6Mkalice', 'alice', $3, 'open')
         """,
         agent_id,
         team_id,
@@ -43,10 +43,10 @@ async def _seed_workspace_with_claim(aweb_db, *, identity_scope: str = "local"):
     await aweb_db.execute(
         """
         INSERT INTO {{tables.workspaces}} (
-            workspace_id, team_id, agent_id, alias, human_name, role,
+            workspace_id, team_id, agent_id, alias, human_name,
             workspace_type, last_seen_at
         )
-        VALUES ($1, $2, $3, 'alice', 'Alice', 'developer', 'manual', $4)
+        VALUES ($1, $2, $3, 'alice', 'Alice', 'manual', $4)
         """,
         workspace_id,
         team_id,
@@ -756,10 +756,10 @@ async def test_lifecycle_archive_global_agent_cleans_coordination_state(
     await aweb_cloud_db.aweb_db.execute(
         """
         INSERT INTO {{tables.workspaces}} (
-            workspace_id, team_id, agent_id, alias, human_name, role,
+            workspace_id, team_id, agent_id, alias, human_name,
             workspace_type, last_seen_at
         )
-        VALUES ($1, $2, $3, 'alice-laptop', 'Alice', 'developer', 'manual', $4)
+        VALUES ($1, $2, $3, 'alice-laptop', 'Alice', 'manual', $4)
         """,
         second_workspace_id,
         team_id,
@@ -906,8 +906,8 @@ async def test_lifecycle_archive_global_agent_without_workspace_archives_agent(
     )
     await aweb_cloud_db.aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, identity_scope, role, inbound_mode)
-        VALUES ($1, $2, 'did:key:z6Mkalice', 'alice', 'global', 'developer', 'open')
+        INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, identity_scope, inbound_mode)
+        VALUES ($1, $2, 'did:key:z6Mkalice', 'alice', 'global', 'open')
         """,
         agent_id,
         team_id,

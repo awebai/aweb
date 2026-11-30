@@ -21,22 +21,24 @@
   `mcp_compatibility_tool_call` log event go with them, and so does
   `aweb.mcp.compatibility`. A client that cached an older tool list should
   refresh its tools.
-- The channel, the Pi extension and `aw` drop the `work_available`,
+- The channel and the Pi extension drop the `work_available`,
   `claim_update` and `claim_removed` wake events. No aweb server has ever sent
-  them. `aw events stream` and the wake broker no longer print or deliver them,
-  and the channel's `work`, `claim` and `claim_removed` awakening kinds are gone.
+  them. The channel's `work`, `claim` and `claim_removed` awakening kinds are
+  gone.
   Released clients ignore event types they do not know, so a server that sent
   one would not break them.
-- Go API removal in `github.com/awebai/aw/awid`, all for events no server
-  produces or for `aw run`, which is gone:
-  - the `AgentEventWorkAvailable`, `AgentEventClaimUpdate` and
-    `AgentEventClaimRemoved` constants;
-  - the `TaskID`, `Title` and `Status` fields of `AgentEvent`, which only those
-    events carried;
-  - the wake-filter family: `WakeFilter` and its `autofeed` parameter,
-    `IsProtocolEvent`, `IsCoordinationEvent`, `ProtocolWakeFilter`,
-    `CoordinationWakeFilter` and `DefaultWakeFilter`. Their only user was
-    `aw run`.
+- The server drops team roles.
+  - Gone: the `/v1/roles` routes and the dashboard's
+    `/v1/teams/{team_id}/roles/active`. Each former route answers 404.
+  - `POST /v1/connect`, `POST /v1/workspaces/heartbeat`,
+    `PATCH /v1/workspaces/{workspace_id}` and `PATCH /v1/agents/me` no longer
+    take a role, and the agent, workspace, status and dashboard views no longer
+    return one. `PATCH /v1/agents/me` refuses a `role` field, since it refuses
+    unknown fields.
+  - Migration 066 drops `team_roles` and the `role` column of `agents` and
+    `workspaces`.
+  - aw is unchanged: it talks to the frozen service. `roles` and `role-name`
+    stay reserved app ids, since released aw carries those commands.
 - The server drops shared team instructions.
   - Gone: the `/v1/instructions` routes, the dashboard's
     `/v1/teams/{team_id}/instructions/active`, the `instructions_show` and
@@ -45,88 +47,19 @@
   - Migration 065 drops `team_instructions` and the instructions it holds.
     Export a team's current text before deploying it.
   - aw is unchanged: it talks to the frozen service, which keeps them.
-- aw drops team roles. Shared team instructions stay.
-  - Gone: `aw roles`, `aw role-name set`, `--role` and `--role-name` on
-    `aw init` and `aw service init`, the `AWEB_ROLE_NAME` and `AWEB_ROLE`
-    fallback, and the server's MCP `roles_show` and `roles_list` tools.
-  - `aw workspace add-worktree` no longer takes a role argument or prompts for
-    one.
-  - `aw workspace status` no longer prints a role or reports `role_name`. Its
-    JSON keeps `role`, always the empty string, in `workspace` and in each
-    `team` entry, for the released OATS roster.
-  - `aw workspace connect --role` is accepted and ignored, for released OATS
-    providers.
-  - aw reads a `role_name` that a released aw wrote into a `workspace.yaml`
-    membership, ignores it, and leaves it out of its next save.
-    `aw workspace migrate-multi-team` no longer carries a role over.
-  - `aw doctor --online` checks the server's team through `GET /v1/agents`,
-    and drops its `team.server.roles_read` and
-    `team.server.selected_role_matches_local` checks.
-  - New requests carry no role. An API-key init that a released aw saved part
-    way resumes with the role it saved, since the hosted init binds it.
-  - The Go library keeps its team roles API (`ActiveTeamRoles`, the other
-    `*TeamRoles` calls and their types) and the role fields of
-    `PatchCurrentWorkspaceRequest` and `PatchCurrentWorkspaceResponse`, since
-    the server routes stay. aw no longer calls or fills them.
-  - `roles` and `role-name` stay reserved app ids, since released aw carries
-    those commands.
-  - The resource packs drop their role playbooks. The server's `/v1/roles`
-    routes and its workspace role fields stay for the hosted service.
+- The server drops `DELETE /v1/events/subscriptions/{subscription_id}`, which
+  no client called. Team service registration names `aw workspace connect` as
+  its next step.
 
-- aw's own agent orchestration is removed: `aw run`, `aw blueprint`,
-  `aw agent`, and `aw team admin up|adopt|refresh|add|extend` with their hidden
-  `aw team <command>` aliases. Materializing and launching agents is OATS's job.
-  `aw team admin create <name>` still creates a team workspace and its first
-  agent identity. Its `--agent`, `--profile`, `--blueprint`, `--home`,
-  `--runtime` and `--library-url` flags are gone, and so are the
-  `profile_mode`, `no_library`, `no_profile`, `identity_only` and
-  `profile_source` fields of its JSON output. `aw plugin library materialize`
-  no longer writes the returned profile into a local home; like every other
-  plugin verb, it prints the Library's answer. aw no longer installs
-  `~/.config/aw/guard-bin/tmux`. The app ids `agent`, `blueprint` and `run`
-  stay reserved, since released `aw` binaries still carry those commands. Two
-  exports leave the documented Go library: the package
-  `github.com/awebai/aw/run` and `awconfig.DefaultRunConfigPath` (the path of
-  `aw run`'s defaults file). The documented library is now `aw`, `awid`,
-  `awconfig` and `chat`, and no other export changes. Before removing them we
-  measured their importers: pkg.go.dev lists one importing module of
-  `aw/run`, our own awebai/bdh, which pins a March 2026 aw and whose current
-  code imports nothing from `aw/run`; a code search across the awebai
-  organization finds no other importer. The event stream client policy the
-  `aw wake` broker uses is in `cli/go/internal/eventstream`. Dropping `run` also drops its terminal
-  rendering dependencies (glamour, lipgloss, goldmark) and the goldmark
-  vulnerability exception they carried. Released `aw` binaries keep their
-  commands; the server is unchanged.
-
-- aw drops second routes to acts that already have one:
-  - `aw id team add <token>`: use `aw id team accept-invite --global <token>`
-    or `aw team join --global <token>`;
-  - the hidden `aw team agent-status`, `aw team remove-agent` and
-    `aw team replace-key`: use `aw team admin <command>`;
-  - the deprecated flags `aw init --local-name` (use `--name`) and
-    `--persistent` (use `--global`), `aw team create --alias` (use
-    `--first-agent-name`), `aw team invite --local`/`--global` and
-    `aw id team invite --local`/`--global`/`--ephemeral`/`--persistent` (use
-    `--member-local`/`--member-global`), `aw team join --alias` (use `--name`),
-    and `aw id team add-member --lifetime` (use `--global` or `--local`).
-
-  The server drops `DELETE /v1/events/subscriptions/{subscription_id}`, which
-  no client called. Team service registration now names
-  `aw workspace connect` as its next step.
-
-- Live agent activity is removed: `aw activity enable|disable|show`,
-  `aw activity hook install --codex`, the activity publishers in the Claude
+- Live agent activity is removed: the activity publishers in the Claude
   channel, pi and channel-core, `POST /v1/agents/me/activity`, the chat
-  stream's `include=agent_activity` frames and the `agent-activity-v1`
-  vector. Released channels, pi and `aw` treat the missing route as absent
-  and stop publishing quietly. `aw activity hook` remains as a hidden command
-  that reads and discards its event and exits 0, because Codex hosts that ran
-  the installer still call it on every turn event. On such a host, delete the
-  `aw activity hook` entries from `$CODEX_HOME/hooks.json` (or use `/hooks`
-  in Codex); once those hosts have done so, the command can go.
+  stream's `include=agent_activity` frames, and the server's and channel's
+  tests of the `agent-activity-v1` vector. The vector itself stays, as a
+  fixture of the frozen `aw`, which still signs these events. Released
+  channels, pi and `aw` treat the missing route as absent and stop
+  publishing quietly.
 
-- Agent status publishing is removed. `aw status publish` and
-  `aw status-host set|clear|show` are gone, and so are the server routes
+- Agent status publishing is removed: the server routes
   `PUT /v1/agents/{alias}/status`, `GET|PUT|DELETE /v1/agents/me/status-host`
   and `PUT /v1/agents/{alias}/status-host`, the `agent.status` hook event and
   team stream event, and the `health` field of the dashboard agent routes with

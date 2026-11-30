@@ -55,10 +55,10 @@ For supporting reference material that does not redefine the contract:
    public key + revocation list. The `aw` CLI may orchestrate AWID identity and
    membership operations, but that does not transfer identity authority or key
    custody to the coordination server.
-2. **aweb owns coordination.** Mail, chat, tasks, roles, locks,
+2. **aweb owns coordination.** Mail, chat, tasks, locks,
    workspaces, events. This is the only thing aweb does.
 3. **Team certificates are the credential for team-scoped coordination
-   endpoints.** Agents authenticate tasks, roles, locks, instructions,
+   endpoints.** Agents authenticate tasks, locks,
    workspace state, and other team-scoped requests with a DIDKey signature and
    team certificate. Identity-scoped mail/chat uses identity-only auth instead;
    a shared-team certificate is delivery authority only where the recipient's
@@ -67,7 +67,7 @@ For supporting reference material that does not redefine the contract:
    bearer tokens, etc.) on top of their own MCP surface, but those are
    operator-specific and outside the aweb OSS contract.
 4. **team_id is the coordination scope for non-messaging state.** Tasks,
-   claims, locks, roles, instructions, and presence are scoped to a
+   claims, locks and presence are scoped to a
    `team_id` (e.g., `backend:acme.com`). **Messaging is
    identity-scoped, not team-scoped.** First contact to a global recipient uses
    a concrete address route (`domain/name`); continuations use stored
@@ -706,13 +706,6 @@ data. Deactivate all but one active version for those teams, then run it again.
 A hosted deployment that keeps its own copy of the aweb migrations needs the
 same file in that copy.
 
-Creation of a team's roles version takes the same per-team transaction
-advisory lock as activation (`team-roles-activation`). Version allocation and
-the optional active-base check run after taking that lock, so concurrent
-creators allocate distinct ordered versions rather than racing on
-`MAX(version) + 1`. The database's one-active
-indexes remain the final invariant for every writer.
-
 **Migration 057 (`057_legacy_mail_index.sql`).** The ordinary transactional
 build adds `idx_messages_legacy_created_id` on
 `messages (created_at DESC, message_id DESC)` for rows without a conversation
@@ -755,6 +748,10 @@ instructions routes or MCP tools, so nothing reads the table; the released
 that wants its current instructions text exports it before the deployment that
 applies this migration.
 
+**Migration 066 (`066_drop_team_roles.sql`).** It drops `team_roles` and the
+`role` column of `agents` and of `workspaces`. The server has no roles routes,
+and its connect, workspace and agent routes neither take nor return a role.
+
 ### Current table inventory
 
 The following list is exhaustive for current **aweb application tables declared
@@ -788,7 +785,6 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `task_root_counters`
 - `task_claims`
 - `reservations`
-- `team_roles`
 - `audit_log`
 - `federated_message_deliveries`
 - `agent_encryption_keys`
@@ -864,10 +860,14 @@ add installation identity and management. They use these tables:
   including explicit forced removals.
 
 The server also applies the hooks kit's own migration module, `aweb_naapp_hooks`
-(`naapp-lib/src/aweb_naapp/hooks/migrations/*.sql`), to the same `aweb` schema,
-after its own chain, at startup and so on every upgrade. It is one
-implementation shared with the naapps that verify owner acts, not a copy in
-core's chain, and pgdbm records it under its own module name. Its tables:
+(`aweb_naapp/hooks/migrations/*.sql` in the aweb-naapp release that
+`server/uv.lock` pins, from
+[awebai/naapp](https://github.com/awebai/naapp/tree/main/naapp-lib/src/aweb_naapp/hooks/migrations)),
+to the same `aweb` schema, after its own chain, at startup and so on every
+upgrade. It is one implementation shared with the naapps that verify owner
+acts, not a copy in core's chain, and pgdbm records it under its own module
+name. `server/tests/test_sot_kit_tables.py` checks this list against the
+installed migrations. Its tables:
 
 <!-- BEGIN SOURCE INVENTORY: aweb-kit-tables -->
 - `owner_act_nonces`
@@ -908,7 +908,6 @@ router entry.
 - `session_leases`
 - `service_registration`
 - `status`
-- `roles`
 - `tasks`
 - `workspaces`
 - `repos`
@@ -1262,7 +1261,6 @@ A member key — including the old key — cannot authorize this route.
 | `GET/POST/PUT/DELETE /v1/tasks/*` | All task operations |
 | `GET/POST /v1/claims/*` | Task claims |
 | `GET/POST/DELETE /v1/reservations/*` | Locks |
-| `GET/POST /v1/roles/*` | Versioned roles |
 | `GET/POST /v1/repos/*` | Git repos |
 | `GET/POST/DELETE /v1/workspaces/*` | Workspace management |
 
@@ -1327,7 +1325,7 @@ reused as automatic-release thresholds.
 act only on the caller's own workspace: a team-certificate caller naming a
 workspace bound to another agent gets `403` and nothing changes, and a
 grant caller is limited to its subject's workspace. A grant caller also
-cannot set `role`, `hostname`, `workspace_path` or `human_name`; it may
+cannot set `hostname`, `workspace_path` or `human_name`; it may
 update its subject workspace's `focus_task_ref`. Team membership never
 authorizes refreshing another member's presence or rewriting its workspace
 metadata.
@@ -1452,7 +1450,6 @@ upstream operator that holds `AWEB_DASHBOARD_JWT_SECRET`.
 | `GET /v1/teams/{team_id}/tasks` | Task list with query params `status`, `assignee_alias`, `task_type`, `priority` (`P0`-`P4`), `labels`, `q`, `limit`, and `cursor`. Returns `{tasks, has_more, next_cursor}`. |
 | `GET /v1/teams/{team_id}/claims` | Active task claims |
 | `GET /v1/teams/{team_id}/events/stream` | Authenticated dashboard SSE, including for public teams. Subscribe to `team-events:{team_id}` before building the initial snapshot, then stream task, reservation and presence events. No mail/chat events or participant metadata. First frames are `connected` then `snapshot` with current `online_aliases` and `active_claims`. |
-| `GET /v1/teams/{team_id}/roles/active` | Active role definitions |
 | `GET /v1/teams/{team_id}/status` | Team status (online agents, locks, claims) |
 
 ### Dashboard auth
@@ -2050,7 +2047,7 @@ class AuthContext:
 Identity-scoped mail, chat, contact, and identity operations use the
 authenticated DID fields and can run without team context where the operation
 does not require an alias/team selector. Alias routing and team-scoped task,
-work, role, instruction, presence, and workspace tools require a non-empty
+work, presence, and workspace tools require a non-empty
 `team_id`; those handlers reject a context that cannot identify one. A team
 certificate or trusted proxy context supplies an explicit team. Identity-only
 auth supplies team context only when exactly one active local projection is
@@ -2183,7 +2180,7 @@ compose files' healthchecks, which order start-up, probe `/ready`.
 
 The naapp runtime serves the same three routes with the same status codes and
 the same `status` and `checks` fields, for the dependencies each app checks;
-see [Health](../naapp-lib/README.md#health).
+see [Health](https://github.com/awebai/naapp/blob/main/naapp-lib/README.md#health).
 
 A host that mounts the app under a prefix serves the three routes under that
 prefix. The CLI's request-compression discovery reads `GET /health` and treats

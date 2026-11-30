@@ -124,7 +124,6 @@ async def _admit_actor(stack, *, team_id=TEAM):
         hostname="",
         workspace_path="",
         repo_origin="",
-        role="",
         human_name="",
         agent_type="agent",
     )

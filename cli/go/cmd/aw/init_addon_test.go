@@ -26,6 +26,7 @@ func TestRunInitSetupChannelExistingWorkspaceStaysAddonWithURLFlags(t *testing.T
 	oldInjectDocs := initInjectDocs
 	oldSetupHooks := initSetupHooks
 	oldSetupChannel := initSetupChannel
+	oldRole := initRole
 	oldPersistent := initGlobal
 	oldIsTTY := initIsTTY
 	t.Cleanup(func() {
@@ -40,6 +41,7 @@ func TestRunInitSetupChannelExistingWorkspaceStaysAddonWithURLFlags(t *testing.T
 		initInjectDocs = oldInjectDocs
 		initSetupHooks = oldSetupHooks
 		initSetupChannel = oldSetupChannel
+		initRole = oldRole
 		initGlobal = oldPersistent
 		initIsTTY = oldIsTTY
 	})
@@ -50,6 +52,7 @@ func TestRunInitSetupChannelExistingWorkspaceStaysAddonWithURLFlags(t *testing.T
 		Memberships: []awconfig.WorktreeMembership{{
 			TeamID:      "default:alice.aweb.ai",
 			Alias:       "alice",
+			RoleName:    "coordinator",
 			WorkspaceID: "ws-1",
 			CertPath:    ".aw/team-certs/default_alice.aweb.ai.json",
 			JoinedAt:    "2026-05-15T00:00:00Z",
@@ -71,6 +74,7 @@ func TestRunInitSetupChannelExistingWorkspaceStaysAddonWithURLFlags(t *testing.T
 	initInjectDocs = false
 	initSetupHooks = false
 	initSetupChannel = true
+	initRole = ""
 	initGlobal = false
 	initIsTTY = func() bool { return false }
 	oldRunner := runClaudeChannelPluginCommand

@@ -271,9 +271,9 @@ async def _handle_agent(db, alias, created_at, last_seen_at=None):
     row = await db.fetch_one(
         """
         INSERT INTO {{tables.agents}} (
-            team_id, did_key, did_aw, address, alias, identity_scope, role, created_at, inbound_mode
+            team_id, did_key, did_aw, address, alias, identity_scope, created_at, inbound_mode
         )
-        VALUES ('default:acme.com', $1, $2, $3, $4, 'global', 'developer', $5, 'open')
+        VALUES ('default:acme.com', $1, $2, $3, $4, 'global', $5, 'open')
         RETURNING agent_id
         """,
         f"did:key:{alias}",

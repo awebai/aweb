@@ -35,8 +35,7 @@ async def workspace_status(
             w.workspace_id,
             w.agent_id,
             w.alias,
-            w.human_name,
-            COALESCE(w.role, a.role) AS role
+            w.human_name
         FROM {{{{tables.workspaces}}}} w
         JOIN {{{{tables.agents}}}} a ON a.agent_id = w.agent_id AND a.team_id = w.team_id
         WHERE w.team_id = $1
@@ -109,8 +108,6 @@ async def workspace_status(
             "workspace_id": workspace_id,
             "alias": row["alias"],
             "human_name": row.get("human_name") or None,
-            "role": (presence.get("role") or row.get("role") or None),
-            "role_name": (presence.get("role") or row.get("role") or None),
             "status": activity.display_status(now=now) if activity else "offline",
             "last_seen": activity.last_seen_at.isoformat()
             if activity and activity.last_seen_at
@@ -128,8 +125,6 @@ async def workspace_status(
             "workspace_id": auth.workspace_id,
             "alias": auth.alias or "",
             "human_name": None,
-            "role": None,
-            "role_name": None,
             "status": "offline",
             "last_seen": None,
             "current_branch": None,

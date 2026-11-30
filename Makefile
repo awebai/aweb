@@ -5,9 +5,8 @@ TEST_EGRESS_RUNNER ?= python3 $(abspath scripts/test-egress/native.py) --
 SERVER_TEST_WORKERS ?= $(or $(AWEB_SERVER_TEST_WORKERS),0)
 SERVER_PYTEST_PARALLEL = $(if $(filter-out 0,$(SERVER_TEST_WORKERS)),-n $(SERVER_TEST_WORKERS) --dist loadscope --max-worker-restart=0,)
 
-.PHONY: help clean test test-shipping production-awid-sync test-server naapp-sync typecheck-naapp test-naapp test-awid test-awid-pooler test-key-holder test-hermes-platform test-hermes-platform-source test-cli test-cli-auth-v2 test-node-deps test-channel test-channel-core test-wake-channel-core-bundle test-channel-core-process-guard test-pi-extension candidate-gate test-candidate-ledger release-candidate release-publish release test-sot-source-inventories test-vector-provenance test-federation-error-reference regenerate-federation-error-reference test-cli-reference regenerate-cli-reference test-mcp-tools-reference prepare-oats-test-root check-oats-launch-environment-contract check-oats-pi-launch-order test-oats test-oats-proof-helpers test-tmux-guard test-a2a test-e2e test-federation-harness test-federation-e2e test-a2a-gateway-e2e test-team-deployment-e2e check-a2a-copy-guardrails build \
+.PHONY: help clean test test-shipping production-awid-sync test-server test-awid test-awid-pooler test-key-holder test-hermes-platform test-hermes-platform-source test-cli test-cli-auth-v2 test-node-deps test-channel test-channel-core test-wake-channel-core-bundle test-channel-core-process-guard test-pi-extension candidate-gate test-candidate-ledger release-candidate release-publish release test-sot-source-inventories test-vector-provenance test-federation-error-reference regenerate-federation-error-reference test-cli-reference regenerate-cli-reference test-mcp-tools-reference prepare-oats-test-root check-oats-launch-environment-contract check-oats-pi-launch-order test-oats test-oats-proof-helpers test-tmux-guard test-a2a test-e2e test-federation-harness test-federation-e2e test-a2a-gateway-e2e check-a2a-copy-guardrails build \
 	freshness check-go-vulnerability-audit check-node-audit test-go-vulnerability-audit \
-	e2e-library-stack e2e-library-stack-up e2e-library-stack-seed e2e-library-stack-down \
 	awid-prod-verify awid-prod-dump awid-prod-restore awid-prod-migrate \
 	check-aw-commit-repo-stamp check-cli-go-tidy check-cli-release-vcs-stamps \
 	test-channel-integration \
@@ -56,6 +55,7 @@ help:
 	@echo "  test-channel-core Run channel-core tests"
 	@echo "  test-channel-core-process-guard Run the multi-process DeliveryStore guard (release path)"
 	@echo "  test-pi-extension Run pi-extension tests"
+	@echo "  check-aw-frozen Check the frozen aw CLI against origin/main before review"
 	@echo "  test-sot-source-inventories Verify canonical SOT tables and REST routers against source"
 	@echo "  test-vector-provenance Enforce root-only public conformance vectors and consumer paths"
 	@echo "  test-federation-error-reference Verify generated stable error/status/retryability reference"
@@ -81,8 +81,6 @@ help:
 	@echo "  test-federation-e2e Run the direct/non-ingress historical topology and OSS federation journeys (requires Docker)"
 	@echo "  test-a2a-gateway-e2e Run the A2A gateway Docker journey against real aweb+awid"
 	@echo "  check-a2a-copy-guardrails Block premature A2A trust/E2EE copy"
-	@echo "  e2e-library-stack             Bring up awid+aweb+Library, seed aweb.team, verify, tear down (requires Docker + ../library + ../blueprints)"
-	@echo "  e2e-library-stack-up / -seed / -down  Drive the combined stack step by step"
 	@echo ""
 	@echo "  awid-prod-verify    Print awid prod table row counts"
 	@echo "  awid-prod-dump      Dump awid prod data to /tmp (--column-inserts)"
@@ -101,34 +99,7 @@ help:
 	@echo "  release-publish TAG=<tag>             publish one local tag without GitHub Actions"
 	@echo "  clean        Remove all build artifacts and caches"
 
-.PHONY: e2e-naapp e2e-folio-wakes naapp-e2e-packages
-# A new package joins the integration gate by joining this list.
-NAAPP_E2E_PACKAGES := naapp/folio naapp/library
-
-naapp-e2e-packages:
-	@printf '%s\n' $(NAAPP_E2E_PACKAGES)
-
-e2e-naapp: export PATH := $(CURDIR)/cli/go:$(PATH)
-e2e-naapp:
-	bash scripts/check-naapp-e2e-aw.sh
-	@set -eu; for package in $(NAAPP_E2E_PACKAGES); do \
-		if [ -n "$${NAAPP_E2E_ALLOCATIONS:-}" ]; then \
-			allocation=$$(printf '%s\n' "$$NAAPP_E2E_ALLOCATIONS" | awk -v package="$$package" '$$1 == package { print $$2, $$3, $$4 }'); \
-			[ -n "$$allocation" ] || { echo "missing allocation for $$package" >&2; exit 1; }; \
-			set -- $$allocation; \
-			registry_origin="http://$${AWEB_DOCKER_PUBLISHED_HOST:-127.0.0.1}:$$2"; \
-			if [ "$${NAAPP_E2E_CONTAINER_NETWORK:-}" = 1 ]; then \
-				registry_origin="http://$$(python3 scripts/candidate-network.py hostname "$$1" awid):8010"; \
-			fi; \
-			AWID_PUBLIC_ORIGINS="http://awid:8010,$$registry_origin" \
-			NAAPP_E2E_PROJECT="$$1" NAAPP_E2E_AWID_PORT="$$2" NAAPP_E2E_POSTGRES_PORT="$$3" \
-			NAAPP_E2E_HOST="$${AWEB_DOCKER_PUBLISHED_HOST:-127.0.0.1}" \
-			$(MAKE) -C "$$package" e2e; \
-		else \
-			$(MAKE) -C "$$package" e2e; \
-		fi; \
-	done
-
+.PHONY: e2e-folio-wakes
 e2e-folio-wakes:
 	bash scripts/e2e-folio-wakes.sh
 
@@ -153,6 +124,12 @@ prepare-released-kernel-test:
 test-scripts: prepare-released-kernel-test
 	PYTHONPYCACHEPREFIX=/tmp/pycache uv run --frozen --project server python -m unittest discover -s scripts -p 'test_*.py' -v
 	PYTHONPYCACHEPREFIX=/tmp/pycache uv run --frozen --project server python -m unittest discover -s scripts/test-egress -p 'test_*.py' -v
+
+.PHONY: check-aw-frozen
+check-aw-frozen:
+	@git diff --quiet origin/main -- cli/go/cmd/aw || { \
+		printf '%s\n' 'aw is frozen; port the code into aweb instead' >&2; exit 1; \
+	}
 
 # Package configurations own rules; the root owner compares raw findings once.
 # AST-only test-state ceiling; no package preparation, services or network.
@@ -193,7 +170,7 @@ test-uv-cache:
 	python3 -m unittest discover -s scripts -p "test_uv_cache.py" -v
 
 # AWID metadata is repeated in every committed Python lock that takes the in-repo
-# awid (awid, server, naapp-lib and each naapp). Check them all without repair,
+# awid (awid and server). Check them all without repair,
 # then prove stale and missing dependent-lock entries are rejected.
 test-python-locks: test-uv-cache
 	bash scripts/check-python-locks.sh
@@ -371,46 +348,9 @@ test-server: production-awid-sync
 	fi; \
 	cd server && UV_OFFLINE=1 PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync pytest -q $(SERVER_PYTEST_PARALLEL)
 
-# The naapp packages the candidate gate covers. Each provides `make lint` and
-# `make test`: the checks stage lints them, and the isolated unit stage runs
-# their suites against its Postgres. A package joins by being added here.
-# UV_FROZEN keeps the gate on each committed lock, a lock the run changed fails
-# it, and the suites run offline.
-NAAPP_PACKAGES := naapp-lib naapp/folio naapp/library naapp/secrets naapp/logs
-
-naapp-packages:
-	@printf '%s\n' $(NAAPP_PACKAGES)
-
-# Installs each package's locked dependencies, for a runner that then goes offline.
-naapp-sync:
-	set -e; for package in $(NAAPP_PACKAGES); do \
-		uv sync --frozen --project $$package; \
-	done
-
-typecheck-naapp:
-	set -e; for package in $(NAAPP_PACKAGES); do \
-		echo "=== typecheck $$package ==="; \
-		UV_FROZEN=1 $(MAKE) -C $$package typecheck; \
-		git diff --exit-code -- $$package/uv.lock; \
-	done
-
-test-naapp: production-awid-sync
-	set -e; for package in $(NAAPP_PACKAGES); do \
-		echo "=== test $$package ==="; \
-		uv sync --frozen --project $$package; \
-		UV_FROZEN=1 UV_OFFLINE=1 PYTHONPYCACHEPREFIX=/tmp/pycache \
-			NAAPP_REQUIRE_TEST_DATABASE=1 LIBRARY_REQUIRE_TEST_DATABASE=1 $(TEST_EGRESS_RUNNER) $(MAKE) -C $$package test; \
-		git diff --exit-code -- $$package/uv.lock; \
-	done
-
 test-awid: production-awid-sync
 	cd awid && uv sync --frozen
 	cd awid && PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync pytest -q
-
-.PHONY: check-secrets-shards
-check-secrets-shards:
-	uv sync --frozen --project naapp/secrets
-	$(MAKE) -C naapp/secrets check-shards
 
 # The key holder runs its own registry from awid_service against real
 # PostgreSQL and the Redis at REDIS_URL.
@@ -479,8 +419,13 @@ test-cli: production-awid-sync
 	cd cli/go && go mod download
 	cd awid && uv sync --frozen
 	# A short, canonical temp root avoids macOS /var symlinks and socket limits.
-	cd cli/go && TMPDIR="$$(python3 -c 'import os; print(os.path.realpath("/tmp"))')" \
-		GOCACHE=/tmp/go-build $(TEST_EGRESS_RUNNER) go test ./... -count=1 -timeout 20m
+	# The frozen aw's main-only tests need main's service, so they run in main's
+	# gate, not here (scripts/frozen-aw-main-only-tests.txt).
+	skip="$$(scripts/frozen-aw-skip.sh)" && cd cli/go && \
+		packages="$$(go list ./...)" && \
+		TMPDIR="$$(python3 -c 'import os; print(os.path.realpath("/tmp"))')" \
+		GOCACHE=/tmp/go-build $(TEST_EGRESS_RUNNER) go test $$(printf '%s\n' "$$packages" | grep -vx 'github.com/awebai/aw/cmd/aw') ./cmd/aw \
+		-skip "$$skip" -count=1 -timeout 20m
 
 # The candidate image prepares the locked old writer before the unit stage.
 # A native run can point this target at a separately prepared artifact directory.
@@ -519,8 +464,8 @@ include $(dir $(lastword $(MAKEFILE_LIST)))mk/node.mk
 
 test-channel test-channel-core test-pi-extension test-wake-channel-core-bundle: test-node-deps
 
-# aw wake embeds a committed channel-core build; it must match the source that
-# the channel plugin and pi extension ship. The self-test proves it can fail.
+# aw wake embeds a committed channel-core build. aw is frozen, so the bundle
+# must equal origin/main's. The self-test proves the check can fail.
 test-wake-channel-core-bundle:
 	bash scripts/check-wake-channel-core-bundle.sh
 	bash scripts/check-wake-channel-core-bundle.sh --self-test
@@ -603,38 +548,8 @@ test-federation-e2e:
 test-a2a-gateway-e2e:
 	./scripts/e2e-a2a-gateway-docker.sh
 
-# The team deployment journey (deploy/team) on this Docker host: every image
-# from this clean checkout into TEAM_DEPLOYMENT_REGISTRY (a disposable local
-# registry), then the journey in a run directory of its own. With
-# OATS_SOURCE, a clean OATS checkout at its pinned commit, the agents and
-# their egress too.
-TEAM_DEPLOYMENT_REGISTRY ?= localhost:5000
-TEAM_DEPLOYMENT_PROJECT ?= teamcompose
-test-team-deployment-e2e:
-	@test -n "$(TEAM_DEPLOYMENT_RUN_DIR)" || { echo "TEAM_DEPLOYMENT_RUN_DIR is required: a new directory for this run" >&2; exit 2; }
-	mkdir -p "$(TEAM_DEPLOYMENT_RUN_DIR)"
-	./scripts/e2e/team-deployment-images.sh "$(TEAM_DEPLOYMENT_REGISTRY)" "$(TEAM_DEPLOYMENT_RUN_DIR)/images.txt" $(OATS_SOURCE)
-	uv run --project naapp/secrets python scripts/e2e/team_deployment_journey.py \
-		--run-dir "$(TEAM_DEPLOYMENT_RUN_DIR)/journey" --project "$(TEAM_DEPLOYMENT_PROJECT)" \
-		--images "$(TEAM_DEPLOYMENT_RUN_DIR)/images.txt" $(if $(OATS_SOURCE),--oats-source "$(OATS_SOURCE)")
-
 check-a2a-copy-guardrails:
 	./scripts/check-a2a-copy-guardrails.sh
-
-# ---- combined e2e stack: awid + aweb + Library, seeded ----------------------
-# Requires Docker and sibling ../library + ../blueprints checkouts.
-# See docs/e2e-library-stack.md.
-e2e-library-stack:
-	./scripts/e2e-library-stack.sh all
-
-e2e-library-stack-up:
-	./scripts/e2e-library-stack.sh up
-
-e2e-library-stack-seed:
-	./scripts/e2e-library-stack.sh seed
-
-e2e-library-stack-down:
-	./scripts/e2e-library-stack.sh down
 
 # ---- awid production DB lifecycle (Neon) ------------------------------------
 # All targets default to ./.env.awid-production. Override with ENV_FILE=...
@@ -684,14 +599,8 @@ check-cli-release-vcs-stamps:
 
 # ── awid.ai static-site deployment ─────────────────────────────────
 
-# Infrastructure acceptance for changes to the entry point (real Docker).
-.PHONY: test-naapp-e2e
-test-naapp-e2e:
-	python3 scripts/test_naapp_e2e.py
-
 test-candidate-ledger:
 	bash scripts/candidate-docker-gate.sh --check-disk
-	$(MAKE) test-naapp-e2e
 	python3 scripts/test_candidate_make_environment.py
 	python3 scripts/test_candidate_gate_ledger.py
 
@@ -840,9 +749,9 @@ _candidate-artifact-a2a-image:
 		--output type=oci,dest=/tmp/aweb-candidate-gate/a2a-gateway.oci.tar cli/go
 	test -s /tmp/aweb-candidate-gate/a2a-gateway.oci.tar
 
-# Real-stack CLI/Library journey retained in the fixed local release gate.
+# Real-stack CLI journey retained in the fixed local release gate.
 cli-e2e:
-	COMPOSE_BAKE="$${LIBRARY_E2E_COMPOSE_BAKE:-}" $(MAKE) -C cli e2e
+	COMPOSE_BAKE="$${CLI_E2E_COMPOSE_BAKE:-}" $(MAKE) -C cli e2e
 
 # Turns on the repository's hooks: .githooks/pre-commit formats staged Python
 # and Go at every commit. Run once per clone.
@@ -880,12 +789,6 @@ test-isolated:
 test-egress-controls:
 	python3 scripts/test-egress/test_dns.py -v
 	python3 -m unittest discover -s scripts/test-egress -p test_native.py -v
-
-# The shared page renderer is packaged in the Python wheel. Rebuild from its
-# exact npm lock and compare without rewriting committed bytes.
-.PHONY: check-page-renderer-bundle
-check-page-renderer-bundle:
-	cd naapp-lib/renderer && npm ci --ignore-scripts && node build.mjs --check
 
 .PHONY: e2e-user-paths
 e2e-user-paths:

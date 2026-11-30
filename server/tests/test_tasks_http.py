@@ -234,9 +234,9 @@ async def test_combined_reparent_and_claim_uses_new_hierarchy_apex(
         """
         INSERT INTO {{tables.workspaces}} (
             workspace_id, team_id, agent_id, repo_id, alias, human_name,
-            role, hostname, workspace_path, created_at, updated_at
+            hostname, workspace_path, created_at, updated_at
         )
-        VALUES ($1, $2, $3, $4, 'alice', 'Alice', 'developer', 'mac.local', '/tmp/backend', $5, $5)
+        VALUES ($1, $2, $3, $4, 'alice', 'Alice', 'mac.local', '/tmp/backend', $5, $5)
         """,
         workspace_id,
         TEAM_ID,
@@ -497,9 +497,9 @@ async def test_list_active_work_allows_null_updated_at(aweb_cloud_db):
         """
         INSERT INTO {{tables.workspaces}} (
             workspace_id, team_id, agent_id, repo_id, alias, human_name,
-            role, hostname, workspace_path, last_seen_at, created_at, updated_at
+            hostname, workspace_path, last_seen_at, created_at, updated_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
         """,
         workspace_id,
         TEAM_ID,
@@ -507,7 +507,6 @@ async def test_list_active_work_allows_null_updated_at(aweb_cloud_db):
         repo_id,
         "alice",
         "Alice",
-        "developer",
         "mac.local",
         "/tmp/backend",
         datetime(2026, 4, 12, 12, 0, tzinfo=timezone.utc),

@@ -98,7 +98,6 @@ async def _connected_identity(db):
         hostname="",
         workspace_path="",
         repo_origin="",
-        role="",
         human_name="",
         agent_type="agent",
     )

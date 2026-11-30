@@ -680,6 +680,30 @@ class RegistryClient:
             return self.base_url.rstrip("/")
         return canonical_server_origin(target_registry_url)
 
+    async def revocation_feed_range(
+        self, *, registry_url: str, after: int
+    ) -> dict[str, Any]:
+        """Read one signed revocation feed range after ``after``, uncached.
+
+        The caller verifies the range against the registry key it trusts
+        (docs/awid-sot.md, "Registry revocation feed").
+        """
+        return await self._request_json(
+            "GET", f"/v1/revocation-feed?after={int(after)}", registry_url=registry_url
+        )
+
+    async def registry_signing_key(self, *, registry_url: str) -> str:
+        """The registry's standing and feed signing key, as a did:key."""
+        data = await self._request_json(
+            "GET", "/v1/registry/signing-key", registry_url=registry_url
+        )
+        did_key = data.get("did_key") if isinstance(data, dict) else None
+        if not isinstance(did_key, str):
+            raise RegistryError(
+                "registry signing key response has no did_key", status_code=502
+            )
+        return did_key
+
     async def registry_audience(self, domain: str) -> str:
         """The domain-selected read origin; administrative writes keep the configured pin.
 

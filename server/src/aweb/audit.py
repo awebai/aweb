@@ -22,10 +22,6 @@ AuthMode = Literal[
 ]
 AuditOutcome = Literal["success", "denied"]
 _ACTIONS = {
-    "create_team_roles_endpoint": "roles.create",
-    "activate_team_roles_endpoint": "roles.activate",
-    "reset_team_roles_to_default_endpoint": "roles.reset",
-    "deactivate_team_roles_endpoint": "roles.deactivate",
     "delete_repo": "repos.delete",
     "revoke_reservations": "reservations.revoke",
     "install_app_route": "apps.install",
@@ -112,13 +108,7 @@ def set_verified_audit_actor(request: Request, actor: AuditActor) -> None:
 
 
 def _target(request: Request, action: str, actor: AuditActor) -> str:
-    document, _, operation = action.partition(".")
-    if document == "roles" and operation == "activate":
-        value = request.path_params[f"team_{document}_id"]
-        try:
-            return f"{document}:{UUID(str(value))}"
-        except ValueError:
-            return f"{document}:invalid"
+    document, _, _ = action.partition(".")
     if action == "repos.delete":
         value = request.path_params["repo_id"]
         try:

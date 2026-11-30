@@ -453,8 +453,8 @@ owner/admin role, database operator, grant time and revocation time. Changes
 and their content-free operator audit commit together. Revoking or demoting
 the last owner requires an explicit `--force`. A revoked grant stops authorizing
 new mutation transactions; an already-authorized transaction holds its grant
-until commit. Certificate membership and member-writable agent/workspace role
-labels or prompt-role bundles do not confer this authority. Internal-auth
+until commit. Certificate membership does not confer this authority; only the
+server-owned owner/admin grants above do. Internal-auth
 hosts must provide their own policy; no internal actor is guessed into a DID.
 
 Grants are keyed by the member's `did:key`. After a member rotates keys, the

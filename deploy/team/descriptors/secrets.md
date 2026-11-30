@@ -1,4 +1,4 @@
-Image: `secrets.image`, built from `naapp/secrets/Dockerfile` at one SOURCE_COMMIT, user `10001:10001`; same artifact and settings on both platforms.
+Image: `secrets.image`, built from [`naapp/secrets/Dockerfile`](https://github.com/awebai/naapp/blob/main/naapp/secrets/Dockerfile) at one SOURCE_COMMIT, user `10001:10001`; same artifact and settings on both platforms.
 Port: `8770` HTTP at `secrets:8770`; external API and console HTTPS Hosts both route here; no serving TLS key in this container.
 Health endpoint: API Host `GET /live` for liveness; `GET /ready` for readiness (database, custody canary, outbox); `/health` adds build/check detail. Readiness is not owner/hook-activation acceptance.
 Depends on: provision mounted files and dedicated PostgreSQL database/role first; DNS/customer registry/team-server and SMTP reachable; startup applies package migrations/stores before serving. Internal-hook DNS/TLS preflight runs before stores. Install manifests and activate hook bindings through supported owner APIs after both services are ready; start the journey after that.

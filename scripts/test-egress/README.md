@@ -78,17 +78,15 @@ these bounds over a range of machines.
 ## Concurrent unit suites
 
 The unit stage runs `_candidate-unit-suites`, which runs `docker.py --suites`
-with every suite `candidate-suite.sh --list-unit-suites` names. Each Naapp
-package is its own suite. All suites run at once, each in its own runner from
-one prepared image, on one internal network with one DNS sink. Each runner has
+with every suite `candidate-suite.sh --list-unit-suites` names. All suites run
+at once, each in its own runner from one prepared image, on one internal
+network with one DNS sink. Each runner has
 its own PostgreSQL and Redis in its own network namespace, so the services a
 suite reaches on 127.0.0.1 are its own. Each suite keeps its own log
 (`test-egress/<suite>/suite.log`) and summary row. A failed suite fails the
 stage, and nothing is retried.
 
-`test-server` gets one PostgreSQL and Redis pair per worker. When the budget
-allows parallel workers, the Secrets package (`test-naapp-secrets`) runs its
-measured two-shard partition on two owned pairs in its runner.
+`test-server` gets one PostgreSQL and Redis pair per worker.
 
 A direct `make test-server` stays serial unless its worker plan is provided.
 A server-only measurement at a chosen size:
