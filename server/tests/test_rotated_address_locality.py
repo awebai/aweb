@@ -41,7 +41,7 @@ async def test_fresh_address_delivery_after_cli_rotation_is_local(
     env = privacy_app
     alice, bob = env.actors["alice"], env.actors["bob"]
     address = "example.test/bob"
-    async with registry_listener(env) as (registry, origin):
+    async with registry_listener(env, answer_from=env.registry) as (registry, origin):
         stable = await register_global_identity(
             env, bob, address, kind=IdentityKind.AGENT
         )
