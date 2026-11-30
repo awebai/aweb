@@ -8,7 +8,7 @@
   "proposal": "aweb-expert-wake-fixes, adyx25-step0-wake-contract.md revision 4 (8b4961e2)",
   "base": {
     "file": "docs/vectors/standing-integration-contract-v1.json",
-    "sha256": "2bd9e77f4551c56df66fd0161e65e3dbc6f0b287f967201c4f5b6634559d20df",
+    "sha256": "f7fd807bbff816c6a6d930e9defcd7436c2cc4aa1af6076053142616102e2aa3",
     "codes": "docs/vectors/standing-integration-codes-v1.json",
     "codes_sha256": "b58e2796d16a089b0bda483ea8c70c56e6e75aa4ad889363abede8dc370574aa"
   },
