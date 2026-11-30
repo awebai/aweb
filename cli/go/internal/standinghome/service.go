@@ -59,20 +59,27 @@ func LoadService(home Home, team string) (Service, error) {
 
 // SignedService is a service binding together with what a request to it is
 // signed with: the checked team's certificate, from the path its teams.yaml
-// membership names, and the home's signing key, which the certificate is
-// issued to, with the workspace record. All of it is read in the binding's
-// one locked reading.
+// membership names, and the home's signing key, which the certificate and
+// the identity record are both for, with the identity record, that
+// membership (its team key evidence included), the installed chain (nil when
+// the home has none) and the workspace record. All of it is read in the
+// binding's one locked reading, so a client built from it reads no
+// credential record after the lock.
 type SignedService struct {
 	Service
 	Certificate *awid.TeamCertificate
 	SigningKey  ed25519.PrivateKey
+	Identity    *awconfig.WorktreeIdentity
+	Membership  awconfig.TeamMembership
+	Chain       map[string]any
 	Workspace   *awconfig.WorktreeWorkspace
 }
 
 // LoadSignedService is LoadService for a request signed under the checked
 // team's certificate. Besides what LoadService refuses, it refuses a
 // certificate for another team, or issued to another key than the home's, as
-// workspace connect's selection does.
+// workspace connect's selection does, an identity record for another key, and
+// an installed chain the record reader refuses.
 func LoadSignedService(home Home, team string) (SignedService, error) {
 	return readService(home, team, true)
 }
@@ -148,6 +155,14 @@ func readService(home Home, team string, signed bool) (SignedService, error) {
 		if read.Certificate, read.SigningKey, err = memberCredentials(home, team, selected); err != nil {
 			return SignedService{}, err
 		}
+		if strings.TrimSpace(identity.DID) != read.Certificate.MemberDIDKey {
+			return SignedService{}, fmt.Errorf("the identity recorded in %s is for another key than this home's signing key", filepath.ToSlash(home.Root))
+		}
+		if read.Chain, err = LoadInstalledChain(home.Root); err != nil {
+			return SignedService{}, fmt.Errorf("load the ID chain of %s: %w", filepath.ToSlash(home.Root), err)
+		}
+		read.Identity = identity
+		read.Membership = *selected
 		read.Workspace = workspace
 	}
 	if afterServiceRead != nil {
@@ -179,14 +194,14 @@ func memberCredentials(home Home, team string, membership *awconfig.TeamMembersh
 		return nil, nil, fmt.Errorf("load team certificate for %s: %w", team, err)
 	}
 	if strings.TrimSpace(cert.Team) != team {
-		return nil, nil, fmt.Errorf("the certificate the membership in %s names is for team %q", team, cert.Team)
+		return nil, nil, fmt.Errorf("the certificate recorded for team %s is for team %s", team, cert.Team)
 	}
 	signingKey, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key"))
 	if err != nil {
 		return nil, nil, fmt.Errorf("load signing key: %w", err)
 	}
 	if didKey := awid.ComputeDIDKey(signingKey.Public().(ed25519.PublicKey)); didKey != cert.MemberDIDKey {
-		return nil, nil, fmt.Errorf("signing key did:key %s does not match certificate member_did_key %s", didKey, cert.MemberDIDKey)
+		return nil, nil, fmt.Errorf("the certificate recorded for team %s is for another key than this home's (member_did_key %s, signing key %s)", team, cert.MemberDIDKey, didKey)
 	}
 	return cert, signingKey, nil
 }
