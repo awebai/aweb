@@ -11,36 +11,22 @@ import (
 	"github.com/awebai/aw/awid"
 )
 
-func TestSaveX25519KeyExclusiveNeverOverwritesAndParsesBack(t *testing.T) {
-	path := filepath.Join(canonicalTempDir(t), EncryptionKeysDir, "sha256-example.x25519.key")
-	first, _, err := awid.GenerateX25519Keypair()
+func TestParseX25519KeyReadsAwsKeyFile(t *testing.T) {
+	path := filepath.Join(canonicalTempDir(t), "sha256-example.x25519.key")
+	priv, _, err := awid.GenerateX25519Keypair()
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, _, err := awid.GenerateX25519Keypair()
-	if err != nil {
+	if err := awid.SaveX25519PrivateKey(path, priv); err != nil {
 		t.Fatal(err)
-	}
-	if err := saveX25519KeyExclusive(path, first); err != nil {
-		t.Fatal(err)
-	}
-	if err := saveX25519KeyExclusive(path, second); err == nil {
-		t.Fatal("expected the exclusive write to refuse an existing key")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	parsed, err := parseX25519Key(data)
-	if err != nil || !first.Equal(parsed) {
-		t.Fatalf("parsed %v, %v; the exclusive write may have replaced the key", parsed, err)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode=%o", info.Mode().Perm())
+	if err != nil || !priv.Equal(parsed) {
+		t.Fatalf("parsed %v, %v", parsed, err)
 	}
 }
 

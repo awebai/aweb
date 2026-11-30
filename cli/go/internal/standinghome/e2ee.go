@@ -1,60 +1,40 @@
 package standinghome
 
 import (
+	"context"
 	"crypto/ecdh"
 	"crypto/ed25519"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
+	"github.com/awebai/aw/awconfig"
 	"github.com/awebai/aw/awid"
-	"github.com/awebai/aw/internal/atomicfile"
 )
 
 const (
-	// KeyringFile lists the home's X25519 encryption keys: the active one and
-	// the archived ones that still open what was sealed to them (B9 §3.1).
-	KeyringFile = "e2ee-keyring.json"
-	// EncryptionKeysDir holds one private key and one signed assertion per key
-	// ID. Only the files the keyring names are ever read.
-	EncryptionKeysDir = "e2ee-keys"
+	// KeyringFile is aw's encryption state file: the active X25519 key and the
+	// archived ones (awconfig.EncryptionKeyState).
+	KeyringFile = "encryption.yaml"
+	// EncryptionKeysDir is aw's directory of private keys and their signed
+	// assertions, one pair per key ID.
+	EncryptionKeysDir = "encryption-keys"
 
-	maxKeyringBytes    = 256 * 1024
-	maxAssertionBytes  = 16 * 1024
 	maxPrivateKeyBytes = 4 * 1024
+	maxAssertionBytes  = 16 * 1024
 
-	privateKeySuffix = ".x25519.key"
-	assertionSuffix  = ".assertion.json"
+	// rotationClockBudget is aw's: how long a rotation waits for the clock to
+	// pass the active key's second.
+	rotationClockBudget = 3 * time.Second
 )
 
-var keyIDUnsafe = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
-
-type keyring struct {
-	ActiveKeyID string       `json:"active_key_id"`
-	Keys        []keyringKey `json:"keys"`
-}
-
-type keyringKey struct {
-	KeyID       string `json:"key_id"`
-	PublicKey   string `json:"public_key"`
-	PrivateKey  string `json:"private_key"`
-	Assertion   string `json:"assertion"`
-	CreatedAt   string `json:"created_at"`
-	NotBefore   string `json:"not_before"`
-	ExpiresAt   string `json:"expires_at"`
-	PublishedAt string `json:"published_at,omitempty"`
-}
-
 // Bound is the identity a home's signing key is bound to: its did:key and,
-// for a registered identity, its did:aw. Create holds it from its bound
-// attempt before identity.json exists; later callers read it from
-// identity.json.
+// for a registered identity, its did:aw. Create holds it before identity.yaml
+// exists; later callers read it from identity.yaml.
 type Bound struct {
 	DIDKey string
 	DIDAW  string
@@ -67,171 +47,185 @@ type EncryptionKey struct {
 	Private   *ecdh.PrivateKey
 }
 
-// AddEncryptionKey makes a new X25519 key the home's active encryption key.
-// signing must be the key bound's did:key names; it signs the key's
-// assertion, which names the previous active key. A rotation is strictly
-// later, at whole-second resolution, than the active key's assertion. The
-// candidate keyring is checked against the reader's limit before any file is
-// written. Then the private key is written exclusively and synced, then its
-// assertion, then the keyring, so a crash leaves at most an unreferenced file
-// that nothing reads. All of this is local: the caller holds the home lock,
-// and publishes the assertion after releasing it.
-func AddEncryptionKey(root string, signing ed25519.PrivateKey, bound Bound, now time.Time) (*awid.EncryptionKeyAssertion, error) {
-	if now.IsZero() {
-		now = time.Now()
-	}
-	now = now.UTC().Truncate(time.Second)
-	ring, err := loadKeyring(root)
+// AddEncryptionKey makes a new X25519 key the home's active encryption key, as
+// aw's key setup and rotation do (cli/go/cmd/aw/id_encryption_key.go:615-688):
+// a rotation waits for the clock to pass the active key's second, the key is
+// signed for bound and names the previous active key, and the key, its
+// assertion and the state are written in aw's format. It differs from aw only
+// in refusing a linked key directory (install 625e7bb4). All of it is local:
+// the caller holds the home lock and publishes the assertion after releasing
+// it.
+func AddEncryptionKey(ctx context.Context, root string, signing ed25519.PrivateKey, bound Bound, clock func() time.Time) (*awid.EncryptionKeyAssertion, error) {
+	statePath := filepath.Join(root, KeyringFile)
+	state, err := awconfig.LoadEncryptionKeyStateFrom(statePath)
 	if errors.Is(err, os.ErrNotExist) {
-		ring = keyring{}
+		state = &awconfig.EncryptionKeyState{}
 	} else if err != nil {
 		return nil, err
 	}
-	if ring.ActiveKeyID != "" {
-		active := ring.record(ring.ActiveKeyID)
-		if active == nil {
-			return nil, fmt.Errorf("the keyring of %s names an active key it does not hold", filepath.ToSlash(root))
-		}
-		previous, err := time.Parse(time.RFC3339, active.CreatedAt)
-		if err != nil {
-			return nil, fmt.Errorf("the active key of %s has no valid created_at: %w", filepath.ToSlash(root), err)
-		}
-		if !now.After(previous) {
-			return nil, fmt.Errorf("a new encryption key for %s must be later than the active key's %s", filepath.ToSlash(root), active.CreatedAt)
+	now := clock().UTC()
+	previousKeyID := ""
+	if active := state.ActiveRecord(); active != nil {
+		previousKeyID = active.KeyID
+		if now, err = rotationCreatedAt(ctx, root, active, clock); err != nil {
+			return nil, err
 		}
 	}
-	priv, public, err := awid.GenerateX25519Keypair()
+	priv, rawPublic, err := awid.GenerateX25519Keypair()
 	if err != nil {
 		return nil, err
 	}
-	assertion, err := awid.BuildEncryptionKeyAssertion(signing, bound.DIDKey, bound.DIDAW, public, ring.ActiveKeyID, now)
-	if err != nil {
-		return nil, fmt.Errorf("add an encryption key to %s: %w", filepath.ToSlash(root), err)
-	}
-	base := keyFileBase(assertion.EncryptionKeyID)
-	record := keyringKey{
-		KeyID:      assertion.EncryptionKeyID,
-		PublicKey:  assertion.EncryptionPublicKey,
-		PrivateKey: base + privateKeySuffix,
-		Assertion:  base + assertionSuffix,
-		CreatedAt:  assertion.CreatedAt,
-		NotBefore:  assertion.NotBefore,
-		ExpiresAt:  assertion.ExpiresAt,
-	}
-	ring.ActiveKeyID = record.KeyID
-	ring.Keys = append(ring.Keys, record)
-	ringData, err := json.MarshalIndent(ring, "", "  ")
+	assertion, err := awid.BuildEncryptionKeyAssertion(signing, strings.TrimSpace(bound.DIDKey), strings.TrimSpace(bound.DIDAW), rawPublic, previousKeyID, now)
 	if err != nil {
 		return nil, err
 	}
-	ringData = append(ringData, '\n')
-	if len(ringData) > maxKeyringBytes {
-		return nil, fmt.Errorf("the keyring of %s would be larger than %d bytes; it is left as it is", filepath.ToSlash(root), maxKeyringBytes)
+	if _, err := keyDirectory(root, true); err != nil {
+		return nil, err
 	}
-	assertionData, err := json.Marshal(assertion)
+	record := awconfig.EncryptionKeyRecord{
+		KeyID:          assertion.EncryptionKeyID,
+		PublicKey:      assertion.EncryptionPublicKey,
+		PrivateKeyPath: keyFilePath(assertion.EncryptionKeyID),
+		AssertionPath:  assertionFilePath(assertion.EncryptionKeyID),
+		CreatedAt:      assertion.CreatedAt,
+		NotBefore:      assertion.NotBefore,
+		ExpiresAt:      assertion.ExpiresAt,
+	}
+	if err := awid.SaveX25519PrivateKey(filepath.Join(root, record.PrivateKeyPath), priv); err != nil {
+		return nil, err
+	}
+	data, err := json.MarshalIndent(assertion, "", "  ")
 	if err != nil {
 		return nil, err
 	}
-	dir, err := keyDirectory(root, true)
-	if err != nil {
+	if err := awid.AtomicWriteFile(filepath.Join(root, record.AssertionPath), append(data, '\n')); err != nil {
 		return nil, err
 	}
-	if err := saveX25519KeyExclusive(filepath.Join(dir, record.PrivateKey), priv); err != nil {
-		return nil, err
-	}
-	if err := atomicfile.WriteExclusive(filepath.Join(dir, record.Assertion), append(assertionData, '\n'), 0o600); err != nil {
-		return nil, err
-	}
-	if err := atomicfile.Write(filepath.Join(root, KeyringFile), ringData, 0o600); err != nil {
+	state.ActiveKeyID = record.KeyID
+	state.UpsertRecord(record)
+	if err := awconfig.SaveEncryptionKeyStateTo(statePath, state); err != nil {
 		return nil, err
 	}
 	return assertion, nil
 }
 
-// LoadActiveEncryptionKey reads the key the home seals new messages for.
-func LoadActiveEncryptionKey(root string) (EncryptionKey, error) {
-	ring, err := loadKeyring(root)
+// rotationCreatedAt is aw's (cli/go/cmd/aw/id_encryption_key.go:615-643): a
+// rotation must be strictly newer, at whole-second resolution, than the key it
+// replaces, so it waits up to rotationClockBudget for the clock to pass the
+// predecessor's created_at.
+func rotationCreatedAt(ctx context.Context, root string, predecessor *awconfig.EncryptionKeyRecord, clock func() time.Time) (time.Time, error) {
+	predecessorCreatedAt := strings.TrimSpace(predecessor.CreatedAt)
+	if assertion, err := loadAssertion(root, predecessor); err == nil {
+		predecessorCreatedAt = strings.TrimSpace(assertion.CreatedAt)
+	}
+	after, err := time.Parse(time.RFC3339, predecessorCreatedAt)
 	if err != nil {
-		return EncryptionKey{}, err
+		return time.Time{}, fmt.Errorf("current E2E encryption key %s has no readable created_at (%q): %w", predecessor.KeyID, predecessorCreatedAt, err)
 	}
-	if ring.ActiveKeyID == "" {
-		return EncryptionKey{}, fmt.Errorf("the keyring of %s has no active key", filepath.ToSlash(root))
-	}
-	return loadKey(root, ring, ring.ActiveKeyID)
-}
-
-// LoadEncryptionKey reads the key with exactly keyID, active or archived, as
-// a wrap names it.
-func LoadEncryptionKey(root, keyID string) (EncryptionKey, error) {
-	ring, err := loadKeyring(root)
-	if err != nil {
-		return EncryptionKey{}, err
-	}
-	return loadKey(root, ring, keyID)
-}
-
-func loadKeyring(root string) (keyring, error) {
-	data, err := readRecord(filepath.Join(root, KeyringFile), maxKeyringBytes)
-	if err != nil {
-		return keyring{}, fmt.Errorf("read the keyring of %s: %w", filepath.ToSlash(root), err)
-	}
-	var ring keyring
-	if err := json.Unmarshal(data, &ring); err != nil {
-		return keyring{}, fmt.Errorf("read the keyring of %s: %w", filepath.ToSlash(root), err)
-	}
-	return ring, nil
-}
-
-func (ring keyring) record(keyID string) *keyringKey {
-	for i := range ring.Keys {
-		if ring.Keys[i].KeyID == keyID {
-			return &ring.Keys[i]
+	after = after.UTC().Truncate(time.Second)
+	deadline := time.NewTimer(rotationClockBudget)
+	defer deadline.Stop()
+	for {
+		now := clock().UTC()
+		if err := ctx.Err(); err != nil {
+			return time.Time{}, err
+		}
+		if now.Truncate(time.Second).After(after) {
+			return now, nil
+		}
+		select {
+		case <-ctx.Done():
+			return time.Time{}, ctx.Err()
+		case <-deadline.C:
+			return time.Time{}, fmt.Errorf("cannot rotate: the clock reads %s, not after the current E2E encryption key's created_at %s; a rotation must be strictly newer than the key it replaces", now.Format(time.RFC3339), after.Format(time.RFC3339))
+		case <-time.After(max(time.Until(now.Truncate(time.Second).Add(time.Second)), 0) + 10*time.Millisecond):
 		}
 	}
-	return nil
 }
 
-func loadKey(root string, ring keyring, keyID string) (EncryptionKey, error) {
-	record := ring.record(keyID)
+// LoadActiveEncryptionKey reads the key the home seals new messages for.
+func LoadActiveEncryptionKey(root string) (EncryptionKey, error) {
+	state, err := awconfig.LoadEncryptionKeyStateFrom(filepath.Join(root, KeyringFile))
+	if err != nil {
+		return EncryptionKey{}, err
+	}
+	record := state.ActiveRecord()
 	if record == nil {
-		return EncryptionKey{}, fmt.Errorf("the keyring of %s has no key %s", filepath.ToSlash(root), keyID)
+		return EncryptionKey{}, fmt.Errorf("the encryption state of %s has no active key", filepath.ToSlash(root))
 	}
-	base := keyFileBase(keyID)
-	if record.PrivateKey != base+privateKeySuffix || record.Assertion != base+assertionSuffix {
-		return EncryptionKey{}, fmt.Errorf("the keyring of %s names other files than key %s's own", filepath.ToSlash(root), keyID)
-	}
-	dir, err := keyDirectory(root, false)
+	return loadKey(root, record)
+}
+
+// LoadEncryptionKey reads the key with exactly keyID, active or archived, as a
+// wrap names it.
+func LoadEncryptionKey(root, keyID string) (EncryptionKey, error) {
+	state, err := awconfig.LoadEncryptionKeyStateFrom(filepath.Join(root, KeyringFile))
 	if err != nil {
 		return EncryptionKey{}, err
 	}
-	keyData, err := readRecord(filepath.Join(dir, record.PrivateKey), maxPrivateKeyBytes)
+	record := state.RecordForKeyID(keyID)
+	if record == nil {
+		return EncryptionKey{}, fmt.Errorf("the encryption state of %s has no key %s", filepath.ToSlash(root), keyID)
+	}
+	return loadKey(root, record)
+}
+
+// loadKey reads a record's key and assertion only from their own exact paths
+// inside the home's key directory, through the record reader, so a linked
+// file, a linked directory or a path outside the home is refused
+// (install 625e7bb4).
+func loadKey(root string, record *awconfig.EncryptionKeyRecord) (EncryptionKey, error) {
+	if record.PrivateKeyPath != keyFilePath(record.KeyID) || record.AssertionPath != assertionFilePath(record.KeyID) {
+		return EncryptionKey{}, fmt.Errorf("the encryption state of %s names other files than key %s's own", filepath.ToSlash(root), record.KeyID)
+	}
+	if _, err := keyDirectory(root, false); err != nil {
+		return EncryptionKey{}, err
+	}
+	data, err := readRecord(filepath.Join(root, record.PrivateKeyPath), maxPrivateKeyBytes)
 	if err != nil {
 		return EncryptionKey{}, err
 	}
-	priv, err := parseX25519Key(keyData)
+	priv, err := parseX25519Key(data)
 	if err != nil {
-		return EncryptionKey{}, fmt.Errorf("read the private key of %s: %w", keyID, err)
+		return EncryptionKey{}, fmt.Errorf("read the private key of %s: %w", record.KeyID, err)
 	}
-	data, err := readRecord(filepath.Join(dir, record.Assertion), maxAssertionBytes)
+	assertion, err := loadAssertion(root, record)
 	if err != nil {
 		return EncryptionKey{}, err
+	}
+	if assertion.EncryptionKeyID != record.KeyID {
+		return EncryptionKey{}, fmt.Errorf("the assertion filed for %s names key %s", record.KeyID, assertion.EncryptionKeyID)
+	}
+	return EncryptionKey{Assertion: assertion, Private: priv}, nil
+}
+
+func loadAssertion(root string, record *awconfig.EncryptionKeyRecord) (*awid.EncryptionKeyAssertion, error) {
+	if record.AssertionPath != assertionFilePath(record.KeyID) {
+		return nil, fmt.Errorf("the encryption state of %s names another assertion than key %s's own", filepath.ToSlash(root), record.KeyID)
+	}
+	data, err := readRecord(filepath.Join(root, record.AssertionPath), maxAssertionBytes)
+	if err != nil {
+		return nil, err
 	}
 	var assertion awid.EncryptionKeyAssertion
 	if err := json.Unmarshal(data, &assertion); err != nil {
-		return EncryptionKey{}, fmt.Errorf("read the assertion of key %s: %w", keyID, err)
+		return nil, fmt.Errorf("parse the assertion of key %s: %w", record.KeyID, err)
 	}
-	public := priv.PublicKey().Bytes()
-	if actual, err := awid.ComputeEncryptionKeyID(public); err != nil || actual != keyID {
-		return EncryptionKey{}, fmt.Errorf("the private key filed for %s is not that key", keyID)
-	}
-	if assertion.EncryptionKeyID != keyID || assertion.EncryptionPublicKey != base64.RawStdEncoding.EncodeToString(public) {
-		return EncryptionKey{}, fmt.Errorf("the assertion filed for %s is not for that key", keyID)
-	}
-	return EncryptionKey{Assertion: &assertion, Private: priv}, nil
+	return &assertion, nil
+}
+
+// keyFilePath and assertionFilePath are aw's paths for a key ID, relative to an
+// external identity home, as aw records them there.
+func keyFilePath(keyID string) string {
+	return strings.TrimPrefix(awconfig.WorktreeEncryptionPrivateKeyRelativePath(keyID), ".aw/")
+}
+
+func assertionFilePath(keyID string) string {
+	return strings.TrimPrefix(awconfig.WorktreeEncryptionAssertionRelativePath(keyID), ".aw/")
 }
 
 // keyDirectory is the home's own key directory: a real directory, never a
-// link, so no key is read from or written outside the home.
+// link, so no key is read from or written outside the home (install 625e7bb4).
 func keyDirectory(root string, create bool) (string, error) {
 	dir := filepath.Join(root, EncryptionKeysDir)
 	info, err := os.Lstat(dir)
@@ -248,10 +242,4 @@ func keyDirectory(root string, create bool) (string, error) {
 		return "", fmt.Errorf("%s is not a directory of this home", filepath.ToSlash(dir))
 	}
 	return dir, nil
-}
-
-// keyFileBase names a key's files after its ID, with only filename-safe
-// characters.
-func keyFileBase(keyID string) string {
-	return "sha256-" + keyIDUnsafe.ReplaceAllString(strings.TrimPrefix(keyID, "sha256:"), "_")
 }
