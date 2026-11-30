@@ -293,7 +293,7 @@ async def test_an_unpinned_bad_signature_signals_a_key_reread(registry, clock):
         503,
         "standing_unavailable",
     )
-    assert follower._key_refresh_requested
+    assert follower._refresh_requests > follower._refresh_served
 
 
 @pytest.mark.asyncio

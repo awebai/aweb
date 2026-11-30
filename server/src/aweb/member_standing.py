@@ -407,7 +407,10 @@ class FeedFollower:
         self._pinned = pinned_key is not None
         self._key_retry = key_retry
         self._key_read_at: float | None = None
-        self._key_refresh_requested = False
+        # Refresh requests, counted: a read serves only those made before
+        # it started, so a signal during a read stays pending.
+        self._refresh_requests = 0
+        self._refresh_served = 0
         self.registry_key: bytes | None = pinned_key
         self.view: FeedView | None = (
             FeedView(issuer=issuer, registry_key=pinned_key) if pinned_key else None
@@ -448,7 +451,7 @@ class FeedFollower:
     def request_key_refresh(self) -> None:
         """Ask the background loop to re-read an unpinned key; no I/O here."""
         if not self._pinned:
-            self._key_refresh_requested = True
+            self._refresh_requests += 1
 
     def anchor(self, statement: Statement) -> None:
         """Start a cold view at a verified, unexpired statement's cut."""
@@ -459,8 +462,9 @@ class FeedFollower:
         """Read and apply ranges from the applied position through the head."""
         # A requested refresh stays pending through the cooldown until the
         # bounded read actually runs.
-        if await self._discover_key(after_failure=self._key_refresh_requested):
-            self._key_refresh_requested = False
+        wanted = self._refresh_requests
+        if await self._discover_key(after_failure=wanted > self._refresh_served):
+            self._refresh_served = max(self._refresh_served, wanted)
         view = self.view
         if view is None:
             return
@@ -481,8 +485,11 @@ class FeedFollower:
                     isinstance(cause, StandingRefusal)
                     and cause.reason is StandingRefusalReason.BAD_SIGNATURE
                 ):
-                    if not await self._discover_key(after_failure=True):
-                        self._key_refresh_requested = True
+                    wanted = self._refresh_requests
+                    if await self._discover_key(after_failure=True):
+                        self._refresh_served = max(self._refresh_served, wanted)
+                    else:
+                        self._refresh_requests += 1
                     return
                 raise
             if isinstance(signed, dict) and signed.get("observed_at") is not None:
