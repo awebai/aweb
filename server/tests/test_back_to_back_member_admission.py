@@ -11,6 +11,8 @@ from awid.registry import CachedRegistryClient
 from awid_service.deps import get_domain_verifier
 from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import privacy_app as privacy_app
+from messaging_actor_support import carried_chain_header, stack_root_namespace
+from test_id_chain_request_auth import ROOT
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
@@ -29,11 +31,17 @@ async def test_back_to_back_admissions_are_visible_in_the_authenticated_roster(
     # A suppressed member retries after the actual Redis window; no absence is cached.
     env = privacy_app
     monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", "true")
+    chain_domain = await stack_root_namespace(env)
     async with registry_listener(env) as (writer, origin):
 
         async def namespace_authority(domain: str) -> DomainAuthority:
-            assert domain == "example.test"
-            return DomainAuthority(env.namespace_did, origin, "_awid.example.test")
+            # The team's namespace, and the root namespace that issues each
+            # member's carried creator chain.
+            assert domain in {"example.test", chain_domain}
+            controller = (
+                env.namespace_did if domain == "example.test" else ROOT["did_key"]
+            )
+            return DomainAuthority(controller, origin, "_awid." + domain)
 
         env.registry_app.dependency_overrides[get_domain_verifier] = lambda: (
             namespace_authority
@@ -54,6 +62,7 @@ async def test_back_to_back_admissions_are_visible_in_the_authenticated_roster(
                 redis_client=env.redis,
                 transport=httpx.ASGITransport(app=env.registry_app),
                 service_token=writer.service_token,
+                domain_verifier=namespace_authority,
             )
         ) as reader:
             env.app.state.awid_registry_client = reader
@@ -68,6 +77,7 @@ async def test_back_to_back_admissions_are_visible_in_the_authenticated_roster(
                 body = b"{}"
                 headers = {
                     **_signed_team_headers(signing_key, did_key, team_id, header, body),
+                    "X-AWID-ID-Chain": await carried_chain_header(env, did_key),
                     "Content-Type": "application/json",
                 }
                 response = await env.client.post(
