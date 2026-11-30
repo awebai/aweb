@@ -61,7 +61,7 @@ func executeWorkspaceStatus(ctx context.Context, home standinghome.Home, limit i
 	if limit <= 0 {
 		return workspaceStatusOutput{}, fmt.Errorf("--limit must be positive")
 	}
-	client, service, err := signedTeamClient(ctx, home, "")
+	client, service, err := signedTeamClient(ctx, home, "", nil)
 	if err != nil {
 		return workspaceStatusOutput{}, err
 	}
