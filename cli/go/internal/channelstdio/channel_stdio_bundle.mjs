@@ -11986,8 +11986,9 @@ async function main() {
 `, (error) => error ? reject(error) : resolve2());
     }),
     // The integration acks mail itself once it has handled the message
-    // (aweb mail ack), so refused or failed mail stays unread and comes back.
-    // Chat is marked read on presentation, as core does.
+    // (aweb mail ack), so refused or failed mail stays unread and can be
+    // recovered from the inbox. The delivery store keeps this channel from
+    // presenting it again. Chat is marked read on presentation, as core does.
     mailAcknowledgment: "manual",
     deliveryStorePath: init.delivery_store_path,
     undeliveredLogPath: init.undelivered_log_path,
