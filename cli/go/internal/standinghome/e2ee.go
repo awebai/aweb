@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -193,8 +194,15 @@ func loadKey(root string, record *awconfig.EncryptionKeyRecord) (EncryptionKey, 
 	if err != nil {
 		return EncryptionKey{}, err
 	}
-	if assertion.EncryptionKeyID != record.KeyID {
-		return EncryptionKey{}, fmt.Errorf("the assertion filed for %s names key %s", record.KeyID, assertion.EncryptionKeyID)
+	// The file must hold the key its ID names, and the assertion must publish
+	// that key, so a wrap's key ID selects the actual key
+	// (docs/e2e-messaging-contract.md:215-228, 256-260; install 58bc801b).
+	public := priv.PublicKey().Bytes()
+	if derived, err := awid.ComputeEncryptionKeyID(public); err != nil || derived != record.KeyID {
+		return EncryptionKey{}, fmt.Errorf("the private key filed for %s is not that key", record.KeyID)
+	}
+	if assertion.EncryptionKeyID != record.KeyID || assertion.EncryptionPublicKey != base64.RawStdEncoding.EncodeToString(public) {
+		return EncryptionKey{}, fmt.Errorf("the assertion filed for %s is not for that key", record.KeyID)
 	}
 	return EncryptionKey{Assertion: assertion, Private: priv}, nil
 }

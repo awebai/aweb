@@ -283,3 +283,28 @@ func TestEncryptionKeysRefuseLinks(t *testing.T) {
 		t.Fatalf("wrote %d files outside the home", len(entries))
 	}
 }
+
+// The file filed under a key ID must hold that key, and its assertion must
+// publish that key's public half: another valid key in its place is refused,
+// beside the valid pair.
+func TestLoadEncryptionKeyRefusesAMisfiledKey(t *testing.T) {
+	root, signing, bound := makeSigningHome(t)
+	addKey(t, root, signing, bound, keyTime)
+	if _, err := LoadActiveEncryptionKey(root); err != nil {
+		t.Fatalf("the valid pair: %v", err)
+	}
+	state, err := awconfig.LoadEncryptionKeyStateFrom(filepath.Join(root, KeyringFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := awid.GenerateX25519Keypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := awid.SaveX25519PrivateKey(filepath.Join(root, state.ActiveRecord().PrivateKeyPath), other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadActiveEncryptionKey(root); err == nil {
+		t.Fatal("read another key filed under the active key's ID")
+	}
+}
