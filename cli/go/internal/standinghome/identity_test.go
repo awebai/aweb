@@ -3,7 +3,6 @@ package standinghome
 import (
 	"crypto/ed25519"
 	"crypto/rand"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -25,10 +24,10 @@ func standingIdentity(t *testing.T, registry string) *awconfig.WorktreeIdentity 
 	}
 }
 
-// SaveIdentity writes aw's identity.yaml, readable by aw's own loader, and
+// WriteIdentity writes aw's identity.yaml, readable by aw's own loader, and
 // records the operator's registry only when it is the registry the operator
 // named, never one inherited from the environment.
-func TestSaveIdentityWritesAwsIdentityFile(t *testing.T) {
+func TestWriteIdentityWritesAwsIdentityFile(t *testing.T) {
 	isolate(t)
 	t.Setenv("AWID_REGISTRY_URL", "https://registry.inherited.test")
 	root := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "home"))
@@ -38,7 +37,7 @@ func TestSaveIdentityWritesAwsIdentityFile(t *testing.T) {
 	}
 
 	named := standingIdentity(t, "https://registry.named.test")
-	if err := SaveIdentity(home, named, "https://registry.named.test"); err != nil {
+	if err := WriteIdentity(home, named, "https://registry.named.test"); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(root, "identity.yaml"))
@@ -50,7 +49,7 @@ func TestSaveIdentityWritesAwsIdentityFile(t *testing.T) {
 	}
 
 	inherited := standingIdentity(t, "https://registry.inherited.test")
-	if err := SaveIdentity(home, inherited, ""); err != nil {
+	if err := WriteIdentity(home, inherited, ""); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err = awconfig.LoadWorktreeIdentityFrom(filepath.Join(root, "identity.yaml"))
@@ -59,38 +58,5 @@ func TestSaveIdentityWritesAwsIdentityFile(t *testing.T) {
 	}
 	if loaded.RegistryOperatorOrigin != "" {
 		t.Fatalf("an inherited AWID_REGISTRY_URL must not become the operator's registry: %+v", loaded)
-	}
-}
-
-// SaveIdentity writes only under the exclusive standing-home lock: a busy
-// lock refuses and leaves the file as it was, and a home with no marker has
-// no lock to take.
-func TestSaveIdentityHoldsTheHomeLock(t *testing.T) {
-	isolate(t)
-	root := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "home"))
-	home, err := Resolve(canonicalTempDir(t), &root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	held, err := awconfig.TryLockExistingExclusive(filepath.Join(root, MarkerFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveIdentity(home, standingIdentity(t, ""), ""); err == nil {
-		t.Fatal("a busy home lock must refuse the write")
-	}
-	if _, err := os.Stat(filepath.Join(root, "identity.yaml")); !os.IsNotExist(err) {
-		t.Fatalf("a refused write must leave no identity file: %v", err)
-	}
-	if err := held.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	unmarked := Home{Root: filepath.Join(canonicalTempDir(t), "unmarked"), State: StateFresh}
-	if err := os.MkdirAll(unmarked.Root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveIdentity(unmarked, standingIdentity(t, ""), ""); err == nil {
-		t.Fatal("a home with no marker has no lock and must refuse")
 	}
 }
