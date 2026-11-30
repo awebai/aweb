@@ -31,6 +31,7 @@ from aweb.reservation_release import (
 from aweb.team_auth_deps import (
     TeamIdentity,
     get_team_identity,
+    recheck_request_standing,
     team_identity_with_grant_scope,
 )
 
@@ -271,6 +272,9 @@ async def acquire_reservation(
                 expires_at,
                 json.dumps(metadata),
             )
+        # After every wait (the row lock, or the unique index on insert) and
+        # before commit, standing must still hold; a refusal rolls back.
+        await recheck_request_standing(request, tx, agent_id=UUID(identity.agent_id))
 
     await fire_mutation_hook(
         request,

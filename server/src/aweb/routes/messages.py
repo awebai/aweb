@@ -7,7 +7,12 @@ from aweb.messaging.kinds import ContentMode
 from aweb.messaging.mail_models import SendMessageRequest as SendMessageRequest
 from aweb.client_address import request_client_address
 from aweb.agent_wake import agent_wake_publisher
-from aweb.messaging.mail_attribution import incoming_mail_sql, readable_mail_sql
+from aweb.messaging.mail_attribution import (
+    exact_incoming_mail_sql,
+    historical_recipients_sql,
+    incoming_mail_sql,
+    readable_mail_sql,
+)
 
 from aweb.identity_auth_deps import participant_dids
 from aweb.attachment_service import (
@@ -468,7 +473,10 @@ async def get_inbox(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    where_clause = f"WHERE {incoming_mail_sql('$1')}"
+    # Each read below selects by one anchor (a message ID or one recipient
+    # source); the exact predicate decides its rows without the combined
+    # scope, which would replace that anchored read with a scope bitmap.
+    where_clause = exact_incoming_mail_sql("$1")
     params: list = [inbox_dids]
     if exact_message_id is not None:
         params.append(exact_message_id)
@@ -492,6 +500,34 @@ async def get_inbox(
             where_clause += f" AND (m.created_at, m.message_id) < (${len(params) - 1}, ${len(params)})"
 
     query_limit = 1 if exact_message_id is not None else page_limit + 1
+    if exact_message_id is not None:
+        # One message: read it by primary key under the exact predicate.
+        messages_source = (
+            f"(SELECT m.* FROM {{{{tables.messages}}}} m WHERE {where_clause}) m"
+        )
+    else:
+        messages_source = f"""(
+            -- Each of the reader's own DIDs reads its idx_messages_recipient
+            -- range newest first, at most one page.
+            SELECT own_mail.* FROM unnest($1::text[]) AS reader(to_did)
+            CROSS JOIN LATERAL (
+                SELECT m.* FROM {{{{tables.messages}}}} m
+                WHERE m.to_did = reader.to_did AND {where_clause}
+                ORDER BY m.created_at DESC, m.message_id DESC
+                LIMIT ${len(params) + 1}
+            ) own_mail
+            UNION ALL
+            -- Each thread-local recipient reads only its recorded thread, by
+            -- idx_messages_conversation, newest first, at most one page.
+            SELECT thread_mail.* FROM ({historical_recipients_sql("$1")}) AS reader
+            CROSS JOIN LATERAL (
+                SELECT m.* FROM {{{{tables.messages}}}} m
+                WHERE m.conversation_id = reader.conversation_id
+                  AND m.to_did = reader.to_did AND {where_clause}
+                ORDER BY m.created_at DESC, m.message_id DESC
+                LIMIT ${len(params) + 1}
+            ) thread_mail
+        ) m"""
     rows = await aweb_db.fetch_all(
         f"""
         SELECT m.team_id, m.message_id, m.from_agent_id, m.from_alias, m.from_address, m.to_alias,
@@ -506,9 +542,8 @@ async def get_inbox(
                sender.certificate_id AS sender_certificate_id,
                sender.accepted_team_did_key AS sender_accepted_team_did_key,
                {current_team_key_sql("sender")} AS sender_current_team_did_key
-        FROM {{{{tables.messages}}}} m
+        FROM {messages_source}
         LEFT JOIN {{{{tables.agents}}}} sender ON sender.agent_id = m.from_agent_id
-        {where_clause}
         ORDER BY m.created_at DESC, m.message_id DESC
         LIMIT ${len(params) + 1}
         """,
@@ -636,7 +671,7 @@ async def ack_message(
         existing = await aweb_db.fetch_one(
             f"""
             SELECT message_id, read_at, from_alias, subject FROM {{{{tables.messages}}}} m
-            WHERE m.message_id = $1 AND {incoming_mail_sql("$2")}
+            WHERE m.message_id = $1 AND {exact_incoming_mail_sql("$2")}
             """,
             msg_uuid,
             inbox_dids,

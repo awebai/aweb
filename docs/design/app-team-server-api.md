@@ -1,56 +1,9 @@
 # App → team-server API: discovery, app read credentials, grant status, hook resolution
 
-Status: **design of aweb-acgh.7 (D1 task G1), with what main implements**,
-accepted under Juan's delegation (decisions 3, 9 and 10). Anything unmarked is
-on main. Text that is not carries a bold lead-in: **Open (task)** for decided
-work not on main, **In flight (task)** for work partly on main, and **After
-the first release (task)** for decided work deliberately parked. The
-task-level status is in the [build plan](app-team-server-api-build-plan.md).
-
-This is the one generic contract by which an installed naapp reads from its
-team's aweb coordination server. Three consumers share it:
-
-- the B1 `GrantSource` (aweb-acgh.3), for which this is the remote source;
-- aw-hooks target resolution (aweb-acgh.1, `docs/design/audit-substrate.md`
-  §A4);
-- pages / D1 (aweb-acgg), whose `docs/design/agent-pages.md` "Installation
-  authority and scope" lists its requirements.
-
-It is generic: no app names, no catalog semantics and no naapp-specific core
-code. Where a hosted operator must act, this design states it as a generic
-requirement on a custodial deployment.
-
-## Summary for Juan
-
-1. **Discovery is a signed artifact on the identity path.** No team record,
-   certificate or DNS statement binds a team to its coordination server (§1).
-   An `aweb.team-server/1` record does: the team controller signs it with the
-   team key, AWID stores it with its signature and serves it anonymously, and
-   the naapp verifies the signature itself against the current AWID team key.
-   Juan approved this identity-path change (decision 3).
-2. **A custodial deployment publishes for the teams it controls.** Where a
-   deployment holds a team's controller key (Fully Hosted), that deployment
-   signs and publishes the team's record, at team creation and on any move or
-   key rotation. This is a generic requirement on a custodial deployment, and
-   it is the same act a BYOT controller performs with `aw`. Until a team has a
-   record, it does not resolve and naapps fail closed. No default origin
-   exists anywhere.
-3. **App credentials share one verifier.** The server verifies every app
-   credential with one verifier and a fixed purpose table: `app-event`
-   (released bytes), `app-grant-read`, `hook-resolve` and `app-request`. A
-   purpose is accepted only from a key that the manifest bytes declare for
-   it, and the server takes those bytes only from the app's declared origin;
-   `event_emitters` keys stay `app-event` only.
-4. **Grant status** is `GET /v1/apps/self/grant`: the calling app's own grant
-   in the credential's team, with its `installation_id`, `generation` and
-   state, `as_of` and `max_age_seconds ≤ 60`. Clients fail closed on expiry
-   plus refresh failure. A digest change revokes the old digest's keys and
-   grant at once. An uninstalled app still reads its grant and sees
-   `uninstalled`.
-5. **Hook resolution** is two reads keyed by
-   `(team, catalog id, catalog version, hook)`. Each is authorized by the
-   caller's own complementary binding, exactly as the hooks seat requires.
-   The binding rows belong to the hooks lane and F6; this API reads them.
+An installed app discovers the team's coordination server from a
+team-controller-signed record. From that server it reads its own grant and
+resolves hook bindings. The server authenticates each request for its exact
+purpose using a key declared in the installed manifest.
 
 ## Applicable model
 
@@ -59,8 +12,7 @@ requirement on a custodial deployment.
   Hosted it is the hosted deployment. Members hold their identity keys.
 - **Authority over the team**, its key, certificates and revocation, is the
   controller's, published at AWID (`docs/awid-sot.md`, "Teams" and
-  "Certificates"; accepted decision
-  `aweb/aweb-protocol-expert/decisions/team-certificates-are-controller-only.md@b423415a92bf`).
+  "Certificates").
 - **Authority over an installation**, meaning its digest, scopes, keys and
   state, is the team server's installation row (`team_app_installs`, with the
   identity columns of
@@ -113,7 +65,7 @@ record = {
   address only when it is loopback (`canonical_team_server_url` in
   `awid/src/awid/team_server_record.py`). The request audience is its origin
   (scheme://host[:port]). Signed request targets include the prefix
-  (`aweb/aweb-protocol-expert/decisions/signed-request-target-is-the-external-path.md@b423415a92bf`).
+  under the [request signature rules](../app-events.md).
 - The signature has one accepted encoding: 86 characters of standard base64
   whose last character is `A`, `Q`, `g` or `w`.
 - The domain-separation prefix keeps these bytes from being confused with a
@@ -135,18 +87,19 @@ record = {
 - **Rotation.** Rotating the team key invalidates the old record, so the
   rotation carries the record re-signed with the new key in
   `resigned_records.team_server`, and AWID replaces it in the rotation's own
-  transaction (decision 26; `docs/principal-attestation.md` §5, "Atomic
-  path"; `awid/src/awid_service/attestation_rotation.py`). Verifiers never
+  transaction under the
+  [team-key rotation contract](../principal-attestation.md#5-team-key-rotation). Verifiers never
   see the new key next to an old-key record. `aw id team rotate-key` always
   takes this path (`cli/go/cmd/aw/id_team_rotate_key.go`), and a custodial
-  deployment must too (HO2). A rotation sent without `resigned_records`
+  deployment takes the same path. A rotation sent without `resigned_records`
   leaves the stored record on the old key; naapps then fail closed with
   `team_server_key_mismatch` until the controller re-publishes it.
 - **Privacy.** The anonymous `GET` reveals a private team's server URL to
   anyone who knows the team id. Certificate status reveals only the team key.
   `GET` answers an identical `404` for an unknown team and for a team with no
-  record, as certificate status does for unknown records. The disclosure is
-  accepted (decision 9).
+  record, as certificate status does for unknown records. Anonymous read is
+  necessary for discovery before authentication. A server URL is public
+  routing information; requests still need their own credentials.
 - **CLI.** `aw id team set-server --url <server_url>` signs locally with the
   team key under the existing controller custody, BYOT or local, and
   publishes. `aw id team show-server` reads and verifies. Both are generic
@@ -155,8 +108,8 @@ record = {
   publishes the record itself, with the same bytes and route, when it creates
   the team, and again whenever it moves the team or rotates its key.
   Publication may be a step in team creation. It never substitutes a default
-  for a missing record. The deployment backfills its existing teams before any
-  naapp depends on discovery, with no interim pin (decision 3).
+  for a missing record. A custodial team must publish its record before
+  an app can discover it.
 
 ### Trust chain the naapp checks
 
@@ -199,26 +152,12 @@ The record's freshness rests on the selected registry, exactly as the team
 key's does: this adds no new trust, only a signed statement under the trust
 already placed in that registry.
 
-The naapp also learns the app-side half of D1's rule here. It never accepts a
-grant answer from any origin other than the one verified in step 3.
+The naapp also learns where to get the grant. It accepts a grant answer from the origin verified in step 3.
 
-### Rejected alternatives
-
-- **The server serves a team-key-signed record itself, with no AWID change.**
-  Rejected. Nothing supersedes it: a server the team has left keeps a valid
-  statement until the team key rotates. Adding expiry instead forces
-  offline BYOT controllers to keep re-signing.
-- **Reuse `default_delivery_origin`.** Rejected. It is per namespace, defined
-  as messaging-only, and its signature is not retained. Redefining it would
-  change a shipped contract.
-- **A member-asserted server, for example from install or certificate
-  presentation.** Rejected. A member is not the controller. One member could
-  point an app at a server that grants whatever it likes.
-- **An implicit hosted default.** Rejected by the task.
-- **An operator-declared pin per namespace in the naapp's configuration.**
-  Rejected. The naapp operator would assert authority over teams it cannot
-  prove it controls, and a pin outlives a team that moves. With custodial
-  deployments publishing records, nothing needs it.
+The registry's current record supersedes earlier locations. A record served
+by the coordination server itself could remain valid after a team moves, and
+a member, install operator or app operator cannot authorize the team's
+location.
 
 ## 2. App read credentials (purpose split)
 
@@ -239,7 +178,7 @@ One server verifier, `verify_app_credential(request, db, purpose)`
 
 | Purpose | `Authorization` prefix | `auth` | Key source |
 | --- | --- | --- | --- |
-| `app-event` | `AWEB-App DIDKey ` | `app-event` | a `team_app_emit_keys` row (acgh.8), or a `team_app_keys` row whose `purposes` contains `app-event` |
+| `app-event` | `AWEB-App DIDKey ` | `app-event` | a `team_app_emit_keys` row, or a `team_app_keys` row whose `purposes` contains `app-event` |
 | `app-grant-read` | `AWEB-App-Grant-Read DIDKey ` | `app-grant-read` | `team_app_keys` row whose `purposes` contains it |
 | `hook-resolve` | `AWEB-App-Hook-Resolve DIDKey ` | `hook-resolve` | `team_app_keys` row whose `purposes` contains it |
 | `app-request` | `AWEB-App-Request DIDKey ` | `app-request` | `team_app_keys` row whose `purposes` contains it, plus the installation binding below |
@@ -254,8 +193,7 @@ One server verifier, `verify_app_credential(request, db, purpose)`
 - **One signature encoding for the newer purposes.** `app-grant-read`,
   `hook-resolve` and `app-request` accept only the strict encoding: 86
   characters of standard base64 whose last character is `A`, `Q`, `g` or
-  `w`, so each signature has exactly one accepted form (Athena's ruling,
-  recorded on aweb-acgh.17.5). `app-event` keeps the lenient decoder its
+  `w`, so each signature has exactly one accepted form. `app-event` keeps the lenient decoder its
   released signers use.
 - **Purpose binding is exact both ways.** The prefix selects the purpose, the
   signed `auth` must equal it, and the key must be registered for it. An
@@ -265,18 +203,13 @@ One server verifier, `verify_app_credential(request, db, purpose)`
 - **The emit key stays emit-only by construction.** `event_emitters` rows live
   in their own table, and only the `app-event` purpose reads that table. A
   v2 `app_keys` entry may name the same physical `did_key` for several
-  purposes, `app-event` among them (D1, "App keys are a generic,
-  purpose-split set"), so a v2 app emits with an `app_keys` key. Each purpose
+  purposes, `app-event` among them, so a v2 app emits with an `app_keys` key. Each purpose
   is still verified separately.
 - **Reads do not bind installation id or generation.** The grant read is how
   the app *learns* them. `app-request` binds them: its signed payload also
   carries `installation_id` and `installation_generation`, which must equal
   those of an active, origin-verified installation, or the request is
   refused with `403 scope_denied` (`docs/app-task-requests.md`).
-- **`app-usage`.** The app builds `app-usage` credentials
-  (`naapp-lib/src/aweb_naapp/runtime/usage.py`, `docs/app-usage.md` §4).
-  **After the first release (aweb-acgh.18.19):** the server's usage
-  reporting and its `app-usage` verifier (decision 88).
 - **Errors.** `401` for a malformed, mismatched or unsigned credential. `403
   app_key_not_registered` when no key is active for that purpose under the
   current installed digest; `app-event` keeps its released detail, `App emit
@@ -304,15 +237,12 @@ of its own. Every registration is a row of the installing team
   from the declared HTTPS origin through shared egress, requires them to hash
   to `digest`, and stores them on the installation (`manifest_bytes`,
   migration 035). Installer-uploaded bytes and separately supplied keys are
-  not installation authority (`docs/app-registry.md`, "Install, update and
-  management reads"). Naapps keep no backward compatibility for released
-  `aw` clients (decision 44), so no install path accepts bytes or keys from
-  the client.
+  not installation authority (`docs/app-registry.md`, "Install, update and management reads").
 - **The server reads the bytes** with the one manifest reader,
-  `aweb_naapp.manifest.load_manifest` (decision 56): the bytes must parse
+  `aweb_naapp.manifest.load_manifest`: the bytes must parse
   strictly, and their `app.id` must equal the request's
   (`422 manifest_app_mismatch` otherwise). It reads
-  `app_keys: [{kid, did_key, purposes}]` (v2, frozen by C3), or a v1
+  `app_keys: [{kid, did_key, purposes}]` (v2), or a v1
   manifest's `event_emitters` as `app-event` keys.
 - **Rows are the installing team's.**
   `team_app_keys (team_id, app_id, origin, digest, key_id, did_key, purposes
@@ -322,12 +252,9 @@ of its own. Every registration is a row of the installing team
   versions (`docs/app-registry.md`). The operator command
   `aweb reseed-app-registrations` recreates these rows from the bytes as
   well, and reports teams left unchanged by a `key_conflict`.
-  **Open (aweb-acgh.17.19):** serializing concurrent registrations of one key
-  id with different `did_key`s. Two such registrations racing can both pass
-  the identity check; authentication then refuses the key, so the outcome is
-  an unusable registration, not a usable conflicting key.
+  Conflicting concurrent key registrations cannot provide a usable key.
 - **Labels.** A purpose label is a lower-case token. An unrecognized label is
-  stored and grants nothing, which is D1's rule.
+  stored and grants no authority.
 - **What this does not prove.** Matching a digest does not prove that the
   origin serves those bytes; the server's own fetch from the origin does. An
   installation whose bytes the server has not fetched from the origin stays
@@ -345,23 +272,6 @@ of its own. Every registration is a row of the installing team
 - **v1 has no read purposes.** v1 manifests declare no `app_keys` (strict v1
   rejects unknown fields, `docs/app-manifest.md`, "Top-level structure"), so
   read purposes exist only for v2 installs.
-
-### Per-team key revocation
-
-**Open (aweb-acgh.17.6):** a team's install authority, meaning F6's admin
-policy, may revoke one key for its own team at once, without waiting for a
-new digest: `POST /v1/apps/{app_id}/keys/{kid}/revoke`, with ordinary team
-auth. It sets the team row's `revoked_at`, which is one-way. **Open
-(aweb-acgh.17.7):** the revoke also enqueues the post-mutation-hook event
-`app_key.revoked` (payload `app_id`, `kid`, `purposes`; the envelope carries
-`team_id` and the actor) in the same transaction, because which events a
-target accepts is audit-relevant (audit-substrate §A6). The hooks catalog is
-a strict allowlist, so this depends on `app_key.revoked` staying in
-audit-substrate §A10's v1 mutation types and in the hook-catalog and
-post-mutation-hook-sites vectors (§A10 and §A11). Key rows are the team's
-own, so one team can never disable an app for another. Revocation for every
-team is the app's own act: it publishes new bytes, and each team installs the
-new digest.
 
 ## 3. Grant status
 
@@ -397,7 +307,7 @@ parameter, so an app can read only its own grant
   installation row carries both (migration 035). A reinstall creates a new
   `installation_id`. `generation` strictly increases per `(team, app)` across
   installation ids, allocated from a counter row that is never deleted, so it
-  survives a full uninstall and is never reset (decision 51). Consumers order
+  survives a full uninstall and is never reset. Consumers order
   installations by generation.
 - **`state`** is one of `pending_origin_verification`, `active` and
   `uninstalled`. Every state other than `active` grants no normal use.
@@ -433,22 +343,19 @@ parameter, so an app can read only its own grant
 ### Revocation bound
 
 A change on the server reaches every naapp within `max_age_seconds` plus the
-time for one refresh (decision 37):
+time for one refresh.
 
 - **Digest change (reinstall with new bytes).** Immediate on the server: keys
   are digest-scoped, so the old digest's read keys stop verifying, and the
   grant answer shows the new digest and scopes.
 - **Uninstall, reinstall and generation change.** The answer flips state, or
   its `installation_id` and `generation`, on the next read. A short cache is
-  not an admission fence, so F6's fence remains the guarantee against
-  admitting work under an obsolete generation. This API gives the
-  bounded-staleness half.
-- **Per-team key revocation.** **Open (aweb-acgh.17.6):** a revoked key stops
-  verifying on the next credential check (§2).
+  not an admission fence. The installation fence prevents admission under an
+  obsolete generation.
 
 ## 4. Hook resolution
 
-Shaped with the aw-hooks seat (audit-substrate §A4). Both reads use the
+Both reads use the
 `hook-resolve` credential (`server/src/aweb/routes/app_hooks.py`):
 
 ```http
@@ -485,11 +392,8 @@ GET /v1/apps/self/hooks/{catalog_id}/{catalog_version}/{hook}/productions
   empty list only when the caller holds the complementary binding. That
   binding cannot exist for an unknown hook, so in practice the answer is
   `403`.
-- **Client-class hooks.** **Open (aweb-acgh.17.18):** a member authenticated
-  by ordinary team-auth v2 may list registrations for client-class hooks
-  only, through the same path with the member envelope. This is how `aw`
-  finds `post-command-hook` targets. Every resolution route refuses a member
-  envelope with the same `401` as any credential that is not `hook-resolve`.
+- **Member requests.** Resolution routes require the app's `hook-resolve`
+  credential. A member envelope receives `401`.
 - **The core producer's keys.** `GET /v1/hooks/producer-keys`, anonymous on
   the discovered server URL, returns `{keys: [{kid, did_key, valid_from,
   valid_until|null}], as_of, max_age_seconds}`, retired keys included. These
@@ -499,12 +403,8 @@ GET /v1/apps/self/hooks/{catalog_id}/{catalog_version}/{hook}/productions
   origin from an event or a request. When the team's `aweb.team-server/1`
   record changes, the consumer re-resolves; events received before the change
   keep verifying from the key evidence recorded at their ingest.
-  **After the first release (aweb-acgh.16.32):** [terminal
-  delivery](../hook-terminal-delivery.md) additionally requires a
-  delivery-carried exact-event/old-target capsule; this key listing alone
-  never authorizes an ended binding. Historical event and capsule windows
-  differ from the current retry signer’s validity. No own-bindings or
-  installation-read authority is restored after uninstall.
+  The key listing establishes signer identity. A key on the list grants no
+  authority to deliver to an ended binding.
 - **Client.** The client keeps a cache of at most 60 s and fails closed on
   expiry plus refresh failure, as grant status does.
 - **Dependency.** Bindings are child rows of the installation (the hooks
@@ -516,7 +416,7 @@ GET /v1/apps/self/hooks/{catalog_id}/{catalog_version}/{hook}/productions
 Placed under the `runtime` extra, which depends on `awid-service` and `httpx`
 (`naapp-lib/pyproject.toml`). The runtime builds one `TeamServerDirectory`
 and one `HookResolver` and shares them (`NaappRuntime.team_server_directory`,
-`NaappRuntime.hook_resolver`; decision 69):
+`NaappRuntime.hook_resolver`):
 
 - `TeamServerDirectory` (`runtime/team_server.py`):
   `resolve(team_id, certificate_id=None) -> TeamServer(team_id, server_url, audience, team_did_key, expires_at)`,
@@ -545,8 +445,7 @@ and one `HookResolver` and shares them (`NaappRuntime.team_server_directory`,
   - **Released value form**: the per-app `*_APP_EMIT_KEY_SEED_HEX` setting
     stays accepted for the `app-event` key only, read by the same loader,
     until it is measured that no deployment uses it, and is never extended to
-    new purposes (decision 10). It is deploy configuration, so decision 44
-    leaves it in place.
+    new purposes.
 - `TeamGrantSource` (`runtime/team_grants.py`): the remote implementation of
   B1's `GrantSource` (`aweb_naapp.runtime.authorization`), using
   `async grant_for(team_id, certificate_id=None) -> Grant | None`:
@@ -565,56 +464,24 @@ and one `HookResolver` and shares them (`NaappRuntime.team_server_directory`,
   `status_for(team_id, certificate_id=None)` shares that read and cache and
   returns a typed `GrantStatus` with every answer field, inactive and unknown
   states preserved; an unknown state disables use. A `None` from a missing
-  key is never proof of uninstall (decision 48b). The source itself checks
+  key is never proof of uninstall. The source itself checks
   the answer's `app_id`, `origin` and `digest` against the app's own identity
   before returning a grant.
 - `HookResolver` (`runtime/hook_resolver.py`): `registrations(team_id,
   catalog, version, hook)`, `productions(…)`, `own_bindings(…)` and
   `core_producer_keys(team_id)`, with the §4 semantics.
 
-## 6. Build split
+## Request size
 
-The [build plan](app-team-server-api-build-plan.md) carries each task's
-board id and status.
+The server bounds buffered request bodies with
+`AWEB_MAX_REQUEST_BODY_BYTES`, which defaults to 16 MiB. It returns `413`
+as soon as the announced or received size exceeds that cap. Routes with
+tighter limits enforce those limits as well.
 
-| Step | Contents | Status |
-| --- | --- | --- |
-| G1-a | AWID `aweb.team-server/1`: migration, PUT/GET routes, `aw id team set-server/show-server`, conformance vector `docs/vectors/team-server-record-v1.json` | on main (decision 3) |
-| G1-a′ | Custodial deployment publishes and backfills records for the teams whose controller key it holds | hosted operator's build (aweb-acgg.31) |
-| G1-b | Server: generalized purpose verifier (app-event unchanged and vector-checked), `team_app_keys`, keys from origin-fetched bytes, `GET /v1/apps/self/grant`, vector `test-vectors/app-read-credential-v1.json` | on main, except per-team key revocation: **Open (aweb-acgh.17.6, aweb-acgh.17.7)** |
-| G1-c | `aweb_naapp.runtime`: directory, signer, `TeamGrantSource` | on main |
-| G1-d | Hook resolution endpoints including own bindings, producer keys, `HookResolver` | on main, except the member path: **Open (aweb-acgh.17.18)** |
-| G1-e | Real-stack acceptance | **Open (aweb-acgh.17.13, aweb-acgh.17.14)** |
+## Conformance
 
-Each step is TDD with tests in both directions. Server tests run on real
-Postgres through the existing pgdbm fixtures (`server/tests/conftest.py`).
-AWID tests run against a real AWID service. Signatures come from the
-conformance vectors, not mocks. The real-stack check extends the existing
-Docker e2e harness, with AWID, aweb and one fixture naapp.
-
-## Decided questions
-
-1. **The `aweb.team-server/1` identity-path change** (§1): an AWID schema and
-   route, signed by the team key. Approved (decision 3). It is the only option
-   where the controller authorizes the binding and a newer record supersedes
-   an older one.
-2. **Existing teams of custodial deployments.** Teams created before the
-   record existed need a one-time publication by the deployment that holds
-   their controller key; until it runs, they fail closed at naapps. The
-   custodial deployment backfills records for its existing teams before any
-   naapp depends on discovery, with no interim pin (decision 3).
-3. **Ownership of installation identity.** F6 owns `installation_id`,
-   generation, state and uninstall (migration 035); this API reads
-   them.
-4. **Disclosure of a private team's server URL** (§1, Privacy). Anyone who
-   knows a private team's id can read its coordination server URL;
-   certificate status discloses only the team key. Accepted (decision 9): a
-   server URL is not a credential, every request to it is still
-   authenticated, and an authenticated read would leave a naapp unable to
-   discover a team before it can authenticate to it.
-5. **One rule for loading app keys** (§5): one loader for every app key and
-   purpose, reading key files named by kid; the released seed-value setting
-   stays accepted for the `app-event` key only until it is measured that no
-   deployment uses it, and is never extended to new purposes (decision 10).
-   If a platform that can only supply environment values appears, extending
-   the value form would be Juan's decision.
+The [team-server record vector](../vectors/team-server-record-v1.json)
+covers the record checked by the Go and Python clients. The
+[app read credential vector](../../test-vectors/app-read-credential-v1.json)
+covers the grant and hook-resolution signatures, including cross-purpose
+refusals and noncanonical signature encodings.

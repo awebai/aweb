@@ -1,0 +1,843 @@
+"""Ordinary member admission by standing, through the real routes (aeal.5.4).
+
+With AWEB_MEMBER_STANDING on, an ordinary team-certificate request is
+admitted by its v2 standing statement against the process's applied feed and
+the member's live-connect row (docs/team-auth-envelope-v2.md, "Ordinary member
+standing"). The old per-request certificate standing check does not run: a
+registry revocation the feed has not delivered does not refuse, and the
+applied deny does.
+"""
+
+from datetime import datetime, timedelta, timezone
+
+from uuid import uuid4
+
+import pytest
+from test_dashboard_privacy import TEAM, privacy_app, registered_privacy_app  # noqa: F401
+from test_member_standing import Registry
+from test_request_auth_v2_http import v2_headers
+
+from aweb.member_standing import FeedFollower
+from aweb.standing_admission import StandingFeeds
+
+__all__ = ["privacy_app", "registered_privacy_app"]
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+async def _standing_setup(env, monkeypatch):
+    monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
+    actor = env.actors["alice"]
+    row = await env.db.fetch_one(
+        "SELECT certificate_id, standing_certificate_sha256, standing_issuer FROM {{tables.agents}} "
+        "WHERE team_id=$1 AND did_key=$2 AND deleted_at IS NULL",
+        TEAM,
+        actor.did,
+    )
+    assert row["standing_issuer"], "the fixture's live connect binds the row"
+    registry = Registry(issuer=row["standing_issuer"])
+    feeds = StandingFeeds(clock=_now)
+    follower = FeedFollower(
+        issuer=registry.issuer, http=None, clock=_now, pinned_key=registry.verify_key
+    )
+    observed = _now().replace(microsecond=0)
+    follower.view.apply(registry.range(0, observed=observed), now=_now())
+    feeds.add(follower)
+    env.app.state.standing_feeds = feeds
+    handle = registry.new_handle()
+    statement = registry.statement(
+        cut=0,
+        handle=handle,
+        observed=observed,
+        member_did_key=actor.did,
+        fingerprint=row["standing_certificate_sha256"],
+    )
+    env.standing_certificate_id = row["certificate_id"]
+    return registry, follower, handle, statement
+
+
+async def _revoke_current_certificate(env, alias="alice"):
+    from aweb.application_state import application_registry_client
+
+    certificate_id = await env.db.fetch_val(
+        "SELECT certificate_id FROM {{tables.agents}} WHERE team_id=$1 AND did_key=$2 "
+        "AND deleted_at IS NULL",
+        TEAM,
+        env.actors[alias].did,
+    )
+    name, domain = TEAM.split(":", 1)
+    await application_registry_client(env.app.state).revoke_team_certificate(
+        domain,
+        name,
+        team_controller_signing_key=env.team_sk,
+        certificate_id=certificate_id,
+    )
+
+
+async def _replace_and_reconnect(env, alias="alice"):
+    """A same-key replacement credential, bound by a real live connect."""
+    import base64
+    import json as jsonlib
+
+    from test_messages_http import (
+        _encode_certificate,
+        _make_certificate,
+        _signed_team_headers,
+    )
+
+    from aweb.application_state import application_registry_client
+
+    actor = env.actors[alias]
+    old = jsonlib.loads(base64.b64decode(actor.certificate))
+    await _revoke_current_certificate(env, alias)
+    cert = _make_certificate(
+        env.team_sk,
+        env.team_did,
+        actor.did,
+        team_id=TEAM,
+        alias=old["alias"],
+        identity_scope=old["identity_scope"],
+        certificate_id="replacement-" + uuid4().hex,
+    )
+    header = _encode_certificate(cert)
+    name, domain = TEAM.split(":", 1)
+    await application_registry_client(env.app.state).register_team_certificate(
+        domain,
+        name,
+        team_controller_signing_key=env.team_sk,
+        certificate_id=cert["certificate_id"],
+        member_did_key=actor.did,
+        member_did_aw=old.get("member_did_aw"),
+        member_address=old.get("member_address"),
+        alias=old["alias"],
+        identity_scope=old["identity_scope"],
+        certificate=header,
+    )
+    connected = await env.client.post(
+        "/v1/connect",
+        content=b"{}",
+        headers={
+            **_signed_team_headers(actor.sk, actor.did, TEAM, header, b"{}"),
+            "Content-Type": "application/json",
+        },
+    )
+    assert connected.status_code == 200, connected.text
+
+
+async def _roster(env, **payload):
+    return await env.client.get(
+        "/v1/agents",
+        headers=v2_headers(env, "certificate", path="/v1/agents", **payload),
+    )
+
+
+@pytest.mark.asyncio
+async def test_standing_admits_and_a_missing_statement_refuses(
+    registered_privacy_app, monkeypatch
+):
+    env = registered_privacy_app
+    _registry, _follower, _handle, statement = await _standing_setup(env, monkeypatch)
+    admitted = await _roster(env, standing=[statement])
+    assert admitted.status_code == 200, admitted.text
+    refused = await _roster(env)
+    assert refused.status_code == 401, refused.text
+    assert refused.json()["detail"]["code"] == "standing_required"
+
+
+@pytest.mark.asyncio
+async def test_the_applied_deny_refuses_and_an_undelivered_revocation_does_not(
+    registered_privacy_app, monkeypatch
+):
+    env = registered_privacy_app
+    registry, follower, handle, statement = await _standing_setup(env, monkeypatch)
+    await _revoke_current_certificate(env)
+    still = await _roster(env, standing=[statement])
+    assert still.status_code == 200, still.text
+
+    registry.invalidate(handle)
+    later = _now().replace(microsecond=0)
+    follower.view.apply(registry.range(0, observed=later), now=later)
+    denied = await _roster(env, standing=[statement])
+    assert denied.status_code == 403, denied.text
+    assert denied.json()["detail"]["code"] == "standing_denied"
+
+
+@pytest.mark.asyncio
+async def test_grant_mint_keeps_its_live_lane_without_a_statement(
+    registered_privacy_app, monkeypatch
+):
+    import json
+
+    from test_messages_http import _make_keypair
+
+    env = registered_privacy_app
+    await _standing_setup(env, monkeypatch)
+    _sk, _pk, grant_did_key = _make_keypair()
+    body = json.dumps(
+        {"grant_did_key": grant_did_key, "scopes": ["chat.read"], "ttl_seconds": 600}
+    ).encode()
+    minted = await env.client.post(
+        "/v1/identity-grants",
+        content=body,
+        headers={
+            **v2_headers(
+                env, "certificate", method="POST", path="/v1/identity-grants", body=body
+            ),
+            "Content-Type": "application/json",
+        },
+    )
+    assert minted.status_code == 200, minted.text
+    ordinary = await _roster(env)
+    assert ordinary.json()["detail"]["code"] == "standing_required"
+
+
+async def _admitted_receipt(env, statement):
+    from starlette.requests import Request
+
+    from aweb.standing_admission import admit_member_standing
+
+    actor = env.actors["alice"]
+    row = await env.db.fetch_one(
+        "SELECT agent_id, accepted_team_did_key, standing_certificate_sha256, standing_issuer "
+        "FROM {{tables.agents}} WHERE team_id=$1 AND did_key=$2 AND deleted_at IS NULL",
+        TEAM,
+        actor.did,
+    )
+    feeds = env.app.state.standing_feeds
+    admitted = await admit_member_standing(
+        feeds,
+        payload={"standing": [statement]},
+        cert_header=actor.certificate,
+        did_key=actor.did,
+        row=dict(row),
+    )
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/v1/events/stream",
+            "query_string": b"",
+            "headers": [],
+            "app": env.app,
+            "state": {},
+        }
+    )
+    request.state.member_standing = (feeds, admitted)
+    return request, row["agent_id"]
+
+
+@pytest.mark.asyncio
+async def test_after_a_wait_the_row_must_still_bind_this_credential(
+    registered_privacy_app, monkeypatch
+):
+    from fastapi import HTTPException
+
+    from aweb.team_auth_deps import recheck_request_standing
+
+    env = registered_privacy_app
+    _registry, _follower, _handle, statement = await _standing_setup(env, monkeypatch)
+    request, agent_id = await _admitted_receipt(env, statement)
+    await recheck_request_standing(request, env.db, agent_id=agent_id)
+
+    # A same-key replacement committed during the wait rebinds the row.
+    await _replace_and_reconnect(env)
+    with pytest.raises(HTTPException) as refused:
+        await recheck_request_standing(request, env.db, agent_id=agent_id)
+    assert (refused.value.status_code, refused.value.detail["code"]) == (
+        403,
+        "standing_denied",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_stream_ends_when_its_row_no_longer_binds_the_credential(
+    registered_privacy_app, monkeypatch
+):
+    from aweb.grant_streams import standing_stream_terminal_reason
+
+    env = registered_privacy_app
+    _registry, _follower, _handle, statement = await _standing_setup(env, monkeypatch)
+    request, agent_id = await _admitted_receipt(env, statement)
+    from starlette.requests import Request
+
+    unreceipted = Request({"type": "http", "state": {}})
+    assert (
+        await standing_stream_terminal_reason(unreceipted, env.db, agent_id=agent_id)
+        == "team_membership_not_current"
+    )
+    assert (
+        await standing_stream_terminal_reason(request, env.db, agent_id=agent_id)
+        is None
+    )
+    feeds = env.app.state.standing_feeds
+    current = feeds.clock
+    feeds.clock = lambda: current() + timedelta(seconds=31)
+    assert (
+        await standing_stream_terminal_reason(request, env.db, agent_id=agent_id)
+        == "team_membership_not_current"
+    )
+    feeds.clock = current
+    await _replace_and_reconnect(env)
+    assert (
+        await standing_stream_terminal_reason(request, env.db, agent_id=agent_id)
+        == "team_membership_not_current"
+    )
+
+
+@pytest.mark.asyncio
+async def test_room_window_keeps_the_opening_receipt_and_rechecks_standing_each_call(
+    registered_privacy_app, monkeypatch
+):
+    from fastapi import HTTPException
+
+    from aweb.auth_context import TeamIdentity
+    from aweb.messaging.room_notices import RoomAuthorityWindow
+
+    env = registered_privacy_app
+    registry, follower, handle, statement = await _standing_setup(env, monkeypatch)
+    request, agent_id = await _admitted_receipt(env, statement)
+    actor = env.actors["alice"]
+    row = await env.db.fetch_one(
+        "SELECT alias, certificate_id, accepted_team_did_key FROM {{tables.agents}} WHERE agent_id=$1",
+        agent_id,
+    )
+    identity = TeamIdentity(
+        team_id=TEAM,
+        alias=row["alias"],
+        did_key=actor.did,
+        did_aw="",
+        address="",
+        agent_id=str(agent_id),
+        identity_scope="local",
+        certificate_id=row["certificate_id"],
+        verified_team_did_key=row["accepted_team_did_key"],
+        certificate_verified=True,
+    )
+    window = RoomAuthorityWindow()
+    await window.ensure(request, env.infra, identity)
+    assert window.fresh()
+
+    registry.invalidate(handle)
+    later = _now().replace(microsecond=0)
+    follower.view.apply(registry.range(0, observed=later), now=later)
+    with pytest.raises(HTTPException) as refused:
+        await window.ensure(request, env.infra, identity)
+    assert refused.value.status_code == 403
+
+
+class _NoRegistry:
+    """Fails any registry use, proving the ordinary request made none."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"ordinary standing admission used the registry: {name}")
+
+
+def _actor_v2_headers(env, actor, *, method, path, body=b"", **overrides):
+    import base64
+    import hashlib
+
+    from awid.signing import canonical_json_bytes, sign_message
+
+    timestamp = _now().isoformat()
+    payload = {
+        "v": 2,
+        "aud": str(env.client.base_url).rstrip("/"),
+        "method": method,
+        "path": path,
+        "body_sha256": hashlib.sha256(body).hexdigest(),
+        "timestamp": timestamp,
+        "team_id": TEAM,
+        **overrides,
+    }
+    canonical = canonical_json_bytes(payload)
+    return {
+        "Authorization": f"DIDKey {actor.did} {sign_message(actor.sk, canonical)}",
+        "X-AWEB-Timestamp": timestamp,
+        "X-AWEB-Signed-Payload": base64.urlsafe_b64encode(canonical)
+        .rstrip(b"=")
+        .decode(),
+        "X-AWID-Team-Certificate": actor.certificate,
+        "User-Agent": "aw/1.36.44 (test/test)",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_global_member_is_admitted_on_its_connect_snapshot_with_no_registry_read(
+    privacy_app, monkeypatch
+):
+    from test_current_member_selector_surfaces import _admit
+
+    env = privacy_app
+    actor = await _admit(env, "gina", global_identity=True)
+    row = await env.db.fetch_one(
+        "SELECT standing_certificate_sha256, standing_issuer, standing_did_aw, "
+        "standing_address, standing_identity_issuer, standing_id_chain_result "
+        "FROM {{tables.agents}} WHERE agent_id=$1",
+        actor.id,
+    )
+    assert row["standing_did_aw"] == actor.stable
+    assert row["standing_address"] == actor.address
+    assert row["standing_identity_issuer"] == row["standing_issuer"]
+    assert row["standing_id_chain_result"] is not None
+
+    monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
+    registry = Registry(issuer=row["standing_issuer"])
+    feeds = StandingFeeds(clock=_now)
+    follower = FeedFollower(
+        issuer=registry.issuer, http=None, clock=_now, pinned_key=registry.verify_key
+    )
+    observed = _now().replace(microsecond=0)
+    follower.view.apply(registry.range(0, observed=observed), now=_now())
+    feeds.add(follower)
+    env.app.state.standing_feeds = feeds
+    statement = registry.statement(
+        cut=0,
+        handle=registry.new_handle(),
+        observed=observed,
+        member_did_key=actor.did,
+        fingerprint=row["standing_certificate_sha256"],
+    )
+    monkeypatch.setattr(env.app.state, "awid_registry_client", _NoRegistry())
+    response = await env.client.get(
+        "/v1/team",
+        headers=_actor_v2_headers(
+            env, actor, method="GET", path="/v1/team", standing=[statement]
+        ),
+    )
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.asyncio
+async def test_a_room_stream_ends_at_delivery_once_the_deny_applies(
+    registered_privacy_app, monkeypatch
+):
+    import asyncio
+    import json as jsonlib
+    from urllib.parse import urlencode
+
+    from test_team_room import metadata, post_payload
+
+    env = registered_privacy_app
+    room = await metadata(env)
+    monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
+    statements = {}
+    issuer = None
+    for alias in ("alice", "bob"):
+        row = await env.db.fetch_one(
+            "SELECT standing_certificate_sha256, standing_issuer FROM {{tables.agents}} "
+            "WHERE team_id=$1 AND did_key=$2 AND deleted_at IS NULL",
+            TEAM,
+            env.actors[alias].did,
+        )
+        issuer = row["standing_issuer"]
+        statements[alias] = row["standing_certificate_sha256"]
+    registry = Registry(issuer=issuer)
+    feeds = StandingFeeds(clock=_now)
+    follower = FeedFollower(
+        issuer=registry.issuer, http=None, clock=_now, pinned_key=registry.verify_key
+    )
+    observed = _now().replace(microsecond=0)
+    follower.view.apply(registry.range(0, observed=observed), now=_now())
+    feeds.add(follower)
+    env.app.state.standing_feeds = feeds
+    handles = {alias: registry.new_handle() for alias in statements}
+    standing = {
+        alias: registry.statement(
+            cut=0,
+            handle=handles[alias],
+            observed=observed,
+            member_did_key=env.actors[alias].did,
+            fingerprint=fingerprint,
+        )
+        for alias, fingerprint in statements.items()
+    }
+
+    async def renew():
+        while True:
+            await asyncio.sleep(5)
+            moment = _now().replace(microsecond=0)
+            follower.view.apply(
+                registry.range(registry.head, observed=moment), now=_now()
+            )
+
+    async def post_room(text):
+        payload = post_payload(env, room, actor="alice", text=text)
+        body = jsonlib.dumps(payload).encode()
+        response = await env.client.post(
+            "/v1/room/messages",
+            content=body,
+            headers={
+                **_actor_v2_headers(
+                    env,
+                    env.actors["alice"],
+                    method="POST",
+                    path="/v1/room/messages",
+                    body=body,
+                    standing=[standing["alice"]],
+                ),
+                "Content-Type": "application/json",
+            },
+        )
+        assert response.status_code == 200, response.text
+
+    renewing = asyncio.create_task(renew())
+    try:
+        await post_room("first")
+        deadline = (_now() + timedelta(seconds=40)).isoformat()
+        path = "/v1/events/stream?" + urlencode({"deadline": deadline})
+        stream_request = env.client.build_request(
+            "GET",
+            path,
+            timeout=60.0,
+            headers=_actor_v2_headers(
+                env,
+                env.actors["bob"],
+                method="GET",
+                path=path,
+                standing=[standing["bob"]],
+            ),
+        )
+        response = await env.client.send(stream_request, stream=True)
+        assert response.status_code == 200
+        seen = []
+        lines = response.aiter_lines()
+
+        async def next_data():
+            async with asyncio.timeout(30):
+                async for line in lines:
+                    if line.startswith("data: "):
+                        return jsonlib.loads(line[6:])
+            raise AssertionError("stream ended")
+
+        while True:
+            event = await next_data()
+            seen.append(event.get("type"))
+            if event.get("type") == "actionable_room_post":
+                break
+        # Force the order: the snapshot selects the second post under valid
+        # standing, then the deny applies before that batch is delivered.
+        import aweb.messaging.room_notices as room_notices
+
+        selected = room_notices.pending_room_notices
+
+        async def select_then_deny(*args, **kwargs):
+            result = await selected(*args, **kwargs)
+            if result["notices"] and not registry.handles:
+                registry.invalidate(handles["bob"])
+                moment = _now().replace(microsecond=0)
+                follower.view.apply(registry.range(0, observed=moment), now=_now())
+            return result
+
+        monkeypatch.setattr(room_notices, "pending_room_notices", select_then_deny)
+        await post_room("second")
+        while True:
+            event = await next_data()
+            if event.get("type") == "actionable_room_post":
+                raise AssertionError("room content delivered after the deny applied")
+            if event.get("type") == "team_membership_not_current":
+                break
+        await response.aclose()
+    finally:
+        renewing.cancel()
+
+
+async def _acquire_while_the_row_is_held(env, monkeypatch, *, deny: bool):
+    import asyncio
+    import json as jsonlib
+
+    registry, follower, handle, statement = await _standing_setup(env, monkeypatch)
+    actor = env.actors["alice"]
+    resource = "standing-" + uuid4().hex[:8]
+
+    async def acquire():
+        body = jsonlib.dumps({"resource_key": resource, "ttl_seconds": 60}).encode()
+        return await env.client.post(
+            "/v1/reservations",
+            content=body,
+            headers={
+                **_actor_v2_headers(
+                    env,
+                    actor,
+                    method="POST",
+                    path="/v1/reservations",
+                    body=body,
+                    standing=[statement],
+                ),
+                "Content-Type": "application/json",
+            },
+        )
+
+    first = await acquire()
+    assert first.status_code == 200, first.text
+    before = await env.db.fetch_one(
+        "SELECT acquired_at FROM {{tables.reservations}} WHERE team_id=$1 AND resource_key=$2",
+        TEAM,
+        resource,
+    )
+    async with env.db.transaction() as holder:
+        await holder.fetch_one(
+            "SELECT 1 FROM {{tables.reservations}} WHERE team_id=$1 AND resource_key=$2 FOR UPDATE",
+            TEAM,
+            resource,
+        )
+        waiting = asyncio.create_task(acquire())
+        await asyncio.sleep(0.5)
+        assert not waiting.done(), "the acquire must be waiting on the held row"
+        if deny:
+            registry.invalidate(handle)
+            moment = _now().replace(microsecond=0)
+            follower.view.apply(registry.range(0, observed=moment), now=_now())
+    response = await waiting
+    after = await env.db.fetch_one(
+        "SELECT acquired_at FROM {{tables.reservations}} WHERE team_id=$1 AND resource_key=$2",
+        TEAM,
+        resource,
+    )
+    return response, before["acquired_at"], after["acquired_at"]
+
+
+@pytest.mark.asyncio
+async def test_a_deny_applied_while_a_reservation_waits_refuses_with_no_write(
+    registered_privacy_app, monkeypatch
+):
+    env = registered_privacy_app
+    response, before, after = await _acquire_while_the_row_is_held(
+        env, monkeypatch, deny=True
+    )
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"]["code"] == "standing_denied"
+    assert after == before
+
+
+@pytest.mark.asyncio
+async def test_a_reservation_that_waited_with_standing_unchanged_commits(
+    registered_privacy_app, monkeypatch
+):
+    env = registered_privacy_app
+    response, before, after = await _acquire_while_the_row_is_held(
+        env, monkeypatch, deny=False
+    )
+    assert response.status_code == 200, response.text
+    assert after > before
+
+
+async def _room_post_while_the_room_is_held(env, monkeypatch, *, deny: bool):
+    import asyncio
+    import json as jsonlib
+
+    from test_team_room import metadata, post_payload
+
+    room = await metadata(env)
+    registry, follower, handle, statement = await _standing_setup(env, monkeypatch)
+    payload = post_payload(env, room, actor="alice", text="held")
+    message_id = jsonlib.loads(payload["signed_payload"])["message_id"]
+    body = jsonlib.dumps(payload).encode()
+
+    async def post():
+        return await env.client.post(
+            "/v1/room/messages",
+            content=body,
+            headers={
+                **_actor_v2_headers(
+                    env,
+                    env.actors["alice"],
+                    method="POST",
+                    path="/v1/room/messages",
+                    body=body,
+                    standing=[statement],
+                ),
+                "Content-Type": "application/json",
+            },
+        )
+
+    async with env.db.transaction() as holder:
+        await holder.fetch_one(
+            "SELECT 1 FROM {{tables.team_rooms}} WHERE room_id=$1 FOR UPDATE",
+            room["room_id"],
+        )
+        waiting = asyncio.create_task(post())
+        await asyncio.sleep(0.5)
+        assert not waiting.done(), "the post must be waiting on the held room"
+        if deny:
+            registry.invalidate(handle)
+            moment = _now().replace(microsecond=0)
+            follower.view.apply(registry.range(0, observed=moment), now=_now())
+    response = await waiting
+    stored = await env.db.fetch_val(
+        "SELECT count(*) FROM {{tables.room_messages}} WHERE message_id=$1",
+        message_id,
+    )
+    return response, stored
+
+
+@pytest.mark.asyncio
+async def test_a_deny_applied_while_a_room_post_waits_refuses_with_no_insert(
+    registered_privacy_app, monkeypatch
+):
+    response, stored = await _room_post_while_the_room_is_held(
+        registered_privacy_app, monkeypatch, deny=True
+    )
+    assert response.status_code == 403, response.text
+    assert stored == 0
+
+
+@pytest.mark.asyncio
+async def test_a_room_post_that_waited_with_standing_unchanged_commits(
+    registered_privacy_app, monkeypatch
+):
+    response, stored = await _room_post_while_the_room_is_held(
+        registered_privacy_app, monkeypatch, deny=False
+    )
+    assert response.status_code == 200, response.text
+    assert stored == 1
+
+
+async def _mcp_room_post(env, actor, statement, signed_post):
+    import json as jsonlib
+
+    body = jsonlib.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "room_post", "arguments": {"signed_post": signed_post}},
+        }
+    ).encode()
+    response = await env.client.post(
+        "/mcp/",
+        content=body,
+        headers={
+            **_actor_v2_headers(
+                env, actor, method="POST", path="/mcp/", body=body, standing=[statement]
+            ),
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        },
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def _wait_until_blocked_on_a_lock(env):
+    import asyncio
+
+    for _ in range(200):
+        waiting = await env.db.fetch_val(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+            "AND datname = current_database()"
+        )
+        if waiting:
+            return
+        await asyncio.sleep(0.025)
+    raise AssertionError("the writer never waited on the held lock")
+
+
+@pytest.mark.asyncio
+async def test_the_certificate_mcp_room_tool_uses_local_membership_then_refuses_on_a_held_deny(
+    registered_privacy_app, monkeypatch
+):
+    import asyncio
+    import json as jsonlib
+
+    import aweb.mcp.tools.room as mcp_room
+    from aweb.application_state import application_registry_client
+    from mcp_runtime_fixtures import mounted_mcp
+    from test_team_room import metadata, post_payload
+
+    env = registered_privacy_app
+    room = await metadata(env)
+    registry, follower, handle, statement = await _standing_setup(env, monkeypatch)
+    actor = env.actors["alice"]
+
+    async def no_registry_membership(*args, **kwargs):
+        raise AssertionError("the certificate MCP lane read registry membership")
+
+    monkeypatch.setattr(mcp_room, "current_membership", no_registry_membership)
+    async with mounted_mcp(
+        env.app,
+        db_infra=env.infra,
+        redis=env.redis,
+        registry_client=application_registry_client(env.app.state),
+    ):
+        first = await _mcp_room_post(
+            env,
+            actor,
+            statement,
+            post_payload(env, room, actor="alice", text="mcp one"),
+        )
+        assert not first["result"].get("isError"), first
+
+        held = post_payload(env, room, actor="alice", text="mcp held")
+        message_id = jsonlib.loads(held["signed_payload"])["message_id"]
+        async with env.db.transaction() as holder:
+            await holder.fetch_one(
+                "SELECT 1 FROM {{tables.team_rooms}} WHERE room_id=$1 FOR UPDATE",
+                room["room_id"],
+            )
+            waiting = asyncio.create_task(_mcp_room_post(env, actor, statement, held))
+            await _wait_until_blocked_on_a_lock(env)
+            registry.invalidate(handle)
+            moment = _now().replace(microsecond=0)
+            follower.view.apply(registry.range(0, observed=moment), now=_now())
+        refused = await waiting
+        assert refused["result"].get("isError"), refused
+        stored = await env.db.fetch_val(
+            "SELECT count(*) FROM {{tables.room_messages}} WHERE message_id=$1",
+            message_id,
+        )
+        assert stored == 0
+
+
+@pytest.mark.asyncio
+async def test_the_mcp_room_tool_keeps_a_stale_feed_distinct_from_a_deny(
+    registered_privacy_app, monkeypatch
+):
+    import aweb.mcp.tools.room as mcp_room
+    from aweb.application_state import application_registry_client
+    from mcp_runtime_fixtures import mounted_mcp
+    from test_team_room import metadata, post_payload
+
+    env = registered_privacy_app
+    room = await metadata(env)
+    registry, follower, handle, statement = await _standing_setup(env, monkeypatch)
+    actor = env.actors["alice"]
+    feeds = env.app.state.standing_feeds
+    current = feeds.clock
+    read_projection = mcp_room.read_member_projection
+    change = {}
+
+    async def projection_then_change(*args, **kwargs):
+        # Admission has passed; the change lands before the tool's own check.
+        row = await read_projection(*args, **kwargs)
+        if change.get("stale"):
+            feeds.clock = lambda: current() + timedelta(seconds=31)
+        if change.get("deny"):
+            registry.invalidate(handle)
+            moment = _now().replace(microsecond=0)
+            follower.view.apply(registry.range(0, observed=moment), now=_now())
+        change.clear()
+        return row
+
+    monkeypatch.setattr(mcp_room, "read_member_projection", projection_then_change)
+    async with mounted_mcp(
+        env.app,
+        db_infra=env.infra,
+        redis=env.redis,
+        registry_client=application_registry_client(env.app.state),
+    ):
+        change["stale"] = True
+        stale = await _mcp_room_post(
+            env, actor, statement, post_payload(env, room, actor="alice", text="stale")
+        )
+        feeds.clock = current
+        assert stale["result"].get("isError"), stale
+        assert "standing_unavailable" in stale["result"]["content"][0]["text"], stale
+
+        change["deny"] = True
+        denied = await _mcp_room_post(
+            env, actor, statement, post_payload(env, room, actor="alice", text="denied")
+        )
+        assert denied["result"].get("isError"), denied
+        assert "standing_denied" in denied["result"]["content"][0]["text"], denied

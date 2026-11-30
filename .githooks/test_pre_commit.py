@@ -31,7 +31,12 @@ class PreCommitHook(unittest.TestCase):
         git(self.root, "init", "-qb", "main")
         git(self.root, "config", "user.name", "fixture")
         git(self.root, "config", "user.email", "fixture@example.test")
-        for path in (".githooks/pre-commit", "server/uv.lock", "Makefile"):
+        for path in (
+            ".githooks/pre-commit",
+            "server/uv.lock",
+            "Makefile",
+            "mk/node.mk",
+        ):
             target = self.root / path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, target)

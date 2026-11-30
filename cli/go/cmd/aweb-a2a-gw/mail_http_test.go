@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -56,6 +58,20 @@ type mailHTTPFixture struct {
 	notices           atomic.Int32
 	failNotice        atomic.Bool
 	resolutions       atomic.Int32
+	// shuttingDown is set when the test ends, before the bridge cancels the
+	// polls still in flight.
+	shuttingDown atomic.Bool
+}
+
+// checkResponseWrite reports a fake server's failed response write. Once the
+// fixture shuts down, a server may still be answering a poll the bridge has
+// cancelled, on a connection already closed; only that transport failure is
+// expected. Encoder errors, and any failure before shutdown, are reported.
+func (f *mailHTTPFixture) checkResponseWrite(t *testing.T, err error) {
+	var transport *net.OpError
+	if err != nil && !(f.shuttingDown.Load() && errors.As(err, &transport)) {
+		t.Error(err)
+	}
 }
 
 type httpRPCResult struct {
@@ -92,9 +108,7 @@ func newMailHTTPFixture(t *testing.T, options mailHTTPOptions) *mailHTTPFixture 
 	f.targetKey, f.targetDID, f.targetStable = targetKey, targetDID, targetStable
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		write := func(value any) {
-			if err := json.NewEncoder(w).Encode(value); err != nil {
-				t.Error(err)
-			}
+			f.checkResponseWrite(t, json.NewEncoder(w).Encode(value))
 		}
 		switch {
 		case r.URL.Path == "/v1/namespaces/a2a.aweb.ai/addresses/personal":
@@ -208,6 +222,7 @@ func newMailHTTPFixture(t *testing.T, options mailHTTPOptions) *mailHTTPFixture 
 	f.gateway = gateway
 	f.server = httptest.NewServer(gateway)
 	t.Cleanup(runtime.bridge.Close)
+	t.Cleanup(func() { f.shuttingDown.Store(true) })
 	t.Cleanup(f.server.Close)
 	return f
 }

@@ -13,6 +13,7 @@ from aweb.grant_streams import (
     grant_has_scope,
     grant_terminal_reason,
     require_valid_stream_grant,
+    standing_stream_terminal_reason,
 )
 from aweb.identity_binding import verify_identity_binding
 from aweb.id_chain_auth import authenticate_id_chain
@@ -20,6 +21,7 @@ from aweb.messaging.room import _active_member, _post_dict, _uuid
 from aweb.service_errors import ServiceError
 from aweb.auth_context import TeamIdentity, has_verified_team_certificate
 from aweb.team_registry import native_database_manager, resolve_team_key
+from aweb.config import require_member_standing
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +49,13 @@ class RoomAuthorityWindow:
         )
 
     async def ensure(self, request, db, identity) -> None:
-        """Refresh authority unless fresh; raises when current membership refuses."""
+        """Refresh authority unless fresh; raises when current membership refuses.
+
+        At the standing cutover the member's standing is re-decided on every
+        call against the applied feed, even while the room's own authority
+        is within its 60 s window.
+        """
+        await _require_room_standing(request, db, identity)
         if self.fresh():
             return
         self._checked_at = None
@@ -56,12 +64,48 @@ class RoomAuthorityWindow:
         self._checked_at = started_at
 
 
+async def room_delivery_standing_reason(request, db, identity) -> str | None:
+    """The standing decision for delivering a newly selected room batch.
+
+    At the cutover the stream's opening receipt is re-decided against the
+    applied feed before room content is emitted, independently of the
+    room's own 60 s authority window. A reason ends the stream; the member
+    renews and reconnects.
+    """
+    try:
+        await _require_room_standing(request, db, identity)
+    except HTTPException as exc:
+        return str(exc.detail)
+    return None
+
+
+async def _require_room_standing(request, db, identity) -> None:
+    if not (
+        require_member_standing()
+        and identity.grant is None
+        and has_verified_team_certificate(identity)
+    ):
+        return
+    reason = await standing_stream_terminal_reason(
+        request, native_database_manager(db), agent_id=UUID(identity.agent_id)
+    )
+    if reason:
+        raise HTTPException(status_code=403, detail=reason)
+
+
 async def _refresh_room_authority(request, db, identity):
     # A snapshot is not a new HTTP request. Its opening signature/timestamp
     # already admitted this actor; only current authority must be refreshed.
     # Reset request-local binding observations so they cannot outlive the
     # production registry cache bounds during the stream.
-    authority_request = Request({**request.scope, "state": {}})
+    # The opening standing receipt stays: it is this stream's membership proof.
+    opening = getattr(request.state, "member_standing", None)
+    authority_request = Request(
+        {
+            **request.scope,
+            "state": {} if opening is None else {"member_standing": opening},
+        }
+    )
     if identity.grant is not None:
         reason = await grant_terminal_reason(authority_request, db, identity)
         if reason:
@@ -79,11 +123,13 @@ async def _refresh_room_authority(request, db, identity):
         ):
             raise HTTPException(status_code=403, detail="Room grant out of scope")
     elif has_verified_team_certificate(identity):
-        # Keep the room's direct refresh of the admitted team key. The shared
-        # stream owner then checks the opening credential and the member row.
-        team_key = await resolve_team_key(authority_request, identity.team_id)
-        if not team_key:
-            raise HTTPException(status_code=401, detail="unknown_team")
+        # Keep the room's direct refresh of the admitted team key, except at
+        # the standing cutover, where the live-connect row holds the key. The
+        # shared stream owner then checks the opening credential and the row.
+        if not require_member_standing():
+            team_key = await resolve_team_key(authority_request, identity.team_id)
+            if not team_key:
+                raise HTTPException(status_code=401, detail="unknown_team")
         await require_valid_stream_grant(authority_request, db, identity)
     else:
         raise HTTPException(
