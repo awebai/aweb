@@ -85,13 +85,6 @@ MCP section of [`aweb-sot.md`](aweb-sot.md).
 | `task_comment_add` | `ref`, `body` | Add a comment to a task. |
 | `task_comment_list` | `ref` | List comments on a task. |
 
-## Instructions
-
-| Tool | Parameters | Registered description |
-| --- | --- | --- |
-| `instructions_show` | `team_instructions_id=""` | Show the active shared team instructions or a requested instructions version. |
-| `instructions_history` | `limit=20` | List recent shared team instructions versions. |
-
 ## Work Discovery
 
 | Tool | Parameters | Registered description |

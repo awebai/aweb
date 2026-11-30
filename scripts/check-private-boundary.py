@@ -98,6 +98,10 @@ HOSTED_ENDPOINT_BASELINE = {
     "/api/v1/network/directory",
     "/api/v1/network/directory/acme/researcher",
     "/api/v1/a2a/gateway/routes",
+    # The frozen aw's tests mock the frozen service's instructions route. The
+    # one-organisation server no longer serves it (aweb-adzb.8); aw is frozen
+    # and talks only to the frozen service, so this is not new hosted coupling.
+    "/api/v1/instructions/active",
 }
 
 # --- baseline: hosted account-model schemas ----------------------------------

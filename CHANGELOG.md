@@ -37,6 +37,14 @@
     `IsProtocolEvent`, `IsCoordinationEvent`, `ProtocolWakeFilter`,
     `CoordinationWakeFilter` and `DefaultWakeFilter`. Their only user was
     `aw run`.
+- The server drops shared team instructions.
+  - Gone: the `/v1/instructions` routes, the dashboard's
+    `/v1/teams/{team_id}/instructions/active`, the `instructions_show` and
+    `instructions_history` MCP tools and the shipped default instructions.
+    Each former route answers 404.
+  - Migration 065 drops `team_instructions` and the instructions it holds.
+    Export a team's current text before deploying it.
+  - aw is unchanged: it talks to the frozen service, which keeps them.
 - aw drops team roles. Shared team instructions stay.
   - Gone: `aw roles`, `aw role-name set`, `--role` and `--role-name` on
     `aw init` and `aw service init`, the `AWEB_ROLE_NAME` and `AWEB_ROLE`
