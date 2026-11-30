@@ -22,6 +22,7 @@ from test_dashboard_privacy import TEAM, privacy_stack
 from test_mcp_mail_conversation_parity import mail_server  # noqa: F401
 from test_messages_http import _signed_identity_headers
 from test_participant_identity_migration import apply, seed_thread
+from awid.identity_observation import IdentityKind
 
 __all__ = ["mail_server"]
 
@@ -195,12 +196,22 @@ async def _observe_reads(env, mcp_mount, reader, sender):
 async def test_inbox_reads_select_reader_mail_by_recipient(
     shared_test_pool, monkeypatch
 ):
-    async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
-        reader = await admit_messaging_actor(env, alias="reader", team_id=TEAM)
-        sender = await admit_messaging_actor(env, alias="sender", team_id=TEAM)
+    async with privacy_stack(
+        shared_test_pool, monkeypatch, aliases=(), admit_members=False
+    ) as env:
+        reader = await admit_messaging_actor(
+            env, alias="reader", team_id=TEAM, kind=IdentityKind.AGENT
+        )
+        sender = await admit_messaging_actor(
+            env, alias="sender", team_id=TEAM, kind=IdentityKind.AGENT
+        )
         neighbors = [
             await admit_messaging_actor(
-                env, alias=f"neighbor-{number}", team_id=TEAM, local=True
+                env,
+                alias=f"neighbor-{number}",
+                team_id=TEAM,
+                local=True,
+                kind=IdentityKind.AGENT,
             )
             for number in range(NEIGHBORS)
         ]
@@ -284,7 +295,11 @@ async def test_thread_keys_read_only_their_recorded_threads(mail_server, monkeyp
     # Other agents' mail, so recipient statistics are not all the reader's key.
     neighbors = [
         await admit_messaging_actor(
-            env.fixture, alias=f"neighbor-{number}", team_id="ops:acme.com", local=True
+            env.fixture,
+            alias=f"neighbor-{number}",
+            team_id="ops:acme.com",
+            local=True,
+            kind=IdentityKind.AGENT,
         )
         for number in range(NEIGHBORS)
     ]

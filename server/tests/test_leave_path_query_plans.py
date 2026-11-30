@@ -36,6 +36,7 @@ from test_agent_roster_activity_budget import roster
 from test_dashboard_privacy import TEAM, privacy_stack
 from test_identity_grants import _grant_headers, _session_keypair
 from test_workspace_liveness_http import GrantHeartbeatRoute
+from awid.identity_observation import IdentityKind
 
 SIZES = (20, 400)
 SAMPLE = 10
@@ -312,7 +313,9 @@ async def _add_member(env, number: int) -> str:
     a chat it started with alice, and live through an identity grant's
     heartbeat."""
     alias = f"member-{number}"
-    member = await admit_messaging_actor(env, alias=alias, team_id=TEAM)
+    member = await admit_messaging_actor(
+        env, alias=alias, team_id=TEAM, kind=IdentityKind.AGENT
+    )
     await _start_wait(env, member, number)
     session_key, session_did = _session_keypair()
     body = json.dumps(
@@ -404,7 +407,7 @@ async def _measure_leave(env, monkeypatch, *, leaver, sample: list[str]) -> dict
 async def test_leave_roster_and_activity_reads_do_not_grow_with_the_world(
     shared_test_pool, monkeypatch
 ):
-    async with privacy_stack(shared_test_pool, monkeypatch) as env:
+    async with privacy_stack(shared_test_pool, monkeypatch, admit_members=True) as env:
         db = env.db
         work: dict[str, dict] = {}
         # The first members' workspaces, the same at both sizes: the activity
@@ -418,7 +421,10 @@ async def test_leave_roster_and_activity_reads_do_not_grow_with_the_world(
                     sample.append(workspace_id)
                 added += 1
             leaver = await admit_messaging_actor(
-                env, alias=f"leaver-{size}", team_id=TEAM
+                env,
+                alias=f"leaver-{size}",
+                team_id=TEAM,
+                kind=IdentityKind.AGENT,
             )
             waiting = UUID(await _start_wait(env, leaver, f"leaver-{size}"))
             started_by = await db.fetch_value(
