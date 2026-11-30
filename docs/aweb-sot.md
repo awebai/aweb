@@ -248,9 +248,29 @@ lifetime when selected. If the required range is unavailable, refuse.
 Recovery reads no positive rosters.
 
 On the next ordinary request, verify the retained positive row locally against
-the exact statement and the recovered feed. A missing or unusable row refuses.
-The member can establish it through live connect. Applying a deny preserves
-message history and the ownership of runtime projections.
+each required statement and its recovered feed. A missing or unusable row
+refuses. The member can establish it through live connect. Applying a deny
+preserves message history and the ownership of runtime projections.
+
+Qualify [cross-issuer standing](team-auth-envelope-v2.md#ordinary-member-standing)
+with two registries. Admit the identity to a team under the other issuer and
+complete an ordinary request. Revoke the identity's parent at its own issuer.
+Once that feed range is applied, the next ordinary request refuses without a
+reconnect or a registry read, and a live reconnect refuses on the revoked
+chain. Loss of freshness at the identity issuer leaves a member whose
+required feeds are fresh able to act. For a binding change that leaves the ID
+certificate in place, the new handle refuses against the old row and is
+accepted after live reconnect. If the binding changes between the signed
+connect request and the live read, an applied deny refuses the old handle.
+An ID statement with a wrong digest or signature also fails to set the
+handle. A same-issuer connect sets no identity handle.
+
+Also admit a local seat whose nearest registered identity is its machine
+at the other registry. The seat signs with its own key, and connect checks
+the carried chain from the machine to the seat. Revoke the machine at its
+own registry and apply its deny. The seat's next ordinary request refuses.
+A same-issuer ordinary request carries the team statement in a one-element
+array.
 
 ### Alias vs Address
 
@@ -704,6 +724,30 @@ migration manager after the writer completes or the build can meet its bound.
 The index changes query plans without rewriting messages or changing the
 conversation API.
 
+**Migration 061 (`061_leave_path_indexes.sql`).** The ordinary transactional
+build adds three indexes:
+- `idx_workspaces_agent` on `workspaces (agent_id)`;
+- `idx_chat_sessions_wait_started_by` on `chat_sessions (wait_started_by)`,
+  for open waits only;
+- `idx_identity_grant_liveness_workspace` on
+  `identity_grant_liveness (workspace_id)`.
+
+They serve an agent's leave (its workspaces and the chat waits it started), the
+roster's grant liveness and the workspace activity read, which otherwise read
+each table whole. Writes to the three tables can wait while the indexes build.
+The migration limits lock acquisition to two seconds and the whole statement to
+five, as 057 does. The indexes change query plans and nothing else.
+
+**Migration 062 (`062_messages_recipient_index.sql`).** The ordinary
+transactional build adds `idx_messages_recipient` on
+`messages (to_did, created_at)` for every message. `idx_messages_inbox` covers
+only unread mail, so this is the index that reads a reader's whole mailbox by
+recipient. It uses the same two-second lock and five-second statement bounds as
+migration 057, with the same rollback and retry. Because it covers the whole
+table, a deployment with a large existing messages table should expect the
+build to need its own window. The index changes query plans without rewriting
+messages or changing the mail API.
+
 ### Current table inventory
 
 The following list is exhaustive for current **aweb application tables declared
@@ -785,6 +829,7 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `local_human_successions`
 - `conversation_participant_successions`
 - `maintenance_leases`
+- `alias_prefix_backfill`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
 Migration `060_maintenance_leases` adds `maintenance_leases`: one row per periodic

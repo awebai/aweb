@@ -1,58 +1,43 @@
-# Owner-designated roles held by a team's humans
+# Owner-designated app approval roles
 
-Status: **decided** (aweb-acgh.16.38, for the LF demo epic aweb-acwd). Juan
-ruled H1 to H4 and the browser default for use. This is a change to the specified
-[owner-act delivery contract](../owner-act-delivery.md). With it, the holder of
-an owner-designated role (a secrets owner, a logs reader) is an existing human
-member of the team, named by its principal. That replaces a contact enrolled
-into a naapp-local account. The contract documents change in the follow-ups under
-[Work this changes](#work-this-changes).
-[Human confirmation started from `aw`](human-confirmation-from-aw.md)
-(aweb-acwd.4) is how the holder creates its credential and then uses the
-role.
+An app declares roles for its own approvals and protected actions, such as
+`secrets.owner` or `logs.reader`.
+A holding belongs to one app installation and names an existing human
+member of its team by verified principal. The app owns and checks the
+holding. Team membership supplies the member's identity and eligibility;
+it grants no app role and gives no authority to approve on its own.
 
-Requirement: Bookshelf `kb/concepts/customer-agent-servers.md` at `5c83ed85`
-(lines 21-24, and gap G-B at line 76). There are no naapp member accounts, and
-the same verified human identity serves every naapp.
+The controller designates the holder through
+[owner-act delivery](../../owner-act-delivery.md). The holder uses an
+app-bound credential through
+[human confirmation from aw](../human-confirmation-from-aw.md).
 
-## Rulings
+## Shared authority and delivery
 
-| Item | State | Ruling | Main tradeoff |
-| --- | --- | --- | --- |
-| H1. Added acts or a changed subject | Ruled | Three acts added to `aweb.owner-act/1`, which is additive | The contact acts stay in the vocabulary, unused, until a separate removal. |
-| H2. Who may hold a role | Ruled | A current team member of human kind, checked at designation and on every use | An auditor who is not a team member cannot be a logs reader, and each use needs the registry. |
-| H3. Lockout and recovery notices | Ruled | A notice-only email contact for the roles that declare one: in secrets, owners and issuers (D9a) | The contact receives notices only, never an enrolment or approval link. The 72-hour freeze and the hook event stay. |
-| H4. Whose credential the act binds | Ruled | The controller act binds it. When the owner is not the holder, the two clients compare a fingerprint | Trust on first use rests on that comparison. |
-
-## Reused unchanged
-
-- **The owner act** ([owner-act.md](../owner-act.md#verification)): the
+- **The owner act** ([owner-act.md](../../owner-act.md#verification)): the
   envelope, the current controller key read fresh from the registry, the
   verification order, the ten-minute lifetime and single-use nonces. Only the
   controller key designates; an install, admin or member signature is refused
   with `owner_required`. Nothing here adds or relaxes a BYOT authority check.
-- **The human origin as audience** ([Declaration](../owner-act-delivery.md#declaration)):
-  `owner_acts.origin` in manifest version 3. It is the act's `aud` and where
-  the act is delivered, and the [rollout and re-pin](../owner-act-delivery.md#rollout-of-manifest-version-3)
-  is kept.
-- **The delivery route** ([Delivery](../owner-act-delivery.md#delivery)):
+- **The human origin as audience** ([Declaration](../../owner-act-delivery.md#declaration)):
+  The app pins manifest version 3 with `owner_acts.origin` as the act's `aud`
+  and delivery origin.
+- **The delivery route** ([Delivery](../../owner-act-delivery.md#delivery)):
   `POST <owner_acts.origin>/.well-known/aweb-owner-act`, which is anonymous,
   with its three stages, statuses and delivery limit.
-- **B3's approver record and its proof.** The holder is an app-local approver
-  row linked to the member principal. secrets already derives an owner's scope
-  from the installation, the team and that principal
+- **Approver record and proof.** The holder is an app-local approver
+  row linked to the member principal. Secrets derives an owner's scope from
+  the installation, the team and that principal
   (`naapp/secrets/src/aweb_secrets/owners.py:43`). Every login and approval is
-  still a user-verified WebAuthn assertion, retained as
-  `aweb.passkey-evidence/1`. Holding the principal's team-auth key is still not
-  enough to approve anything (`docs/design/secrets.md:585`). The recovery
-  cooling-off and last-owner protection stay (secrets §10.2).
+  a user-verified WebAuthn assertion, retained as `aweb.passkey-evidence/1`.
+  Team-auth alone confers no approval authority. Secrets applies a recovery
+  cooling-off period and protects the last owner (secrets §10.2).
 
-## What changes
+## Role holdings
 
 ### Three acts
 
-These are additive within `aweb.owner-act/1` ([Versioning](../owner-act.md#acts-and-subjects)).
-Every naapp's vocabulary adds them:
+The app's `aweb.owner-act/1` vocabulary declares these acts for human holdings.
 
 - **`human-role.designate`**: `app_id`, `installation_id`, `role`, `principal`,
   `credential_sha256` and, for a role that declares one,
@@ -76,7 +61,7 @@ The fields:
   The first two are the authenticator's credential id and its COSE public key
   bytes, each unpadded base64url. `rp_id` is the hostname of `owner_acts.origin`
   for a browser passkey, the default, or exactly `aweb:` for the
-  [optional security key](human-confirmation-from-aw.md#optional-a-security-key-from-the-terminal).
+  [optional security key](../human-confirmation-from-aw.md#optional-a-security-key-from-the-terminal).
 - `notice_contact_sha256` is B3's `contact_sha256` of the notice contact
   (`naapp-lib/src/aweb_naapp/runtime/passkeys/service.py:314`).
 
@@ -85,56 +70,45 @@ The fields:
 `human-credential.cap-set`, also additive, names `app_id`, `installation_id`,
 `role` and `cap`, a positive integer. It sets B3's per-holding credential cap
 for the role, 5 by default, and names no holder. Like the three acts, it is a
-team owner act ([owner-act delivery](../owner-act-delivery.md#delivery)).
+team owner act ([owner-act delivery](../../owner-act-delivery.md#delivery)).
 
 `app-role.designate`, `app-credential.recover` and `app-role.revoke` keep
 their meaning. An app that declares a role with the human-role acts accepts no
-contact act for that role (H1).
+contact act for that role.
 
 ### Declaration
 
-An `owner_acts.roles` entry keeps `name`, `label`, `description` and `acts`.
-Its `acts` is a nonempty subset of the three human-role acts and
-`human-credential.cap-set`. It adds
-`notice_contact`, a boolean that is true when designate and replace must name
-one (H3). It drops `principal`, because every human role binds a principal,
-and `prepare_tool`, for the reason in the next section.
+An `owner_acts.roles` entry has `name`, `label`, `description`, `acts` and
+`notice_contact`. Its `acts` is a nonempty subset of the three human-role acts
+and `human-credential.cap-set`. When `notice_contact` is true, designate and
+replace must name a notice contact. The designation binds its principal and
+credential directly.
 
-### No prepare, no pending rows, no role tokens
+### Holding authority
 
-Prepare had two jobs: to carry a token the app chose without deriving it from
-the contact, and to commit the contact before the owner signed. With a
-principal, neither applies. A principal is public and names the holder, so the
-app keys the holder by (installation, role, principal), and the act names the
-credential itself. A notice contact needs no prepare either: the act names
-its hash, as `app-role.designate` names `contact_sha256`, and it is never a
-key or a link. Removing prepare also removes:
-
-- the prepare tool and its five fields;
-- the pending rows and their lifetimes;
-- `secrets:owner-act` and the per-member prepare limit;
-- the client's `prepare_mismatch` checks;
-- the delivery contract's section on why a member gains nothing from prepare.
-
-A member takes no part in designation.
+The app keys the holding by installation, role and principal. The owner
+act commits the credential and any notice contact directly. This lets the
+app check the input without a prepare step, an enrolment record or a
+role token. A member's participation supplies proof of eligibility and
+possession. Only the owner act designates a holder.
 
 ### Delivery body and stage 3
 
 The body is `signing`, `signature` and, for designate and replace,
 `credential`: `{"credential_id", "public_key", "rp_id"}` in the same
 encoding, `certificate`, the principal's team certificate
-([membership evidence](human-confirmation-from-aw.md#membership-evidence)),
+([membership evidence](../human-confirmation-from-aw.md#membership-evidence)),
 plus `notice_contact` when the role declares one. All three are refused for
 revoke. The app sends no enrolment link.
 
-Stages 1 and 2 are unchanged. For an authenticated act, stage 3 checks:
+Stages 1 and 2 use the shared delivery checks. For an authenticated act, stage 3 checks:
 
 - the installation, admitted, whose team is the act's `team_id`;
 - the nonce, consumed in the effect's transaction;
 - for designate and replace only: `principal` holds a current certificate of
   that team, shown by the team certificate the delivery body carries
-  ([membership evidence](human-confirmation-from-aw.md#membership-evidence)),
-  and its own registered ID kind is `human` (H2). The kind is the subject's own, never the
+  ([membership evidence](../human-confirmation-from-aw.md#membership-evidence)),
+  and its own registered ID kind is `human`. The kind is the subject's own, never the
   kind of its nearest human ancestor or a label. A registry that cannot answer
   refuses with `503 principal_status_unavailable`. Nothing takes effect, and
   the outcome depends only on the act. `aweb_naapp` lacks this wiring:
@@ -191,13 +165,13 @@ Each emits `post-governance-hook` with `authority: owner_act`.
 
 **What the credential audit retains.** Each act is one B3 audit event and one
 receipt, recorded under the consumed owner act, as for the contact acts
-([secrets design, B3 stages](secrets.md)):
+([secrets design, B3 stages](../secrets.md)):
 
 - **Pairing.** `APPROVER_DESIGNATED` pairs only with `human-role.designate`,
   `APPROVER_REDESIGNATED` only with `human-credential.replace`, and an
   owner-act `APPROVER_RETIRED` only with `human-role.revoke`, for a role the
   app declares with the human-role acts. A contact act for such a role, or a
-  human-role act for a contact role, is refused (H1). These acts are owner
+  human-role act for a contact role, is refused. These acts are owner
   acts only: no passkey-session path designates or replaces a holder.
 - **No enrolment.** The credential arrives in the act, so there is no
   enrolment link, no `APPROVER_ENROLLED` event and no completion link. The
@@ -246,7 +220,7 @@ receipt, recorded under the consumed owner act, as for the contact acts
 A holder logs in and approves with the bound credential: by default in a
 browser on the app's human origin, through B3's existing login and approval
 ceremonies, which `aw` opens
-([Human confirmation started from `aw`](human-confirmation-from-aw.md)). A
+([Human confirmation started from `aw`](../human-confirmation-from-aw.md)). A
 holding bound under `aweb:` uses the optional security key from `aw` instead.
 Each assertion is verified under the bound `rp_id` only. Each login and each
 approval re-checks that `principal` is still a current human member. An
@@ -413,7 +387,7 @@ async def refresh_holding_certificate(
   [human-role-holding-v1](../vectors/human-role-holding-v1.json).
 - **The certificate.** `certificate` is the exact bytes of the holder's
   team certificate, retained with the holding
-  ([Membership evidence](human-confirmation-from-aw.md#membership-evidence)).
+  ([Membership evidence](../human-confirmation-from-aw.md#membership-evidence)).
   Designate and replace write the decoded bytes of their body's
   `certificate`, after stage 3 has verified them. A `session` handoff whose login succeeds replaces them
   through `refresh_holding_certificate`, once the handoff has verified the
@@ -457,12 +431,12 @@ The client shows:
 - the notice contact, when the role declares one.
 
 It then signs. The holder's `aw` obtains the public credential through a
-[`credential` handoff](human-confirmation-from-aw.md#the-handoff): the
+[`credential` handoff](../human-confirmation-from-aw.md#the-handoff): the
 browser creates the passkey on the app's human origin and B3 verifies the
 registration. When the owner is the holder, one client runs the handoff and
 signs the act in one sitting. When the holder is someone else, the holder's
 client exports the public credential with its team certificate, and the
-owner signs only after the two clients show the same fingerprint (H4). That
+owner signs only after the two clients show the same fingerprint. That
 comparison helps only under two conditions:
 
 - the holder's client read the credential from the intended authenticator;
@@ -485,25 +459,3 @@ that signs for the owner shows the same facts behind its step-up.
   the controller act binds what it returns.
 - **What membership does.** Membership is required but never sufficient: the
   holding comes only from the owner act, and resource grants stay separate.
-
-## Work this changes
-
-Each is filed as one reviewed change:
-
-- the contract text in [owner-act.md](../owner-act.md#acts-and-subjects),
-  [owner-act-delivery.md](../owner-act-delivery.md) and
-  [app-manifest.md](../app-manifest.md#manifest-version-3);
-- the vector, generator and test under `naapp-lib/tests/hooks/`, re-frozen by
-  the same review;
-- the follow-ups filed for 16.38 (16.40 to 16.45): their prepare and
-  enrolment-link work drops, and the human-role acts and the handoff replace
-  it;
-- C3's `aw app role designate|revoke` and `aw app credential replace`, naming
-  `--principal` and, where the role declares one, the notice contact;
-- the `credential` handoff (aweb-acwd.4);
-- the holding store in `aweb_naapp`, with its writers, read, hold and
-  certificate refresh, to the signatures in
-  [Reading a holding](#reading-a-holding), and logs' adoption of it
-  (aweb-acgh.16.44). The console handoff reads a holding's certificate
-  through it, keeps no copy of a holding, and refreshes the certificate after
-  its login commits, with a test of two concurrent logins for one holding.
