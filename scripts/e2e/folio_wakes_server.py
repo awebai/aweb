@@ -36,4 +36,10 @@ app.state.manifest_fetcher = ManifestFetcher(
     ),
     destination=destination,
 )
-uvicorn.run(app, host="0.0.0.0", port=38000)
+uvicorn.run(
+    app,
+    host="0.0.0.0",
+    port=38000,
+    ssl_keyfile="/fixture/tls/server.key",
+    ssl_certfile="/fixture/tls/server.pem",
+)

@@ -338,7 +338,7 @@ def _prove_uninstall(
         "id",
         "request",
         "POST",
-        "http://127.0.0.1:38000/v1/apps/install",
+        "https://folio-wakes.test:38000/v1/apps/install",
         "--team-auth",
         "--raw",
         "--header",

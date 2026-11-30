@@ -73,7 +73,7 @@ services:
       AWEB_REDIS_URL: redis://redis:6379/0
       AWEB_HOST: 0.0.0.0
       AWEB_PORT: 38000
-      AWEB_PUBLIC_ORIGIN: http://127.0.0.1:38000
+      AWEB_PUBLIC_ORIGIN: https://folio-wakes.test:38000
       APP_ENV: development
       AWEB_LOG_JSON: "false"
       AWID_REGISTRY_URL: http://awid:8010
@@ -92,14 +92,22 @@ services:
       awid:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:38000/ready"]
+      test: ["CMD", "curl", "-f", "--cacert", "/fixture/tls/ca.pem", "https://folio-wakes.test:38000/ready"]
       interval: 2s
       timeout: 5s
       start_period: 5s
       retries: 30
 
   folio:
-    command: ["/app/.venv/bin/uvicorn", "folio.api:app", "--host", "0.0.0.0", "--port", "8765", "--ssl-keyfile", "/fixture/tls/server.key", "--ssl-certfile", "/fixture/tls/server.pem"]
+    # The operator's network is exactly the team server's address: the aweb
+    # container, whose namespace Folio shares under the folio-wakes.test name.
+    command:
+      - sh
+      - -c
+      - >-
+        export FOLIO_HOOK_INTERNAL_CIDR="$$(getent hosts folio-wakes.test | cut -d' ' -f1)/32" &&
+        exec /app/.venv/bin/uvicorn folio.api:app --host 0.0.0.0 --port 8765
+        --ssl-keyfile /fixture/tls/server.key --ssl-certfile /fixture/tls/server.pem
     # The app and client share the server's signed loopback audience.
     network_mode: service:aweb
     mem_limit: "1g"
@@ -110,7 +118,16 @@ services:
       FOLIO_AWID_REGISTRY_URL: http://awid:8010
       FOLIO_AWID_SERVICE_TOKEN: library-e2e-service-token-with-at-least-32-bytes
       FOLIO_PUBLIC_ORIGIN: ${FOLIO_WAKES_ORIGIN:?set by wakes runner}
-      FOLIO_APP_EVENTS_ORIGIN: http://127.0.0.1:38000
+      FOLIO_APP_EVENTS_ORIGIN: https://folio-wakes.test:38000
+      # The team's server, as its operator runs it for its own apps: an
+      # https origin the team's signed record names, listed as the
+      # operator's own, inside a network of exactly its address (set at
+      # start, below), with the fixture CA.
+      FOLIO_TEAM_SERVER_INTERNAL_ORIGINS: '["https://folio-wakes.test:38000"]'
+      FOLIO_HOOK_INTERNAL_DESTINATIONS: allowed
+      FOLIO_HOOK_CA_FILE: /fixture/tls/ca.pem
+      # Folio's own https clients (its app-event deliveries) trust the CA.
+      SSL_CERT_FILE: /fixture/tls/ca.pem
       FOLIO_APP_EMIT_KID: folio:emit-test
       FOLIO_APP_EMIT_KEY_SEED_HEX: '0101010101010101010101010101010101010101010101010101010101010101'
       FOLIO_APP_KEY_FILES: ${FOLIO_WAKES_APP_KEY_FILES:?set by wakes runner}
