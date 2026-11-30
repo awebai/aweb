@@ -59,7 +59,10 @@ async def test_delegated_namespace_authority(
     exact = case in {"exact", "exact_mismatch"}
     actor = env.actors["bob"]
     target = env.actors["carol"]
-    async with registry_listener(env) as (registry, registry_origin):
+    async with registry_listener(env, answer_from=env.registry) as (
+        registry,
+        registry_origin,
+    ):
         owner_did = await register_global_identity(
             env, actor, "example.test/bob", kind=IdentityKind.AGENT
         )
