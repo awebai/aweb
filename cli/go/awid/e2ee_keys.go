@@ -92,6 +92,19 @@ func SaveX25519PrivateKey(path string, priv *ecdh.PrivateKey) error {
 	return writePrivatePEM(privateKeyFile{Path: path, Kind: x25519PrivateKey, Bytes: priv.Bytes(), Mode: replaceKeyAtomically})
 }
 
+// SaveX25519PrivateKeyExclusive writes a new X25519 private key at path and
+// never replaces an existing file. The key is synced and linked into place,
+// so a crash leaves either no key or the whole key.
+func SaveX25519PrivateKeyExclusive(path string, priv *ecdh.PrivateKey) error {
+	if priv == nil {
+		return fmt.Errorf("missing x25519 private key")
+	}
+	if err := writePrivatePEM(privateKeyFile{Path: path, Kind: x25519PrivateKey, Bytes: priv.Bytes(), Mode: createKeyExclusively}); err != nil {
+		return exclusiveKeyWriteError(path, err)
+	}
+	return nil
+}
+
 func LoadX25519PrivateKey(path string) (*ecdh.PrivateKey, error) {
 	data, err := ReadPrivateKeyFile(path)
 	if err != nil {

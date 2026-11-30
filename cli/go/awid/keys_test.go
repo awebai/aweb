@@ -311,3 +311,37 @@ func TestKeyFilePath(t *testing.T) {
 		})
 	}
 }
+
+func TestSaveX25519PrivateKeyExclusiveNeverOverwritesExistingKey(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "e2ee-keys", "sha256-example.x25519.key")
+	first, _, err := GenerateX25519Keypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := GenerateX25519Keypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveX25519PrivateKeyExclusive(path, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveX25519PrivateKeyExclusive(path, second); err == nil {
+		t.Fatal("expected exclusive write to refuse an existing key")
+	}
+	loaded, err := LoadX25519PrivateKey(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.Equal(loaded) {
+		t.Fatal("exclusive write replaced the original key")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode=%o", info.Mode().Perm())
+	}
+}
