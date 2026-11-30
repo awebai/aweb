@@ -39,6 +39,8 @@ func run() int {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
+	stdout := &trackedWriter{w: os.Stdout}
+	root.SetOut(stdout)
 	root.PersistentFlags().BoolVar(&jsonOutput, "json", false, "Output as JSON")
 	root.PersistentFlags().String("identity-home", "", "Use this absolute identity directory for commands that select an identity")
 	root.PersistentFlags().String("team", "", "Canonical AWID team id for team requests; defaults to the home's active team")
@@ -85,15 +87,9 @@ func run() int {
 			fmt.Fprintln(root.ErrOrStderr(), err)
 			return 1
 		}
-		if jsonOutput {
-			if err := json.NewEncoder(root.OutOrStdout()).Encode(map[string]map[string]string{
-				"error": {"code": "error", "message": err.Error()},
-			}); err != nil {
-				fmt.Fprintln(root.ErrOrStderr(), err)
-				return 1
-			}
-		} else {
-			fmt.Fprintln(root.ErrOrStderr(), err)
+		if werr := reportCLIError(stdout, root.ErrOrStderr(), err, jsonOutput); werr != nil {
+			fmt.Fprintln(root.ErrOrStderr(), werr)
+			return 1
 		}
 		return 2
 	}

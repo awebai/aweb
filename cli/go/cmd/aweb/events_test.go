@@ -84,6 +84,13 @@ func eventsService(t *testing.T, stream func(open int64, w http.ResponseWriter, 
 // runEvents runs `aweb events stream` for a home bound to base.
 func runEvents(t *testing.T, base string, timeoutSeconds int, extra ...string) (string, error) {
 	t.Helper()
+	stdout, stderr, err := runEventsSplit(t, base, timeoutSeconds, extra...)
+	return stdout + stderr, err
+}
+
+// runEventsSplit runs `aweb events stream` and keeps stdout and stderr apart.
+func runEventsSplit(t *testing.T, base string, timeoutSeconds int, extra ...string) (string, string, error) {
+	t.Helper()
 	w := newWakeWorld(t)
 	seat := w.boundSeat("seat", base, base)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSeconds+60)*time.Second)
@@ -92,8 +99,10 @@ func runEvents(t *testing.T, base string, timeoutSeconds int, extra ...string) (
 	cmd := exec.CommandContext(ctx, awebBinary(t), args...)
 	cmd.Dir = w.instance
 	cmd.Env = []string{"HOME=" + w.home, "PATH=/usr/bin:/bin"}
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	return stdout.String(), stderr.String(), err
 }
 
 func eventLines(output string) []map[string]any {
@@ -202,5 +211,78 @@ func TestEventsStreamRefusesAHomeWithoutABinding(t *testing.T) {
 	r := w.run("", "--identity-home", w.verifiedHome("seat"), "events", "stream", "--timeout", "2")
 	if r.exit == 0 {
 		t.Fatalf("an unbound home streamed: stdout %q stderr %q", r.stdout, r.stderr)
+	}
+}
+
+// onlyEventLines checks that stdout holds exactly the stream's events, each a
+// JSON event object, and no error document.
+func onlyEventLines(t *testing.T, stdout string, types ...string) {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	if len(lines) != len(types) {
+		t.Fatalf("stdout holds %d lines, want the %d events %v:\n%s", len(lines), len(types), types, stdout)
+	}
+	for i, line := range lines {
+		var ev map[string]any
+		if err := json.Unmarshal([]byte(line), &ev); err != nil || ev["type"] != types[i] || ev["error"] != nil {
+			t.Fatalf("stdout line %d is not the %s event: %q", i, types[i], line)
+		}
+	}
+}
+
+// Once events are printed, a terminal failure keeps stdout to the events and
+// reports the cause on stderr with a nonzero exit, as aw does.
+func TestEventsStreamKeepsStdoutToEventsWhenTheStreamEnds(t *testing.T) {
+	for name, frame := range map[string]string{
+		"membership no longer current": "event: team_membership_not_current\ndata: {\"detail\":\"membership ended\"}\n\n",
+		"malformed frame":              "event: actionable_mail\ndata: {not json\n\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			opens, base := eventsService(t, func(_ int64, w http.ResponseWriter, _ *http.Request) {
+				eventsServe(t, w, eventsConnected, eventsMail("m-1", "hello"), frame)
+			})
+			stdout, stderr, err := runEventsSplit(t, base, 4, "--json")
+			if err == nil {
+				t.Fatalf("exit zero after a terminal %s; stdout %q stderr %q", name, stdout, stderr)
+			}
+			onlyEventLines(t, stdout, "connected", "actionable_mail")
+			if strings.TrimSpace(stderr) == "" {
+				t.Fatalf("no diagnostic on stderr after a terminal %s", name)
+			}
+			if opens.Load() != 1 {
+				t.Fatalf("the client opened %d streams; it must stop at the first", opens.Load())
+			}
+		})
+	}
+}
+
+// A coded refusal before any output is reported with aw's structured
+// envelope: http_error, the status, the detail and the server's reason.
+func TestEventsStreamReportsARefusalWithItsStructuredFields(t *testing.T) {
+	_, base := eventsService(t, func(_ int64, w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprint(w, `{"detail":{"code":"certificate_revoked","message":"the team certificate was revoked"}}`)
+	})
+	stdout, stderr, err := runEventsSplit(t, base, 4, "--json")
+	if err == nil {
+		t.Fatalf("exit zero after a refusal")
+	}
+	var envelope struct {
+		Error struct {
+			Code       string `json:"code"`
+			HTTPStatus int    `json:"http_status"`
+			Detail     string `json:"detail"`
+			Reason     string `json:"reason"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &envelope); err != nil {
+		t.Fatalf("stdout is not one error envelope: %v: %q", err, stdout)
+	}
+	if envelope.Error.Code != "http_error" || envelope.Error.HTTPStatus != 401 || envelope.Error.Reason != "certificate_revoked" || envelope.Error.Detail == "" {
+		t.Fatalf("envelope %+v", envelope.Error)
+	}
+	if strings.TrimSpace(stderr) == "" {
+		t.Fatalf("no diagnostic on stderr")
 	}
 }
