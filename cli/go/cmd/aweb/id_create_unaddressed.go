@@ -26,6 +26,13 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// identityExists is aw's identity_exists refusal (cmd/aw/id_create_unaddressed.go:46-48):
+// a home that holds an identity, something this creation did not write, or a
+// creation for another registry. Like aw's coded error, it exits 1.
+func identityExists(format string, args ...any) error {
+	return &refusal{code: "identity_exists", message: fmt.Sprintf(format, args...), exit: 1}
+}
+
 // unaddressedCreationState marks a creation in progress and the registry it
 // registers at. It holds no key material: the key is the home's signing.key,
 // installed before anything is sent.
@@ -122,7 +129,7 @@ func executeUnaddressedCreate(ctx context.Context, home standinghome.Home, c una
 	// identity's pin.
 	if err := withHomeLock(home, func() error {
 		if _, err := os.Lstat(filepath.Join(root, "identity.yaml")); err == nil {
-			return fmt.Errorf("%s already holds an identity; it is used as it is", root)
+			return identityExists("%s already holds an identity; it is used as it is", root)
 		}
 		current, err := awid.LoadSigningKey(filepath.Join(root, "signing.key"))
 		if err != nil || !current.Equal(key) {
@@ -207,7 +214,7 @@ func keyOnlyIdentity(root string) (string, bool) {
 // whether the home holds an interrupted creation to resume.
 func unaddressedHomeRefusal(root string, c unaddressedCreate, statePath string) (bool, error) {
 	if _, err := os.Lstat(filepath.Join(root, "identity.yaml")); err == nil {
-		return false, fmt.Errorf("%s already holds an identity; it is used as it is", root)
+		return false, identityExists("%s already holds an identity; it is used as it is", root)
 	}
 	raw, err := (awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: filepath.Dir(statePath)}, Name: filepath.Base(statePath)}).Read()
 	resumed := err == nil
@@ -229,7 +236,7 @@ func unaddressedHomeRefusal(root string, c unaddressedCreate, statePath string) 
 	}
 	for _, entry := range entries {
 		if !owned[entry.Name()] && !ownedByCreation(root, entry.Name()) {
-			return false, fmt.Errorf("%s holds %s, which this creation did not write; an identity is created only in its own home", root, entry.Name())
+			return false, identityExists("%s holds %s, which this creation did not write; an identity is created only in its own home", root, entry.Name())
 		}
 	}
 	if !resumed {
@@ -240,7 +247,7 @@ func unaddressedHomeRefusal(root string, c unaddressedCreate, statePath string) 
 		return false, errors.New("the interrupted identity creation's state is not valid; keep the home for inspection")
 	}
 	if state.RegistryURL != c.RegistryURL {
-		return false, fmt.Errorf("%s holds a creation for registry %s, not %s", root, state.RegistryURL, c.RegistryURL)
+		return false, identityExists("%s holds a creation for registry %s, not %s", root, state.RegistryURL, c.RegistryURL)
 	}
 	return true, nil
 }

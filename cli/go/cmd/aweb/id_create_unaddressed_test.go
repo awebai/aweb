@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -251,4 +252,54 @@ func TestIDCreateNoAddressRechecksTheHomeAfterRegistering(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A home that holds an identity, a file this creation did not write, or a
+// creation for another registry refuses with aw's identity_exists code
+// (cmd/aw/id_create_unaddressed.go:46-48) and aw's exit status, 1.
+func TestIDCreateOccupiedHomeRefusesWithIdentityExists(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	stack := startRealStack(t, ctx, freshDomain(t), didOf(newKey(t)), "")
+	bin := buildAweb(t, ctx)
+	dir := canonicalDir(t)
+	home := filepath.Join(dir, "machine")
+	args := []string{"--identity-home", home, "--json", "id", "create", "--no-address", "--registry", stack.RegistryURL}
+
+	first := runAweb(t, ctx, bin, dir, stack.RegistryURL, nil, args...)
+	if first.exit != 0 {
+		t.Fatalf("first create exit %d stdout %s stderr %s", first.exit, first.stdout, first.stderr)
+	}
+	again := runAweb(t, ctx, bin, dir, stack.RegistryURL, nil, args...)
+	var envelope struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(again.stdout, &envelope); err != nil {
+		t.Fatalf("rerun stdout %q: %v", again.stdout, err)
+	}
+	if again.exit != 1 || envelope.Error.Code != "identity_exists" {
+		t.Fatalf("rerun exit %d code %q, want exit 1 with identity_exists", again.exit, envelope.Error.Code)
+	}
+
+	foreign := filepath.Join(canonicalDir(t), "foreign")
+	if err := standinghome.WriteMarker(foreign); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(foreign, "workspace.yaml"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeUnaddressedCreate(ctx, resolvedHome(t, foreign), unaddressedCreate{}); errorCode(err) != "identity_exists" {
+		t.Fatalf("a home holding another file: want identity_exists, got %v", err)
+	}
+}
+
+// errorCode is the code of a typed refusal, or "".
+func errorCode(err error) string {
+	var typed *refusal
+	if errors.As(err, &typed) {
+		return typed.code
+	}
+	return ""
 }
