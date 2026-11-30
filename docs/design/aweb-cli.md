@@ -675,6 +675,24 @@ existing `awconfig` and `awid` record types are reused where they fit.
 | `encryption.yaml` | `aw`'s X25519 keyring state, `awconfig.EncryptionKeyState`: the active key and the archived ones | `aweb id encryption-key setup` and `rotate`, and the key setup, re-signing and renewal before an encrypted send or a mail or chat command, as `aw` writes them (section 2.4) |
 | `encryption-keys/` | `aw`'s private X25519 key and signed assertion per key ID. They are read only through the link-safe record reader, and a linked directory is refused (install 625e7bb4) | the same writer |
 
+A grant seat is a standing home of its own kind: a resident's scoped grant,
+which never holds the resident's key or records. Its marker is the same; the
+resolver knows it as a seat by `grant.yaml`, and a seat holding any entry of
+the table above, or a member home holding a seat's entry, is refused as mixed.
+
+| Name in a grant seat | Holds | Owner |
+| --- | --- | --- |
+| `standing-home.json` | the marker, as above | `aweb id grant mint` |
+| `grant-signing.key` | the seat's session key, in `aw`'s format, mode 0600 | `aweb id grant mint` |
+| `grant-registry.json` | `{"registry_url": ...}`: the resident's own registry pin, copied from the same verified reading as `grant.yaml`'s `aweb_url` and `team_did_key`. The seat resolves senders there, as its resident does (Antares f6b7f388) | `aweb id grant mint` |
+| `grant.yaml` | `aw`'s grant home record, unchanged in format: the grant, its team and subject, its scopes and expiry, `aweb_url` and `team_did_key` from the binding mint verified, and the custody socket. Its presence marks the seat | `aweb id grant mint`, written last |
+
+Mint writes the seat in one locked phase after the grant is minted: the
+marker, then the session key, the registry pin and `grant.yaml`, rechecking
+under the marker's lock that the output holds nothing else. The seat never
+reconfirms its binding: a changed team key, server record or registry pin is
+refused, and the seat is minted again from its resident (Antares a5514eeb).
+
 - **The home type is known before any network use.** The resolver accepts a
   home only when its marker is valid and every entry is in this table. Any
   other entry, any symbolic link, or a missing marker refuses with
