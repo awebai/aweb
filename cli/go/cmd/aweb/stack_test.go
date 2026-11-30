@@ -1,0 +1,159 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/awid"
+)
+
+// realStack is the real AWID registry and aweb server on disposable host
+// PostgreSQL, with an authoritative DNS zone for one domain
+// (scripts/test-egress/aweb_fixture.py).
+type realStack struct {
+	RegistryURL string `json:"registry_url"`
+	ServerURL   string `json:"server_url"`
+	DNSPort     int    `json:"dns_port"`
+}
+
+// TXTResolver resolves the stack's zone over real DNS packets.
+func (s realStack) TXTResolver() awid.TXTResolver {
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(s.DNSPort))
+	return &awid.NetTXTResolver{Resolver: &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var dialer net.Dialer
+			return dialer.DialContext(ctx, "udp", address)
+		},
+	}}
+}
+
+// privateRedis starts a redis-server of this test's own, with no
+// persistence, and stops it when the test ends.
+func privateRedis(t *testing.T, ctx context.Context) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server := exec.Command("redis-server", "--port", strconv.Itoa(port), "--bind", "127.0.0.1",
+		"--save", "", "--appendonly", "no", "--dir", t.TempDir())
+	if err := server.Start(); err != nil {
+		t.Fatalf("start redis-server: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = server.Process.Kill()
+		_ = server.Wait()
+	})
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		conn, err := net.DialTimeout("tcp", address, 200*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return "redis://" + address + "/0"
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("redis-server did not listen on %s: %v", address, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// startRealStack runs the fixture for domain, whose _awid record names
+// controller and, when dnsRegistry is set, that explicit registry. It returns
+// the readiness line. It needs PGHOST for the host PostgreSQL, where it
+// creates and drops its own database.
+func startRealStack(t *testing.T, ctx context.Context, domain, controller, dnsRegistry string) realStack {
+	t.Helper()
+	if os.Getenv("PGHOST") == "" {
+		t.Fatal("PGHOST must name the host PostgreSQL for the real AWID stack")
+	}
+	script, err := filepath.Abs("../../../../scripts/test-egress/aweb_fixture.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := filepath.Abs("../../../../server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The stack stops when its input closes, in cleanup; it must outlive the
+	// test's own context, which is cancelled first.
+	command := exec.Command("uv", "run", "--offline", "--frozen", "--project", project, "python", script)
+	command.Env = append(os.Environ(),
+		"REDIS_URL="+privateRedis(t, ctx),
+		"AW_COMMAND_DOMAIN="+domain,
+		"AW_COMMAND_CONTROLLER="+controller,
+		"AW_COMMAND_DNS_REGISTRY="+dnsRegistry,
+	)
+	command.Stderr = os.Stderr
+	input, err := command.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := command.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := command.Start(); err != nil {
+		t.Fatalf("start the real stack: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := input.Close(); err != nil {
+			t.Errorf("close the real stack's input: %v", err)
+		}
+		if err := command.Wait(); err != nil {
+			t.Errorf("real stack: %v", err)
+		}
+	})
+	scanner := bufio.NewScanner(output)
+	if !scanner.Scan() {
+		t.Fatal("the real stack exited before publishing readiness")
+	}
+	var stack realStack
+	if err := json.Unmarshal(scanner.Bytes(), &stack); err != nil {
+		t.Fatalf("real stack readiness %q: %v", scanner.Bytes(), err)
+	}
+	if stack.RegistryURL == "" || stack.DNSPort == 0 {
+		t.Fatalf("real stack readiness %q lacks the registry or the DNS zone", scanner.Bytes())
+	}
+	return stack
+}
+
+func newKey(t *testing.T) ed25519.PrivateKey {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func didOf(key ed25519.PrivateKey) string {
+	return awid.ComputeDIDKey(key.Public().(ed25519.PublicKey))
+}
+
+func freshDomain(t *testing.T) string {
+	t.Helper()
+	suffix := make([]byte, 6)
+	if _, err := rand.Read(suffix); err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("who-%s.test", hex.EncodeToString(suffix))
+}
