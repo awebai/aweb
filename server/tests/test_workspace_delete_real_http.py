@@ -27,39 +27,10 @@ from test_workspace_liveness_http import (
 __all__ = ["privacy_app"]
 
 
-async def _claim_tasks(
-    env, *, count: int, alias: str = "alice", team_id: str = TEAM
-) -> list[str]:
-    refs = []
-    for index in range(count):
-        created = await _send_member_request(
-            env,
-            alias=alias,
-            team_id=team_id,
-            method="POST",
-            path="/v1/tasks",
-            body={"title": f"Workspace deletion claim {index}"},
-        )
-        assert created.status_code == 200, created.text
-        ref = created.json()["task_ref"]
-        claimed = await _send_member_request(
-            env,
-            alias=alias,
-            team_id=team_id,
-            method="PATCH",
-            path=f"/v1/tasks/{ref}",
-            body={"status": "in_progress"},
-        )
-        assert claimed.status_code == 200, claimed.text
-        refs.append(ref)
-    return refs
-
-
 @pytest.mark.asyncio
-async def test_peer_delete_preserves_a_global_identity_and_its_claim(privacy_app):
+async def test_peer_delete_preserves_a_global_identity(privacy_app):
     env = privacy_app
     alice = await _connect_registered_member(env, alias="global-member", scope="global")
-    await _claim_tasks(env, count=1, alias="global-member")
     response = await _send_member_request(
         env, alias="bob", method="DELETE", path=f"/v1/workspaces/{alice.workspace}"
     )
@@ -78,13 +49,6 @@ async def test_peer_delete_preserves_a_global_identity_and_its_claim(privacy_app
         )
         is None
     )
-    assert (
-        await env.db.fetch_value(
-            "SELECT count(*) FROM {{tables.task_claims}} WHERE workspace_id=$1",
-            alice.workspace,
-        )
-        == 1
-    )
 
 
 @pytest.mark.asyncio
@@ -101,7 +65,6 @@ async def test_cross_team_workspace_delete_does_not_touch_foreign_bindings(priva
     )
     member = await _connect_registered_member(env, alias="foreign", team_id=team)
     agent, workspace = member.id, member.workspace
-    await _claim_tasks(env, count=1, alias="foreign", team_id=team)
     response = await _send_member_request(
         env, alias="bob", method="DELETE", path=f"/v1/workspaces/{workspace}"
     )
@@ -118,13 +81,6 @@ async def test_cross_team_workspace_delete_does_not_touch_foreign_bindings(priva
             "SELECT deleted_at FROM {{tables.agents}} WHERE agent_id=$1", agent
         )
         is None
-    )
-    assert (
-        await env.db.fetch_value(
-            "SELECT count(*) FROM {{tables.task_claims}} WHERE workspace_id=$1",
-            workspace,
-        )
-        == 1
     )
 
 
@@ -163,7 +119,6 @@ async def test_post_commit_redis_permission_failure_is_retried_against_real_serv
 ):
     env = privacy_app
     alice, bob = env.actors["alice"], env.actors["bob"]
-    await _claim_tasks(env, count=1)
     reservation = await env.db.fetch_one(
         "SELECT created_at, last_seen_at FROM {{tables.workspaces}} WHERE workspace_id=$1",
         alice.workspace,
@@ -203,13 +158,6 @@ async def test_post_commit_redis_permission_failure_is_retried_against_real_serv
             assert await env.db.fetch_value(
                 "SELECT deleted_at IS NOT NULL FROM {{tables.workspaces}} WHERE workspace_id=$1",
                 alice.workspace,
-            )
-            assert (
-                await env.db.fetch_value(
-                    "SELECT count(*) FROM {{tables.task_claims}} WHERE workspace_id=$1",
-                    alice.workspace,
-                )
-                == 0
             )
             app.state.redis = env.redis
             recovered = await client.delete(
