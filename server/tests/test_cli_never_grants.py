@@ -27,6 +27,7 @@ from nacl.signing import SigningKey
 from awid.did import did_from_public_key
 from awid.registry import RegistryClient
 from awid.signing import canonical_json_bytes, sign_message
+from messaging_actor_support import install_carried_chain
 from test_cli_human_reply import _pem
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
 from test_messages_http import _make_certificate, _make_keypair
@@ -139,6 +140,9 @@ async def test_cli_never_grants_real_stack(privacy_app, tmp_path):
     (home / "identity.yaml").write_text(
         json.dumps(dict(did=actor.did, custody="self", identity_scope="local"))
     )
+    # The local certificate is new to the server: aw's installed chain is the
+    # evidence that admits it.
+    await install_carried_chain(env, home, actor.did)
     (home / "certificate.json").write_text(json.dumps(cert))
     membership = dict(team_id=TEAM, alias="bob", cert_path="certificate.json")
     (home / "teams.yaml").write_text(
@@ -180,7 +184,10 @@ async def test_cli_never_grants_real_stack(privacy_app, tmp_path):
         assert (process.returncode == 0) == success, data.decode()
         return data.decode()
 
-    async with registry_listener(env) as (registry, registry_origin):
+    async with registry_listener(env, answer_from=env.registry) as (
+        registry,
+        registry_origin,
+    ):
         child_env["AWID_REGISTRY_URL"] = registry_origin
         await registry.register_team_certificate(
             "example.test",
