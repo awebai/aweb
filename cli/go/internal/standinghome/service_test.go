@@ -61,9 +61,24 @@ func TestLoadServiceReturnsTheBoundBaseAndRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Service{Base: pilotBase, Audience: "https://pilot.example", Registry: pilotRegistry}
+	want := Service{Base: pilotBase, Audience: "https://pilot.example", Registry: pilotRegistry,
+		Team: pilotTeam, IdentityRegistry: pilotRegistry, TeamRegistry: pilotRegistry}
 	if service != want {
 		t.Fatalf("service %+v, want %+v", service, want)
+	}
+}
+
+// The checked values are returned as recorded, so a caller passes on what
+// passed the check, not what it reads again: an identity spelling the
+// registry differently, and an active team selected by an empty request.
+func TestLoadServiceReturnsTheCheckedValuesAsRecorded(t *testing.T) {
+	home := boundHome(t, pilotBase, "HTTPS://API.AWDID.ORG", pilotBase, pilotRegistry)
+	service, err := LoadService(home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if service.Team != pilotTeam || service.IdentityRegistry != "HTTPS://API.AWDID.ORG" || service.TeamRegistry != pilotRegistry {
+		t.Fatalf("checked values %+v", service)
 	}
 }
 

@@ -35,11 +35,11 @@ type Init struct {
 	Team        string `json:"team"`
 	ServiceBase string `json:"service_base"`
 	Registry    string `json:"registry"`
-	// IdentityRegistry, TeamService and TeamRegistry are the verified fields
-	// as recorded (identity.yaml registry_url, and the team membership's
-	// aweb_url and registry_url; "" when none is recorded).
+	// IdentityRegistry and TeamRegistry are the registry_url values the check
+	// passed, as recorded (identity.yaml and the team membership; "" when
+	// none is). The stored aweb_url and the membership's service are
+	// ServiceBase exactly.
 	IdentityRegistry string `json:"identity_registry"`
-	TeamService      string `json:"team_service"`
 	TeamRegistry     string `json:"team_registry"`
 }
 

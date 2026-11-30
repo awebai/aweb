@@ -1,14 +1,11 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 
-	"github.com/awebai/aw/awconfig"
 	"github.com/awebai/aw/internal/channelstdio"
 	"github.com/awebai/aw/internal/standinghome"
 	"github.com/awebai/aw/internal/wake"
@@ -33,13 +30,10 @@ func newChannelCommand() *cobra.Command {
 			// Every signed request goes to the home's verified binding: the
 			// exact service base and the pinned registry, checked before node
 			// starts (docs/design/aweb-cli.md:129-135, 660).
-			// The team verified here is the team the channel signs as.
-			teams, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
-			if err != nil {
-				return fmt.Errorf("read the service binding of %s: %w", home.Root, err)
-			}
-			team := strings.TrimSpace(teams.ActiveTeam)
-			service, err := standinghome.LoadService(home, team)
+			// Every signed request goes to the home's verified binding, for
+			// the team the channel signs as (docs/design/aweb-cli.md:129-135,
+			// 658-661). The init is built only from what LoadService checked.
+			service, err := standinghome.LoadService(home, "")
 			if err != nil {
 				return err
 			}
@@ -55,19 +49,8 @@ func newChannelCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			init.Team, init.ServiceBase, init.Registry = team, service.Base, service.Registry
-			// The fields LoadService verified, as recorded: node refuses a load
-			// that reads anything else, so a field changed after this check
-			// stops it before it signs.
-			identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
-			if err != nil {
-				return fmt.Errorf("read the identity of %s: %w", home.Root, err)
-			}
-			init.IdentityRegistry = strings.TrimSpace(identity.RegistryURL)
-			if membership := teams.Membership(team); membership != nil {
-				init.TeamService = strings.TrimSpace(membership.AwebURL)
-				init.TeamRegistry = strings.TrimSpace(membership.RegistryURL)
-			}
+			init.Team, init.ServiceBase, init.Registry = service.Team, service.Base, service.Registry
+			init.IdentityRegistry, init.TeamRegistry = service.IdentityRegistry, service.TeamRegistry
 			// An interrupt or termination stops node with the channel.
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()

@@ -34,7 +34,6 @@ interface Init {
   service_base: string;
   registry: string;
   identity_registry: string;
-  team_service: string;
   team_registry: string;
 }
 
@@ -44,7 +43,7 @@ function parseInit(raw: string | undefined): Init {
   for (const key of ["identity_home", "aw_command", "pin_store_path", "delivery_store_path", "undelivered_log_path", "team", "service_base", "registry"] as const) {
     if (typeof init[key] !== "string" || !init[key]) throw new Error(`init needs ${key}`);
   }
-  for (const key of ["identity_registry", "team_service", "team_registry"] as const) {
+  for (const key of ["identity_registry", "team_registry"] as const) {
     if (typeof init[key] !== "string") throw new Error(`init needs ${key}`);
   }
   return init as Init;
@@ -54,18 +53,19 @@ async function main(): Promise<void> {
   const init = parseInit(process.argv[2]);
   const workdir = process.cwd();
   // The configuration channel-core reads, at launch and at every credential
-  // reload, is the team aweb verified with exactly the fields it verified:
-  // the workspace base, the identity's registry pin, and the membership's
-  // recorded service and registry. Any change stops the load before it signs;
-  // the same spelling keeps working. Requests then use the verified
-  // registry. The refusal names no URL from the changed files.
+  // reload, is the team aweb verified with exactly the stored values it
+  // verified: workspace.yaml's aweb_url and the membership's service, both
+  // the base, and the identity's and membership's registry_url. Any change,
+  // padding included, stops the load before it signs; the same spelling
+  // keeps working. Requests then use the verified registry. The refusal
+  // names no URL from the changed files.
   const load = async () => {
     const loaded = await resolveConfig(workdir, { identityHome: init.identity_home, teamID: init.team });
     if (loaded.teamID !== init.team
-      || loaded.baseURL !== init.service_base
-      || (loaded.registryURL || "") !== init.identity_registry
-      || (loaded.teamServiceURL || "") !== init.team_service
-      || (loaded.teamRegistryURL || "") !== init.team_registry) {
+      || loaded.storedBaseURL !== init.service_base
+      || loaded.teamServiceURL !== init.service_base
+      || loaded.storedIdentityRegistryURL !== init.identity_registry
+      || loaded.teamRegistryURL !== init.team_registry) {
       throw new Error(`the service binding changed after aweb verified it; restart the channel`);
     }
     return { ...loaded, registryURL: init.registry };

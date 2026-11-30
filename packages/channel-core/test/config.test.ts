@@ -166,7 +166,7 @@ describe("resolveConfig", () => {
     await expect(resolveConfig(workdir)).rejects.toThrow(/certificate path escapes AWEB_IDENTITY_HOME/);
   });
 
-  test("returns the selected membership's recorded service and registry", async () => {
+  test("returns the selected membership's service and registry, and the stored base and identity registry, as stored", async () => {
     const dir = mkdtempSync(join(tmpdir(), "channel-config-"));
     const awDir = join(dir, ".aw");
     mkdirSync(join(awDir, "team-certs"), { recursive: true });
@@ -192,6 +192,8 @@ describe("resolveConfig", () => {
     const config = await resolveConfig(dir);
     expect(config.teamServiceURL).toBe("https://app.aweb.ai/mount");
     expect(config.teamRegistryURL).toBe("HTTPS://API.AWDID.ORG");
+    expect(config.storedBaseURL).toBe("https://app.aweb.ai");
+    expect(config.storedIdentityRegistryURL).toBe("");
   });
 
   test("loads channel config when workspace omits active_team and teams.yaml selects the team", async () => {

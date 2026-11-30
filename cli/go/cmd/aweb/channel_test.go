@@ -368,6 +368,25 @@ func TestChannelStdioRefusesAMembershipChangedAfterTheCheck(t *testing.T) {
 	}
 }
 
+// A workspace aweb_url replaced after aweb's check by a padded, quoted value
+// of the same base, which the shared reader refuses as not stored exactly,
+// stops node's load too: nothing is sent.
+func TestChannelStdioRefusesAPaddedWorkspaceBaseAfterTheCheck(t *testing.T) {
+	w := newWakeWorld(t)
+	bound, frozen := newRecordingService(t), newRecordingService(t)
+	base := bound.URL + "/mount"
+	seat := w.boundSeat("seat", base, base)
+	_, stderr := w.startChannelWithPath(seat, frozen, 8*time.Second, nodeShim(t, filepath.Join(seat, "workspace.yaml"), `s|^aweb_url: .*|aweb_url: "  `+base+`  "|`))
+	for label, service := range map[string]*recordingService{"bound": bound, "frozen": frozen} {
+		if paths := service.seen(); len(paths) != 0 {
+			t.Fatalf("the %s service was sent %v after aweb_url was padded; stderr %q", label, paths, stderr)
+		}
+	}
+	if !strings.Contains(stderr, "service binding changed") {
+		t.Fatalf("the padded base was not refused; stderr %q", stderr)
+	}
+}
+
 // An unchanged home whose identity spells the registry differently from its
 // membership (the same origin) keeps working.
 func TestChannelStdioKeepsAnEquivalentRegistrySpelling(t *testing.T) {
