@@ -313,6 +313,19 @@ func TestWakeRegisterNativeControlsClaimIsRefusedWithoutEffect(t *testing.T) {
 // home, as team admission writes them.
 func (w *wakeWorld) memberOf(home, team string, withCertificate bool) {
 	w.t.Helper()
+	named := awconfig.TeamCertificateRelativePath(team)
+	written := ""
+	if withCertificate {
+		written = named
+	}
+	w.memberWithCertificate(home, team, named, written)
+}
+
+// memberWithCertificate writes a membership of team whose teams.yaml names
+// the certificate at named, and writes the certificate at written ("" for
+// none), both relative to the home.
+func (w *wakeWorld) memberWithCertificate(home, team, named, written string) {
+	w.t.Helper()
 	_, teamKey, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		w.t.Fatal(err)
@@ -321,17 +334,19 @@ func (w *wakeWorld) memberOf(home, team string, withCertificate bool) {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	certPath := awconfig.TeamCertificateRelativePath(team)
-	if withCertificate {
+	if written != "" {
 		cert, err := awid.SignTeamCertificate(teamKey, awid.TeamCertificateFields{Team: team, MemberDIDKey: identity.DID, Alias: "seat", IdentityScope: awid.IdentityModeLocal})
 		if err != nil {
 			w.t.Fatal(err)
 		}
-		if certPath, err = awconfig.SaveTeamCertificateForTeamToIdentityHome(home, team, cert); err != nil {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(home, written)), 0o700); err != nil {
+			w.t.Fatal(err)
+		}
+		if err := awid.SaveTeamCertificate(filepath.Join(home, written), cert); err != nil {
 			w.t.Fatal(err)
 		}
 	}
-	state := &awconfig.TeamState{ActiveTeam: team, Memberships: []awconfig.TeamMembership{{TeamID: team, Alias: "seat", CertPath: certPath}}}
+	state := &awconfig.TeamState{ActiveTeam: team, Memberships: []awconfig.TeamMembership{{TeamID: team, Alias: "seat", CertPath: named}}}
 	if err := awconfig.SaveTeamStateToIdentityHome(home, state); err != nil {
 		w.t.Fatal(err)
 	}
@@ -375,6 +390,51 @@ func TestWakeRegisterConfirmsABindingsTeamWithAwsCertificateCheck(t *testing.T) 
 		doc := `{"home":"` + w.instance + `","runtime_delivery":"external-session","delivery":"session","identity_home":"` + primary + `","receive_identities":[{"identity_home":"` + seat + `","team_id":"other:acme.example","controls":true}]}`
 		wantRefused(t, w.run(doc, "wake", "register", "--registration-json", "-"), "wake_binding_unverified")
 		w.wantNoStore()
+	})
+	t.Run("the certificate the membership names, under another file name", func(t *testing.T) {
+		w := newWakeWorld(t)
+		seat := w.verifiedHome("seat")
+		w.memberWithCertificate(seat, team, "team-certs/selected.pem", "team-certs/selected.pem")
+		if r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
+			t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
+		}
+	})
+	t.Run("the named certificate is missing beside a derived file name", func(t *testing.T) {
+		w := newWakeWorld(t)
+		seat := w.verifiedHome("seat")
+		w.memberWithCertificate(seat, team, "team-certs/selected.pem", awconfig.TeamCertificateRelativePath(team))
+		wantRefused(t, w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"), "wake_binding_unverified")
+		w.wantNoStore()
+	})
+	t.Run("the checked team is the team the broker is sent", func(t *testing.T) {
+		w := newWakeWorld(t)
+		seat := w.verifiedHome("seat")
+		w.memberOf(seat, team, true)
+		if err := standingwake.Initialize(w.defaultStore()); err != nil {
+			t.Fatal(err)
+		}
+		requests := make(chan wake.ControlRequest, 1)
+		listener := w.listenControl()
+		go func() {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			var req wake.ControlRequest
+			if err := json.NewDecoder(conn).Decode(&req); err == nil {
+				requests <- req
+			}
+			data, _ := json.Marshal(wake.ControlResponse{OK: true})
+			_, _ = conn.Write(append(data, '\n'))
+		}()
+		if r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
+			t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
+		}
+		req := <-requests
+		if req.Registration == nil || len(req.Registration.ReceiveIdentities) != 1 || req.Registration.ReceiveIdentities[0].TeamID != team {
+			t.Fatalf("the broker was not sent the checked team: %+v", req.Registration)
+		}
 	})
 	t.Run("a grant home is not standing", func(t *testing.T) {
 		w := newWakeWorld(t)

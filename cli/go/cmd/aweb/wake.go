@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/awebai/aw/awconfig"
+	"github.com/awebai/aw/awid"
 	"github.com/awebai/aw/internal/standinghome"
 	"github.com/awebai/aw/internal/standingwake"
 	"github.com/awebai/aw/internal/wake"
@@ -102,21 +103,28 @@ func verifyIdentityRecords(reg wake.Registration) error {
 // verifyBindingTeams confirms each binding's team, claimed or taken from the
 // home's teams.yaml by the released normalization, with aw's own
 // team-certificate check: the home's teams.yaml holds a membership for that
-// team, and its certificate in team-certs/ loads for that exact team.
+// team, and the certificate that membership names (cert_path, read through
+// aw's link-safe stored-path guard, as awconfig's selection reads it) loads
+// for that exact team. reg is already normalized, so the binding checked is
+// the binding that is sent and stored.
 func verifyBindingTeams(reg wake.Registration) error {
-	normalized, err := reg.Normalized()
-	if err != nil {
-		return usage("%s", err.Error())
-	}
-	for index, binding := range normalized.ReceiveIdentities {
+	for index, binding := range reg.ReceiveIdentities {
 		if binding.TeamID == "" {
 			continue
 		}
 		state, err := awconfig.LoadTeamStateFromIdentityHome(binding.IdentityHome)
-		if err != nil || state.Membership(binding.TeamID) == nil {
+		if err != nil {
+			return refuse(codeWakeBindingUnverified, "receive_identities[%d]: the team state of %s: %v", index, binding.IdentityHome, err)
+		}
+		membership := state.Membership(binding.TeamID)
+		if membership == nil {
 			return refuse(codeWakeBindingUnverified, "receive_identities[%d]: %s holds no membership of team %s", index, binding.IdentityHome, binding.TeamID)
 		}
-		cert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(binding.IdentityHome, binding.TeamID)
+		certPath, err := awconfig.IdentityHomeStoredPath(awconfig.IdentityHome{Root: binding.IdentityHome}, membership.CertPath)
+		if err != nil {
+			return refuse(codeWakeBindingUnverified, "receive_identities[%d]: the certificate path of team %s in %s: %v", index, binding.TeamID, binding.IdentityHome, err)
+		}
+		cert, err := awid.LoadTeamCertificate(certPath)
 		if err != nil {
 			return refuse(codeWakeBindingUnverified, "receive_identities[%d]: the certificate of %s for team %s: %v", index, binding.IdentityHome, binding.TeamID, err)
 		}
@@ -402,9 +410,16 @@ func newWakeCommand() *cobra.Command {
 			if err := reg.Validate(); err != nil {
 				return usage("%s", err.Error())
 			}
-			if err := verifyBindingTeams(reg); err != nil {
+			// Normalize once: the bindings checked are the ones sent to the
+			// broker and stored.
+			normalized, err := reg.Normalized()
+			if err != nil {
+				return usage("%s", err.Error())
+			}
+			if err := verifyBindingTeams(normalized); err != nil {
 				return err
 			}
+			reg = normalized
 			store, err := wakeStore(stateDir, true)
 			if err != nil {
 				return err
