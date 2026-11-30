@@ -24,6 +24,7 @@ from aweb.team_auth_deps import TeamIdentity, resolve_team_identity
 from aweb.team_key_pins import AdmittedTeamKeys, TeamKeyPin
 import test_certificate_projection
 from test_messages_http import _encode_certificate, _make_certificate, _make_keypair
+from messaging_actor_support import verified_member_chain
 
 
 projection_member = test_certificate_projection.projection_member
@@ -101,6 +102,7 @@ async def _connected_identity(db):
         role="",
         human_name="",
         agent_type="agent",
+        member_chain=verified_member_chain(verified),
     )
     return member_sk, await resolve_team_identity(db, verified)
 

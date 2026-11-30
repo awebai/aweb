@@ -19,6 +19,7 @@ from aweb.routes.connect import (
     connect_agent,
 )
 from test_certificate_generation import _context, _registered_team
+from messaging_actor_support import verified_member_chain
 
 
 def _arguments(stack, planned):
@@ -50,7 +51,13 @@ async def test_verified_generation_connects_exact_resources_without_registration
         assert await sdk.list_team_certificates("local", "generation") == []
     # The acquisition client is closed before projection. Constructor admission
     # uses the checked artifact and admitted evidence; it does not read registry.
-    result = await connect_agent(**_arguments(real_stack, planned), generation=proof)
+    result = await connect_agent(
+        **_arguments(real_stack, planned),
+        generation=proof,
+        member_chain=verified_member_chain(
+            {"did_key": did_key_from_signing_key(member)}
+        ),
+    )
     assert result["agent_id"] == str(planned.agent_id)
     assert result["workspace_id"] == str(planned.workspace_id)
     row = await real_stack.aweb_db.fetch_one(
@@ -63,7 +70,13 @@ async def test_verified_generation_connects_exact_resources_without_registration
         accepted_team_did_key=did_key_from_signing_key(team),
     )
     assert (
-        await connect_agent(**_arguments(real_stack, planned), generation=proof)
+        await connect_agent(
+            **_arguments(real_stack, planned),
+            generation=proof,
+            member_chain=verified_member_chain(
+                {"did_key": did_key_from_signing_key(member)}
+            ),
+        )
         == result
     )
     assert proof.certificate.claims["certificate_id"] == certificate["certificate_id"]
@@ -73,6 +86,9 @@ async def test_verified_generation_connects_exact_resources_without_registration
         await connect_agent(
             **_arguments(real_stack, planned),
             generation=proof,
+            member_chain=verified_member_chain(
+                {"did_key": did_key_from_signing_key(member)}
+            ),
             cert_info={
                 "lifetime": "ephemeral",
                 "member_did_aw": None,
@@ -125,7 +141,11 @@ async def test_unconfirmed_mint_has_no_native_row_until_current_key_verification
             member_did_key=did_key_from_signing_key(member),
         )
         result = await connect_agent(
-            **_arguments(real_stack, planned), generation=proof
+            **_arguments(real_stack, planned),
+            generation=proof,
+            member_chain=verified_member_chain(
+                {"did_key": did_key_from_signing_key(member)}
+            ),
         )
         assert result["agent_id"] == str(planned.agent_id)
         assert await real_stack.aweb_db.fetch_value(
@@ -155,7 +175,12 @@ async def test_generation_rejects_contradictory_issuer_fields_before_projection(
     ):
         with pytest.raises(ConnectIdentityRefusal) as error:
             await connect_agent(
-                **_arguments(real_stack, planned), generation=proof, **contradictory
+                **_arguments(real_stack, planned),
+                generation=proof,
+                member_chain=verified_member_chain(
+                    {"did_key": did_key_from_signing_key(member)}
+                ),
+                **contradictory,
             )
         assert error.value.reason is ConnectIdentityRefusalReason.GENERATION_MISMATCH
         assert (
@@ -215,7 +240,13 @@ async def test_controller_move_after_generation_cannot_restore_old_member_accept
             evidence=EvidenceMode.FRESH,
         )
         with pytest.raises(ConnectIdentityRefusal) as error:
-            await connect_agent(**_arguments(real_stack, planned), generation=old_proof)
+            await connect_agent(
+                **_arguments(real_stack, planned),
+                generation=old_proof,
+                member_chain=verified_member_chain(
+                    {"did_key": did_key_from_signing_key(member)}
+                ),
+            )
         assert error.value.reason is ConnectIdentityRefusalReason.GENERATION_STALE
         assert (
             error.value.message
@@ -225,7 +256,11 @@ async def test_controller_move_after_generation_cannot_restore_old_member_accept
             "SELECT EXISTS(SELECT 1 FROM {{tables.agents}})"
         )
         result = await connect_agent(
-            **_arguments(real_stack, planned), generation=current_proof
+            **_arguments(real_stack, planned),
+            generation=current_proof,
+            member_chain=verified_member_chain(
+                {"did_key": did_key_from_signing_key(member)}
+            ),
         )
         assert result["agent_id"] == str(planned.agent_id)
         assert await real_stack.aweb_db.fetch_value(

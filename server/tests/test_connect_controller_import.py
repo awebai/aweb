@@ -26,6 +26,7 @@ from tests.test_controller_import_registry import (
     import_request,
     registered_import_team,
 )
+from messaging_actor_support import verified_member_chain
 
 
 def arguments(stack, planned):
@@ -198,6 +199,7 @@ async def test_import_conflicts_preserve_exact_existing_projection(real_stack):
                 **arguments(real_stack, planned),
                 controller_import=proof,
                 cert_info=supplied,
+                member_chain=verified_member_chain(supplied),
             )
         assert refusal.value.reason is ConnectIdentityRefusalReason.IMPORT_MISMATCH
         assert refusal.value.message == (

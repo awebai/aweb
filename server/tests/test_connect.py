@@ -9,6 +9,7 @@ import pytest
 from nacl.signing import SigningKey
 
 from awid.did import did_from_public_key
+from messaging_actor_support import verified_member_chain
 
 
 # ---------------------------------------------------------------------------
@@ -56,6 +57,7 @@ class TestConnect:
             role="developer",
             human_name="Alice",
             agent_type="agent",
+            member_chain=verified_member_chain(cert_info),
         )
 
         assert result["team_id"] == "backend:acme.com"
@@ -147,6 +149,7 @@ class TestConnect:
             role="",
             human_name="",
             agent_type="agent",
+            member_chain=verified_member_chain(cert_info),
         )
 
         team = await db.fetch_one(
@@ -185,6 +188,7 @@ class TestConnect:
             role="",
             human_name="",
             agent_type="agent",
+            member_chain=verified_member_chain(cert_info),
         )
 
         agent = await db.fetch_one(
@@ -221,6 +225,7 @@ class TestConnect:
             role="developer",
             human_name="Alice",
             agent_type="agent",
+            member_chain=verified_member_chain(cert_info),
         )
 
         workspace = await db.fetch_one(
@@ -338,6 +343,7 @@ async def test_planned_connect_refuses_cross_identity_uuid_collision(
             "alias": "first",
             "did_key": first_key,
         },
+        member_chain=verified_member_chain({"did_key": first_key}),
     )
     planned = PlannedIdentityIds(
         agent_id=uuid.UUID(first["agent_id"]) if collision == "agent" else uuid.uuid4(),
@@ -360,6 +366,7 @@ async def test_planned_connect_refuses_cross_identity_uuid_collision(
                 "alias": "second",
                 "did_key": second_key,
             },
+            member_chain=verified_member_chain({"did_key": second_key}),
         )
     assert (
         await db.fetch_all("SELECT * FROM {{tables.agents}} ORDER BY agent_id")

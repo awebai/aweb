@@ -4,8 +4,9 @@ import base64
 from dataclasses import dataclass, field, replace
 from contextlib import contextmanager
 import json
+from time import monotonic
 from typing import Protocol
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI
@@ -15,7 +16,7 @@ from nacl.signing import SigningKey
 from awid.did import did_from_public_key
 from awid.dns_verify import DnsVerificationError, DomainAuthority
 from awid.id_certificates import encode_id_chain_header
-from awid.identity_observation import IdentityKind
+from awid.identity_observation import IdentityKind, IdentityKindObservation
 from awid.registry import RegistryClient
 from awid.team_certificate import issue_team_certificate
 from awid_service.testing import Registry
@@ -165,6 +166,37 @@ async def admit_fixture_member(env: MessagingFixture, actor, *, team_id: str) ->
         },
     )
     assert response.status_code == 200, response.text
+
+
+def verified_member_chain(cert_info: dict) -> IdentityKindObservation:
+    """The writer's admission input for a certificate's subject, as the route
+    supplies it once the shared verifier has admitted that exact subject as a
+    root-issued agent: the verifier's own success result
+    (awid/src/awid/id_certificates.py:885-891), captured now.
+
+    For tests of connect_agent's provisioning, whose cert_info is likewise the
+    upstream-verified input. Verification itself is tested over HTTP
+    (test_member_chain_admission, the trust-web gate)."""
+    return IdentityKindObservation(
+        cert_info["did_key"],
+        cert_info.get("member_did_aw") or "",
+        MappingProxyType(
+            {
+                "outcome": "no_human",
+                "human_id": None,
+                "identity_valid": True,
+                "kind": "agent",
+                "reason": "verified",
+            }
+        ),
+        0,
+        monotonic(),
+    )
+
+
+async def carried_chain_header(env: MessagingFixture, did_key: str) -> str:
+    """The X-AWID-ID-Chain value for a local key's root-issued agent chain."""
+    return encode_id_chain_header(await carried_agent_chain(env, did_key))
 
 
 async def register_creator_chain(

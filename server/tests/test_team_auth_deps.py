@@ -27,6 +27,7 @@ from nacl.signing import SigningKey
 from starlette.requests import Request
 from test_dashboard_privacy import privacy_app as privacy_app
 from awid.identity_observation import IdentityKind
+from messaging_actor_support import verified_member_chain
 
 __all__ = ["privacy_app"]
 
@@ -244,6 +245,7 @@ class TestResolveTeamIdentity:
                 role="developer",
                 human_name="",
                 agent_type="agent",
+                member_chain=verified_member_chain(cert_info),
             )
             assert binding.fresh_observation
             queries = []

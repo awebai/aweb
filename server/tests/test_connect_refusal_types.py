@@ -10,6 +10,7 @@ from aweb.routes.connect import (
     PlannedIdentityIds,
     connect_agent,
 )
+from messaging_actor_support import verified_member_chain
 
 
 @pytest.mark.asyncio
@@ -79,6 +80,7 @@ async def test_workspace_profile_requires_the_bounded_named_input():
             human_name="",
             agent_type="agent",
             workspace_profile="hosted_mcp",
+            member_chain=verified_member_chain({"did_key": "member"}),
         )
     assert refused.value.status_code == 422
     assert refused.value.detail == {
