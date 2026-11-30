@@ -2,7 +2,7 @@
 
 import pytest
 
-from aweb.coordination.routes.repos import canonicalize_git_url
+from aweb.coordination.workspace_registry import canonicalize_git_url
 
 
 def test_canonicalize_ssh_shorthand():
