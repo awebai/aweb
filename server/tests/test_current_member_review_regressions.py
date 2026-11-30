@@ -1,7 +1,6 @@
 """Review regressions with actual admitted members and stored conversations."""
 
 import asyncio
-import json
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -9,7 +8,6 @@ import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 
-from aweb.events import TaskCreatedEvent, publish_event, team_events_channel_name
 from aweb.application_state import application_registry_client
 from aweb.lifecycle import (
     LifecycleActor,
@@ -295,9 +293,6 @@ async def _archive_global_member(env, actor):
 
 @pytest.mark.asyncio
 async def test_workspace_rosters_follow_readmission_after_team_key_rotation(pinning):
-    from mcp_runtime_fixtures import mounted_mcp
-    from test_current_member_selector_surfaces import _tool
-
     env = pinning
     viewer = await _admit(env, "roster-viewer")
     peer = await _admit(env, "roster-peer")
@@ -306,7 +301,7 @@ async def test_workspace_rosters_follow_readmission_after_team_key_rotation(pinn
     )
     paths = (
         "/v1/workspaces",
-        f"/v1/workspaces/team?only_with_claims=false&always_include_workspace_id={peer_workspace}",
+        f"/v1/workspaces/team?always_include_workspace_id={peer_workspace}",
     )
 
     async def assert_peer_listed(expected):
@@ -316,23 +311,13 @@ async def test_workspace_rosters_follow_readmission_after_team_key_rotation(pinn
             aliases = {row["alias"] for row in response.json()["workspaces"]}
             assert viewer.alias in aliases
             assert (peer.alias in aliases) is expected, (path, aliases)
-        result = await _tool(env, viewer, "workspace_status", {"limit": 20})
-        assert result["self"]["alias"] == viewer.alias
-        aliases = {row["alias"] for row in result["team_agents"]}
-        assert (peer.alias in aliases) is expected, result
 
-    async with mounted_mcp(
-        env.app,
-        db_infra=env.infra,
-        redis=env.redis,
-        registry_client=application_registry_client(env.app.state),
-    ):
-        await assert_peer_listed(True)
-        next_key = await _change_key(env)
-        await _readmit(env, viewer, next_key)
-        await assert_peer_listed(False)
-        await _readmit(env, peer, next_key)
-        await assert_peer_listed(True)
+    await assert_peer_listed(True)
+    next_key = await _change_key(env)
+    await _readmit(env, viewer, next_key)
+    await assert_peer_listed(False)
+    await _readmit(env, peer, next_key)
+    await assert_peer_listed(True)
 
 
 @pytest.mark.asyncio
@@ -424,54 +409,6 @@ async def test_certificate_acceptance_owner_refuses_a_missing_checked_key(pinnin
     ):
         await resolve_team_identity(env.db, info, request=request)
     assert await env.db.fetch_one(projection, actor.id) == before
-
-
-@pytest.mark.asyncio
-async def test_a_superseded_claim_is_released_when_a_current_member_claims(pinning):
-    env = pinning
-    holder = await _admit(env, "claimholder")
-    contender = await _admit(env, "claimcontender")
-    created = await _http(env, holder, "POST", "/v1/tasks", {"title": "owned claim"})
-    assert created.status_code == 200, created.text
-    ref = created.json()["task_ref"]
-    path = "/v1/tasks/" + ref
-    claimed = await _http(env, holder, "PATCH", path, {"status": "in_progress"})
-    assert claimed.status_code == 200, claimed.text
-    conflict = await _http(env, contender, "PATCH", path, {"status": "in_progress"})
-    assert conflict.status_code == 409, conflict.text
-    next_key = await _change_key(env)
-    await _readmit(env, contender, next_key)
-    async with env.redis.pubsub() as events:
-        await events.subscribe(team_events_channel_name(TEAM))
-        subscribed = await events.get_message(timeout=2)
-        assert subscribed and subscribed["type"] == "subscribe"
-        claimed = await _http(env, contender, "PATCH", path, {"status": "in_progress"})
-        assert claimed.status_code == 200, claimed.text
-        transitions = []
-        while message := await events.get_message(
-            ignore_subscribe_messages=True, timeout=0.25
-        ):
-            event = json.loads(message["data"])
-            if event.get("task_ref") == ref and event["type"] in {
-                "task.claimed",
-                "task.unclaimed",
-            }:
-                transitions.append((event["type"], event["alias"]))
-    claims = await env.db.fetch_all(
-        "SELECT c.alias, w.agent_id FROM {{tables.task_claims}} c "
-        "JOIN {{tables.workspaces}} w ON w.workspace_id=c.workspace_id "
-        "WHERE c.team_id=$1 AND c.task_ref=$2",
-        TEAM,
-        ref,
-    )
-    assert [(c["alias"], c["agent_id"]) for c in claims] == [
-        (contender.alias, contender.id)
-    ]
-    assert claimed.json()["assignee_alias"] == contender.alias
-    assert transitions == [
-        ("task.unclaimed", holder.alias),
-        ("task.claimed", contender.alias),
-    ]
 
 
 @pytest.mark.asyncio
@@ -669,99 +606,6 @@ async def test_an_open_certificate_event_stream_reuses_admission_and_rechecks(
     if change == "revocation":
         assert standing_checks
     assert member_reads and not any(member_reads)
-
-
-@pytest.mark.asyncio
-async def test_an_open_certificate_status_stream_stops_after_rotation(
-    pinning, monkeypatch
-):
-    from aweb import grant_streams
-
-    env = pinning
-    actor = env.actors["bob"]
-    workspace = str(actor.workspace)
-    headers = _signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate)
-    assert grant_streams.STREAM_AUTHORITY_RECHECK_SECONDS == 30
-    clock = [0.0]
-    monkeypatch.setattr(
-        grant_streams, "time", SimpleNamespace(monotonic=lambda: clock[0])
-    )
-
-    async with env.client.stream(
-        "GET", "/v1/status/stream", headers=headers, params={"workspace_id": workspace}
-    ) as response:
-        assert response.status_code == 200
-        channel = f"events:{workspace}"
-        async with asyncio.timeout(5):
-            while not (await env.redis.pubsub_numsub(channel))[0][1]:
-                await asyncio.sleep(0.01)
-        lines = response.aiter_lines()
-        await publish_event(
-            env.redis,
-            TaskCreatedEvent(workspace_id=workspace, task_ref="before-rotation"),
-        )
-        before = await _next_event(lines)
-        assert (before["type"], before["task_ref"]) == (
-            "task.created",
-            "before-rotation",
-        )
-
-        await _change_key(env)
-        clock[0] += grant_streams.STREAM_AUTHORITY_RECHECK_SECONDS
-        await publish_event(
-            env.redis,
-            TaskCreatedEvent(workspace_id=workspace, task_ref="after-rotation"),
-        )
-        terminal = await _next_event(lines)
-        assert terminal["type"] == "team_membership_not_current", terminal
-        async with asyncio.timeout(5):
-            assert [line async for line in lines if line.startswith("data: ")] == []
-
-
-@pytest.mark.asyncio
-async def test_idle_certificate_status_stream_closes_at_cap_during_registry_read(
-    pinning, monkeypatch
-):
-    from aweb import grant_streams
-    from aweb.routes import status
-    from messaging_actor_support import admit_messaging_actor
-
-    env = pinning
-    actor = await admit_messaging_actor(
-        env, alias="idlecertificatestream", team_id=TEAM, local=True
-    )
-    workspace = actor.workspace_id
-    headers = _signed_team_headers(
-        actor.signing_key, actor.did_key, TEAM, actor.certificate
-    )
-    assert (
-        grant_streams.STREAM_MAX_DURATION_SECONDS
-        == status.STREAM_MAX_DURATION_SECONDS
-        == 300
-    )
-    monkeypatch.setattr(status, "STREAM_MAX_DURATION_SECONDS", 2)
-    monkeypatch.setattr(grant_streams, "STREAM_AUTHORITY_RECHECK_SECONDS", 0.05)
-
-    async with env.client.stream(
-        "GET", "/v1/status/stream", headers=headers, params={"workspace_id": workspace}
-    ) as response:
-        assert response.status_code == 200
-        channel = f"events:{workspace}"
-        async with asyncio.timeout(4):
-            while not (await env.redis.pubsub_numsub(channel))[0][1]:
-                await asyncio.sleep(0.01)
-            env.registry.transport.calls.clear()
-            monkeypatch.setattr(env.registry.transport, "delay", 30)
-            assert [
-                line
-                async for line in response.aiter_lines()
-                if line.startswith("data: ")
-            ] == []
-        assert any(
-            request.url.path.endswith("/revocations")
-            for request in env.registry.transport.calls
-        )
-        assert (await env.redis.pubsub_numsub(channel))[0][1] == 0
 
 
 @pytest.mark.asyncio
@@ -1103,49 +947,6 @@ async def test_a_verified_global_key_is_not_scoped_to_the_senders_team(
             UUID(response.json()["session_id"]),
         )
         assert {row["did"] for row in rows} == {sender.did, target.stable_id}
-
-
-@pytest.mark.asyncio
-async def test_workspace_deletion_releases_its_claim_and_another_member_can_claim(
-    pinning,
-):
-    env = pinning
-    holder = await _admit(env, "retainedclaimholder")
-    contender = await _admit(env, "replacementclaimholder")
-    created = await _http(env, holder, "POST", "/v1/tasks", {"title": "retained claim"})
-    assert created.status_code == 200, created.text
-    ref = created.json()["task_ref"]
-    claimed = await _http(
-        env, holder, "PATCH", "/v1/tasks/" + ref, {"status": "in_progress"}
-    )
-    assert claimed.status_code == 200, claimed.text
-    claim = await env.db.fetch_one(
-        "SELECT workspace_id, alias FROM {{tables.task_claims}} WHERE team_id=$1 AND task_ref=$2",
-        TEAM,
-        ref,
-    )
-    assert claim["alias"] == holder.alias
-    path = f"/v1/workspaces/{claim['workspace_id']}"
-    deleted = await _http(env, holder, "DELETE", path)
-    assert deleted.status_code == 200, deleted.text
-    assert deleted.json()["claims_released"] == 1
-    assert deleted.json()["identity_deleted"] is True
-    assert not await env.db.fetch_value(
-        "SELECT EXISTS(SELECT 1 FROM {{tables.task_claims}} WHERE team_id=$1 AND task_ref=$2)",
-        TEAM,
-        ref,
-    )
-    replacement = await _http(
-        env, contender, "PATCH", "/v1/tasks/" + ref, {"status": "in_progress"}
-    )
-    assert replacement.status_code == 200, replacement.text
-    assert replacement.json()["assignee_alias"] == contender.alias
-    claims = await env.db.fetch_all(
-        "SELECT alias FROM {{tables.task_claims}} WHERE team_id=$1 AND task_ref=$2",
-        TEAM,
-        ref,
-    )
-    assert [row["alias"] for row in claims] == [contender.alias]
 
 
 @pytest.mark.asyncio

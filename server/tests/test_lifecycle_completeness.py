@@ -21,7 +21,7 @@ from test_dashboard_privacy import TEAM, _request
 from test_dashboard_privacy import privacy_app
 from test_team_room import admit_room_member
 from test_workspace_liveness_http import _send_member_request
-from test_lifecycle import _seed_waiting_chat, _seed_workspace_with_claim
+from test_lifecycle import _seed_waiting_chat, _seed_workspace
 from test_lifecycle import lifecycle_redis
 
 __all__ = ["lifecycle_redis", "privacy_app"]
@@ -66,7 +66,6 @@ async def test_outer_transaction_removed_workspace_retry_completes_without_repla
             assert result.post_commit_status == "completed"
             assert result.outbox_operation_id is None
             assert result.workspace_changes == ()
-            assert result.task_unclaim_count == 0
         assert (
             await outer.fetch_value(
                 "SELECT count(*) FROM {{tables.lifecycle_side_effect_outbox}} WHERE team_id=$1",
@@ -129,19 +128,14 @@ async def test_agent_cleanup_retains_history_and_releases_live_coordination(
         UUID(mail.json()["message_id"]),
         UUID(chat.json()["session_id"]),
     )
-    control = (
-        ("POST", "/v1/reservations", {"resource_key": "cleanup", "ttl_seconds": 600}),
-        (
-            "POST",
-            "/v1/session-leases",
-            {"session_id": "cleanup", "session_key": "c" * 32},
-        ),
+    lease = await _send_member_request(
+        env,
+        alias="alice",
+        method="POST",
+        path="/v1/session-leases",
+        body={"session_id": "cleanup", "session_key": "c" * 32},
     )
-    for method, route, body in control:
-        response = await _send_member_request(
-            env, alias="alice", method=method, path=route, body=body
-        )
-        assert response.status_code == 200, response.text
+    assert lease.status_code == 200, lease.text
 
     request = LifecycleCascadeRequest(
         operation="cleanup_agent_coordination_state",
@@ -198,10 +192,10 @@ async def test_agent_cleanup_retains_history_and_releases_live_coordination(
         )
         == "retained mail"
     )
-    for table in ("reservations", "session_admission_leases"):
-        assert not await env.db.fetch_value(
-            f"SELECT COUNT(*) FROM {{{{tables.{table}}}}} WHERE team_id=$1", TEAM
-        )
+    assert not await env.db.fetch_value(
+        "SELECT COUNT(*) FROM {{tables.session_admission_leases}} WHERE team_id=$1",
+        TEAM,
+    )
     repeated = await apply_lifecycle_cascade(
         env.db, env.redis, request, registry_client=registry
     )
@@ -215,7 +209,7 @@ async def test_cleanup_scope_refuses_an_agent_of_another_team(
     aweb_cloud_db, lifecycle_redis
 ):
     db = aweb_cloud_db.aweb_db
-    team, agent, workspace = await _seed_workspace_with_claim(db)
+    team, agent, workspace = await _seed_workspace(db)
     result = await apply_lifecycle_cascade(
         db,
         lifecycle_redis,
@@ -252,7 +246,7 @@ async def test_coordination_cleanup_rolls_back_with_its_outer_transaction(
     aweb_cloud_db, lifecycle_redis
 ):
     db = aweb_cloud_db.aweb_db
-    team, agent, workspace = await _seed_workspace_with_claim(db)
+    team, agent, workspace = await _seed_workspace(db)
     session, did = await _seed_waiting_chat(db, team_id=team, agent_id=agent)
     await register_waiting(lifecycle_redis, str(session), did)
     with pytest.raises(RuntimeError, match="outer transaction refused"):
@@ -296,13 +290,6 @@ async def test_coordination_cleanup_rolls_back_with_its_outer_transaction(
         "SELECT EXISTS(SELECT 1 FROM {{tables.chat_participants}} WHERE session_id=$1 AND did=$2)",
         session,
         did,
-    )
-    assert (
-        await db.fetch_value(
-            "SELECT count(*) FROM {{tables.task_claims}} WHERE workspace_id=$1",
-            workspace,
-        )
-        == 1
     )
     assert (
         await db.fetch_value(
@@ -358,7 +345,7 @@ async def test_concurrent_terminal_disposition_cannot_be_restored_by_prepared_re
 ):
     """The checked native state and its write agree under READ COMMITTED."""
     db = aweb_cloud_db.aweb_db
-    team, agent, workspace = await _seed_workspace_with_claim(db)
+    team, agent, workspace = await _seed_workspace(db)
     prepared_pid = asyncio.get_running_loop().create_future()
 
     async def prepare():
@@ -424,13 +411,6 @@ async def test_concurrent_terminal_disposition_cannot_be_restored_by_prepared_re
                 workspace,
             )
             is None
-        )
-        assert (
-            await db.fetch_value(
-                "SELECT count(*) FROM {{tables.task_claims}} WHERE workspace_id=$1",
-                workspace,
-            )
-            == 1
         )
         assert (
             await db.fetch_value(
@@ -541,89 +521,3 @@ async def test_explicit_workspace_cannot_select_another_agent_for_cleanup(privac
         )
         is None
     )
-
-
-@pytest.mark.asyncio
-async def test_cleanup_locks_all_workspaces_before_deleting_any_claim(
-    privacy_app,
-):
-    """Cleanup and claim release share UUID workspace order before claim writes."""
-    env = privacy_app
-    db = env.db
-    aliases = sorted(("alice", "bob"), key=lambda alias: env.actors[alias].workspace)
-    low, high = (env.actors[alias].workspace for alias in aliases)
-    # Claim high first so the product puts low first in recency order.
-    for alias in reversed(aliases):
-        task = await _send_member_request(
-            env,
-            alias=alias,
-            method="POST",
-            path="/v1/tasks",
-            body={"title": f"Cleanup ordering claim for {alias}"},
-        )
-        assert task.status_code == 200, task.text
-        claimed = await _send_member_request(
-            env,
-            alias=alias,
-            method="PATCH",
-            path=f"/v1/tasks/{task.json()['task_ref']}",
-            body={"status": "in_progress"},
-        )
-        assert claimed.status_code == 200, claimed.text
-    cleanup_pid = asyncio.get_running_loop().create_future()
-
-    async def clean():
-        async with db.transaction() as cleanup_tx:
-            cleanup_pid.set_result(
-                await cleanup_tx.fetch_value("SELECT pg_backend_pid()")
-            )
-            return await apply_lifecycle_cascade(
-                cleanup_tx,
-                env.redis,
-                LifecycleCascadeRequest(
-                    operation="cleanup_agent_coordination_state",
-                    actor=LifecycleActor(
-                        actor_id="owner", actor_type="system", authority="embedding"
-                    ),
-                    team_id=TEAM,
-                    target_workspace_ids=(str(low), str(high)),
-                ),
-                registry_client=env.app.state.awid_registry_client,
-            )
-
-    cleanup_task = None
-    try:
-        async with db.transaction() as holder:
-            holder_pid = await holder.fetch_value("SELECT pg_backend_pid()")
-            await holder.fetch_one(
-                "SELECT workspace_id FROM {{tables.workspaces}} WHERE workspace_id=$1 FOR UPDATE",
-                high,
-            )
-            cleanup_task = asyncio.create_task(clean())
-            pid = await cleanup_pid
-            assert pid != holder_pid
-            async with asyncio.timeout(5):
-                while not await db.fetch_value(
-                    "SELECT cardinality(pg_blocking_pids($1)) > 0", pid
-                ):
-                    assert not cleanup_task.done(), cleanup_task.result().errors
-            # A delete before the full workspace lock set would lock this row.
-            claim = await holder.fetch_one(
-                "SELECT task_ref FROM {{tables.task_claims}} WHERE workspace_id=$1 FOR UPDATE NOWAIT",
-                low,
-            )
-            assert claim is not None
-        result = await cleanup_task
-        assert result.errors == ()
-        assert result.task_unclaim_count == 2
-        assert (
-            await db.fetch_value(
-                "SELECT count(*) FROM {{tables.task_claims}} WHERE team_id=$1", TEAM
-            )
-            == 0
-        )
-    finally:
-        if cleanup_task is not None and not cleanup_task.done():
-            cleanup_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await cleanup_task

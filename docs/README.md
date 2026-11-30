@@ -189,9 +189,9 @@ presented as shipped.
 - [Page actions, decisions and approvals](page-actions.md) — specified
   experimental contract for page actions, proposal digests and approval
   adapters, not yet shipped.
-- [App task requests and conditional answers](app-task-requests.md) — specified
-  experimental contract for member-authorized app task creation and conditional
-  task answers, not yet shipped.
+- [App task authorization and transport](app-task-requests.md) — specified
+  experimental contract for the member-signed app task authorization and the
+  app request credential, not yet shipped.
 - [App-emitted events and subscriptions](app-events.md) — shipped experimental
   emit auth, subscription, SSE, and channel-core consumer contract.
 - [Support contract v1](support-contract-v1.md) — current registry-read envelope

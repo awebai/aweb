@@ -76,19 +76,19 @@ def mount_policy(env, monkeypatch, *, chain_reasons=None, include_reads=False):
         route = next(
             item
             for item in env.app.routes
-            if item.path == "/v1/tasks" and "GET" in item.methods
+            if item.path == "/v1/workspaces/team" and "GET" in item.methods
         )
-        task_auth = next(
+        grant_read_auth = next(
             dependency.call
             for dependency in route.dependant.dependencies
             if getattr(dependency.call, "_aweb_grant_scope", None) == "coord.read"
         )
 
-        async def mounted_task_identity(request: Request):
+        async def mounted_grant_read_identity(request: Request):
             return await mounted_identity(request, env.infra)
 
         monkeypatch.setitem(
-            env.app.dependency_overrides, task_auth, mounted_task_identity
+            env.app.dependency_overrides, grant_read_auth, mounted_grant_read_identity
         )
     return live_kinds
 
@@ -569,7 +569,7 @@ async def test_preferred_live_binding_timeout_backoff_and_recovery(
         transport.delay = 10
         try:
             response = await env.client.get(
-                "/v1/tasks", headers=messaging_actor_headers(actor)
+                "/v1/workspaces/team", headers=messaging_actor_headers(actor)
             )
             assert response.status_code == 200, response.text
             clock[0] += 4.99
@@ -584,7 +584,7 @@ async def test_preferred_live_binding_timeout_backoff_and_recovery(
             transport.delay = 0
             transport.down = True
             response = await env.client.get(
-                "/v1/tasks", headers=messaging_actor_headers(actor)
+                "/v1/workspaces/team", headers=messaging_actor_headers(actor)
             )
             assert response.status_code == 200, response.text
             assert key_reads() == before + 2
@@ -633,7 +633,7 @@ async def test_preferred_live_reuses_withdrawn_address_across_mounted_routes(
     monkeypatch.setattr(identity_binding, "monotonic", lambda: clock[0])
     mount_policy(env, monkeypatch, include_reads=True)
     calls = env.registry.transport.calls
-    paths = ("/v1/tasks", "/v1/messages/inbox")
+    paths = ("/v1/workspaces/team", "/v1/messages/inbox")
     expected = (
         f"/v1/did/{actor.stable_id}/key",
         f"/v1/namespaces/{domain}/addresses/reader",
@@ -690,7 +690,9 @@ async def test_preferred_live_inflight_outage_cannot_mask_an_observed_rotation(
     monkeypatch.setattr(transport, "handle_async_request", hold_first_key_read)
     async with asyncio.TaskGroup() as tasks:
         pending = tasks.create_task(
-            env.client.get("/v1/tasks", headers=messaging_actor_headers(actor))
+            env.client.get(
+                "/v1/workspaces/team", headers=messaging_actor_headers(actor)
+            )
         )
         try:
             async with asyncio.timeout(3):

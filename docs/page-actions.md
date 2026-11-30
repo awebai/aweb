@@ -3,8 +3,10 @@
 Status: **draft contract** (C2, aweb-acgg.8). It defines what a pages naapp
 does with the actions an `aweb.page/1` page declares
 ([page-format.md](page-format.md)), how a person's decision on a proposal
-becomes an approval, and which approval adapters accept it. Task creation and
-task answers are [app-task-requests.md](app-task-requests.md). The design is
+becomes an approval, and which approval adapters accept it. The member's
+task authorization and the task body it binds are
+[app-task-requests.md](app-task-requests.md); the task service that creates
+and answers tasks is not part of the aweb server. The design is
 [agent-pages.md](https://github.com/awebai/naapp/blob/main/docs/design/agent-pages.md) §4.
 
 Routes are the pages naapp's. A manifest maps tools to them, and other apps
@@ -103,7 +105,7 @@ action gets (policy, input, revisions):
    409 `preparation_required`. Re-derive it from current state (§3.1); any
    difference is 409 `preparation_stale`.
 2. Verify `task_authorization` with `verify_task_authorization`
-   ([app-task-requests.md](app-task-requests.md) §1, §3 steps 3 to 6), with
+   ([app-task-requests.md](app-task-requests.md) §1), with
    the preparation's bindings as `expected`. Its `actor_did_key` and
    `certificate_id` must equal this request's verified signer, whose
    certificate is current. A binding that differs is 403 `target_mismatch`.
@@ -125,7 +127,7 @@ outbox delivers with the newest stored authorization that is still in its
 time window and binds the installation's current generation. A failure is that check's error, and nothing is
 stored. Once `delivery` is `queued`, a replay stores nothing. An expired
 authorization never creates a missing task. It can only take part in a
-matching replay at the task service (app-task-requests.md §3 step 7).
+matching replay at the task service.
 
 ### 3.1 Preparing an intent: `POST /v1/pages/{page_id}/actions/prepare`
 
@@ -156,7 +158,7 @@ key and the identity (§3):
 - **No preparation:** it allocates `external_request_id`, an opaque
   `act_` followed by 32 lowercase hex characters (128 random bits), never
   derived from or equal to the idempotency key. It builds the task
-  ([app-task-requests.md](app-task-requests.md) §3), whose `resource_ref` is
+  ([app-task-requests.md](app-task-requests.md), the task body), whose `resource_ref` is
   the `page_id` and whose `action_ref` is the `action_id`, and stores the
   preparation durably: the identity, `external_request_id`, the task bytes,
   `task_body_sha256`, the bindings and the context fingerprint (below). This record is separate from the
@@ -316,25 +318,22 @@ answer-route checks cover:
    `{answer_key, body_md, answer_sha256, approval_id, challenge, stage_receipt}`. `body_md`
    is the answer's full text as the naapp renders it from the choice and
    input, deterministically, and `answer_sha256` is the bare hex SHA-256 of its
-   UTF-8 bytes. The task comment shows that text to the team
-   ([app-task-requests.md](app-task-requests.md) §4).
+   UTF-8 bytes. The task comment shows that text to the team.
 
    `challenge` is the approval adapter's challenge (§7). Before staging, the
    naapp checks, in the same transaction, that the signed-in member's
    principal is in the task's `eligible_dids`, still holds its `role` when it
    has one (`aweb_naapp.roles.has_role`), and is a current approval candidate.
    Only then does it sign `stage_receipt`, the `aweb.app-answer-stage/1` that
-   the task service requires for this one answer
-   ([app-task-requests.md](app-task-requests.md) §4). A member removed from
+   the task service requires for this one answer. A member removed from
    the role gets no receipt, so the others can still answer.
 2. **Answer the task.** The same member answers the task with that
-   `answer_key`, `body_md`, `answer_sha256` and `stage_receipt` ([app-task-requests.md](app-task-requests.md)
-   §4). A host that embeds the task service calls `answer_task_on`; any other
-   caller uses `POST /v1/tasks/{ref}/answer`. The result is the answer receipt.
+   `answer_key`, `body_md`, `answer_sha256` and `stage_receipt`. The result is
+   the answer receipt.
 3. **Confirm.** A body `{"confirm": {answer_key, task_answer_ref, proof}}`,
    where `proof` is the adapter's proof. A body carrying both or neither of
    `stage` and `confirm` is 422 `schema_invalid`. The naapp reads the
-   receipt itself (`GET /v1/tasks/answers/{task_answer_ref}`) and requires it
+   receipt itself and requires it
    to be `current`, with the staged `answer_sha256`, `choice` and proposal
    fields, and `answered_by` equal to the signer. It then decides the approval
    (§6) in one local transaction.
@@ -570,7 +569,7 @@ admin approves the roles as part of the exact-digest install.
 
 ## Errors
 
-The codes of [app-task-requests.md](app-task-requests.md) "Errors" apply, plus:
+Besides the refusals of the task service the naapp calls, these apply:
 
 | Status | Code | When |
 | --- | --- | --- |

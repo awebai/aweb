@@ -16,10 +16,6 @@ from awid.dns_verify import DomainAuthority
 from awid_service.deps import get_domain_verifier
 from aweb.api import _build_awid_registry_client
 from aweb.application_state import RegistryClientUnavailable
-from aweb.coordination.app_tasks import (
-    _current_certificates,
-    verify_authorization_certificate,
-)
 from aweb.id_chain_auth import authenticate_id_chain
 from aweb.identity_auth_deps import resolve_identity_auth
 from aweb.identity_binding import verify_identity_binding
@@ -33,7 +29,6 @@ from test_id_chain_request_auth import (
     _signed_fixture_certificate,
 )
 from test_messages_http import _signed_identity_headers
-from test_team_room import admit_room_member
 
 __all__ = ["privacy_app"]
 
@@ -177,41 +172,3 @@ async def test_dashboard_visibility_reads_the_selected_root_registry(privacy_app
     root = root_app(env.app, env.app.state.awid_registry_client)
     assert not hasattr(root.state, "awid_registry_client")
     assert await _get_team_visibility(root_request(root), TEAM) == "public"
-
-
-@pytest.mark.asyncio
-async def test_app_task_fresh_roster_reads_the_selected_root_registry(privacy_app):
-    env = privacy_app
-    certificate = await admit_room_member(env, alias="alice")
-    root = root_app(env.app, env.app.state.awid_registry_client)
-    certificates = await _current_certificates(root_request(root), TEAM)
-    assert [item.certificate_id for item in certificates] == [
-        certificate["certificate_id"]
-    ]
-
-
-@pytest.mark.asyncio
-async def test_app_task_certificate_verifier_reads_the_selected_root_registry(
-    privacy_app,
-):
-    env = privacy_app
-    certificate = await admit_room_member(env, alias="alice")
-    actor = env.actors["alice"]
-    root = root_app(env.app, env.app.state.awid_registry_client)
-    info, certificates = await verify_authorization_certificate(
-        root_request(root),
-        {
-            "payload": {
-                "team_id": TEAM,
-                "certificate_id": certificate["certificate_id"],
-                "actor_did_key": actor.did,
-            },
-            "certificate": actor.certificate,
-        },
-    )
-    assert info["team_id"] == TEAM
-    assert info["did_key"] == actor.did
-    assert info["certificate_id"] == certificate["certificate_id"]
-    assert [item.certificate_id for item in certificates] == [
-        certificate["certificate_id"]
-    ]

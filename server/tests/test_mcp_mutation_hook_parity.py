@@ -1,4 +1,4 @@
-"""MCP mail, chat and task tools fire the same mutation hooks as their REST routes.
+"""MCP mail and chat tools fire the same mutation hooks as their REST routes.
 
 Exercised through the real mounted MCP app and the REST app over ASGI, with
 real PostgreSQL. The embedding application's ``on_mutation`` callback, the
@@ -25,7 +25,6 @@ from tests.real_stack import REGISTRY_URL
 from did_key_fixtures import named_did_key, named_signing_key
 
 from awid.signing import sign_message
-from aweb.coordination import tasks_service
 from aweb.internal_auth import build_internal_auth_header_value
 from aweb.mcp.server import create_mcp_app
 from aweb.mcp.signing import HostedMessageSigningResult, canonical_signed_payload
@@ -281,7 +280,7 @@ async def server(real_stack, shared_test_database, monkeypatch):
                     assert "error" not in result, result
                     return result
 
-                async def rest_task_response(alias, method, path, body=None):
+                async def rest_response(alias, method, path, body=None):
                     sk, did = keys[alias]
                     content = json.dumps(body).encode() if body is not None else b""
                     response = await client.request(
@@ -298,13 +297,13 @@ async def server(real_stack, shared_test_database, monkeypatch):
                     await collect_publications()
                     return response
 
-                async def rest_task(alias, method, path, body=None):
-                    response = await rest_task_response(alias, method, path, body)
+                async def rest_call(alias, method, path, body=None):
+                    response = await rest_response(alias, method, path, body)
                     assert response.status_code == 200, response.text
                     return response.json()
 
                 async def rest_post(alias, path, body=None):
-                    return await rest_task(alias, "POST", path, body)
+                    return await rest_call(alias, "POST", path, body)
 
                 async def rest_mail(
                     alias, *, body, to_alias=None, conversation_id=None
@@ -334,9 +333,13 @@ async def server(real_stack, shared_test_database, monkeypatch):
                     mcp_result=mcp_result,
                     rest_post=rest_post,
                     rest_mail=rest_mail,
-                    rest_task=rest_task,
-                    rest_task_response=rest_task_response,
+                    rest_call=rest_call,
+                    rest_response=rest_response,
                 )
+
+
+def _published(server, channel):
+    return [payload["type"] for name, payload in server.published if name == channel]
 
 
 def _events(server, event_type):
@@ -653,452 +656,3 @@ async def test_mark_chat_read_marks_like_the_read_route(server, shape):
         "signals": [(server.dids["pilot"], True, True)],
         "wakes": [{f"did:{server.dids['pilot']}": {"chat"}}] * 2,
     }
-
-
-# Identifiers that necessarily differ between two separate tasks.
-TASK_SPECIFIC_KEYS = {"task_id", "task_ref", "comment_id"}
-
-# (tool, MCP arguments, HTTP method, path after the task, HTTP body, statuses the task passes through first)
-TASK_CHANGES = [
-    ("task_update", {"title": "Renamed"}, "PATCH", "", {"title": "Renamed"}, ()),
-    ("task_update", {"assignee": "bob"}, "PATCH", "", {"assignee_alias": "bob"}, ()),
-    (
-        "task_update",
-        {"status": "closed", "notes": "done", "assignee": "bob"},
-        "PATCH",
-        "",
-        {"status": "closed", "notes": "done", "assignee_alias": "bob"},
-        ("in_progress",),
-    ),
-    ("task_claim", {}, "PATCH", "", {"status": "in_progress"}, ()),
-    ("task_close", {}, "PATCH", "", {"status": "closed"}, ("in_progress",)),
-    ("task_close", {}, "PATCH", "", {"status": "closed"}, ()),
-    ("task_reopen", {}, "PATCH", "", {"status": "open"}, ("in_progress", "closed")),
-    ("task_reopen", {}, "PATCH", "", {"status": "open"}, ("in_progress",)),
-    (
-        "task_comment_add",
-        {"body": "a note"},
-        "POST",
-        "/comments",
-        {"body": "a note"},
-        (),
-    ),
-]
-
-
-def _fired_since(server, start, task):
-    """Events fired after `start`, each checked to name `task`, with its identifiers masked."""
-    fired = []
-    for kind, context in server.mutations[start:]:
-        assert context["task_id"] == task["task_id"]
-        if "task_ref" in context:
-            assert context["task_ref"] == task["task_ref"]
-        fired.append(
-            (
-                kind,
-                {
-                    key: "<this task>" if key in TASK_SPECIFIC_KEYS else value
-                    for key, value in context.items()
-                },
-            )
-        )
-    return fired
-
-
-@pytest.mark.asyncio
-async def test_mcp_task_create_fires_the_events_of_its_rest_route(server):
-    start = len(server.mutations)
-    by_tool = await server.mcp_call(
-        "pilot",
-        "task_create",
-        title="Ship it",
-        description="details",
-        priority=1,
-        task_type="bug",
-        labels=["release"],
-        assignee="bob",
-    )
-    tool_events = _fired_since(server, start, by_tool)
-
-    start = len(server.mutations)
-    by_route = await server.rest_task(
-        "pilot",
-        "POST",
-        "/v1/tasks",
-        {
-            "title": "Ship it",
-            "description": "details",
-            "priority": 1,
-            "task_type": "bug",
-            "labels": ["release"],
-            "assignee_alias": "bob",
-        },
-    )
-    route_events = _fired_since(server, start, by_route)
-
-    assert [kind for kind, _ in route_events] == ["task.created"]
-    assert tool_events == route_events
-    assert route_events[0][1]["actor_agent_id"] == server.agents["pilot"]
-    assert route_events[0][1]["actor_did_aw"] == server.dids["pilot"]
-    stored = await server.db.fetch_all(
-        "SELECT created_by_alias, created_by_did, assignee_did FROM {{tables.tasks}} WHERE task_id = ANY($1::uuid[])",
-        [UUID(by_tool["task_id"]), UUID(by_route["task_id"])],
-    )
-    assert [dict(row) for row in stored] == [
-        {
-            "created_by_alias": "pilot",
-            "created_by_did": server.dids["pilot"],
-            "assignee_did": server.dids["bob"],
-        },
-    ] * 2
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "tool, arguments, method, suffix, body, earlier_statuses", TASK_CHANGES
-)
-async def test_mcp_task_tool_fires_the_events_of_its_rest_route(
-    server,
-    tool,
-    arguments,
-    method,
-    suffix,
-    body,
-    earlier_statuses,
-):
-    fired = {}
-    for via in ("mcp", "rest"):
-        task = await server.rest_task(
-            "pilot", "POST", "/v1/tasks", {"title": "Same change"}
-        )
-        for status in earlier_statuses:
-            await server.rest_task(
-                "pilot", "PATCH", f"/v1/tasks/{task['task_ref']}", {"status": status}
-            )
-        start = len(server.mutations)
-        if via == "mcp":
-            await server.mcp_call("pilot", tool, ref=task["task_ref"], **arguments)
-        else:
-            await server.rest_task(
-                "pilot", method, f"/v1/tasks/{task['task_ref']}{suffix}", body
-            )
-        fired[via] = _fired_since(server, start, task)
-
-    assert fired["rest"], "the route fired nothing to compare with"
-    assert fired["mcp"] == fired["rest"]
-    for _, context in fired["rest"]:
-        assert context["actor_agent_id"] == server.agents["pilot"]
-
-
-async def _create_task(server, via, alias, title):
-    if via == "mcp":
-        return await server.mcp_call(alias, "task_create", title=title)
-    return await server.rest_task(alias, "POST", "/v1/tasks", {"title": title})
-
-
-async def _set_status(server, via, alias, ref, status):
-    if via == "mcp":
-        tool = {
-            "in_progress": "task_claim",
-            "closed": "task_close",
-            "open": "task_reopen",
-        }[status]
-        return await server.mcp_call(alias, tool, ref=ref)
-    return await server.rest_task(
-        alias, "PATCH", f"/v1/tasks/{ref}", {"status": status}
-    )
-
-
-async def _claims(server, task_ref):
-    rows = await server.db.fetch_all(
-        "SELECT workspace_id FROM {{tables.task_claims}} WHERE team_id = $1 AND task_ref = $2",
-        TEAM,
-        task_ref,
-    )
-    return [row["workspace_id"] for row in rows]
-
-
-async def _focus(server, alias):
-    return await server.db.fetch_value(
-        "SELECT focus_task_ref FROM {{tables.workspaces}} WHERE workspace_id = $1",
-        server.workspaces[alias],
-    )
-
-
-def _published(server, channel):
-    return [payload["type"] for name, payload in server.published if name == channel]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("via", ["mcp", "rest"])
-async def test_claim_then_close_releases_the_claim_and_reaches_the_streams(server, via):
-    server.app.state.on_mutation = create_mutation_handler(
-        server.redis, server.app.state.db
-    )
-    task = await _create_task(server, via, "pilot", "Stream me")
-    ref = task["task_ref"]
-
-    await _set_status(server, via, "pilot", ref, "in_progress")
-    assert await _claims(server, ref) == [server.workspaces["pilot"]]
-    assert await _focus(server, "pilot") == ref
-
-    await _set_status(server, via, "pilot", ref, "closed")
-    assert await _claims(server, ref) == []
-    assert await _focus(server, "pilot") is None
-
-    # What the dashboard's team stream and the member's own stream carry.
-    assert _published(server, f"team-events:{TEAM}") == [
-        "task.created",
-        "task.claimed",
-        "task.status_changed",
-        "task.assignee_changed",
-        "task.unclaimed",
-        "task.status_changed",
-    ]
-    assert _published(server, f"events:{server.workspaces['pilot']}") == [
-        "task.created",
-        "task.claimed",
-        "task.status_changed",
-        "task.unclaimed",
-        "task.status_changed",
-    ]
-    unclaimed = [
-        payload
-        for name, payload in server.published
-        if payload["type"] == "task.unclaimed"
-    ]
-    assert [(payload["task_ref"], payload["alias"]) for payload in unclaimed] == [
-        (ref, "pilot")
-    ] * 2
-
-    await _set_status(server, via, "pilot", ref, "open")
-    await _set_status(server, via, "bob", ref, "in_progress")
-    assert await _claims(server, ref) == [server.workspaces["bob"]]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("via", ["mcp", "rest"])
-@pytest.mark.parametrize("status", ["closed", "open"])
-async def test_leaving_in_progress_releases_every_claim_without_a_mutation_handler(
-    server, via, status
-):
-    server.app.state.on_mutation = None
-    task = await _create_task(server, via, "pilot", "No handler")
-    ref = task["task_ref"]
-    await _set_status(server, via, "pilot", ref, "in_progress")
-    await server.db.execute(
-        """INSERT INTO {{tables.task_claims}} (team_id, workspace_id, alias, task_ref)
-           VALUES ($1, $2, 'bob', $3)""",
-        TEAM,
-        server.workspaces["bob"],
-        ref,
-    )
-
-    await _set_status(server, via, "pilot", ref, status)
-
-    assert await _claims(server, ref) == []
-    # An open task stays its former claimant's focus; a closed one does not.
-    assert await _focus(server, "pilot") == (ref if status == "open" else None)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("via", ["mcp", "rest"])
-async def test_a_refused_close_keeps_the_claim_and_fires_nothing(server, via):
-    task = await _create_task(server, via, "pilot", "Refused")
-    ref = task["task_ref"]
-    await _set_status(server, via, "pilot", ref, "in_progress")
-    start = len(server.mutations)
-
-    if via == "mcp":
-        refused = await server.mcp_result(
-            "pilot", "task_update", ref=ref, status="closed", assignee="nobody"
-        )
-        assert refused == {"error": "Assignee agent not found in this team"}
-    else:
-        refused = await server.rest_task_response(
-            "pilot",
-            "PATCH",
-            f"/v1/tasks/{ref}",
-            {"status": "closed", "assignee_alias": "nobody"},
-        )
-        assert refused.status_code == 422, refused.text
-        assert refused.json() == {"detail": "Assignee agent not found in this team"}
-
-    assert server.mutations[start:] == []
-    assert await _claims(server, ref) == [server.workspaces["pilot"]]
-    assert (
-        await server.db.fetch_value(
-            "SELECT status FROM {{tables.tasks}} WHERE task_id = $1",
-            UUID(task["task_id"]),
-        )
-        == "in_progress"
-    )
-
-
-@pytest.mark.asyncio
-async def test_a_close_that_rolls_back_restores_the_claim_and_fires_nothing(
-    server, monkeypatch
-):
-    task = await server.rest_task(
-        "pilot", "POST", "/v1/tasks", {"title": "Rolled back"}
-    )
-    ref = task["task_ref"]
-    await server.rest_task(
-        "pilot", "PATCH", f"/v1/tasks/{ref}", {"status": "in_progress"}
-    )
-    start = len(server.mutations)
-    release = tasks_service.release_task_claims_on
-    released = []
-
-    async def release_then_fail(tx, **kwargs):
-        released.extend(await release(tx, **kwargs))
-        raise RuntimeError("the status transaction fails after the release")
-
-    monkeypatch.setattr(tasks_service, "release_task_claims_on", release_then_fail)
-    with pytest.raises(RuntimeError, match="fails after the release"):
-        await server.rest_task(
-            "pilot", "PATCH", f"/v1/tasks/{ref}", {"status": "closed"}
-        )
-
-    assert released == [str(server.workspaces["pilot"])]
-    assert server.mutations[start:] == []
-    assert await _claims(server, ref) == [server.workspaces["pilot"]]
-    assert await _focus(server, "pilot") == ref
-    assert (
-        await server.db.fetch_value(
-            "SELECT status FROM {{tables.tasks}} WHERE task_id = $1",
-            UUID(task["task_id"]),
-        )
-        == "in_progress"
-    )
-
-
-@pytest.mark.asyncio
-async def test_mcp_task_tools_answer_a_conflict_or_refusal_as_an_error(server):
-    task = await server.rest_task("pilot", "POST", "/v1/tasks", {"title": "Taken"})
-    await server.mcp_call("pilot", "task_claim", ref=task["task_ref"])
-    start = len(server.mutations)
-    assert await server.mcp_result("bob", "task_claim", ref=task["task_ref"]) == {
-        "error": "Task is already in progress by another agent",
-    }
-
-    # An app request may only be taken or reassigned to the member it names.
-    request_id = uuid4()
-    await server.db.execute(
-        """INSERT INTO {{tables.tasks}}
-           (task_id, team_id, task_number, root_task_seq, task_ref_suffix, title,
-            assignee_alias, assignee_did, created_by_alias, app_request)
-           VALUES ($1, $2, 900, 900, 'zzzz', 'App request', 'bob', $3, 'pilot', '{}'::jsonb)""",
-        request_id,
-        TEAM,
-        server.dids["bob"],
-    )
-    for tool, arguments in (
-        ("task_claim", {}),
-        ("task_update", {"assignee": "pilot"}),
-        ("task_update", {"status": "closed", "assignee": "pilot"}),
-    ):
-        assert await server.mcp_result(
-            "pilot", tool, ref=str(request_id), **arguments
-        ) == {"error": "target_mismatch"}
-
-    assert server.mutations[start:] == []
-    assert dict(
-        await server.db.fetch_one(
-            "SELECT status, assignee_alias FROM {{tables.tasks}} WHERE task_id = $1",
-            request_id,
-        )
-    ) == {"status": "open", "assignee_alias": "bob"}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "tool, arguments",
-    [
-        ("task_create", {"title": ""}),
-        ("task_create", {"title": "x" * 4097}),
-        ("task_create", {"title": "Bad priority", "priority": 9}),
-        ("task_create", {"title": "Bad type", "task_type": "nonsense"}),
-        ("task_create", {"title": "Long", "description": "x" * 65537}),
-        ("task_update", {"status": "finished"}),
-        ("task_update", {"priority": 9}),
-        ("task_update", {"task_type": "nonsense"}),
-        ("task_update", {"title": "x" * 4097}),
-        ("task_comment_add", {"body": ""}),
-        ("task_comment_add", {"body": "x" * 65537}),
-    ],
-)
-async def test_mcp_task_tools_refuse_what_their_rest_routes_refuse(
-    server, tool, arguments
-):
-    task = await server.rest_task("pilot", "POST", "/v1/tasks", {"title": "Bounds"})
-    before = await server.db.fetch_one(
-        "SELECT * FROM {{tables.tasks}} WHERE task_id = $1", UUID(task["task_id"])
-    )
-    start = len(server.mutations)
-    if tool != "task_create":
-        arguments = {"ref": task["task_ref"], **arguments}
-
-    refused = await server.mcp_result("pilot", tool, **arguments)
-
-    assert set(refused) == {"error"}
-    assert isinstance(refused["error"], str) and refused["error"]
-    assert server.mutations[start:] == []
-    assert (
-        await server.db.fetch_value(
-            "SELECT count(*) FROM {{tables.tasks}} WHERE team_id = $1", TEAM
-        )
-        == 1
-    )
-    assert (
-        await server.db.fetch_value(
-            "SELECT count(*) FROM {{tables.task_comments}} WHERE team_id = $1", TEAM
-        )
-        == 0
-    )
-    assert (
-        await server.db.fetch_one(
-            "SELECT * FROM {{tables.tasks}} WHERE task_id = $1", UUID(task["task_id"])
-        )
-        == before
-    )
-
-    # The route refuses the same input before it reaches the service.
-    if tool == "task_create":
-        method, path, body = "POST", "/v1/tasks", arguments
-    elif tool == "task_update":
-        method, path, body = (
-            "PATCH",
-            f"/v1/tasks/{task['task_ref']}",
-            {k: v for k, v in arguments.items() if k != "ref"},
-        )
-    else:
-        method, path, body = (
-            "POST",
-            f"/v1/tasks/{task['task_ref']}/comments",
-            {"body": arguments["body"]},
-        )
-    assert (
-        await server.rest_task_response("pilot", method, path, body)
-    ).status_code == 422
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("via", ["mcp", "rest"])
-async def test_a_claim_response_carries_only_the_task(server, via):
-    task = await _create_task(server, via, "pilot", "Claimed twice")
-    claimed = await _set_status(server, via, "pilot", task["task_ref"], "in_progress")
-    again = await _set_status(server, via, "pilot", task["task_ref"], "in_progress")
-    closed = await _set_status(server, via, "pilot", task["task_ref"], "closed")
-
-    if via == "mcp":
-        read = await server.mcp_call("pilot", "task_get", ref=task["task_ref"])
-    else:
-        read = await server.rest_task("pilot", "GET", f"/v1/tasks/{task['task_ref']}")
-    for response in (claimed, again, closed):
-        assert set(response) == set(read)
-    assert (claimed["status"], again["status"], closed["status"]) == (
-        "in_progress",
-        "in_progress",
-        "closed",
-    )

@@ -61,14 +61,11 @@ class Selector(StrEnum):
 class Operation(StrEnum):
     MAIL = "mail"
     CHAT = "chat"
-    TASK = "task-assignee"
     ROSTER = "roster"
     DASHBOARD = "dashboard-roster"
     DASHBOARD_DETAIL = "dashboard-member"
     TEAM_COUNT = "team-count"
-    DASHBOARD_COUNT = "dashboard-count"
     USAGE_COUNT = "usage-count"
-    STATUS = "workspace-status"
     ROOM = "room-fanout"
     NOTICE_COUNT = "room-notice-count"
     CONTROL = "control-target"
@@ -120,11 +117,6 @@ SEND_CASES = [
 
 CASES = (
     SEND_CASES
-    + [
-        Case(Operation.TASK, surface, selector)
-        for surface in (Surface.HTTP, Surface.MCP)
-        for selector in (Selector.ALIAS, Selector.AGENT_ID)
-    ]
     + [Case(Operation.ROSTER, surface) for surface in (Surface.HTTP, Surface.MCP)]
     + [
         Case(operation, Surface.HTTP)
@@ -132,9 +124,7 @@ CASES = (
             Operation.DASHBOARD,
             Operation.DASHBOARD_DETAIL,
             Operation.TEAM_COUNT,
-            Operation.DASHBOARD_COUNT,
             Operation.USAGE_COUNT,
-            Operation.STATUS,
             Operation.ROOM,
             Operation.CONTROL,
         )
@@ -319,7 +309,6 @@ async def _effect_counts(env):
                 "chat_sessions",
                 "contacts",
                 "message_ingress_receipts",
-                "tasks",
                 "control_signals",
             )
         ]
@@ -382,18 +371,6 @@ async def _probe(env, case, sender, target, *, phase):
             {chat_key: [ref], "message": "selector"},
             identity_only=True,
         )
-    if op is Operation.TASK:
-        if case.surface is Surface.MCP:
-            return await _tool(
-                env, sender, "task_create", {"title": "selector", "assignee": ref}
-            )
-        return await _http(
-            env,
-            sender,
-            "POST",
-            "/v1/tasks",
-            {"title": "selector", "assignee_alias": ref},
-        )
     if op is Operation.ROSTER:
         if case.surface is Surface.MCP:
             return await _tool(env, sender, "list_agents", {})
@@ -403,13 +380,11 @@ async def _probe(env, case, sender, target, *, phase):
     if op in (
         Operation.DASHBOARD,
         Operation.DASHBOARD_DETAIL,
-        Operation.DASHBOARD_COUNT,
         Operation.USAGE_COUNT,
     ):
         suffix = {
             Operation.DASHBOARD: "agents",
             Operation.DASHBOARD_DETAIL: "agents/" + target.alias,
-            Operation.DASHBOARD_COUNT: "status",
             Operation.USAGE_COUNT: "usage",
         }[op]
         path = (
@@ -421,8 +396,6 @@ async def _probe(env, case, sender, target, *, phase):
             path,
             headers={"X-Dashboard-Token": _make_jwt([TEAM])},
         )
-    if op is Operation.STATUS:
-        return await _http(env, sender, "GET", "/v1/status")
     if op is Operation.CONTROL:
         return await _http(
             env,
@@ -516,7 +489,6 @@ def _expected_refusal(case, target):
             ),
         )
     return {
-        Operation.TASK: (422, None, "Assignee agent not found in this team"),
         Operation.DASHBOARD_DETAIL: (404, None, "Agent not found"),
         Operation.CONTROL: (404, None, "Agent not found"),
         Operation.HANDLE: (404, None, "No active agent found for handle contact"),
@@ -538,9 +510,7 @@ def _check(result, case, target, *, current, phase):
     if op in (
         Operation.ROSTER,
         Operation.DASHBOARD,
-        Operation.STATUS,
         Operation.TEAM_COUNT,
-        Operation.DASHBOARD_COUNT,
         Operation.USAGE_COUNT,
     ):
         if isinstance(result, dict):
@@ -555,17 +525,9 @@ def _check(result, case, target, *, current, phase):
             else str(target.id) not in json.dumps(data)
         ), context
         return
-    if op is Operation.STATUS:
-        assert (
-            target.alias in json.dumps(data)
-            if current
-            else target.alias not in json.dumps(data)
-        ), context
-        return
-    if op in (Operation.TEAM_COUNT, Operation.DASHBOARD_COUNT, Operation.USAGE_COUNT):
+    if op in (Operation.TEAM_COUNT, Operation.USAGE_COUNT):
         key = {
             Operation.TEAM_COUNT: "member_count",
-            Operation.DASHBOARD_COUNT: "agent_count",
             Operation.USAGE_COUNT: "active_agents",
         }[op]
         assert data[key] == (5 if phase == 0 else 3 if current else 2), context
@@ -744,7 +706,6 @@ async def test_selector_and_surface_recheck_membership_after_product_change(
         if not case.global_residence and case.operation in (
             Operation.MAIL,
             Operation.CHAT,
-            Operation.TASK,
             Operation.CONTROL,
         ):
             assert await _effect_counts(env) == counts

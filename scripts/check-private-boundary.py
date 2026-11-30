@@ -116,6 +116,14 @@ HOSTED_ENDPOINT_BASELINE = {
     # The same for the frozen service's roles route, which the one-organisation
     # server dropped with team roles.
     "/api/v1/roles/active",
+    # The frozen service's task route, which the one-organisation server no
+    # longer serves (aweb-adzb.8). It survives as the example path signed in the
+    # team-auth envelope v2 vector and its consumers' tests, which are protocol
+    # data and stay unchanged, and in the frozen aw's tests of the frozen
+    # service. Neither is new hosted coupling.
+    "/api/v1/tasks",
+    "/api/v1/tasks/missing",
+    "/api/v1/tasks/x",
 }
 
 # --- baseline: hosted account-model schemas ----------------------------------

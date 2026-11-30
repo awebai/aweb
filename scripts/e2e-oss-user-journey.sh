@@ -9,7 +9,7 @@
 #   4. Both agents connect to aweb via certificate auth
 #   5. Registers an externally controlled AWID team with the aweb service
 #   6. Connects existing team members through aw workspace connect
-#   7. Exercises mail, chat, tasks, locks
+#   7. Exercises mail, chat
 #   8. Revokes bob's membership and verifies rejection
 #
 # Usage:
@@ -875,17 +875,6 @@ assert_eq "whoami alias" "alice" "$whoami_alias"
 echo ""
 
 # ---------------------------------------------------------------------------
-# Phase 8: workspace status
-# ---------------------------------------------------------------------------
-echo "=== Phase 8: Workspace status ==="
-
-capture_success ws_out "ws_out" run_aw_in "$ALICE_DIR" workspace status
-ws_exit=$?
-assert_eq "workspace status exit" "0" "$ws_exit"
-assert_contains "workspace status shows alice" "$ws_out" "alice"
-echo ""
-
-# ---------------------------------------------------------------------------
 # Phase 9: Create bob and join team via invite
 # ---------------------------------------------------------------------------
 echo "=== Phase 9: Create bob and join team ==="
@@ -1453,7 +1442,7 @@ run_success "customer member fetch cert" run_aw_with_home_in "$CUSTOMER_MEMBER_H
   --cert-id "$CUSTOMER_MEMBER_CERT_ID" \
   --json
 run_success "member connects to the customer server" run_aw_with_home_in "$CUSTOMER_MEMBER_HOME" "$CUSTOMER_MEMBER_DIR" init --url "$CUSTOMER_URL"
-run_success "member's signed request is answered by the customer server" run_aw_with_home_in "$CUSTOMER_MEMBER_HOME" "$CUSTOMER_MEMBER_DIR" workspace status
+run_success "member's signed request is answered by the customer server" run_aw_with_home_in "$CUSTOMER_MEMBER_HOME" "$CUSTOMER_MEMBER_DIR" room read
 
 # Revoking the server's membership ends its reads of the team. What it read
 # before stays in its registry cache until it expires, so the cache is
@@ -1471,7 +1460,7 @@ for _ in $(seq 1 90); do
   fi
   sleep 2
 done
-if customer_revoked_out="$(run_aw_with_home_in "$CUSTOMER_MEMBER_HOME" "$CUSTOMER_MEMBER_DIR" workspace status 2>&1)"; then
+if customer_revoked_out="$(run_aw_with_home_in "$CUSTOMER_MEMBER_HOME" "$CUSTOMER_MEMBER_DIR" room read 2>&1)"; then
   customer_revoked_exit=0
 else
   customer_revoked_exit=1
@@ -2530,37 +2519,6 @@ assert_eq "partner bob bare-alias chat routes to active team alice" "partner.loc
 echo ""
 
 # ---------------------------------------------------------------------------
-# Phase 13: Tasks
-# ---------------------------------------------------------------------------
-echo "=== Phase 13: Tasks ==="
-
-capture_success task_create_out "task_create_out" run_aw_in "$ALICE_DIR" task create \
-  --title "E2E test task" --json
-TASK_REF="$(echo "$task_create_out" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('task_ref') or d.get('task_id',''))" 2>/dev/null || echo "")"
-assert_not_empty "task created" "$TASK_REF"
-
-capture_success task_list_out "task_list_out" run_aw_in "$ALICE_DIR" task list
-assert_contains "task list shows our task" "$task_list_out" "E2E test task"
-echo ""
-
-# ---------------------------------------------------------------------------
-# Phase 14: Locks
-# ---------------------------------------------------------------------------
-echo "=== Phase 14: Locks ==="
-
-run_success "lock acquire" run_aw_in "$ALICE_DIR" lock acquire --resource-key test-file
-lock_exit=$?
-assert_eq "lock acquire exit" "0" "$lock_exit"
-
-capture_success lock_list "lock_list" run_aw_in "$ALICE_DIR" lock list
-assert_contains "lock list shows test-file" "$lock_list" "test-file"
-
-run_success "lock release" run_aw_in "$ALICE_DIR" lock release --resource-key test-file
-pass=$((pass + 1))
-echo "  PASS: lock released"
-echo ""
-
-# ---------------------------------------------------------------------------
 # Phase 16: Verify team at awid
 # ---------------------------------------------------------------------------
 echo "=== Phase 16: Verify team at awid ==="
@@ -2726,7 +2684,7 @@ assert_eq "6 active certificates (alice, bob, erin, eve, gsk, and nokey)" "6" "$
 echo ""
 
 # ---------------------------------------------------------------------------
-# Phase 18b: Retiring an agent releases its claims, then revokes its certificate
+# Phase 18b: Retiring an agent deletes its workspace, then revokes its certificate
 #
 # Every reading here comes from psql or from awid, never from the command under
 # test. A retirement command reporting on its own success is what this whole
@@ -2737,13 +2695,9 @@ echo "=== Phase 18b: Retire nokey across both stores ==="
 NOKEY_WORKSPACE_ID="$(psql_scalar "SELECT workspace_id FROM aweb.workspaces WHERE team_id = 'devteam:test.local' AND alias = 'nokey' AND deleted_at IS NULL;")"
 assert_not_empty "nokey workspace id" "$NOKEY_WORKSPACE_ID"
 
-# Give nokey a claim to lose, and age its presence past the window that refuses
-# to delete a workspace still being used.
-psql_exec "INSERT INTO aweb.task_claims (team_id, workspace_id, alias, human_name, task_ref, claimed_at) VALUES ('devteam:test.local', '$NOKEY_WORKSPACE_ID', 'nokey', '', 'devteam-retire-1', NOW());"
+# Age nokey's presence past the window that refuses to delete a workspace still
+# being used.
 psql_exec "UPDATE aweb.workspaces SET last_seen_at = NOW() - INTERVAL '2 hours' WHERE workspace_id = '$NOKEY_WORKSPACE_ID';"
-
-claims_before="$(psql_scalar "SELECT COUNT(*) FROM aweb.task_claims WHERE workspace_id = '$NOKEY_WORKSPACE_ID';")"
-assert_eq "nokey holds a claim before retirement" "1" "$claims_before"
 
 # The verification runs before anything is written, so a namespace that is not
 # this team's must refuse and leave both stores exactly as they were. This is the
@@ -2765,8 +2719,6 @@ assert_eq "retiring a wrong-namespace address refuses" "1" "$wrong_ns_exit"
 assert_contains "the verification is what refused" "$wrong_ns_out" "is a member of this team only"
 assert_contains "refusal names the team namespace" "$wrong_ns_out" "not evil.local"
 
-claims_after_refusal="$(psql_scalar "SELECT COUNT(*) FROM aweb.task_claims WHERE workspace_id = '$NOKEY_WORKSPACE_ID';")"
-assert_eq "refused retirement released no claim" "1" "$claims_after_refusal"
 workspace_after_refusal="$(psql_scalar "SELECT (deleted_at IS NULL) FROM aweb.workspaces WHERE workspace_id = '$NOKEY_WORKSPACE_ID';")"
 assert_eq "refused retirement left the workspace record intact" "t" "$workspace_after_refusal"
 
@@ -2784,16 +2736,9 @@ assert_eq "nokey retired" "retired" "$RETIRE_STATUS"
 retire_disclosure_count="$(echo "$retire_out" | grep -c "selected by alias" || true)"
 assert_eq "a verified retirement carries no unverified disclosure" "0" "$retire_disclosure_count"
 
-# The load-bearing assertion: the rows are gone, read from the store itself.
-claims_after="$(psql_scalar "SELECT COUNT(*) FROM aweb.task_claims WHERE workspace_id = '$NOKEY_WORKSPACE_ID';")"
-assert_eq "retirement released nokey's claim" "0" "$claims_after"
-
+# The load-bearing assertion: the workspace is gone, read from the store itself.
 workspace_deleted="$(psql_scalar "SELECT (deleted_at IS NOT NULL) FROM aweb.workspaces WHERE workspace_id = '$NOKEY_WORKSPACE_ID';")"
 assert_eq "retirement deleted nokey's workspace record" "t" "$workspace_deleted"
-
-# And the count the command reported agrees with what the store shows.
-retire_claims_released="$(echo "$retire_out" | python3 -c "import sys,json; print(json.load(sys.stdin).get('claims_released'))" 2>/dev/null || echo "")"
-assert_eq "retirement reported the claim it released" "1" "$retire_claims_released"
 
 nokey_active_certs="$(curl -sf -H "X-AWID-Service-Token: $AWID_E2E_SERVICE_TOKEN" "$AWID_URL/v1/namespaces/test.local/teams/devteam/certificates?active_only=true" 2>/dev/null || echo '{"certificates":[]}')"
 nokey_active_count="$(echo "$nokey_active_certs" | python3 -c "import sys,json; print(len(json.load(sys.stdin).get('certificates',[])))" 2>/dev/null || echo "0")"

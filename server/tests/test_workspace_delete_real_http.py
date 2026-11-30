@@ -1,7 +1,5 @@
 """Workspace deletion against the real native app, AWID, PostgreSQL and Redis."""
 
-import asyncio
-import json
 import os
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -14,7 +12,6 @@ from redis.asyncio import Redis
 
 from aweb.api import create_app
 from aweb.config import get_presence_ttl_seconds
-from aweb.events import team_events_channel_name
 from aweb.lifecycle import replay_lifecycle_side_effects
 from aweb.outbox_recovery import stop_outbox_recovery
 from aweb.presence import clear_workspace_presence
@@ -30,98 +27,10 @@ from test_workspace_liveness_http import (
 __all__ = ["privacy_app"]
 
 
-async def _claim_tasks(
-    env, *, count: int, alias: str = "alice", team_id: str = TEAM
-) -> list[str]:
-    refs = []
-    for index in range(count):
-        created = await _send_member_request(
-            env,
-            alias=alias,
-            team_id=team_id,
-            method="POST",
-            path="/v1/tasks",
-            body={"title": f"Workspace deletion claim {index}"},
-        )
-        assert created.status_code == 200, created.text
-        ref = created.json()["task_ref"]
-        claimed = await _send_member_request(
-            env,
-            alias=alias,
-            team_id=team_id,
-            method="PATCH",
-            path=f"/v1/tasks/{ref}",
-            body={"status": "in_progress"},
-        )
-        assert claimed.status_code == 200, claimed.text
-        refs.append(ref)
-    return refs
-
-
 @pytest.mark.asyncio
-@pytest.mark.parametrize("claim_count", [0, 3])
-async def test_self_delete_reports_actual_released_claims_and_events(
-    privacy_app, claim_count
-):
-    env = privacy_app
-    alice = env.actors["alice"]
-    refs = await _claim_tasks(env, count=claim_count)
-    channels = [f"events:{alice.workspace}", team_events_channel_name(TEAM)]
-    async with env.redis.pubsub() as pubsub:
-        await pubsub.subscribe(*channels)
-        response = await _send_member_request(
-            env,
-            alias="alice",
-            method="DELETE",
-            path=f"/v1/workspaces/{alice.workspace}",
-        )
-        assert response.status_code == 200, response.text
-        assert response.json()["claims_released"] == claim_count
-        assert response.json()["identity_deleted"] is True
-        received = []
-        if refs:
-            async with asyncio.timeout(3):
-                async for message in pubsub.listen():
-                    if message["type"] == "message":
-                        event = json.loads(message["data"])
-                        assert isinstance(event, dict)
-                        if event.get("type") == "task.unclaimed":
-                            received.append((message["channel"], event))
-                            if len(received) == 2 * claim_count:
-                                break
-            for channel in channels:
-                assert {
-                    event["task_ref"]
-                    for observed, event in received
-                    if observed == channel
-                } == set(refs)
-                assert all(
-                    event["type"] == "task.unclaimed"
-                    for observed, event in received
-                    if observed == channel
-                )
-    assert (
-        await env.db.fetch_value(
-            "SELECT count(*) FROM {{tables.task_claims}} WHERE workspace_id=$1",
-            alice.workspace,
-        )
-        == 0
-    )
-    assert await env.db.fetch_value(
-        "SELECT deleted_at IS NOT NULL FROM {{tables.workspaces}} WHERE workspace_id=$1",
-        alice.workspace,
-    )
-    assert await env.db.fetch_value(
-        "SELECT deleted_at IS NOT NULL FROM {{tables.agents}} WHERE agent_id=$1",
-        alice.id,
-    )
-
-
-@pytest.mark.asyncio
-async def test_peer_delete_preserves_a_global_identity_and_its_claim(privacy_app):
+async def test_peer_delete_preserves_a_global_identity(privacy_app):
     env = privacy_app
     alice = await _connect_registered_member(env, alias="global-member", scope="global")
-    await _claim_tasks(env, count=1, alias="global-member")
     response = await _send_member_request(
         env, alias="bob", method="DELETE", path=f"/v1/workspaces/{alice.workspace}"
     )
@@ -140,13 +49,6 @@ async def test_peer_delete_preserves_a_global_identity_and_its_claim(privacy_app
         )
         is None
     )
-    assert (
-        await env.db.fetch_value(
-            "SELECT count(*) FROM {{tables.task_claims}} WHERE workspace_id=$1",
-            alice.workspace,
-        )
-        == 1
-    )
 
 
 @pytest.mark.asyncio
@@ -163,7 +65,6 @@ async def test_cross_team_workspace_delete_does_not_touch_foreign_bindings(priva
     )
     member = await _connect_registered_member(env, alias="foreign", team_id=team)
     agent, workspace = member.id, member.workspace
-    await _claim_tasks(env, count=1, alias="foreign", team_id=team)
     response = await _send_member_request(
         env, alias="bob", method="DELETE", path=f"/v1/workspaces/{workspace}"
     )
@@ -180,13 +81,6 @@ async def test_cross_team_workspace_delete_does_not_touch_foreign_bindings(priva
             "SELECT deleted_at FROM {{tables.agents}} WHERE agent_id=$1", agent
         )
         is None
-    )
-    assert (
-        await env.db.fetch_value(
-            "SELECT count(*) FROM {{tables.task_claims}} WHERE workspace_id=$1",
-            workspace,
-        )
-        == 1
     )
 
 
@@ -225,7 +119,6 @@ async def test_post_commit_redis_permission_failure_is_retried_against_real_serv
 ):
     env = privacy_app
     alice, bob = env.actors["alice"], env.actors["bob"]
-    await _claim_tasks(env, count=1)
     reservation = await env.db.fetch_one(
         "SELECT created_at, last_seen_at FROM {{tables.workspaces}} WHERE workspace_id=$1",
         alice.workspace,
@@ -265,13 +158,6 @@ async def test_post_commit_redis_permission_failure_is_retried_against_real_serv
             assert await env.db.fetch_value(
                 "SELECT deleted_at IS NOT NULL FROM {{tables.workspaces}} WHERE workspace_id=$1",
                 alice.workspace,
-            )
-            assert (
-                await env.db.fetch_value(
-                    "SELECT count(*) FROM {{tables.task_claims}} WHERE workspace_id=$1",
-                    alice.workspace,
-                )
-                == 0
             )
             app.state.redis = env.redis
             recovered = await client.delete(
