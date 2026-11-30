@@ -57,7 +57,7 @@ func boundHome(t *testing.T, base, identityRegistry, teamService, teamRegistry s
 // as the v2 audience, and the home's pinned registry.
 func TestLoadServiceReturnsTheBoundBaseAndRegistry(t *testing.T) {
 	home := boundHome(t, pilotBase, pilotRegistry, pilotBase, pilotRegistry)
-	service, err := LoadService(home)
+	service, err := LoadService(home, pilotTeam)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestLoadServiceIgnoresInheritedLocators(t *testing.T) {
 	t.Setenv("AWEB_URL", "https://frozen.example")
 	t.Setenv("AWID_REGISTRY_URL", "https://other-registry.example")
 	home := boundHome(t, pilotBase, pilotRegistry, pilotBase, pilotRegistry)
-	service, err := LoadService(home)
+	service, err := LoadService(home, pilotTeam)
 	if err != nil || service.Base != pilotBase || service.Registry != pilotRegistry {
 		t.Fatalf("service %+v, %v", service, err)
 	}
@@ -85,6 +85,11 @@ func TestLoadServiceRefusesAnUnverifiedBinding(t *testing.T) {
 	cases := map[string]struct{ base, identityRegistry, teamService, teamRegistry, want string }{
 		"non-canonical base":   {"https://Pilot.Example/api/", pilotRegistry, "", pilotRegistry, "aweb_url"},
 		"team names another":   {pilotBase, pilotRegistry, "https://other.example/api", pilotRegistry, "team"},
+		"no team service":      {pilotBase, pilotRegistry, "", pilotRegistry, "team"},
+		"malformed registry":   {pilotBase, "not a registry", pilotBase, "", "registry"},
+		"registry userinfo":    {pilotBase, "https://user@api.awdid.org", pilotBase, "", "registry"},
+		"frozen with a path":   {pilotBase, "https://api.awid.ai/v2", pilotBase, "", "registry"},
+		"frozen /api alias":    {pilotBase, "https://api.awid.ai/api", pilotBase, "", "frozen"},
 		"no registry":          {pilotBase, "", pilotBase, "", "registry"},
 		"crossed registry":     {pilotBase, pilotRegistry, pilotBase, "https://other-registry.example", "registry"},
 		"frozen registry":      {pilotBase, awid.DefaultAWIDRegistryURL, pilotBase, awid.DefaultAWIDRegistryURL, "frozen"},
@@ -93,7 +98,7 @@ func TestLoadServiceRefusesAnUnverifiedBinding(t *testing.T) {
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			home := boundHome(t, c.base, c.identityRegistry, c.teamService, c.teamRegistry)
-			service, err := LoadService(home)
+			service, err := LoadService(home, pilotTeam)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("got %+v, %v; want a refusal naming %q", service, err, c.want)
 			}
@@ -107,13 +112,13 @@ func TestLoadServiceNeedsAStandingHomeWithABinding(t *testing.T) {
 	home := boundHome(t, pilotBase, pilotRegistry, pilotBase, pilotRegistry)
 	unresolved := home
 	unresolved.State = StateFresh
-	if _, err := LoadService(unresolved); err == nil {
+	if _, err := LoadService(unresolved, pilotTeam); err == nil {
 		t.Fatal("read a service from a home the resolver did not classify as standing")
 	}
 	if err := os.Remove(filepath.Join(home.Root, "workspace.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadService(home); err == nil {
+	if _, err := LoadService(home, pilotTeam); err == nil {
 		t.Fatal("read a service from a home with no workspace.yaml")
 	}
 }
@@ -136,7 +141,50 @@ func TestLoadServiceRefusesAWorkspaceWithNoService(t *testing.T) {
 	if err := os.WriteFile(path, []byte(strings.Join(kept, "\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadService(home); err == nil {
+	if _, err := LoadService(home, pilotTeam); err == nil {
 		t.Fatal("read a service from a workspace.yaml with no aweb_url")
+	}
+}
+
+// A registry value is used only in its canonical form: an equivalent
+// spelling of the pinned registry is accepted and returned canonical.
+func TestLoadServiceReturnsTheCanonicalRegistry(t *testing.T) {
+	home := boundHome(t, pilotBase, "HTTPS://API.AWDID.ORG", pilotBase, pilotRegistry)
+	service, err := LoadService(home, pilotTeam)
+	if err != nil || service.Registry != pilotRegistry {
+		t.Fatalf("service %+v, %v; want the canonical %s", service, err, pilotRegistry)
+	}
+}
+
+// The base is the exact stored scalar: an aweb_url padded with spaces in the
+// file is refused, not trimmed into a different value.
+func TestLoadServiceRefusesAPaddedStoredBase(t *testing.T) {
+	home := boundHome(t, pilotBase, pilotRegistry, pilotBase, pilotRegistry)
+	path := filepath.Join(home.Root, "workspace.yaml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	padded := strings.Replace(string(data), "aweb_url: "+pilotBase, `aweb_url: " `+pilotBase+` "`, 1)
+	if padded == string(data) {
+		t.Fatalf("the fixture's workspace.yaml has no plain aweb_url line:\n%s", data)
+	}
+	if err := os.WriteFile(path, []byte(padded), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadService(home, pilotTeam); err == nil {
+		t.Fatal("read a padded aweb_url as the base")
+	}
+}
+
+// The request's team must be one of the home's memberships, and the empty
+// selection means the active team.
+func TestLoadServiceUsesTheSelectedTeam(t *testing.T) {
+	home := boundHome(t, pilotBase, pilotRegistry, pilotBase, pilotRegistry)
+	if _, err := LoadService(home, "other:awebai.org"); err == nil {
+		t.Fatal("read a service for a team the home is not in")
+	}
+	if service, err := LoadService(home, ""); err != nil || service.Base != pilotBase {
+		t.Fatalf("the active team: %+v, %v", service, err)
 	}
 }
