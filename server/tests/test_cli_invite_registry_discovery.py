@@ -12,6 +12,10 @@ import os
 from pathlib import Path
 
 import pytest
+import socket
+import uvicorn
+from starlette.applications import Starlette
+from starlette.routing import Mount
 
 from identity_binding_support import register_global_identity
 from test_cli_human_reply import _pem
@@ -47,6 +51,34 @@ async def public_default_probe():
         await server.wait_closed()
 
 
+@asynccontextmanager
+async def mounted_service_listener(env):
+    """Serve the native app under /api on a real listener, as the pilot mounts
+    it, and yield that origin."""
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    server = uvicorn.Server(
+        uvicorn.Config(
+            Starlette(routes=[Mount("/api", app=env.app)]),
+            lifespan="off",
+            log_level="error",
+            ws="none",
+        )
+    )
+    serving = asyncio.create_task(server.serve(sockets=[sock]))
+    try:
+        for _ in range(100):
+            if server.started:
+                break
+            await asyncio.sleep(0.02)
+        assert server.started
+        yield f"http://127.0.0.1:{sock.getsockname()[1]}"
+    finally:
+        server.should_exit = True
+        await asyncio.wait_for(serving, 5)
+        sock.close()
+
+
 @pytest.mark.asyncio
 async def test_global_inviter_without_registry_pins_uses_real_discovery(
     privacy_app,
@@ -71,12 +103,16 @@ async def test_global_inviter_without_registry_pins_uses_real_discovery(
             await observe_registry(scope, receive, send)
 
     monkeypatch.setattr(env, "registry_app", ObservedRegistry())
-    async with registry_listener(env) as (registry, registry_origin):
+    async with (
+        registry_listener(env) as (registry, registry_origin),
+        mounted_service_listener(env) as mounted_origin,
+    ):
         stable = await register_global_identity(env, actor, "example.test/bob")
         actor.certificate = certificate(env, actor, stable, "example.test/bob")
         admitted = await request(env, actor, "POST", "/v1/connect", {})
         assert admitted.status_code == 200, admitted.text
-        service_origin = str(env.client.base_url).rstrip("/")
+        # The service is reached as the pilot serves it: its API under /api.
+        service_origin = mounted_origin
         env.app.state.public_origin = service_origin
         monkeypatch.setenv("AWEB_DATABASE_URL", env.db.config.get_dsn())
         monkeypatch.setenv("AWEB_DISCOVERY_ORIGIN", service_origin)
@@ -86,7 +122,7 @@ async def test_global_inviter_without_registry_pins_uses_real_discovery(
         route = next(
             route
             for route in env.app.routes
-            if getattr(route, "path", "") == "/api/v1/discovery"
+            if getattr(route, "path", "") == "/v1/discovery"
         )
         original_discovery = route.app
 
@@ -143,7 +179,7 @@ async def test_global_inviter_without_registry_pins_uses_real_discovery(
             json.dumps(dict(active_team=TEAM, memberships=[membership]))
         )
         (home / "workspace.yaml").write_text(
-            json.dumps(dict(aweb_url=service_origin, memberships=[membership]))
+            json.dumps(dict(aweb_url=service_origin + "/api", memberships=[membership]))
         )
         team_keys = tmp_path / ".awid" / "team-keys" / "example.test"
         team_keys.mkdir(parents=True)

@@ -52,7 +52,7 @@ async def _register(env, team_sk, *, team_id=TEAM, dry_run=False, timestamp=None
             }
         ),
     )
-    return await env.client.post("/api/v1/teams/service-register", json=body)
+    return await env.client.post("/v1/teams/service-register", json=body)
 
 
 async def _held_key(env):
