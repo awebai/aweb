@@ -23,8 +23,9 @@ import (
 // workspace delete WORKSPACE_ID --retire-member --expect-certificate CERT is
 // aw's own local retirement (cli/go/cmd/aw/workspace_local_retire.go and
 // workspace.go:337-420 at 8a93651be7) on the standing home, in the standing
-// contract's exact form (standing-integration-contract-v1.json retire_member,
-// retire_member_refused and retire_member_hosted_refused). The member deletes
+// integration contract's exact form (its retire_member,
+// retire_member_refused and retire_member_hosted_refused entries;
+// docs/design/aweb-cli.md section 1.3). The member deletes
 // its own workspace under its own certificate, the service's cleanup of that
 // exact workspace is confirmed, and the certificate is revoked with the team
 // key the home holds, with aw's retained receipt carrying a retry across each
