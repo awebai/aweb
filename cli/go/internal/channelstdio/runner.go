@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 
 	"github.com/awebai/aw/internal/atomicfile"
 )
@@ -56,5 +57,9 @@ func Run(ctx context.Context, init Init, stdin io.Reader, stdout, stderr io.Writ
 	}
 	cmd := exec.CommandContext(ctx, node, bundle, string(data))
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+	// When the channel is stopped, node gets an interrupt and a moment to
+	// close its stream before it is killed.
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = 5 * time.Second
 	return cmd.Run()
 }

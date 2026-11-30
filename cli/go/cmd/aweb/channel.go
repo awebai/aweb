@@ -2,7 +2,9 @@ package main
 
 import (
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"github.com/awebai/aw/internal/channelstdio"
 	"github.com/awebai/aw/internal/wake"
@@ -36,7 +38,10 @@ func newChannelCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return channelstdio.Run(cmd.Context(), init, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+			// An interrupt or termination stops node with the channel.
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return channelstdio.Run(ctx, init, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	})
 	return channel

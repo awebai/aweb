@@ -1,12 +1,22 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/awebai/aw/awconfig"
+	"github.com/awebai/aw/awid"
 )
 
 // Without a standing home there is nothing to deliver to: refused before node
@@ -82,4 +92,146 @@ func homeEntries(t *testing.T, root string) []string {
 		names = append(names, entry.Name())
 	}
 	return names
+}
+
+const channelTeam = "backend:awebai.org"
+
+// boundSeat writes a standing home the way aw writes a connected one: a
+// signing key and identity pinned to the registry, a team membership with its
+// certificate naming the service, and workspace.yaml bound to base.
+func (w *wakeWorld) boundSeat(name, base, teamService string) string {
+	w.t.Helper()
+	root := w.standingHome(name)
+	pub, priv, err := awid.GenerateKeypair()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if err := awid.SaveSigningKey(filepath.Join(root, "signing.key"), priv); err != nil {
+		w.t.Fatal(err)
+	}
+	did := awid.ComputeDIDKey(pub)
+	writeIdentity(w.t, root, awconfig.WorktreeIdentity{DID: did, RegistryURL: "https://api.awdid.org"})
+	_, teamKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	cert, err := awid.SignTeamCertificate(teamKey, awid.TeamCertificateFields{Team: channelTeam, MemberDIDKey: did, Alias: "seat", IdentityScope: awid.IdentityModeLocal})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	certPath, err := awconfig.SaveTeamCertificateForTeamToIdentityHome(root, channelTeam, cert)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if err := awconfig.SaveTeamStateToIdentityHome(root, &awconfig.TeamState{ActiveTeam: channelTeam, Memberships: []awconfig.TeamMembership{{
+		TeamID: channelTeam, Alias: "seat", CertPath: certPath, RegistryURL: "https://api.awdid.org", AwebURL: teamService,
+	}}}); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := awconfig.SaveWorktreeWorkspaceTo(filepath.Join(root, "workspace.yaml"), &awconfig.WorktreeWorkspace{
+		AwebURL: base, Memberships: []awconfig.WorktreeMembership{{TeamID: channelTeam, Alias: "seat", CertPath: certPath}},
+	}); err != nil {
+		w.t.Fatal(err)
+	}
+	return root
+}
+
+// recordingService records the paths of the requests it is sent.
+type recordingService struct {
+	URL   string
+	mu    sync.Mutex
+	paths []string
+}
+
+func newRecordingService(t *testing.T) *recordingService {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &recordingService{URL: "http://" + listener.Addr().String()}
+	server := &http.Server{Handler: http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		service.mu.Lock()
+		service.paths = append(service.paths, r.URL.Path)
+		service.mu.Unlock()
+		rw.WriteHeader(http.StatusServiceUnavailable)
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return service
+}
+
+func (s *recordingService) seen() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.paths...)
+}
+
+// startChannel runs `aweb channel stdio` for a home, with the frozen client's
+// selectors in its environment pointing at frozen, and stops it after wait.
+func (w *wakeWorld) startChannel(home string, frozen *recordingService, wait time.Duration) (int, string) {
+	w.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, awebBinary(w.t), "channel", "stdio", "--identity-home", home)
+	cmd.Dir = w.instance
+	// Stop it as an integration would: an interrupt, then the pipes close.
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = 5 * time.Second
+	cmd.Env = []string{"HOME=" + w.home, "PATH=" + os.Getenv("PATH"),
+		"AWEB_URL=" + frozen.URL, "AWID_REGISTRY_URL=" + frozen.URL, "AWEB_IDENTITY_HOME=" + w.frozen, "AW_BIN=/nonexistent/aw"}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	defer stdin.Close()
+	exit := 0
+	if err := cmd.Run(); err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			exit = exitErr.ExitCode()
+		} else {
+			w.t.Fatal(err)
+		}
+	}
+	return exit, stderr.String()
+}
+
+// A crossed binding, a team naming another service than workspace.yaml, is
+// refused before node starts: nothing is sent to either service.
+func TestChannelStdioRefusesAnUnverifiedBindingBeforeAnyRequest(t *testing.T) {
+	w := newWakeWorld(t)
+	bound, other, frozen := newRecordingService(t), newRecordingService(t), newRecordingService(t)
+	seat := w.boundSeat("seat", bound.URL+"/mount", other.URL+"/mount")
+	exit, stderr := w.startChannel(seat, frozen, 10*time.Second)
+	if exit == 0 || strings.Contains(stderr, "[aweb-channel]") || !strings.Contains(stderr, "crossed") {
+		t.Fatalf("a crossed binding was not refused before node: exit %d stderr %q", exit, stderr)
+	}
+	for name, service := range map[string]*recordingService{"bound": bound, "other": other, "frozen": frozen} {
+		if paths := service.seen(); len(paths) != 0 {
+			t.Fatalf("the %s service was sent %v", name, paths)
+		}
+	}
+}
+
+// A verified binding with a mount: every signed request goes to that exact
+// mount, and none to the frozen selectors present in the environment.
+func TestChannelStdioSendsOnlyToTheVerifiedMount(t *testing.T) {
+	w := newWakeWorld(t)
+	bound, frozen := newRecordingService(t), newRecordingService(t)
+	seat := w.boundSeat("seat", bound.URL+"/mount", bound.URL+"/mount")
+	_, stderr := w.startChannel(seat, frozen, 8*time.Second)
+	paths := bound.seen()
+	if len(paths) == 0 {
+		t.Fatalf("the verified service was sent nothing; stderr %q", stderr)
+	}
+	for _, path := range paths {
+		if !strings.HasPrefix(path, "/mount/v1/") {
+			t.Fatalf("a request missed the mount: %s (all %v)", path, paths)
+		}
+	}
+	if seen := frozen.seen(); len(seen) != 0 {
+		t.Fatalf("the frozen selectors were used: %v", seen)
+	}
 }
