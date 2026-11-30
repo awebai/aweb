@@ -432,7 +432,7 @@ func TestWakeFencesAShortenedSocketBeforeTheStoreIsOpened(t *testing.T) {
 	if err := standingwake.Initialize(long); err != nil {
 		t.Fatal(err)
 	}
-	socket := wake.SocketPathFor(long)
+	socket := wakeSocketPath(long)
 	if filepath.Dir(socket) == long {
 		t.Fatalf("fixture: socket %s was not shortened", socket)
 	}

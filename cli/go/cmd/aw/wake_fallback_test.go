@@ -1,22 +1,24 @@
-package wake
+package main
 
 import (
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/awebai/aw/internal/wake"
 )
 
 func TestWakeMutationFallbackRequiresAndHoldsDaemonLock(t *testing.T) {
 	for _, state := range []string{"absent", "held", "unreadable-lock"} {
 		t.Run(state, func(t *testing.T) {
-			store, err := NewStore(filepath.Join(t.TempDir(), "wake"))
+			store, err := wake.NewStore(filepath.Join(t.TempDir(), "wake"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			switch state {
 			case "held":
-				lock, err := AcquireLock(store.LockPath())
+				lock, err := wake.AcquireLock(store.LockPath())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -31,9 +33,9 @@ func TestWakeMutationFallbackRequiresAndHoldsDaemonLock(t *testing.T) {
 				}
 			}
 			calls := 0
-			_, err = CallOrFallback(store, ControlRequest{Op: OpPause, Home: "/instance"}, "aw wake run", func() error {
+			_, err = wakeCallOrFallback(store, wake.ControlRequest{Op: wake.OpPause, Home: "/instance"}, func() error {
 				calls++
-				lock, err := AcquireLock(store.LockPath())
+				lock, err := wake.AcquireLock(store.LockPath())
 				if err == nil {
 					if err := lock.Release(); err != nil {
 						return err
@@ -41,7 +43,7 @@ func TestWakeMutationFallbackRequiresAndHoldsDaemonLock(t *testing.T) {
 					t.Error("daemon can start during fallback write")
 					return nil
 				}
-				var running *ErrDaemonAlreadyRunning
+				var running *wake.ErrDaemonAlreadyRunning
 				if !errors.As(err, &running) {
 					return err
 				}

@@ -181,7 +181,7 @@ func wakeStore(stateDir string, initialize bool) (*wake.Store, error) {
 	// Fence every state path, including the control socket where the broker
 	// will open it (it may be shortened outside the store), before the store
 	// constructor creates anything.
-	if err := standingwake.Fence(path, wake.SocketPathFor(path)); err != nil {
+	if err := standingwake.Fence(path, wakeSocketPath(path)); err != nil {
 		return nil, storeRefusal(err)
 	}
 	return wake.NewStore(path)
@@ -364,7 +364,7 @@ func newWakeCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, err = wake.CallOrFallback(store, wake.ControlRequest{Op: wake.OpRegister, Registration: &reg}, wakeRestartCommand, func() error {
+			_, err = wakeCallOrFallback(store, wake.ControlRequest{Op: wake.OpRegister, Registration: &reg}, func() error {
 				return wake.RegisterInStore(store, reg)
 			})
 			return err
@@ -395,7 +395,7 @@ func newWakeCommand() *cobra.Command {
 				// A missing store holds no registration: nothing to remove.
 				return err
 			}
-			_, err = wake.CallOrFallback(store, wake.ControlRequest{Op: wake.OpDeregister, Home: home}, wakeRestartCommand, func() error {
+			_, err = wakeCallOrFallback(store, wake.ControlRequest{Op: wake.OpDeregister, Home: home}, func() error {
 				_, delErr := store.DeleteRegistration(home)
 				return delErr
 			})
@@ -423,7 +423,7 @@ func newWakeCommand() *cobra.Command {
 			if paused {
 				op = wake.OpPause
 			}
-			_, err = wake.CallOrFallback(store, wake.ControlRequest{Op: op, Home: home}, wakeRestartCommand, func() error {
+			_, err = wakeCallOrFallback(store, wake.ControlRequest{Op: op, Home: home}, func() error {
 				return wake.SetPausedInStore(store, home, paused)
 			})
 			return err
