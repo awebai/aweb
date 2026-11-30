@@ -82,7 +82,11 @@ func newMailSendCmd() *cobra.Command {
 			case targetKind == "conversation":
 				use = keysForReading
 			}
-			c, err := newMessagingClient(ctx, cmd, use)
+			build := newMessagingClient
+			if targetKind == "conversation" {
+				build = newContinuationClient
+			}
+			c, err := build(ctx, cmd, use)
 			if err != nil {
 				return err
 			}
