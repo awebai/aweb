@@ -1,8 +1,9 @@
 // Package standingwake selects, checks and initializes the clean client's
 // wake broker store. The frozen aw broker's store is never read or written:
 // a standing store is a directory that holds this package's marker, published
-// whole by a no-replace rename, and nothing else is accepted (B9 §2.7; the
-// adyx.25 step 0 proposal, §4.2).
+// whole by a no-replace rename, and nothing else is accepted. The selection
+// order, the refusal codes and the publication rule are the wake_store rules
+// of docs/vectors/standing-wake-delta-v1.json.
 package standingwake
 
 import (

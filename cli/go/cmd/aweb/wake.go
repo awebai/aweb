@@ -383,14 +383,38 @@ func newWakeCommand() *cobra.Command {
 	register.Flags().StringVar(&backend, "backend", "", "Terminal backend hint: tmux or herdr")
 	stateDirFlag(register)
 
-	var deregisterHome string
+	var (
+		deregisterHome, expectRegistration string
+		requireManagedStop                 bool
+	)
 	deregister := &cobra.Command{
 		Use:   "deregister",
 		Short: "Remove an instance home from the standing wake broker",
-		Args:  noArgs,
+		Long: "Remove an instance home from the standing wake broker.\n\n" +
+			"With --require-managed-stop and --expect-registration FILE (the home's\n" +
+			"managed_receiver from live wake status), the broker stops and joins the\n" +
+			"captured managed worker and returns its receipt. That mode never falls\n" +
+			"back to the ordinary deregister, and a lost answer is E_WAKE_STOP_UNKNOWN.\n" +
+			"The receipt does not certify that accepted input completed.",
+		Args: noArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			home := deregisterHome
 			if err := checkInstanceHome("--home", home); err != nil {
+				return err
+			}
+			if requireManagedStop != (expectRegistration != "") {
+				return usage("--require-managed-stop and --expect-registration go together")
+			}
+			if requireManagedStop {
+				receipt, err := guardedDeregister(stateDir, home, expectRegistration)
+				if err != nil {
+					return err
+				}
+				if jsonOutput, _ := c.Flags().GetBool("json"); jsonOutput {
+					return json.NewEncoder(c.OutOrStdout()).Encode(receipt)
+				}
+				_, err = fmt.Fprintf(c.OutOrStdout(), "managed worker joined: home=%s generation=%d completed_at=%s; accepted input completion NOT certified\n",
+					receipt.Receiver.Registration.Home, receipt.Receiver.Generation, receipt.CompletedAt.Format(time.RFC3339Nano))
 				return err
 			}
 			store, err := wakeStore(stateDir, false)
@@ -406,6 +430,8 @@ func newWakeCommand() *cobra.Command {
 		},
 	}
 	deregister.Flags().StringVar(&deregisterHome, "home", "", "Absolute instance home path")
+	deregister.Flags().BoolVar(&requireManagedStop, "require-managed-stop", false, "Require the broker's receipt that the captured managed worker joined; never fall back")
+	deregister.Flags().StringVar(&expectRegistration, "expect-registration", "", "The home's managed_receiver JSON from live wake status (file or '-')")
 	stateDirFlag(deregister)
 
 	var pauseHome string
@@ -439,7 +465,46 @@ func newWakeCommand() *cobra.Command {
 		stateDirFlag(c)
 	}
 
-	for _, c := range []*cobra.Command{register, deregister, pause, resume} {
+	var statusHome, minimumVersion string
+	status := &cobra.Command{
+		Use:   "status",
+		Short: "Report the standing wake broker and each home's readiness",
+		Args:  noArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			home := ""
+			if statusHome != "" {
+				if err := checkInstanceHome("--home", statusHome); err != nil {
+					return err
+				}
+				canonical, err := wake.CanonicalHome(statusHome)
+				if err != nil {
+					return usage("invalid --home: %v", err)
+				}
+				home = canonical
+			}
+			current, verdicts, controlErr, err := wakeStatus(stateDir, home, minimumVersion, time.Now().UTC())
+			if err != nil {
+				return err
+			}
+			if jsonOutput, _ := c.Flags().GetBool("json"); !jsonOutput {
+				return formatWakeStatus(c.OutOrStdout(), current, verdicts)
+			}
+			controlError := ""
+			if controlErr != nil {
+				controlError = controlErr.Error()
+			}
+			var answer any = wakeStatusAnswer{Status: current, Readiness: verdicts, ControlError: controlError}
+			if home != "" {
+				answer = wakeHomeStatusAnswer{Status: current, Readiness: verdicts[0], ControlError: controlError}
+			}
+			return json.NewEncoder(c.OutOrStdout()).Encode(answer)
+		},
+	}
+	status.Flags().StringVar(&statusHome, "home", "", "Report readiness for this absolute instance home")
+	status.Flags().StringVar(&minimumVersion, "min-daemon-version", "", "Required daemon release version for the readiness verdict")
+	stateDirFlag(status)
+
+	for _, c := range []*cobra.Command{register, deregister, pause, resume, status} {
 		run := c.RunE
 		c.RunE = func(c *cobra.Command, args []string) error {
 			err := run(c, args)
@@ -451,6 +516,6 @@ func newWakeCommand() *cobra.Command {
 			return &refusal{code: "error", message: err.Error(), exit: 1}
 		}
 	}
-	cmd.AddCommand(register, deregister, pause, resume)
+	cmd.AddCommand(register, deregister, pause, resume, status)
 	return cmd
 }

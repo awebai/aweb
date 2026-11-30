@@ -334,7 +334,7 @@ func TestWakeRefusesAMarkedStoreWithALinkIntoTheFrozenStore(t *testing.T) {
 	if err := os.Symlink(filepath.Join(w.frozen, "registry.d"), filepath.Join(w.defaultStore(), "registry.d")); err != nil {
 		t.Fatal(err)
 	}
-	for _, verb := range []string{"deregister", "pause", "resume"} {
+	for _, verb := range []string{"deregister", "pause", "resume", "status"} {
 		wantRefused(t, w.run("", "wake", verb, "--home", w.instance), "wake_store_not_standing")
 	}
 	if entries, _ := os.ReadDir(filepath.Join(w.frozen, "registry.d")); len(entries) != 0 {
@@ -419,7 +419,7 @@ func TestWakeFencesTheSocketBeforeTheStoreIsOpened(t *testing.T) {
 	if err := os.Symlink(filepath.Join(w.frozen, "control.sock"), filepath.Join(w.defaultStore(), "control.sock")); err != nil {
 		t.Fatal(err)
 	}
-	for _, verb := range []string{"deregister", "pause", "resume"} {
+	for _, verb := range []string{"deregister", "pause", "resume", "status"} {
 		wantRefused(t, w.run("", "wake", verb, "--home", w.instance), "wake_store_not_standing")
 	}
 	wantOnlyMarker(t, w.defaultStore(), "control.sock")
@@ -474,7 +474,7 @@ func TestWakeRefusesAStateFileSharedWithAnotherStore(t *testing.T) {
 	if err := os.Link(frozen, instance); err != nil {
 		t.Fatal(err)
 	}
-	for _, verb := range []string{"deregister", "pause", "resume"} {
+	for _, verb := range []string{"deregister", "pause", "resume", "status"} {
 		wantRefused(t, w.run("", "wake", verb, "--home", w.instance), "wake_store_not_standing")
 	}
 	after, err := os.ReadFile(frozen)
