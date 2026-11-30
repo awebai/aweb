@@ -1,0 +1,380 @@
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/awconfig"
+	"github.com/awebai/aw/awid"
+	"github.com/awebai/aw/internal/standinghome"
+)
+
+// pinnedSeat is a fresh standing home for key, its identity pinned to
+// registry, with no team state: a seat before its first admission.
+func pinnedSeat(t *testing.T, registry string, key ed25519.PrivateKey) string {
+	t.Helper()
+	root := filepath.Join(canonicalDir(t), "seat")
+	if err := standinghome.WriteMarker(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := awid.SaveSigningKey(filepath.Join(root, "signing.key"), key); err != nil {
+		t.Fatal(err)
+	}
+	writeIdentity(t, root, awconfig.WorktreeIdentity{DID: didOf(key), RegistryURL: registry})
+	return root
+}
+
+// homeFiles is every file under home with its bytes.
+func homeFiles(t *testing.T, home string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	if err := filepath.WalkDir(home, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(home, path)
+		files[rel] = string(data)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func sortedKeys(files map[string]string) []string {
+	keys := make([]string, 0, len(files))
+	for key := range files {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// wantUnchanged checks home holds exactly the files it held before.
+func wantUnchanged(t *testing.T, home string, before map[string]string) {
+	t.Helper()
+	after := homeFiles(t, home)
+	if strings.Join(sortedKeys(after), ",") != strings.Join(sortedKeys(before), ",") {
+		t.Fatalf("a refused install changed the home: %v -> %v", sortedKeys(before), sortedKeys(after))
+	}
+	for name, data := range before {
+		if after[name] != data {
+			t.Fatalf("a refused install changed %s", name)
+		}
+	}
+}
+
+// addSeat adds key to world's team through add-member, as the controller
+// does, and returns the certificate id.
+func (w *teamWorld) addSeat(t *testing.T, ctx context.Context, alias string, key ed25519.PrivateKey) string {
+	t.Helper()
+	out, err := executeTeamAddMember(ctx, resolvedHome(t, w.controllerHome(t)), teamAddMemberRequest{
+		Team: w.team, Namespace: w.domain, DID: didOf(key), Name: alias, Registry: w.stack.RegistryURL,
+	}, w.stack.TXTResolver())
+	if err != nil {
+		t.Fatalf("add-member %s: %v", alias, err)
+	}
+	return out.CertificateID
+}
+
+// A fresh seat pinned to its registry, with no team state, fetches the
+// certificate the controller added for its key: the certificate and its
+// membership are recorded as aw records them, with no service yet, and the
+// seat then connects and reads its team's roster.
+func TestIDTeamFetchCertAdmitsAFreshSeat(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newServiceTeam(t, ctx)
+	key := newKey(t)
+	certID := world.addSeat(t, ctx, "seat", key)
+	home := pinnedSeat(t, world.stack.RegistryURL, key)
+
+	out, err := executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, certID, world.stack.TXTResolver())
+	if err != nil {
+		t.Fatalf("fetch-cert: %v", err)
+	}
+	if out.Status != "installed" || out.TeamID != world.teamID || out.Alias != "seat" || out.CertificateID != certID ||
+		out.CertPath != awconfig.TeamCertificateRelativePath(world.teamID) {
+		t.Fatalf("fetch-cert %+v", out)
+	}
+	state, err := awconfig.LoadTeamStateFromIdentityHome(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin, err := awid.CanonicalRegistryServerOrigin(world.stack.RegistryURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	membership := state.Membership(world.teamID)
+	if state.ActiveTeam != world.teamID || membership == nil || membership.Alias != "seat" || membership.RegistryURL != pin || membership.AwebURL != "" ||
+		membership.CertPath != awconfig.TeamCertificateRelativePath(world.teamID) {
+		t.Fatalf("teams.yaml %+v, want seat's membership pinned to %s with no service", state, pin)
+	}
+	installed, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(home, world.teamID)
+	if err != nil || installed.CertificateID != certID {
+		t.Fatalf("installed certificate %+v, %v", installed, err)
+	}
+
+	if _, err := executeWorkspaceConnect(ctx, resolvedHome(t, home), world.stack.ServerURL, world.teamID, world.stack.TXTResolver()); err != nil {
+		t.Fatalf("connect after admission: %v", err)
+	}
+	status, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), 50)
+	if err != nil || status.SelectedTeam != world.teamID || status.Workspace.Alias != "seat" {
+		t.Fatalf("status after admission %+v, %v", status, err)
+	}
+}
+
+// Fetching the same certificate again is already_installed and changes
+// nothing: a connected seat keeps its service binding.
+func TestIDTeamFetchCertAgainKeepsTheBinding(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newServiceTeam(t, ctx)
+	key := newKey(t)
+	certID := world.addSeat(t, ctx, "seat", key)
+	home := pinnedSeat(t, world.stack.RegistryURL, key)
+	if _, err := executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, certID, world.stack.TXTResolver()); err != nil {
+		t.Fatalf("fetch-cert: %v", err)
+	}
+	if _, err := executeWorkspaceConnect(ctx, resolvedHome(t, home), world.stack.ServerURL, world.teamID, world.stack.TXTResolver()); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	before := homeFiles(t, home)
+
+	out, err := executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, certID, world.stack.TXTResolver())
+	if err != nil || out.Status != "already_installed" {
+		t.Fatalf("fetch-cert again: %+v, %v", out, err)
+	}
+	wantUnchanged(t, home, before)
+	if _, err := standinghome.LoadService(resolvedHome(t, home), world.teamID); err != nil {
+		t.Fatalf("the binding after a rerun: %v", err)
+	}
+}
+
+// install-cert installs a certificate file the seat was given, under the
+// same checks.
+func TestIDTeamInstallCertInstallsAFile(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newTeamWorld(t, ctx)
+	key := newKey(t)
+	cert := world.admit(t, ctx, "seat", key)
+	file := filepath.Join(canonicalDir(t), "seat.pem")
+	if err := awid.SaveTeamCertificate(file, cert); err != nil {
+		t.Fatal(err)
+	}
+	home := pinnedSeat(t, world.stack.RegistryURL, key)
+
+	out, err := executeTeamInstallCert(ctx, resolvedHome(t, home), file, world.stack.TXTResolver())
+	if err != nil {
+		t.Fatalf("install-cert: %v", err)
+	}
+	if out.Status != "installed" || out.TeamID != world.teamID || out.CertificateID != cert.CertificateID || out.DIDKey != didOf(key) || out.IdentityHome != home {
+		t.Fatalf("install-cert %+v", out)
+	}
+}
+
+// Each certificate the seat may not take is refused with aw's code, and the
+// home is left exactly as it was.
+func TestIDTeamInstallCertRefusals(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newTeamWorld(t, ctx)
+	sign := func(t *testing.T, key ed25519.PrivateKey, alias string) *awid.TeamCertificate {
+		cert, err := awid.SignTeamCertificate(world.teamKey, awid.TeamCertificateFields{
+			Team: world.teamID, MemberDIDKey: didOf(key), Alias: alias, IdentityScope: awid.IdentityModeLocal,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert
+	}
+	install := func(t *testing.T, home string, cert *awid.TeamCertificate) error {
+		file := filepath.Join(canonicalDir(t), "given.pem")
+		if err := awid.SaveTeamCertificate(file, cert); err != nil {
+			t.Fatal(err)
+		}
+		_, err := executeTeamInstallCert(ctx, resolvedHome(t, home), file, world.stack.TXTResolver())
+		return err
+	}
+	refused := func(t *testing.T, home string, cert *awid.TeamCertificate, code string) {
+		t.Helper()
+		before := homeFiles(t, home)
+		err := install(t, home, cert)
+		if refusalCode(err) != code {
+			t.Fatalf("install: %v (code %q), want %s", err, refusalCode(err), code)
+		}
+		wantUnchanged(t, home, before)
+	}
+
+	t.Run("another member's certificate", func(t *testing.T) {
+		refused(t, pinnedSeat(t, world.stack.RegistryURL, newKey(t)), world.admit(t, ctx, "other", newKey(t)), "member_mismatch")
+	})
+	t.Run("a revoked certificate", func(t *testing.T) {
+		key := newKey(t)
+		cert := world.admit(t, ctx, "revoked", key)
+		if err := world.registry.RevokeCertificate(ctx, world.stack.RegistryURL, world.domain, world.team, cert.CertificateID, world.teamKey); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, pinnedSeat(t, world.stack.RegistryURL, key), cert, "certificate_revoked")
+	})
+	t.Run("an unregistered certificate", func(t *testing.T) {
+		key := newKey(t)
+		refused(t, pinnedSeat(t, world.stack.RegistryURL, key), sign(t, key, "unregistered"), "certificate_unregistered")
+	})
+	t.Run("another certificate for the team", func(t *testing.T) {
+		key := newKey(t)
+		home := pinnedSeat(t, world.stack.RegistryURL, key)
+		if err := install(t, home, world.admit(t, ctx, "first", key)); err != nil {
+			t.Fatalf("first install: %v", err)
+		}
+		refused(t, home, world.admit(t, ctx, "second", key), "certificate_conflict")
+	})
+	t.Run("a local identity of another team", func(t *testing.T) {
+		key := newKey(t)
+		home := pinnedSeat(t, world.stack.RegistryURL, key)
+		other := awid.BuildTeamID(world.domain, "other")
+		if err := awconfig.SaveTeamStateToIdentityHome(home, &awconfig.TeamState{ActiveTeam: other, Memberships: []awconfig.TeamMembership{{
+			TeamID: other, Alias: "seat", CertPath: awconfig.TeamCertificateRelativePath(other), RegistryURL: world.stack.RegistryURL,
+		}}}); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, home, world.admit(t, ctx, "seat", key), "certificate_conflict")
+	})
+}
+
+// A seat whose identity records no registry is refused before any request:
+// no flag, environment or discovery supplies the pin.
+func TestIDTeamInstallCertNeedsThePin(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newTeamWorld(t, ctx)
+	key := newKey(t)
+	cert := world.admit(t, ctx, "seat", key)
+	file := filepath.Join(canonicalDir(t), "seat.pem")
+	if err := awid.SaveTeamCertificate(file, cert); err != nil {
+		t.Fatal(err)
+	}
+	home := pinnedSeat(t, "", key)
+	before := homeFiles(t, home)
+	t.Setenv("AWID_REGISTRY_URL", world.stack.RegistryURL)
+
+	if _, err := executeTeamInstallCert(ctx, resolvedHome(t, home), file, world.stack.TXTResolver()); err == nil || !strings.Contains(err.Error(), "records no registry") {
+		t.Fatalf("install with no pin: %v, want it refused", err)
+	}
+	wantUnchanged(t, home, before)
+}
+
+// The install writes under the standing home's lock: while another writer
+// holds it, the install is refused and writes nothing.
+func TestIDTeamInstallCertWaitsForNoWriter(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newTeamWorld(t, ctx)
+	key := newKey(t)
+	cert := world.admit(t, ctx, "seat", key)
+	file := filepath.Join(canonicalDir(t), "seat.pem")
+	if err := awid.SaveTeamCertificate(file, cert); err != nil {
+		t.Fatal(err)
+	}
+	home := pinnedSeat(t, world.stack.RegistryURL, key)
+	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(home, standinghome.MarkerFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := homeFiles(t, home)
+	_, err = executeTeamInstallCert(ctx, resolvedHome(t, home), file, world.stack.TXTResolver())
+	lock.Close()
+	if err == nil || !strings.Contains(err.Error(), "lock") {
+		t.Fatalf("install while another writer holds the home: %v, want it refused", err)
+	}
+	wantUnchanged(t, home, before)
+	if _, err := executeTeamInstallCert(ctx, resolvedHome(t, home), file, world.stack.TXTResolver()); err != nil {
+		t.Fatalf("install once the writer is done: %v", err)
+	}
+}
+
+// An install interrupted between the certificate and the membership is
+// completed by the same command run again, as aw's credential update
+// completes it.
+func TestIDTeamInstallCertCompletesAnInterruptedInstall(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newTeamWorld(t, ctx)
+	key := newKey(t)
+	cert := world.admit(t, ctx, "seat", key)
+	file := filepath.Join(canonicalDir(t), "seat.pem")
+	if err := awid.SaveTeamCertificate(file, cert); err != nil {
+		t.Fatal(err)
+	}
+	home := pinnedSeat(t, world.stack.RegistryURL, key)
+	saveAdmittedTeamState = func(string, *awconfig.TeamState) error { return errors.New("interrupted") }
+	_, err := executeTeamInstallCert(ctx, resolvedHome(t, home), file, world.stack.TXTResolver())
+	saveAdmittedTeamState = awconfig.SaveTeamStateToIdentityHome
+	if err == nil {
+		t.Fatal("the interrupted install reported success")
+	}
+	if state, err := awconfig.ReadCredentialState(home); err != nil || state.Marker == nil || state.Committed() {
+		t.Fatalf("after the interruption, credential state %+v, %v; want an update in progress", state, err)
+	}
+
+	out, err := executeTeamInstallCert(ctx, resolvedHome(t, home), file, world.stack.TXTResolver())
+	if err != nil {
+		t.Fatalf("the same install again: %v", err)
+	}
+	if out.Status != "already_installed" {
+		t.Fatalf("the completing install %+v", out)
+	}
+	state, err := awconfig.LoadTeamStateFromIdentityHome(home)
+	if err != nil || state.Membership(world.teamID) == nil {
+		t.Fatalf("membership after completion: %+v, %v", state, err)
+	}
+	if credentials, err := awconfig.ReadCredentialState(home); err != nil || (credentials.Marker != nil && !credentials.Committed()) {
+		t.Fatalf("after completion, credential state %+v, %v", credentials, err)
+	}
+}
+
+// Through the built binary: install-cert takes only an explicit
+// --identity-home, and a refusal is aw's typed envelope with its code and
+// exit 2, decided before any lookup.
+func TestIDTeamInstallCertThroughTheBinary(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	key := newKey(t)
+	home := pinnedSeat(t, "https://registry.example", key)
+	cert, err := awid.SignTeamCertificate(newKey(t), awid.TeamCertificateFields{
+		Team: "crew:example.com", MemberDIDKey: didOf(newKey(t)), Alias: "other", IdentityScope: awid.IdentityModeLocal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(canonicalDir(t), "other.pem")
+	if err := awid.SaveTeamCertificate(file, cert); err != nil {
+		t.Fatal(err)
+	}
+	bin := buildAweb(t, ctx)
+	before := homeFiles(t, home)
+
+	implicit := runAweb(t, ctx, bin, canonicalDir(t), "https://unused.example", []string{"AWEB_IDENTITY_HOME=" + home},
+		"id", "team", "install-cert", "--certificate", file)
+	if implicit.exit != 2 || !strings.Contains(string(implicit.stdout), "explicit --identity-home") {
+		t.Fatalf("install-cert without --identity-home: exit %d\nstdout: %s\nstderr: %s", implicit.exit, implicit.stdout, implicit.stderr)
+	}
+	mismatch := runAweb(t, ctx, bin, canonicalDir(t), "https://unused.example", nil,
+		"--identity-home", home, "id", "team", "install-cert", "--certificate", file)
+	if mismatch.exit != 2 || !strings.Contains(string(mismatch.stdout), `"code":"member_mismatch"`) {
+		t.Fatalf("install-cert of another member's certificate: exit %d\nstdout: %s\nstderr: %s", mismatch.exit, mismatch.stdout, mismatch.stderr)
+	}
+	wantUnchanged(t, home, before)
+}

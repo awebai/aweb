@@ -62,7 +62,7 @@ type teamMembersOutput struct {
 // newIDTeamCommand is the `id team` group, attached under the `aweb id` root.
 func newIDTeamCommand() *cobra.Command {
 	team := &cobra.Command{Use: "team", Short: "Team membership"}
-	team.AddCommand(newTeamListCmd(), newTeamMembersCmd(), newTeamAddMemberCmd())
+	team.AddCommand(newTeamListCmd(), newTeamMembersCmd(), newTeamAddMemberCmd(), newTeamInstallCertCmd(), newTeamFetchCertCmd())
 	return team
 }
 

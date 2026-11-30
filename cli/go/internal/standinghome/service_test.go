@@ -406,3 +406,51 @@ func TestLoadSignedServiceRefusesAnotherMembersCertificate(t *testing.T) {
 		t.Fatalf("LoadSignedService: %v, want the member key to refuse it", err)
 	}
 }
+
+// freshHome is a standing home with an identity, pinned to registry when one
+// is given, and no team state.
+func freshHome(t *testing.T, registry string) Home {
+	t.Helper()
+	root := filepath.Join(canonicalTempDir(t), "home")
+	if err := WriteMarker(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := awconfig.SaveWorktreeIdentityTo(filepath.Join(root, "identity.yaml"), &awconfig.WorktreeIdentity{
+		DID: "did:key:z6MkexampleKey", Custody: awid.CustodySelf, IdentityScope: string(awid.IdentityModeLocal), RegistryURL: registry,
+		CreatedAt: "2026-11-30T12:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	home, err := Resolve(canonicalTempDir(t), ptr(root))
+	if err != nil {
+		t.Fatalf("the fresh home does not resolve: %v", err)
+	}
+	return home
+}
+
+// A seat's first certificate is admitted from its identity's recorded pin; a
+// home with no pin, or pinned to the frozen registry, is refused.
+func TestAdmissionRegistryOfAFreshSeatIsItsIdentityPin(t *testing.T) {
+	got, err := AdmissionRegistry(freshHome(t, pilotRegistry+"/"), pilotTeam)
+	if err != nil || got != pilotRegistry {
+		t.Fatalf("AdmissionRegistry = %q, %v, want %s", got, err, pilotRegistry)
+	}
+	if _, err := AdmissionRegistry(freshHome(t, ""), pilotTeam); err == nil || !strings.Contains(err.Error(), "records no registry") {
+		t.Fatalf("an unpinned home: %v, want it refused", err)
+	}
+	if _, err := AdmissionRegistry(freshHome(t, awid.DefaultAWIDRegistryURL), pilotTeam); err == nil || !strings.Contains(err.Error(), "frozen") {
+		t.Fatalf("a home pinned to the frozen registry: %v, want it refused", err)
+	}
+}
+
+// A team the home is already a member of is admitted from the binding
+// reader's registry: the identity's and the membership's pins must agree.
+func TestAdmissionRegistryOfAMemberIsTheTeamRegistry(t *testing.T) {
+	got, err := AdmissionRegistry(boundHome(t, pilotBase, pilotRegistry, pilotBase, ""), pilotTeam)
+	if err != nil || got != pilotRegistry {
+		t.Fatalf("AdmissionRegistry = %q, %v, want %s", got, err, pilotRegistry)
+	}
+	if _, err := AdmissionRegistry(boundHome(t, pilotBase, pilotRegistry, pilotBase, "https://other.example"), pilotTeam); err == nil || !strings.Contains(err.Error(), "crossed") {
+		t.Fatalf("crossed pins: %v, want them refused", err)
+	}
+}
