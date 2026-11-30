@@ -270,6 +270,26 @@ async def test_suggest_alias_prefix_keeps_the_admitted_alias_normalization(
 
 
 @pytest.mark.asyncio
+async def test_every_alias_row_stores_its_name_prefix(privacy_app):
+    env = privacy_app
+    # Writers store extract_name_prefix(alias) with the alias. The schema
+    # refuses a row without it, so no team can hold an alias of unknown prefix
+    # and suggestion has no unknown state to report.
+    nullable = await env.db.fetch_all(
+        "SELECT table_name FROM information_schema.columns"
+        " WHERE table_schema = $1 AND column_name = 'name_prefix'"
+        " AND table_name IN ('agents', 'workspaces') AND is_nullable = 'YES'",
+        env.db.schema,
+    )
+    backfill_state = await env.db.fetch_value(
+        "SELECT to_regclass($1) IS NOT NULL", f"{env.db.schema}.alias_prefix_backfill"
+    )
+
+    assert [row["table_name"] for row in nullable] == []
+    assert backfill_state is False
+
+
+@pytest.mark.asyncio
 async def test_suggest_alias_prefix_visits_a_fixed_number_of_rows_past_numbered_aliases(
     privacy_app,
 ):
