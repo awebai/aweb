@@ -613,7 +613,7 @@ rather than treating it as naming no registry.
 
 | Invocation | Result or effect |
 | --- | --- |
-| `aweb --identity-home H id create --no-address --domain D --registry R --json` | Create and register a machine DID with its own key and read back that binding. |
+| `aweb --identity-home H id create --no-address --registry R --json` | Create and register a machine DID with its own key and read back that binding. |
 | `aweb --identity-home H id create --local --json` | Create the local seat key and return its `did_key`. |
 | `aweb id child invite --kind agent [--subject-id DID] [--recipient NOTE] [--expires TTL] --json` | Return `invitation_id`, `parent`, `domain`, `kind` and `expires_at`. A person's invitation for a B10 machine requires `--subject-id`, the machine's registered DID; without it, that lane is refused. Before any file is exchanged, the issuer resolves the DID's current key at the selected registry, and retains the exact DID and key in the private invitation. A request for another ID or key is refused with nothing signed. `--recipient` keeps `aw`'s meaning, a private note that grants nothing and is never exported. On the local-seat path, the first valid request binds under the machine's exact private invitation, as in `aw`. |
 | `aweb id parent request --invitation-id ID --parent DID --domain D --out FILE --json` | Write the signed request to a named file. Stdout is one JSON summary with `request_id`, `invitation_id`, `id`, `kind` and `fingerprint`. Keep the terminal fingerprint available for the independent comparison. |
