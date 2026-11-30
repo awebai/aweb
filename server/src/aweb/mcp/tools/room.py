@@ -12,7 +12,7 @@ from fastapi import HTTPException
 
 from aweb.agent_wake import agent_wake_scope
 from aweb.config import require_member_standing
-from aweb.grant_streams import standing_stream_terminal_reason
+from aweb.standing_admission import recheck_member_standing, require_bound_row
 from aweb.id_chain_auth import authenticate_id_chain
 from aweb.member_team_key import current_membership
 from aweb.application_state import application_registry_client
@@ -62,11 +62,16 @@ async def _room_actor(db):
     if require_member_standing() and not auth.trusted_proxy:
         # The certificate lane at the cutover: the exact opening certificate
         # and its standing receipt, against the local bound row and the
-        # applied feed; no registry membership read.
-        if await standing_stream_terminal_reason(
-            auth.request, db.get_manager("aweb"), agent_id=UUID(auth.agent_id)
-        ):
+        # applied feed; no registry membership read. A stale feed stays a
+        # retryable 503, distinct from a deny (403) or invalid proof (401).
+        admitted = getattr(auth.request.state, "member_standing", None)
+        if admitted is None:
             raise HTTPException(403, CURRENT_MEMBERSHIP_REQUIRED_DETAIL)
+        feeds, receipt = admitted
+        await require_bound_row(
+            db.get_manager("aweb"), agent_id=UUID(auth.agent_id), admitted=receipt
+        )
+        recheck_member_standing(feeds, receipt)
         row = dict(projection)
     else:
         row = await current_membership(

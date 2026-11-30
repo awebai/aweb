@@ -739,6 +739,7 @@ async def test_the_certificate_mcp_room_tool_uses_local_membership_then_refuses_
 async def test_the_mcp_room_tool_keeps_a_stale_feed_distinct_from_a_deny(
     registered_privacy_app, monkeypatch
 ):
+    import aweb.mcp.tools.room as mcp_room
     from aweb.application_state import application_registry_client
     from mcp_runtime_fixtures import mounted_mcp
     from test_team_room import metadata, post_payload
@@ -747,27 +748,41 @@ async def test_the_mcp_room_tool_keeps_a_stale_feed_distinct_from_a_deny(
     room = await metadata(env)
     registry, follower, handle, statement = await _standing_setup(env, monkeypatch)
     actor = env.actors["alice"]
+    feeds = env.app.state.standing_feeds
+    current = feeds.clock
+    read_projection = mcp_room.read_member_projection
+    change = {}
+
+    async def projection_then_change(*args, **kwargs):
+        # Admission has passed; the change lands before the tool's own check.
+        row = await read_projection(*args, **kwargs)
+        if change.get("stale"):
+            feeds.clock = lambda: current() + timedelta(seconds=31)
+        if change.get("deny"):
+            registry.invalidate(handle)
+            moment = _now().replace(microsecond=0)
+            follower.view.apply(registry.range(0, observed=moment), now=_now())
+        change.clear()
+        return row
+
+    monkeypatch.setattr(mcp_room, "read_member_projection", projection_then_change)
     async with mounted_mcp(
         env.app,
         db_infra=env.infra,
         redis=env.redis,
         registry_client=application_registry_client(env.app.state),
     ):
-        feeds = env.app.state.standing_feeds
-        current = feeds.clock
-        feeds.clock = lambda: current() + timedelta(seconds=31)
+        change["stale"] = True
         stale = await _mcp_room_post(
             env, actor, statement, post_payload(env, room, actor="alice", text="stale")
         )
         feeds.clock = current
         assert stale["result"].get("isError"), stale
-        assert "standing_unavailable" in stale["result"]["content"][0]["text"]
+        assert "standing_unavailable" in stale["result"]["content"][0]["text"], stale
 
-        registry.invalidate(handle)
-        moment = _now().replace(microsecond=0)
-        follower.view.apply(registry.range(0, observed=moment), now=_now())
+        change["deny"] = True
         denied = await _mcp_room_post(
             env, actor, statement, post_payload(env, room, actor="alice", text="denied")
         )
         assert denied["result"].get("isError"), denied
-        assert "standing_denied" in denied["result"]["content"][0]["text"]
+        assert "standing_denied" in denied["result"]["content"][0]["text"], denied
