@@ -11979,7 +11979,10 @@ async function main() {
       process.stdout.write(`${JSON.stringify(awakening)}
 `, (error) => error ? reject(error) : resolve2());
     }),
-    mailAcknowledgment: "delivery",
+    // The integration acks mail itself once it has handled the message
+    // (aweb mail ack), so refused or failed mail stays unread and comes back.
+    // Chat is marked read on presentation, as core does.
+    mailAcknowledgment: "manual",
     deliveryStorePath: init.delivery_store_path,
     undeliveredLogPath: init.undelivered_log_path,
     localDecrypt: createLocalAWDecryptProvider({ workdir, awCommand: init.aw_command, identityHome: init.identity_home, teamID: config.teamID }),
