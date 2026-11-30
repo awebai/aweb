@@ -115,7 +115,7 @@ func prepare(ctx context.Context, home, zone, registryURL, serviceURL, alias str
 	if _, err := client.PublishTeamServerRecord(ctx, registryURL, domain, team, record, signature); err != nil {
 		return seat{}, fmt.Errorf("publish the team server record: %w", err)
 	}
-	if err := writeHome(home, teamID, alias, registryURL, memberKey, cert); err != nil {
+	if err := writeHome(home, teamID, alias, registryURL, memberKey, cert, agentLeaf(namespaceKey, domain, memberKey)); err != nil {
 		return seat{}, err
 	}
 	return seat{Home: home, Domain: domain, TeamID: teamID, Alias: alias, DID: didOf(memberKey), Service: serviceURL, Registry: registryURL}, nil
@@ -214,9 +214,33 @@ func registerService(ctx context.Context, teamKey ed25519.PrivateKey, teamID, se
 	return nil
 }
 
+// agentLeaf is the seat's creator-signed position: an agent ID certificate
+// for its did:key, issued by the namespace's controller under the namespace.
+// The service admits a member only on such a chain (docs/id-certificates.md,
+// "Member admission").
+func agentLeaf(namespaceKey ed25519.PrivateKey, domain string, key ed25519.PrivateKey) map[string]any {
+	return map[string]any{"v": 1, "type": "aweb.id-chain", "certificates": []any{
+		signedIDCertificate(namespaceKey, map[string]any{
+			"v": 1, "type": "aweb.id-certificate",
+			"id": didOf(key), "domain": domain,
+			"parent": map[string]any{"kind": "namespace", "id": domain}, "kind": "agent",
+			"issuer_key": didOf(namespaceKey), "issued_at": time.Now().UTC().Format("2006-01-02T15:04:05Z"),
+		}),
+	}}
+}
+
+func signedIDCertificate(issuer ed25519.PrivateKey, certificate map[string]any) map[string]any {
+	payload, err := awid.IDCertificateSigningBytes(certificate)
+	if err != nil {
+		panic(err)
+	}
+	return map[string]any{"certificate": certificate, "signature": signaturewire.SignURL(issuer, payload)}
+}
+
 // writeHome writes an ordinary local seat's standing home in aw's formats:
-// its marker, signing key and identity, and its one membership.
-func writeHome(root, teamID, alias, registryURL string, key ed25519.PrivateKey, cert *awid.TeamCertificate) error {
+// its marker, signing key and identity, its one membership, and its installed
+// chain.
+func writeHome(root, teamID, alias, registryURL string, key ed25519.PrivateKey, cert *awid.TeamCertificate, chain map[string]any) error {
 	if err := standinghome.WriteMarker(root); err != nil {
 		return err
 	}
@@ -234,6 +258,9 @@ func writeHome(root, teamID, alias, registryURL string, key ed25519.PrivateKey, 
 	}
 	certPath, err := awconfig.SaveTeamCertificateForTeamToIdentityHome(root, teamID, cert)
 	if err != nil {
+		return err
+	}
+	if err := awconfig.SaveInstalledIDChain(root, chain); err != nil {
 		return err
 	}
 	return awconfig.SaveTeamStateToIdentityHome(root, &awconfig.TeamState{
