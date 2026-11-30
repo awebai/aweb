@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 import pytest
 import pytest_asyncio
 import test_app_manifest_fetch as manifest_fixture
+from test_verified_installations import fetched
 
 from awid.signing import canonical_json_bytes, sign_message
 from aweb.app_registry import get_installation_on
@@ -67,8 +68,7 @@ async def installed(privacy_app, origin):
     """A real installation of the fixture app, uninstallable by an allowed admin."""
     env = privacy_app
     env.app.state.install_admin_policy = _allow_every_install_admin
-    origin.publish(origin.manifest())
-    evidence = await origin.fetcher.fetch(origin.url)
+    evidence = await fetched(origin)
     async with env.db.transaction() as tx:
         row = await install_verified_manifest_on(
             tx, team_id=TEAM, fetched=evidence, granted_scopes=["fixture:read"]

@@ -189,8 +189,8 @@ async def test_trusted_proxy_mcp_keeps_team_tools_without_certificate(
         public_origin=str(env.client.base_url).rstrip("/"),
     )
     env.app.mount("/proxy-evidence-mcp", mcp)
-    await env.db.execute(
-        "UPDATE {{tables.workspaces}} SET last_seen_at=NULL WHERE workspace_id=$1",
+    seen_before = await env.db.fetch_value(
+        "SELECT last_seen_at FROM {{tables.workspaces}} WHERE workspace_id=$1",
         alice.workspace,
     )
     await mcp.startup()
@@ -222,9 +222,11 @@ async def test_trusted_proxy_mcp_keeps_team_tools_without_certificate(
         assert not tool_result.get("isError"), tool_result
         beat = json.loads(tool_result["content"][0]["text"])
         assert beat["agent_id"] == str(alice.id), beat
-        assert await env.db.fetch_value(
-            "SELECT last_seen_at IS NOT NULL FROM {{tables.workspaces}} WHERE workspace_id=$1",
+        seen_after = await env.db.fetch_value(
+            "SELECT last_seen_at FROM {{tables.workspaces}} WHERE workspace_id=$1",
             alice.workspace,
         )
+        assert seen_after is not None
+        assert seen_before is None or seen_after > seen_before
     finally:
         await mcp.shutdown()
