@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,7 +43,7 @@ func TestStandingRegistryCreatesATeamWhoseKeyTheControllerSigned(t *testing.T) {
 		t.Fatal("this registry accepted a create_team act that does not sign the team key")
 	}
 
-	created, err := standingregistry.CreateTeam(ctx, stack.RegistryURL, domain, "crew", "Crew", didOf(teamKey), namespaceKey)
+	created, err := standingregistry.CreateTeam(ctx, stack.TXTResolver(), stack.RegistryURL, domain, "crew", "Crew", didOf(teamKey), namespaceKey)
 	if err != nil {
 		t.Fatalf("create the team: %v", err)
 	}
@@ -66,7 +67,7 @@ func TestStandingRegistryCreateIsRefusedForAnotherController(t *testing.T) {
 	stack, registry, domain, _ := namespaceOnStack(t, ctx)
 	teamKey := newKey(t)
 
-	_, err := standingregistry.CreateTeam(ctx, stack.RegistryURL, domain, "crew", "Crew", didOf(teamKey), newKey(t))
+	_, err := standingregistry.CreateTeam(ctx, stack.TXTResolver(), stack.RegistryURL, domain, "crew", "Crew", didOf(teamKey), newKey(t))
 	if err == nil {
 		t.Fatal("a create signed by another key was accepted")
 	}
@@ -76,5 +77,33 @@ func TestStandingRegistryCreateIsRefusedForAnotherController(t *testing.T) {
 	}
 	if _, err := registry.GetTeam(ctx, stack.RegistryURL, domain, "crew", teamKey); err == nil {
 		t.Fatal("the refused create made a team")
+	}
+}
+
+// The create is sent only to a registry the domain's _awid record allows:
+// the frozen registry, and a registry the record does not name, are refused
+// before anything is signed or sent.
+func TestStandingRegistryCreateRefusesAnUncheckedRegistry(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	domain := freshDomain(t)
+	namespaceKey := newKey(t)
+	stack := startRealStack(t, ctx, domain, didOf(namespaceKey), "https://registry.elsewhere.example")
+	registry := awid.NewAWIDRegistryClient(nil, stack.TXTResolver())
+	if err := registry.Resolver.TrustRegistryOrigin(stack.RegistryURL); err != nil {
+		t.Fatal(err)
+	}
+	teamKey := newKey(t)
+
+	if _, err := standingregistry.CreateTeam(ctx, stack.TXTResolver(), awid.DefaultAWIDRegistryURL, domain, "crew", "Crew", didOf(teamKey), namespaceKey); err == nil || !strings.Contains(err.Error(), "frozen") {
+		t.Fatalf("frozen registry: %v, want a refusal naming it", err)
+	}
+	_, err := standingregistry.CreateTeam(ctx, stack.TXTResolver(), stack.RegistryURL, domain, "crew", "Crew", didOf(teamKey), namespaceKey)
+	if err == nil || !strings.Contains(err.Error(), "registry.elsewhere.example") {
+		t.Fatalf("a registry the _awid record does not name: %v, want a refusal naming the record's registry", err)
+	}
+	var answered *awid.RegistryError
+	if errors.As(err, &answered) {
+		t.Fatalf("the refusal came from the registry (%v): the request was sent", err)
 	}
 }

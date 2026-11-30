@@ -153,29 +153,18 @@ func executeTeamList(home standinghome.Home) (teamListOutput, error) {
 	return teamListOutput{ActiveTeam: strings.TrimSpace(state.ActiveTeam), Memberships: items}, nil
 }
 
-// executeTeamMembers reads the team's certificate roster from the home's
-// pinned registry. A private team's read is signed by the home's own key, then
-// by the team key the home holds; only the registry's visibility refusal
-// moves to the next key, as in aw (cli/go/cmd/aw/team_read_auth.go).
+// executeTeamMembers reads the team's certificate roster from the team's
+// registry. A private team's read is signed by the home's own key, then by the
+// team key the home holds; only the registry's visibility refusal moves to the
+// next key, as in aw (cli/go/cmd/aw/team_read_auth.go).
 func executeTeamMembers(ctx context.Context, home standinghome.Home, teamID, registry string, includeRevoked bool, resolver awid.TXTResolver) (teamMembersOutput, error) {
-	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
-	if err != nil {
-		return teamMembersOutput{}, err
-	}
-	pin := strings.TrimSpace(identity.RegistryURL)
-	if pin == "" {
-		return teamMembersOutput{}, fmt.Errorf("this home has no pinned registry")
-	}
-	if registry != "" && !awid.SameRegistryOrigin(registry, pin) {
-		return teamMembersOutput{}, fmt.Errorf("--registry %s is not this home's pinned registry %q", registry, pin)
-	}
-	if registrysel.Frozen(pin) {
-		return teamMembersOutput{}, fmt.Errorf("the pinned registry %s is the frozen registry", pin)
+	state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return teamMembersOutput{}, fmt.Errorf("load team state: %w", err)
 	}
 	if strings.TrimSpace(teamID) == "" {
-		state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
-		if err != nil {
-			return teamMembersOutput{}, fmt.Errorf("--team-id is required when this home has no active team: %w", err)
+		if state == nil || strings.TrimSpace(state.ActiveTeam) == "" {
+			return teamMembersOutput{}, fmt.Errorf("--team-id is required when this home has no active team")
 		}
 		teamID = state.ActiveTeam
 	}
@@ -184,8 +173,12 @@ func executeTeamMembers(ctx context.Context, home standinghome.Home, teamID, reg
 		return teamMembersOutput{}, err
 	}
 	teamID = awid.BuildTeamID(domain, team)
+	pin, err := teamRegistry(home, state, teamID, domain, registry)
+	if err != nil {
+		return teamMembersOutput{}, err
+	}
 	// The pin is checked against the domain's _awid record before any
-	// registry request.
+	// registry request; the frozen registry is refused there too.
 	if _, err := registrysel.CheckPin(ctx, resolver, domain, pin); err != nil {
 		return teamMembersOutput{}, err
 	}
@@ -228,6 +221,47 @@ func executeTeamMembers(ctx context.Context, home standinghome.Home, teamID, reg
 		return left < right
 	})
 	return teamMembersOutput{TeamID: teamID, Members: items}, nil
+}
+
+// teamRegistry is the registry of teamID, chosen as aw chooses it
+// (cli/go/cmd/aw/registry_authority.go:114-131, 169-178 at 8a93651be7),
+// from the home's own records only:
+//  1. the registry of the home's exact membership in the team;
+//  2. the identity's registry, when the identity's address is in the team's
+//     domain;
+//  3. otherwise --registry, which is how a team's controller that is not a
+//     member names it.
+//
+// A --registry that differs from a recorded pin is refused. aw's further
+// sources (service discovery, configured defaults) are not carried: an
+// inherited or discovered locator never selects a standing registry
+// (docs/design/aweb-cli.md §1.2).
+func teamRegistry(home standinghome.Home, state *awconfig.TeamState, teamID, domain, explicit string) (string, error) {
+	explicit = strings.TrimSpace(explicit)
+	recorded := ""
+	if membership := state.Membership(teamID); membership != nil {
+		recorded = strings.TrimSpace(membership.RegistryURL)
+	}
+	if recorded == "" {
+		identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if identity != nil {
+			if identityDomain, _, ok := awconfig.CutIdentityAddress(identity.Address); ok && strings.EqualFold(identityDomain, domain) {
+				recorded = strings.TrimSpace(identity.RegistryURL)
+			}
+		}
+	}
+	switch {
+	case recorded != "" && explicit != "" && !awid.SameRegistryOrigin(explicit, recorded):
+		return "", fmt.Errorf("--registry %s is not the pinned registry %q this home records for %s", explicit, recorded, teamID)
+	case recorded != "":
+		return awid.CanonicalRegistryServerOrigin(recorded)
+	case explicit != "":
+		return awid.CanonicalRegistryServerOrigin(explicit)
+	}
+	return "", fmt.Errorf("this home records no registry for %s: it is not a member, and its identity is not in %s. A team controller names the team's registry with --registry", teamID, domain)
 }
 
 // teamReadSigners returns the home's keys that may authorize a signed read of

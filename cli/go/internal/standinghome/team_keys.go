@@ -28,13 +28,37 @@ func TeamKeyPath(root, domain, team string) string {
 	return filepath.Join(root, TeamKeysDir, awconfig.NormalizeDomain(domain), strings.ToLower(strings.TrimSpace(team))+".key")
 }
 
-// LoadTeamKey reads the team key the home holds for domain/team. An absent key
-// is os.ErrNotExist. As in aw, a key set aside as unconfirmed is refused. The
-// key is read only through the home's record reader, so a linked file or
-// directory is refused, as for the home's other private keys (install
-// 625e7bb4).
+// teamKeyFile is TeamKeyPath for a domain and team that are each exactly one
+// path component, refused otherwise. aw normalizes the two names without
+// checking them as components, so a name holding a separator or a dot
+// segment could lead the joined path out of the team-key directory.
+func teamKeyFile(root, domain, team string) (string, error) {
+	domain = awconfig.NormalizeDomain(domain)
+	team = strings.ToLower(strings.TrimSpace(team))
+	for _, name := range []string{domain, team} {
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
+			return "", fmt.Errorf("team key name %q is not one path component", name)
+		}
+	}
+	dir := filepath.Join(root, TeamKeysDir)
+	path := filepath.Join(dir, domain, team+".key")
+	if rel, err := filepath.Rel(dir, path); err != nil || rel != filepath.Join(domain, team+".key") {
+		return "", fmt.Errorf("team key for %s/%s is not inside %s", domain, team, filepath.ToSlash(dir))
+	}
+	return path, nil
+}
+
+// LoadTeamKey reads the team key the home holds for domain/team. A domain or
+// team that is not one path component is refused before any file is opened.
+// An absent key is os.ErrNotExist. As in aw, a key set aside as unconfirmed
+// is refused. The key is read only through the home's record reader, so a
+// linked file or directory is refused, as for the home's other private keys
+// (install 625e7bb4).
 func LoadTeamKey(root, domain, team string) (ed25519.PrivateKey, error) {
-	path := TeamKeyPath(root, domain, team)
+	path, err := teamKeyFile(root, domain, team)
+	if err != nil {
+		return nil, err
+	}
 	for _, dir := range []string{filepath.Join(root, TeamKeysDir), filepath.Dir(path)} {
 		info, err := os.Lstat(dir)
 		if err != nil {

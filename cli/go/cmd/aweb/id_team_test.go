@@ -39,7 +39,7 @@ func newTeamWorld(t *testing.T, ctx context.Context) *teamWorld {
 		t.Fatalf("register the namespace: %v", err)
 	}
 	teamKey := newKey(t)
-	if _, err := standingregistry.CreateTeam(ctx, stack.RegistryURL, domain, "crew", "Crew", didOf(teamKey), namespaceKey); err != nil {
+	if _, err := standingregistry.CreateTeam(ctx, stack.TXTResolver(), stack.RegistryURL, domain, "crew", "Crew", didOf(teamKey), namespaceKey); err != nil {
 		t.Fatalf("create the team: %v", err)
 	}
 	return &teamWorld{stack: stack, registry: registry, domain: domain, team: "crew", teamID: awid.BuildTeamID(domain, "crew"), teamKey: teamKey}
@@ -60,8 +60,9 @@ func (w *teamWorld) admit(t *testing.T, ctx context.Context, alias string, key e
 	return cert
 }
 
-// memberHome is a standing home for key pinned to registry, holding cert as
-// its one membership, in aw's formats.
+// memberHome is a standing home for an ordinary local seat: identity.yaml
+// carries no registry, and cert, when given, is its one membership, recorded
+// in teams.yaml with registry as that membership's registry, in aw's formats.
 func memberHome(t *testing.T, registry, teamID, alias string, key ed25519.PrivateKey, cert *awid.TeamCertificate) string {
 	t.Helper()
 	root := filepath.Join(canonicalDir(t), "seat")
@@ -71,7 +72,7 @@ func memberHome(t *testing.T, registry, teamID, alias string, key ed25519.Privat
 	if err := awid.SaveSigningKey(filepath.Join(root, "signing.key"), key); err != nil {
 		t.Fatal(err)
 	}
-	writeIdentity(t, root, awconfig.WorktreeIdentity{DID: didOf(key), RegistryURL: registry})
+	writeIdentity(t, root, awconfig.WorktreeIdentity{DID: didOf(key)})
 	if cert == nil {
 		return root
 	}
@@ -181,7 +182,9 @@ func TestIDTeamMembersReadsThePrivateTeamFromThePinnedRegistry(t *testing.T) {
 
 // A home that is not a member but holds the team key, in aw's format at
 // team-keys/<domain>/<team>.key, reads the private team as its controller.
-// Without that key the registry refuses the read.
+// With no membership there is no recorded registry for the team, so the
+// controller names it with --registry. Without that key the registry refuses
+// the read.
 func TestIDTeamMembersReadsAsTheControllerWithTheHomesTeamKey(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -189,7 +192,7 @@ func TestIDTeamMembersReadsAsTheControllerWithTheHomesTeamKey(t *testing.T) {
 	world.admit(t, ctx, "seat", newKey(t))
 	home := memberHome(t, world.stack.RegistryURL, world.teamID, "", newKey(t), nil)
 	read := func() (teamMembersOutput, error) {
-		return executeTeamMembers(ctx, resolvedHome(t, home), world.teamID, "", false, world.stack.TXTResolver())
+		return executeTeamMembers(ctx, resolvedHome(t, home), world.teamID, world.stack.RegistryURL, false, world.stack.TXTResolver())
 	}
 
 	if refused, err := read(); err == nil || !strings.Contains(err.Error(), "private") {
@@ -220,15 +223,41 @@ func TestIDTeamMembersRefusesARegistryOtherThanThePin(t *testing.T) {
 	pinned, _ := countingServer(t)
 	other, requests := countingServer(t)
 	key := newKey(t)
-	home := memberHome(t, pinned.URL, "", "", key, nil)
+	teamID := awid.BuildTeamID("pin.example", "crew")
+	cert, err := awid.SignTeamCertificate(newKey(t), awid.TeamCertificateFields{
+		Team: teamID, MemberDIDKey: didOf(key), Alias: "seat", IdentityScope: awid.IdentityModeLocal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := memberHome(t, pinned.URL, teamID, "seat", key, cert)
 	bin := buildAweb(t, ctx)
 
 	run := runAweb(t, ctx, bin, canonicalDir(t), other.URL, nil,
-		"--identity-home", home, "id", "team", "members", "--team-id", awid.BuildTeamID("pin.example", "crew"), "--registry", other.URL, "--json")
+		"--identity-home", home, "id", "team", "members", "--team-id", teamID, "--registry", other.URL, "--json")
 	if run.exit == 0 || !strings.Contains(string(run.stdout)+string(run.stderr), "pinned registry") {
 		t.Fatalf("exit %d\nstdout: %s\nstderr: %s, want a pinned-registry refusal", run.exit, run.stdout, run.stderr)
 	}
 	if n := requests.Load(); n != 0 {
 		t.Fatalf("the refused read made %d requests to the other registry", n)
+	}
+}
+
+// With no membership for the team, no identity address in its domain and no
+// --registry, there is no registry to read, and nothing is sent.
+func TestIDTeamMembersRefusesATeamWithNoRegistry(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	server, requests := countingServer(t)
+	home := memberHome(t, server.URL, "", "", newKey(t), nil)
+	bin := buildAweb(t, ctx)
+
+	run := runAweb(t, ctx, bin, canonicalDir(t), server.URL, nil,
+		"--identity-home", home, "id", "team", "members", "--team-id", awid.BuildTeamID("none.example", "crew"), "--json")
+	if run.exit == 0 || !strings.Contains(string(run.stdout)+string(run.stderr), "--registry") {
+		t.Fatalf("exit %d\nstdout: %s\nstderr: %s, want a refusal naming --registry", run.exit, run.stdout, run.stderr)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("the refused read made %d requests", n)
 	}
 }

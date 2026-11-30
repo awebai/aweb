@@ -26,6 +26,7 @@ import (
 
 	"github.com/awebai/aw/awconfig"
 	"github.com/awebai/aw/awid"
+	"github.com/awebai/aw/internal/registrysel"
 )
 
 type teamCreateRequest struct {
@@ -36,10 +37,14 @@ type teamCreateRequest struct {
 }
 
 // CreateTeam creates a private team at registryURL, the caller's pinned
-// registry, whose key is teamDIDKey. The namespace controller signs the
-// create_team act with claims {name, team_did_key}, so the registry keeps the
-// act naming the initial key. It sends once and never replays the write.
-func CreateTeam(ctx context.Context, registryURL, domain, name, displayName, teamDIDKey string, controllerKey ed25519.PrivateKey) (*awid.RegistryTeam, error) {
+// registry, whose key is teamDIDKey. Before anything is signed or sent, the
+// registry is checked: the frozen registry is refused, and so is a registry
+// that the domain's _awid record, read through resolver, does not allow
+// (registrysel.CheckPin; docs/design/aweb-cli.md §1.2, §2.1). The namespace
+// controller then signs the create_team act with claims {name, team_did_key},
+// so the registry keeps the act naming the initial key. It sends once and
+// never replays the write.
+func CreateTeam(ctx context.Context, resolver awid.TXTResolver, registryURL, domain, name, displayName, teamDIDKey string, controllerKey ed25519.PrivateKey) (*awid.RegistryTeam, error) {
 	domain = awconfig.NormalizeDomain(domain)
 	name = strings.TrimSpace(name)
 	teamDIDKey = strings.TrimSpace(teamDIDKey)
@@ -49,18 +54,25 @@ func CreateTeam(ctx context.Context, registryURL, domain, name, displayName, tea
 	if len(controllerKey) != ed25519.PrivateKeySize {
 		return nil, fmt.Errorf("namespace controller key is required")
 	}
+	origin, err := awid.CanonicalRegistryServerOrigin(registryURL)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := registrysel.CheckPin(ctx, resolver, domain, origin); err != nil {
+		return nil, err
+	}
 	path := "/v1/namespaces/" + url.PathEscape(domain) + "/teams"
 	claims := map[string]any{"name": name, "team_did_key": teamDIDKey}
 	body := teamCreateRequest{Name: name, DisplayName: strings.TrimSpace(displayName), TeamDIDKey: teamDIDKey, Visibility: "private"}
 	var out awid.RegistryTeam
-	if err := controllerWrite(ctx, http.MethodPost, registryURL, path, domain, "create_team", claims, body, controllerKey, &out); err != nil {
+	if err := controllerWrite(ctx, http.MethodPost, origin, path, domain, "create_team", claims, body, controllerKey, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
 // controllerWrite is awid's (cli/go/awid/controller_request.go:110-172 at
-// 8a93651be7) for a key held here: the body is serialized once as canonical
+// 8a93651be7) for a key held here, to an origin its caller has checked: the body is serialized once as canonical
 // JSON, and those bytes are both signed and sent, under a covering-v2
 // signature naming the registry's origin, the method, the escaped path, the
 // body's hash and the operation's claims.

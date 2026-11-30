@@ -98,3 +98,31 @@ func TestLoadTeamKeyRefusesLinks(t *testing.T) {
 		t.Fatal("a team key under a linked domain directory was read")
 	}
 }
+
+// A domain or team that is not one path component is refused before any file
+// is opened, even when a key exists where the joined path would lead; the
+// normalized names of a valid team still read.
+func TestLoadTeamKeyRefusesNamesThatAreNotOnePathComponent(t *testing.T) {
+	root, key := teamKeyHome(t)
+	escaped := filepath.Join(root, "escaped.key")
+	if err := awid.SaveSigningKey(escaped, key); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []struct{ domain, team string }{
+		{"acme.example", "../../escaped"},
+		{"..", "escaped"},
+		{"acme.example/..", "crew"},
+		{"acme.example", "sub/crew"},
+		{"acme.example", `sub\crew`},
+		{"", "crew"},
+		{"acme.example", ""},
+		{".", "crew"},
+	} {
+		if _, err := LoadTeamKey(root, name.domain, name.team); err == nil || errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("LoadTeamKey(%q, %q) = %v, want a refusal of the name", name.domain, name.team, err)
+		}
+	}
+	if got, err := LoadTeamKey(root, " ACME.Example. ", " Crew "); err != nil || !got.Equal(key) {
+		t.Fatalf("normalized valid names: %v", err)
+	}
+}
