@@ -29,9 +29,9 @@ import (
 // revoke (cli/go/cmd/aw/id_grant.go:241-622), with the typed release receipt
 // of d89f2c5e0e (cli/go/cmd/aw/release_receipt.go). What differs from aw is
 // the client: the standing team client of the selected home and team, so the
-// request goes to the home's checked binding. Mint carries no apps: the
-// standing contract has no app approvals, so its apps and skipped_apps are
-// always empty, and --app-tool and --bundle are not carried.
+// request goes to the home's checked binding. Mint binds the apps the
+// resident approved for the team's installation (app_grant.go), as aw does;
+// --bundle has no caller and is not carried.
 
 const (
 	codeGrantNotFound   = "grant_not_found"
@@ -424,19 +424,19 @@ func (t *grantTTL) Type() string { return "string" }
 
 // grantMintOutput is aw's mint answer (cli/go/cmd/aw/id_grant.go:104-114).
 type grantMintOutput struct {
-	SkippedApps       []struct{} `json:"skipped_apps"`
-	Apps              []struct{} `json:"apps"`
-	GrantID           string     `json:"grant_id"`
-	ExpiresAt         string     `json:"expires_at"`
-	TeamID            string     `json:"team_id"`
-	Alias             string     `json:"alias,omitempty"`
-	Address           string     `json:"address,omitempty"`
-	Out               string     `json:"out"`
-	CustodySocketPath string     `json:"custody_socket_path,omitempty"`
+	SkippedApps       []skippedGrantApp       `json:"skipped_apps"`
+	Apps              []grantAppInventoryItem `json:"apps"`
+	GrantID           string                  `json:"grant_id"`
+	ExpiresAt         string                  `json:"expires_at"`
+	TeamID            string                  `json:"team_id"`
+	Alias             string                  `json:"alias,omitempty"`
+	Address           string                  `json:"address,omitempty"`
+	Out               string                  `json:"out"`
+	CustodySocketPath string                  `json:"custody_socket_path,omitempty"`
 }
 
 func newIDGrantMintCommand() *cobra.Command {
-	var scopes []string
+	var scopes, appTools []string
 	var label, out, custodySocket string
 	ttl := grantTTL{d: grantNeverTTL}
 	cmd := &cobra.Command{
@@ -450,9 +450,16 @@ func newIDGrantMintCommand() *cobra.Command {
 			}
 			answer, err := executeGrantMint(cmd.Context(), home, selectedTeam(cmd), grantMintRequest{
 				Scopes: scopes, TTL: ttl.d, Label: label, Out: out, CustodySocket: custodySocket,
+				AppTools: appTools, ExplicitApps: cmd.Flags().Changed("app-tool"),
+				ReservedNames: reservedRootCommandNames(cmd.Root()),
 			}, &awid.NetTXTResolver{})
 			if err != nil {
 				return err
+			}
+			for _, skipped := range answer.SkippedApps {
+				if len(skipped.RecoveryCommand) > 0 {
+					fmt.Fprintf(cmd.ErrOrStderr(), "App %s excluded: %s. Re-approve for this team's installation: %s\n", skipped.AppID, skipped.Code, shellCommand(skipped.RecoveryCommand...))
+				}
 			}
 			return printOutput(cmd, answer, formatGrantMint)
 		},
@@ -462,6 +469,7 @@ func newIDGrantMintCommand() *cobra.Command {
 	cmd.Flags().StringVar(&label, "label", "", "Optional label for the grant")
 	cmd.Flags().StringVar(&out, "out", "", "Directory to write the grant seat (created fresh; a non-empty directory is refused)")
 	cmd.Flags().StringVar(&custodySocket, "custody-socket", "", "Resident custody Unix socket path to write into grant.yaml")
+	cmd.Flags().StringArrayVar(&appTools, "app-tool", nil, "Select app:verb tools for this grant; requires plugin install approval for this team's current installation")
 	return cmd
 }
 
@@ -472,10 +480,15 @@ type grantMintRequest struct {
 	Label         string
 	Out           string
 	CustodySocket string
+	// AppTools are the --app-tool selections; ExplicitApps is whether the
+	// flag was given, which makes every app difference a refusal.
+	AppTools      []string
+	ExplicitApps  bool
+	ReservedNames map[string]bool
 }
 
-// executeGrantMint is aw's runGrantMint (cli/go/cmd/aw/id_grant.go:341-493)
-// without apps. Every usage check runs before any request or write. Before
+// executeGrantMint is aw's runGrantMint (cli/go/cmd/aw/id_grant.go:341-493).
+// Every usage check runs before any request or write. Before
 // minting it verifies the resident's binding as workspace connect does: the
 // pinned registry against the domain's _awid record, and the team's server
 // record there under the team's current key naming exactly the resident's
@@ -517,6 +530,23 @@ func executeGrantMint(ctx context.Context, home standinghome.Home, teamSelector 
 		if err := custodypath.Prepare(socket); err != nil {
 			return grantMintOutput{}, usage("--custody-socket %s: %v", socket, err)
 		}
+	}
+
+	// The grant's apps: the resident's approvals for this team, read under
+	// the home's lock, then each checked against the team's current
+	// installation with no lock held.
+	var apps map[string]grantAppSnapshot
+	var skipped []skippedGrantApp
+	if err := withHomeLock(home, func() error {
+		var err error
+		apps, skipped, err = prepareGrantAppSnapshots(home.Root, signed.Team, req.ExplicitApps, req.AppTools, grantAppDeniedOrigins(signed.Base, signed.Registry), req.ReservedNames)
+		return err
+	}); err != nil {
+		return grantMintOutput{}, err
+	}
+	skipped, err = bindGrantInstallations(ctx, client, signed.Team, home.Root, req.ExplicitApps, apps, skipped)
+	if err != nil {
+		return grantMintOutput{}, err
 	}
 
 	pub, sessionKey, err := awid.GenerateKeypair()
@@ -567,12 +597,18 @@ func executeGrantMint(ctx context.Context, home standinghome.Home, teamSelector 
 	if teamID == signed.Team {
 		state.TeamDIDKey = teamKey
 	}
+	if len(apps) > 0 {
+		snap := &grantAppToolsSnapshot{Version: grantAppToolsSnapshotVersion, GrantID: state.GrantID, TeamID: teamID, Apps: apps}
+		if err := writeGrantAppSnapshot(home, snap); err != nil {
+			return grantMintOutput{}, revokeUnrecordedGrant(ctx, client, home.Root, state.GrantID, teamID, err)
+		}
+	}
 	if err := writeGrantSeat(out, sessionKey, state); err != nil {
 		return grantMintOutput{}, fmt.Errorf("write the grant seat for grant %s: %w; revoke it with `%s` and mint again", state.GrantID, err, grantRevokeRetry(home.Root, state.GrantID, teamID, ""))
 	}
 
 	return grantMintOutput{
-		Apps: []struct{}{}, SkippedApps: []struct{}{},
+		Apps: grantAppInventory(apps), SkippedApps: append([]skippedGrantApp{}, skipped...),
 		GrantID: state.GrantID, ExpiresAt: state.ExpiresAt, TeamID: state.TeamID,
 		Alias: state.Subject.Alias, Address: state.Subject.Address,
 		Out: out, CustodySocketPath: socket,
@@ -690,4 +726,40 @@ func writeGrantSeat(out string, sessionKey ed25519.PrivateKey, state *awconfig.G
 		return err
 	}
 	return awconfig.SaveGrantHomeTo(filepath.Join(out, standinghome.GrantFile), state)
+}
+
+// writeGrantAppSnapshot records the grant's app authority under the home's
+// lock, after rechecking that the resident still approves each app for the
+// same installation and origin: an approval withdrawn or replaced while the
+// grant was minted is never written into it.
+func writeGrantAppSnapshot(home standinghome.Home, snap *grantAppToolsSnapshot) error {
+	return withHomeLock(home, func() error {
+		catalog, err := loadAppApprovals(home.Root)
+		if err != nil {
+			return err
+		}
+		for name, app := range snap.Apps {
+			approval := catalog.Installations[snap.TeamID][name]
+			if approval.InstallationID != app.InstallationID || approval.Origin != app.App.Origin {
+				return refuse("app_installation_changed", "app_installation_changed: the resident's approval of %s changed while the grant was minted", name)
+			}
+		}
+		return saveGrantAppToolsSnapshot(home.Root, snap)
+	})
+}
+
+// revokeUnrecordedGrant revokes a minted grant whose app-tool snapshot could
+// not be written, through revoke's own request, as aw does
+// (cli/go/cmd/aw/id_grant.go:413-428): no grant is left that custody could
+// not sign for exactly.
+func revokeUnrecordedGrant(ctx context.Context, client *aweb.Client, home, grantID, teamID string, cause error) error {
+	kind, _, revokeErr := requestGrantRevocation(ctx, client, grantID, teamID)
+	if kind == revocationConfirmed {
+		return fmt.Errorf("record app tool policy for grant %s: %w (grant revoked)", grantID, cause)
+	}
+	detail := "the revoke was not confirmed"
+	if revokeErr != nil {
+		detail = revokeErr.Error()
+	}
+	return fmt.Errorf("record app tool policy for grant %s: %w (revoking the grant also failed: %s; revoke it with `%s`)", grantID, cause, detail, grantRevokeRetry(home, grantID, teamID, ""))
 }

@@ -173,3 +173,43 @@ func TestTheInventoryNamesWhatTheSnapshotHolds(t *testing.T) {
 		t.Fatalf("inventory = %+v", inventory)
 	}
 }
+
+func TestASnapshotIsNotWrittenWhenTheApprovalChangedDuringTheMint(t *testing.T) {
+	home := appStoreHome(t)
+	installForTest(t, home.Root, folioManifest(t), testTeam, "inst-folio")
+	apps, _, err := prepareGrantAppSnapshots(home.Root, testTeam, false, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The resident re-approves Folio for a replaced installation while the
+	// grant is being minted.
+	if err := changeAppApproval(home.Root, "folio", "https://folio.aweb.ai", testTeam, "inst-replaced"); err != nil {
+		t.Fatal(err)
+	}
+	const grant = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+	snap := &grantAppToolsSnapshot{Version: grantAppToolsSnapshotVersion, GrantID: grant, TeamID: testTeam, Apps: apps}
+	if err := writeGrantAppSnapshot(home, snap); refusalCode(err) != "app_installation_changed" {
+		t.Fatalf("got %v, want app_installation_changed", err)
+	}
+	path, _ := grantAppToolsPath(home.Root, grant)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("a snapshot was written for a changed approval: %v", err)
+	}
+}
+
+func TestASnapshotIsWrittenForAnUnchangedApproval(t *testing.T) {
+	home := appStoreHome(t)
+	installForTest(t, home.Root, folioManifest(t), testTeam, "inst-folio")
+	apps, _, err := prepareGrantAppSnapshots(home.Root, testTeam, false, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const grant = "2c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+	if err := writeGrantAppSnapshot(home, &grantAppToolsSnapshot{Version: grantAppToolsSnapshotVersion, GrantID: grant, TeamID: testTeam, Apps: apps}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadGrantAppToolsSnapshot(home.Root, grant)
+	if err != nil || got.Apps["folio"].InstallationID != "inst-folio" {
+		t.Fatalf("snapshot = %+v, %v", got, err)
+	}
+}
