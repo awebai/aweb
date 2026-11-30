@@ -3770,7 +3770,7 @@ async def test_create_chat_session_to_private_address_uses_client_recipient_bind
     bob = others["bob"]
     if recipient_identity_scope == "local":
         bob = await issue_global_certificate_to_local_member(
-            env, bob, address="otherco.com/bob"
+            env, bob, address="otherco.com/bob", creator_chain=IdentityKind.AGENT
         )
     else:
         await set_messaging_inbound_mode(env, bob, mode="open")

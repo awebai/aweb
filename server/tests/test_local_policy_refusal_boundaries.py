@@ -10,7 +10,7 @@ from fastapi import HTTPException, Request
 
 from aweb.identity_auth_deps import MessagingAuth
 from aweb.routes.messaging import participant
-from messaging_actor_support import register_messaging_team
+from messaging_actor_support import carried_chain_header, register_messaging_team
 from test_mcp_mail_conversation_parity import mail_server as mail_server
 from test_messages_http import (
     _encode_certificate,
@@ -57,6 +57,7 @@ async def admitted_local_recipient(server, *, team="eng:acme.com", alias="local-
         content=body,
         headers={
             **_signed_team_headers(sk, did, team, certificate, body),
+            "X-AWID-ID-Chain": await carried_chain_header(env, did),
             "Content-Type": "application/json",
         },
     )

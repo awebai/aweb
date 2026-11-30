@@ -467,10 +467,22 @@ async def issue_global_certificate_to_local_member(
     actor: RegisteredMessagingActor,
     *,
     address: str,
+    creator_chain: IdentityKind | None,
 ) -> RegisteredMessagingActor:
-    """Publish the identity and its replacement certificate before native reconnect."""
+    """Publish the identity and its replacement certificate before native reconnect.
+
+    creator_chain names the kind whose root-issued creator chain the identity
+    registers, the evidence that admits the changed certificate; None
+    registers none, for a test that never reaches admission."""
     registry = application_registry_client(env.app.state)
     mapping = await registry.register_did(actor.did_key, actor.signing_key)
+    if creator_chain is not None:
+        await register_creator_chain(
+            env,
+            kind=creator_chain,
+            stable_id=mapping.did_aw,
+            key=SigningKey(actor.signing_key),
+        )
     domain, name = address.split("/", 1)
     controller = await env.registry.ensure_namespace(domain=domain)
     await registry.register_address(

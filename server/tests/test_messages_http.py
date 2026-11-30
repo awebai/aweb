@@ -7711,7 +7711,10 @@ async def test_send_message_team_auth_uses_global_certificate_before_reconnect(
         kind=IdentityKind.AGENT,
     )
     alice = await issue_global_certificate_to_local_member(
-        env, alice, address="acme.com/upgrade-alice"
+        env,
+        alice,
+        address="acme.com/upgrade-alice",
+        creator_chain=IdentityKind.AGENT,
     )
     await set_messaging_inbound_mode(env, bob, mode="team_and_contacts")
     await add_messaging_contact(env, bob, address=alice.address)
@@ -8705,7 +8708,7 @@ async def test_send_message_to_private_address_uses_client_recipient_binding(
     bob = others["bob"]
     if recipient_identity_scope == "local":
         bob = await issue_global_certificate_to_local_member(
-            env, bob, address="otherco.com/bob"
+            env, bob, address="otherco.com/bob", creator_chain=IdentityKind.AGENT
         )
     else:
         await set_messaging_inbound_mode(env, bob, mode="open")

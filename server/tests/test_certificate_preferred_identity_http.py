@@ -847,6 +847,7 @@ async def test_preferred_live_cannot_adopt_an_unverified_stable_did(
         env,
         sender,
         address=f"{domain}/sender",
+        creator_chain=None,
     )
     controller = await env.registry.ensure_namespace(domain=domain)
     await registry.delete_address(domain, "sender", controller)
