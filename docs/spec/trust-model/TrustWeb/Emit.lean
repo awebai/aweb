@@ -306,7 +306,8 @@ def cases : List Case := conditionCases false ++ conditionCases true ++ [
     setup := outsideHolder ++ [⟨.controller secondAdmin, .remove ⟨2, .admin, alice⟩⟩, holdSecondTeam],
     req := askOutsideHolder, refusedOn := "admit.Authorised", neighbour := "outside-admin-may-instruct",
     observe := [.hasTeamCert 2 (.named 1) carol, .valid 1 alice .person] },
-  { name := "outside-admin-issuer-revoked", policy := some ⟨2, .admit, false, false⟩, setup := aliceRevoked outsideHolder ++ [holdSecondTeam],
+  { name := "outside-admin-issuer-revoked", policy := some ⟨2, .admit, false, false⟩,
+    setup := outsideHolder ++ [⟨rootOf 1, .revokeByOrg (personCert alice)⟩, holdSecondTeam],
     req := askOutsideHolder, refusedOn := "admit.Authorised", neighbour := "outside-admin-may-instruct",
     observe := [.hasTeamCert 2 (.named 1) carol, .hasTeamCert 2 .admin alice] },
   -- registerByRoot
