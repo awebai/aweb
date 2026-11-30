@@ -29,7 +29,6 @@ class MutationDeliveryStage(StrEnum):
     CALLBACK = "callback"
     CONTEXT_ENRICHMENT = "context_enrichment"
     AGENT_CASCADE = "agent_cascade"
-    TASK_STATUS_CASCADE = "task_status_cascade"
     PUBLICATION = "publication"
 
 
@@ -103,8 +102,8 @@ async def fire_mutation_callback(
 class HeldMutationEvents:
     """Mutation events a service records inside the caller's transaction, fired once it commits.
 
-    The task services fire their events through the on_mutation callback they are
-    given. A caller that runs one inside its own transaction passes ``record`` as
+    A service fires its events through the on_mutation callback it is
+    given. A caller that runs it inside its own transaction passes ``record`` as
     that callback and calls ``fire`` after its transaction commits; when the
     transaction rolls back, ``fire`` is never reached and nothing is delivered.
     """

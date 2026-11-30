@@ -24,7 +24,6 @@ class EventCategory(str, Enum):
     """Categories of events that can be streamed."""
 
     MESSAGE = "message"
-    TASK = "task"
     CHAT = "chat"
 
 
@@ -90,50 +89,6 @@ class ChatMessageEvent(Event):
 
 
 @dataclass
-class TaskStatusChangedEvent(Event):
-    """Event emitted when a task's status changes."""
-
-    type: str = field(default=TransportEventType.TASK_STATUS_CHANGED.value, init=False)
-    team_id: str = ""
-    task_ref: str = ""
-    old_status: str = ""
-    new_status: str = ""
-    title: str | None = None
-    alias: str = ""
-
-
-@dataclass
-class TaskCreatedEvent(Event):
-    """Event emitted when a task is created."""
-
-    type: str = field(default=TransportEventType.TASK_CREATED.value, init=False)
-    team_id: str = ""
-    task_ref: str = ""
-    title: str | None = None
-    alias: str = ""
-
-
-@dataclass
-class TaskClaimedEvent(Event):
-    """Event emitted when a workspace claims a task."""
-
-    type: str = field(default=TransportEventType.TASK_CLAIMED.value, init=False)
-    task_ref: str = ""
-    alias: str = ""
-    title: str | None = None
-
-
-@dataclass
-class TaskUnclaimedEvent(Event):
-    """Event emitted when a workspace releases a task claim."""
-
-    type: str = field(default=TransportEventType.TASK_UNCLAIMED.value, init=False)
-    task_ref: str = ""
-    alias: str = ""
-    title: str | None = None
-
-
-@dataclass
 class TeamEvent:
     """Minimal dashboard-facing event payload."""
 
@@ -148,55 +103,6 @@ class TeamEvent:
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict())
-
-
-@dataclass
-class TeamTaskCreatedEvent(TeamEvent):
-    type: str = field(default=TransportEventType.TASK_CREATED.value, init=False)
-    task_ref: str = ""
-    alias: str = ""
-    title: str = ""
-    status: str = "open"
-    assignee_alias: str | None = None
-
-
-@dataclass
-class TeamTaskStatusChangedEvent(TeamEvent):
-    type: str = field(default=TransportEventType.TASK_STATUS_CHANGED.value, init=False)
-    task_ref: str = ""
-    alias: str = ""
-    title: str = ""
-    old_status: str = ""
-    new_status: str = ""
-    assignee_alias: str | None = None
-
-
-@dataclass
-class TeamTaskAssigneeChangedEvent(TeamEvent):
-    type: str = field(
-        default=TransportEventType.TASK_ASSIGNEE_CHANGED.value, init=False
-    )
-    task_ref: str = ""
-    alias: str = ""
-    title: str = ""
-    old_assignee_alias: str | None = None
-    assignee_alias: str | None = None
-
-
-@dataclass
-class TeamTaskClaimedEvent(TeamEvent):
-    type: str = field(default=TransportEventType.TASK_CLAIMED.value, init=False)
-    task_ref: str = ""
-    alias: str = ""
-    title: str = ""
-
-
-@dataclass
-class TeamTaskUnclaimedEvent(TeamEvent):
-    type: str = field(default=TransportEventType.TASK_UNCLAIMED.value, init=False)
-    task_ref: str = ""
-    alias: str = ""
-    title: str = ""
 
 
 @dataclass

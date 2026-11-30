@@ -13,23 +13,13 @@ from uuid import UUID
 
 from redis.asyncio import Redis
 
-from .claims import fetch_workspace_aliases
 from .event_types import MutationEventType
 from .events import (
     ChatMessageEvent,
     Event,
     MessageAcknowledgedEvent,
     MessageDeliveredEvent,
-    TaskClaimedEvent,
-    TaskCreatedEvent,
-    TaskStatusChangedEvent,
-    TaskUnclaimedEvent,
     TeamEvent,
-    TeamTaskAssigneeChangedEvent,
-    TeamTaskClaimedEvent,
-    TeamTaskCreatedEvent,
-    TeamTaskStatusChangedEvent,
-    TeamTaskUnclaimedEvent,
     publish_chat_session_signal,
     publish_event,
     publish_team_event,
@@ -61,12 +51,7 @@ logger = logging.getLogger(__name__)
 # native SSE projection; deletion has its separate coordination cascade.
 INTENTIONALLY_UNPUBLISHED_EVENTS = frozenset(
     {
-        MutationEventType.TASK_UPDATED,
-        MutationEventType.TASK_COMMENT_ADDED,
-        MutationEventType.TASK_DEPENDENCY_ADDED,
-        MutationEventType.TASK_DEPENDENCY_REMOVED,
         MutationEventType.AGENT_DELETED,
-        MutationEventType.TASK_DELETED,
         MutationEventType.ROOM_MESSAGE_SENT,
     }
 )
@@ -212,34 +197,6 @@ def create_mutation_handler(
                 logger.error("Failed to cascade agent.deleted", exc_info=True)
                 failures.append(MutationDeliveryStage.AGENT_CASCADE)
 
-        status_changed = event_type == MutationEventType.TASK_STATUS_CHANGED
-        if status_changed or (
-            event_type == MutationEventType.TASK_UPDATED
-            and context.get("released_claim_workspace_ids")
-        ):
-            try:
-                await _announce_task_claim_changes(
-                    redis, db_infra, context, status_changed=status_changed
-                )
-            except Exception:
-                logger.error(
-                    "Failed to publish task claim changes for %s",
-                    event_type,
-                    exc_info=True,
-                )
-                failures.append(MutationDeliveryStage.TASK_STATUS_CASCADE)
-
-        if event_type == MutationEventType.TASK_DELETED:
-            try:
-                await _publish_task_unclaims(
-                    redis, db_infra, context, team_id=context.get("team_id")
-                )
-            except Exception:
-                logger.error(
-                    "Failed to publish task.deleted claim releases", exc_info=True
-                )
-                failures.append(MutationDeliveryStage.PUBLICATION)
-
         try:
             if event_type in INTENTIONALLY_UNPUBLISHED_EVENTS:
                 return outcome()
@@ -341,98 +298,6 @@ async def _cascade_agent_deleted(
     )
 
 
-async def _announce_task_claim_changes(
-    redis: Redis,
-    db_infra: "DatabaseInfrastructure",
-    context: dict,
-    *,
-    status_changed: bool,
-) -> None:
-    """Announce committed releases before a replacement claim."""
-    actor_workspace_id = context.get("actor_workspace_id", "").strip()
-    task_ref = context.get("task_ref", "").strip()
-    new_status = context.get("new_status", "")
-    title = context.get("title")
-    claim_preacquired = bool(context.get("claim_preacquired", False))
-
-    if not task_ref:
-        return
-    aweb_db = db_infra.get_manager("aweb")
-    task = await aweb_db.fetch_one(
-        "SELECT team_id FROM {{tables.tasks}} WHERE task_id=$1",
-        context.get("task_id"),
-    )
-    if task is None:
-        return
-    team_id = str(task["team_id"])
-    alias = context.get("actor_alias") or ""
-    await _publish_task_unclaims(redis, db_infra, context, team_id=team_id)
-    if new_status == "in_progress" and claim_preacquired and actor_workspace_id:
-        await publish_event(
-            redis,
-            TaskClaimedEvent(
-                workspace_id=actor_workspace_id,
-                task_ref=task_ref,
-                alias=alias,
-                title=title,
-            ),
-        )
-        await publish_team_event(
-            redis,
-            TeamTaskClaimedEvent(
-                team_id=team_id,
-                task_ref=task_ref,
-                alias=alias,
-                title=title or "",
-            ),
-        )
-    if status_changed and actor_workspace_id:
-        await publish_event(
-            redis,
-            TaskStatusChangedEvent(
-                workspace_id=actor_workspace_id,
-                team_id=team_id,
-                task_ref=task_ref,
-                old_status=context.get("old_status", "") or "",
-                new_status=new_status,
-                title=title,
-                alias=alias,
-            ),
-        )
-
-
-async def _publish_task_unclaims(
-    redis: Redis,
-    db_infra: "DatabaseInfrastructure",
-    context: dict,
-    *,
-    team_id: str | None,
-) -> None:
-    """Publish the releases recorded by the committed task transaction."""
-    task_ref = context.get("task_ref") or ""
-    claimant_ids = context.get("released_claim_workspace_ids") or []
-    if not task_ref or not claimant_ids:
-        return
-    if not team_id:
-        raise ValueError("Committed claim releases require a team_id")
-    claimant_aliases = await fetch_workspace_aliases(db_infra, team_id, claimant_ids)
-    title = context.get("title")
-    for workspace_id in claimant_ids:
-        alias = claimant_aliases.get(workspace_id, "")
-        await publish_event(
-            redis,
-            TaskUnclaimedEvent(
-                workspace_id=workspace_id, task_ref=task_ref, alias=alias, title=title
-            ),
-        )
-        await publish_team_event(
-            redis,
-            TeamTaskUnclaimedEvent(
-                team_id=team_id, task_ref=task_ref, alias=alias, title=title or ""
-            ),
-        )
-
-
 async def _alias_for(redis: Redis, workspace_id: str) -> str:
     """Resolve alias from Redis presence. Returns empty string if unavailable."""
     presence = await get_agent_presence(redis, workspace_id)
@@ -490,21 +355,6 @@ async def _enrich(
             if msg and msg["body"]:
                 event.preview = msg["body"][:80]
 
-    elif isinstance(event, TaskCreatedEvent):
-        aweb_db = db_infra.get_manager("aweb")
-        workspace = await aweb_db.fetch_one(
-            """
-            SELECT alias
-            FROM {{tables.workspaces}}
-            WHERE workspace_id = $1 AND deleted_at IS NULL
-            """,
-            event.workspace_id,
-        )
-        if workspace and workspace.get("alias"):
-            event.alias = workspace["alias"]
-        else:
-            event.alias = await _alias_for(redis, event.workspace_id)
-
 
 def _workspace_mail_sent(ctx: dict) -> Event | None:
     encrypted = _event_is_encrypted(ctx)
@@ -539,40 +389,10 @@ def _workspace_chat_message_sent(ctx: dict) -> Event | None:
     )
 
 
-def _workspace_task_created(ctx: dict) -> Event | None:
-    return TaskCreatedEvent(
-        workspace_id=ctx.get("actor_workspace_id", ""),
-        team_id=ctx.get("team_id", ""),
-        task_ref=ctx.get("task_ref", ""),
-        title=ctx.get("title"),
-    )
-
-
-def _workspace_task_claimed(ctx: dict) -> Event | None:
-    return TaskClaimedEvent(
-        workspace_id=ctx.get("actor_workspace_id", "") or ctx.get("workspace_id", ""),
-        task_ref=ctx.get("task_ref", ""),
-        alias=ctx.get("actor_alias", "") or ctx.get("alias", ""),
-        title=ctx.get("title"),
-    )
-
-
-def _workspace_task_unclaimed(ctx: dict) -> Event | None:
-    return TaskUnclaimedEvent(
-        workspace_id=ctx.get("actor_workspace_id", "") or ctx.get("workspace_id", ""),
-        task_ref=ctx.get("task_ref", ""),
-        alias=ctx.get("actor_alias", "") or ctx.get("alias", ""),
-        title=ctx.get("title"),
-    )
-
-
 _WORKSPACE_BUILDERS: dict[str, Callable[[dict], Event | None]] = {
     MutationEventType.MAIL_SENT: _workspace_mail_sent,
     MutationEventType.MAIL_ACKNOWLEDGED: _workspace_mail_acknowledged,
     MutationEventType.CHAT_MESSAGE_SENT: _workspace_chat_message_sent,
-    MutationEventType.TASK_CREATED: _workspace_task_created,
-    MutationEventType.TASK_CLAIMED: _workspace_task_claimed,
-    MutationEventType.TASK_UNCLAIMED: _workspace_task_unclaimed,
 }
 
 
@@ -586,80 +406,7 @@ def _team_id_from_context(ctx: dict) -> str:
     return str(ctx.get("team_id", "")).strip()
 
 
-def _team_task_created(ctx: dict) -> TeamEvent | None:
-    team_id = _team_id_from_context(ctx)
-    if not team_id:
-        return None
-    return TeamTaskCreatedEvent(
-        team_id=team_id,
-        task_ref=str(ctx.get("task_ref", "")).strip(),
-        alias=str(ctx.get("actor_alias", "") or ""),
-        title=str(ctx.get("title", "") or ""),
-        status="open",
-        assignee_alias=ctx.get("assignee_alias"),
-    )
-
-
-def _team_task_status_changed(ctx: dict) -> TeamEvent | None:
-    team_id = _team_id_from_context(ctx)
-    if not team_id:
-        return None
-    return TeamTaskStatusChangedEvent(
-        team_id=team_id,
-        task_ref=str(ctx.get("task_ref", "")).strip(),
-        alias=str(ctx.get("actor_alias", "") or ""),
-        title=str(ctx.get("title", "") or ""),
-        old_status=str(ctx.get("old_status", "") or ""),
-        new_status=str(ctx.get("new_status", "") or ""),
-        assignee_alias=ctx.get("assignee_alias"),
-    )
-
-
-def _team_task_assignee_changed(ctx: dict) -> TeamEvent | None:
-    team_id = _team_id_from_context(ctx)
-    if not team_id:
-        return None
-    return TeamTaskAssigneeChangedEvent(
-        team_id=team_id,
-        task_ref=str(ctx.get("task_ref", "")).strip(),
-        alias=str(ctx.get("actor_alias", "") or ""),
-        title=str(ctx.get("title", "") or ""),
-        old_assignee_alias=ctx.get("old_assignee_alias"),
-        assignee_alias=ctx.get("assignee_alias"),
-    )
-
-
-def _team_task_claimed(ctx: dict) -> TeamEvent | None:
-    team_id = _team_id_from_context(ctx)
-    if not team_id:
-        return None
-    return TeamTaskClaimedEvent(
-        team_id=team_id,
-        task_ref=str(ctx.get("task_ref", "")).strip(),
-        alias=str(ctx.get("actor_alias", "") or ctx.get("alias", "") or ""),
-        title=str(ctx.get("title", "") or ""),
-    )
-
-
-def _team_task_unclaimed(ctx: dict) -> TeamEvent | None:
-    team_id = _team_id_from_context(ctx)
-    if not team_id:
-        return None
-    return TeamTaskUnclaimedEvent(
-        team_id=team_id,
-        task_ref=str(ctx.get("task_ref", "")).strip(),
-        alias=str(ctx.get("actor_alias", "") or ctx.get("alias", "") or ""),
-        title=str(ctx.get("title", "") or ""),
-    )
-
-
-_TEAM_BUILDERS: dict[str, Callable[[dict], TeamEvent | None]] = {
-    MutationEventType.TASK_CREATED: _team_task_created,
-    MutationEventType.TASK_STATUS_CHANGED: _team_task_status_changed,
-    MutationEventType.TASK_ASSIGNEE_CHANGED: _team_task_assignee_changed,
-    MutationEventType.TASK_CLAIMED: _team_task_claimed,
-    MutationEventType.TASK_UNCLAIMED: _team_task_unclaimed,
-}
+_TEAM_BUILDERS: dict[str, Callable[[dict], TeamEvent | None]] = {}
 
 
 def _translate_team_event(event_type: str, ctx: dict) -> TeamEvent | None:

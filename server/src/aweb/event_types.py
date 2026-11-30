@@ -16,16 +16,6 @@ class MutationEventType(StrEnum):
     MAIL_ACKNOWLEDGED = "message.acknowledged"
     CHAT_MESSAGE_SENT = "chat.message_sent"
     ROOM_MESSAGE_SENT = "room.message_sent"
-    TASK_CREATED = "task.created"
-    TASK_UPDATED = "task.updated"
-    TASK_STATUS_CHANGED = "task.status_changed"
-    TASK_ASSIGNEE_CHANGED = "task.assignee_changed"
-    TASK_DELETED = "task.deleted"
-    TASK_COMMENT_ADDED = "task.comment_added"
-    TASK_DEPENDENCY_ADDED = "task.dependency_added"
-    TASK_DEPENDENCY_REMOVED = "task.dependency_removed"
-    TASK_CLAIMED = "task.claimed"
-    TASK_UNCLAIMED = "task.unclaimed"
 
 
 class TransportEventType(StrEnum):
@@ -36,8 +26,3 @@ class TransportEventType(StrEnum):
     MAIL_DELIVERED = "message.delivered"
     MAIL_ACKNOWLEDGED = "message.acknowledged"
     CHAT_MESSAGE_SENT = "chat.message_sent"
-    TASK_CREATED = "task.created"
-    TASK_STATUS_CHANGED = "task.status_changed"
-    TASK_ASSIGNEE_CHANGED = "task.assignee_changed"
-    TASK_CLAIMED = "task.claimed"
-    TASK_UNCLAIMED = "task.unclaimed"

@@ -27,7 +27,6 @@ from .certificate_error_transport import install_certificate_error_handlers
 from .team_control_error_transport import install_team_control_error_handlers
 from .config import get_public_origin, get_settings
 from .connection_scope import ConnectionScopeMiddleware
-from .coordination.routes.tasks import router as tasks_router
 from .coordination.routes.workspaces import router as workspaces_router
 from .db import DatabaseInfrastructure
 from .db import db_infra as default_db_infra
@@ -44,7 +43,6 @@ from .routes.agents import router as agents_router
 from .routes.app_hooks import router as app_hooks_router
 from .routes.apps import router as apps_router
 from .routes.chat import router as chat_router
-from .routes.claims import router as claims_router
 from .routes.connect import router as connect_router
 from .routes.contacts import router as contacts_router
 from .routes.conversations import router as conversations_router
@@ -572,7 +570,6 @@ def create_app(
     app.include_router(connect_router)
     app.include_router(chat_router)
     app.include_router(dashboard_router)
-    app.include_router(claims_router)
     app.include_router(contacts_router)
     app.include_router(conversations_router)
     app.include_router(events_router)
@@ -585,7 +582,6 @@ def create_app(
     app.include_router(room_router)
     app.include_router(session_leases_router)
     app.include_router(service_registration_router)
-    app.include_router(tasks_router)
     app.include_router(workspaces_router)
 
     if not host_runs_outbox_recovery:

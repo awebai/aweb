@@ -177,16 +177,8 @@ async def cleanup_installation_on(tx, *, installation: dict) -> None:
     This is the single seam for installation-scoped retirement. Do not commit,
     open a separate transaction or suppress a cleanup failure.
     """
-    from aweb.coordination.app_tasks import cancel_installation_requests_on
-
     await revoke_uninstalled_bindings(
         tx, team_id=installation["team_id"], app_id=installation["app_id"]
-    )
-    await cancel_installation_requests_on(
-        tx,
-        team_id=installation["team_id"],
-        app_id=installation["app_id"],
-        installation_id=installation["installation_id"],
     )
 
 

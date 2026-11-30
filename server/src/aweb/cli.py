@@ -441,28 +441,6 @@ def run_installation_verifications_command(
         raise typer.Exit(1)
 
 
-@app.command("release-closed-task-claims")
-def release_closed_task_claims_command(
-    apply: bool = typer.Option(
-        False,
-        "--apply",
-        help="Release the claims; default reports counts without database writes",
-    ),
-) -> None:
-    """Report claims on closed tasks; release them with --apply. Counts and team ids only."""
-    from .closed_task_claims import release_closed_task_claims
-
-    async def run():
-        infra = DatabaseInfra()
-        await infra.initialize(run_migrations=False)
-        try:
-            return await release_closed_task_claims(infra.get_manager(), apply=apply)
-        finally:
-            await infra.close()
-
-    typer.echo(json.dumps(asyncio.run(run()), sort_keys=True))
-
-
 @app.command("delete-dead-rows")
 def delete_dead_rows_command(
     apply: bool = typer.Option(
