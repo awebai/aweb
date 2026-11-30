@@ -157,14 +157,6 @@ async def _seed(db) -> dict[str, set]:
 
     await db.execute(
         """
-        INSERT INTO {{tables.tasks}} (team_id, task_number, task_ref_suffix, title, created_at)
-        VALUES ($1, 1, 'aaaa', 'task', $2)
-        """,
-        QUIET,
-        _ago(60),
-    )
-    await db.execute(
-        """
         INSERT INTO {{tables.messages}} (
             from_did, to_did, from_alias, to_alias, subject, body, team_id, created_at
         )
@@ -282,7 +274,7 @@ async def test_apply_deletes_dead_rows_past_the_age_in_every_team_and_nothing_el
 
 
 @pytest.mark.asyncio
-async def test_quiet_team_keeps_its_tasks_mail_and_chat(aweb_cloud_db):
+async def test_quiet_team_keeps_its_mail_and_chat(aweb_cloud_db):
     db = aweb_cloud_db.aweb_db
     await _seed(db)
 
@@ -297,13 +289,6 @@ async def test_quiet_team_keeps_its_tasks_mail_and_chat(aweb_cloud_db):
     assert (
         await db.fetch_value(
             "SELECT COUNT(*) FROM {{tables.agents}} WHERE team_id = $1 AND deleted_at IS NULL",
-            QUIET,
-        )
-        == 1
-    )
-    assert (
-        await db.fetch_value(
-            "SELECT COUNT(*) FROM {{tables.tasks}} WHERE team_id = $1 AND deleted_at IS NULL",
             QUIET,
         )
         == 1

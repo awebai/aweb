@@ -14,14 +14,12 @@ import os
 import socket
 import ssl
 from types import SimpleNamespace
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import httpx
 import pytest
 import pytest_asyncio
 from redis.asyncio import Redis
-from redis.asyncio.client import PubSub
-from starlette.requests import Request
 import uvicorn
 
 from aweb.api import create_app
@@ -29,16 +27,9 @@ from aweb.embedding import OutboxRecoveryOwnership
 from aweb.outbox_recovery import stop_outbox_recovery
 from aweb.db import DatabaseInfra
 from aweb.events import (
-    MessageDeliveredEvent,
-    ChatMessageEvent,
-    TaskCreatedEvent,
-    publish_event,
     team_events_channel_name,
 )
 from aweb.mutation_hooks import create_mutation_handler
-from aweb.internal_auth import build_internal_auth_header_value
-from aweb.routes.status import status_stream
-from aweb.team_auth_deps import TeamIdentity
 from awid.did import did_key_from_signing_key
 from awid.ratelimit import MemoryFixedWindowRateLimiter
 from awid.registry import RegistryClient
@@ -612,190 +603,6 @@ async def test_public_usage_requires_token_and_keeps_aggregate(registered_privac
     assert response.status_code == 200, response.text
     assert response.json()["messages_sent"] == 1
     assert "private subject" not in response.text
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("alias", ["bob", "carol"])
-@pytest.mark.parametrize("specific_workspace", [False, True])
-async def test_status_stream_keeps_mail_private_and_team_tasks_visible(
-    registered_privacy_app, alias, specific_workspace
-):
-    env = registered_privacy_app
-    actor = env.actors[alias]
-    bob_workspace = str(env.actors["bob"].workspace)
-    headers = _signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate)
-    params = {"workspace_id": bob_workspace} if specific_workspace else {}
-    async with env.client.stream(
-        "GET", "/v1/status/stream", headers=headers, params=params
-    ) as response:
-        assert response.status_code == 200
-        # Await the actual Redis subscription before sending; no mocked timing.
-        channel = f"events:{bob_workspace}"
-        async with asyncio.timeout(5):
-            while not (await env.redis.pubsub_numsub(channel))[0][1]:
-                await asyncio.sleep(0.01)
-        message_id = await _seed_mail(env)
-        # The legacy status stream consumes workspace-shaped events from
-        # embedding/older publishers; current mail hooks use agent-ID channels.
-        await publish_event(
-            env.redis,
-            MessageDeliveredEvent(
-                workspace_id=bob_workspace,
-                message_id=message_id,
-                subject="private subject",
-            ),
-        )
-        await publish_event(
-            env.redis,
-            ChatMessageEvent(
-                workspace_id=bob_workspace,
-                session_id="private-session",
-                message_id="private-chat-id",
-            ),
-        )
-        await publish_event(
-            env.redis,
-            TaskCreatedEvent(
-                workspace_id=bob_workspace,
-                task_ref="privacy-control",
-                title="Team work",
-            ),
-        )
-        lines = response.aiter_lines()
-        event = await _next_event(lines)
-        if alias == "bob":
-            assert event["type"] == "message.delivered"
-            assert event["message_id"] == message_id
-            assert event["subject"] == "private subject"
-            event = await _next_event(lines)
-            assert event["type"] == "chat.message_sent"
-            event = await _next_event(lines)
-        assert event["type"] == "task.created"
-        assert event["task_ref"] == "privacy-control"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("colliding_workspace", [False, True])
-async def test_embedded_public_status_reader_never_gets_messaging(
-    registered_privacy_app, colliding_workspace, monkeypatch
-):
-    """Exercise the real embedded route with its host-supplied public identity.
-
-    The standalone app does not authenticate public principals. The host's
-    authentication bridge is tested by the embedding application, not mocked here.
-    """
-    env = registered_privacy_app
-    actor_id = "00000000-0000-0000-0000-000000000001"
-    workspace_id = str(env.actors["bob"].workspace)
-    if colliding_workspace:
-        _, _, did = _make_keypair()
-        await env.db.execute(
-            "INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, inbound_mode) "
-            "VALUES ($1, $2, $3, 'public-collision', 'open')",
-            UUID(actor_id),
-            TEAM,
-            did,
-        )
-        workspace_id = str(uuid4())
-        await env.db.execute(
-            "INSERT INTO {{tables.workspaces}} (workspace_id, team_id, agent_id, alias) "
-            "VALUES ($1, $2, $3, 'public-collision')",
-            UUID(workspace_id),
-            TEAM,
-            UUID(actor_id),
-        )
-    # Observe this stream's own server acknowledgement, not a second
-    # connection's count. Redis transport and the route's filters stay real.
-    channel = f"events:{workspace_id}"
-    subscribed = asyncio.Event()
-    subscribe = PubSub.subscribe
-    handle_message = PubSub.handle_message
-
-    async def delayed_subscribe(pubsub, *channels, **kwargs):
-        if not colliding_workspace and channel in channels:
-            # Reproduce a cold start beyond the old five-second poll budget.
-            await asyncio.sleep(6)
-        return await subscribe(pubsub, *channels, **kwargs)
-
-    async def observe_ack(pubsub, response, *args, **kwargs):
-        result = await handle_message(pubsub, response, *args, **kwargs)
-        if response[0] in ("subscribe", b"subscribe") and response[1] in (
-            channel,
-            channel.encode(),
-        ):
-            subscribed.set()
-        return result
-
-    monkeypatch.setattr(PubSub, "subscribe", delayed_subscribe)
-    monkeypatch.setattr(PubSub, "handle_message", observe_ack)
-
-    header = build_internal_auth_header_value(
-        secret="disposable-embedding-test-secret",
-        team_id=TEAM,
-        principal_type="p",
-        principal_id="anonymous",
-        actor_id=actor_id,
-    )
-    incoming = asyncio.Queue()
-    request = Request(
-        {
-            "type": "http",
-            "method": "GET",
-            "path": "/v1/status/stream",
-            "app": env.app,
-            "headers": [(b"x-aweb-auth", header.encode())],
-        },
-        receive=incoming.get,
-    )
-    identity = TeamIdentity(
-        team_id=TEAM,
-        alias="",
-        did_key="",
-        did_aw="",
-        address="",
-        agent_id=actor_id,
-        identity_scope="local",
-        certificate_id="",
-    )
-    response = await status_stream(
-        request,
-        workspace_id=None,
-        repo=None,
-        human_name=None,
-        limit=200,
-        event_types=None,
-        redis=env.redis,
-        db_infra=env.infra,
-        identity=identity,
-    )
-    stream = response.body_iterator
-    next_item = asyncio.create_task(anext(stream))
-    subscription_ready = asyncio.create_task(subscribed.wait())
-    try:
-        done, _ = await asyncio.wait(
-            {next_item, subscription_ready},
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        if next_item in done:
-            pytest.fail(
-                f"Stream ended before its subscription acknowledgement: {next_item.result()!r}"
-            )
-        for event in (
-            MessageDeliveredEvent(workspace_id=workspace_id, subject="private subject"),
-            ChatMessageEvent(workspace_id=workspace_id, session_id="private-session"),
-            TaskCreatedEvent(workspace_id=workspace_id, task_ref="public-control"),
-        ):
-            await publish_event(env.redis, event)
-        item = await asyncio.wait_for(next_item, 5)
-        event = json.loads(item.removeprefix("data: "))
-        assert event["type"] == "task.created"
-        assert event["task_ref"] == "public-control"
-    finally:
-        for task in (next_item, subscription_ready):
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(next_item, subscription_ready, return_exceptions=True)
-        await stream.aclose()
 
 
 @pytest.mark.asyncio

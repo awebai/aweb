@@ -16,11 +16,10 @@ from aweb.lifecycle import (
     LifecycleActor,
     LifecycleCascadeRequest,
     apply_lifecycle_cascade,
-    plan_lifecycle_cascade,
 )
 
 
-async def _seed_workspace_with_claim(aweb_db, *, identity_scope: str = "local"):
+async def _seed_workspace(aweb_db, *, identity_scope: str = "local"):
     team_id = "backend:acme.com"
     agent_id = uuid4()
     workspace_id = uuid4()
@@ -52,15 +51,6 @@ async def _seed_workspace_with_claim(aweb_db, *, identity_scope: str = "local"):
         team_id,
         agent_id,
         datetime.now(timezone.utc) - timedelta(hours=1),
-    )
-    await aweb_db.execute(
-        """
-        INSERT INTO {{tables.task_claims}}
-            (team_id, workspace_id, alias, human_name, task_ref, claimed_at)
-        VALUES ($1, $2, 'alice', 'Alice', 'backend-777', NOW())
-        """,
-        team_id,
-        workspace_id,
     )
     return team_id, agent_id, workspace_id
 
@@ -123,58 +113,14 @@ def _request(
 
 
 @pytest.mark.asyncio
-async def test_lifecycle_plan_reports_claims_without_mutating(aweb_cloud_db):
-    team_id, agent_id, workspace_id = await _seed_workspace_with_claim(
-        aweb_cloud_db.aweb_db
-    )
-
-    result = await plan_lifecycle_cascade(
-        aweb_cloud_db.aweb_db,
-        _request(
-            team_id=team_id,
-            agent_id=agent_id,
-            workspace_id=workspace_id,
-            dry_run=True,
-        ),
-        registry_client=None,
-    )
-
-    assert result.dry_run is True
-    assert result.errors == ()
-    assert result.task_unclaim_count == 1
-    assert result.presence_cleanup_status == "planned"
-    assert result.workspace_changes[0].workspace_id == str(workspace_id)
-
-    workspace_deleted_at = await aweb_cloud_db.aweb_db.fetch_value(
-        "SELECT deleted_at FROM {{tables.workspaces}} WHERE workspace_id = $1",
-        workspace_id,
-    )
-    claim_count = await aweb_cloud_db.aweb_db.fetch_value(
-        "SELECT COUNT(*) FROM {{tables.task_claims}} WHERE workspace_id = $1",
-        workspace_id,
-    )
-    assert workspace_deleted_at is None
-    assert claim_count == 1
-
-
-@pytest.mark.asyncio
 async def test_lifecycle_outer_transaction_defers_side_effects_until_commit(
     aweb_cloud_db, monkeypatch, lifecycle_redis
 ):
     db = aweb_cloud_db.aweb_db
-    team_id, agent_id, workspace_id = await _seed_workspace_with_claim(db)
+    team_id, agent_id, workspace_id = await _seed_workspace(db)
     session_id, did = await _seed_waiting_chat(db, team_id=team_id, agent_id=agent_id)
-    published: list[tuple[str, str]] = []
     presence_clears: list[tuple[str, ...]] = []
     waiting_clears: list[tuple[str, str]] = []
-
-    async def _capture_workspace_event(_redis, event):
-        published.append(("workspace", event.task_ref))
-        return 1
-
-    async def _capture_team_event(_redis, event):
-        published.append(("team", event.task_ref))
-        return 1
 
     async def _capture_presence(_redis, workspace_ids):
         presence_clears.append(tuple(workspace_ids))
@@ -183,8 +129,6 @@ async def test_lifecycle_outer_transaction_defers_side_effects_until_commit(
     async def _capture_waiting(_redis, captured_session_id, captured_did):
         waiting_clears.append((captured_session_id, captured_did))
 
-    monkeypatch.setattr(lifecycle, "publish_event", _capture_workspace_event)
-    monkeypatch.setattr(lifecycle, "publish_team_event", _capture_team_event)
     monkeypatch.setattr(lifecycle, "clear_workspace_presence", _capture_presence)
     monkeypatch.setattr(lifecycle, "unregister_waiting_strict", _capture_waiting)
 
@@ -197,7 +141,6 @@ async def test_lifecycle_outer_transaction_defers_side_effects_until_commit(
         )
         assert result.post_commit_status == "pending"
         assert result.outbox_operation_id is not None
-        assert published == []
         assert presence_clears == []
         assert waiting_clears == []
 
@@ -208,7 +151,6 @@ async def test_lifecycle_outer_transaction_defers_side_effects_until_commit(
     )
 
     assert replay.pending_count == 0
-    assert set(published) == {("workspace", "backend-777"), ("team", "backend-777")}
     assert set(presence_clears[0]) == {str(workspace_id), str(agent_id)}
     assert waiting_clears == [(str(session_id), did)]
 
@@ -218,17 +160,9 @@ async def test_lifecycle_outer_transaction_rollback_emits_no_side_effects(
     aweb_cloud_db, monkeypatch, lifecycle_redis
 ):
     db = aweb_cloud_db.aweb_db
-    team_id, agent_id, workspace_id = await _seed_workspace_with_claim(db)
+    team_id, agent_id, workspace_id = await _seed_workspace(db)
     await _seed_waiting_chat(db, team_id=team_id, agent_id=agent_id)
     observed: list[str] = []
-
-    async def _capture_workspace_event(_redis, _event):
-        observed.append("workspace_event")
-        return 1
-
-    async def _capture_team_event(_redis, _event):
-        observed.append("team_event")
-        return 1
 
     async def _capture_presence(_redis, _workspace_ids):
         observed.append("presence")
@@ -237,8 +171,6 @@ async def test_lifecycle_outer_transaction_rollback_emits_no_side_effects(
     async def _capture_waiting(_redis, _session_id, _did):
         observed.append("waiting")
 
-    monkeypatch.setattr(lifecycle, "publish_event", _capture_workspace_event)
-    monkeypatch.setattr(lifecycle, "publish_team_event", _capture_team_event)
     monkeypatch.setattr(lifecycle, "clear_workspace_presence", _capture_presence)
     monkeypatch.setattr(lifecycle, "unregister_waiting_strict", _capture_waiting)
 
@@ -271,13 +203,6 @@ async def test_lifecycle_outer_transaction_rollback_emits_no_side_effects(
     assert observed == []
     assert (
         await db.fetch_value(
-            "SELECT COUNT(*) FROM {{tables.task_claims}} WHERE workspace_id = $1",
-            workspace_id,
-        )
-        == 1
-    )
-    assert (
-        await db.fetch_value(
             "SELECT deleted_at FROM {{tables.workspaces}} WHERE workspace_id = $1",
             workspace_id,
         )
@@ -290,17 +215,9 @@ async def test_lifecycle_plain_handle_still_publishes_side_effects(
     aweb_cloud_db, monkeypatch, lifecycle_redis
 ):
     db = aweb_cloud_db.aweb_db
-    team_id, agent_id, workspace_id = await _seed_workspace_with_claim(db)
+    team_id, agent_id, workspace_id = await _seed_workspace(db)
     await _seed_waiting_chat(db, team_id=team_id, agent_id=agent_id)
     observed: list[str] = []
-
-    async def _capture_workspace_event(_redis, _event):
-        observed.append("workspace_event")
-        return 1
-
-    async def _capture_team_event(_redis, _event):
-        observed.append("team_event")
-        return 1
 
     async def _capture_presence(_redis, _workspace_ids):
         observed.append("presence")
@@ -309,8 +226,6 @@ async def test_lifecycle_plain_handle_still_publishes_side_effects(
     async def _capture_waiting(_redis, _session_id, _did):
         observed.append("waiting")
 
-    monkeypatch.setattr(lifecycle, "publish_event", _capture_workspace_event)
-    monkeypatch.setattr(lifecycle, "publish_team_event", _capture_team_event)
     monkeypatch.setattr(lifecycle, "clear_workspace_presence", _capture_presence)
     monkeypatch.setattr(lifecycle, "unregister_waiting_strict", _capture_waiting)
 
@@ -323,8 +238,6 @@ async def test_lifecycle_plain_handle_still_publishes_side_effects(
 
     assert result.post_commit_status == "completed"
     assert result.outbox_operation_id is not None
-    assert observed.count("workspace_event") == 1
-    assert observed.count("team_event") == 1
     assert observed.count("presence") == 1
     assert observed.count("waiting") == 1
 
@@ -334,7 +247,7 @@ async def test_lifecycle_committed_outbox_replays_after_process_death(
     aweb_cloud_db, monkeypatch, lifecycle_redis
 ):
     db = aweb_cloud_db.aweb_db
-    team_id, agent_id, workspace_id = await _seed_workspace_with_claim(db)
+    team_id, agent_id, workspace_id = await _seed_workspace(db)
     await _seed_waiting_chat(db, team_id=team_id, agent_id=agent_id)
     observed: list[str] = []
 
@@ -344,14 +257,6 @@ async def test_lifecycle_committed_outbox_replays_after_process_death(
         lambda *_args, **_kwargs: None,
     )
 
-    async def _capture_workspace_event(_redis, _event):
-        observed.append("workspace_event")
-        return 1
-
-    async def _capture_team_event(_redis, _event):
-        observed.append("team_event")
-        return 1
-
     async def _capture_presence(_redis, _workspace_ids):
         observed.append("presence")
         return 1
@@ -359,8 +264,6 @@ async def test_lifecycle_committed_outbox_replays_after_process_death(
     async def _capture_waiting(_redis, _session_id, _did):
         observed.append("waiting")
 
-    monkeypatch.setattr(lifecycle, "publish_event", _capture_workspace_event)
-    monkeypatch.setattr(lifecycle, "publish_team_event", _capture_team_event)
     monkeypatch.setattr(lifecycle, "clear_workspace_presence", _capture_presence)
     monkeypatch.setattr(lifecycle, "unregister_waiting_strict", _capture_waiting)
 
@@ -376,20 +279,13 @@ async def test_lifecycle_committed_outbox_replays_after_process_death(
     assert observed == []
     assert (
         await db.fetch_value(
-            "SELECT COUNT(*) FROM {{tables.task_claims}} WHERE workspace_id = $1",
-            workspace_id,
-        )
-        == 0
-    )
-    assert (
-        await db.fetch_value(
             """
         SELECT COUNT(*)
         FROM {{tables.lifecycle_side_effect_outbox}}
         WHERE delivered_at IS NULL
         """
         )
-        == 4
+        == 2
     )
 
     assert result.outbox_operation_id is not None
@@ -399,14 +295,9 @@ async def test_lifecycle_committed_outbox_replays_after_process_death(
         operation_id=result.outbox_operation_id,
     )
 
-    assert replay.delivered_count == 4
+    assert replay.delivered_count == 2
     assert replay.pending_count == 0
-    assert set(observed) == {
-        "workspace_event",
-        "team_event",
-        "presence",
-        "waiting",
-    }
+    assert set(observed) == {"presence", "waiting"}
 
 
 @pytest.mark.asyncio
@@ -414,59 +305,36 @@ async def test_operation_replay_drains_more_than_the_global_batch_default(
     aweb_cloud_db, monkeypatch, lifecycle_redis
 ):
     db = aweb_cloud_db.aweb_db
-    team_id, agent_id, workspace_id = await _seed_workspace_with_claim(db)
+    operation_id = uuid4()
     await db.execute(
         """
-        INSERT INTO {{tables.task_claims}} (
-            team_id, workspace_id, alias, human_name, task_ref, claimed_at
+        INSERT INTO {{tables.lifecycle_side_effect_outbox}} (
+            operation_id, effect_order, team_id, effect_kind, payload_json
         )
-        SELECT $1, $2, 'alice', 'Alice', 'backend-' || series, NOW()
-        FROM generate_series(1, 50) AS series
+        SELECT
+            $1,
+            series,
+            'backend:acme.com',
+            'presence_clear',
+            jsonb_build_object('workspace_ids', jsonb_build_array('ws-' || series))
+        FROM generate_series(1, 103) AS series
         """,
-        team_id,
-        workspace_id,
+        operation_id,
     )
-    published: list[str] = []
-
-    monkeypatch.setattr(
-        lifecycle,
-        "_schedule_replay_after_outer_transaction",
-        lambda *_args, **_kwargs: None,
-    )
-
-    async def _capture_workspace_event(_redis, _event):
-        published.append("workspace")
-        return 1
-
-    async def _capture_team_event(_redis, _event):
-        published.append("team")
-        return 1
 
     async def _capture_presence(_redis, _workspace_ids):
         return 1
 
-    monkeypatch.setattr(lifecycle, "publish_event", _capture_workspace_event)
-    monkeypatch.setattr(lifecycle, "publish_team_event", _capture_team_event)
     monkeypatch.setattr(lifecycle, "clear_workspace_presence", _capture_presence)
-
-    async with db.transaction() as outer:
-        result = await apply_lifecycle_cascade(
-            outer,
-            lifecycle_redis,
-            _request(team_id=team_id, agent_id=agent_id, workspace_id=workspace_id),
-            registry_client=None,
-        )
 
     replay = await lifecycle.replay_lifecycle_side_effects(
         db,
         lifecycle_redis,
-        operation_id=result.outbox_operation_id,
+        operation_id=operation_id,
     )
 
     assert replay.delivered_count == 103
     assert replay.pending_count == 0
-    assert published.count("workspace") == 51
-    assert published.count("team") == 51
 
 
 @pytest.mark.asyncio
@@ -474,22 +342,11 @@ async def test_lifecycle_duplicate_replay_does_not_redeliver_completed_rows(
     aweb_cloud_db, monkeypatch, lifecycle_redis
 ):
     db = aweb_cloud_db.aweb_db
-    team_id, agent_id, workspace_id = await _seed_workspace_with_claim(db)
-    published: list[str] = []
-
-    async def _capture_workspace_event(_redis, _event):
-        published.append("workspace")
-        return 1
-
-    async def _capture_team_event(_redis, _event):
-        published.append("team")
-        return 1
+    team_id, agent_id, workspace_id = await _seed_workspace(db)
 
     async def _capture_presence(_redis, _workspace_ids):
         return 1
 
-    monkeypatch.setattr(lifecycle, "publish_event", _capture_workspace_event)
-    monkeypatch.setattr(lifecycle, "publish_team_event", _capture_team_event)
     monkeypatch.setattr(lifecycle, "clear_workspace_presence", _capture_presence)
 
     result = await apply_lifecycle_cascade(
@@ -499,14 +356,12 @@ async def test_lifecycle_duplicate_replay_does_not_redeliver_completed_rows(
         registry_client=None,
     )
     assert result.post_commit_status == "completed"
-    assert published == ["workspace", "team"]
 
     duplicate = await lifecycle.replay_lifecycle_side_effects(db, lifecycle_redis)
 
     assert duplicate.attempted_count == 0
     assert duplicate.delivered_count == 0
     assert duplicate.pending_count == 0
-    assert published == ["workspace", "team"]
 
 
 @pytest.mark.asyncio
@@ -514,7 +369,7 @@ async def test_chat_waiting_failure_stays_pending_then_replays(
     aweb_cloud_db, monkeypatch, lifecycle_redis
 ):
     db = aweb_cloud_db.aweb_db
-    team_id, agent_id, workspace_id = await _seed_workspace_with_claim(db)
+    team_id, agent_id, workspace_id = await _seed_workspace(db)
     session_id, did = await _seed_waiting_chat(db, team_id=team_id, agent_id=agent_id)
     redis = lifecycle_redis
     await register_waiting(redis, str(session_id), did)
@@ -531,14 +386,9 @@ async def test_chat_waiting_failure_stays_pending_then_replays(
 
     monkeypatch.setattr(redis, "zrem", _fail_first_waiting_release)
 
-    async def _capture_event(_redis, _event):
-        return 1
-
     async def _capture_presence(_redis, workspace_ids):
         return len(workspace_ids)
 
-    monkeypatch.setattr(lifecycle, "publish_event", _capture_event)
-    monkeypatch.setattr(lifecycle, "publish_team_event", _capture_event)
     monkeypatch.setattr(lifecycle, "clear_workspace_presence", _capture_presence)
 
     result = await apply_lifecycle_cascade(
@@ -591,13 +441,9 @@ async def test_global_replay_advances_past_a_full_failed_batch(
             gen_random_uuid(),
             0,
             'backend:acme.com',
-            'workspace_task_unclaimed',
+            'presence_clear',
             jsonb_build_object(
-                'workspace_id', gen_random_uuid()::text,
-                'team_id', 'backend:acme.com',
-                'task_ref', 'poison-' || series,
-                'alias', 'alice',
-                'timestamp', NOW()::text
+                'workspace_ids', jsonb_build_array('poison-' || series)
             ),
             NOW() - INTERVAL '1 hour'
         FROM generate_series(1, 100) AS series
@@ -617,14 +463,12 @@ async def test_global_replay_advances_past_a_full_failed_batch(
     )
     presence_clears: list[tuple[str, ...]] = []
 
-    async def _fail_event(_redis, _event):
-        raise RuntimeError("poison event")
-
     async def _capture_presence(_redis, workspace_ids):
+        if any(str(value).startswith("poison-") for value in workspace_ids):
+            raise RuntimeError("presence backend refused the poison workspace")
         presence_clears.append(tuple(workspace_ids))
         return len(workspace_ids)
 
-    monkeypatch.setattr(lifecycle, "publish_event", _fail_event)
     monkeypatch.setattr(lifecycle, "clear_workspace_presence", _capture_presence)
 
     first = await lifecycle.replay_lifecycle_side_effects(db, lifecycle_redis)
@@ -632,7 +476,7 @@ async def test_global_replay_advances_past_a_full_failed_batch(
         """
         SELECT COUNT(*)
         FROM {{tables.lifecycle_side_effect_outbox}}
-        WHERE effect_kind = 'workspace_task_unclaimed'
+        WHERE payload_json->'workspace_ids'->>0 LIKE 'poison-%'
           AND attempt_count = 1
           AND next_attempt_at > created_at
         """
@@ -649,56 +493,40 @@ async def test_global_replay_advances_past_a_full_failed_batch(
 
 
 @pytest.mark.asyncio
-async def test_lifecycle_apply_reports_post_commit_event_failures(
-    aweb_cloud_db, monkeypatch, lifecycle_redis
+async def test_lifecycle_apply_reports_post_commit_presence_failures(
+    aweb_cloud_db, monkeypatch, lifecycle_redis, caplog
 ):
-    team_id, agent_id, workspace_id = await _seed_workspace_with_claim(
-        aweb_cloud_db.aweb_db
-    )
-    cleared_workspaces: list[list[str]] = []
+    team_id, agent_id, workspace_id = await _seed_workspace(aweb_cloud_db.aweb_db)
+    attempts: list[list[str]] = []
 
-    async def _fail_workspace_event(_redis, _event):
-        raise RuntimeError("publish failed")
-
-    async def _capture_team_event(_redis, _event):
-        return 1
-
-    async def _capture_presence(_redis, workspace_ids):
-        cleared_workspaces.append(list(workspace_ids))
+    async def _fail_then_clear(_redis, workspace_ids):
+        attempts.append(list(workspace_ids))
+        if len(attempts) == 1:
+            raise RuntimeError("presence backend unavailable")
         return len(workspace_ids)
 
-    monkeypatch.setattr(lifecycle, "publish_event", _fail_workspace_event)
-    monkeypatch.setattr(lifecycle, "publish_team_event", _capture_team_event)
-    monkeypatch.setattr(lifecycle, "clear_workspace_presence", _capture_presence)
+    monkeypatch.setattr(lifecycle, "clear_workspace_presence", _fail_then_clear)
 
-    result = await apply_lifecycle_cascade(
-        aweb_cloud_db.aweb_db,
-        lifecycle_redis,
-        _request(team_id=team_id, agent_id=agent_id, workspace_id=workspace_id),
-        registry_client=None,
-    )
+    with caplog.at_level("WARNING", logger="aweb.lifecycle"):
+        result = await apply_lifecycle_cascade(
+            aweb_cloud_db.aweb_db,
+            lifecycle_redis,
+            _request(team_id=team_id, agent_id=agent_id, workspace_id=workspace_id),
+            registry_client=None,
+        )
 
     assert result.errors == ()
     assert result.post_commit_status == "failed"
-    assert result.task_unclaim_count == 1
-    assert result.workspace_event_count == 0
-    assert result.team_event_count == 1
-    assert len(result.failed_event_intents) == 1
-    assert result.failed_event_intents[0].event_kind == "workspace_task_unclaimed"
-    assert result.presence_cleanup_status == "cleared"
-    assert {str(workspace_id), str(agent_id)} in [
-        set(ids) for ids in cleared_workspaces
+    assert result.presence_cleanup_status == "failed"
+    assert [r.getMessage() for r in caplog.records] == [
+        "Failed to clear lifecycle workspace presence",
+        "Failed to replay lifecycle outbox effect",
     ]
 
-    claim_count = await aweb_cloud_db.aweb_db.fetch_value(
-        "SELECT COUNT(*) FROM {{tables.task_claims}} WHERE workspace_id = $1",
-        workspace_id,
-    )
     workspace_deleted_at = await aweb_cloud_db.aweb_db.fetch_value(
         "SELECT deleted_at FROM {{tables.workspaces}} WHERE workspace_id = $1",
         workspace_id,
     )
-    assert claim_count == 0
     assert workspace_deleted_at is not None
     assert (
         await aweb_cloud_db.aweb_db.fetch_value(
@@ -711,13 +539,6 @@ async def test_lifecycle_apply_reports_post_commit_event_failures(
         == 1
     )
 
-    retried: list[str] = []
-
-    async def _retry_workspace_event(_redis, event):
-        retried.append(event.task_ref)
-        return 1
-
-    monkeypatch.setattr(lifecycle, "publish_event", _retry_workspace_event)
     replay = await lifecycle.replay_lifecycle_side_effects(
         aweb_cloud_db.aweb_db,
         lifecycle_redis,
@@ -729,17 +550,17 @@ async def test_lifecycle_apply_reports_post_commit_event_failures(
         operation_id=result.outbox_operation_id,
     )
 
-    assert replay.workspace_event_count == 1
+    assert replay.presence_cleared_count == 2
     assert replay.pending_count == 0
-    assert retried == ["backend-777"]
+    assert [set(ids) for ids in attempts] == [{str(workspace_id), str(agent_id)}] * 2
     assert duplicate.attempted_count == 0
 
 
 @pytest.mark.asyncio
-async def test_lifecycle_archive_global_agent_cleans_coordination_state(
+async def test_lifecycle_archive_global_agent_cleans_chat_and_workspaces(
     aweb_cloud_db, monkeypatch, lifecycle_redis
 ):
-    team_id, agent_id, workspace_id = await _seed_workspace_with_claim(
+    team_id, agent_id, workspace_id = await _seed_workspace(
         aweb_cloud_db.aweb_db,
         identity_scope="global",
     )
@@ -768,25 +589,6 @@ async def test_lifecycle_archive_global_agent_cleans_coordination_state(
     )
     await aweb_cloud_db.aweb_db.execute(
         """
-        INSERT INTO {{tables.task_claims}}
-            (team_id, workspace_id, alias, human_name, task_ref, claimed_at)
-        VALUES ($1, $2, 'alice-laptop', 'Alice', 'backend-778', NOW())
-        """,
-        team_id,
-        second_workspace_id,
-    )
-    await aweb_cloud_db.aweb_db.execute(
-        """
-        INSERT INTO {{tables.reservations}} (
-            team_id, resource_key, holder_alias, holder_agent_id, expires_at
-        )
-        VALUES ($1, 'repo:deploy', 'alice', $2, NOW() + INTERVAL '1 hour')
-        """,
-        team_id,
-        agent_id,
-    )
-    await aweb_cloud_db.aweb_db.execute(
-        """
         INSERT INTO {{tables.chat_sessions}} (
             session_id, team_id, created_by, wait_seconds, wait_started_at,
             wait_started_by
@@ -808,14 +610,9 @@ async def test_lifecycle_archive_global_agent_cleans_coordination_state(
     redis = lifecycle_redis
     await register_waiting(redis, str(session_id), "did:key:z6Mkalice")
 
-    async def _publish_noop(_redis, _event):
-        return 1
-
     async def _clear_presence_noop(_redis, workspace_ids):
         return len(workspace_ids)
 
-    monkeypatch.setattr(lifecycle, "publish_event", _publish_noop)
-    monkeypatch.setattr(lifecycle, "publish_team_event", _publish_noop)
     monkeypatch.setattr(lifecycle, "clear_workspace_presence", _clear_presence_noop)
 
     result = await apply_lifecycle_cascade(
@@ -838,8 +635,6 @@ async def test_lifecycle_archive_global_agent_cleans_coordination_state(
 
     assert result.errors == ()
     assert result.identity_archived is True
-    assert result.task_unclaim_count == 2
-    assert result.reservation_release_count == 1
     assert result.chat_participant_cleanup_count == 1
     assert result.chat_waiting_cleanup_status == "cleared"
     assert result.chat_waiting_session_clear_count == 1
@@ -854,14 +649,6 @@ async def test_lifecycle_archive_global_agent_cleans_coordination_state(
         FROM {{tables.agents}}
         WHERE agent_id = $1
         """,
-        agent_id,
-    )
-    claim_count = await aweb_cloud_db.aweb_db.fetch_value(
-        "SELECT COUNT(*) FROM {{tables.task_claims}} WHERE team_id = $1",
-        team_id,
-    )
-    reservation_count = await aweb_cloud_db.aweb_db.fetch_value(
-        "SELECT COUNT(*) FROM {{tables.reservations}} WHERE holder_agent_id = $1",
         agent_id,
     )
     participant_count = await aweb_cloud_db.aweb_db.fetch_value(
@@ -884,8 +671,6 @@ async def test_lifecycle_archive_global_agent_cleans_coordination_state(
     assert agent["status"] == "archived"
     assert agent["deleted_at"] is not None
     assert agent["signing_key_enc"] == b"hosted-key"
-    assert claim_count == 0
-    assert reservation_count == 0
     assert participant_count == 0
     assert wait_started_by is None
     assert active_workspace_count == 0
@@ -948,7 +733,7 @@ async def test_lifecycle_archive_global_agent_without_workspace_archives_agent(
 async def test_lifecycle_archive_global_agent_rejects_workspace_subset(
     aweb_cloud_db,
 ):
-    team_id, agent_id, workspace_id = await _seed_workspace_with_claim(
+    team_id, agent_id, workspace_id = await _seed_workspace(
         aweb_cloud_db.aweb_db,
         identity_scope="global",
     )
@@ -983,21 +768,16 @@ async def test_lifecycle_archive_global_agent_rejects_workspace_subset(
         "SELECT deleted_at FROM {{tables.workspaces}} WHERE workspace_id = $1",
         workspace_id,
     )
-    claim_count = await aweb_cloud_db.aweb_db.fetch_value(
-        "SELECT COUNT(*) FROM {{tables.task_claims}} WHERE workspace_id = $1",
-        workspace_id,
-    )
     assert agent["status"] == "active"
     assert agent["deleted_at"] is None
     assert workspace_deleted_at is None
-    assert claim_count == 1
 
 
 @pytest.mark.asyncio
 async def test_lifecycle_archive_global_agent_rejects_non_global_target(
     aweb_cloud_db,
 ):
-    team_id, agent_id, workspace_id = await _seed_workspace_with_claim(
+    team_id, agent_id, workspace_id = await _seed_workspace(
         aweb_cloud_db.aweb_db,
         identity_scope="local",
     )
@@ -1031,14 +811,9 @@ async def test_lifecycle_archive_global_agent_rejects_non_global_target(
         "SELECT deleted_at FROM {{tables.workspaces}} WHERE workspace_id = $1",
         workspace_id,
     )
-    claim_count = await aweb_cloud_db.aweb_db.fetch_value(
-        "SELECT COUNT(*) FROM {{tables.task_claims}} WHERE workspace_id = $1",
-        workspace_id,
-    )
     assert agent["status"] == "active"
     assert agent["deleted_at"] is None
     assert workspace_deleted_at is None
-    assert claim_count == 1
 
 
 @pytest.mark.asyncio
@@ -1052,7 +827,7 @@ async def test_chat_waiting_cleanup_wakes_the_remaining_participants(aweb_cloud_
     from aweb.messaging.waiting import register_waiting
 
     db = aweb_cloud_db.aweb_db
-    team_id, agent_id, workspace_id = await _seed_workspace_with_claim(db)
+    team_id, agent_id, workspace_id = await _seed_workspace(db)
     session_id, did = await _seed_waiting_chat(db, team_id=team_id, agent_id=agent_id)
     bob_did = f"did:key:z6Mkbob{uuid4().hex}"
     await db.execute(

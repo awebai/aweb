@@ -26,10 +26,9 @@ MCP_FASTMCP_API_VERSION = Version("1.26.0")
 MCP_INCOMPATIBLE_API_VERSION = Version("2.0.0")
 
 
-def test_defaults_migrations_and_reserved_app_ids_are_packaged():
+def test_migrations_and_reserved_app_ids_are_packaged():
     package_root = files("aweb")
 
-    assert (package_root / "defaults" / "roles" / "backend.md").is_file()
     assert (AWEB_MIGRATIONS / "001_initial.sql").is_file()
 
     packaged_reserved = package_root / "data" / "reserved-app-ids-v1.json"
@@ -186,9 +185,6 @@ SHIPPED_MIGRATIONS = (
     "035_team_app_installation_identity.sql",
     "036_app_installation_management.sql",
     "037_contacts_only.sql",
-    "038_task_revisions.sql",
-    "039_app_task_requests.sql",
-    "040_task_answer_stages.sql",
     "041_native_send_ingress.sql",
     "042_message_id_chains.sql",
     "043_team_room.sql",
@@ -198,7 +194,6 @@ SHIPPED_MIGRATIONS = (
     "047_verified_human_kind.sql",
     "048_chat_session_seq.sql",
     "049_dead_row_indexes.sql",
-    "050_one_active_team_document.sql",
     "051_team_key_pin_act.sql",
     "052_member_accepted_team_key.sql",
     "053_drop_retired_signer.sql",

@@ -29,7 +29,6 @@ class MutationDeliveryStage(StrEnum):
     CALLBACK = "callback"
     CONTEXT_ENRICHMENT = "context_enrichment"
     AGENT_CASCADE = "agent_cascade"
-    TASK_STATUS_CASCADE = "task_status_cascade"
     PUBLICATION = "publication"
 
 
@@ -74,13 +73,6 @@ def mutation_callback(request: Request) -> MutationCallback | None:
     return getattr(native_application_state(request.app.state), "on_mutation", None)
 
 
-async def fire_mutation_hook(
-    request: Request, event_type: str, context: dict
-) -> MutationDeliveryOutcome:
-    """Call app.state.on_mutation if registered. Never raises."""
-    return await fire_mutation_callback(mutation_callback(request), event_type, context)
-
-
 async def fire_mutation_callback(
     callback: MutationCallback | None, event_type: str, context: dict
 ) -> MutationDeliveryOutcome:
@@ -103,8 +95,8 @@ async def fire_mutation_callback(
 class HeldMutationEvents:
     """Mutation events a service records inside the caller's transaction, fired once it commits.
 
-    The task services fire their events through the on_mutation callback they are
-    given. A caller that runs one inside its own transaction passes ``record`` as
+    A service fires its events through the on_mutation callback it is
+    given. A caller that runs it inside its own transaction passes ``record`` as
     that callback and calls ``fire`` after its transaction commits; when the
     transaction rolls back, ``fire`` is never reached and nothing is delivered.
     """

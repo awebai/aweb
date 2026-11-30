@@ -70,35 +70,6 @@ MCP section of [`aweb-sot.md`](aweb-sot.md).
 | `read_chat` | `conversation_id`, `unread_only=False`, `limit=50` | Get message history for a chat session. |
 | `mark_chat_read` | `conversation_id`, `up_to_message_id=None`, `message_ids=None` | Mark chat messages read using up_to_message_id, message_ids, or both; message_ids takes precedence. |
 
-## Tasks
-
-| Tool | Parameters | Registered description |
-| --- | --- | --- |
-| `task_create` | `title`, `description=""`, `notes=""`, `priority=2`, `task_type="task"`, `labels=None`, `parent_task_id=""`, `assignee=""` | Create a task in the current team. |
-| `task_list` | `status=""`, `assignee=""`, `task_type=""`, `priority=-1`, `labels=None` | List tasks in the current team. |
-| `task_ready` | `unclaimed_only=True` | List ready tasks in the current team. |
-| `task_get` | `ref` | Get a task by ref or UUID. |
-| `task_close` | `ref` | Close a task by ref or UUID. |
-| `task_update` | `ref`, `status=""`, `title=""`, `description=""`, `notes=""`, `task_type=""`, `priority=-1`, `labels=None`, `assignee=""` | Update task fields such as status, title, notes, assignee, or labels. |
-| `task_reopen` | `ref` | Reopen a closed task. |
-| `task_claim` | `ref` | Claim a task by marking it in progress for the current agent. |
-| `task_comment_add` | `ref`, `body` | Add a comment to a task. |
-| `task_comment_list` | `ref` | List comments on a task. |
-
-## Work Discovery
-
-| Tool | Parameters | Registered description |
-| --- | --- | --- |
-| `work_ready` | none | List ready tasks that are not already claimed by another workspace. |
-| `work_active` | none | List active in-progress work across the team. |
-| `work_blocked` | none | List blocked tasks in the current team. |
-
-## Workspace Coordination
-
-| Tool | Parameters | Registered description |
-| --- | --- | --- |
-| `workspace_status` | `limit=15` | Show self/team coordination status for the current agent. |
-
 ## Contacts
 
 | Tool | Parameters | Registered description |

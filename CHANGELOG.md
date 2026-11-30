@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- The server drops coordination: tasks, task claims, app task requests and
+  answers, locks, team status and repos. It starts on a new database.
+  - Gone: the `/v1/tasks`, `/v1/claims`, `/v1/reservations`, `/v1/repos`,
+    `/v1/status` and `/v1/status/stream` routes, and the dashboard's
+    `/v1/teams/{team_id}/tasks`, `/claims` and `/status`. Each former route
+    answers 404.
+  - Gone from MCP: the `task_*`, `work_*` and `workspace_status` tools.
+  - `PATCH /v1/workspaces/{workspace_id}` no longer takes `focus_task_ref`.
+    `GET /v1/workspaces/team` drops `include_claims` and `only_with_claims`,
+    and its workspaces no longer carry claims, apex or focus fields.
+    `DELETE /v1/workspaces/{workspace_id}` no longer returns `claims_released`,
+    and the dashboard snapshot no longer carries `active_claims`.
+  - App credentials drop the `app-request` purpose, and the purpose inventory
+    in `test-vectors/app-read-credential-v1.json` drops it with them. The
+    `app-request-credential-v1` and `task-answer-v1` vectors are deleted.
+    `docs/app-task-requests.md` keeps only the member-signed task
+    authorization, the task body it binds and the app credential family.
+  - Operator audit covers the app installation routes only.
+  - The schema has none of the coordination tables. The migrations that
+    created only coordination are gone, and so are those that dropped team
+    roles and instructions; the first migration no longer creates any of them.
+  - aw is unchanged: it talks to the frozen service, which keeps all of these.
 - The server's send path drops the saved-contact identity constraint that only
   `send_message_to_contact` supplied. `contact_identity_binding_required` still
   refuses legacy address-only contacts, as before.
@@ -35,7 +57,7 @@
     take a role, and the agent, workspace, status and dashboard views no longer
     return one. `PATCH /v1/agents/me` refuses a `role` field, since it refuses
     unknown fields.
-  - Migration 066 drops `team_roles` and the `role` column of `agents` and
+  - The schema has no `team_roles` table and no `role` column on `agents` or
     `workspaces`.
   - aw is unchanged: it talks to the frozen service. `roles` and `role-name`
     stay reserved app ids, since released aw carries those commands.
@@ -44,8 +66,7 @@
     `/v1/teams/{team_id}/instructions/active`, the `instructions_show` and
     `instructions_history` MCP tools and the shipped default instructions.
     Each former route answers 404.
-  - Migration 065 drops `team_instructions` and the instructions it holds.
-    Export a team's current text before deploying it.
+  - The schema has no `team_instructions` table.
   - aw is unchanged: it talks to the frozen service, which keeps them.
 - The server drops `DELETE /v1/events/subscriptions/{subscription_id}`, which
   no client called. Team service registration names `aw workspace connect` as

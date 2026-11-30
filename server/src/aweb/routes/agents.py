@@ -36,7 +36,7 @@ from aweb.agent_wake import (
 from aweb.alias_allocator import candidate_name_prefixes, used_name_prefixes
 from aweb.auth_context import GRANT_SCOPE_ANY
 from aweb.certificate_auth import VerifiedCertificateGeneration
-from aweb.coordination.routes.repos import canonicalize_git_url
+from aweb.coordination.workspace_registry import canonicalize_git_url
 from aweb.coordination.workspace_registry import ensure_repo
 from aweb.deps import get_db, get_redis
 from aweb.grant_liveness import (

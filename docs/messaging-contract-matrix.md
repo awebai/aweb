@@ -177,15 +177,12 @@ Cover these cases for mail and chat wherever the operation exists:
 | `/v1/chat/pending`, `/v1/chat/sessions` | Authenticated participant DID scopes session selection. |
 | `/v1/chat/sessions/{id}/messages`, `/stream` | Session participant authority checked before history or stream content. |
 | `/v1/events/stream` | Authenticated agent identity; mail snapshot by recipient DID and chat snapshot by participant. |
-| `/v1/status/stream` | Team coordination events; messaging restricted to the authenticated actor's active workspace IDs, never to embedded public readers. |
 | MCP `check_mail`, chat open/history/wait, contact history | Authenticated identity DIDs scope inbox and chat membership; contact history additionally checks contact ownership and conversation/session participation. Trusted host attribution is not dashboard-token authority. |
-| Dashboard agents, tasks, claims, status; `/v1/status`; federation ingress | No mail/chat content read. Public coordination data does not establish messaging participation; federation ingress is a write surface. |
+| Dashboard agents; federation ingress | No mail/chat content read. Public coordination data does not establish messaging participation; federation ingress is a write surface. |
 
 Executable regression: `server/tests/test_dashboard_privacy.py` uses real aweb
 and AWID application routes, PostgreSQL, environment-provided Redis and signed
-requests. Embedded public-reader cases invoke the real status route with a
-host-supplied identity; the embedding application's authentication bridge needs
-its own integration test. Both content modes are covered at the dashboard read boundary;
+requests. Both content modes are covered at the dashboard read boundary;
 plaintext sends also prove the internal mutation callback contract and retained
 participant reads. Encryption validation has separate conformance tests.
 
