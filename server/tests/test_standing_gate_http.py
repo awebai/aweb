@@ -761,3 +761,42 @@ async def test_the_mcp_room_tool_keeps_a_stale_feed_distinct_from_a_deny(
         )
         assert denied["result"].get("isError"), denied
         assert "standing_denied" in denied["result"]["content"][0]["text"], denied
+
+
+async def _live_write(env, method, path, payload):
+    import json as jsonlib
+
+    body = jsonlib.dumps(payload).encode()
+    return await env.client.request(
+        method,
+        path,
+        content=body,
+        headers={
+            **_actor_v2_headers(
+                env, env.actors["alice"], method=method, path=path, body=body
+            ),
+            "Content-Type": "application/json",
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_identity_wide_writes_keep_their_live_owner_check_without_a_statement(
+    registered_privacy_app, monkeypatch
+):
+    from test_agents_suggest_alias_http import _assertion
+
+    env = registered_privacy_app
+    await _standing_setup(env, monkeypatch)
+    # The live lane reaches the route: a local agent's inbound mode is its
+    # existing 409, not a standing refusal.
+    mode = await _live_write(
+        env, "PATCH", "/v1/agents/me/inbound-mode", {"inbound_mode": "contacts_only"}
+    )
+    assert mode.status_code == 409, mode.text
+    published = await _live_write(
+        env, "PUT", "/v1/agents/me/encryption-key", _assertion(env.actors["alice"])
+    )
+    assert published.status_code == 200, published.text
+    ordinary = await _roster(env)
+    assert ordinary.json()["detail"]["code"] == "standing_required"
