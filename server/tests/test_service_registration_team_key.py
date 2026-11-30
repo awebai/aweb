@@ -52,7 +52,7 @@ async def _register(env, team_sk, *, team_id=TEAM, dry_run=False, timestamp=None
             }
         ),
     )
-    return await env.client.post("/api/v1/teams/service-register", json=body)
+    return await env.client.post("/v1/teams/service-register", json=body)
 
 
 async def _held_key(env):
@@ -288,3 +288,60 @@ async def test_invalid_registration_cannot_advance_the_pin(
         )
         == before
     )
+
+
+async def _register_through(client, team_sk, path):
+    body = {
+        "awid_team_id": TEAM,
+        "service_url": SERVICE,
+        "dry_run": False,
+        "timestamp": datetime.now(timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z"),
+    }
+    body["controller_signature"] = sign_message(
+        team_sk,
+        canonical_json_bytes(
+            {
+                "operation": "team_service_register",
+                **{
+                    k: body[k]
+                    for k in ("awid_team_id", "service_url", "dry_run", "timestamp")
+                },
+            }
+        ),
+    )
+    return await client.post(path, json=body)
+
+
+@pytest.mark.asyncio
+async def test_registration_names_aweb_connect_at_the_exact_service_base(registering):
+    """A registration's next step connects members with aweb at the service's
+    exact base, mount included; it names no frozen aw command."""
+    import httpx
+    from starlette.applications import Starlette
+    from starlette.routing import Mount
+
+    env = registering
+    host = Starlette(routes=[Mount("/api", app=env.app)])
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=host), base_url=SERVICE
+    ) as mounted:
+        response = await _register_through(
+            mounted, env.team_sk, "/api/v1/teams/service-register"
+        )
+    assert response.status_code == 200, response.text
+    steps = response.json()["next_steps"]
+    assert [step["command"] for step in steps if step["required"]] == [
+        f"aweb workspace connect --service {SERVICE}/api --team {TEAM}"
+    ]
+    assert not any(step["command"].startswith("aw ") for step in steps), steps
+
+    standalone = await _register_through(
+        env.client, env.team_sk, "/v1/teams/service-register"
+    )
+    assert standalone.status_code == 200, standalone.text
+    assert [
+        step["command"] for step in standalone.json()["next_steps"] if step["required"]
+    ] == [f"aweb workspace connect --service {SERVICE} --team {TEAM}"]
