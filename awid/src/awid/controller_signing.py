@@ -38,6 +38,12 @@ from awid.id_tree_requests import (
     rotate_claims,
 )
 from awid.log import canonical_server_origin, identity_state_hash, log_entry_payload
+from awid.organisation_record import (
+    organisation_record_signing_bytes,
+    validate_organisation_record,
+    validate_signed_organisation_record,
+    verify_organisation_record,
+)
 from awid.registry_paths import address_segment
 from awid.registry_types import RegistryError
 from awid.signing import canonical_json_bytes, verify_did_key_signature
@@ -183,7 +189,11 @@ _REQUESTS = {
         "parent_domain default_delivery_origin",
         "namespace",
     ),
-    "namespace_update": ("default_delivery_origin", "", "namespace"),
+    "namespace_update": (
+        "",
+        "default_delivery_origin organisation_record",
+        "namespace",
+    ),
     "namespace_delete": ("", "reason", "namespace"),
     "namespace_rotate": ("from_seq previous_did_key new_did_key", "", "namespace"),
     "namespace_reset": ("new_controller_did", "parent_domain", "namespace"),
@@ -213,6 +223,7 @@ _OBJECTS = {
     "team_certificate_issue": ("name certificate", "", "team"),
     "namespace_id_issue": ("kind certificate", "", "namespace"),
     "team_server_sign": ("name record", "", "team"),
+    "organisation_record_sign": ("record", "", "namespace"),
     "address_replacement": (
         "address controller_did old_did new_did timestamp",
         "",
@@ -281,6 +292,14 @@ def _validate(operation, domain, parameters, definitions):
             _require(type(value) is str and 0 < len(value) <= 8192)
         elif name in ("reason", "expected_head"):
             _require(value is None or type(value) is str)
+    if operation == "namespace_update":
+        _require(bool(parameters))
+        if "organisation_record" in parameters:
+            validate_signed_organisation_record(
+                parameters["organisation_record"], domain=domain
+            )
+    if operation == "organisation_record_sign":
+        validate_organisation_record(parameters["record"], domain=domain)
     if operation == "namespace_id_issue":
         c = parameters["certificate"]
         try:
@@ -516,7 +535,8 @@ def controller_http_plan(request: ControllerRequest) -> ControllerHTTPPlan:
     op, d, p = request.operation, request.domain, request.parameters
     base = f"/v1/namespaces/{d}"
     team = base + "/teams/" + p.get("name", "")
-    body, claims, fmt = None, {}, "covering"
+    body, claims = None, {}
+    fmt: Literal["covering", "path", "object"] = "covering"
     if op == "namespace_register":
         method, path, wire = "POST", "/v1/namespaces", "register"
         body = {"domain": d, "controller_did": p["controller_did"]}
@@ -526,8 +546,9 @@ def controller_http_plan(request: ControllerRequest) -> ControllerHTTPPlan:
             ]
     elif op == "namespace_update":
         method, path, wire = "PATCH", base, "update_namespace"
-        body = {"default_delivery_origin": p["default_delivery_origin"]}
-        claims = {"default_delivery_origin": p["default_delivery_origin"] or ""}
+        body = p
+        if "default_delivery_origin" in p:
+            claims = {"default_delivery_origin": p["default_delivery_origin"] or ""}
     elif op == "namespace_delete":
         method, path, wire = "DELETE", base, "delete_namespace"
         body = {"reason": p["reason"]} if "reason" in p else None
@@ -703,10 +724,23 @@ def _build_controller_payload(
             return _snapshot(p["certificate"])
         if op == "team_server_sign":
             return record_signing_bytes(p["record"])
+        if op == "organisation_record_sign":
+            _require(
+                p["record"]["issuer"] == canonical_server_origin(registry_origin),
+                "controller_scope",
+            )
+            return organisation_record_signing_bytes(p["record"], domain=request.domain)
         if op == "address_replacement":
             return _snapshot(p)
     parse_utc_seconds(timestamp)
     origin = canonical_server_origin(registry_origin)
+    if op == "namespace_update" and "organisation_record" in p:
+        verify_organisation_record(
+            p["organisation_record"],
+            domain=request.domain,
+            registry_origin=origin,
+            controller_did_key=controller.did_key,
+        )
     plan = controller_http_plan(request)
     if plan.format == "object":
         return record_signing_bytes(p["record"])
@@ -792,6 +826,11 @@ async def sign_controller_object(
             "certificate": p["certificate"],
             "signature": base64.urlsafe_b64encode(signature).rstrip(b"=").decode(),
         }
+    if request.operation == "organisation_record_sign":
+        return {
+            "record": p["record"],
+            "signature": base64.urlsafe_b64encode(signature).rstrip(b"=").decode(),
+        }
     encoded = base64.b64encode(signature).rstrip(b"=").decode()
     if request.operation == "address_claim_proof":
         return {"namespace_signature": encoded}
@@ -806,14 +845,9 @@ async def sign_controller_object(
             registered_certificate_ids=None,
         )
         return {"certificate": certificate, "encoded_certificate": header}
-    return {
-        "record" if request.operation == "team_server_sign" else "announcement": p[
-            "record"
-        ]
-        if request.operation == "team_server_sign"
-        else p,
-        "signature": encoded,
-    }
+    if request.operation == "team_server_sign":
+        return {"record": p["record"], "signature": encoded}
+    return {"announcement": p, "signature": encoded}
 
 
 def _claim_fields(request, registry_origin):

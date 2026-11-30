@@ -377,8 +377,10 @@ async def test_certificate_acceptance_refuses_http_if_the_checked_key_rotates(
     verified, resume = asyncio.Event(), asyncio.Event()
     verify = team_auth_deps.verify_request_certificate
 
-    async def pause_after_verification(request, db, *, fresh=False):
-        result = await verify(request, db, fresh=fresh)
+    async def pause_after_verification(
+        request, db, *, fresh=False, ordinary_member=False
+    ):
+        result = await verify(request, db, fresh=fresh, ordinary_member=ordinary_member)
         if result["did_key"] == actor.did:
             assert result["verified_team_did_key"] == env.team_did
             verified.set()

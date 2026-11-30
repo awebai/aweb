@@ -207,12 +207,16 @@ async def test_signing_is_scoped_to_team_read_paths_and_configured_registry(real
             await client._request_json("GET", f"/v1/namespaces/{DOMAIN}/teams/other")
         )["team_did_key"] == other.did
         assert_signed_by(calls[-1], did_from_public_key(other_public))
+        address_list = await client._request_json(
+            "GET", f"/v1/namespaces/{DOMAIN}/addresses"
+        )
+        assert address_list["addresses"] == []
+        assert "authorization" not in calls[-1].headers
         for method, path, origin, status in [
             ("GET", BASE, "https://foreign.example", 403),
             ("GET", BASE.replace(TEAM, "unknown"), None, 404),
             ("GET", BASE + "/certificates/another-members-blob", None, 401),
             ("GET", BASE + "/server", None, 404),
-            ("GET", f"/v1/namespaces/{DOMAIN}/addresses", None, 404),
             ("POST", BASE + "/certificates", None, 422),
         ]:
             with pytest.raises(RegistryError) as refused:
