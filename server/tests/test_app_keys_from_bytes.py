@@ -618,6 +618,7 @@ async def test_a_refused_manifest_is_a_422_whose_detail_carries_the_readers_code
     db, monkeypatch, origin
 ):
     monkeypatch.setattr(apps_routes, "get_team_identity", _fake_team_identity)
+    monkeypatch.setattr(apps_routes, "get_live_team_identity", _fake_team_identity)
     _, entry = _key("bad", [APP_GRANT_READ])
     entry["did_key"] = "did:key:zNotAKey"
     manifest = _v2_manifest([entry])

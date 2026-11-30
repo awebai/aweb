@@ -24,7 +24,7 @@ from aweb.deps import get_db
 from aweb.identity_grant_auth import GRANT_AUTH_SCHEME, GRANT_SCOPES
 from aweb.identity_grant_status import effective_grant_status, grant_status
 from aweb.member_team_key import current_member_sql, member_key_columns_sql
-from aweb.team_auth_deps import TeamIdentity, get_team_identity
+from aweb.team_auth_deps import TeamIdentity, get_live_team_identity, get_team_identity
 
 router = APIRouter(prefix="/v1/identity-grants", tags=["identity-grants"])
 
@@ -101,7 +101,7 @@ async def mint_identity_grant(
     payload: GrantMintRequest,
     db=Depends(get_db),
     _scheme_guard: None = Depends(reject_grant_scheme),
-    identity: TeamIdentity = Depends(get_team_identity),
+    identity: TeamIdentity = Depends(get_live_team_identity),
 ) -> GrantView:
     # Revoking the issuing certificate ends the grant, so a grant needs one.
     issuing_certificate_id = (identity.certificate_id or "").strip()
