@@ -11588,6 +11588,7 @@ async function dispatchMailEvent(options, dispatched, event, log) {
     };
     if (msg.subject) meta.subject = msg.subject;
     if (msg.priority && msg.priority !== "normal") meta.priority = msg.priority;
+    Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
     emitTrace(options, "notification_started", messageEvent, "mail");
     await deliverAwakening(options, presentMessageAwakening({
       kind: "mail",
@@ -11685,6 +11686,7 @@ async function dispatchChatEvent(options, dispatched, event) {
     };
     if (event.sender_waiting) meta.sender_waiting = "true";
     if (msg.sender_leaving) meta.sender_leaving = "true";
+    Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
     emitTrace(options, "notification_started", messageEvent, lane);
     await deliverAwakening(options, presentMessageAwakening({
       kind: "chat",
@@ -11840,6 +11842,10 @@ async function resolveChatForDelivery(options, sessionID, msg) {
     return false;
   }
 }
+function senderMembershipMetadata(membership) {
+  if (!membership || typeof membership.team_id !== "string" || typeof membership.state !== "string") return {};
+  return { sender_team_id: membership.team_id, sender_membership_state: membership.state };
+}
 function roomReadInstruction(roomReader) {
   const command = roomReader === void 0 ? "aw room read" : roomReader.trim();
   return command ? ` Read it: ${command}` : "";
@@ -11979,7 +11985,10 @@ async function main() {
       process.stdout.write(`${JSON.stringify(awakening)}
 `, (error) => error ? reject(error) : resolve2());
     }),
-    mailAcknowledgment: "delivery",
+    // The integration acks mail itself once it has handled the message
+    // (aweb mail ack), so refused or failed mail stays unread and comes back.
+    // Chat is marked read on presentation, as core does.
+    mailAcknowledgment: "manual",
     deliveryStorePath: init.delivery_store_path,
     undeliveredLogPath: init.undelivered_log_path,
     localDecrypt: createLocalAWDecryptProvider({ workdir, awCommand: init.aw_command, identityHome: init.identity_home, teamID: config.teamID }),
