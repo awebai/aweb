@@ -3,6 +3,7 @@ package standinghome
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -229,5 +230,173 @@ func TestAddEncryptionKeyWorksBeforeTheIdentityRecord(t *testing.T) {
 	}
 	if _, err := AddEncryptionKey(root, signing, Bound{DIDKey: "did:key:z6MkanotherKey"}, keyTime); err == nil {
 		t.Fatal("signed for a bound key that is not the signing key")
+	}
+}
+
+func readKeyring(t *testing.T, root string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root, KeyringFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func keyDirNames(t *testing.T, root string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(root, EncryptionKeysDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{}
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
+}
+
+// A rotation is strictly later than the active key's assertion, at
+// whole-second resolution. The same second or an earlier time refuses with
+// the keyring and its files unchanged; the next second rotates.
+func TestAddEncryptionKeyRotatesOnlyToALaterSecond(t *testing.T) {
+	root, signing, identity := makeSigningHome(t)
+	bound := Bound{DIDKey: identity.DIDKey, DIDAW: identity.DIDAW}
+	first, err := AddEncryptionKey(root, signing, bound, keyTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ring, names := readKeyring(t, root), keyDirNames(t, root)
+	for _, at := range []time.Time{keyTime.Add(500 * time.Millisecond), keyTime, keyTime.Add(-time.Hour)} {
+		if _, err := AddEncryptionKey(root, signing, bound, at); err == nil {
+			t.Fatalf("rotated at %s, not after %s", at, keyTime)
+		}
+		if readKeyring(t, root) != ring || len(keyDirNames(t, root)) != len(names) {
+			t.Fatalf("a refused rotation at %s changed the keyring or its files", at)
+		}
+	}
+	second, err := AddEncryptionKey(root, signing, bound, keyTime.Add(time.Second))
+	if err != nil || *second.PreviousEncryptionKeyID != first.EncryptionKeyID {
+		t.Fatalf("the next second did not rotate: %v", err)
+	}
+}
+
+// A linked key directory is refused on write and on read, so neither can reach
+// files outside the home.
+func TestEncryptionKeysRefuseALinkedKeyDirectory(t *testing.T) {
+	root, signing, identity := makeSigningHome(t)
+	bound := Bound{DIDKey: identity.DIDKey, DIDAW: identity.DIDAW}
+	outside := filepath.Join(canonicalTempDir(t), "outside")
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, EncryptionKeysDir)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AddEncryptionKey(root, signing, bound, keyTime); err == nil {
+		t.Fatal("wrote a key through a linked key directory")
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Fatalf("wrote %d files outside the home", len(entries))
+	}
+
+	home, _, other := makeSigningHome(t)
+	if _, err := AddEncryptionKey(home, signing, Bound{DIDKey: other.DIDKey, DIDAW: other.DIDAW}, keyTime); err == nil {
+		t.Fatal("signed for another home's identity")
+	}
+	home, signing, identity = makeSigningHome(t)
+	if _, err := AddEncryptionKey(home, signing, Bound{DIDKey: identity.DIDKey, DIDAW: identity.DIDAW}, keyTime); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(canonicalTempDir(t), "moved")
+	if err := os.Rename(filepath.Join(home, EncryptionKeysDir), moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, filepath.Join(home, EncryptionKeysDir)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadActiveEncryptionKey(home); err == nil {
+		t.Fatal("read a key through a linked key directory")
+	}
+}
+
+// Each keyring field names its own kind of file for its own key ID.
+func TestLoadEncryptionKeyRefusesAMisfiledName(t *testing.T) {
+	root, signing, identity := makeSigningHome(t)
+	if _, err := AddEncryptionKey(root, signing, Bound{DIDKey: identity.DIDKey, DIDAW: identity.DIDAW}, keyTime); err != nil {
+		t.Fatal(err)
+	}
+	var ring map[string]any
+	if err := json.Unmarshal([]byte(readKeyring(t, root)), &ring); err != nil {
+		t.Fatal(err)
+	}
+	record := ring["keys"].([]any)[0].(map[string]any)
+	record["private_key"], record["assertion"] = record["assertion"], record["private_key"]
+	swapped, err := json.Marshal(ring)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(root, KeyringFile), string(swapped))
+	if _, err := LoadActiveEncryptionKey(root); err == nil {
+		t.Fatal("read a keyring whose fields name each other's files")
+	}
+}
+
+// An assertion whose public key is not the filed private key's is refused.
+func TestLoadEncryptionKeyRefusesAnAssertionForAnotherPublicKey(t *testing.T) {
+	root, signing, identity := makeSigningHome(t)
+	assertion, err := AddEncryptionKey(root, signing, Bound{DIDKey: identity.DIDKey, DIDAW: identity.DIDAW}, keyTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, otherPublic, err := awid.GenerateX25519Keypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertion.EncryptionPublicKey = base64.RawStdEncoding.EncodeToString(otherPublic)
+	data, err := json.Marshal(assertion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, EncryptionKeysDir, keyFileBase(assertion.EncryptionKeyID)+".assertion.json")
+	writeFile(t, path, string(data))
+	if _, err := LoadActiveEncryptionKey(root); err == nil {
+		t.Fatal("read an assertion for another public key")
+	}
+}
+
+// A rotation that would make the keyring larger than its reader accepts is
+// refused before any file is written, and the old keys stay readable.
+func TestAddEncryptionKeyKeepsTheKeyringReadableAtItsLimit(t *testing.T) {
+	root, signing, identity := makeSigningHome(t)
+	bound := Bound{DIDKey: identity.DIDKey, DIDAW: identity.DIDAW}
+	var last *awid.EncryptionKeyAssertion
+	var refusal error
+	for i := 0; i < 5000; i++ {
+		assertion, err := AddEncryptionKey(root, signing, bound, keyTime.Add(time.Duration(i)*time.Second))
+		if err != nil {
+			refusal = err
+			break
+		}
+		last = assertion
+	}
+	if refusal == nil || last == nil {
+		t.Fatal("the keyring grew without limit")
+	}
+	if info, err := os.Stat(filepath.Join(root, KeyringFile)); err != nil || info.Size() > maxKeyringBytes {
+		t.Fatalf("committed a keyring the reader refuses: %v", err)
+	}
+	active, err := LoadActiveEncryptionKey(root)
+	if err != nil || active.Assertion.EncryptionKeyID != last.EncryptionKeyID {
+		t.Fatalf("the last good key is no longer active: %v", err)
+	}
+	var ring keyring
+	if err := json.Unmarshal([]byte(readKeyring(t, root)), &ring); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(keyDirNames(t, root)); got != 2*len(ring.Keys) {
+		t.Fatalf("the refused rotation left files: %d files for %d keys", got, len(ring.Keys))
+	}
+	if _, err := LoadEncryptionKey(root, ring.Keys[0].KeyID); err != nil {
+		t.Fatalf("the oldest archived key is unreadable: %v", err)
 	}
 }

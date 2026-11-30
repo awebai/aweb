@@ -345,3 +345,44 @@ func TestSaveX25519PrivateKeyExclusiveNeverOverwritesExistingKey(t *testing.T) {
 		t.Fatalf("mode=%o", info.Mode().Perm())
 	}
 }
+
+func TestParseX25519PrivateKeyReadsWhatTheWriterWrote(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "key.x25519.key")
+	priv, _, err := GenerateX25519Keypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveX25519PrivateKeyExclusive(path, priv); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := ParseX25519PrivateKey(data)
+	if err != nil || !priv.Equal(parsed) {
+		t.Fatalf("parsed %v, %v", parsed, err)
+	}
+	signing, err := os.ReadFile(writeSigningKeyForParse(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseX25519PrivateKey(signing); err == nil {
+		t.Fatal("parsed an Ed25519 PEM as an X25519 key")
+	}
+}
+
+func writeSigningKeyForParse(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "signing.key")
+	_, priv, err := GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveSigningKeyExclusive(path, priv); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}

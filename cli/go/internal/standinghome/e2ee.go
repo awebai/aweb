@@ -3,6 +3,7 @@ package standinghome
 import (
 	"crypto/ecdh"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,13 +25,13 @@ const (
 	// ID. Only the files the keyring names are ever read.
 	EncryptionKeysDir = "e2ee-keys"
 
-	maxKeyringBytes   = 256 * 1024
-	maxAssertionBytes = 16 * 1024
-)
+	maxKeyringBytes    = 256 * 1024
+	maxAssertionBytes  = 16 * 1024
+	maxPrivateKeyBytes = 4 * 1024
 
-// keyFileName is the only shape a keyring may name: a file directly inside
-// EncryptionKeysDir, so a keyring can never point outside it.
-var keyFileName = regexp.MustCompile(`^sha256-[A-Za-z0-9_-]+\.(x25519\.key|assertion\.json)$`)
+	privateKeySuffix = ".x25519.key"
+	assertionSuffix  = ".assertion.json"
+)
 
 var keyIDUnsafe = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
 
@@ -68,16 +69,36 @@ type EncryptionKey struct {
 
 // AddEncryptionKey makes a new X25519 key the home's active encryption key.
 // signing must be the key bound's did:key names; it signs the key's
-// assertion, which names the previous active key. The private key is written exclusively and
-// synced, then its assertion, then the keyring, so a crash leaves at most an
-// unreferenced file that nothing reads. All of this is local: the caller holds
-// the home lock, and publishes the assertion after releasing it.
+// assertion, which names the previous active key. A rotation is strictly
+// later, at whole-second resolution, than the active key's assertion. The
+// candidate keyring is checked against the reader's limit before any file is
+// written. Then the private key is written exclusively and synced, then its
+// assertion, then the keyring, so a crash leaves at most an unreferenced file
+// that nothing reads. All of this is local: the caller holds the home lock,
+// and publishes the assertion after releasing it.
 func AddEncryptionKey(root string, signing ed25519.PrivateKey, bound Bound, now time.Time) (*awid.EncryptionKeyAssertion, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	now = now.UTC().Truncate(time.Second)
 	ring, err := loadKeyring(root)
 	if errors.Is(err, os.ErrNotExist) {
 		ring = keyring{}
 	} else if err != nil {
 		return nil, err
+	}
+	if ring.ActiveKeyID != "" {
+		active := ring.record(ring.ActiveKeyID)
+		if active == nil {
+			return nil, fmt.Errorf("the keyring of %s names an active key it does not hold", filepath.ToSlash(root))
+		}
+		previous, err := time.Parse(time.RFC3339, active.CreatedAt)
+		if err != nil {
+			return nil, fmt.Errorf("the active key of %s has no valid created_at: %w", filepath.ToSlash(root), err)
+		}
+		if !now.After(previous) {
+			return nil, fmt.Errorf("a new encryption key for %s must be later than the active key's %s", filepath.ToSlash(root), active.CreatedAt)
+		}
 	}
 	priv, public, err := awid.GenerateX25519Keypair()
 	if err != nil {
@@ -91,33 +112,37 @@ func AddEncryptionKey(root string, signing ed25519.PrivateKey, bound Bound, now 
 	record := keyringKey{
 		KeyID:      assertion.EncryptionKeyID,
 		PublicKey:  assertion.EncryptionPublicKey,
-		PrivateKey: base + ".x25519.key",
-		Assertion:  base + ".assertion.json",
+		PrivateKey: base + privateKeySuffix,
+		Assertion:  base + assertionSuffix,
 		CreatedAt:  assertion.CreatedAt,
 		NotBefore:  assertion.NotBefore,
 		ExpiresAt:  assertion.ExpiresAt,
 	}
-	dir := filepath.Join(root, EncryptionKeysDir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	ring.ActiveKeyID = record.KeyID
+	ring.Keys = append(ring.Keys, record)
+	ringData, err := json.MarshalIndent(ring, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	ringData = append(ringData, '\n')
+	if len(ringData) > maxKeyringBytes {
+		return nil, fmt.Errorf("the keyring of %s would be larger than %d bytes; it is left as it is", filepath.ToSlash(root), maxKeyringBytes)
+	}
+	assertionData, err := json.Marshal(assertion)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := keyDirectory(root, true)
+	if err != nil {
 		return nil, err
 	}
 	if err := awid.SaveX25519PrivateKeyExclusive(filepath.Join(dir, record.PrivateKey), priv); err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(assertion)
-	if err != nil {
+	if err := atomicfile.WriteExclusive(filepath.Join(dir, record.Assertion), append(assertionData, '\n'), 0o600); err != nil {
 		return nil, err
 	}
-	if err := atomicfile.WriteExclusive(filepath.Join(dir, record.Assertion), append(data, '\n'), 0o600); err != nil {
-		return nil, err
-	}
-	ring.ActiveKeyID = record.KeyID
-	ring.Keys = append(ring.Keys, record)
-	data, err = json.MarshalIndent(ring, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	if err := atomicfile.Write(filepath.Join(root, KeyringFile), append(data, '\n'), 0o600); err != nil {
+	if err := atomicfile.Write(filepath.Join(root, KeyringFile), ringData, 0o600); err != nil {
 		return nil, err
 	}
 	return assertion, nil
@@ -157,30 +182,35 @@ func loadKeyring(root string) (keyring, error) {
 	return ring, nil
 }
 
-func loadKey(root string, ring keyring, keyID string) (EncryptionKey, error) {
-	var record *keyringKey
+func (ring keyring) record(keyID string) *keyringKey {
 	for i := range ring.Keys {
 		if ring.Keys[i].KeyID == keyID {
-			record = &ring.Keys[i]
-			break
+			return &ring.Keys[i]
 		}
 	}
+	return nil
+}
+
+func loadKey(root string, ring keyring, keyID string) (EncryptionKey, error) {
+	record := ring.record(keyID)
 	if record == nil {
 		return EncryptionKey{}, fmt.Errorf("the keyring of %s has no key %s", filepath.ToSlash(root), keyID)
 	}
-	if !keyFileName.MatchString(record.PrivateKey) || !keyFileName.MatchString(record.Assertion) {
-		return EncryptionKey{}, fmt.Errorf("the keyring of %s names a file outside %s for key %s", filepath.ToSlash(root), EncryptionKeysDir, keyID)
+	base := keyFileBase(keyID)
+	if record.PrivateKey != base+privateKeySuffix || record.Assertion != base+assertionSuffix {
+		return EncryptionKey{}, fmt.Errorf("the keyring of %s names other files than key %s's own", filepath.ToSlash(root), keyID)
 	}
-	dir := filepath.Join(root, EncryptionKeysDir)
-	keyPath := filepath.Join(dir, record.PrivateKey)
-	if info, err := os.Lstat(keyPath); err != nil {
-		return EncryptionKey{}, err
-	} else if !info.Mode().IsRegular() {
-		return EncryptionKey{}, fmt.Errorf("%s is not a regular file", filepath.ToSlash(keyPath))
-	}
-	priv, err := awid.LoadX25519PrivateKey(keyPath)
+	dir, err := keyDirectory(root, false)
 	if err != nil {
 		return EncryptionKey{}, err
+	}
+	keyData, err := readRecord(filepath.Join(dir, record.PrivateKey), maxPrivateKeyBytes)
+	if err != nil {
+		return EncryptionKey{}, err
+	}
+	priv, err := awid.ParseX25519PrivateKey(keyData)
+	if err != nil {
+		return EncryptionKey{}, fmt.Errorf("read the private key of %s: %w", keyID, err)
 	}
 	data, err := readRecord(filepath.Join(dir, record.Assertion), maxAssertionBytes)
 	if err != nil {
@@ -190,13 +220,34 @@ func loadKey(root string, ring keyring, keyID string) (EncryptionKey, error) {
 	if err := json.Unmarshal(data, &assertion); err != nil {
 		return EncryptionKey{}, fmt.Errorf("read the assertion of key %s: %w", keyID, err)
 	}
-	if assertion.EncryptionKeyID != keyID {
-		return EncryptionKey{}, fmt.Errorf("the assertion of key %s names key %s", keyID, assertion.EncryptionKeyID)
-	}
-	if actual, err := awid.ComputeEncryptionKeyID(priv.PublicKey().Bytes()); err != nil || actual != keyID {
+	public := priv.PublicKey().Bytes()
+	if actual, err := awid.ComputeEncryptionKeyID(public); err != nil || actual != keyID {
 		return EncryptionKey{}, fmt.Errorf("the private key filed for %s is not that key", keyID)
 	}
+	if assertion.EncryptionKeyID != keyID || assertion.EncryptionPublicKey != base64.RawStdEncoding.EncodeToString(public) {
+		return EncryptionKey{}, fmt.Errorf("the assertion filed for %s is not for that key", keyID)
+	}
 	return EncryptionKey{Assertion: &assertion, Private: priv}, nil
+}
+
+// keyDirectory is the home's own key directory: a real directory, never a
+// link, so no key is read from or written outside the home.
+func keyDirectory(root string, create bool) (string, error) {
+	dir := filepath.Join(root, EncryptionKeysDir)
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) && create {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return "", err
+		}
+		info, err = os.Lstat(dir)
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("%s is not a directory of this home", filepath.ToSlash(dir))
+	}
+	return dir, nil
 }
 
 // keyFileBase names a key's files after its ID, with only filename-safe
