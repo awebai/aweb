@@ -7,5 +7,6 @@ import "github.com/spf13/cobra"
 func newIDCommand() *cobra.Command {
 	id := &cobra.Command{Use: "id", Short: "Identity operations on the standing home"}
 	id.AddCommand(newPinStoreCommand())
+	id.AddCommand(newIDTeamCommand())
 	return id
 }
