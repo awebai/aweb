@@ -1046,3 +1046,79 @@ async def test_a_mail_send_that_waited_with_standing_unchanged_commits(
     )
     assert response.status_code == 200, response.text
     assert stored == 1
+
+
+async def _chat_send_while_the_recipient_is_held(env, monkeypatch, *, deny: bool):
+    import asyncio
+    import json as jsonlib
+
+    from test_chat_http import _signed_local_chat_payload
+
+    registry_view, follower, handle, statement = await _standing_setup(env, monkeypatch)
+    alice, bob = env.actors["alice"], env.actors["bob"]
+    timestamp = _now().replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    message_id, payload = _signed_local_chat_payload(
+        alice.sk, alice.did, timestamp=timestamp
+    )
+    body = jsonlib.dumps(payload).encode()
+
+    async def send():
+        return await env.client.post(
+            "/v1/chat/sessions",
+            content=body,
+            headers={
+                **_actor_v2_headers(
+                    env,
+                    alice,
+                    method="POST",
+                    path="/v1/chat/sessions",
+                    body=body,
+                    standing=[statement],
+                ),
+                "Content-Type": "application/json",
+            },
+        )
+
+    async with env.db.transaction() as holder:
+        await holder.fetch_one(
+            "SELECT 1 FROM {{tables.agents}} WHERE agent_id=$1 FOR UPDATE", bob.id
+        )
+        waiting = asyncio.create_task(send())
+        await _wait_until_blocked_on_a_lock(env)
+        if deny:
+            registry_view.invalidate(handle)
+            moment = _now().replace(microsecond=0)
+            follower.view.apply(registry_view.range(0, observed=moment), now=_now())
+    response = await waiting
+    stored = await env.db.fetch_val(
+        "SELECT count(*) FROM {{tables.chat_messages}} WHERE message_id=$1::uuid",
+        message_id,
+    )
+    sessions = await env.db.fetch_val(
+        "SELECT count(*) FROM {{tables.chat_sessions}} WHERE session_id=$1::uuid",
+        payload["session_id"],
+    )
+    return response, stored, sessions
+
+
+@pytest.mark.asyncio
+async def test_a_deny_applied_while_a_chat_send_waits_refuses_with_no_session_or_message(
+    registered_privacy_app, monkeypatch
+):
+    response, stored, sessions = await _chat_send_while_the_recipient_is_held(
+        registered_privacy_app, monkeypatch, deny=True
+    )
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"]["code"] == "standing_denied"
+    assert (stored, sessions) == (0, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_chat_send_that_waited_with_standing_unchanged_commits(
+    registered_privacy_app, monkeypatch
+):
+    response, stored, sessions = await _chat_send_while_the_recipient_is_held(
+        registered_privacy_app, monkeypatch, deny=False
+    )
+    assert response.status_code == 200, response.text
+    assert (stored, sessions) == (1, 1)
