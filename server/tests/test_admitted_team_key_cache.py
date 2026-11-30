@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from awid.registry import CachedRegistryClient
+from messaging_actor_support import answer_namespace_authority_from
 from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app as privacy_app
@@ -24,6 +25,8 @@ async def test_cached_key_refresh_admits_only_the_real_controller_rotation(pinni
             redis_client=env.redis,
             service_token=registry.service_token,
         )
+        # The member's chain namespace resolves at the fixture registry.
+        answer_namespace_authority_from(cached, (env.registry, origin))
         env.app.state.awid_registry_client = cached
         try:
             member = _new_member("cachemember")
