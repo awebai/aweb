@@ -747,7 +747,7 @@ table, a deployment with a large existing messages table should expect the
 build to need its own window. The index changes query plans without rewriting
 messages or changing the mail API.
 
-**Migration 064 (`064_drop_team_instructions.sql`).** It drops
+**Migration 065 (`065_drop_team_instructions.sql`).** It drops
 `team_instructions` and the team instructions it holds. The server has no
 instructions routes or MCP tools and `aw` has no `aw instructions`, so nothing
 reads the table. A team that wants its current instructions text exports it

@@ -42,7 +42,7 @@
     the `/v1/instructions` routes, the dashboard's
     `/v1/teams/{team_id}/instructions/active`, and the `instructions_show` and
     `instructions_history` MCP tools. Each former route answers 404.
-  - Migration 064 drops `team_instructions` and the instructions it holds.
+  - Migration 065 drops `team_instructions` and the instructions it holds.
     Export a team's current text with an earlier aw before deploying it.
   - `aw init` no longer writes an aweb section into `AGENTS.md` or
     `CLAUDE.md`, and `--inject-docs` and `--do-not-touch-agents-md` are gone:

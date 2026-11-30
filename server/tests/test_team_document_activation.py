@@ -56,7 +56,7 @@ ROLES = TeamDocument(
 DOCUMENTS = pytest.mark.parametrize(
     "document", [ROLES], ids=lambda document: document.name
 )
-# Upgrades still run 050 on team_instructions before 064 drops it.
+# Upgrades still run 050 on team_instructions before 065 drops it.
 UPGRADED_TABLES = pytest.mark.parametrize("table", ["team_instructions", "team_roles"])
 
 
