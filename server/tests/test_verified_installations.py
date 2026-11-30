@@ -181,6 +181,18 @@ async def test_caller_rollback_keeps_keys_identity_and_counter_unchanged(db, ori
         )
 
 
+async def test_reader_does_not_cross_teams_or_invent_an_installation(db, origin):
+    await install(db, await fetched(origin))
+    async with db.transaction() as tx:
+        assert (
+            await get_installation_on(
+                tx, team_id="absent:example.com", app_id="fixture"
+            )
+            is None
+        )
+        assert await get_installation_on(tx, team_id=TEAM, app_id="missing") is None
+
+
 async def test_unrequested_scope_is_refused_without_installing(db, origin):
     with pytest.raises(InstallationError) as refusal:
         await install(db, await fetched(origin), scopes=["not:requested"])

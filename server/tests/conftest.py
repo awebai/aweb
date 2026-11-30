@@ -31,7 +31,6 @@ from aweb.migrations import apply_native_migrations  # noqa: E402
 pytest_plugins = (
     "pgdbm.fixtures.conftest",
     "tests.real_stack",
-    "tests.chat_coverage_support",
 )
 
 
@@ -139,11 +138,6 @@ class DatabaseManagers:
     @property
     def oss_db(self) -> AsyncDatabaseManager:
         return self.aweb_db
-
-
-@pytest_asyncio.fixture
-async def pre_chat_coverage_db(chat_coverage_upgrade):
-    return DatabaseManagers(chat_coverage_upgrade.infra.get_manager())
 
 
 @pytest_asyncio.fixture

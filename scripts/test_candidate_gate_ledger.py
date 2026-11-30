@@ -364,6 +364,7 @@ def main() -> None:
         shutil.copy2(ROOT / "docker-compose.e2e.yml", repo / "docker-compose.e2e.yml")
         # The real wrapper's host preflight must execute the real probe from
         # this committed fixture checkout, just as it does for a candidate.
+        (repo / "scripts/e2e").mkdir(parents=True, exist_ok=True)
         shutil.copy2(
             ROOT / "scripts/e2e/test_candidate_gate_docker_boundaries.py",
             repo / "scripts/e2e/test_candidate_gate_docker_boundaries.py",
