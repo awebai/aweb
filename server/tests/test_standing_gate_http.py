@@ -933,18 +933,22 @@ async def test_a_contact_bind_that_waited_with_standing_unchanged_commits(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "path",
+    ("path", "status", "marker"),
     [
-        "/v1/apps/requests/00000000-0000-4000-8000-000000000000/decline",
-        "/v1/apps/no-such-app/reverify",
-        "/v1/apps/no-such-app/uninstall",
+        # Past authentication, the missing request is its existing 404.
+        ("/v1/apps/requests/00000000-0000-4000-8000-000000000000/decline", 404, ""),
+        # Past authentication, a non-admin member is refused by install-admin policy.
+        ("/v1/apps/no-such-app/reverify", 403, "admin_required"),
+        ("/v1/apps/no-such-app/uninstall", 403, "admin_required"),
     ],
 )
 async def test_install_admin_acts_keep_their_live_lane_without_a_statement(
-    registered_privacy_app, monkeypatch, path
+    registered_privacy_app, monkeypatch, path, status, marker
 ):
     env = registered_privacy_app
     await _standing_setup(env, monkeypatch)
-    response = await _live_write(env, "POST", path, {})
-    assert response.status_code != 401 or "standing" not in response.text, response.text
-    assert response.status_code in (400, 403, 404, 409, 422), response.text
+    response = await _live_write(env, "POST", path, {"expected_generation": 1})
+    assert response.status_code == status, response.text
+    assert marker in response.text, response.text
+    ordinary = await _roster(env)
+    assert ordinary.json()["detail"]["code"] == "standing_required"
