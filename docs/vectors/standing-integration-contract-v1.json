@@ -6,15 +6,27 @@
   "owner": "docs/design/aweb-cli.md",
   "executable": "CLIENT is the exact executable path the version probe checked. The clean client is built under the working name aweb and becomes aw at the cut; the framework binds to the name aw.",
   "binding": "the trusted edition and executable are bound by the provider's reviewed binding record (exact absolute path, edition, home, service and issuer), established independently of integration_contract: both editions may report the integer 1 and the basename aw, so neither identifies the selected binary",
+  "binding_condition": "no caller built for the frozen edition is ever bound to the standing executable; the standing tests pin this list's and its code list's own digests",
   "binding_controls": [
     "a crossed executable reporting the same integer marker is used",
-    "selection by basename or marker alone"
+    "selection by basename or marker alone",
+    "a caller built for the frozen edition bound to the standing executable"
   ],
+  "cut": {
+    "hosts": "a host gets the clean client under the name aw only once its OATS provider is converted to the standing edition; a host running a released provider keeps the released aw until then",
+    "selectors": "unchanged after the cut: AWEB_IDENTITY_HOME and ./.aw are never reused as selectors",
+    "replacement": "the released aw's update check never offers the clean client; it is published in its own release line and installed as aw explicitly, as a step of the provider's conversion",
+    "marker": "when only the standing edition is left, the clean client reports integration_contract 2; a released provider accepts exactly 1 and refuses it at the probe, and the provider built for the clean client accepts exactly 2",
+    "controls": [
+      "a released provider proceeds past the probe against the clean aw",
+      "the released aw's update check installs the clean client"
+    ]
+  },
   "derived_from": {
     "commit": "ab3e3052c6ae592595deeff33d0c9bae9e12efa7",
     "file": "docs/vectors/cli-integration-contract-v1.json",
     "sha256": "00c59845dfb860f688a57cc986442e76b4d2d67c677fcf7c52e283a41d557682",
-    "change": "executable aw becomes CLIENT; the standing identity selector; typed unsupported dispositions for two frozen-authority scenarios; a separate hosted-retirement refusal; two proposed codes; the released-aw appendix is not carried"
+    "change": "executable aw becomes CLIENT; the standing identity selector, with an ignored frozen selector refused; typed unsupported dispositions for two frozen-authority scenarios; a separate hosted-retirement refusal; two proposed codes; the binding condition and the cut; no agent-docs writes; not_in_contract entries marked not carried; the released-aw appendix is not carried"
   },
   "code_list": {
     "file": "docs/vectors/standing-integration-codes-v1.json",
@@ -52,11 +64,14 @@
         "./.aweb-standing"
       ],
       "resolver": "one resolver for every command; an unloadable selection fails without fallback",
-      "inherited_aw_selector": "AWEB_IDENTITY_HOME and ./.aw are never read as selectors: an inherited AWEB_IDENTITY_HOME is ignored",
+      "inherited_aw_selector": "AWEB_IDENTITY_HOME and ./.aw are never read as selectors",
+      "ignored_selector_refused": "when AWEB_IDENTITY_HOME is set or ./.aw exists and neither the flag nor AWEB_STANDING_IDENTITY_HOME selects a home, every command that selects a home refuses: exit 2, error.code identity_home_not_standing, a message naming the ignored selector, no HTTP request; this includes a create into ./.aweb-standing; version selects no home and still answers",
       "aw_home_selected": "a home selected by any of the three that holds aw credentials, or is linked, mixed or partial with an aw home, is refused: exit 2, error.code identity_home_not_standing, no HTTP request",
       "controls": [
         "an inherited AWEB_IDENTITY_HOME changes the selected home",
         "an explicit aw home is used",
+        "an inherited AWEB_IDENTITY_HOME or a ./.aw is ignored without a refusal",
+        "a create into ./.aweb-standing proceeds while a frozen selector is present",
         "an HTTP request before the refusal",
         "a fallback to another home"
       ]
@@ -111,7 +126,14 @@
       "empty, truncated or invalid stdout",
       "the error envelope",
       "a retained result printed with a nonzero exit, where listed"
-    ]
+    ],
+    "agent_docs": {
+      "rule": "init and workspace connect write nothing to AGENTS.md or CLAUDE.md, and no other command does either; the --do-not-touch-agents-md flag is not carried, because there is nothing to turn off; writing agent instructions is the framework's job",
+      "controls": [
+        "init or workspace connect creates, changes or removes an AGENTS.md or a CLAUDE.md, in the working directory or any ancestor",
+        "--do-not-touch-agents-md is accepted"
+      ]
+    }
   },
   "commands": [
     {
@@ -2688,6 +2710,9 @@
     "the client's files (a bounded recorded read is planned outside version 1)",
     "text output, stderr and help text",
     "fallback key names",
+    "team list and team invite: not carried (team invite inspect is listed)",
+    "status publish, status-host and health commands: not carried",
+    "heartbeat: not carried",
     "installing the wake and custody services",
     "the workspace roster as authority",
     "--preflight on invitation minting"
