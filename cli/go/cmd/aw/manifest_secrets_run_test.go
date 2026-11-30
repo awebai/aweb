@@ -13,9 +13,7 @@ import (
 
 func secretsRunManifest(t *testing.T) (*appmanifest.Resolved, *appmanifest.Tool) {
 	t.Helper()
-	// The Secrets app's committed manifest, awebai/naapp
-	// naapp/secrets/src/aweb_secrets/aweb-app.json at 010b2e05.
-	data, err := os.ReadFile("testdata/secrets-aweb-app.json")
+	data, err := os.ReadFile("../../../../naapp/secrets/src/aweb_secrets/aweb-app.json")
 	if err != nil {
 		t.Fatal(err)
 	}
