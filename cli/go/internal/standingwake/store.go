@@ -285,8 +285,8 @@ var (
 
 // Fence checks the state entries under a standing store before the shared
 // wake operations use it: each state directory, when present, is a real
-// directory holding only regular files, and each state file, when present,
-// is not a link. socketPath is the control socket the store will use, which
+// directory holding only regular files, each state file, when present, is
+// not a symbolic link, and no state file is hard-linked from anywhere else. socketPath is the control socket the store will use, which
 // may live outside the store when its path is shortened.
 func Fence(path, socketPath string) error {
 	for _, name := range stateDirs {
@@ -309,6 +309,13 @@ func Fence(path, socketPath string) error {
 			if !entry.Type().IsRegular() {
 				return &Refusal{Code: CodeNotStanding, Path: path, Detail: filepath.Join(name, entry.Name()) + " is not a regular file"}
 			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			if err := refuseShared(path, filepath.Join(dir, entry.Name()), info); err != nil {
+				return err
+			}
 		}
 	}
 	paths := []string{socketPath}
@@ -326,6 +333,25 @@ func Fence(path, socketPath string) error {
 		if info.Mode()&fs.ModeSymlink != 0 {
 			return &Refusal{Code: CodeNotStanding, Path: path, Detail: p + " is a link"}
 		}
+		if !info.IsDir() {
+			if err := refuseShared(path, p, info); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// refuseShared refuses a state file that more than one directory entry
+// names: a hard link can share it with another store, which reading it
+// would cross. info is entry's Lstat result.
+func refuseShared(store, entry string, info fs.FileInfo) error {
+	links, err := linkCount(entry, info)
+	if err != nil {
+		return err
+	}
+	if links > 1 {
+		return &Refusal{Code: CodeNotStanding, Path: store, Detail: fmt.Sprintf("%s is shared with %d other directory entries", entry, links-1)}
 	}
 	return nil
 }

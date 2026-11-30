@@ -357,6 +357,11 @@ func TestFenceRefusesLinkedStateEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"hard-linked registration": hardLinkState(filepath.Join("registry.d", "r.json")),
+		"hard-linked instance":     hardLinkState(filepath.Join("instances.d", "i.json")),
+		"hard-linked lock":         hardLinkState("daemon.lock"),
+		"hard-linked lock pid":     hardLinkState("daemon.lock.pid"),
+		"hard-linked status":       hardLinkState("status.json"),
 	}
 	for name, setup := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -390,4 +395,24 @@ func TestFenceRefusesLinkedStateEntries(t *testing.T) {
 			t.Fatalf("an ordinary store was fenced: %v", err)
 		}
 	})
+}
+
+// hardLinkState plants name in the store as a hard link to a file of the
+// same name in another store.
+func hardLinkState(name string) func(t *testing.T, store, elsewhere string) {
+	return func(t *testing.T, store, elsewhere string) {
+		other := filepath.Join(elsewhere, name)
+		if err := os.MkdirAll(filepath.Dir(other), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(other, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(store, name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(other, filepath.Join(store, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

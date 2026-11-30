@@ -446,3 +446,44 @@ func TestWakeFencesAShortenedSocketBeforeTheStoreIsOpened(t *testing.T) {
 	wantRefused(t, w.run("", "wake", "pause", "--state-dir", long, "--home", w.instance), "wake_store_not_standing")
 	wantOnlyMarker(t, long)
 }
+
+// A state file hard-linked to another store's file is the same file by
+// filesystem identity, so it is refused before anything reads it; a distinct
+// file with the same content is the control and pauses.
+func TestWakeRefusesAStateFileSharedWithAnotherStore(t *testing.T) {
+	w := newWakeWorld(t)
+	w.seedRegistration(w.standingHome("seat"))
+	if r := w.run("", "wake", "pause", "--home", w.instance); r.exit != 0 {
+		t.Fatalf("control pause: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
+	}
+	instance := filepath.Join(w.defaultStore(), "instances.d", wake.HomeKey(w.instance)+".json")
+	data, err := os.ReadFile(instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frozen := filepath.Join(w.frozen, "instances.d", filepath.Base(instance))
+	if err := os.MkdirAll(filepath.Dir(frozen), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(frozen, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(instance); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(frozen, instance); err != nil {
+		t.Fatal(err)
+	}
+	for _, verb := range []string{"deregister", "pause", "resume"} {
+		wantRefused(t, w.run("", "wake", verb, "--home", w.instance), "wake_store_not_standing")
+	}
+	after, err := os.ReadFile(frozen)
+	if err != nil || !bytes.Equal(after, data) {
+		t.Fatalf("the frozen file changed (%v)", err)
+	}
+	frozenInfo, _ := os.Stat(frozen)
+	instanceInfo, err := os.Stat(instance)
+	if err != nil || !os.SameFile(frozenInfo, instanceInfo) {
+		t.Fatalf("the shared state file was replaced (%v)", err)
+	}
+}
