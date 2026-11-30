@@ -173,6 +173,8 @@ async def bind_contact_identity_route(
         contact_did_aw=resolved.did_aw,
         controller_did=resolved.controller_did,
         replacement_accepted=replacement,
+        request=request,
+        owner_agent_id=identity.agent_id,
     )
     return ContactView(**result)
 
