@@ -18,7 +18,10 @@ from aweb.messaging.mail_storage import (
     StoredMail,
 )
 from dataclasses import dataclass
+from fastapi import Request
+
 from aweb.messaging.recipient import Recipient
+from aweb.team_auth_deps import recheck_request_standing
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, TypedDict
 from uuid import UUID
@@ -632,6 +635,7 @@ async def deliver_remote_mail_and_project_locally(
     payload: SendMessageRequest,
     db,
     *,
+    request: Request | None,
     auth: MessagingAuth,
     registry_client,
     sender_address: str | None,
@@ -657,6 +661,7 @@ async def deliver_remote_mail_and_project_locally(
             runtime,
             payload,
             db,
+            request=request,
             auth=auth,
             registry_client=registry_client,
             sender_address=sender_address,
@@ -1073,9 +1078,17 @@ async def _continuation_signature_recipient(
     return {**recipient, "did_aw": stable, "did_key": signed_key, "address": address}
 
 
+async def _recheck_sender_standing(request: Request | None, tx, agent_id) -> None:
+    """Re-decide an ordinary sender's standing inside the committing transaction."""
+    await recheck_request_standing(
+        request, tx, agent_id=UUID(str(agent_id)) if agent_id else None
+    )
+
+
 async def _commit_mail_continuation(
     db,
     *,
+    request: Request | None,
     message: MailStorageInput,
     recipient: Mapping[str, Any],
     sender: DeliverySender,
@@ -1103,6 +1116,7 @@ async def _commit_mail_continuation(
         await touch_conversation_activity(
             send_db, conversation_id=message.conversation_id
         )
+        await _recheck_sender_standing(request, tx, message.sender.agent_id)
     return stored
 
 
@@ -1111,6 +1125,7 @@ async def send_mail_conversation_continuation(
     payload: SendMessageRequest,
     db,
     *,
+    request: Request | None,
     auth: MessagingAuth,
     registry_client,
     sender_address: str | None,
@@ -1136,6 +1151,7 @@ async def send_mail_conversation_continuation(
             runtime,
             payload,
             db,
+            request=request,
             auth=auth,
             registry_client=registry_client,
             sender_address=sender_address,
@@ -1255,6 +1271,7 @@ async def send_mail_conversation_continuation(
         with agent_wake_scope(runtime.agent_wake_publisher):
             message_id, server_received_at = await _commit_mail_continuation(
                 db,
+                request=request,
                 recipient=recipient,
                 registry_client=runtime.registry_client,
                 sender=DeliverySender(
@@ -1341,6 +1358,7 @@ async def send_federated_mail_conversation_continuation(
     payload: SendMessageRequest,
     db,
     *,
+    request: Request | None,
     auth: MessagingAuth,
     registry_client,
     sender_address: str | None,
@@ -1361,6 +1379,7 @@ async def send_federated_mail_conversation_continuation(
         runtime,
         payload,
         db,
+        request=request,
         auth=auth,
         registry_client=registry_client,
         sender_address=sender_address,
@@ -1758,8 +1777,14 @@ async def send_mail(
     target: MailTarget,
     payload: SendMessageRequest,
     runtime: MessagingRuntime,
+    *,
+    request: Request | None,
 ) -> SentMail:
-    """Store and deliver the signed or encrypted ``payload`` to a resolved target."""
+    """Store and deliver the signed or encrypted ``payload`` to a resolved target.
+
+    ``request`` carries an ordinary sender's standing receipt: standing is
+    re-decided inside each local commit, after its locks, before commit.
+    """
     observe_message_vocabulary(
         source=MessageInputSource.MAIL_SEND,
         content_mode=payload.content_mode,
@@ -1767,6 +1792,7 @@ async def send_mail(
     )
     return await _send_mail_to_resolved_target(
         db,
+        request=request,
         auth=auth,
         target=target,
         payload=payload,
@@ -1784,6 +1810,7 @@ class _LocalMailCommit:
 async def _commit_new_local_mail(
     db,
     *,
+    request: Request | None,
     runtime: MessagingRuntime,
     auth: MessagingAuth,
     target: MailTarget,
@@ -1875,6 +1902,7 @@ async def _commit_new_local_mail(
                 id_availability=replay_lookup.availability,
             ),
         )
+        await _recheck_sender_standing(request, tx, auth.agent_id)
 
     return _LocalMailCommit(
         message_id=message_id,
@@ -1886,6 +1914,7 @@ async def _commit_new_local_mail(
 async def _send_mail_to_resolved_target(
     db,
     *,
+    request: Request | None,
     auth: MessagingAuth,
     target: MailTarget,
     payload: SendMessageRequest,
@@ -1902,6 +1931,7 @@ async def _send_mail_to_resolved_target(
                 runtime,
                 payload,
                 db,
+                request=request,
                 auth=auth,
                 registry_client=registry_client,
                 sender_address=sender_address,
@@ -1913,6 +1943,7 @@ async def _send_mail_to_resolved_target(
             runtime,
             payload,
             db,
+            request=request,
             auth=auth,
             registry_client=registry_client,
             sender_address=sender_address,
@@ -1971,6 +2002,7 @@ async def _send_mail_to_resolved_target(
             runtime,
             payload,
             db,
+            request=request,
             auth=auth,
             registry_client=registry_client,
             sender_address=sender_address,
@@ -2019,6 +2051,7 @@ async def _send_mail_to_resolved_target(
                 # delivery leaves no conversation behind.
                 committed = await _commit_new_local_mail(
                     db,
+                    request=request,
                     runtime=runtime,
                     auth=auth,
                     target=target,
