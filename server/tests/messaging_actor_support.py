@@ -156,9 +156,50 @@ async def carried_agent_chain(env: MessagingFixture, did_key: str) -> dict:
     return root_agent_chain(await stack_root_namespace(env), did_key)
 
 
+async def register_fixture_certificate(
+    env: MessagingFixture, encoded_certificate: str, *, team_id: str
+) -> None:
+    """Register a team certificate a test minted at the stack's AWID, signed by
+    the team's controller key, so the server can admit it: the server refuses
+    a certificate the registry does not hold."""
+    certificate = json.loads(base64.b64decode(encoded_certificate))
+    team_name, team_domain = team_id.split(":", 1)
+    await application_registry_client(env.app.state).register_team_certificate(
+        team_domain,
+        team_name,
+        team_controller_signing_key=env.team_sk,
+        certificate_id=certificate["certificate_id"],
+        member_did_key=certificate["member_did_key"],
+        member_did_aw=certificate.get("member_did_aw"),
+        member_address=certificate.get("member_address"),
+        alias=certificate["alias"],
+        identity_scope=certificate["identity_scope"],
+        certificate=encoded_certificate,
+    )
+
+
+async def revoke_fixture_certificate(
+    env: MessagingFixture, encoded_certificate: str, *, team_id: str
+) -> None:
+    """Revoke a fixture certificate at the stack's AWID, as a member's
+    certificate is revoked before the same alias is issued another."""
+    certificate = json.loads(base64.b64decode(encoded_certificate))
+    team_name, team_domain = team_id.split(":", 1)
+    await application_registry_client(env.app.state).revoke_team_certificate(
+        team_domain,
+        team_name,
+        team_controller_signing_key=env.team_sk,
+        certificate_id=certificate["certificate_id"],
+    )
+
+
 async def admit_fixture_member(env: MessagingFixture, actor, *, team_id: str) -> None:
     """Admit an existing fixture member under its own certificate, carrying a
-    root-issued agent chain for its key; a fixture row holds no certificate."""
+    root-issued agent chain for its key; a fixture row holds no certificate.
+
+    The certificate is registered at the stack's AWID first, as every team
+    certificate the server admits must be."""
+    await register_fixture_certificate(env, actor.certificate, team_id=team_id)
     raw = json.dumps({"agent_type": "agent"}).encode()
     response = await env.client.post(
         "/v1/connect",

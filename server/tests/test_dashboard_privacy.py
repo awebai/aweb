@@ -42,6 +42,8 @@ from messaging_actor_support import (
     privacy_actor,
     root_namespace,
     register_creator_chain,
+    register_fixture_certificate,
+    revoke_fixture_certificate,
     register_messaging_actors,
 )
 from nacl.signing import SigningKey
@@ -674,6 +676,10 @@ async def test_agent_roster_masks_keys_bound_to_unverified_stable_identity(
             member_did_aw=registered.did_aw,
         )
     )
+    # bob's certificate is reissued for his global identity, as the registry
+    # requires: the original is revoked before the alias is issued again.
+    await revoke_fixture_certificate(env, bob.certificate, team_id=TEAM)
+    await register_fixture_certificate(env, certificate, team_id=TEAM)
     _, public = generate_x25519_keypair()
     assertion = build_encryption_key_assertion(
         signing_key=bob.sk,
