@@ -26,6 +26,10 @@ from datetime import datetime, timezone
 from typing import Any, NoReturn
 from uuid import UUID
 
+from fastapi import Request
+
+from aweb.team_auth_deps import recheck_request_standing
+
 import asyncpg.exceptions
 from awid.federation_errors import FederationAuthorityError
 from aweb.messaging.refusals import (
@@ -1582,11 +1586,15 @@ async def send_chat(
     target: ChatTarget,
     payload: CreateSessionRequest | SendMessageRequest,
     runtime: MessagingRuntime,
+    *,
+    request: Request | None,
 ) -> SentChat:
     """Store and deliver the signed or encrypted ``payload`` to a resolved target.
 
     A target that names recipients takes a ``CreateSessionRequest``; a target
-    that continues a session takes a ``SendMessageRequest``.
+    that continues a session takes a ``SendMessageRequest``. ``request``
+    carries an ordinary sender's standing receipt: a local send re-decides
+    standing inside its commit, after its locks.
     """
     observe_message_vocabulary(
         source=MessageInputSource.CHAT_SEND,
@@ -1599,7 +1607,12 @@ async def send_chat(
             db, auth=auth, target=target, payload=payload, runtime=runtime
         )
     return await _send_local_chat(
-        db, auth=auth, target=target, payload=payload, runtime=runtime
+        db,
+        request=request,
+        auth=auth,
+        target=target,
+        payload=payload,
+        runtime=runtime,
     )
 
 
@@ -1674,6 +1687,7 @@ async def _authorize_local_chat_commit(
 async def _send_local_chat(
     db,
     *,
+    request: Request | None,
     auth: MessagingAuth,
     target: ChatTarget,
     payload: CreateSessionRequest | SendMessageRequest,
@@ -1695,6 +1709,11 @@ async def _send_local_chat(
                     target=target,
                     payload=payload,
                     runtime=held_runtime,
+                )
+                await recheck_request_standing(
+                    request,
+                    tx,
+                    agent_id=UUID(auth.agent_id) if auth.agent_id else None,
                 )
     except (QueryError, asyncpg.exceptions.UniqueViolationError) as exc:
         if not is_unique_write_conflict(exc):
