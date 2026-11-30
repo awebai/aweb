@@ -343,10 +343,10 @@ func writeSharedLayout(t *testing.T, root string) {
 	if err := awconfig.SaveEncryptionKeyStateTo(filepath.Join(root, "encryption.yaml"), &awconfig.EncryptionKeyState{}); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"unaddressed-identity-create.json", "unaddressed-identity-create.json.lock", "signing.key", "teams.yaml", "id-chain.json"} {
+	for _, name := range []string{"unaddressed-identity-create.json", "unaddressed-identity-create.json.lock", "signing.key", "teams.yaml", "id-chain.json", "app-approvals.json"} {
 		writeFile(t, filepath.Join(root, name), "{}")
 	}
-	for _, dir := range []string{"requests", "invitations", "id-issuance", "team-certs", "encryption-keys"} {
+	for _, dir := range []string{"requests", "invitations", "id-issuance", "team-certs", "encryption-keys", "plugins", "grants"} {
 		writeFile(t, filepath.Join(root, dir, "entry.json"), "{}")
 	}
 }
