@@ -188,8 +188,9 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 		return messaging{}, err
 	}
 	var keys *standinghome.EncryptionKey
+	keyring := false
 	if use != keysUnused {
-		if keys, err = loadReadKeys(cmd, home); err != nil {
+		if keys, keyring, err = loadReadKeys(cmd, home, use == keysForReading); err != nil {
 			return messaging{}, err
 		}
 	}
@@ -203,7 +204,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 	if err != nil {
 		return messaging{}, err
 	}
-	configureE2EEForRead(c, home, keys)
+	configureE2EEForRead(c, home, keyring, keys)
 	m := messaging{Client: c, Keys: keys, Service: service, Home: home}
 	m.maybeRenewEncryptionKey(ctx, cmd.ErrOrStderr())
 	return m, nil
@@ -239,20 +240,31 @@ func validatePublishedEncryptionKey(assertion *awid.EncryptionKeyAssertion, did,
 	return nil
 }
 
-// loadReadKeys reads the home's active encryption key, or nil when the home
-// has no keyring at all, which reads without decryption with a warning, as
-// aw does. A keyring that is present but whose files are missing, linked or
-// wrong is refused (cli/go/cmd/aw/mail.go:621-650).
-func loadReadKeys(cmd *cobra.Command, home standinghome.Home) (*standinghome.EncryptionKey, error) {
+// loadReadKeys reads the home's active encryption key, and whether the home
+// has a keyring at all. With no keyring, nothing is decrypted; with a valid
+// keyring that names no active key, its retained keys still open stored mail
+// by the wrap's key ID. Either way a reading command warns, as aw does, and a
+// command that will set up the key does not. A keyring that is present but
+// whose files are missing, linked or wrong is refused
+// (cli/go/cmd/aw/mail.go:621-650).
+func loadReadKeys(cmd *cobra.Command, home standinghome.Home, warn bool) (active *standinghome.EncryptionKey, keyring bool, err error) {
 	if _, err := os.Lstat(filepath.Join(home.Root, standinghome.KeyringFile)); errors.Is(err, fs.ErrNotExist) {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: E2E decryption unavailable: %s has no encryption keys\n", home.Root)
-		return nil, nil
+		if warn {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: E2E decryption unavailable: %s has no encryption keys\n", home.Root)
+		}
+		return nil, false, nil
 	}
-	active, err := standinghome.LoadActiveEncryptionKey(home.Root)
+	key, err := standinghome.LoadActiveEncryptionKey(home.Root)
+	if errors.Is(err, standinghome.ErrNoActiveEncryptionKey) {
+		if warn {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: E2E decryption unavailable: %s has no active encryption key\n", home.Root)
+		}
+		return nil, true, nil
+	}
 	if err != nil {
-		return nil, fmt.Errorf("read the home's encryption keys: %w", err)
+		return nil, true, fmt.Errorf("read the home's encryption keys: %w", err)
 	}
-	return &active, nil
+	return &key, true, nil
 }
 
 // verifyReadKey checks the active key's assertion, its signature and its
@@ -276,10 +288,13 @@ func verifyReadKey(cmd *cobra.Command, active *standinghome.EncryptionKey, signi
 }
 
 // configureE2EEForRead is aw's read-side key setup (cli/go/cmd/aw/mail.go:578-660)
-// on the standing keyring, once verifyReadKey has passed: the active key opens
-// new mail, and an archived key is loaded by the wrap's exact key ID.
-func configureE2EEForRead(c *aweb.Client, home standinghome.Home, active *standinghome.EncryptionKey) {
-	if active == nil {
+// on the standing keyring, once verifyReadKey has passed. A home with a
+// keyring loads a retained key by the wrap's exact key ID, whether or not a
+// key is active, as aw installs its archive loader before it looks for the
+// active record (mail.go:631-640); the active key, when there is one, opens
+// new mail.
+func configureE2EEForRead(c *aweb.Client, home standinghome.Home, keyring bool, active *standinghome.EncryptionKey) {
+	if !keyring {
 		return
 	}
 	c.Client.SetE2EEArchivedKeyLoader(func(keyID string) (*ecdh.PrivateKey, error) {
@@ -289,5 +304,7 @@ func configureE2EEForRead(c *aweb.Client, home standinghome.Home, active *standi
 		}
 		return key.Private, nil
 	})
-	c.Client.SetE2EEKey(active.Assertion, active.Private)
+	if active != nil {
+		c.Client.SetE2EEKey(active.Assertion, active.Private)
+	}
 }
