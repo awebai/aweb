@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/awebai/aw/awconfig"
@@ -38,10 +40,12 @@ func newPinStoreCompareAndSetCmd() *cobra.Command {
 		Short: "Commit a pin-store snapshot if its precondition still holds",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// The standing client has no default store: aw's default is the
-			// frozen client's shared trust store, which it never writes.
 			if strings.TrimSpace(path) == "" {
-				return usage("--path is required: the pin store to commit to")
+				defaultPath, err := defaultKnownAgentsPath()
+				if err != nil {
+					return err
+				}
+				path = defaultPath
 			}
 			request, err := decodePinStoreCASRequest(cmd.InOrStdin())
 			if err != nil {
@@ -50,7 +54,7 @@ func newPinStoreCompareAndSetCmd() *cobra.Command {
 			return compareAndSetPinStore(path, []byte(request.ExpectedYAML), []byte(request.DesiredYAML))
 		},
 	}
-	cmd.Flags().StringVar(&path, "path", "", "Pin-store path")
+	cmd.Flags().StringVar(&path, "path", "", "Pin-store path (defaults to the standing client's trust store)")
 	return cmd
 }
 
@@ -106,6 +110,18 @@ func compareAndSetPinStore(path string, expectedYAML, desiredYAML []byte) error 
 		return fmt.Errorf("commit trust pin store: %w", err)
 	}
 	return nil
+}
+
+// defaultKnownAgentsPath is the standing client's own trust store: aw's
+// known_agents.yaml, at aweb's config location instead of ~/.config/aw
+// (docs/design/aweb-cli.md:130: the clean client has its own config and
+// trust pins).
+func defaultKnownAgentsPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "aweb-standing", "known_agents.yaml"), nil
 }
 
 // readAllBounded reads at most max bytes, refusing a longer input.

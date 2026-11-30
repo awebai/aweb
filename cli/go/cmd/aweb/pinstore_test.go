@@ -175,14 +175,21 @@ func TestPinStoreCompareAndSetCommandReadsSnapshotsFromStdin(t *testing.T) {
 	}
 }
 
-// Without --path there is no store to write: the standing client never
-// falls back to the frozen client's shared trust store.
-func TestPinStoreCompareAndSetRequiresAPath(t *testing.T) {
+// Without --path the command commits to the standing client's own trust
+// store, aw's known_agents.yaml at aweb's config location, never the frozen
+// client's store under ~/.config/aw.
+func TestPinStoreCompareAndSetDefaultsToTheStandingTrustStore(t *testing.T) {
 	w := newWakeWorld(t)
 	expected := string(pinStoreYAML(t, awid.NewPinStore()))
 	desired := string(pinStoreYAML(t, pinStoreWithAddress("did:key:zAlice", "acme.com/alice")))
 	input := `{"expected_yaml":` + quotedJSON(expected) + `,"desired_yaml":` + quotedJSON(desired) + `}`
-	wantRefused(t, w.run(input, "id", "pin-store", "compare-and-set"), "error")
+	if r := w.run(input, "id", "pin-store", "compare-and-set"); r.exit != 0 {
+		t.Fatalf("compare-and-set: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
+	}
+	got, err := awid.LoadPinStore(filepath.Join(w.home, ".config", "aweb-standing", "known_agents.yaml"))
+	if err != nil || got.Addresses["acme.com/alice"] != "did:key:zAlice" {
+		t.Fatalf("the standing trust store was not written (%v): %#v", err, got)
+	}
 	if _, err := os.Stat(filepath.Join(w.home, ".config", "aw")); !os.IsNotExist(err) {
 		t.Fatalf("the frozen client's config was touched: %v", err)
 	}
