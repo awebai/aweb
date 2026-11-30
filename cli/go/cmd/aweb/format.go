@@ -3,8 +3,10 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/awebai/aw/awid"
+	"github.com/awebai/aw/chat"
 	"github.com/awebai/aw/internal/termtext"
 )
 
@@ -108,5 +110,38 @@ func formatMailShowResponse(resp *awid.InboxResponse, notice string) string {
 		}
 		writeMailMessageID(&sb, msg.MessageID)
 	}
+	return sb.String()
+}
+
+// The chat history formatters are aw's (cli/go/cmd/aw/format.go:59-68, 744-758).
+
+func formatChatEventLine(m chat.Event) string {
+	tags := formatVerificationTag(m.VerificationStatus) + formatContactTag(m.IsContact)
+	from := preferredIdentityDisplayLabel(m.FromAgent, m.FromAddress, m.FromStableID, m.FromDID, "")
+	ts := ""
+	if m.Timestamp != "" {
+		if t, err := time.Parse(time.RFC3339, m.Timestamp); err == nil {
+			ts = t.Format("15:04:05")
+		}
+	}
+	if ts != "" {
+		return fmt.Sprintf("[%s] %s%s: %s\n", ts, termtext.Line(from), tags, messageText(m.Body, m.DecryptError))
+	}
+	return fmt.Sprintf("%s%s: %s\n", termtext.Line(from), tags, messageText(m.Body, m.DecryptError))
+}
+
+func formatChatHistory(v any) string {
+	result := v.(*chat.HistoryResult)
+	if len(result.Messages) == 0 {
+		return "No messages in conversation\n"
+	}
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("Conversation history (%d messages):\n\n", len(result.Messages)))
+
+	for _, m := range result.Messages {
+		sb.WriteString(formatChatEventLine(m))
+	}
+
 	return sb.String()
 }

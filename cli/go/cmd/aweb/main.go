@@ -72,6 +72,7 @@ func run() int {
 	root.AddCommand(newWakeCommand())
 	root.AddCommand(newWorkspaceCommand())
 	root.AddCommand(newMailCommand())
+	root.AddCommand(newChatCommand())
 	root.AddCommand(newEventsCommand())
 
 	if err := root.Execute(); err != nil {
