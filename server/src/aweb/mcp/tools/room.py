@@ -6,11 +6,13 @@ import json
 import logging
 from dataclasses import replace
 from datetime import datetime, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 
 from aweb.agent_wake import agent_wake_scope
+from aweb.config import require_member_standing
+from aweb.grant_streams import standing_stream_terminal_reason
 from aweb.id_chain_auth import authenticate_id_chain
 from aweb.member_team_key import current_membership
 from aweb.application_state import application_registry_client
@@ -57,11 +59,21 @@ async def _room_actor(db):
         or not current_member(projection)
     ):
         raise HTTPException(403, CURRENT_MEMBERSHIP_REQUIRED_DETAIL)
-    row = await current_membership(
-        application_registry_client(auth.request.app.state),
-        dict(projection),
-        request=auth.request,
-    )
+    if require_member_standing() and not auth.trusted_proxy:
+        # The certificate lane at the cutover: the exact opening certificate
+        # and its standing receipt, against the local bound row and the
+        # applied feed; no registry membership read.
+        if await standing_stream_terminal_reason(
+            auth.request, db.get_manager("aweb"), agent_id=UUID(auth.agent_id)
+        ):
+            raise HTTPException(403, CURRENT_MEMBERSHIP_REQUIRED_DETAIL)
+        row = dict(projection)
+    else:
+        row = await current_membership(
+            application_registry_client(auth.request.app.state),
+            dict(projection),
+            request=auth.request,
+        )
     if not row or row["team_id"] != auth.team_id:
         raise HTTPException(403, CURRENT_MEMBERSHIP_REQUIRED_DETAIL)
     if auth.trusted_proxy:

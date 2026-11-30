@@ -637,3 +637,99 @@ async def test_a_room_post_that_waited_with_standing_unchanged_commits(
     )
     assert response.status_code == 200, response.text
     assert stored == 1
+
+
+async def _mcp_room_post(env, actor, statement, signed_post):
+    import json as jsonlib
+
+    body = jsonlib.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "room_post", "arguments": {"signed_post": signed_post}},
+        }
+    ).encode()
+    response = await env.client.post(
+        "/mcp/",
+        content=body,
+        headers={
+            **_actor_v2_headers(
+                env, actor, method="POST", path="/mcp/", body=body, standing=[statement]
+            ),
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        },
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def _wait_until_blocked_on_a_lock(env):
+    import asyncio
+
+    for _ in range(200):
+        waiting = await env.db.fetch_val(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+            "AND datname = current_database()"
+        )
+        if waiting:
+            return
+        await asyncio.sleep(0.025)
+    raise AssertionError("the writer never waited on the held lock")
+
+
+@pytest.mark.asyncio
+async def test_the_certificate_mcp_room_tool_uses_local_membership_then_refuses_on_a_held_deny(
+    registered_privacy_app, monkeypatch
+):
+    import asyncio
+    import json as jsonlib
+
+    import aweb.mcp.tools.room as mcp_room
+    from aweb.application_state import application_registry_client
+    from mcp_runtime_fixtures import mounted_mcp
+    from test_team_room import metadata, post_payload
+
+    env = registered_privacy_app
+    room = await metadata(env)
+    registry, follower, handle, statement = await _standing_setup(env, monkeypatch)
+    actor = env.actors["alice"]
+
+    async def no_registry_membership(*args, **kwargs):
+        raise AssertionError("the certificate MCP lane read registry membership")
+
+    monkeypatch.setattr(mcp_room, "current_membership", no_registry_membership)
+    async with mounted_mcp(
+        env.app,
+        db_infra=env.infra,
+        redis=env.redis,
+        registry_client=application_registry_client(env.app.state),
+    ):
+        first = await _mcp_room_post(
+            env,
+            actor,
+            statement,
+            post_payload(env, room, actor="alice", text="mcp one"),
+        )
+        assert not first["result"].get("isError"), first
+
+        held = post_payload(env, room, actor="alice", text="mcp held")
+        message_id = jsonlib.loads(held["signed_payload"])["message_id"]
+        async with env.db.transaction() as holder:
+            await holder.fetch_one(
+                "SELECT 1 FROM {{tables.team_rooms}} WHERE room_id=$1 FOR UPDATE",
+                room["room_id"],
+            )
+            waiting = asyncio.create_task(_mcp_room_post(env, actor, statement, held))
+            await _wait_until_blocked_on_a_lock(env)
+            registry.invalidate(handle)
+            moment = _now().replace(microsecond=0)
+            follower.view.apply(registry.range(0, observed=moment), now=_now())
+        refused = await waiting
+        assert refused["result"].get("isError"), refused
+        stored = await env.db.fetch_val(
+            "SELECT count(*) FROM {{tables.room_messages}} WHERE message_id=$1",
+            message_id,
+        )
+        assert stored == 0
