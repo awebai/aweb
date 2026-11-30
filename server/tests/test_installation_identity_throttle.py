@@ -104,7 +104,6 @@ class Registry(LegacyTeamFacts, RegistryClient):
 
 @pytest_asyncio.fixture
 async def world(monkeypatch):
-    monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", "true")
     member, team = SigningKey.generate(), SigningKey.generate()
     value = SimpleNamespace(
         member=member,

@@ -987,7 +987,6 @@ async def test_mounted_certificate_retains_routing_after_its_verified_address_is
     assert mismatched_claim.status_code == 403, mismatched_claim.text
     assert mismatched_claim.json()["detail"] == "identity_binding_mismatch"
 
-    monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", "true")
     unregistered = await env.client.get(
         "/_test/mounted-certificate",
         headers=headers(certificate_for(str(uuid.uuid4()))),

@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import Request
 
 from aweb.application_state import application_registry_client
-from aweb.certificate_registration import RegistrationDecision, RegistrationMode
+from aweb.certificate_registration import RegistrationDecision
 from aweb.grant_expiry import GrantLifetimeState, grant_lifetime_state
 from aweb.member_team_key import (
     GRANT_ISSUER_RECOVERY_DETAIL,
@@ -88,22 +88,19 @@ async def grant_validity(
     row: Mapping[str, Any],
     now: datetime,
     registry_client,
-    registration_mode: RegistrationMode | None = None,
     request: Request | None = None,
 ) -> GrantValidityObservation:
     """Decide grant eligibility once for every native transport and read.
 
     Session grants (docs/identity.md:773-811) requires the same subject, issuer and lifetime
     rule everywhere. SDK readers own freshness. Invalid authority scope is
-    distinct from unavailable evidence. The standing owner selects the
-    configured registration policy unless a caller requests an explicit
-    observation. Issuer revocation is checked in either case.
+    distinct from unavailable evidence. The issuer must be registered and
+    unrevoked.
     """
     (validity,) = await grant_validities(
         rows=[row],
         now=now,
         registry_client=registry_client,
-        registration_mode=registration_mode,
         request=request,
     )
     return validity
@@ -114,7 +111,6 @@ async def grant_validities(
     rows: Sequence[Mapping[str, Any]],
     now: datetime,
     registry_client,
-    registration_mode: RegistrationMode | None = None,
     request: Request | None = None,
     reuse_admitted: bool = False,
 ) -> list[GrantValidityObservation]:
@@ -131,7 +127,7 @@ async def grant_validities(
         team = row["team_id"]
         key = (team, issuer)
         candidates.append((state, key))
-        if request is not None and reuse_admitted and registration_mode is None:
+        if request is not None and reuse_admitted:
             admitted = admitted_certificate_standing(
                 request,
                 registry_client,
@@ -151,7 +147,6 @@ async def grant_validities(
             team,
             issuer_ids,
             request=request,
-            mode=registration_mode,
         )
         standings.update(
             {(team, issuer): standing for issuer, standing in batch.items()}

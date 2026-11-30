@@ -76,8 +76,7 @@ def parse_and_verify_certificate(
             for before using it.
         revoked_certificate_ids: The team's revoked certificates, from the registry.
         registered_certificate_ids: The team's registered certificates, from
-            the registry; None only while require_registered_certificates()
-            is off.
+            the registry.
 
     Returns:
         Dict with team_id, alias, did_key, identity_scope, certificate_id,

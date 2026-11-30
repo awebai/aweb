@@ -377,7 +377,6 @@ async def test_real_private_team_verification_revocation_and_recovery(
 
     team = private_team.team
     team_key, team_did, server_did = team.key, team.did, private_team.server_did
-    monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", "true")
     member_key, member_public = generate_keypair()
     member_did = did_from_public_key(member_public)
     server_cert = private_team.server_cert
