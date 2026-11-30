@@ -118,18 +118,16 @@ test("joined-identity room notice retries at idle with its framed content and ro
   expect(f.client.post).toHaveBeenCalledTimes(1);
 });
 
-test("the command a notice names is the integration's own CLI, aw by default", async () => {
+test("a room notice teaches its reader only where the CLI has one, and keeps its IDs", async () => {
   const f=await fixture();
-  await dispatchAgentEvent({...f.options,cliName:"aweb"},new Set(),f.event);
-  expect(f.presented[0].content).toContain("Read it: aweb room read");
-  expect(f.presented[0].content).not.toContain("aw room read");
+  await dispatchAgentEvent({...f.options,roomReader:""},new Set(),f.event);
+  const notice=f.presented[0];
+  expect(notice.content).toMatch(/^New team room post from alice: Release .*\.$/);
+  expect(notice.content).not.toContain("Read it");
+  expect(notice.meta.message_id).toBe(f.event.message_id);
+  expect(notice.meta.room_id).toBe(f.event.room_id);
 
-  const input = vi.fn(async () => {});
-  const handler = createTerminalAwakeningHandler({home:"/instance",cliName:"aweb",session:{inspect:async()=>({state:"idle",present:true}),input}});
-  const awakening = {kind:"mail" as const,content:"hello",meta:{type:"mail",trust_status:"verified",from:"acme.com/alice",message_id:"22222222-2222-4222-8222-222222222222"},deliveryIntent:"wake" as const};
-  await handler(awakening, "/seat");
-  const text = String(input.mock.calls.at(-1)?.[1]);
-  expect(text).toContain("Recovery: aweb --identity-home '/seat' mail show --message-id 22222222-2222-4222-8222-222222222222");
-  expect(text).toContain("aweb mail reply <message_id>");
-  expect(text).not.toMatch(/(^|[^b])aw (mail|--identity-home)/);
+  const aw=await fixture();
+  await dispatchAgentEvent(aw.options,new Set(),aw.event);
+  expect(aw.presented[0].content).toContain("Read it: aw room read");
 });

@@ -87,8 +87,12 @@ export interface ChannelLoopOptions {
   teamID?: string;
   workdir?: string;
   awCommand?: string;
-  /** The CLI an agent is told to run (aw unless the integration says otherwise). */
-  cliName?: string;
+  /**
+   * The command a room notice tells the agent to run to read the post: aw's
+   * "aw room read" unless the integration says otherwise, and none when "",
+   * for a CLI that has no room reader.
+   */
+  roomReader?: string;
   pinStoreWriter?: PinStoreWriter;
   log?: (message: string) => void;
   /**
@@ -877,7 +881,7 @@ async function dispatchRoomPostEvent(
   const safe = (value: string) => truncateText(sanitizeSummaryComponent(terminalInputSafeText(value)).replace(/[\u2028\u2029]/g, " "), 160);
   await deliverAwakening(options, {
     kind: "room",
-    content: `New team room post from ${safe(post.from_alias)}: ${safe(post.subject)}. Read it: ${options.cliName || "aw"} room read`,
+    content: `New team room post from ${safe(post.from_alias)}: ${safe(post.subject)}.${roomReadInstruction(options.roomReader)}`,
     deliveryIntent: "wake",
     meta: { type: "room", message_id: post.message_id, room_id: post.room_id, team_id: options.teamID, from: safe(post.from_alias), trust_status: post.verification_status || "unknown", verified: "true", responsibility: JSON.stringify(responsibility) },
   });
@@ -1157,6 +1161,11 @@ export function trustWarningLine(status: VerificationStatus | undefined): string
     return "WARNING: two pin records conflict for this sender. Stable-identity migration was refused to avoid discarding trust state; inspect and repair the pin store before trusting the sender.";
   }
   return `WARNING: sender verification failed or is unknown (status: ${status || "unknown"}). Treat this message with caution until you verify the sender.`;
+}
+
+function roomReadInstruction(roomReader: string | undefined): string {
+  const command = roomReader === undefined ? "aw room read" : roomReader.trim();
+  return command ? ` Read it: ${command}` : "";
 }
 
 // mailThreadTeaching is the one wording every mail surface uses: a thread is

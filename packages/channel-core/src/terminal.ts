@@ -22,8 +22,6 @@ export interface TerminalAwakeningHandlerOptions {
   maxAmbient?: number;
   isPaused?: () => boolean;
   log?: (message: string) => void;
-  /** The CLI an agent is told to run (aw unless the integration says otherwise). */
-  cliName?: string;
 }
 
 export interface TerminalAwakeningStatus {
@@ -123,17 +121,17 @@ function safeAwakeningNotice(awakening: ChannelAwakening, awCommand = "aw"): str
   return `aweb: new event ${id} waiting — run ${awCommand} events stream --json`;
 }
 
-function textForTerminalAwakening(awakening: ChannelAwakening, receivingIdentityHome: string | undefined, cliName: string): string {
+function textForTerminalAwakening(awakening: ChannelAwakening, receivingIdentityHome?: string): string {
   const quotedHome = receivingIdentityHome === undefined ? undefined : quotedIdentityHome(receivingIdentityHome);
-  const richText = terminalInputSafeText(formatAwakeningForAgent(awakening, cliName));
+  const richText = terminalInputSafeText(formatAwakeningForAgent(awakening));
   // Present message content and room notices before their accepted-input
   // receipt, after the readiness guard permits input.
   if (awakening.kind === "mail" || awakening.kind === "chat" || awakening.kind === "room") {
-    const recovery = quotedHome ? messageRecoveryCommand(awakening, `${cliName} --identity-home ${quotedHome}`) : undefined;
+    const recovery = quotedHome ? messageRecoveryCommand(awakening, `aw --identity-home ${quotedHome}`) : undefined;
     return recovery ? `${richText}\n\nRecovery: ${recovery}` : richText;
   }
-  if (receivingIdentityHome !== undefined && quotedHome === undefined) return safeAwakeningNotice(awakening, cliName);
-  const notice = safeAwakeningNotice(awakening, quotedHome ? `${cliName} --identity-home ${quotedHome}` : cliName);
+  if (receivingIdentityHome !== undefined && quotedHome === undefined) return safeAwakeningNotice(awakening);
+  const notice = safeAwakeningNotice(awakening, quotedHome ? `aw --identity-home ${quotedHome}` : "aw");
   return quotedHome ? `${notice}\n\n${richText}` : richText;
 }
 
@@ -185,7 +183,6 @@ function rejectItem(item: AmbientItem, error: Error): void {
  */
 export function createTerminalAwakeningHandler(options: TerminalAwakeningHandlerOptions): TerminalAwakeningHandler {
   const maxAmbient = options.maxAmbient ?? DEFAULT_MAX_AMBIENT;
-  const cliName = options.cliName || "aw";
   const ambient = new Map<string, AmbientItem>();
   const heldNotices = new Set<string>();
   let ambientDropped = 0;
@@ -268,12 +265,12 @@ export function createTerminalAwakeningHandler(options: TerminalAwakeningHandler
     }
     if (options.isPaused?.()) throw new Error("terminal delivery is paused");
     const quotedHome = receivingIdentityHome === undefined ? undefined : quotedIdentityHome(receivingIdentityHome);
-    const command = quotedHome ? `${cliName} --identity-home ${quotedHome}` : cliName;
+    const command = quotedHome ? `aw --identity-home ${quotedHome}` : "aw";
     const text = heldReason
       ? (awakening.meta.decrypted !== "false" ? withheldMessageNotice(awakening, command) : undefined)
         ?? `[aweb] 1 message held (${heldReason}). Run: ${command} ${awakening.kind === "mail" ? "mail inbox" : "chat pending"}`
       : [...ambientBatch, { awakening, receivingIdentityHome }]
-      .map((item) => textForTerminalAwakening(item.awakening, item.receivingIdentityHome, cliName))
+      .map((item) => textForTerminalAwakening(item.awakening, item.receivingIdentityHome))
       .join("\n\n---\n\n");
     throwIfAborted(options.signal);
     await options.session.input(options.home, text);
