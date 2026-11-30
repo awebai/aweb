@@ -418,6 +418,30 @@ func homeInstallStatus(home string, cert *awid.TeamCertificate, replacement cert
 	return certificateAlreadyInstalled, target, nil
 }
 
+// sameDestination reports whether a and b name one file: the same path, or,
+// when both exist, the same file as the filesystem identifies it (os.SameFile
+// on the entries themselves, links not followed), so two spellings of one
+// file on a case-insensitive volume, or two hard links, are one destination.
+// A path with no file there cannot be another existing file.
+func sameDestination(a, b string) (bool, error) {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true, nil
+	}
+	infoA, err := os.Lstat(a)
+	if os.IsNotExist(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	infoB, err := os.Lstat(b)
+	if os.IsNotExist(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	return os.SameFile(infoA, infoB), nil
+}
+
 // certificateTarget is where home keeps one team's certificate: recorded is
 // the cert_path as teams.yaml spells it, kept on a rerun, and stored the file
 // it names.
@@ -430,8 +454,8 @@ type certificateTarget struct {
 // it (helpers.go:712-733), or for a team with no recorded membership the
 // path install chooses. The file must be one certificate under team-certs/,
 // the layout's place for team certificates (docs/design/aweb-cli.md §3.1),
-// and no other membership's: a recorded pointer never sends an install onto
-// another record of the home.
+// and no other membership's file, as the filesystem identifies files: a
+// recorded pointer never sends an install onto another record of the home.
 func certificateTargetFor(home, team string) (certificateTarget, error) {
 	state, err := awconfig.LoadTeamStateFromIdentityHome(home)
 	if err != nil && !os.IsNotExist(err) {
@@ -456,7 +480,15 @@ func certificateTargetFor(home, team string) (certificateTarget, error) {
 			if membership.TeamID == team {
 				continue
 			}
-			if theirs, err := awconfig.IdentityHomeStoredPath(identityHome, membership.CertPath); err == nil && theirs == stored {
+			theirs, err := awconfig.IdentityHomeStoredPath(identityHome, membership.CertPath)
+			if err != nil {
+				continue
+			}
+			same, err := sameDestination(theirs, stored)
+			if err != nil {
+				return certificateTarget{}, refuse("certificate_conflict", "%s holds team certificates that cannot be read: %v", home, err)
+			}
+			if same {
 				return certificateTarget{}, refuse("certificate_conflict", "%s records the certificate path for %s that its membership in %s uses", home, team, membership.TeamID)
 			}
 		}
@@ -486,7 +518,11 @@ func localHomeOfOtherTeam(home, team string, target certificateTarget) error {
 	}
 	for _, entry := range entries {
 		path := filepath.Join(dir, entry.Name())
-		if path == target.stored {
+		own, err := sameDestination(path, target.stored)
+		if err != nil {
+			return refuse("certificate_conflict", "%s holds team certificates that cannot be read: %v", home, err)
+		}
+		if own {
 			continue
 		}
 		// The atomic writer's staging file, left by an interrupted install,

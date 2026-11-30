@@ -634,3 +634,142 @@ func TestIDTeamInstallCertConflictNamesNoForeignFlag(t *testing.T) {
 		}
 	}
 }
+
+// Where a certificate is kept is decided by the filesystem's identity of the
+// file, not by how teams.yaml spells its path: two names for one file (here
+// hard links, which every filesystem has; a case-insensitive volume gives
+// the same with case) are one destination.
+func TestIDTeamInstallCertComparesDestinationsAsFiles(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newTeamWorld(t, ctx)
+	pin, err := awid.CanonicalRegistryServerOrigin(world.stack.RegistryURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := awid.BuildTeamID(world.domain, "other")
+	certs := filepath.FromSlash("team-certs")
+	globalSeat := func(t *testing.T, alias string) (string, *awid.TeamCertificate, string) {
+		key := newKey(t)
+		didAW := awid.ComputeStableID(key.Public().(ed25519.PublicKey))
+		cert, err := awid.SignTeamCertificate(world.teamKey, awid.TeamCertificateFields{
+			Team: world.teamID, MemberDIDKey: didOf(key), MemberDIDAW: didAW, Alias: alias, IdentityScope: awid.IdentityModeGlobal,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := world.registry.RegisterCertificate(ctx, world.stack.RegistryURL, world.domain, world.team, cert, world.teamKey); err != nil {
+			t.Fatal(err)
+		}
+		home := pinnedSeat(t, world.stack.RegistryURL, key)
+		writeIdentity(t, home, awconfig.WorktreeIdentity{DID: didOf(key), StableID: didAW, RegistryURL: world.stack.RegistryURL})
+		if err := os.MkdirAll(filepath.Join(home, certs), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, lock := range []string{"credential-update.lock", "credential-reader.lock"} {
+			if err := os.WriteFile(filepath.Join(home, lock), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		file := filepath.Join(canonicalDir(t), alias+".pem")
+		if err := awid.SaveTeamCertificate(file, cert); err != nil {
+			t.Fatal(err)
+		}
+		return home, cert, file
+	}
+	record := func(t *testing.T, home string, memberships ...awconfig.TeamMembership) {
+		if err := awconfig.SaveTeamStateToIdentityHome(home, &awconfig.TeamState{ActiveTeam: memberships[0].TeamID, Memberships: memberships}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("a local rerun at a second name for its own file", func(t *testing.T) {
+		key := newKey(t)
+		cert := world.admit(t, ctx, "linked", key)
+		home := pinnedSeat(t, world.stack.RegistryURL, key)
+		if err := os.MkdirAll(filepath.Join(home, certs), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, lock := range []string{"credential-update.lock", "credential-reader.lock"} {
+			if err := os.WriteFile(filepath.Join(home, lock), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		file := filepath.Join(canonicalDir(t), "linked.pem")
+		if err := awid.SaveTeamCertificate(file, cert); err != nil {
+			t.Fatal(err)
+		}
+		own := awconfig.TeamCertificateRelativePath(world.teamID)
+		if err := awid.SaveTeamCertificate(filepath.Join(home, filepath.FromSlash(own)), cert); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(filepath.Join(home, filepath.FromSlash(own)), filepath.Join(home, certs, "alias.pem")); err != nil {
+			t.Fatal(err)
+		}
+		record(t, home, awconfig.TeamMembership{TeamID: world.teamID, Alias: "linked", CertPath: "team-certs/alias.pem", RegistryURL: pin})
+		before := homeFiles(t, home)
+		out, err := executeTeamInstallCert(ctx, resolvedHome(t, home), file, world.stack.TXTResolver())
+		if err != nil || out.Status != "already_installed" {
+			t.Fatalf("rerun at a second name: %+v, %v", out, err)
+		}
+		wantUnchanged(t, home, before)
+	})
+	t.Run("a destination another membership uses, under another name", func(t *testing.T) {
+		home, cert, _ := globalSeat(t, "shared")
+		theirs := awconfig.TeamCertificateRelativePath(other)
+		if err := os.WriteFile(filepath.Join(home, filepath.FromSlash(theirs)), []byte("not a certificate"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(filepath.Join(home, filepath.FromSlash(theirs)), filepath.Join(home, certs, "mine.pem")); err != nil {
+			t.Fatal(err)
+		}
+		record(t, home,
+			awconfig.TeamMembership{TeamID: world.teamID, Alias: "shared", CertPath: "team-certs/mine.pem", RegistryURL: pin},
+			awconfig.TeamMembership{TeamID: other, Alias: "shared", CertPath: theirs, RegistryURL: pin})
+		before := homeFiles(t, home)
+		_, err := executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, cert.CertificateID, true, world.stack.TXTResolver())
+		if refusalCode(err) != "certificate_conflict" {
+			t.Fatalf("fetch --force onto another membership's file: %v (code %q), want certificate_conflict", err, refusalCode(err))
+		}
+		wantUnchanged(t, home, before)
+	})
+	t.Run("another membership's file in another case, where the volume ignores case", func(t *testing.T) {
+		home, cert, _ := globalSeat(t, "cased")
+		theirs := awconfig.TeamCertificateRelativePath(other)
+		if err := os.WriteFile(filepath.Join(home, filepath.FromSlash(theirs)), []byte("not a certificate"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		upper := "team-certs/" + strings.ToUpper(filepath.Base(theirs))
+		if _, err := os.Lstat(filepath.Join(home, filepath.FromSlash(upper))); err != nil {
+			t.Skip("this volume distinguishes case; the hard-link case covers the same check")
+		}
+		record(t, home,
+			awconfig.TeamMembership{TeamID: world.teamID, Alias: "cased", CertPath: upper, RegistryURL: pin},
+			awconfig.TeamMembership{TeamID: other, Alias: "cased", CertPath: theirs, RegistryURL: pin})
+		before := homeFiles(t, home)
+		_, err := executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, cert.CertificateID, true, world.stack.TXTResolver())
+		if refusalCode(err) != "certificate_conflict" {
+			t.Fatalf("fetch --force onto another membership's file in another case: %v (code %q), want certificate_conflict", err, refusalCode(err))
+		}
+		wantUnchanged(t, home, before)
+	})
+	t.Run("distinct files for two memberships", func(t *testing.T) {
+		home, cert, file := globalSeat(t, "distinct")
+		otherCert, err := awid.SignTeamCertificate(newKey(t), awid.TeamCertificateFields{Team: other, MemberDIDKey: cert.MemberDIDKey, MemberDIDAW: cert.MemberDIDAW, Alias: "distinct", IdentityScope: awid.IdentityModeGlobal})
+		if err != nil {
+			t.Fatal(err)
+		}
+		theirs, err := awconfig.SaveTeamCertificateForTeamToIdentityHome(home, other, otherCert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record(t, home, awconfig.TeamMembership{TeamID: other, Alias: "distinct", CertPath: theirs, RegistryURL: pin})
+		out, err := executeTeamInstallCert(ctx, resolvedHome(t, home), file, world.stack.TXTResolver())
+		if err != nil || out.Status != "installed" {
+			t.Fatalf("install beside another membership's distinct file: %+v, %v", out, err)
+		}
+		if kept, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(home, other); err != nil || kept.CertificateID != otherCert.CertificateID {
+			t.Fatalf("the other membership's certificate after the install: %+v, %v", kept, err)
+		}
+	})
+}
