@@ -125,9 +125,12 @@ async def main() -> None:
             os.environ["AW_COMMAND_CONTROLLER"],
         )
         # Real DNS packets pass through the production domain verifier.
-        zone = DnsServer(
-            {("_awid." + domain, "TXT"): [f'"awid=v1; controller={controller};"']}
-        )
+        # AW_COMMAND_DNS_REGISTRY, when set, is published as the record's
+        # explicit registry field; otherwise the record names none.
+        record = f"awid=v1; controller={controller};"
+        if dns_registry := os.environ.get("AW_COMMAND_DNS_REGISTRY"):
+            record += f" registry={dns_registry};"
+        zone = DnsServer({("_awid." + domain, "TXT"): [f'"{record}"']})
         await zone.start()
         resources.callback(zone.close)
         resolver = dns.asyncresolver.Resolver(configure=False)
@@ -183,6 +186,9 @@ async def main() -> None:
                 {
                     "registry_url": registry_url,
                     "server_url": server_url,
+                    # The authoritative zone, for clients that resolve the
+                    # domain's _awid record themselves.
+                    "dns_port": zone.port,
                     # The longest a revocation may take to reach this server:
                     # one fresh window of the cached revocation list plus its
                     # stale-while-revalidate window.
