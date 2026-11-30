@@ -102,13 +102,17 @@ HOSTED_ENDPOINT_BASELINE = {
     # (aweb-advk): naapp/secrets/e2e/provision_hosted.py named the bare teams
     # collection path, which the served-route prefix match read as OSS for every
     # path below it. aw's hosted creation reads the current team
-    # (hosted_creation.go); it leaves with aw's hosted paths under E1 (aweb-adzb).
+    # (hosted_creation.go). aw is frozen, so these stay.
     "/api/v1/teams/current",
     "/api/v1/teams/shared",
     "/api/v1/teams/t1/admission-invite",
     # Folio's document route, served by the Folio app in awebai/naapp (open
     # source, outside this repository), in an app-manifest interpretation vector.
     "/api/v1/documents",
+    # The frozen aw's tests mock the frozen service's instructions route. The
+    # one-organisation server no longer serves it (aweb-adzb.8); aw is frozen
+    # and talks only to the frozen service, so this is not new hosted coupling.
+    "/api/v1/instructions/active",
 }
 
 # --- baseline: hosted account-model schemas ----------------------------------

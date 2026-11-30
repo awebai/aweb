@@ -73,9 +73,6 @@ row; an audit insert failure cannot count as a successful audited operation.
 | POST /v1/roles/{id}/activate | roles.activate | roles:&lt;version_uuid&gt; |
 | POST /v1/roles/reset | roles.reset | roles:&lt;team_id&gt; |
 | POST /v1/roles/deactivate | roles.deactivate | roles:&lt;team_id&gt; |
-| POST /v1/instructions | instructions.create | instructions:&lt;team_id&gt; |
-| POST /v1/instructions/{id}/activate | instructions.activate | instructions:&lt;version_uuid&gt; |
-| POST /v1/instructions/reset | instructions.reset | instructions:&lt;team_id&gt; |
 | DELETE /v1/repos/{id} | repos.delete | repo:&lt;repo_uuid&gt; |
 | POST /v1/reservations/revoke | reservations.revoke | reservations:&lt;team_id&gt; |
 | POST /v1/apps/install | apps.install | app:&lt;app_id&gt; |

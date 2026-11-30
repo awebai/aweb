@@ -155,7 +155,6 @@
     "server/tests/test_tasks_http.py": 11,
     "server/tests/test_tasks_resolution_diagnostics.py": 2,
     "server/tests/test_team_auth_deps.py": 3,
-    "server/tests/test_team_documents_http.py": 1,
     "server/tests/test_team_grant_source.py": 4,
     "server/tests/test_team_key_pinning.py": 4,
     "server/tests/test_team_room.py": 12,
