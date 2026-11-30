@@ -19,7 +19,7 @@ from aweb.deps import get_db
 from aweb.team_admission import admit_team
 from aweb.team_registry import resolve_team_key
 
-router = APIRouter(prefix="/api/v1", tags=["service-registration"])
+router = APIRouter(prefix="/v1", tags=["service-registration"])
 
 
 class TeamServiceRegisterRequest(BaseModel):
@@ -57,10 +57,13 @@ def _safe_package_version(package_name: str) -> str:
         return ""
 
 
-def _public_service_url() -> str:
+def _public_service_url(request: Request) -> str:
+    """The origin this service is reached at: AWEB_DISCOVERY_ORIGIN when set,
+    else the app's public origin, which the standalone server reads from its
+    settings and an embedding host passes when it mounts the app."""
     if discovery_origin := (os.getenv("AWEB_DISCOVERY_ORIGIN") or "").strip():
         return canonical_server_origin(discovery_origin).rstrip("/")
-    return get_settings().public_origin.rstrip("/")
+    return str(request.app.state.public_origin).rstrip("/")
 
 
 def _team_service_register_signature_payload(body: TeamServiceRegisterRequest) -> bytes:
@@ -78,43 +81,47 @@ def _team_service_register_signature_payload(body: TeamServiceRegisterRequest) -
 def _team_service_register_next_steps(
     *,
     canonical_team_id: str,
-    service_url: str,
+    service_base: str,
 ) -> list[TeamServiceRegisterNextStep]:
+    """The step a registered team's members take next: connect with aweb at
+    the service's exact base, mount included."""
     return [
         TeamServiceRegisterNextStep(
-            label="Initialize each agent workspace",
-            command=f"aw workspace connect --service {service_url} --team {canonical_team_id}",
+            label="Connect each member's home",
+            command=f"aweb workspace connect --service {service_base} --team {canonical_team_id}",
             description=(
-                "Run from every agent worktree that already has this team's signing key "
-                "and team certificate installed."
+                "Run with each member's identity home, which already holds this "
+                "team's certificate."
             ),
             required=True,
-        ),
-        TeamServiceRegisterNextStep(
-            label="Claim the service account",
-            command="aw claim-human --email you@example.com",
-            description=(
-                "Optional: attach a human email/login for billing and dashboard ownership. "
-                "This uses the service's human-claim flow, not AWID team-controller authority."
-            ),
-            required=False,
         ),
     ]
 
 
+def _service_base(request: Request, service_url: str) -> str:
+    """The exact base this app's API answers at: the service origin plus the
+    path the app is mounted at, /api under an embedding and empty at the
+    standalone server's root."""
+    return service_url + request.scope.get("root_path", "").rstrip("/")
+
+
 @router.get("/discovery")
-async def discovery() -> dict[str, object]:
+async def discovery(request: Request) -> dict[str, object]:
     """Public service discovery for CLI onboarding and team registration."""
-    settings = get_settings()
-    service_url = _public_service_url()
+    service_url = _public_service_url(request)
+    # The settings are read only when no public registry is configured: an
+    # embedding host's process has no database settings to load.
     registry_url = (
-        os.getenv("AWID_PUBLIC_REGISTRY_URL") or settings.awid_registry_url
+        os.getenv("AWID_PUBLIC_REGISTRY_URL") or get_settings().awid_registry_url
     ).strip()
     return {
         "onboarding_url": service_url,
         "aweb_url": service_url,
         "registry_url": registry_url,
-        "team_registration_url": f"{service_url}/api/v1/teams/service-register",
+        # Registration answers beside this route, under whatever path the
+        # app is mounted at: /api/v1/... on an embedding's /api mount,
+        # /v1/... at the standalone server's root.
+        "team_registration_url": f"{_service_base(request, service_url)}/v1/teams/service-register",
         "version": _safe_package_version("aweb"),
         "features": ["teams", "service-register"],
     }
@@ -179,7 +186,7 @@ async def register_team_with_service(
         ) from exc
 
     service_url = body.service_url.strip().rstrip("/")
-    expected_service_url = _public_service_url()
+    expected_service_url = _public_service_url(request)
     if service_url != expected_service_url:
         raise HTTPException(
             status_code=422,
@@ -246,7 +253,7 @@ async def register_team_with_service(
         dashboard_url=None,
         next_steps=_team_service_register_next_steps(
             canonical_team_id=canonical_team_id,
-            service_url=expected_service_url,
+            service_base=_service_base(request, expected_service_url),
         ),
         audit_id=None,
     )
