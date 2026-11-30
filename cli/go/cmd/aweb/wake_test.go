@@ -14,6 +14,7 @@ import (
 
 	"github.com/awebai/aw/internal/standinghome"
 	"github.com/awebai/aw/internal/standingwake"
+	"github.com/awebai/aw/internal/wake"
 )
 
 // The standing wake commands, run through the production binary
@@ -180,29 +181,6 @@ func (w *wakeWorld) wantRegistered(home string) {
 	w.wantFrozenUntouched()
 }
 
-func TestWakeRegisterTheExternalSessionPrimaryInTheStandingStore(t *testing.T) {
-	w := newWakeWorld(t)
-	id := w.standingHome("seat")
-	// The verified external-session primary with no team claim: aw's legacy
-	// form, whose receive binding gets controls.
-	r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", id, "--delivery", "session")
-	if r.exit != 0 || r.stdout != "" {
-		t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
-	}
-	w.wantRegistered(w.instance)
-}
-
-func TestWakeRegisterDocumentFormWithoutATeamClaim(t *testing.T) {
-	w := newWakeWorld(t)
-	id := w.standingHome("seat")
-	doc := `{"home":"` + w.instance + `","delivery":"session","identity_home":"` + id + `"}`
-	r := w.run(doc, "wake", "register", "--registration-json", "-")
-	if r.exit != 0 {
-		t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
-	}
-	w.wantRegistered(w.instance)
-}
-
 func TestWakeRegisterRefusesAFrozenIdentityHomeInEveryField(t *testing.T) {
 	for _, field := range []string{"--identity-home", "--primary-identity-home", "identity_home", "primary_identity_home", "receive_identities", "--receive-identity-json"} {
 		t.Run(field, func(t *testing.T) {
@@ -237,7 +215,7 @@ func TestWakeRegisterResolvesTheUnmodifiedFieldValue(t *testing.T) {
 	// aw trims the value; the standing resolver sees it as given, so the
 	// trailing space names another, non-standing path.
 	r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", id+" ", "--delivery", "session")
-	wantRefused(t, r, "identity_home_not_standing")
+	wantRefused(t, r, "error")
 	w.wantNoStore()
 }
 
@@ -266,50 +244,143 @@ func TestWakeRegisterRefusesAnUnbackedTeamClaim(t *testing.T) {
 	w.wantNoStore()
 }
 
-func TestWakeRegisterRefusesControlsOnANativeRuntimesDisjointBinding(t *testing.T) {
+// A standing home whose marker is all it holds is also an unfinished create.
+// Until create's verified identity record can be read, no binding of any
+// standing home is verified, so registration refuses for every home.
+func TestWakeRegisterRefusesUntilTheHomesBindingIsVerified(t *testing.T) {
+	w := newWakeWorld(t)
+	id := w.standingHome("seat")
+	r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", id, "--delivery", "session")
+	wantRefused(t, r, "wake_binding_unverified")
+	w.wantNoStore()
+	doc := `{"home":"` + w.instance + `","delivery":"session","identity_home":"` + id + `"}`
+	wantRefused(t, w.run(doc, "wake", "register", "--registration-json", "-"), "wake_binding_unverified")
+	w.wantNoStore()
+}
+
+func TestWakeRegisterNativeControlsClaimIsRefusedWithoutEffect(t *testing.T) {
 	w := newWakeWorld(t)
 	primary := w.standingHome("primary")
 	seat := w.standingHome("seat")
 	doc := `{"home":"` + w.instance + `","runtime_delivery":"native-channel","primary_identity_home":"` + primary + `","receive_identities":[{"identity_home":"` + seat + `","controls":true}]}`
-	r := w.run(doc, "wake", "register", "--registration-json", "-")
-	if r.exit == 0 {
-		t.Fatalf("a native runtime's disjoint binding took controls: stdout %q", r.stdout)
+	wantRefused(t, w.run(doc, "wake", "register", "--registration-json", "-"), "wake_binding_unverified")
+	w.wantNoStore()
+}
+
+func TestWakeRegisterRefusesAnAlternateCaseOrRepeatedKey(t *testing.T) {
+	w := newWakeWorld(t)
+	frozen := w.frozenHome("frozen-seat")
+	for name, doc := range map[string]string{
+		"alternate-case identity_home": `{"home":"` + w.instance + `","delivery":"session","Identity_Home":"` + frozen + `"}`,
+		"alternate-case presence":      `{"home":"` + w.instance + `","delivery":"session","Presence_Identities":[]}`,
+		"repeated identity_home":       `{"home":"` + w.instance + `","delivery":"session","identity_home":"` + frozen + `","identity_home":"` + frozen + `"}`,
+		"alternate-case receive key":   `{"home":"` + w.instance + `","runtime_delivery":"native-channel","primary_identity_home":"` + w.standingHome("primary") + `","receive_identities":[{"Identity_Home":"` + frozen + `"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			wantRefused(t, w.run(doc, "wake", "register", "--registration-json", "-"), "error")
+			w.wantNoStore()
+		})
 	}
+	// The supported spelling reaches the identity-home check.
+	doc := `{"home":"` + w.instance + `","delivery":"session","identity_home":"` + frozen + `"}`
+	wantRefused(t, w.run(doc, "wake", "register", "--registration-json", "-"), "identity_home_not_standing")
+	w.wantNoStore()
+}
+
+func TestWakeRegisterRefusesAPaddedPathBeforeItsNeighbour(t *testing.T) {
+	w := newWakeWorld(t)
+	// A standing directory whose name really ends in a space, beside one
+	// without: aw would trim the first to the second.
+	padded := w.standingHome("seat ")
+	w.standingHome("seat")
+	r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", padded, "--delivery", "session")
+	wantRefused(t, r, "error")
+	w.wantNoStore()
+	r = w.run("", "wake", "register", "--home", w.instance+" ", "--identity-home", padded, "--delivery", "session")
+	wantRefused(t, r, "error")
+	r = w.run("", "wake", "register", "--state-dir", w.defaultStore()+" ", "--home", w.instance, "--identity-home", padded, "--delivery", "session")
+	wantRefused(t, r, "error")
 	w.wantNoStore()
 }
 
 func TestWakeRefusesAStateDirNamingTheFrozenStore(t *testing.T) {
 	w := newWakeWorld(t)
-	id := w.standingHome("seat")
-	frozenDefault := filepath.Join(w.home, ".config", "aw", "wake")
-	r := w.run("", "wake", "register", "--state-dir", frozenDefault, "--home", w.instance, "--identity-home", id, "--delivery", "session")
-	wantRefused(t, r, "wake_store_not_standing")
-	if _, err := os.Stat(frozenDefault); !os.IsNotExist(err) {
-		t.Fatalf("the frozen default store was created: %v", err)
+	if err := os.MkdirAll(filepath.Join(w.home, ".config", "aw"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The lower-case and a case-equivalent spelling of the missing frozen
+	// default; on a case-insensitive volume both name the same directory.
+	for _, spelling := range []string{
+		filepath.Join(w.home, ".config", "aw", "wake"),
+		filepath.Join(w.home, ".config", "AW", "wake"),
+	} {
+		wantRefused(t, w.run("", "wake", "deregister", "--state-dir", spelling, "--home", w.instance), "wake_store_not_standing")
+		wantRefused(t, w.run("", "wake", "pause", "--state-dir", spelling, "--home", w.instance), "wake_store_not_standing")
+	}
+	if entries, _ := os.ReadDir(filepath.Join(w.home, ".config", "aw")); len(entries) != 0 {
+		t.Fatalf("the frozen default was created: %v", entries)
+	}
+}
+
+func TestWakeRefusesAMarkedStoreWithALinkIntoTheFrozenStore(t *testing.T) {
+	w := newWakeWorld(t)
+	if err := standingwake.Initialize(w.defaultStore()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(w.frozen, "registry.d"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(w.frozen, "registry.d"), filepath.Join(w.defaultStore(), "registry.d")); err != nil {
+		t.Fatal(err)
+	}
+	for _, verb := range []string{"deregister", "pause", "resume"} {
+		wantRefused(t, w.run("", "wake", verb, "--home", w.instance), "wake_store_not_standing")
+	}
+	if entries, _ := os.ReadDir(filepath.Join(w.frozen, "registry.d")); len(entries) != 0 {
+		t.Fatalf("a registration reached the frozen store: %v", entries)
 	}
 }
 
 func TestWakeCommandsOtherThanRegisterNeverCreateAStore(t *testing.T) {
 	w := newWakeWorld(t)
-	if r := w.run("", "wake", "deregister", "--home", w.instance); r.exit != 0 {
+	if r := w.run("", "wake", "deregister", "--home", w.instance); r.exit != 0 || r.stdout != "" {
 		t.Fatalf("deregister of an unregistered home: exit %d stdout %q", r.exit, r.stdout)
 	}
 	for _, verb := range []string{"pause", "resume"} {
-		if r := w.run("", "wake", verb, "--home", w.instance); r.exit != 1 {
-			t.Fatalf("%s without a store: exit %d stdout %q", verb, r.exit, r.stdout)
-		}
+		wantRefused(t, w.run("", "wake", verb, "--home", w.instance), "error")
+	}
+	// Invalid argv refuses even when there is no store to act on.
+	for _, verb := range []string{"deregister", "pause", "resume"} {
+		wantRefused(t, w.run("", "wake", verb, "--home", "relative/instance"), "error")
+		wantRefused(t, w.run("", "wake", verb), "error")
+		wantRefused(t, w.run("", "wake", verb, "--home", w.instance, "--no-such-flag"), "error")
+		wantRefused(t, w.run("", "wake", verb, "--home", w.instance, "extra"), "error")
 	}
 	w.wantNoStore()
 }
 
+// seedRegistration stores a registration through the shared wake operations,
+// as a verified register will once create's identity reader exists.
+func (w *wakeWorld) seedRegistration(identityHome string) {
+	w.t.Helper()
+	if err := standingwake.Initialize(w.defaultStore()); err != nil {
+		w.t.Fatal(err)
+	}
+	store, err := wake.NewStore(w.defaultStore())
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	reg := wake.Registration{Home: w.instance, IdentityHome: identityHome, Delivery: "session", RegisteredAt: time.Now().UTC()}
+	if err := wake.RegisterInStore(store, reg); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
 func TestWakePauseResumeAndDeregisterARegisteredHome(t *testing.T) {
 	w := newWakeWorld(t)
-	id := w.standingHome("seat")
-	if r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", id, "--delivery", "session"); r.exit != 0 {
-		t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
-	}
+	w.seedRegistration(w.standingHome("seat"))
 	for _, verb := range []string{"pause", "resume", "deregister"} {
-		if r := w.run("", "wake", verb, "--home", w.instance); r.exit != 0 {
+		if r := w.run("", "wake", verb, "--home", w.instance); r.exit != 0 || r.stdout != "" {
 			t.Fatalf("%s: exit %d stdout %q stderr %q", verb, r.exit, r.stdout, r.stderr)
 		}
 	}

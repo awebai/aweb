@@ -285,3 +285,104 @@ func TestStageNamesUseTheStorePathsLeaf(t *testing.T) {
 		t.Fatal("isStageName does not recognise exactly the stage pattern")
 	}
 }
+
+func TestSelectRefusesACaseVariantOfTheFrozenDefault(t *testing.T) {
+	home := canonicalTempDir(t)
+	// The aw parent is missing, then present; the frozen wake directory is
+	// missing both times.
+	_, err := Select(filepath.Join(home, ".config", "AW", "wake"), home)
+	wantRefusal(t, err, CodeNotStanding)
+	if err := os.MkdirAll(filepath.Join(home, ".config", "aw"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, spelling := range []string{
+		filepath.Join(home, ".config", "AW", "wake"),
+		filepath.Join(home, ".config", "aw", "WAKE"),
+	} {
+		_, err := Select(spelling, home)
+		wantRefusal(t, err, CodeNotStanding)
+	}
+	// A disjoint custom path beside it is a standing store.
+	custom := filepath.Join(home, ".config", "aw-custom", "wake")
+	if got, err := Select(custom, home); err != nil || got != custom {
+		t.Fatalf("disjoint custom path: got %q, %v", got, err)
+	}
+}
+
+func TestSelectRefusesAPaddedPath(t *testing.T) {
+	home := canonicalTempDir(t)
+	if _, err := Select(filepath.Join(home, "store")+" ", home); err == nil {
+		t.Fatal("a path with trailing space was selected")
+	}
+}
+
+func TestSelectRefusesAStageNameInAnotherCase(t *testing.T) {
+	home := canonicalTempDir(t)
+	_, err := Select(filepath.Join(home, ".WAKE.STANDING-INIT-0123456789ABCDEF"), home)
+	wantRefusal(t, err, CodeNotStanding)
+}
+
+func TestFenceRefusesLinkedStateEntries(t *testing.T) {
+	cases := map[string]func(t *testing.T, store, elsewhere string){
+		"linked registry.d": func(t *testing.T, store, elsewhere string) {
+			if err := os.Symlink(elsewhere, filepath.Join(store, "registry.d")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"linked registration": func(t *testing.T, store, elsewhere string) {
+			if err := os.Mkdir(filepath.Join(store, "registry.d"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(elsewhere, "r.json"), filepath.Join(store, "registry.d", "r.json")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"linked instances.d": func(t *testing.T, store, elsewhere string) {
+			if err := os.Symlink(elsewhere, filepath.Join(store, "instances.d")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"linked lock": func(t *testing.T, store, elsewhere string) {
+			if err := os.Symlink(filepath.Join(elsewhere, "daemon.lock"), filepath.Join(store, "daemon.lock")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"linked socket": func(t *testing.T, store, elsewhere string) {
+			if err := os.Symlink(filepath.Join(elsewhere, "control.sock"), filepath.Join(store, "control.sock")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := canonicalTempDir(t)
+			store := filepath.Join(root, "store")
+			elsewhere := filepath.Join(root, "frozen")
+			if err := os.Mkdir(elsewhere, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := Initialize(store); err != nil {
+				t.Fatal(err)
+			}
+			setup(t, store, elsewhere)
+			wantRefusal(t, Fence(store, filepath.Join(store, "control.sock")), CodeNotStanding)
+		})
+	}
+	t.Run("ordinary marked store", func(t *testing.T) {
+		store := filepath.Join(canonicalTempDir(t), "store")
+		if err := Initialize(store); err != nil {
+			t.Fatal(err)
+		}
+		for _, dir := range stateDirs {
+			if err := os.Mkdir(filepath.Join(store, dir), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(store, "registry.d", "r.json"), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := Fence(store, filepath.Join(store, "control.sock")); err != nil {
+			t.Fatalf("an ordinary store was fenced: %v", err)
+		}
+	})
+}

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -55,6 +57,9 @@ func writeEnvelope(w io.Writer, code, message string) error {
 // resolveStandingIdentityHome runs the standing resolver on a field's
 // unmodified value, before any normalization, and requires a standing home.
 func resolveStandingIdentityHome(field, raw string) error {
+	if strings.TrimSpace(raw) != raw {
+		return usage("%s %q has leading or trailing space", field, raw)
+	}
 	value := raw
 	home, err := standinghome.Resolve("", &value)
 	if err != nil {
@@ -66,6 +71,85 @@ func resolveStandingIdentityHome(field, raw string) error {
 	}
 	if home.State != standinghome.StateStanding {
 		return refuse(codeIdentityHomeNotStanding, "%s: %s is not a standing identity home", field, raw)
+	}
+	return nil
+}
+
+// refuseUnverifiedBinding refuses a registration whose identity homes all
+// resolved as standing. A receive binding needs the home's verified identity
+// record (B9 §3.1 identity.json) and the verified home, team and issuer it
+// carries, and that record's reader is not built yet: a marker alone is also
+// the state of an unfinished create. So no binding, and no team or controls
+// claim, can be backed by the home's facts.
+func refuseUnverifiedBinding() error {
+	return refuse(codeWakeBindingUnverified, "the verified identity record of a standing home cannot be read yet, so no receive binding is verified")
+}
+
+// checkInstanceHome applies the released requirement, an absolute instance
+// home, to the value as given, before any state is opened.
+func checkInstanceHome(field, raw string) error {
+	if raw == "" {
+		return usage("%s is required", field)
+	}
+	if strings.TrimSpace(raw) != raw {
+		return usage("%s %q has leading or trailing space", field, raw)
+	}
+	if !filepath.IsAbs(raw) {
+		return usage("%s must be an absolute instance home path", field)
+	}
+	return nil
+}
+
+// jsonKeys are the exact field names a type decodes from.
+func jsonKeys(v any) map[string]bool {
+	keys := map[string]bool{}
+	t := reflect.TypeOf(v)
+	for i := 0; i < t.NumField(); i++ {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		if name != "" && name != "-" {
+			keys[name] = true
+		}
+	}
+	return keys
+}
+
+var (
+	registrationKeys    = jsonKeys(wake.Registration{})
+	receiveIdentityKeys = jsonKeys(wake.ReceiveIdentity{})
+)
+
+// checkExactKeys walks one JSON object and refuses a key the released
+// decoder would match only case-insensitively, an unknown key or a duplicate,
+// so the fields checked here are exactly the fields that are decoded.
+func checkExactKeys(field string, data []byte, allowed map[string]bool) error {
+	dec := json.NewDecoder(strings.NewReader(string(data)))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return usage("%s must be a JSON object", field)
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return usage("invalid %s: %v", field, err)
+		}
+		key := tok.(string)
+		if seen[key] {
+			return usage("%s repeats the key %q", field, key)
+		}
+		seen[key] = true
+		if !allowed[key] {
+			return usage("%s has the unsupported key %q", field, key)
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return usage("invalid %s: %v", field, err)
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return usage("invalid %s: %v", field, err)
+	}
+	if dec.More() {
+		return usage("%s holds more than one JSON value", field)
 	}
 	return nil
 }
@@ -94,7 +178,19 @@ func wakeStore(stateDir string, initialize bool) (*wake.Store, error) {
 			return nil, nil
 		}
 	}
-	return wake.NewStore(path)
+	if err := standingwake.Fence(path, filepath.Join(path, "control.sock")); err != nil {
+		return nil, storeRefusal(err)
+	}
+	store, err := wake.NewStore(path)
+	if err != nil {
+		return nil, err
+	}
+	// The control socket may be shortened into a runtime directory outside
+	// the store, so it is fenced again where the store will actually open it.
+	if err := standingwake.Fence(path, store.SocketPath()); err != nil {
+		return nil, storeRefusal(err)
+	}
+	return store, nil
 }
 
 func storeRefusal(err error) error {
@@ -123,6 +219,9 @@ type rawReceiveIdentity struct {
 // claim: no standing record holds a verified membership yet, so a claimed
 // team_id is not backed by the home's facts.
 func checkReceiveIdentity(field string, raw json.RawMessage) error {
+	if err := checkExactKeys(field, raw, receiveIdentityKeys); err != nil {
+		return err
+	}
 	var binding rawReceiveIdentity
 	if err := json.Unmarshal(raw, &binding); err != nil {
 		return usage("invalid %s: %v", field, err)
@@ -147,6 +246,22 @@ func checkRegistrationDocument(data []byte) error {
 	}
 	if _, present := fields["presence_identities"]; present {
 		return usage("presence_identities is not admitted by the standing client")
+	}
+	allowed := map[string]bool{}
+	for key := range registrationKeys {
+		if key != "presence_identities" {
+			allowed[key] = true
+		}
+	}
+	if err := checkExactKeys("the wake registration", data, allowed); err != nil {
+		return err
+	}
+	var home string
+	if err := json.Unmarshal(fields["home"], &home); err != nil {
+		return usage("the wake registration needs a home string: %v", err)
+	}
+	if err := checkInstanceHome("home", home); err != nil {
+		return err
 	}
 	for _, key := range []string{"identity_home", "primary_identity_home"} {
 		raw, ok := fields[key]
@@ -177,6 +292,14 @@ func checkRegistrationDocument(data []byte) error {
 
 func newWakeCommand() *cobra.Command {
 	cmd := &cobra.Command{Use: "wake", Short: "The standing wake broker"}
+	// Flag and argument errors are refusals too: exit 2 with the envelope.
+	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usage("%v", err) })
+	noArgs := func(_ *cobra.Command, args []string) error {
+		if len(args) > 0 {
+			return usage("unexpected arguments: %v", args)
+		}
+		return nil
+	}
 	var stateDir string
 	stateDirFlag := func(c *cobra.Command) {
 		c.Flags().StringVar(&stateDir, "state-dir", "", "Broker state directory (default $"+standingwake.EnvVar+", else ~/.config/aweb-standing/wake)")
@@ -189,13 +312,13 @@ func newWakeCommand() *cobra.Command {
 	register := &cobra.Command{
 		Use:   "register",
 		Short: "Register an instance home with the standing wake broker",
-		Args:  cobra.NoArgs,
+		Args:  noArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			var reg wake.Registration
 			if strings.TrimSpace(registrationJSON) != "" {
 				data, err := readJSONSource(registrationJSON)
 				if err != nil {
-					return err
+					return usage("read --registration-json: %v", err)
 				}
 				if err := checkRegistrationDocument(data); err != nil {
 					return err
@@ -204,6 +327,9 @@ func newWakeCommand() *cobra.Command {
 					return usage("invalid wake registration JSON: %v", err)
 				}
 			} else {
+				if err := checkInstanceHome("--home", home); err != nil {
+					return err
+				}
 				for field, value := range map[string]string{"--identity-home": identityHome, "--primary-identity-home": primaryIdentityHome} {
 					if value == "" {
 						continue
@@ -230,6 +356,9 @@ func newWakeCommand() *cobra.Command {
 					}
 					reg.ReceiveIdentities = append(reg.ReceiveIdentities, binding)
 				}
+			}
+			if err := refuseUnverifiedBinding(); err != nil {
+				return err
 			}
 			if reg.RegisteredAt.IsZero() {
 				reg.RegisteredAt = time.Now().UTC()
@@ -261,11 +390,11 @@ func newWakeCommand() *cobra.Command {
 	deregister := &cobra.Command{
 		Use:   "deregister",
 		Short: "Remove an instance home from the standing wake broker",
-		Args:  cobra.NoArgs,
+		Args:  noArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			home := strings.TrimSpace(deregisterHome)
-			if home == "" {
-				return usage("--home is required")
+			home := deregisterHome
+			if err := checkInstanceHome("--home", home); err != nil {
+				return err
 			}
 			store, err := wakeStore(stateDir, false)
 			if err != nil || store == nil {
@@ -285,16 +414,16 @@ func newWakeCommand() *cobra.Command {
 	var pauseHome string
 	setPaused := func(paused bool) func(*cobra.Command, []string) error {
 		return func(c *cobra.Command, _ []string) error {
-			home := strings.TrimSpace(pauseHome)
-			if home == "" {
-				return usage("--home is required")
+			home := pauseHome
+			if err := checkInstanceHome("--home", home); err != nil {
+				return err
 			}
 			store, err := wakeStore(stateDir, false)
 			if err != nil {
 				return err
 			}
 			if store == nil {
-				return &refusal{code: "error", message: fmt.Sprintf("no standing wake store; %s is not registered", home), exit: 1}
+				return refuse("error", "no standing wake store; %s is not registered", home)
 			}
 			op := wake.OpResume
 			if paused {
@@ -306,13 +435,25 @@ func newWakeCommand() *cobra.Command {
 			return err
 		}
 	}
-	pause := &cobra.Command{Use: "pause", Short: "Pause wakes for an instance home", Args: cobra.NoArgs, RunE: setPaused(true)}
-	resume := &cobra.Command{Use: "resume", Short: "Resume wakes for an instance home", Args: cobra.NoArgs, RunE: setPaused(false)}
+	pause := &cobra.Command{Use: "pause", Short: "Pause wakes for an instance home", Args: noArgs, RunE: setPaused(true)}
+	resume := &cobra.Command{Use: "resume", Short: "Resume wakes for an instance home", Args: noArgs, RunE: setPaused(false)}
 	for _, c := range []*cobra.Command{pause, resume} {
 		c.Flags().StringVar(&pauseHome, "home", "", "Absolute instance home path")
 		stateDirFlag(c)
 	}
 
+	for _, c := range []*cobra.Command{register, deregister, pause, resume} {
+		run := c.RunE
+		c.RunE = func(c *cobra.Command, args []string) error {
+			err := run(c, args)
+			var typed *refusal
+			if err == nil || errors.As(err, &typed) {
+				return err
+			}
+			// Every failure of an exit-only command is one envelope too.
+			return &refusal{code: "error", message: err.Error(), exit: 1}
+		}
+	}
 	cmd.AddCommand(register, deregister, pause, resume)
 	return cmd
 }

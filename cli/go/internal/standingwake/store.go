@@ -47,7 +47,9 @@ var defaultRel = filepath.Join(".config", "aweb-standing", "wake")
 // before the frozen client first creates it.
 var frozenRel = filepath.Join(".config", "aw", "wake")
 
-var stagePattern = regexp.MustCompile(`^\..+` + regexp.QuoteMeta(stageInfix) + `[0-9a-f]{16}$`)
+// stagePattern matches a stage name regardless of case, so a case-insensitive
+// volume cannot reach a stage through another spelling.
+var stagePattern = regexp.MustCompile(`(?i)^\..+` + regexp.QuoteMeta(stageInfix) + `[0-9a-f]{16}$`)
 
 // Refusal is a typed refusal of a store selection or initialization.
 type Refusal struct {
@@ -98,15 +100,18 @@ func Select(flag, userHome string) (string, error) {
 	if path != filepath.Clean(path) {
 		return "", fmt.Errorf("%s %q must be a clean path, without . or .. components", source, path)
 	}
+	if strings.TrimSpace(path) != path {
+		return "", fmt.Errorf("%s %q has leading or trailing space", source, path)
+	}
 	resolved, err := resolveExisting(path)
 	if err != nil {
 		return "", err
 	}
-	frozen, err := resolveExisting(filepath.Join(userHome, frozenRel))
+	frozen, err := namesSameEntry(path, filepath.Join(userHome, frozenRel))
 	if err != nil {
 		return "", err
 	}
-	if resolved == frozen {
+	if frozen {
 		return "", &Refusal{Code: CodeNotStanding, Path: path, Detail: "it names the frozen aw broker's store"}
 	}
 	if isStageName(filepath.Base(resolved)) {
@@ -216,6 +221,113 @@ func resolveExisting(path string) (string, error) {
 		rest = filepath.Join(filepath.Base(existing), rest)
 		existing = parent
 	}
+}
+
+// namesSameEntry reports whether path names target's entry, whether or not
+// either exists yet. Existing ancestors are compared by filesystem identity,
+// so a symlinked or case-variant spelling of an existing directory matches,
+// and the missing rest is compared without regard to case, which a
+// case-insensitive volume ignores. On a case-sensitive volume this refuses a
+// case variant too: a refusal, never a store shared with the frozen broker.
+func namesSameEntry(path, target string) (bool, error) {
+	existing, rest, err := splitExisting(path)
+	if err != nil {
+		return false, err
+	}
+	existingInfo, err := os.Stat(existing)
+	if err != nil {
+		return false, err
+	}
+	for ancestor, suffix := target, ""; ; {
+		info, err := os.Stat(ancestor)
+		if err == nil && os.SameFile(existingInfo, info) && strings.EqualFold(rest, suffix) {
+			return true, nil
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return false, err
+		}
+		parent := filepath.Dir(ancestor)
+		if parent == ancestor {
+			return false, nil
+		}
+		suffix = filepath.Join(filepath.Base(ancestor), suffix)
+		ancestor = parent
+	}
+}
+
+// splitExisting returns the longest existing prefix of path and the rest.
+func splitExisting(path string) (string, string, error) {
+	existing, rest := path, ""
+	for {
+		_, err := os.Lstat(existing)
+		if err == nil {
+			return existing, rest, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", "", err
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			return existing, rest, nil
+		}
+		rest = filepath.Join(filepath.Base(existing), rest)
+		existing = parent
+	}
+}
+
+// stateDirs and stateFiles are the store entries the shared wake operations
+// read and write. Fence refuses a store where any of them is a link, so a
+// marked root cannot route the standing client's state into another store.
+var (
+	stateDirs  = []string{"registry.d", "instances.d"}
+	stateFiles = []string{"daemon.lock", "status.json", "control.sock"}
+)
+
+// Fence checks the state entries under a standing store before the shared
+// wake operations use it: each state directory, when present, is a real
+// directory holding only regular files, and each state file, when present,
+// is not a link. socketPath is the control socket the store will use, which
+// may live outside the store when its path is shortened.
+func Fence(path, socketPath string) error {
+	for _, name := range stateDirs {
+		dir := filepath.Join(path, name)
+		info, err := os.Lstat(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return &Refusal{Code: CodeNotStanding, Path: path, Detail: name + " is a link or not a directory"}
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if !entry.Type().IsRegular() {
+				return &Refusal{Code: CodeNotStanding, Path: path, Detail: filepath.Join(name, entry.Name()) + " is not a regular file"}
+			}
+		}
+	}
+	paths := []string{socketPath}
+	for _, name := range stateFiles {
+		paths = append(paths, filepath.Join(path, name))
+	}
+	for _, p := range paths {
+		info, err := os.Lstat(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return &Refusal{Code: CodeNotStanding, Path: path, Detail: p + " is a link"}
+		}
+	}
+	return nil
 }
 
 func writeMarker(dir string) error {
