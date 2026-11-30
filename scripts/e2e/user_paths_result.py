@@ -12,6 +12,7 @@ HARNESS_CASES = ["aweb/version/head-build"]
 REQUIRED_CASES = [
     *HARNESS_CASES,
     "aweb/workspace/connect-and-status",
+    "aweb/init/unsupported-zero-effects",
     "aweb/encryption-key/setup",
     "aweb/encryption-key/rotate",
     "aweb/encryption-key/show",
