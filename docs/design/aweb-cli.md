@@ -116,10 +116,13 @@ rename of the command tree, and no legacy alias.
   and no HTTP request. That includes a create into `./.aweb-standing`. A
   frozen caller then gets a refusal it can diagnose, never another identity
   or a new one. `version` selects no home and still answers. A home that one
-  of the three standing selectors chose is refused if it has no valid
-  standing marker (`standing-home.json`): an `aw` home, which has `aw`'s file
-  names and no marker, or a linked, mixed or partial home. The refusal is exit
-  2, `error.code` `identity_home_not_standing`, with no HTTP request. Prove the home actually resolved in each case. The clean client
+  of the three standing selectors chose is refused if it is populated but has
+  no valid standing marker (`standing-home.json`), as an `aw` home with `aw`'s
+  file names has none. A valid marker still leaves the link and layout checks
+  in force: a linked, mixed or partial home is refused too. An absent or empty
+  directory explicitly selected for a create stays a fresh home. The refusal
+  is exit 2, `error.code` `identity_home_not_standing`, with no HTTP
+  request. Prove the home actually resolved in each case. The clean client
   has its own config, homes, keys, receipts and trust pins, and refuses `aw`
   homes reached through defaults, flags, environment or indirect paths. A
   failure never changes binary, home, issuer, team or protocol. Service and
@@ -637,7 +640,8 @@ existing `awconfig` and `awid` record types are reused where they fit.
 | Name in `H` | Holds | Owner |
 | --- | --- | --- |
 | `standing-home.json` | `{"type":"aweb-standing-home","version":1}`, written first by a create. It is the one difference from an `aw` home, and the resolver tells the two clients' homes apart by it | the §1.2 resolver (`internal/standinghome`) |
-| `create.json` | The pending create: its mode (`no_address` or `local`), `did_key`, and for a machine `did_aw`, `domain` and the issuer pin `registry` | create |
+| `unaddressed-identity-create.json` | `aw`'s record of a create in progress: `version` and `registry_url`. `signing.key` supplies the DID again on retry | create, as `aw` writes it |
+| `unaddressed-identity-create.json.lock` | `aw`'s lock beside that record, which serializes create attempts | create, as `aw` takes it |
 | `signing.key` | The home's private key, in `aw`'s format, mode 0600 | create |
 | `identity.yaml` | The completed identity, in `aw`'s format | create |
 | `id-chain.json` | The installed chain | import (`awconfig.SaveInstalledIDChain`) |
@@ -655,34 +659,26 @@ existing `awconfig` and `awid` record types are reused where they fit.
   other entry, any symbolic link, or a missing marker refuses with
   `identity_home_not_standing`. The files have `aw`'s names and formats, so the
   marker alone tells a standing home from an `aw` home.
-- **A pending create binds its key and issuer on retry.** The order is:
-  1. the marker;
-  2. `create.json` as an intent: the mode, `--domain` and `--registry`, and no
-     DID;
-  3. the key, written exclusively;
-  4. `create.json` again, now binding the `did_key` (and, for a machine, the
-     `did_aw`) derived from that key, before any request is dispatched;
-  5. for a machine, the registration;
-  6. `identity.yaml`, once the registry's binding reads back.
-
-  Each crash point has one retry:
-  - **After the marker alone:** the retry writes the intent from its
-    arguments.
-  - **After the intent:** a retry must give the same mode, `--domain` and
-    `--registry`. Any other value refuses before any request. A matching
-    retry writes the key.
-  - **After the key, before the DID is bound:** nothing has been sent. The
-    retry loads the existing key and binds its DID.
-  - **After the DID is bound:** the retry keeps that DID and its key.
-  - **After a registration that wasn't read back:** the retry registers the
-    same key again. `register_did` answers that idempotently
-    (`awid-sot.md`:525-526). The retry then reads it back.
-
-  The key is never replaced. A home holding the marker, with or without the
-  intent or the key, is a recognised attempt, never a fresh home.
+- **A pending create follows `aw`'s released resumable create**
+  (`cli/go/cmd/aw/id_create_unaddressed.go`:28–36, 54–106 at `8a93651be7`).
+  - The marker is created exclusively first. A valid marker already there
+    converges, and an invalid one refuses.
+  - The private key is installed as `signing.key` before anything is sent.
+  - `unaddressed-identity-create.json` records `version` and `registry_url`,
+    and `unaddressed-identity-create.json.lock` serializes attempts.
+  - A retry of the same operation, with the same registry, reuses the
+    durable `signing.key`, from which the DID comes again. Another operation
+    or registry is refused before any request.
+  - The local locks are released before each registry call. After the call,
+    the lock is taken again and the local facts are rechecked before any
+    write, as the writer rule below says.
+  - The registration is idempotent (`awid-sot.md`:525–526) and is read back
+    before `identity.yaml` is written. The key is never replaced.
+  - B10's bound-domain retry is proved in create's own review.
 - **A kill inside a write leaves only a recognised staging name.**
   - Every top-level record is written by the shared atomic writer
-    (`internal/atomicfile`): the key, `create.json`, `identity.yaml` and
+    (`internal/atomicfile`): the key, `unaddressed-identity-create.json`,
+    `identity.yaml` and
     `id-chain.json`. The writer stages each one in a same-directory temporary
     file named `.tmp.` followed by decimal digits (`os.CreateTemp`'s
     `.tmp.*`). It then links or renames that file into place, and removes it
