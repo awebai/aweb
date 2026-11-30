@@ -16,6 +16,7 @@ from aweb.messaging.conversations import (
     touch_conversation_activity,
 )
 from aweb.service_errors import ForbiddenError, NotFoundError, ValidationError
+from member_rows import member_name_prefix
 
 
 class _DbShim:
@@ -44,8 +45,8 @@ async def _insert_agent(
 ):
     row = await aweb_db.fetch_one(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode)
-        VALUES ($1, $2, $3, $4, $5, 'global', 'open')
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode, name_prefix)
+        VALUES ($1, $2, $3, $4, $5, 'global', 'open', $6)
         RETURNING agent_id
         """,
         team_id,
@@ -53,6 +54,7 @@ async def _insert_agent(
         did_aw,
         address,
         alias,
+        member_name_prefix(alias),
     )
     return row["agent_id"]
 
@@ -452,24 +454,27 @@ async def _multi_team_alice_setup(aweb_cloud_db):
     )
     alice_a = await aweb_db.fetch_one(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode)
-        VALUES ('team-a:acme.com', 'did:key:z6Mkalice', 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'open')
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode, name_prefix)
+        VALUES ('team-a:acme.com', 'did:key:z6Mkalice', 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'open', $1)
         RETURNING agent_id
-        """
+        """,
+        member_name_prefix("alice"),
     )
     alice_b = await aweb_db.fetch_one(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode)
-        VALUES ('team-b:acme.com', 'did:key:z6Mkalice', 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'open')
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode, name_prefix)
+        VALUES ('team-b:acme.com', 'did:key:z6Mkalice', 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'open', $1)
         RETURNING agent_id
-        """
+        """,
+        member_name_prefix("alice"),
     )
     bob_b = await aweb_db.fetch_one(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode)
-        VALUES ('team-b:acme.com', 'did:key:z6Mkbob', 'did:aw:bob', 'acme.com/bob', 'bob', 'global', 'open')
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode, name_prefix)
+        VALUES ('team-b:acme.com', 'did:key:z6Mkbob', 'did:aw:bob', 'acme.com/bob', 'bob', 'global', 'open', $1)
         RETURNING agent_id
-        """
+        """,
+        member_name_prefix("bob"),
     )
     return alice_a["agent_id"], alice_b["agent_id"], bob_b["agent_id"]
 

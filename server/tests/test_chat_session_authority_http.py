@@ -18,6 +18,7 @@ from test_dashboard_privacy import (
     privacy_app,  # noqa: F401
 )
 from test_messages_http import _make_keypair
+from member_rows import member_name_prefix
 
 __all__ = ["privacy_app"]
 
@@ -43,12 +44,13 @@ async def _foreign_actors(env):
         sk, _, did = _make_keypair()
         agent_id = uuid4()
         await env.db.execute(
-            "INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, identity_scope, inbound_mode) "
-            "VALUES ($1, $2, $3, $4, 'local', 'open')",
+            "INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, identity_scope, inbound_mode, name_prefix) "
+            "VALUES ($1, $2, $3, $4, 'local', 'open', $5)",
             agent_id,
             team,
             did,
             alias,
+            member_name_prefix(alias),
         )
         env.actors[alias] = SimpleNamespace(sk=sk, did=did, id=agent_id)
 
