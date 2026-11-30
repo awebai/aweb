@@ -29,7 +29,6 @@ from aweb.mcp.registration import (
     chat,
     contacts,
     identity,
-    instructions,
     mail,
     room,
     tasks,
@@ -181,7 +180,6 @@ def register_tools(
     agents.register_tools(mcp, dependencies)
     chat.register_tools(mcp, dependencies)
     tasks.register_tools(mcp, dependencies)
-    instructions.register_tools(mcp, dependencies)
     work.register_tools(mcp, dependencies)
     workspace.register_tools(mcp, dependencies)
     contacts.register_tools(mcp, dependencies)

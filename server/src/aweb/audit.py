@@ -26,9 +26,6 @@ _ACTIONS = {
     "activate_team_roles_endpoint": "roles.activate",
     "reset_team_roles_to_default_endpoint": "roles.reset",
     "deactivate_team_roles_endpoint": "roles.deactivate",
-    "create_team_instructions_endpoint": "instructions.create",
-    "activate_team_instructions_endpoint": "instructions.activate",
-    "reset_team_instructions_to_default_endpoint": "instructions.reset",
     "delete_repo": "repos.delete",
     "revoke_reservations": "reservations.revoke",
     "install_app_route": "apps.install",
@@ -116,7 +113,7 @@ def set_verified_audit_actor(request: Request, actor: AuditActor) -> None:
 
 def _target(request: Request, action: str, actor: AuditActor) -> str:
     document, _, operation = action.partition(".")
-    if document in ("roles", "instructions") and operation == "activate":
+    if document == "roles" and operation == "activate":
         value = request.path_params[f"team_{document}_id"]
         try:
             return f"{document}:{UUID(str(value))}"

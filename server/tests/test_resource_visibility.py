@@ -284,11 +284,6 @@ async def test_installed_apps_hides_unauthorized_and_unknown_team(
     "resource,column,payload",
     [
         ("roles", "team_roles_id", {"bundle": {"roles": {}}}),
-        (
-            "instructions",
-            "team_instructions_id",
-            {"document": {"body_md": "private instructions"}},
-        ),
     ],
 )
 async def test_activation_hides_other_teams_version(
@@ -299,7 +294,7 @@ async def test_activation_hides_other_teams_version(
     created = await _team_request(env, "alice", "POST", f"/v1/{resource}", payload)
     assert created.status_code == 200, created.text
     rid = created.json()[column]
-    table = "team_roles" if resource == "roles" else "team_instructions"
+    table = "team_roles"
     await env.db.execute(
         f"UPDATE {{{{tables.{table}}}}} SET team_id=$2 WHERE id=$1", UUID(rid), other
     )
