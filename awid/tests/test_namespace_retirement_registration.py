@@ -168,7 +168,7 @@ async def test_namespace_retirement_orders_certificate_registration(
     assert "awid.dns_namespaces" in waiter["query"].lower().replace('"', ""), waiter
 
 
-async def _rotate(env, new_key):
+async def _rotate(env, expected_key, new_key):
     response = await send_controller_request(
         env,
         "POST",
@@ -177,9 +177,10 @@ async def _rotate(env, new_key):
             "domain": "local",
             "operation": "rotate_team_key",
             "name": "base",
+            "expected_team_did_key": expected_key,
             "new_team_did_key": new_key,
         },
-        {"new_team_did_key": new_key},
+        {"expected_team_did_key": expected_key, "new_team_did_key": new_key},
     )
     assert response.status_code == 200, response.text
     return response.json()["key_changed"]
@@ -217,9 +218,12 @@ async def test_registration_rechecks_the_observed_key_tenure(
             assert "public_addresses" in waiter["query"], waiter
 
             async with asyncio.timeout(10):
+                current_key = env.team[1]
                 if key_return:
-                    assert await _rotate(env, controller_keypair()[1]) is True
-                assert await _rotate(env, env.team[1]) is key_return
+                    intermediate_key = controller_keypair()[1]
+                    assert await _rotate(env, current_key, intermediate_key) is True
+                    current_key = intermediate_key
+                assert await _rotate(env, current_key, env.team[1]) is key_return
 
     result = registration.result()
     stored = await env.db.fetch_value(

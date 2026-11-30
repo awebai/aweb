@@ -100,7 +100,12 @@ async def test_covering_create_refuses_swapped_written_fields(controller_app, fi
     content = json.dumps(body).encode()
     signed = headers(
         *env.controller,
-        {"domain": "local", "operation": "create_team", "name": "bound"},
+        {
+            "domain": "local",
+            "operation": "create_team",
+            "name": "bound",
+            "team_did_key": body["team_did_key"],
+        },
         "POST",
         path,
         content,
@@ -155,7 +160,12 @@ async def test_covering_envelope_requires_target_audience_and_protocol_type(
         env,
         "POST",
         "/v1/namespaces/local/teams",
-        {"domain": "local", "operation": "create_team", "name": "bound"},
+        {
+            "domain": "local",
+            "operation": "create_team",
+            "name": "bound",
+            "team_did_key": body["team_did_key"],
+        },
         body,
         overrides=override,
     )
@@ -178,7 +188,12 @@ async def test_covering_header_never_falls_back_to_valid_legacy_signature(
     content = json.dumps(body).encode()
     signed = headers(
         *env.controller,
-        {"domain": "local", "operation": "create_team", "name": "bound"},
+        {
+            "domain": "local",
+            "operation": "create_team",
+            "name": "bound",
+            "team_did_key": body["team_did_key"],
+        },
         "POST",
         path,
         content,
@@ -356,12 +371,13 @@ async def test_covering_team_lifecycle_and_legacy_metric(controller_app):
     )
     assert removed.status_code == 200, removed.text
     assert legacy_counts(env) == before
+    legacy_body = {"name": "legacy", "team_did_key": keypair()[1]}
     legacy = await send(
         env,
         "POST",
         "/v1/namespaces/local/teams",
-        {"domain": "local", "operation": "create_team", "name": "legacy"},
-        {"name": "legacy", "team_did_key": keypair()[1]},
+        {"domain": "local", "operation": "create_team", **legacy_body},
+        legacy_body,
         covering=False,
     )
     assert legacy.status_code == 200, legacy.text
@@ -483,9 +499,10 @@ async def test_namespace_parent_envelopes_and_remaining_mutations(
             "domain": "local",
             "operation": "rotate_team_key",
             "name": "base",
+            "expected_team_did_key": env.team[1],
             "new_team_did_key": new_team[1],
         },
-        {"new_team_did_key": new_team[1]},
+        {"expected_team_did_key": env.team[1], "new_team_did_key": new_team[1]},
     )
     assert result.status_code == 200, result.text
 
@@ -502,10 +519,11 @@ async def test_exact_raw_query_mount_and_host_is_not_audience_configuration(
     transport = httpx.ASGITransport(app=mounted, client=env.client._transport.client)
     async with httpx.AsyncClient(transport=transport, base_url=ORIGIN) as client:
         path = "/registry/v1/namespaces/local/teams?q=a%2Fb&b=2&a=1"
-        body = json.dumps({"name": "mounted", "team_did_key": keypair()[1]}).encode()
+        fields = {"name": "mounted", "team_did_key": keypair()[1]}
+        body = json.dumps(fields).encode()
         signed = headers(
             *env.controller,
-            {"domain": "local", "operation": "create_team", "name": "mounted"},
+            {"domain": "local", "operation": "create_team", **fields},
             "POST",
             path,
             body,
@@ -535,7 +553,7 @@ async def test_covering_requires_configured_origins_while_legacy_remains_accepte
     env = controller_app
     env.app.state.awid_public_origins = ()
     body = {"name": "unconfigured", "team_did_key": keypair()[1]}
-    claims = {"domain": "local", "operation": "create_team", "name": "unconfigured"}
+    claims = {"domain": "local", "operation": "create_team", **body}
     result = await send(env, "POST", "/v1/namespaces/local/teams", claims, body)
     assert result.status_code == 503
     result = await send(
@@ -589,6 +607,7 @@ async def test_frozen_covering_controller_vector_and_cross_protocol_refusals(
             for k, v in vector["payload"].items()
             if k not in negative.get("remove", [])
         }
+        payload["team_did_key"] = json.loads(body)["team_did_key"]
         payload.update(negative["overrides"])
         raw = canonical_json_bytes(payload)
         response = await env.client.post(
@@ -618,4 +637,5 @@ async def test_frozen_covering_controller_vector_and_cross_protocol_refusals(
             "Content-Type": "application/json",
         },
     )
-    assert response.status_code == 200, response.text
+    # The frozen vector predates the explicit create-team key claim.
+    assert response.status_code == 401, response.text

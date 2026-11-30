@@ -73,6 +73,7 @@ async def _signup_operation(client, controller_identity, operation):
                 member_did if wrong_controller else ns_did,
                 domain=domain,
                 operation="create_team",
+                team_did_key=team_did,
                 name=name,
             )
             return (

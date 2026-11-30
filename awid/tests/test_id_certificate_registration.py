@@ -1999,6 +1999,7 @@ async def _team_member(tree, *, member: str) -> tuple[bytes, str, str]:
             did_key("root"),
             domain=DOMAIN,
             operation="create_team",
+            team_did_key=team_did,
             name="ops",
         ),
     )

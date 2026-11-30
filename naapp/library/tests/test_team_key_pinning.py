@@ -127,13 +127,17 @@ async def world(test_db_factory, monkeypatch):
         )
         return headers
 
-    async def rotate(new_key: SigningKey) -> None:
+    async def rotate(expected_key: SigningKey, new_key: SigningKey) -> None:
         timestamp = datetime.now(UTC).isoformat()
+        body = {
+            "expected_team_did_key": _did(expected_key),
+            "new_team_did_key": _did(new_key),
+        }
         claims = {
             "domain": "example.com",
             "operation": "rotate_team_key",
             "name": "backend",
-            "new_team_did_key": _did(new_key),
+            **body,
         }
         signature = sign_message(
             bytes(NAMESPACE_KEY), canonical_json_bytes({**claims, "timestamp": timestamp})
@@ -143,7 +147,7 @@ async def world(test_db_factory, monkeypatch):
         ) as http:
             response = await http.post(
                 "/v1/namespaces/example.com/teams/backend/rotate",
-                json={"new_team_did_key": _did(new_key)},
+                json=body,
                 headers={
                     "Authorization": f"DIDKey {_did(NAMESPACE_KEY)} {signature}",
                     "X-AWEB-Timestamp": timestamp,
@@ -191,7 +195,7 @@ async def test_rotation_signed_by_the_dns_controller_moves_the_pin(world):
     client, _, app_db, team_key, certify, rotate = world
     assert (await _shelf(client, await certify(team_key, "alice"))).status_code == 200
     next_key = SigningKey.generate()
-    await rotate(next_key)
+    await rotate(team_key, next_key)
 
     accepted = await _shelf(client, await certify(next_key, "dave"))
 
@@ -204,7 +208,7 @@ async def test_a_served_key_the_act_does_not_name_keeps_the_pin_with_one_act_rea
 ):
     client, db, app_db, team_key, certify, rotate = world
     current_key = SigningKey.generate()
-    await rotate(current_key)
+    await rotate(team_key, current_key)
     assert (await _shelf(client, await certify(current_key, "steady"))).status_code == 200
     # The registry serves another key beside its genuine latest act, whose
     # signed bytes name the pinned key.
