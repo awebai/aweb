@@ -21,22 +21,12 @@
   `mcp_compatibility_tool_call` log event go with them, and so does
   `aweb.mcp.compatibility`. A client that cached an older tool list should
   refresh its tools.
-- The channel, the Pi extension and `aw` drop the `work_available`,
+- The channel and the Pi extension drop the `work_available`,
   `claim_update` and `claim_removed` wake events. No aweb server has ever sent
-  them. `aw events stream` and the wake broker no longer print or deliver them,
-  and the channel's `work`, `claim` and `claim_removed` awakening kinds are gone.
+  them. The channel's `work`, `claim` and `claim_removed` awakening kinds are
+  gone.
   Released clients ignore event types they do not know, so a server that sent
   one would not break them.
-- Go API removal in `github.com/awebai/aw/awid`, all for events no server
-  produces or for `aw run`, which is gone:
-  - the `AgentEventWorkAvailable`, `AgentEventClaimUpdate` and
-    `AgentEventClaimRemoved` constants;
-  - the `TaskID`, `Title` and `Status` fields of `AgentEvent`, which only those
-    events carried;
-  - the wake-filter family: `WakeFilter` and its `autofeed` parameter,
-    `IsProtocolEvent`, `IsCoordinationEvent`, `ProtocolWakeFilter`,
-    `CoordinationWakeFilter` and `DefaultWakeFilter`. Their only user was
-    `aw run`.
 - The server drops team roles.
   - Gone: the `/v1/roles` routes and the dashboard's
     `/v1/teams/{team_id}/roles/active`. Each former route answers 404.
@@ -57,60 +47,17 @@
   - Migration 065 drops `team_instructions` and the instructions it holds.
     Export a team's current text before deploying it.
   - aw is unchanged: it talks to the frozen service, which keeps them.
-- aw's own agent orchestration is removed: `aw run`, `aw blueprint`,
-  `aw agent`, and `aw team admin up|adopt|refresh|add|extend` with their hidden
-  `aw team <command>` aliases. Materializing and launching agents is OATS's job.
-  `aw team admin create <name>` still creates a team workspace and its first
-  agent identity. Its `--agent`, `--profile`, `--blueprint`, `--home`,
-  `--runtime` and `--library-url` flags are gone, and so are the
-  `profile_mode`, `no_library`, `no_profile`, `identity_only` and
-  `profile_source` fields of its JSON output. `aw plugin library materialize`
-  no longer writes the returned profile into a local home; like every other
-  plugin verb, it prints the Library's answer. aw no longer installs
-  `~/.config/aw/guard-bin/tmux`. The app ids `agent`, `blueprint` and `run`
-  stay reserved, since released `aw` binaries still carry those commands. Two
-  exports leave the documented Go library: the package
-  `github.com/awebai/aw/run` and `awconfig.DefaultRunConfigPath` (the path of
-  `aw run`'s defaults file). The documented library is now `aw`, `awid`,
-  `awconfig` and `chat`, and no other export changes. Before removing them we
-  measured their importers: pkg.go.dev lists one importing module of
-  `aw/run`, our own awebai/bdh, which pins a March 2026 aw and whose current
-  code imports nothing from `aw/run`; a code search across the awebai
-  organization finds no other importer. The event stream client policy the
-  `aw wake` broker uses is in `cli/go/internal/eventstream`. Dropping `run` also drops its terminal
-  rendering dependencies (glamour, lipgloss, goldmark) and the goldmark
-  vulnerability exception they carried. Released `aw` binaries keep their
-  commands; the server is unchanged.
+- The server drops `DELETE /v1/events/subscriptions/{subscription_id}`, which
+  no client called. Team service registration names `aw workspace connect` as
+  its next step.
 
-- aw drops second routes to acts that already have one:
-  - `aw id team add <token>`: use `aw id team accept-invite --global <token>`
-    or `aw team join --global <token>`;
-  - the hidden `aw team agent-status`, `aw team remove-agent` and
-    `aw team replace-key`: use `aw team admin <command>`;
-  - the deprecated flags `aw init --local-name` (use `--name`) and
-    `--persistent` (use `--global`), `aw team create --alias` (use
-    `--first-agent-name`), `aw team invite --local`/`--global` and
-    `aw id team invite --local`/`--global`/`--ephemeral`/`--persistent` (use
-    `--member-local`/`--member-global`), `aw team join --alias` (use `--name`),
-    and `aw id team add-member --lifetime` (use `--global` or `--local`).
-
-  The server drops `DELETE /v1/events/subscriptions/{subscription_id}`, which
-  no client called. Team service registration now names
-  `aw workspace connect` as its next step.
-
-- Live agent activity is removed: `aw activity enable|disable|show`,
-  `aw activity hook install --codex`, the activity publishers in the Claude
+- Live agent activity is removed: the activity publishers in the Claude
   channel, pi and channel-core, `POST /v1/agents/me/activity`, the chat
   stream's `include=agent_activity` frames and the `agent-activity-v1`
   vector. Released channels, pi and `aw` treat the missing route as absent
-  and stop publishing quietly. `aw activity hook` remains as a hidden command
-  that reads and discards its event and exits 0, because Codex hosts that ran
-  the installer still call it on every turn event. On such a host, delete the
-  `aw activity hook` entries from `$CODEX_HOME/hooks.json` (or use `/hooks`
-  in Codex); once those hosts have done so, the command can go.
+  and stop publishing quietly.
 
-- Agent status publishing is removed. `aw status publish` and
-  `aw status-host set|clear|show` are gone, and so are the server routes
+- Agent status publishing is removed: the server routes
   `PUT /v1/agents/{alias}/status`, `GET|PUT|DELETE /v1/agents/me/status-host`
   and `PUT /v1/agents/{alias}/status-host`, the `agent.status` hook event and
   team stream event, and the `health` field of the dashboard agent routes with
