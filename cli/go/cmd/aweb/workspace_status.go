@@ -56,20 +56,22 @@ func newWorkspaceStatusCmd() *cobra.Command {
 
 // executeWorkspaceStatus reads at most limit workspaces of the home's active
 // team from its bound service, signed with the home's key under that team's
-// certificate.
+// certificate. The team is the one LoadService checked the binding for.
 func executeWorkspaceStatus(ctx context.Context, home standinghome.Home, limit int) (workspaceStatusOutput, error) {
 	service, err := standinghome.LoadService(home, "")
 	if err != nil {
 		return workspaceStatusOutput{}, err
 	}
-	state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
-	if err != nil {
-		return workspaceStatusOutput{}, err
+	if afterStatusServiceLoaded != nil {
+		afterStatusServiceLoaded()
 	}
-	teamID := strings.TrimSpace(state.ActiveTeam)
+	teamID := service.Team
 	cert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(home.Root, teamID)
 	if err != nil {
 		return workspaceStatusOutput{}, fmt.Errorf("load team certificate: %w", err)
+	}
+	if cert.Team != teamID {
+		return workspaceStatusOutput{}, fmt.Errorf("the certificate the membership in %s names is for team %q", teamID, cert.Team)
 	}
 	signingKey, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key"))
 	if err != nil {
@@ -117,6 +119,9 @@ func executeWorkspaceStatus(ctx context.Context, home standinghome.Home, limit i
 		TeamLimit:    limit,
 	}, nil
 }
+
+// afterStatusServiceLoaded runs once LoadService has returned; a test seam.
+var afterStatusServiceLoaded func()
 
 // fallbackWorkspaceInfo is aw's (workspace.go:768-800): the home's own record
 // of its workspace, offline, when the service's page did not include it.

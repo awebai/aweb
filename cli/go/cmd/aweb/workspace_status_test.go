@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/awebai/aw/awconfig"
+	"github.com/awebai/aw/awid"
 )
 
 // connected admits and connects one more seat of world's team, returning its
@@ -103,5 +106,69 @@ func TestWorkspaceStatusThroughTheBinary(t *testing.T) {
 	refused := runAweb(t, ctx, bin, dir, world.stack.ServerURL, nil, "--identity-home", unbound, "workspace", "status")
 	if refused.exit == 0 {
 		t.Fatalf("status of a home with no binding exited 0\nstdout: %s", refused.stdout)
+	}
+}
+
+// The roster is read for the team whose binding LoadService checked, not for
+// whatever teams.yaml names after it: a home whose active team changes once
+// the binding is read still reports, and signs for, the checked team.
+func TestWorkspaceStatusReadsTheCheckedTeam(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newServiceTeam(t, ctx)
+	home := world.connected(t, ctx, "seat")
+	world.connected(t, ctx, "peer")
+
+	afterStatusServiceLoaded = func() {
+		state, err := awconfig.LoadTeamStateFromIdentityHome(home)
+		if err != nil {
+			t.Fatalf("read teams: %v", err)
+		}
+		state.Memberships = append(state.Memberships, awconfig.TeamMembership{TeamID: "other:example.com", Alias: "seat", CertPath: "team-certs/other.pem"})
+		state.ActiveTeam = "other:example.com"
+		if err := awconfig.SaveTeamStateToIdentityHome(home, state); err != nil {
+			t.Fatalf("switch the active team: %v", err)
+		}
+	}
+	t.Cleanup(func() { afterStatusServiceLoaded = nil })
+
+	out, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), 50)
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if out.SelectedTeam != world.teamID || len(out.Team) != 1 || out.Team[0].Alias != "peer" {
+		t.Fatalf("status %+v, want the checked team %s", out, world.teamID)
+	}
+}
+
+// The certificate at the membership's path must be the checked team's: a
+// certificate for another team there is refused, so another team's roster is
+// never shown as the selected team's.
+func TestWorkspaceStatusRefusesAnotherTeamsCertificate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newServiceTeam(t, ctx)
+	home := world.connected(t, ctx, "seat")
+	certPath, err := awconfig.TeamCertificatePathFromIdentityHome(home, world.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := awid.LoadTeamCertificate(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := awid.SignTeamCertificate(world.teamKey, awid.TeamCertificateFields{
+		Team: awid.BuildTeamID(world.domain, "other"), MemberDIDKey: cert.MemberDIDKey, Alias: "seat", IdentityScope: awid.IdentityModeLocal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := awid.SaveTeamCertificate(certPath, other); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = executeWorkspaceStatus(ctx, resolvedHome(t, home), 50)
+	if err == nil || !strings.Contains(err.Error(), "is for team") {
+		t.Fatalf("status: %v, want the certificate's team to refuse it", err)
 	}
 }
