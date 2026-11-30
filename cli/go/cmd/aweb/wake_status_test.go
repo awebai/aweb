@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awebai/aw/internal/standinghome"
 	"github.com/awebai/aw/internal/standingwake"
 	"github.com/awebai/aw/internal/wake"
 )
@@ -100,8 +99,9 @@ func TestWakeStatusReportsAStoredRegistrationThatStoppedResolving(t *testing.T) 
 	brokenSeat := w.verifiedHome("broken-seat")
 	w.seedRegistrationFor(broken, brokenSeat)
 	w.seedRegistrationFor(w.instance, w.verifiedHome("seat"))
-	// aw credentials appear in the first seat: it is mixed, never standing.
-	if err := os.WriteFile(filepath.Join(brokenSeat, "identity.yaml"), []byte("did: did:key:z6Mk\n"), 0o600); err != nil {
+	// A file no standing home holds appears in the first seat: it is mixed,
+	// never standing.
+	if err := os.WriteFile(filepath.Join(brokenSeat, "grant.yaml"), []byte("team_id: aweb:awebai.org\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -138,7 +138,7 @@ func TestWakeStatusReportsAStoredBindingThatIsNoLongerVerified(t *testing.T) {
 	for name, spoil := range map[string]func(t *testing.T, w *wakeWorld, home, seat string){
 		"identity record removed": func(t *testing.T, w *wakeWorld, home, seat string) {
 			w.seedRegistrationFor(home, seat)
-			if err := os.Remove(filepath.Join(seat, standinghome.IdentityFile)); err != nil {
+			if err := os.Remove(filepath.Join(seat, "identity.yaml")); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -462,4 +462,21 @@ func TestWakeGuardedDeregisterJudgesTheExpectedReceiverAsGiven(t *testing.T) {
 	}
 	wantRefused(t, w.run("", "wake", "deregister", "--home", w.instance, "--require-managed-stop", "--expect-registration", path, "--json"), "E_WAKE_RECEIVER_MISMATCH")
 	w.wantRegistrationKept()
+}
+
+// A team the released normalization derives on load, from teams.yaml written
+// after registration, is as unbacked as a claimed one: the registration is
+// reported, not delivered.
+func TestWakeStatusRejectsATeamDerivedOnLoad(t *testing.T) {
+	w := newWakeWorld(t)
+	seat := w.verifiedHome("seat")
+	w.seedRegistrationFor(w.instance, seat)
+	if err := os.WriteFile(filepath.Join(seat, "teams.yaml"), []byte("active_team: aweb:awebai.org\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var one homeStatusAnswer
+	decodeOK(t, w.run("", "wake", "status", "--home", w.instance, "--json"), &one)
+	if one.Readiness.Code != "registration_mismatch" || !strings.HasPrefix(one.Readiness.Detail, "wake_binding_unverified: ") {
+		t.Fatalf("a derived team on load: %+v", one.Readiness)
+	}
 }

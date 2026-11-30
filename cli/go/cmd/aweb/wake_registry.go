@@ -81,6 +81,10 @@ func loadStandingRegistrations(store *wake.Store) (standingRegistrations, error)
 			out.Rejected[key] = rejectedRegistration{Diagnosis: codeWakeBindingUnverified + ": " + refusalMessage(err), IdentityHomes: storedIdentityHomes(data)}
 			continue
 		}
+		if err := refuseBindingTeams(registration); err != nil {
+			out.Rejected[key] = rejectedRegistration{Diagnosis: refusalCode(err) + ": " + refusalMessage(err), IdentityHomes: storedIdentityHomes(data)}
+			continue
+		}
 		out.Accepted = append(out.Accepted, registration)
 	}
 	sort.SliceStable(out.Accepted, func(i, j int) bool {

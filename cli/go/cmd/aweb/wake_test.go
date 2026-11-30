@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/awconfig"
 	"github.com/awebai/aw/internal/standinghome"
 	"github.com/awebai/aw/internal/standingwake"
 	"github.com/awebai/aw/internal/wake"
@@ -80,13 +81,12 @@ func (w *wakeWorld) standingHome(name string) string {
 	return root
 }
 
-// verifiedHome is a standing home with a completed identity record.
+// verifiedHome is a standing home with a completed identity: aw's
+// identity.yaml, as create writes it.
 func (w *wakeWorld) verifiedHome(name string) string {
 	w.t.Helper()
 	root := w.standingHome(name)
-	if err := standinghome.SaveIdentity(root, standinghome.Identity{DIDKey: "did:key:z6MkverifiedHome" + name}); err != nil {
-		w.t.Fatalf("write identity record: %v", err)
-	}
+	writeIdentity(w.t, root, awconfig.WorktreeIdentity{DID: "did:key:z6MkverifiedHome" + strings.ReplaceAll(name, "-", "")})
 	return root
 }
 
@@ -269,8 +269,8 @@ func TestWakeRegisterRefusesAHomeWithoutAVerifiedIdentityRecord(t *testing.T) {
 	w.wantNoStore()
 
 	linked := w.standingHome("linked-seat")
-	elsewhere := filepath.Join(w.verifiedHome("elsewhere"), standinghome.IdentityFile)
-	if err := os.Symlink(elsewhere, filepath.Join(linked, standinghome.IdentityFile)); err != nil {
+	elsewhere := filepath.Join(w.verifiedHome("elsewhere"), "identity.yaml")
+	if err := os.Symlink(elsewhere, filepath.Join(linked, "identity.yaml")); err != nil {
 		t.Fatal(err)
 	}
 	wantRefused(t, w.run("", "wake", "register", "--home", w.instance, "--identity-home", linked, "--delivery", "session"), "identity_home_not_standing")
@@ -320,16 +320,24 @@ func TestWakeRegisterNativeControlsClaimIsRefusedWithoutEffect(t *testing.T) {
 	w.wantNoStore()
 }
 
-// The released normalization derives a team from grant.yaml or teams.yaml in
-// the identity home when none is claimed. A home holding either is mixed, and
-// the resolver refuses it before any team can be derived.
+// The released normalization derives a binding's team from the home's
+// teams.yaml when none is claimed. No reader verifies that membership yet, so
+// a derived team refuses like a claimed one. A grant.yaml is not a standing
+// home's file, so the resolver refuses that home first.
 func TestWakeRegisterRefusesATeamDerivedFromTheIdentityHome(t *testing.T) {
 	w := newWakeWorld(t)
 	seat := w.verifiedHome("seat")
-	if err := os.WriteFile(filepath.Join(seat, "grant.yaml"), []byte("team_id: aweb:awebai.org\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(seat, "teams.yaml"), []byte("active_team: aweb:awebai.org\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	wantRefused(t, w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"), "identity_home_not_standing")
+	wantRefused(t, w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"), "wake_binding_unverified")
+	w.wantNoStore()
+
+	granted := w.verifiedHome("granted-seat")
+	if err := os.WriteFile(filepath.Join(granted, "grant.yaml"), []byte("team_id: aweb:awebai.org\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantRefused(t, w.run("", "wake", "register", "--home", w.instance, "--identity-home", granted, "--delivery", "session"), "identity_home_not_standing")
 	w.wantNoStore()
 }
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/awebai/aw/awconfig"
 	"github.com/awebai/aw/internal/standinghome"
 	"github.com/awebai/aw/internal/standingwake"
 	"github.com/awebai/aw/internal/wake"
@@ -79,10 +80,9 @@ func resolveStandingIdentityHome(field, raw string) error {
 }
 
 // verifyIdentityRecords refuses a registration naming an identity home whose
-// completed identity record (B9 §3.1 identity.json) cannot be read: a marker
-// alone is also the state of an unfinished create, so nothing backs a binding
-// of that home. A team claim is refused earlier, because no standing record
-// holds a verified membership.
+// completed identity, aw's identity.yaml read the way aw reads it, cannot be
+// loaded: a marker alone is also the state of an unfinished create, so
+// nothing backs a binding of that home.
 func verifyIdentityRecords(reg wake.Registration) error {
 	fields := [][2]string{{"identity_home", reg.IdentityHome}, {"primary_identity_home", reg.PrimaryIdentityHome}}
 	for index, binding := range reg.ReceiveIdentities {
@@ -92,8 +92,25 @@ func verifyIdentityRecords(reg wake.Registration) error {
 		if field[1] == "" {
 			continue
 		}
-		if _, err := standinghome.LoadIdentity(field[1]); err != nil {
-			return refuse(codeWakeBindingUnverified, "%s %s has no verified identity record: %v", field[0], field[1], err)
+		if _, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(field[1], "identity.yaml")); err != nil {
+			return refuse(codeWakeBindingUnverified, "%s %s has no completed identity: %v", field[0], field[1], err)
+		}
+	}
+	return nil
+}
+
+// refuseBindingTeams refuses a normalized registration whose bindings carry
+// a team. The released normalization derives one from the home's teams.yaml
+// when none is claimed, and no reader verifies that membership yet, so a
+// derived team is as unbacked as a claimed one.
+func refuseBindingTeams(reg wake.Registration) error {
+	normalized, err := reg.Normalized()
+	if err != nil {
+		return usage("%s", err.Error())
+	}
+	for index, binding := range normalized.ReceiveIdentities {
+		if binding.TeamID != "" {
+			return refuse(codeWakeBindingUnverified, "receive_identities[%d] of %s takes team %s from the home's team state, which no verified membership backs", index, binding.IdentityHome, binding.TeamID)
 		}
 	}
 	return nil
@@ -378,6 +395,9 @@ func newWakeCommand() *cobra.Command {
 			}
 			if err := reg.Validate(); err != nil {
 				return usage("%s", err.Error())
+			}
+			if err := refuseBindingTeams(reg); err != nil {
+				return err
 			}
 			store, err := wakeStore(stateDir, true)
 			if err != nil {
