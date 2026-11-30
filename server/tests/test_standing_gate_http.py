@@ -1122,3 +1122,117 @@ async def test_a_chat_send_that_waited_with_standing_unchanged_commits(
     )
     assert response.status_code == 200, response.text
     assert (stored, sessions) == (1, 1)
+
+
+_TEAM_LIST_READS = frozenset(
+    {
+        "get_team_revocations",
+        "get_team_revocations_fresh",
+        "get_team_revocations_for_certificates",
+        "list_team_certificates",
+        "refresh_team_certificates_after_miss",
+    }
+)
+
+
+def _record_registry_reads(monkeypatch, client, *, status_failure=None) -> list[str]:
+    """Record the registry client's exact status reads; refuse team-list reads.
+
+    The client is a frozen dataclass, so its class methods are wrapped for the
+    test's duration; each wrapper still runs the real read.
+    """
+    calls: list[str] = []
+    cls = type(client)
+
+    def refuse(name):
+        async def read(self, *args, **kwargs):
+            raise AssertionError(f"a live act read a whole-team list: {name}")
+
+        return read
+
+    for name in _TEAM_LIST_READS:
+        monkeypatch.setattr(cls, name, refuse(name), raising=False)
+    exact = cls.get_team_certificate_status_fresh
+
+    async def exact_status(self, *args, **kwargs):
+        calls.append("get_team_certificate_status_fresh")
+        if status_failure is not None:
+            raise status_failure
+        return await exact(self, *args, **kwargs)
+
+    monkeypatch.setattr(cls, "get_team_certificate_status_fresh", exact_status)
+    return calls
+
+
+async def _live_key_publish(env, monkeypatch, *, status_failure=None):
+    from test_agents_suggest_alias_http import _assertion
+
+    from aweb.application_state import application_registry_client
+
+    await _standing_setup(env, monkeypatch)
+    calls = _record_registry_reads(
+        monkeypatch,
+        application_registry_client(env.app.state),
+        status_failure=status_failure,
+    )
+    response = await _live_write(
+        env, "PUT", "/v1/agents/me/encryption-key", _assertion(env.actors["alice"])
+    )
+    return response, calls
+
+
+@pytest.mark.asyncio
+async def test_a_live_act_reads_the_exact_certificate_status_not_the_team_list(
+    registered_privacy_app, monkeypatch
+):
+    response, recording = await _live_key_publish(registered_privacy_app, monkeypatch)
+    assert response.status_code == 200, response.text
+    assert "get_team_certificate_status_fresh" in recording
+
+
+@pytest.mark.asyncio
+async def test_a_live_act_with_a_revoked_certificate_is_refused_by_its_exact_status(
+    registered_privacy_app, monkeypatch
+):
+    env = registered_privacy_app
+    await _revoke_current_certificate(env)
+    response, recording = await _live_key_publish(env, monkeypatch)
+    assert response.status_code == 401, response.text
+    assert "revoked" in response.text
+    assert "get_team_certificate_status_fresh" in recording
+
+
+@pytest.mark.asyncio
+async def test_a_live_act_under_a_superseded_team_key_is_refused(
+    registered_privacy_app, monkeypatch
+):
+    from awid.did import did_key_from_signing_key
+
+    from aweb.application_state import application_registry_client
+
+    env = registered_privacy_app
+    name, domain = TEAM.split(":", 1)
+    await application_registry_client(env.app.state).rotate_team_key(
+        domain,
+        name,
+        expected_team_did_key=did_key_from_signing_key(env.team_sk),
+        new_team_did_key=did_key_from_signing_key(bytes([77]) * 32),
+        namespace_controller_signing_key=env.namespace_sk,
+    )
+    response, recording = await _live_key_publish(env, monkeypatch)
+    assert response.status_code == 401, response.text
+    assert response.json()["detail"]["code"] == "team_key_not_current"
+
+
+@pytest.mark.asyncio
+async def test_a_live_act_is_unavailable_when_its_exact_status_cannot_be_read(
+    registered_privacy_app, monkeypatch
+):
+    from awid.registry import RegistryError
+
+    response, _recording = await _live_key_publish(
+        registered_privacy_app,
+        monkeypatch,
+        status_failure=RegistryError("registry down", status_code=503),
+    )
+    assert response.status_code == 503, response.text
