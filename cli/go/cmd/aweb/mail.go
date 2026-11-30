@@ -90,6 +90,17 @@ const (
 // and their assertion is checked among the client's local checks, so every
 // local credential check runs before the team-key reconfirmation.
 func newMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse) (messaging, error) {
+	return buildMessagingClient(ctx, cmd, use, newTeamClient)
+}
+
+// newContinuationClient is newMessagingClient for a command that continues
+// an existing conversation, which a rotated global identity may continue
+// signed by its current key alone (continuationTeamClient).
+func newContinuationClient(ctx context.Context, cmd *cobra.Command, use keyUse) (messaging, error) {
+	return buildMessagingClient(ctx, cmd, use, continuationTeamClient)
+}
+
+func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, build func(context.Context, standinghome.Home, string, ...localCheck) (*aweb.Client, standinghome.Service, error)) (messaging, error) {
 	home, err := selectedHome(cmd)
 	if err != nil {
 		return messaging{}, err
@@ -101,7 +112,7 @@ func newMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse) (me
 			return messaging{}, err
 		}
 	}
-	c, service, err := newTeamClient(ctx, home, selectedTeam(cmd), func(signingDID, stableID string) error {
+	c, service, err := build(ctx, home, selectedTeam(cmd), func(signingDID, stableID string) error {
 		err := verifyReadKey(cmd, keys, signingDID, stableID)
 		if use == keysForSending && shouldRefreshEncryptionKeyForIdentityBinding(err) {
 			return nil
