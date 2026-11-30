@@ -9,7 +9,11 @@ from uuid import UUID, uuid4
 import pytest
 from awid.dns_verify import DomainAuthority
 from awid_service.deps import get_domain_verifier
+from awid.identity_observation import IdentityKind
 from mcp_runtime_fixtures import mounted_mcp
+from messaging_actor_support import register_creator_chain, stack_root_namespace
+from nacl.signing import SigningKey
+from test_id_chain_request_auth import ROOT
 from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app as privacy_app
@@ -103,19 +107,33 @@ async def test_identity_sender_uses_its_single_current_context_not_first_registe
     # admission and both message transports use real production routes.
     env = privacy_app
     actor = env.actors["alice"]
-    async with registry_listener(env) as (registry, registry_origin):
+    chain_domain = await stack_root_namespace(env)
+    async with registry_listener(env, answer_from=env.registry) as (
+        registry,
+        registry_origin,
+    ):
         # Supply the external DNS fact to the actual registry route; all
         # signatures, address writes and native admission remain production.
+        # The root namespace issues the identity's creator chain.
         async def exact_namespace_authority(domain: str) -> DomainAuthority:
-            assert domain == "example.test"
-            return DomainAuthority(
-                env.namespace_did, registry_origin, "_awid.example.test"
+            assert domain in {"example.test", chain_domain}
+            controller = (
+                env.namespace_did if domain == "example.test" else ROOT["did_key"]
             )
+            return DomainAuthority(controller, registry_origin, "_awid." + domain)
 
         env.registry_app.dependency_overrides[get_domain_verifier] = lambda: (
             exact_namespace_authority
         )
         stable = (await registry.register_did(actor.did, actor.sk)).did_aw
+        # The global member is admitted on its registered creator chain.
+        await register_creator_chain(
+            env,
+            kind=IdentityKind.AGENT,
+            stable_id=stable,
+            key=SigningKey(actor.sk),
+            namespace=chain_domain,
+        )
         prefix = "a-" + uuid4().hex[:12]
         earlier = await registry.register_address(
             "example.test",
