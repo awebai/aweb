@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
@@ -82,17 +83,18 @@ func newWorkspaceConnectCmd() *cobra.Command {
 }
 
 // executeWorkspaceConnect connects the home's membership in teamID to the
-// service at serviceURL. Before any request to the service it checks, in this
-// order: the service is an exact canonical base, mount included; the home
-// holds the team's certificate and its signing key matches it; the home is
-// not already bound to another service; the team's registry (chosen as id
-// team members chooses it) is allowed by the domain's _awid record and is not
-// the frozen registry; and the team's server record at that registry verifies
-// under the team's current key and names exactly serviceURL (aw's show-server
-// read, cli/go/cmd/aw/id_team_server.go:234-260; docs/awid-sot.md:993-1011,
-// 1025-1039). A refused candidate service receives no request. The service's
-// own discovery is not consulted: it is the candidate's own assertion and
-// cannot show that the team chose it (docs/design/aweb-cli.md §2.1).
+// service at serviceURL. Before any request to the service it captures and
+// checks one selection: serviceURL is an exact canonical base, mount
+// included; the membership's own stored certificate names this team and its
+// member key is the home's signing key; neither workspace.yaml nor the
+// membership records another service; the team's registry passes the binding
+// reader's own rule (standinghome.TeamRegistry) and the domain's _awid record;
+// and the team's server record at that registry verifies under the team's
+// current key and names exactly serviceURL (aw's show-server read,
+// cli/go/cmd/aw/id_team_server.go:234-260; docs/awid-sot.md:993-1011,
+// 1025-1039). A refused candidate receives no request. The service's own
+// discovery is not consulted: it is the candidate's own assertion and cannot
+// show that the team chose it (docs/design/aweb-cli.md §2.1).
 func executeWorkspaceConnect(ctx context.Context, home standinghome.Home, serviceURL, teamID string, resolver awid.TXTResolver) (connectOutput, error) {
 	serviceURL = strings.TrimSpace(serviceURL)
 	if serviceURL == "" {
@@ -105,63 +107,32 @@ func executeWorkspaceConnect(ctx context.Context, home standinghome.Home, servic
 	if base != serviceURL {
 		return connectOutput{}, fmt.Errorf("--service must be the service's exact canonical base %s", base)
 	}
-
-	state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return connectOutput{}, fmt.Errorf("this home has no teams.yaml; install the team's certificate first")
-		}
-		return connectOutput{}, err
-	}
-	if teamID = strings.TrimSpace(teamID); teamID == "" {
-		teamID = strings.TrimSpace(state.ActiveTeam)
-	}
-	domain, team, err := awid.ParseTeamID(teamID)
+	selection, signingKey, err := selectConnect(home, teamID, base)
 	if err != nil {
 		return connectOutput{}, err
 	}
-	teamID = awid.BuildTeamID(domain, team)
-	if state.Membership(teamID) == nil {
-		return connectOutput{}, fmt.Errorf("team certificate for %s is not installed in this home; install it first", teamID)
-	}
-	cert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(home.Root, teamID)
-	if err != nil {
-		return connectOutput{}, fmt.Errorf("load team certificate: %w", err)
-	}
-	signingKey, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key"))
-	if err != nil {
-		return connectOutput{}, fmt.Errorf("load signing key: %w", err)
-	}
-	if didKey := awid.ComputeDIDKey(signingKey.Public().(ed25519.PublicKey)); didKey != cert.MemberDIDKey {
-		return connectOutput{}, fmt.Errorf("signing key did:key %s does not match certificate member_did_key %s", didKey, cert.MemberDIDKey)
-	}
-
-	workspacePath := filepath.Join(home.Root, "workspace.yaml")
-	if err := checkBinding(workspacePath, base); err != nil {
+	if _, err := registrysel.CheckPin(ctx, resolver, selection.domain, selection.registry); err != nil {
 		return connectOutput{}, err
 	}
-	pin, err := teamRegistry(home, state, teamID, domain, "")
-	if err != nil {
-		return connectOutput{}, err
-	}
-	if _, err := registrysel.CheckPin(ctx, resolver, domain, pin); err != nil {
-		return connectOutput{}, err
-	}
-	if err := verifyTeamServer(ctx, home, resolver, pin, domain, team, teamID, base); err != nil {
+	if err := verifyTeamServer(ctx, home, resolver, selection.registry, selection.domain, selection.team, selection.teamID, base); err != nil {
 		return connectOutput{}, err
 	}
 
 	hostname, _ := os.Hostname()
+	cert := selection.cert
 	resp, err := postConnect(ctx, base, signingKey, cert, connectRequest{Hostname: hostname, WorkspacePath: home.Root})
 	if err != nil {
 		return connectOutput{}, err
 	}
-	if resp.TeamID != teamID {
-		return connectOutput{}, fmt.Errorf("the service connected team %q, not %s", resp.TeamID, teamID)
+	switch {
+	case resp.TeamID != selection.teamID:
+		return connectOutput{}, fmt.Errorf("the service connected team %q, not %s", resp.TeamID, selection.teamID)
+	case resp.Alias != cert.Alias:
+		return connectOutput{}, fmt.Errorf("the service connected %s as %q, not the certificate's name %q", selection.teamID, resp.Alias, cert.Alias)
+	case strings.TrimSpace(resp.WorkspaceID) == "":
+		return connectOutput{}, fmt.Errorf("the service's connect answer has no workspace for %s", selection.teamID)
 	}
-
-	certPath := state.Membership(teamID).CertPath
-	if err := recordConnect(home, teamID, certPath, base, hostname, cert, resp); err != nil {
+	if err := recordConnect(home, selection, base, hostname, resp); err != nil {
 		return connectOutput{}, err
 	}
 	return connectOutput{
@@ -176,61 +147,155 @@ func executeWorkspaceConnect(ctx context.Context, home standinghome.Home, servic
 	}, nil
 }
 
-// recordConnect writes the binding aw writes on connect (init_connect.go:
-// 143-210): the team's membership gains the service and becomes active, and
-// workspace.yaml records the service with this team's workspace. It holds the
-// home's write lock, the exclusive lock on standing-home.json
-// (docs/design/aweb-cli.md §3.1), and under it reads the membership and the
-// binding again, so a change made while the request was out is refused, never
-// overwritten. aw's credential generation files, which keep a custody
-// service's view coherent, are not written: the standing home table has no
-// rows for them.
-func recordConnect(home standinghome.Home, teamID, certPath, base, hostname string, cert *awid.TeamCertificate, resp *connectResponse) error {
+// connectSelection is what a connect checked before its request and checks
+// again before it records the binding.
+type connectSelection struct {
+	teamID, domain, team string
+	certPath             string
+	certBytes            []byte
+	cert                 *awid.TeamCertificate
+	didKey               string
+	registry             string
+}
+
+func (s connectSelection) same(other connectSelection) bool {
+	return s.teamID == other.teamID && s.certPath == other.certPath && bytes.Equal(s.certBytes, other.certBytes) &&
+		s.didKey == other.didKey && s.registry == other.registry
+}
+
+// selectConnect reads the home's selection for teamID (the active team when
+// empty), refusing before any request what the binding reader would refuse.
+func selectConnect(home standinghome.Home, teamID, base string) (connectSelection, ed25519.PrivateKey, error) {
+	state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return connectSelection{}, nil, fmt.Errorf("this home has no teams.yaml; install the team's certificate first")
+		}
+		return connectSelection{}, nil, err
+	}
+	if teamID = strings.TrimSpace(teamID); teamID == "" {
+		teamID = strings.TrimSpace(state.ActiveTeam)
+	}
+	domain, team, err := awid.ParseTeamID(teamID)
+	if err != nil {
+		return connectSelection{}, nil, err
+	}
+	teamID = awid.BuildTeamID(domain, team)
+	membership := state.Membership(teamID)
+	if membership == nil {
+		return connectSelection{}, nil, fmt.Errorf("team certificate for %s is not installed in this home; install it first", teamID)
+	}
+	if recorded := strings.TrimSpace(membership.AwebURL); recorded != "" && recorded != base {
+		return connectSelection{}, nil, fmt.Errorf("team %s already records another service; a standing home is bound to one service", teamID)
+	}
+	// The membership's own stored certificate, as aw's stored-path loader
+	// reads it (cli/go/cmd/aw/helpers.go:712-733).
+	certFile, err := awconfig.IdentityHomeStoredPath(awconfig.IdentityHome{Root: home.Root}, membership.CertPath)
+	if err != nil {
+		return connectSelection{}, nil, err
+	}
+	certBytes, err := os.ReadFile(certFile)
+	if err != nil {
+		return connectSelection{}, nil, fmt.Errorf("load team certificate for %s: %w", teamID, err)
+	}
+	cert, err := awid.LoadTeamCertificate(certFile)
+	if err != nil {
+		return connectSelection{}, nil, fmt.Errorf("load team certificate for %s: %w", teamID, err)
+	}
+	if strings.TrimSpace(cert.Team) != teamID {
+		return connectSelection{}, nil, fmt.Errorf("the certificate the membership in %s names is for team %q", teamID, cert.Team)
+	}
+	signingKey, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key"))
+	if err != nil {
+		return connectSelection{}, nil, fmt.Errorf("load signing key: %w", err)
+	}
+	didKey := awid.ComputeDIDKey(signingKey.Public().(ed25519.PublicKey))
+	if didKey != cert.MemberDIDKey {
+		return connectSelection{}, nil, fmt.Errorf("signing key did:key %s does not match certificate member_did_key %s", didKey, cert.MemberDIDKey)
+	}
+	if err := checkBinding(filepath.Join(home.Root, "workspace.yaml"), base); err != nil {
+		return connectSelection{}, nil, err
+	}
+	registry, err := standinghome.TeamRegistry(home, teamID)
+	if err != nil {
+		return connectSelection{}, nil, err
+	}
+	return connectSelection{
+		teamID: teamID, domain: domain, team: team,
+		certPath: membership.CertPath, certBytes: certBytes, cert: cert,
+		didKey: didKey, registry: registry,
+	}, signingKey, nil
+}
+
+// saveConnectedWorkspace writes workspace.yaml; a variable, as in aw
+// (cli/go/cmd/aw/workspace.go saveWorktreeWorkspaceTo), so a test can
+// interrupt the update between its two writes.
+var saveConnectedWorkspace = awconfig.SaveWorktreeWorkspaceTo
+
+// recordConnect writes the binding aw writes on connect, as aw writes it: one
+// recoverable credential update of teams.yaml and workspace.yaml
+// (awconfig.UpdateCredentials; init_connect.go:143-210). It holds the home's
+// write lock, the exclusive lock on standing-home.json
+// (docs/design/aweb-cli.md §3.1), and makes no request under it. Under the
+// lock the selection is read again and must be the one the request was
+// signed for: the same stored certificate, bytes, signing identity and
+// registry, and no other service recorded meanwhile. An update this connect
+// began and was interrupted in is completed by running it again; until then
+// standinghome.LoadService refuses the home.
+func recordConnect(home standinghome.Home, selection connectSelection, base, hostname string, resp *connectResponse) error {
 	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, standinghome.MarkerFile))
 	if err != nil {
 		return fmt.Errorf("lock %s: %w", filepath.ToSlash(home.Root), err)
 	}
 	defer lock.Close()
-	state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
-	if err != nil {
-		return err
-	}
-	membership := state.Membership(teamID)
-	if membership == nil || membership.CertPath != certPath {
-		return fmt.Errorf("the membership in %s changed while connecting; connect again", teamID)
-	}
-	workspacePath := filepath.Join(home.Root, "workspace.yaml")
-	if err := checkBinding(workspacePath, base); err != nil {
-		return err
-	}
-	workspace, err := awconfig.LoadWorktreeWorkspaceFrom(workspacePath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if workspace == nil {
-		workspace = &awconfig.WorktreeWorkspace{}
-	}
-	membership.Alias = resp.Alias
-	membership.AwebURL = base
-	state.ActiveTeam = teamID
-	if err := awconfig.SaveTeamStateToIdentityHome(home.Root, state); err != nil {
-		return err
-	}
-	workspace.AwebURL = base
-	upsertWorkspaceMembership(workspace, awconfig.WorktreeMembership{
-		TeamID:      resp.TeamID,
-		Alias:       resp.Alias,
-		WorkspaceID: resp.WorkspaceID,
-		CertPath:    filepath.ToSlash(certPath),
-		JoinedAt:    strings.TrimSpace(cert.IssuedAt),
+	op := awconfig.CredentialOperation{Command: "connect", Intent: awconfig.CredentialIntent(map[string]any{
+		"team_id": resp.TeamID, "aweb_url": base, "workspace_id": resp.WorkspaceID})}
+	return awconfig.UpdateCredentials(home.Root, op, func(begin func() error) error {
+		current, _, err := selectConnect(home, selection.teamID, base)
+		if err != nil {
+			return err
+		}
+		if !current.same(selection) {
+			return fmt.Errorf("the membership in %s changed while connecting; connect again", selection.teamID)
+		}
+		if err := begin(); err != nil {
+			return err
+		}
+		state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+		if err != nil {
+			return err
+		}
+		membership := state.Membership(selection.teamID)
+		membership.Alias = resp.Alias
+		membership.AwebURL = base
+		state.ActiveTeam = selection.teamID
+		if err := awconfig.SaveTeamStateToIdentityHome(home.Root, state); err != nil {
+			return err
+		}
+		workspacePath := filepath.Join(home.Root, "workspace.yaml")
+		workspace, err := awconfig.LoadWorktreeWorkspaceFrom(workspacePath)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if workspace == nil {
+			workspace = &awconfig.WorktreeWorkspace{}
+		}
+		workspace.AwebURL = base
+		upsertWorkspaceMembership(workspace, awconfig.WorktreeMembership{
+			TeamID:      resp.TeamID,
+			Alias:       resp.Alias,
+			WorkspaceID: resp.WorkspaceID,
+			CertPath:    filepath.ToSlash(selection.certPath),
+			JoinedAt:    strings.TrimSpace(selection.cert.IssuedAt),
+		})
+		workspace.RepoID = resp.RepoID
+		workspace.CanonicalOrigin = ""
+		workspace.AgentType = resp.AgentType
+		workspace.Hostname = hostname
+		workspace.WorkspacePath = home.Root
+		workspace.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		return saveConnectedWorkspace(workspacePath, workspace)
 	})
-	workspace.RepoID = resp.RepoID
-	workspace.CanonicalOrigin = ""
-	workspace.AgentType = resp.AgentType
-	workspace.Hostname = hostname
-	workspace.WorkspacePath = home.Root
-	workspace.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-	return awconfig.SaveWorktreeWorkspaceTo(workspacePath, workspace)
 }
 
 // checkBinding refuses a home already bound to another service: a standing
