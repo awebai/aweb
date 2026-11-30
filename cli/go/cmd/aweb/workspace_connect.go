@@ -107,7 +107,7 @@ func executeWorkspaceConnect(ctx context.Context, home standinghome.Home, servic
 	if base != serviceURL {
 		return connectOutput{}, fmt.Errorf("--service must be the service's exact canonical base %s", base)
 	}
-	selection, signingKey, err := selectConnect(home, teamID, base)
+	selection, signingKey, err := lockedSelection(home, teamID, base)
 	if err != nil {
 		return connectOutput{}, err
 	}
@@ -123,6 +123,9 @@ func executeWorkspaceConnect(ctx context.Context, home standinghome.Home, servic
 	resp, err := postConnect(ctx, base, signingKey, cert, connectRequest{Hostname: hostname, WorkspacePath: home.Root})
 	if err != nil {
 		return connectOutput{}, err
+	}
+	if afterConnectSent != nil {
+		afterConnectSent()
 	}
 	switch {
 	case resp.TeamID != selection.teamID:
@@ -198,9 +201,12 @@ func selectConnect(home standinghome.Home, teamID, base string) (connectSelectio
 	if err != nil {
 		return connectSelection{}, nil, fmt.Errorf("load team certificate for %s: %w", teamID, err)
 	}
-	cert, err := awid.LoadTeamCertificate(certFile)
-	if err != nil {
-		return connectSelection{}, nil, fmt.Errorf("load team certificate for %s: %w", teamID, err)
+	// The one reading of the certificate is both what the request is signed
+	// with and what is compared before the binding is recorded; it is decoded
+	// as awid.LoadTeamCertificate decodes the file.
+	var cert awid.TeamCertificate
+	if err := json.Unmarshal(certBytes, &cert); err != nil {
+		return connectSelection{}, nil, fmt.Errorf("parse certificate %s: %w", membership.CertPath, err)
 	}
 	if strings.TrimSpace(cert.Team) != teamID {
 		return connectSelection{}, nil, fmt.Errorf("the certificate the membership in %s names is for team %q", teamID, cert.Team)
@@ -222,10 +228,25 @@ func selectConnect(home standinghome.Home, teamID, base string) (connectSelectio
 	}
 	return connectSelection{
 		teamID: teamID, domain: domain, team: team,
-		certPath: membership.CertPath, certBytes: certBytes, cert: cert,
+		certPath: membership.CertPath, certBytes: certBytes, cert: &cert,
 		didKey: didKey, registry: registry,
 	}, signingKey, nil
 }
+
+// lockedSelection reads the selection under the home's write lock and
+// releases the lock before any request.
+func lockedSelection(home standinghome.Home, teamID, base string) (connectSelection, ed25519.PrivateKey, error) {
+	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, standinghome.MarkerFile))
+	if err != nil {
+		return connectSelection{}, nil, fmt.Errorf("lock %s: %w", filepath.ToSlash(home.Root), err)
+	}
+	defer lock.Close()
+	return selectConnect(home, teamID, base)
+}
+
+// afterConnectSent runs between the connect request and recording its
+// binding; a test sets it to change the home there.
+var afterConnectSent func()
 
 // saveConnectedWorkspace writes workspace.yaml; a variable, as in aw
 // (cli/go/cmd/aw/workspace.go saveWorktreeWorkspaceTo), so a test can

@@ -239,3 +239,46 @@ func TestLoadServiceComparesRegistriesAsOrigins(t *testing.T) {
 		t.Fatalf("a different registry: %v", err)
 	}
 }
+
+// The binding is read as one reading: a teams.yaml changed while LoadService
+// reads the home is refused, never returned beside the files read before it.
+func TestLoadServiceRefusesAHomeChangedWhileRead(t *testing.T) {
+	home := boundHome(t, pilotBase, pilotRegistry, pilotBase, pilotRegistry)
+	afterServiceRead = func() {
+		state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.Memberships[0].AwebURL = "https://elsewhere.example/api"
+		if err := awconfig.SaveTeamStateToIdentityHome(home.Root, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterServiceRead = nil })
+	if service, err := LoadService(home, pilotTeam); err == nil || !strings.Contains(err.Error(), "changed while") {
+		t.Fatalf("LoadService = %+v, %v; want a refusal of the changed home", service, err)
+	}
+}
+
+// While an update holds the credential lock, the binding is not read: the
+// reader waits for it, and refuses once the wait runs out.
+func TestLoadServiceDoesNotReadDuringAnUpdate(t *testing.T) {
+	home := boundHome(t, pilotBase, pilotRegistry, pilotBase, pilotRegistry)
+	lockPath := filepath.Join(home.Root, "credential-update.lock")
+	if err := os.WriteFile(lockPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	update, err := awconfig.TryLockExistingExclusive(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if service, err := LoadService(home, pilotTeam); err == nil || !strings.Contains(err.Error(), "being updated") {
+		t.Fatalf("LoadService during an update = %+v, %v; want a refusal", service, err)
+	}
+	if err := update.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadService(home, pilotTeam); err != nil {
+		t.Fatalf("LoadService once the update released its lock: %v", err)
+	}
+}
