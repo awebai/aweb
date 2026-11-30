@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
 	"net"
 	"net/http"
 	"os"
@@ -130,11 +132,13 @@ func (w *wakeWorld) boundSeat(name, base, teamService string) string {
 	return root
 }
 
-// recordingService records the paths of the requests it is sent.
+// recordingService records the paths of the requests it is sent, and the
+// team each signed request's certificate names.
 type recordingService struct {
 	URL   string
 	mu    sync.Mutex
 	paths []string
+	teams []string
 }
 
 func newRecordingService(t *testing.T) *recordingService {
@@ -145,14 +149,30 @@ func newRecordingService(t *testing.T) *recordingService {
 	}
 	service := &recordingService{URL: "http://" + listener.Addr().String()}
 	server := &http.Server{Handler: http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		team := ""
+		if header := r.Header.Get("X-AWID-Team-Certificate"); header != "" {
+			var cert struct {
+				Team string `json:"team_id"`
+			}
+			if data, err := base64.StdEncoding.DecodeString(header); err == nil && json.Unmarshal(data, &cert) == nil {
+				team = cert.Team
+			}
+		}
 		service.mu.Lock()
 		service.paths = append(service.paths, r.URL.Path)
+		service.teams = append(service.teams, team)
 		service.mu.Unlock()
 		rw.WriteHeader(http.StatusServiceUnavailable)
 	})}
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { _ = server.Close() })
 	return service
+}
+
+func (s *recordingService) signedAs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.teams...)
 }
 
 func (s *recordingService) seen() []string {
@@ -165,6 +185,11 @@ func (s *recordingService) seen() []string {
 // selectors in its environment pointing at frozen, and stops it after wait.
 func (w *wakeWorld) startChannel(home string, frozen *recordingService, wait time.Duration) (int, string) {
 	w.t.Helper()
+	return w.startChannelWithPath(home, frozen, wait, os.Getenv("PATH"))
+}
+
+func (w *wakeWorld) startChannelWithPath(home string, frozen *recordingService, wait time.Duration, path string) (int, string) {
+	w.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, awebBinary(w.t), "channel", "stdio", "--identity-home", home)
@@ -172,7 +197,7 @@ func (w *wakeWorld) startChannel(home string, frozen *recordingService, wait tim
 	// Stop it as an integration would: an interrupt, then the pipes close.
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 5 * time.Second
-	cmd.Env = []string{"HOME=" + w.home, "PATH=" + os.Getenv("PATH"),
+	cmd.Env = []string{"HOME=" + w.home, "PATH=" + path,
 		"AWEB_URL=" + frozen.URL, "AWID_REGISTRY_URL=" + frozen.URL, "AWEB_IDENTITY_HOME=" + w.frozen, "AW_BIN=/nonexistent/aw"}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -227,5 +252,85 @@ func TestChannelStdioSendsOnlyToTheVerifiedMount(t *testing.T) {
 	}
 	if seen := frozen.seen(); len(seen) != 0 {
 		t.Fatalf("the frozen selectors were used: %v", seen)
+	}
+}
+
+// addTeam gives a bound seat a second membership, with its own certificate,
+// recording service as its server.
+func (w *wakeWorld) addTeam(seat, team, service string) {
+	w.t.Helper()
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(seat, "identity.yaml"))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	_, teamKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	cert, err := awid.SignTeamCertificate(teamKey, awid.TeamCertificateFields{Team: team, MemberDIDKey: identity.DID, Alias: "seat", IdentityScope: awid.IdentityModeLocal})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	certPath, err := awconfig.SaveTeamCertificateForTeamToIdentityHome(seat, team, cert)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	state, err := awconfig.LoadTeamStateFromIdentityHome(seat)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	state.Memberships = append(state.Memberships, awconfig.TeamMembership{TeamID: team, Alias: "seat", CertPath: certPath, RegistryURL: "https://api.awdid.org", AwebURL: service})
+	if err := awconfig.SaveTeamStateToIdentityHome(seat, state); err != nil {
+		w.t.Fatal(err)
+	}
+	workspace, err := awconfig.LoadWorktreeWorkspaceFrom(filepath.Join(seat, "workspace.yaml"))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	workspace.Memberships = append(workspace.Memberships, awconfig.WorktreeMembership{TeamID: team, Alias: "seat", CertPath: certPath})
+	if err := awconfig.SaveWorktreeWorkspaceTo(filepath.Join(seat, "workspace.yaml"), workspace); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// The team aweb verified is the team node signs as: when the active team
+// changes between aweb's check and node's start, node still signs as the
+// verified team A to A's service, and never sends team B's certificate.
+func TestChannelStdioSignsOnlyAsTheVerifiedTeam(t *testing.T) {
+	w := newWakeWorld(t)
+	serviceA, serviceB, frozen := newRecordingService(t), newRecordingService(t), newRecordingService(t)
+	seat := w.boundSeat("seat", serviceA.URL+"/mount", serviceA.URL+"/mount")
+	const teamB = "other:awebai.org"
+	w.addTeam(seat, teamB, serviceB.URL+"/mount")
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal("node is required for the channel stdio bundle")
+	}
+	shim := t.TempDir()
+	script := "#!/bin/sh\n" +
+		"sed -i.bak 's/^active_team: .*/active_team: " + teamB + "/' '" + filepath.Join(seat, "teams.yaml") + "'\n" +
+		"rm -f '" + filepath.Join(seat, "teams.yaml.bak") + "'\n" +
+		"exec '" + node + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(shim, "node"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr := w.startChannelWithPath(seat, frozen, 8*time.Second, shim+string(os.PathListSeparator)+os.Getenv("PATH"))
+	state, err := awconfig.LoadTeamStateFromIdentityHome(seat)
+	if err != nil || state.ActiveTeam != teamB {
+		t.Fatalf("fixture: the shim did not switch the active team (%v): %+v", err, state)
+	}
+	for name, service := range map[string]*recordingService{"B": serviceB, "frozen": frozen} {
+		if paths := service.seen(); len(paths) != 0 {
+			t.Fatalf("service %s was sent %v; stderr %q", name, paths, stderr)
+		}
+	}
+	teams := serviceA.signedAs()
+	if len(teams) == 0 {
+		t.Fatalf("the verified service was sent nothing; stderr %q", stderr)
+	}
+	for _, team := range teams {
+		if team != channelTeam {
+			t.Fatalf("service A was sent a request signed as %q (all %v)", team, teams)
+		}
 	}
 }

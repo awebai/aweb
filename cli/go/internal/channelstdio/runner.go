@@ -30,8 +30,9 @@ type Init struct {
 	PinStorePath       string `json:"pin_store_path"`
 	DeliveryStorePath  string `json:"delivery_store_path"`
 	UndeliveredLogPath string `json:"undelivered_log_path"`
-	// ServiceBase and Registry are the home's verified binding: every signed
-	// request goes to them.
+	// Team, ServiceBase and Registry are the home's verified binding: every
+	// request is signed as that team and goes to that service and registry.
+	Team        string `json:"team"`
 	ServiceBase string `json:"service_base"`
 	Registry    string `json:"registry"`
 }

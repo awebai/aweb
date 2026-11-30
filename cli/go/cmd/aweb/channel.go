@@ -1,11 +1,14 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
+	"github.com/awebai/aw/awconfig"
 	"github.com/awebai/aw/internal/channelstdio"
 	"github.com/awebai/aw/internal/standinghome"
 	"github.com/awebai/aw/internal/wake"
@@ -30,7 +33,13 @@ func newChannelCommand() *cobra.Command {
 			// Every signed request goes to the home's verified binding: the
 			// exact service base and the pinned registry, checked before node
 			// starts (docs/design/aweb-cli.md:129-135, 660).
-			service, err := standinghome.LoadService(home, "")
+			// The team verified here is the team the channel signs as.
+			teams, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+			if err != nil {
+				return fmt.Errorf("read the service binding of %s: %w", home.Root, err)
+			}
+			team := strings.TrimSpace(teams.ActiveTeam)
+			service, err := standinghome.LoadService(home, team)
 			if err != nil {
 				return err
 			}
@@ -46,7 +55,7 @@ func newChannelCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			init.ServiceBase, init.Registry = service.Base, service.Registry
+			init.Team, init.ServiceBase, init.Registry = team, service.Base, service.Registry
 			// An interrupt or termination stops node with the channel.
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()

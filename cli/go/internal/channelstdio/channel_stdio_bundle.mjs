@@ -11921,7 +11921,7 @@ function terminalInputSafeText(text2) {
 function parseInit(raw) {
   if (!raw) throw new Error("missing init");
   const init = JSON.parse(raw);
-  for (const key of ["identity_home", "aw_command", "pin_store_path", "delivery_store_path", "undelivered_log_path", "service_base", "registry"]) {
+  for (const key of ["identity_home", "aw_command", "pin_store_path", "delivery_store_path", "undelivered_log_path", "team", "service_base", "registry"]) {
     if (typeof init[key] !== "string" || !init[key]) throw new Error(`init needs ${key}`);
   }
   return init;
@@ -11930,9 +11930,10 @@ async function main() {
   const init = parseInit(process.argv[2]);
   const workdir = process.cwd();
   const load2 = async () => {
-    const loaded = await resolveConfig(workdir, { identityHome: init.identity_home });
-    if (loaded.baseURL !== init.service_base) {
-      throw new Error(`the service binding changed: ${loaded.baseURL} is not the verified ${init.service_base}`);
+    const loaded = await resolveConfig(workdir, { identityHome: init.identity_home, teamID: init.team });
+    const registry = (loaded.registryURL || "").trim();
+    if (loaded.teamID !== init.team || loaded.baseURL !== init.service_base || registry && registry !== init.registry) {
+      throw new Error(`the service binding changed after aweb verified it; restart the channel`);
     }
     return { ...loaded, registryURL: init.registry };
   };

@@ -30,6 +30,7 @@ interface Init {
   pin_store_path: string;
   delivery_store_path: string;
   undelivered_log_path: string;
+  team: string;
   service_base: string;
   registry: string;
 }
@@ -37,7 +38,7 @@ interface Init {
 function parseInit(raw: string | undefined): Init {
   if (!raw) throw new Error("missing init");
   const init = JSON.parse(raw) as Partial<Init>;
-  for (const key of ["identity_home", "aw_command", "pin_store_path", "delivery_store_path", "undelivered_log_path", "service_base", "registry"] as const) {
+  for (const key of ["identity_home", "aw_command", "pin_store_path", "delivery_store_path", "undelivered_log_path", "team", "service_base", "registry"] as const) {
     if (typeof init[key] !== "string" || !init[key]) throw new Error(`init needs ${key}`);
   }
   return init as Init;
@@ -46,13 +47,15 @@ function parseInit(raw: string | undefined): Init {
 async function main(): Promise<void> {
   const init = parseInit(process.argv[2]);
   const workdir = process.cwd();
-  // The configuration channel-core reads must name the binding aweb verified,
-  // at launch and at every credential reload, or nothing is sent. The
-  // registry is the home's pinned one.
+  // The configuration channel-core reads, at launch and at every credential
+  // reload, is the team aweb verified, at the service and registry it
+  // verified, or nothing is sent. A registry pin that differs is refused,
+  // never overwritten. The refusal names no URL from the changed files.
   const load = async () => {
-    const loaded = await resolveConfig(workdir, { identityHome: init.identity_home });
-    if (loaded.baseURL !== init.service_base) {
-      throw new Error(`the service binding changed: ${loaded.baseURL} is not the verified ${init.service_base}`);
+    const loaded = await resolveConfig(workdir, { identityHome: init.identity_home, teamID: init.team });
+    const registry = (loaded.registryURL || "").trim();
+    if (loaded.teamID !== init.team || loaded.baseURL !== init.service_base || (registry && registry !== init.registry)) {
+      throw new Error(`the service binding changed after aweb verified it; restart the channel`);
     }
     return { ...loaded, registryURL: init.registry };
   };
