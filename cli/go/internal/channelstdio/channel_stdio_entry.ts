@@ -108,6 +108,7 @@ async function main(): Promise<void> {
     teamID: config.teamID,
     workdir,
     awCommand: init.aw_command,
+    cliName: "aweb",
     reloadCredentials: createChannelCredentialReload({ client, config, load, self, trust }),
     log: (message) => console.error(message),
   });

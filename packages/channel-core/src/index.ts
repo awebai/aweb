@@ -84,6 +84,7 @@ export {
   loadPinStore,
   loadSessionPinStore,
   MAIL_THREAD_TEACHING,
+  mailThreadTeaching,
   resolveRegistryFallbackURL,
   startChannelLoop,
   trustWarningLine,
