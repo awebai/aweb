@@ -278,3 +278,69 @@ func TestMailSendConfirmsAnAliasByTheLiveRoster(t *testing.T) {
 		t.Fatalf("an alias only the live roster names: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
 	}
 }
+
+// An encrypted send needs the active key published, as aw's does: a valid
+// keyring the service has never seen is refused for mail send --e2ee and for
+// an inherited encrypted reply, and the published neighbour sends encrypted.
+func TestEncryptedMailNeedsThePublishedKey(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	unpublished, key, _ := member(t, ctx, w, "alice")
+	addKey(t, ctx, unpublished, key)
+	_, _, bob := keyedMember(t, ctx, w, "bob")
+	published, _, _ := keyedMember(t, ctx, w, "carol")
+
+	send := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", unpublished.Root, "--team", w.teamID, "mail", "send", "--to", "bob", "--subject", "s", "--e2ee", "--body-file", bodyFile(t, "x"), "--json")
+	if send.exit != 2 || !strings.Contains(string(send.stdout), "published") {
+		t.Fatalf("send --e2ee with an unpublished key: exit %d; stdout=%s", send.exit, send.stdout)
+	}
+	// dave's first key is published, so bob can encrypt to it; dave then
+	// rotates locally to a key the service has not seen.
+	dave, daveKey, _ := keyedMember(t, ctx, w, "dave")
+	source, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "dave", Subject: "sealed", Body: "secret", EncryptE2EE: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addKey(t, ctx, dave, daveKey)
+	reply := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", dave.Root, "--team", w.teamID, "mail", "reply", source.MessageID, "--body-file", bodyFile(t, "x"), "--json")
+	if reply.exit != 2 || !strings.Contains(string(reply.stdout), "published") {
+		t.Fatalf("an encrypted reply with an unpublished key: exit %d; stdout=%s stderr=%s", reply.exit, reply.stdout, reply.stderr)
+	}
+
+	sent := decodeSend(t, runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", published.Root, "--team", w.teamID, "mail", "send", "--to", "bob", "--subject", "s", "--e2ee", "--body-file", bodyFile(t, "sealed by carol"), "--json"))
+	got := received(t, ctx, bob, sent.MessageID)
+	if got.ContentMode != awid.ContentModeEncryptedV2 || got.Body != "sealed by carol" {
+		t.Fatalf("bob received %+v", got)
+	}
+}
+
+// A new plaintext thread reads no encryption keys, as aw's does: a damaged
+// keyring does not stop it. A continuation, which may use the keys, still
+// refuses the damaged keyring.
+func TestPlaintextNewThreadDoesNotReadTheKeyring(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, key, _ := member(t, ctx, w, "alice")
+	bobHome, _, _ := member(t, ctx, w, "bob")
+	addKey(t, ctx, alice, key)
+	if err := os.Remove(activeKeyPath(t, alice)); err != nil {
+		t.Fatal(err)
+	}
+	sent := decodeSend(t, runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", alice.Root, "--team", w.teamID, "mail", "send", "--to", "bob", "--subject", "plain", "--body-file", bodyFile(t, "no keys needed"), "--json"))
+	if got := shownMessage(t, ctx, bin, bobHome, w.teamID, sent.MessageID); got.Body != "no keys needed" {
+		t.Fatalf("bob received %+v", got)
+	}
+	cont := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", alice.Root, "--team", w.teamID, "mail", "send", "--conversation-id", sent.ConversationID, "--body-file", bodyFile(t, "x"), "--json")
+	if cont.exit != 2 {
+		t.Fatalf("a continuation with a damaged keyring: exit %d; stdout=%s", cont.exit, cont.stdout)
+	}
+}

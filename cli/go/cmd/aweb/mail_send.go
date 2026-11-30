@@ -74,7 +74,16 @@ func newMailSendCmd() *cobra.Command {
 			recipientLabel := targetValue
 			choice := e2eeFlagChoice(cmd, f.e2ee, f.plaintext)
 			ctx := commandContext(cmd)
-			c, err := newReadingClient(ctx, cmd, choice == awid.E2EERequired)
+			// A new plaintext thread reads no keys, as aw's does; a
+			// continuation may inherit encryption, and --e2ee requires it.
+			use := keysUnused
+			switch {
+			case choice == awid.E2EERequired:
+				use = keysForSending
+			case targetKind == "conversation":
+				use = keysForReading
+			}
+			c, err := newMessagingClient(ctx, cmd, use)
 			if err != nil {
 				return err
 			}
@@ -124,7 +133,7 @@ func newMailSendCmd() *cobra.Command {
 				req.ToAddress = targetValue
 			}
 			if encrypt {
-				if err := requireSendKey(c.Keys, c.DID(), c.StableID()); err != nil {
+				if err := requirePublishedKey(ctx, c); err != nil {
 					return err
 				}
 			}
@@ -261,7 +270,7 @@ type confirmedTeamAlias struct {
 // team's agent list names for the alias, or else, with useLiveRoster, the
 // member the team's live roster names. A failed lookup refuses; an alias
 // neither confirms is unconfirmed.
-func confirmTeamAlias(ctx context.Context, c reading, target string, useLiveRoster bool) (confirmedTeamAlias, error) {
+func confirmTeamAlias(ctx context.Context, c messaging, target string, useLiveRoster bool) (confirmedTeamAlias, error) {
 	target = strings.TrimSpace(target)
 	if !shouldTryLiveRosterAliasFallback(target) {
 		return confirmedTeamAlias{}, nil
@@ -353,7 +362,7 @@ func shouldTryLiveRosterAliasFallback(targetAlias string) bool {
 // on the checked binding: the selected team's member at the home's pinned
 // registry, read signed by this member's key. A member the roster lacks is
 // not found.
-func resolveLiveTeamMemberAliasTarget(ctx context.Context, c reading, targetAlias string) (liveTeamMemberAliasTarget, bool, error) {
+func resolveLiveTeamMemberAliasTarget(ctx context.Context, c messaging, targetAlias string) (liveTeamMemberAliasTarget, bool, error) {
 	targetAlias = strings.TrimSpace(targetAlias)
 	domain, team, err := awid.ParseTeamID(c.Service.Team)
 	if err != nil {

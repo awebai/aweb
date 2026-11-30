@@ -54,7 +54,11 @@ func newMailReplyCmd() *cobra.Command {
 			messageID := strings.TrimSpace(args[0])
 			choice := e2eeFlagChoice(cmd, e2ee, plaintext)
 			ctx := commandContext(cmd)
-			c, err := newReadingClient(ctx, cmd, choice == awid.E2EERequired)
+			use := keysForReading
+			if choice == awid.E2EERequired {
+				use = keysForSending
+			}
+			c, err := newMessagingClient(ctx, cmd, use)
 			if err != nil {
 				return err
 			}
@@ -72,7 +76,7 @@ func newMailReplyCmd() *cobra.Command {
 			}
 			decision := mailContinuation(cmd, c.Client, sourceEncryption, choice)
 			if decision.Encrypt {
-				if err := requireSendKey(c.Keys, c.DID(), c.StableID()); err != nil {
+				if err := requirePublishedKey(ctx, c); err != nil {
 					return err
 				}
 			}

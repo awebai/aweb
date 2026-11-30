@@ -40,7 +40,7 @@ func newMailShowCmd() *cobra.Command {
 				return errors.New("missing required flag: --message-id")
 			}
 			ctx := commandContext(cmd)
-			c, err := newReadingClient(ctx, cmd, false)
+			c, err := newMessagingClient(ctx, cmd, keysForReading)
 			if err != nil {
 				return err
 			}
@@ -70,56 +70,143 @@ func commandContext(cmd *cobra.Command) context.Context {
 	return context.Background()
 }
 
-// newReadingClient is the team client for the selected home and team, with
-// the home's own keys set to open what it reads. The keys are read before the
-// client and their assertion is checked among the client's local checks, so
-// every local credential check runs before the team-key reconfirmation. With
-// requireSend, the keys must also be able to encrypt now (requireSendKey),
-// checked there too.
-func newReadingClient(ctx context.Context, cmd *cobra.Command, requireSend bool) (reading, error) {
+// keyUse is what a command needs of the home's encryption keys.
+type keyUse int
+
+const (
+	// keysUnused reads no keys: a new plaintext thread, as in aw.
+	keysUnused keyUse = iota
+	// keysForReading opens what the command reads, and lets a continuation
+	// inherit its conversation's encryption.
+	keysForReading
+	// keysForSending is an explicit --e2ee: the keys must also be able to
+	// encrypt now (requireSendKey).
+	keysForSending
+)
+
+// newMessagingClient is the team client for the selected home and team, with
+// the home's own keys set as use asks. The keys are read before the client
+// and their assertion is checked among the client's local checks, so every
+// local credential check runs before the team-key reconfirmation.
+func newMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse) (messaging, error) {
 	home, err := selectedHome(cmd)
 	if err != nil {
-		return reading{}, err
+		return messaging{}, err
 	}
-	keys, err := loadReadKeys(cmd, home)
-	if err != nil {
-		return reading{}, err
+	var keys *standinghome.EncryptionKey
+	if use != keysUnused {
+		if keys, err = loadReadKeys(cmd, home); err != nil {
+			return messaging{}, err
+		}
 	}
 	c, service, err := newTeamClient(ctx, home, selectedTeam(cmd), func(signingDID, stableID string) error {
 		if err := verifyReadKey(cmd, keys, signingDID, stableID); err != nil {
 			return err
 		}
-		if requireSend {
+		if use == keysForSending {
 			return requireSendKey(keys, signingDID, stableID)
 		}
 		return nil
 	})
 	if err != nil {
-		return reading{}, err
+		return messaging{}, err
 	}
 	configureE2EEForRead(c, home, keys)
-	return reading{Client: c, Keys: keys, Service: service}, nil
+	return messaging{Client: c, Keys: keys, Service: service}, nil
 }
 
-// reading is a team client with the home's keys set, the keys, nil when the
-// home has none, and the checked service binding the client was built for.
-type reading struct {
+// messaging is a team client with the home's keys set, the keys, nil when the
+// home has none or the command reads none, and the checked service binding
+// the client was built for.
+type messaging struct {
 	*aweb.Client
 	Keys    *standinghome.EncryptionKey
 	Service standinghome.Service
 }
 
-// requireSendKey refuses keys that cannot encrypt a new message now: none, or
-// an assertion not valid at this moment. Where aw creates, renews and
-// publishes the key instead (cli/go/cmd/aw/mail.go:675
-// ensureE2EEKeyReadyForSend), this client refuses until it has aw's key setup.
+// sendKeyRefusal is the interim refusal of an encrypted send this home's keys
+// cannot make. Where aw creates, renews and publishes the key instead
+// (cli/go/cmd/aw/mail.go:675-690 ensureE2EEKeyReadyForSend), this client
+// refuses until it has aw's key setup.
+const sendKeyRefusal = "E2E messaging requires a published encryption key, which this client cannot set up yet; pass --plaintext only for explicit server-readable messaging"
+
+// requireSendKey is the local half of an encrypted send's key check: the
+// home has keys whose assertion is valid now.
 func requireSendKey(keys *standinghome.EncryptionKey, signingDID, stableID string) error {
-	refusal := "E2E messaging requires a published encryption key, which this client cannot set up yet; pass --plaintext only for explicit server-readable messaging"
 	if keys == nil {
-		return errors.New(refusal)
+		return errors.New(sendKeyRefusal)
 	}
 	if err := awid.VerifyEncryptionKeyAssertion(keys.Assertion, signingDID, stableID, time.Now().UTC()); err != nil {
-		return fmt.Errorf("%s: %w", refusal, err)
+		return fmt.Errorf("%s: %w", sendKeyRefusal, err)
+	}
+	return nil
+}
+
+// requirePublishedKey is an encrypted send's whole key check, aw's
+// prerequisite of publication evidence (cli/go/cmd/aw/mail.go:683-689),
+// without publishing: the local key is valid now, the team's roster at the
+// service publishes exactly this active key for this identity, and for an
+// identity with a did:aw the home's pinned registry has it current
+// (registryHasCurrentEncryptionKey, cli/go/cmd/aw/id_encryption_key.go).
+func requirePublishedKey(ctx context.Context, c messaging) error {
+	if err := requireSendKey(c.Keys, c.DID(), c.StableID()); err != nil {
+		return err
+	}
+	activeKeyID := c.Keys.Assertion.EncryptionKeyID
+	agents, err := c.Client.Client.ListAgents(ctx)
+	if err != nil {
+		return fmt.Errorf("check that the encryption key is published: %w", err)
+	}
+	var self *awid.AgentView
+	for i := range agents.Agents {
+		if strings.TrimSpace(agents.Agents[i].DIDKey) == c.DID() {
+			self = &agents.Agents[i]
+			break
+		}
+	}
+	if self == nil || self.EncryptionKey == nil {
+		return errors.New(sendKeyRefusal)
+	}
+	if err := validatePublishedEncryptionKey(self.EncryptionKey, c.DID(), c.StableID(), activeKeyID); err != nil {
+		return fmt.Errorf("%s: %w", sendKeyRefusal, err)
+	}
+	stableID := strings.TrimSpace(c.StableID())
+	if !strings.HasPrefix(stableID, "did:aw:") {
+		return nil
+	}
+	registry := awid.NewAWIDRegistryClient(nil, nil)
+	if err := registry.Resolver.TrustRegistryOrigin(c.Service.Registry); err != nil {
+		return err
+	}
+	resolved, err := registry.ResolveKeyAtOnce(ctx, c.Service.Registry, stableID)
+	if err != nil {
+		return fmt.Errorf("check that the encryption key is published at the registry: %w", err)
+	}
+	if resolved.DIDAW != stableID || resolved.CurrentDIDKey != c.DID() {
+		return errors.New(sendKeyRefusal)
+	}
+	if err := validatePublishedEncryptionKey(resolved.EncryptionKey, c.DID(), stableID, activeKeyID); err != nil {
+		return fmt.Errorf("%s: %w", sendKeyRefusal, err)
+	}
+	return nil
+}
+
+// validatePublishedEncryptionKey is aw's (cli/go/cmd/aw/id_encryption_key.go):
+// a published assertion valid now for this identity, not hosted custody for
+// this self-custodial home, and naming the local active key.
+func validatePublishedEncryptionKey(assertion *awid.EncryptionKeyAssertion, did, stableID, activeKeyID string) error {
+	if assertion == nil {
+		return errors.New("no encryption key is published")
+	}
+	// Signature verification also recomputes the key ID from the public key.
+	if err := awid.VerifyEncryptionKeyAssertion(assertion, strings.TrimSpace(did), strings.TrimSpace(stableID), time.Now().UTC()); err != nil {
+		return err
+	}
+	if strings.TrimSpace(assertion.Custody) == awid.EncryptionKeyCustodyHosted {
+		return errors.New("published encryption key has hosted custody for a self-custodial identity")
+	}
+	if assertion.EncryptionKeyID != strings.TrimSpace(activeKeyID) {
+		return errors.New("published encryption key does not match the local active key")
 	}
 	return nil
 }
