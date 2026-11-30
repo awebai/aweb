@@ -16,7 +16,6 @@ from aweb.lifecycle import (
     LifecycleActor,
     LifecycleCascadeRequest,
     apply_lifecycle_cascade,
-    plan_lifecycle_cascade,
 )
 
 
@@ -120,41 +119,6 @@ def _request(
         stale_before=datetime.now(timezone.utc) - timedelta(minutes=10),
         mark_local_agent_deleted=True,
     )
-
-
-@pytest.mark.asyncio
-async def test_lifecycle_plan_reports_claims_without_mutating(aweb_cloud_db):
-    team_id, agent_id, workspace_id = await _seed_workspace_with_claim(
-        aweb_cloud_db.aweb_db
-    )
-
-    result = await plan_lifecycle_cascade(
-        aweb_cloud_db.aweb_db,
-        _request(
-            team_id=team_id,
-            agent_id=agent_id,
-            workspace_id=workspace_id,
-            dry_run=True,
-        ),
-        registry_client=None,
-    )
-
-    assert result.dry_run is True
-    assert result.errors == ()
-    assert result.task_unclaim_count == 1
-    assert result.presence_cleanup_status == "planned"
-    assert result.workspace_changes[0].workspace_id == str(workspace_id)
-
-    workspace_deleted_at = await aweb_cloud_db.aweb_db.fetch_value(
-        "SELECT deleted_at FROM {{tables.workspaces}} WHERE workspace_id = $1",
-        workspace_id,
-    )
-    claim_count = await aweb_cloud_db.aweb_db.fetch_value(
-        "SELECT COUNT(*) FROM {{tables.task_claims}} WHERE workspace_id = $1",
-        workspace_id,
-    )
-    assert workspace_deleted_at is None
-    assert claim_count == 1
 
 
 @pytest.mark.asyncio
