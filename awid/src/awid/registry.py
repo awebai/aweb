@@ -595,6 +595,28 @@ async def _stream_registry_request(
         )
 
 
+def checked_team_certificate_status(status: Any, *, team_id: str) -> dict[str, Any]:
+    """The exact certificate status response, or RegistryError if it is not one.
+
+    docs/awid-sot.md, the per-certificate status read: exactly ``team_id``,
+    the current ``team_did_key``, ``status`` and ``revoked_at``, consistent
+    with each other.
+    """
+    if isinstance(status, dict):
+        state, revoked_at = status.get("status"), status.get("revoked_at")
+        team_did_key = status.get("team_did_key")
+        if (
+            set(status) == {"team_id", "team_did_key", "status", "revoked_at"}
+            and status.get("team_id") == team_id
+            and isinstance(team_did_key, str)
+            and bool(team_did_key)
+            and (state, revoked_at is None) in (("active", True), ("revoked", False))
+            and (revoked_at is None or isinstance(revoked_at, str))
+        ):
+            return status
+    raise RegistryError("Invalid AWID certificate status response", status_code=502)
+
+
 @dataclass(frozen=True)
 class RegistryClient:
     """One registry client with a bounded original budget for each request.
@@ -2131,6 +2153,24 @@ class RegistryClient:
             ):
                 return None
             raise
+
+    async def get_team_certificate_status(
+        self, domain: str, name: str, certificate_id: str
+    ) -> dict[str, Any] | None:
+        """One certificate's checked exact status, or None if the registry has none.
+
+        This client reads it live; CachedRegistryClient keeps it per
+        certificate within its freshness. Live authority decisions call
+        get_team_certificate_status_fresh.
+        """
+        status = await self.get_team_certificate_status_fresh(
+            domain, name, certificate_id, budgeted=True
+        )
+        if status is None:
+            return None
+        return checked_team_certificate_status(
+            status, team_id=build_team_id(domain, name)
+        )
 
     async def list_team_certificates(
         self,
@@ -3828,6 +3868,60 @@ class CachedRegistryClient(RegistryClient):
         )
         return standing
 
+    async def get_team_certificate_status(
+        self, domain: str, name: str, certificate_id: str
+    ) -> dict[str, Any] | None:
+        """One certificate's exact status, kept per answering origin and certificate.
+
+        Only a checked active/revoked answer (60 s) or the endpoint's genuine
+        absence (2 s) is kept, from the moment the read started, and used only
+        within that freshness: no stale or outage grace, no renewal on a hit,
+        and no team list or generation (docs/awid-sot.md:114-117, 955-972).
+        Any registry error, throttle or malformed answer raises.
+        """
+        team_id = build_team_id(domain, name)
+        origin = await self._team_read_origin(
+            domain, name, fresh_seconds=_TEAM_CERTIFICATES_POINT_TTL_SECONDS
+        )
+        cache_key = self._team_certificate_status_cache_key(
+            team_id, certificate_id, registry_url=origin.registry_url
+        )
+        cached = await self._read_cache_entry(cache_key, decode=lambda value: value)
+        if cached is not None and cached["fresh"]:
+            if cached["value"] is None:
+                return None
+            try:
+                return checked_team_certificate_status(cached["value"], team_id=team_id)
+            except RegistryError:
+                await self._invalidate_keys(cache_key)
+        started_at = _cache_now()
+        status = await self.get_team_certificate_status_fresh(
+            domain,
+            name,
+            certificate_id,
+            registry_url=origin.registry_url,
+            budgeted=True,
+        )
+        if status is not None:
+            status = checked_team_certificate_status(status, team_id=team_id)
+        ttl_seconds = (
+            _TEAM_CERTIFICATES_POINT_TTL_SECONDS
+            if status is not None
+            else _TEAM_CERTIFICATES_NEGATIVE_TTL_SECONDS
+        )
+        entry = {
+            "fetched_at": started_at,
+            "fresh_until": started_at + ttl_seconds,
+            "value": status,
+        }
+        await self._redis_set(
+            cache_key,
+            json.dumps(entry, separators=(",", ":"), sort_keys=True),
+            ex=ttl_seconds,
+        )
+        await self._remember_team_read_origin(domain, name, origin)
+        return status
+
     async def list_team_certificates(
         self,
         domain: str,
@@ -4684,6 +4778,20 @@ class CachedRegistryClient(RegistryClient):
 
     def _did_addresses_cache_key(self, did_aw: str) -> str:
         return f"awid:registry_cache:v1:did_addresses:{self.registry_url}:{did_aw}"
+
+    def _team_certificate_status_cache_key(
+        self, team_id: str, certificate_id: str, *, registry_url: str
+    ) -> str:
+        digest = hashlib.sha256(
+            canonical_json_bytes(
+                {
+                    "origin": registry_url,
+                    "team_id": team_id,
+                    "certificate_id": certificate_id,
+                }
+            )
+        ).hexdigest()
+        return f"awid:registry_cache:v1:team_certificate_status:{digest}"
 
     def _namespace_cache_key(self, domain: str, *, registry_url: str) -> str:
         return f"awid:registry_cache:v2:namespace:{registry_url}:{domain}"
