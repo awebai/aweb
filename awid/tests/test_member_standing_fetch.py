@@ -59,7 +59,8 @@ async def _fetch(env, cert, signer):
     )
 
 
-async def _rotate(env, key):
+async def _rotate(env, expected, key):
+    """Rotate the team key from ``expected``, the current key the route requires, to ``key``."""
     result = await send_controller_request(
         env,
         "POST",
@@ -68,9 +69,10 @@ async def _rotate(env, key):
             "domain": "local",
             "operation": "rotate_team_key",
             "name": "base",
+            "expected_team_did_key": expected,
             "new_team_did_key": key,
         },
-        {"new_team_did_key": key},
+        {"expected_team_did_key": expected, "new_team_did_key": key},
     )
     assert result.status_code == 200, result.text
 
@@ -144,10 +146,11 @@ async def test_ended_handle_cannot_be_renewed(
     cert, member = await _registered_member(env)
     original = env.team[1]
     if real_change:
-        await _rotate(env, controller_keypair()[1])
-        await _rotate(env, original)
+        rotated = controller_keypair()[1]
+        await _rotate(env, original, rotated)
+        await _rotate(env, rotated, original)
     else:
-        await _rotate(env, original)
+        await _rotate(env, original, original)
 
     response = await _fetch(env, cert, member)
     if real_change:

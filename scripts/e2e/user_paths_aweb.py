@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
+import tempfile
 import sys
 import time
 import urllib.error
@@ -34,7 +35,7 @@ SERVICE = "http://server.localhost:8000"
 WORK = Path("/work")
 
 
-def aweb(*args, timeout=60):
+def aweb(*args, timeout=60, cwd=None, env=None):
     # No command reads the runner's input: a prompt sees no terminal.
     return subprocess.run(
         [AWEB, *args],
@@ -42,6 +43,8 @@ def aweb(*args, timeout=60):
         text=True,
         timeout=timeout,
         stdin=subprocess.DEVNULL,
+        cwd=cwd,
+        env=None if env is None else dict(os.environ, **env),
     )
 
 
@@ -214,13 +217,32 @@ def id_create_in_a_prepared_namespace():
     if prepared["status"] != "prepared" or prepared["registry_url"] != REGISTRY:
         raise AssertionError(f"prepare-controller answered {prepared}")
     publish_txt(prepared["dns_name"], prepared["dns_value"])
-    # CoreDNS reloads the zone within a second; until then create refuses,
-    # writing nothing, and the same command is simply run again.
+    # CoreDNS reloads the zone within a second. Until it serves the record,
+    # create gives its documented refusal: exit 2, naming the record to
+    # publish, with nothing written in the home or at the registry. Each
+    # attempt is checked to be exactly that before the same command runs
+    # again; any other failure fails the case.
+    before = home_files(home)
     deadline = time.monotonic() + 30
+    awaiting = 0
     while True:
         result = aweb(*flags, "id", "create", "--name", "alice", "--domain", domain)
-        if result.returncode == 0 or time.monotonic() > deadline:
+        if result.returncode == 0:
             break
+        refused = refusal(result, "aweb id create")
+        if prepared["dns_value"] not in refused["message"]:
+            raise AssertionError(
+                f"id create failed, not awaiting the record: {refused}"
+            )
+        if home_files(home) != before:
+            raise AssertionError("a create awaiting the record changed the home")
+        if registry_get(f"/v1/namespaces/{domain}") is not None:
+            raise AssertionError(
+                "a create awaiting the record registered the namespace"
+            )
+        awaiting += 1
+        if time.monotonic() > deadline:
+            raise AssertionError(f"DNS never served the record: {refused}")
         time.sleep(0.5)
     created = answer(result, "aweb id create")
     if (
@@ -240,7 +262,11 @@ def id_create_in_a_prepared_namespace():
     ):
         raise AssertionError(f"the registry holds the address as {address}")
     return dict(
-        prepared=prepared, created=created, namespace=namespace, address=address
+        prepared=prepared,
+        refusals_awaiting_the_record=awaiting,
+        created=created,
+        namespace=namespace,
+        address=address,
     )
 
 
@@ -332,6 +358,262 @@ def id_create_no_address():
     return dict(created=created, key=key)
 
 
+def init_unsupported_zero_effects():
+    """The two specified unsupported admission forms refuse without state changes."""
+    # These are independent real-store read-backs, including updates as well as
+    # inserts. Only counts and fingerprints leave the store, never key material.
+    tables = (
+        "aweb.agents",
+        "aweb.teams",
+        "aweb.workspaces",
+        "awid.dns_namespaces",
+        "awid.id_identities",
+        "awid.did_aw_mappings",
+        "awid.public_addresses",
+        "awid.team_certificates",
+        "awid.teams",
+    )
+
+    def stored():
+        fields = []
+        for index, table in enumerate(tables):
+            fields.append(
+                f"(SELECT jsonb_build_object('rows', count(*), 'digest', "
+                f"md5(COALESCE(string_agg(row_to_json(t)::text, '' "
+                f"ORDER BY row_to_json(t)::text), ''))) FROM {table} t) AS s{index}"
+            )
+        return server_row("SELECT " + ", ".join(fields))
+
+    def files(root):
+        return {
+            str(path.relative_to(root)): (
+                path.stat().st_mode,
+                path.read_bytes() if path.is_file() else None,
+            )
+            for path in root.rglob("*")
+        }
+
+    forms = (
+        (
+            "init_global_resident",
+            ["init", "--global", "--name", "resident", "--json"],
+            "This client cannot create a global resident from a setup key. "
+            "Ask the organisation owner to prepare the resident identity or provide a standing invitation.",
+        ),
+        (
+            "init_new_account",
+            [
+                "init",
+                "--new-account",
+                "--username",
+                "fixture",
+                "--name",
+                "member",
+                "--json",
+            ],
+            "This client cannot create a hosted account. "
+            "Ask the organisation owner for a standing invitation.",
+        ),
+    )
+    evidence = []
+    for name, args, message in forms:
+        for explicit in (False, True):
+            with tempfile.TemporaryDirectory(
+                prefix="init-refusal-", dir=WORK / "aweb"
+            ) as directory:
+                root = Path(directory)
+                (root / "keep.txt").write_text("user content\n")
+                env = dict(
+                    HOME=str(root / "user"),
+                    XDG_CONFIG_HOME=str(root / "config"),
+                    XDG_STATE_HOME=str(root / "state"),
+                    AWEB_STANDING_IDENTITY_HOME="",
+                    AWEB_IDENTITY_HOME="",
+                    AWID_REGISTRY_URL=REGISTRY,
+                    AWEB_URL=SERVICE,
+                )
+                before_files, before_store = files(root), stored()
+                selector = (
+                    ["--identity-home", str(root / "fresh home")] if explicit else []
+                )
+                result = aweb(*selector, *args, cwd=root, env=env)
+                expected = {
+                    "error": {"code": "standing_owner_unavailable", "message": message}
+                }
+                if result.returncode != 2 or result.stderr.strip():
+                    raise AssertionError(
+                        f"{name} exit={result.returncode}, stderr={result.stderr!r}"
+                    )
+                reported = json.loads(result.stdout)
+                if reported != expected:
+                    raise AssertionError(
+                        f"{name} answered {reported}, expected {expected}"
+                    )
+                if files(root) != before_files:
+                    raise AssertionError(f"{name} changed local files")
+                after_store = stored()
+                if after_store != before_store:
+                    raise AssertionError(f"{name} changed server or registry state")
+                evidence.append(
+                    dict(
+                        scenario=name,
+                        selector="explicit" if explicit else "default",
+                        exit=result.returncode,
+                        answer=reported,
+                        files_unchanged=True,
+                        stores_unchanged=True,
+                    )
+                )
+    return dict(controls=evidence, checked_tables=tables)
+
+
+def connected(name):
+    """A member's standing home on this stack, connected to the service."""
+    member = seat(name)
+    answer(
+        aweb(
+            "--json",
+            "--identity-home",
+            member["home"],
+            "workspace",
+            "connect",
+            "--service",
+            SERVICE,
+            "--team",
+            member["team_id"],
+        ),
+        "aweb workspace connect",
+    )
+    return member
+
+
+def key_command(member, *args):
+    return aweb(
+        "--json",
+        "--identity-home",
+        member["home"],
+        "--team",
+        member["team_id"],
+        "id",
+        "encryption-key",
+        *args,
+    )
+
+
+def published_keys(member):
+    """The member's encryption keys as the service stores them, newest first."""
+    return server_row(
+        "SELECT count(*) AS keys, "
+        "(array_agg(encryption_key_id ORDER BY assertion_created_at DESC))[1] AS key_id, "
+        "(array_agg(encryption_public_key ORDER BY assertion_created_at DESC))[1] AS public_key, "
+        "(array_agg(previous_encryption_key_id ORDER BY assertion_created_at DESC))[1] AS previous "
+        "FROM aweb.agent_encryption_keys "
+        "WHERE identity_did = $1 AND team_id = $2 AND revoked_at IS NULL",
+        member["did"],
+        member["team_id"],
+    )
+
+
+def home_files(member):
+    """Every file under the member's home with its size and modification time."""
+    root = Path(member["home"])
+    return {
+        str(path.relative_to(root)): (path.stat().st_size, path.stat().st_mtime_ns)
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def encryption_key_setup():
+    """setup creates the member's key and publishes it to the service; a repeat
+    publishes the same key. Before it, show refuses a home with no keyring."""
+    member = connected("keyholder")
+    before = home_files(member)
+    refused = key_command(member, "show")
+    if (
+        refused.returncode != 2
+        or "no local E2E encryption key state" not in refused.stdout
+    ):
+        raise AssertionError(
+            f"show with no keyring: {refused.returncode} {refused.stdout}"
+        )
+    if home_files(member) != before:
+        raise AssertionError("show with no keyring changed the home")
+
+    created = answer(key_command(member, "setup"), "aweb id encryption-key setup")
+    if created["status"] != "created" or "aweb-service" not in created["published"]:
+        raise AssertionError(f"setup answered {created}")
+    if "awid: local identity has no did:aw" not in created.get("publish_skipped", []):
+        raise AssertionError(
+            f"setup did not report the local identity's skipped registry: {created}"
+        )
+    stored = published_keys(member)
+    if (stored["key_id"], stored["public_key"]) != (
+        created["key_id"],
+        created["public_key"],
+    ):
+        raise AssertionError(
+            f"the service stores {stored}, not the created key {created}"
+        )
+    mode = os.stat(created["private_key_path"]).st_mode & 0o777
+    if mode != 0o600:
+        raise AssertionError(f"the private key file has mode {oct(mode)}")
+
+    again = answer(key_command(member, "setup"), "aweb id encryption-key setup, again")
+    if again["status"] != "published" or again["key_id"] != created["key_id"]:
+        raise AssertionError(f"a repeated setup answered {again}")
+    if published_keys(member)["key_id"] != created["key_id"]:
+        raise AssertionError("a repeated setup changed the service's key")
+    return dict(
+        seat=member, created=created, again=again, stored=stored, mode=oct(mode)
+    )
+
+
+def encryption_key_rotate():
+    """rotate makes a new key active and publishes it, naming the old one as its
+    predecessor, and keeps the old key's file."""
+    member = connected("rotator")
+    first = answer(key_command(member, "setup"), "aweb id encryption-key setup")
+    rotated = answer(key_command(member, "rotate"), "aweb id encryption-key rotate")
+    if rotated["status"] != "rotated" or rotated["key_id"] == first["key_id"]:
+        raise AssertionError(f"rotate answered {rotated} after {first}")
+    stored = published_keys(member)
+    if (stored["key_id"], stored["public_key"], stored["previous"]) != (
+        rotated["key_id"],
+        rotated["public_key"],
+        first["key_id"],
+    ):
+        raise AssertionError(f"the service stores {stored} after the rotation")
+    if not Path(first["private_key_path"]).is_file():
+        raise AssertionError("rotate did not keep the old key's file")
+    return dict(seat=member, first=first, rotated=rotated, stored=stored)
+
+
+def encryption_key_show():
+    """show reports the key setup made, from the home alone: it changes neither
+    the home nor the service's keys."""
+    member = connected("inspector")
+    created = answer(key_command(member, "setup"), "aweb id encryption-key setup")
+    files, stored = home_files(member), published_keys(member)
+    shown = answer(key_command(member, "show"), "aweb id encryption-key show")
+    for field in (
+        "key_id",
+        "public_key",
+        "private_key_path",
+        "state_path",
+        "assertion_path",
+    ):
+        if shown[field] != created[field]:
+            raise AssertionError(
+                f"show's {field} is {shown[field]!r}, setup's {created[field]!r}"
+            )
+    if shown["status"] != "present":
+        raise AssertionError(f"show answered {shown}")
+    if home_files(member) != files or published_keys(member) != stored:
+        raise AssertionError("show changed the home or the service's keys")
+    return dict(seat=member, shown=shown)
+
+
 CASES = {
     "aweb/version/head-build": head_build,
     "aweb/workspace/connect-and-status": workspace_connect_and_status,
@@ -339,6 +621,10 @@ CASES = {
     "aweb/id-create/refused-before-the-record": id_create_refused_before_the_record,
     "aweb/id-create/local": id_create_local,
     "aweb/id-create/no-address": id_create_no_address,
+    "aweb/init/unsupported-zero-effects": init_unsupported_zero_effects,
+    "aweb/encryption-key/setup": encryption_key_setup,
+    "aweb/encryption-key/rotate": encryption_key_rotate,
+    "aweb/encryption-key/show": encryption_key_show,
 }
 
 
