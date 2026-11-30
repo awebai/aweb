@@ -54,7 +54,7 @@ func newMailReplyCmd() *cobra.Command {
 			messageID := strings.TrimSpace(args[0])
 			choice := e2eeFlagChoice(cmd, e2ee, plaintext)
 			ctx := commandContext(cmd)
-			c, keys, err := newReadingClient(ctx, cmd, choice == awid.E2EERequired)
+			c, err := newReadingClient(ctx, cmd, choice == awid.E2EERequired)
 			if err != nil {
 				return err
 			}
@@ -63,16 +63,16 @@ func newMailReplyCmd() *cobra.Command {
 				return fmt.Errorf("read mail %s: %w", messageID, err)
 			}
 			if len(inbox.Messages) == 0 {
-				return mailReplySourceMissingError(ctx, c, messageID)
+				return mailReplySourceMissingError(ctx, c.Client, messageID)
 			}
 			source := inbox.Messages[0]
 			sourceEncryption := awid.ConversationEncryptionReading{State: awid.ConversationPlaintext}
 			if awid.StoredRowEncrypted(source.ContentMode, source.MessageVersion, source.Encrypted) {
 				sourceEncryption.State = awid.ConversationEncrypted
 			}
-			decision := mailContinuation(cmd, c, sourceEncryption, choice)
+			decision := mailContinuation(cmd, c.Client, sourceEncryption, choice)
 			if decision.Encrypt {
-				if err := requireSendKey(keys, c.DID(), c.StableID()); err != nil {
+				if err := requireSendKey(c.Keys, c.DID(), c.StableID()); err != nil {
 					return err
 				}
 			}

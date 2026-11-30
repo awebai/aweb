@@ -160,3 +160,121 @@ func TestMailReplyRefusesOwnMailAndASubject(t *testing.T) {
 		t.Fatalf("a reply with a subject: exit %d; stdout=%s", subject.exit, subject.stdout)
 	}
 }
+
+// A new thread to a teammate's alias, to their address and to their did:key
+// each reach them verified, each in a new conversation of its own.
+func TestMailSendStartsANewThreadByAliasAddressAndDID(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, _, _ := member(t, ctx, w, "alice")
+	bobHome, bobKey, _ := member(t, ctx, w, "bob")
+
+	seen := map[string]bool{}
+	for _, to := range [][]string{
+		{"--to", "bob"},
+		{"--to-address", w.domain + "/bob"},
+		{"--to-did", didOf(bobKey)},
+	} {
+		args := append([]string{"--identity-home", alice.Root, "--team", w.teamID, "mail", "send"}, to...)
+		args = append(args, "--subject", "hello "+to[0], "--body-file", bodyFile(t, "to bob by "+to[0]), "--json")
+		sent := decodeSend(t, runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil, args...))
+		if sent.ConversationID == "" || seen[sent.ConversationID] {
+			t.Fatalf("%s: conversation %q is not a new thread", to[0], sent.ConversationID)
+		}
+		seen[sent.ConversationID] = true
+		got := shownMessage(t, ctx, bin, bobHome, w.teamID, sent.MessageID)
+		if got.Subject != "hello "+to[0] || got.Body != "to bob by "+to[0] || got.VerificationStatus != "verified" {
+			t.Fatalf("%s: bob received %+v", to[0], got)
+		}
+	}
+}
+
+// --conversation-id continues an existing conversation.
+func TestMailSendContinuesAConversation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, _, _ := member(t, ctx, w, "alice")
+	bobHome, _, bob := member(t, ctx, w, "bob")
+	source, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "thread", Body: "start"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := decodeSend(t, runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", alice.Root, "--team", w.teamID, "mail", "send", "--conversation-id", source.ConversationID, "--body-file", bodyFile(t, "more"), "--json"))
+	if sent.ConversationID != source.ConversationID {
+		t.Fatalf("continued conversation %s, not %s", sent.ConversationID, source.ConversationID)
+	}
+	if got := shownMessage(t, ctx, bin, bobHome, w.teamID, sent.MessageID); got.Body != "more" || got.VerificationStatus != "verified" {
+		t.Fatalf("bob received %+v", got)
+	}
+}
+
+// A name that is no member of the team is refused with aw's guidance.
+func TestMailSendRefusesAnUnknownAlias(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, _, _ := member(t, ctx, w, "alice")
+	r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", alice.Root, "--team", w.teamID, "mail", "send", "--to", "nobody", "--subject", "s", "--body-file", bodyFile(t, "x"), "--json")
+	if r.exit != 2 || !strings.Contains(string(r.stdout), "nobody") {
+		t.Fatalf("an unknown alias: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+	}
+}
+
+// Malformed sends are usage refusals, and --e2ee from a home with no keyring
+// is refused among the local checks: none sends a request.
+func TestMailSendRefusesBeforeAnyRequest(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	home, _, requests := unconfirmedHome(t, ctx, w)
+	body := bodyFile(t, "x")
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--to", "bob", "--body-file", body}, "--subject"},
+		{[]string{"--body-file", body}, "recipient"},
+		{[]string{"--to", "bob", "--to-did", "did:key:z6Mk", "--subject", "s", "--body-file", body}, "mutually exclusive"},
+		{[]string{"--conversation-id", "c-1", "--to", "bob", "--body-file", body}, "--conversation-id"},
+		{[]string{"--conversation-id", "c-1", "--subject", "s", "--body-file", body}, "title is fixed"},
+		{[]string{"--to", "bob", "--subject", "s", "--e2ee", "--plaintext", "--body-file", body}, "mutually exclusive"},
+		{[]string{"--to", "bob", "--subject", "s", "--e2ee", "--body-file", body}, "--plaintext"},
+	} {
+		args := append([]string{"--identity-home", home.Root, "--team", w.teamID, "mail", "send"}, c.args...)
+		r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil, append(args, "--json")...)
+		if r.exit != 2 || !strings.Contains(string(r.stdout), c.want) {
+			t.Fatalf("%v: exit %d; stdout=%s stderr=%s", c.args, r.exit, r.stdout, r.stderr)
+		}
+	}
+	if got := requests(); got != 0 {
+		t.Fatalf("%d requests were sent", got)
+	}
+}
+
+// An alias the agent list lacks is confirmed by the team's live roster at the
+// home's pinned registry, and the send is retargeted to the member's did:key,
+// which only the roster supplies. The member here was admitted but never
+// connected, so the service, which does not know it, refuses the delivery;
+// the refusal names the roster's key.
+func TestMailSendConfirmsAnAliasByTheLiveRoster(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, _, _ := member(t, ctx, w, "alice")
+	carolKey := newKey(t)
+	w.admit(t, ctx, "carol", carolKey)
+	r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", alice.Root, "--team", w.teamID, "mail", "send", "--to", "carol", "--subject", "s", "--body-file", bodyFile(t, "to carol"), "--json")
+	if r.exit != 2 || !strings.Contains(string(r.stdout), didOf(carolKey)) {
+		t.Fatalf("an alias only the live roster names: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+	}
+}

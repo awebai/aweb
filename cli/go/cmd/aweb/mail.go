@@ -21,6 +21,7 @@ func newMailCommand() *cobra.Command {
 	mail := &cobra.Command{Use: "mail", Short: "Mail for the selected home's team"}
 	mail.AddCommand(newMailShowCmd())
 	mail.AddCommand(newMailReplyCmd())
+	mail.AddCommand(newMailSendCmd())
 	return mail
 }
 
@@ -39,7 +40,7 @@ func newMailShowCmd() *cobra.Command {
 				return errors.New("missing required flag: --message-id")
 			}
 			ctx := commandContext(cmd)
-			c, _, err := newReadingClient(ctx, cmd, false)
+			c, err := newReadingClient(ctx, cmd, false)
 			if err != nil {
 				return err
 			}
@@ -74,17 +75,17 @@ func commandContext(cmd *cobra.Command) context.Context {
 // client and their assertion is checked among the client's local checks, so
 // every local credential check runs before the team-key reconfirmation. With
 // requireSend, the keys must also be able to encrypt now (requireSendKey),
-// checked there too. The keys are returned, nil when the home has none.
-func newReadingClient(ctx context.Context, cmd *cobra.Command, requireSend bool) (*aweb.Client, *standinghome.EncryptionKey, error) {
+// checked there too.
+func newReadingClient(ctx context.Context, cmd *cobra.Command, requireSend bool) (reading, error) {
 	home, err := selectedHome(cmd)
 	if err != nil {
-		return nil, nil, err
+		return reading{}, err
 	}
 	keys, err := loadReadKeys(cmd, home)
 	if err != nil {
-		return nil, nil, err
+		return reading{}, err
 	}
-	c, _, err := newTeamClient(ctx, home, selectedTeam(cmd), func(signingDID, stableID string) error {
+	c, service, err := newTeamClient(ctx, home, selectedTeam(cmd), func(signingDID, stableID string) error {
 		if err := verifyReadKey(cmd, keys, signingDID, stableID); err != nil {
 			return err
 		}
@@ -94,10 +95,18 @@ func newReadingClient(ctx context.Context, cmd *cobra.Command, requireSend bool)
 		return nil
 	})
 	if err != nil {
-		return nil, nil, err
+		return reading{}, err
 	}
 	configureE2EEForRead(c, home, keys)
-	return c, keys, nil
+	return reading{Client: c, Keys: keys, Service: service}, nil
+}
+
+// reading is a team client with the home's keys set, the keys, nil when the
+// home has none, and the checked service binding the client was built for.
+type reading struct {
+	*aweb.Client
+	Keys    *standinghome.EncryptionKey
+	Service standinghome.Service
 }
 
 // requireSendKey refuses keys that cannot encrypt a new message now: none, or
