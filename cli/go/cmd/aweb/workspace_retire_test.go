@@ -612,3 +612,52 @@ func TestWorkspaceRetireEchoesItsInvocation(t *testing.T) {
 		t.Fatalf("retry command %q", got)
 	}
 }
+
+// The member's delete commits and its response is lost: the result is
+// unknown, with the prepared receipt kept and the certificate active. The
+// same command again receives the committed result from the server, which
+// admits the deleted member's retry of its own delete, then confirms the
+// cleanup and revokes the certificate.
+func TestWorkspaceRetireRecoversALostDeleteResponse(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	world := newServiceTeam(t, ctx)
+	home, cert, workspaceID := retireSeat(t, ctx, world, "seat")
+	var sent atomic.Int32
+	retireDeleteWorkspace = func(ctx context.Context, c *aweb.Client, id string) (*aweb.DeleteWorkspaceResponse, error) {
+		deleted, err := c.WorkspaceDelete(ctx, id)
+		if sent.Add(1) == 1 {
+			if err != nil || deleted == nil || !deleted.IdentityDeleted {
+				t.Fatalf("the first delete did not commit: %+v, %v", deleted, err)
+			}
+			return nil, errors.New("the response was lost")
+		}
+		return deleted, err
+	}
+	t.Cleanup(func() { retireDeleteWorkspace = deleteWorkspace })
+
+	_, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver())
+	var typed *refusal
+	if !errors.As(err, &typed) || typed.code != "workspace_cleanup_incomplete" || typed.exit != 1 || typed.release.Outcome != "unknown" {
+		t.Fatalf("the lost response: %#v", err)
+	}
+	if got := certificateStatus(t, ctx, world, cert.CertificateID); got != "active" {
+		t.Fatalf("certificate status %s after the lost response", got)
+	}
+
+	out, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver())
+	if err != nil {
+		t.Fatalf("the same retirement again: %v", err)
+	}
+	wantRelease(t, out, "confirmed", "retired_and_revoked", workspaceID, cert.CertificateID)
+	if !out.IdentityDeleted || !out.AliasReleased || out.DeletedAt == "" {
+		t.Fatalf("recovered retirement %+v", out)
+	}
+	if got := certificateStatus(t, ctx, world, cert.CertificateID); got != "revoked" {
+		t.Fatalf("certificate status %s, want revoked", got)
+	}
+	if got := sent.Load(); got != 2 {
+		t.Fatalf("%d deletes sent, want the original and one retry", got)
+	}
+}
