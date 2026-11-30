@@ -36,7 +36,7 @@ from awid.team_certificate import (
 )
 from fastapi import HTTPException
 
-from aweb.member_standing import (
+from awid.member_standing import (
     FeedFollower,
     RegistryFeedReader,
     FeedView,
