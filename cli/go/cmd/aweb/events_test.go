@@ -286,3 +286,19 @@ func TestEventsStreamReportsARefusalWithItsStructuredFields(t *testing.T) {
 		t.Fatalf("no diagnostic on stderr")
 	}
 }
+
+// A terminal frame's server detail is printed to stderr with terminal
+// controls escaped, as aw prints it (termtext.Body).
+func TestEventsStreamEscapesTheServersDetailOnStderr(t *testing.T) {
+	_, base := eventsService(t, func(_ int64, w http.ResponseWriter, _ *http.Request) {
+		eventsServe(t, w, eventsConnected, "event: team_membership_not_current\ndata: {\"detail\":\"membership \\u001b[31mended\"}\n\n")
+	})
+	stdout, stderr, err := runEventsSplit(t, base, 4, "--json")
+	if err == nil {
+		t.Fatalf("exit zero after a terminal frame")
+	}
+	onlyEventLines(t, stdout, "connected")
+	if strings.Contains(stderr, "\x1b") || !strings.Contains(stderr, `\x1b[31mended`) {
+		t.Fatalf("stderr does not escape the control: %q", stderr)
+	}
+}

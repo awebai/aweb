@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/awebai/aw/awid"
+	"github.com/awebai/aw/internal/termtext"
 )
 
 // Copied from aw's error report (cmd/aw/errors.go and root.go
@@ -47,7 +48,9 @@ func codedRefusalText(err error, msg string) string {
 // as one envelope on stdout unless the command already printed output.
 func reportCLIError(stdout *trackedWriter, stderr io.Writer, err error, asJSON bool) error {
 	msg := codedRefusalText(err, err.Error())
-	fmt.Fprintln(stderr, msg)
+	// The message may carry a server's text: terminal controls are escaped,
+	// as aw's writeCLIError does.
+	fmt.Fprintln(stderr, termtext.Body(msg))
 	if asJSON && !stdout.written {
 		if werr := json.NewEncoder(stdout).Encode(errorEnvelope(err, msg)); werr != nil {
 			return fmt.Errorf("write command output: %w; check the output destination and retry", werr)
