@@ -18,7 +18,7 @@ from nacl.signing import SigningKey
 from awid.did import did_key_from_signing_key
 from awid.signing import canonical_json_bytes
 
-from aweb.member_standing import (
+from awid.member_standing import (
     FeedView,
     StandingRefusal,
     StandingRefusalReason,
