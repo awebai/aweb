@@ -1,0 +1,609 @@
+package main
+
+// aw's ID-child exchange (cli/go/cmd/aw/id_child.go and id_parent.go at
+// 8a93651be7), copied for the standing home: an agent issuer fixes an
+// invitation, receives a request and approves it; a subject requests and
+// imports. It differs from aw only where the standing home does:
+//   - the issuer and the subject are the selected standing home: aw's
+//     identity.yaml, signing.key and installed chain, the chain read through
+//     the standing record reader;
+//   - status comes only from the home's registry pin, through registrysel,
+//     which refuses the frozen registry and a domain whose _awid record names
+//     another, before any registry request;
+//   - every local read-modify-write holds the standing-home lock, and no
+//     registry request is made under it: evidence is read first and the
+//     local facts rechecked under the lock (docs/design/aweb-cli.md §3.1);
+//   - import's --registry sets a fresh home's pin, and a registered subject's
+//     leaf is read back from the registry before import reports it registered
+//     (docs/design/aweb-cli.md §3).
+// Not carried (B9 §3): namespace-root signing (--as-root, --root-parent),
+// hosted invitations, re-sign (--resign), adoption of an installed chain, and
+// the person lane (--human), which comes in its own head.
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/idexchange"
+	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/spf13/cobra"
+)
+
+var invitationIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// standingIdentity is the selected home's own identity, key and chain.
+type standingIdentity struct {
+	home     standinghome.Home
+	record   *awconfig.WorktreeIdentity
+	key      ed25519.PrivateKey
+	id       string
+	chain    map[string]any
+	resolver awid.TXTResolver
+}
+
+func loadStandingIdentity(home standinghome.Home, resolver awid.TXTResolver) (*standingIdentity, error) {
+	record, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, standinghome.IdentityFile))
+	if err != nil {
+		return nil, err
+	}
+	key, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key"))
+	if err != nil {
+		return nil, err
+	}
+	if awid.ComputeDIDKey(key.Public().(ed25519.PublicKey)) != record.DID {
+		return nil, fmt.Errorf("%s's signing.key is not the key its identity names", home.Root)
+	}
+	chain, err := standinghome.LoadInstalledChain(home.Root)
+	if err != nil {
+		return nil, err
+	}
+	id := record.StableID
+	if id == "" {
+		id = record.DID
+	}
+	return &standingIdentity{home: home, record: record, key: key, id: id, chain: chain, resolver: resolver}, nil
+}
+
+// status reads ID status for domain from the home's pin, after checking the
+// pin against the domain's _awid record. It makes registry requests, so it is
+// never called under the standing-home lock.
+func (s *standingIdentity) status(ctx context.Context, domain, pin string) (*awid.RegistryClient, *awid.IDStatusClient, error) {
+	client, err := registrysel.Client(s.resolver, pin)
+	if err != nil {
+		return nil, nil, err
+	}
+	authority, err := registrysel.CheckPin(ctx, s.resolver, domain, pin)
+	if err != nil {
+		return nil, nil, err
+	}
+	return client, idexchange.StatusFor(client, domain, authority), nil
+}
+
+// childIssuer is aw's agent issuer (cmd/aw/id_child.go:232-288) on the
+// standing home: it issues only under its own installed chain.
+type childIssuer struct {
+	*standingIdentity
+	parent      map[string]any
+	parentChain []any
+	domain      string
+	invitations awconfig.IDInvitationFileStore
+	issuance    awconfig.IDIssuanceFileStore
+}
+
+func selectChildIssuer(home standinghome.Home, resolver awid.TXTResolver) (*childIssuer, error) {
+	self, err := loadStandingIdentity(home, resolver)
+	if err != nil {
+		return nil, err
+	}
+	if self.chain == nil {
+		return nil, usage("%s has no installed chain, so it issues no children", self.id)
+	}
+	checked, err := awid.IDChainFromBundle(self.chain)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(self.record.RegistryURL) == "" {
+		return nil, usage("%s records no registry, so its chain cannot be checked before it issues", self.id)
+	}
+	return &childIssuer{
+		standingIdentity: self,
+		parent:           map[string]any{"kind": "identity", "id": self.id},
+		parentChain:      checked.SignedCertificates(),
+		domain:           checked.Leaf().Domain(),
+		invitations:      awconfig.IDInvitationFileStore{Dir: awconfig.IdentityInvitationsDir(home.Root)},
+		issuance:         awconfig.IDIssuanceFileStore{Dir: awconfig.IdentityIssuanceDir(home.Root)},
+	}, nil
+}
+
+// evidence is the issuer's own current chain evidence, from its pin.
+func (i *childIssuer) evidence(ctx context.Context) (*awid.IDChainEvidence, error) {
+	_, status, err := i.status(ctx, i.domain, i.record.RegistryURL)
+	if err != nil {
+		return nil, err
+	}
+	return status.IDChainEvidence(ctx, i.chain, awid.IDChainSubject{ID: i.id, DIDKey: i.record.DID}, i.domain), nil
+}
+
+type idChildInviteRequest struct {
+	Kind      string
+	Recipient string
+	Expires   time.Duration
+	Resolver  awid.TXTResolver
+	Now       func() time.Time
+}
+
+type idChildInviteOutput struct {
+	InvitationID string         `json:"invitation_id"`
+	Parent       map[string]any `json:"parent"`
+	Domain       string         `json:"domain"`
+	Kind         string         `json:"kind"`
+	ExpiresAt    string         `json:"expires_at"`
+}
+
+// executeIDChildInvite is aw's executeIDChildInvite (cmd/aw/id_child.go:310-345).
+func executeIDChildInvite(ctx context.Context, home standinghome.Home, req idChildInviteRequest) (idChildInviteOutput, error) {
+	if req.Kind != "human" && req.Kind != "agent" {
+		return idChildInviteOutput{}, usage("--kind must be human or agent")
+	}
+	if strings.TrimSpace(req.Recipient) == "" {
+		return idChildInviteOutput{}, usage("--recipient is required: your private note of who the invitation is for")
+	}
+	if req.Expires <= 0 {
+		return idChildInviteOutput{}, usage("--expires must be positive")
+	}
+	issuer, err := selectChildIssuer(home, req.Resolver)
+	if err != nil {
+		return idChildInviteOutput{}, err
+	}
+	if req.Kind == "human" {
+		return idChildInviteOutput{}, usage("an agent cannot invite a human")
+	}
+	id, err := newInvitationID()
+	if err != nil {
+		return idChildInviteOutput{}, err
+	}
+	now := time.Now
+	if req.Now != nil {
+		now = req.Now
+	}
+	inv := &awid.IDInvitation{
+		InvitationID: id,
+		Mode:         awid.IDInvitationSelfCustodial,
+		Parent:       issuer.parent,
+		Domain:       issuer.domain,
+		Kind:         req.Kind,
+		Recipient:    strings.TrimSpace(req.Recipient),
+		ExpiresAt:    now().Add(req.Expires).UTC().Format("2006-01-02T15:04:05Z"),
+	}
+	if err := withHomeLock(home, func() error { return issuer.invitations.PutInvitation(inv) }); err != nil {
+		return idChildInviteOutput{}, err
+	}
+	return idChildInviteOutput{InvitationID: inv.InvitationID, Parent: inv.Parent, Domain: inv.Domain, Kind: inv.Kind, ExpiresAt: inv.ExpiresAt}, nil
+}
+
+func newInvitationID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+// idChildRequestOutput is a request as the issuer reviews it (aw's, without
+// the re-sign fields this client does not carry).
+type idChildRequestOutput struct {
+	RequestID      string         `json:"request_id"`
+	Operation      string         `json:"operation"`
+	InvitationID   string         `json:"invitation_id,omitempty"`
+	State          string         `json:"state"`
+	ID             string         `json:"id"`
+	Domain         string         `json:"domain"`
+	Parent         map[string]any `json:"parent"`
+	Kind           string         `json:"kind"`
+	Fingerprint    string         `json:"fingerprint"`
+	InvitationVoid bool           `json:"invitation_void"`
+	CertificateID  string         `json:"certificate_id,omitempty"`
+	Purpose        string         `json:"purpose,omitempty"`
+	ExpiresAt      string         `json:"expires_at,omitempty"`
+	Recipient      string         `json:"recipient,omitempty"`
+}
+
+func requestOutput(inv *awid.IDInvitation) (idChildRequestOutput, error) {
+	record := inv.Request
+	req, err := awid.DecodeIDCertificateRequest([]byte(record.Request))
+	if err != nil {
+		return idChildRequestOutput{}, err
+	}
+	fingerprint, err := awid.IDKeyFingerprint(req.SubjectKey())
+	if err != nil {
+		return idChildRequestOutput{}, err
+	}
+	return idChildRequestOutput{
+		RequestID: record.RequestID, Operation: string(req.Operation()), State: record.State,
+		ID: req.ID(), Domain: req.Domain(), Parent: req.Parent().Fields(), Kind: string(req.Kind()),
+		Fingerprint: fingerprint, CertificateID: record.NewCertificateID,
+		Purpose: inv.Purpose, InvitationID: inv.InvitationID, InvitationVoid: inv.Void, ExpiresAt: inv.ExpiresAt, Recipient: inv.Recipient,
+	}, nil
+}
+
+// executeIDChildReceive is aw's executeIDChildReceive
+// (cmd/aw/id_child.go:372-418) for issue requests.
+func executeIDChildReceive(ctx context.Context, home standinghome.Home, raw []byte, resolver awid.TXTResolver) (idChildRequestOutput, error) {
+	issuer, err := selectChildIssuer(home, resolver)
+	if err != nil {
+		return idChildRequestOutput{}, err
+	}
+	req, err := awid.DecodeIDCertificateRequest(raw)
+	if err != nil {
+		return idChildRequestOutput{}, err
+	}
+	if req.Operation() == awid.IDCertificateRequestResign {
+		return idChildRequestOutput{}, usage("re-sign requests are not carried by this client")
+	}
+	var inv *awid.IDInvitation
+	if err := withHomeLock(home, func() error {
+		var err error
+		inv, err = awid.ReceiveIDChildRequest(issuer.invitations, issuer.parent, raw)
+		return err
+	}); err != nil {
+		return idChildRequestOutput{}, err
+	}
+	return requestOutput(inv)
+}
+
+func findReceivedRequest(issuer *childIssuer, requestID string) (*awid.IDInvitation, error) {
+	inv, err := awid.FindIDInvitationForRequest(issuer.invitations, requestID)
+	if err != nil {
+		return nil, err
+	}
+	if inv == nil {
+		return nil, usage("no received request %s", requestID)
+	}
+	return inv, nil
+}
+
+// executeIDChildApprove is aw's executeIDChildApprove
+// (cmd/aw/id_child.go:620-697) for an agent issuer. Evidence is read before
+// the lock; the library rereads the request under it and signs only that one.
+func executeIDChildApprove(ctx context.Context, home standinghome.Home, requestID string, resolver awid.TXTResolver) ([]byte, error) {
+	issuer, err := selectChildIssuer(home, resolver)
+	if err != nil {
+		return nil, err
+	}
+	inv, err := findReceivedRequest(issuer, requestID)
+	if err != nil {
+		return nil, err
+	}
+	var evidence *awid.IDChainEvidence
+	if inv.Request.State == awid.IDRequestPending {
+		if evidence, err = issuer.evidence(ctx); err != nil {
+			return nil, err
+		}
+	}
+	var response []byte
+	err = withHomeLock(home, func() error {
+		var err error
+		response, err = awid.ApproveIDChildRequest(issuer.invitations, issuer.issuance, requestID, awid.IDHumanApproval{}, issuer.parentChain, evidence, awid.KeySigner(issuer.key), time.Now())
+		return err
+	})
+	return response, err
+}
+
+// requester is the standing home asking a parent for its own certificate.
+type requester struct {
+	*standingIdentity
+	domain string
+}
+
+func (r *requester) requests() awconfig.IDRequestFileStore {
+	return awconfig.IDRequestFileStore{Dir: awconfig.IdentityRequestsDir(r.home.Root)}
+}
+
+func selectRequester(home standinghome.Home, domain string, resolver awid.TXTResolver) (*requester, error) {
+	self, err := loadStandingIdentity(home, resolver)
+	if err != nil {
+		return nil, err
+	}
+	domain = strings.TrimSpace(strings.ToLower(domain))
+	if domain == "" {
+		return nil, usage("--domain is required: the namespace of the parent's invitation")
+	}
+	return &requester{standingIdentity: self, domain: domain}, nil
+}
+
+type idParentRequestInput struct {
+	InvitationID string
+	Parent       string
+	Domain       string
+}
+
+type idParentRequestOutput struct {
+	RequestID    string `json:"request_id"`
+	InvitationID string `json:"invitation_id"`
+	ID           string `json:"id"`
+	Kind         string `json:"kind"`
+	Fingerprint  string `json:"fingerprint"`
+}
+
+// executeIDParentRequest is aw's executeIDParentRequest
+// (cmd/aw/id_parent.go:241-320) for an agent subject and an identity parent.
+func executeIDParentRequest(home standinghome.Home, in idParentRequestInput) (idParentRequestOutput, []byte, error) {
+	if !invitationIDPattern.MatchString(in.InvitationID) {
+		return idParentRequestOutput{}, nil, usage("--invitation-id is required: the ID of the invitation your parent fixed")
+	}
+	parentID := strings.TrimSpace(in.Parent)
+	if !strings.HasPrefix(parentID, "did:aw:") && !strings.HasPrefix(parentID, "did:key:") {
+		return idParentRequestOutput{}, nil, usage("name the parent: --parent <did:aw|did:key>")
+	}
+	r, err := selectRequester(home, in.Domain, nil)
+	if err != nil {
+		return idParentRequestOutput{}, nil, err
+	}
+	// An unregistered local parent can issue carried local agents only
+	// (docs/id-certificates.md §§2-3).
+	if strings.HasPrefix(parentID, "did:key:") && !strings.HasPrefix(r.id, "did:key:") {
+		return idParentRequestOutput{}, nil, usage("a local did:key parent can issue only a local did:key agent; use a registered parent for registered children")
+	}
+	if r.chain != nil {
+		return idParentRequestOutput{}, nil, usage("%s already has an installed ID chain", r.id)
+	}
+	requestID, err := newInvitationID()
+	if err != nil {
+		return idParentRequestOutput{}, nil, err
+	}
+	parent := map[string]any{"kind": "identity", "id": parentID}
+	request := map[string]any{
+		"v": 1, "type": "aweb.id-certificate-request", "request_id": requestID, "operation": "issue",
+		"id": r.id, "domain": r.domain, "parent": parent, "kind": "agent", "subject_key": r.record.DID,
+		"invitation_id": in.InvitationID, "old_certificate": nil,
+	}
+	raw, err := awid.SignIDCertificateRequest(request, awid.KeySigner(r.key))
+	if err != nil {
+		return idParentRequestOutput{}, nil, err
+	}
+	if err := withHomeLock(home, func() error {
+		return r.requests().Put(&awconfig.IDOutgoingRequest{RequestID: requestID, InvitationID: in.InvitationID, Request: string(raw), State: awconfig.IDRequestOutstanding})
+	}); err != nil {
+		return idParentRequestOutput{}, nil, err
+	}
+	fingerprint, err := awid.IDKeyFingerprint(r.record.DID)
+	if err != nil {
+		return idParentRequestOutput{}, nil, err
+	}
+	return idParentRequestOutput{RequestID: requestID, InvitationID: in.InvitationID, ID: r.id, Kind: "agent", Fingerprint: fingerprint}, raw, nil
+}
+
+type idParentImportInput struct {
+	Domain   string
+	Registry string
+	Resolver awid.TXTResolver
+}
+
+type idParentImportOutput struct {
+	RequestID    string `json:"request_id"`
+	ID           string `json:"id"`
+	Registration string `json:"registration"`
+	RegisteredAt string `json:"registered_at,omitempty"`
+}
+
+// importRegistry is the registry import reads status from: the home's pin,
+// or for a fresh home --registry, which import then pins (aweb-cli.md:608).
+func importRegistry(r *requester, flag string) (string, error) {
+	pin := strings.TrimSpace(r.record.RegistryURL)
+	flag = strings.TrimSpace(flag)
+	if flag != "" {
+		origin, err := awid.CanonicalServerOrigin(flag)
+		if err != nil {
+			return "", usage("--registry: %v", err)
+		}
+		flag = origin
+	}
+	switch {
+	case pin != "" && flag != "" && !awid.SameRegistryOrigin(pin, flag):
+		return "", usage("--registry %s is not this home's pinned registry %s", flag, pin)
+	case pin != "":
+		return pin, nil
+	case flag == "":
+		return "", usage("--registry is required: this home records no registry, and import pins the one you name")
+	}
+	return flag, nil
+}
+
+// executeIDParentImport is aw's executeIDParentImport
+// (cmd/aw/id_parent.go:430-550) without adoption. Registry requests are made
+// outside the standing-home lock; each local write rechecks under it.
+func executeIDParentImport(ctx context.Context, home standinghome.Home, raw []byte, in idParentImportInput) (idParentImportOutput, error) {
+	response, err := awid.DecodeIDCertificateResponse(raw)
+	if err != nil {
+		return idParentImportOutput{}, err
+	}
+	requestID := response.RequestID()
+	r, err := selectRequester(home, in.Domain, in.Resolver)
+	if err != nil {
+		return idParentImportOutput{}, err
+	}
+	store := r.requests()
+	outgoing, err := store.Request(requestID)
+	if err != nil {
+		return idParentImportOutput{}, err
+	}
+	if outgoing == nil {
+		return idParentImportOutput{}, &awid.IDCertificateError{Code: "request_binding_mismatch"}
+	}
+	if outgoing.Response != "" && outgoing.Response != string(raw) {
+		return idParentImportOutput{}, &awid.IDCertificateError{Code: "request_binding_mismatch"}
+	}
+	registryURL, err := importRegistry(r, in.Registry)
+	if err != nil {
+		return idParentImportOutput{}, err
+	}
+	registry, status, err := r.status(ctx, r.domain, registryURL)
+	if err != nil {
+		return idParentImportOutput{}, err
+	}
+	chain := response.Chain().Bundle()
+	subject := awid.IDChainSubject{ID: r.id, DIDKey: r.record.DID}
+	if outgoing.State == awconfig.IDRequestOutstanding {
+		signed, err := awid.DecodeIDCertificateRequest([]byte(outgoing.Request))
+		if err != nil {
+			return idParentImportOutput{}, err
+		}
+		evidence := status.IDChainEvidence(ctx, chain, subject, r.domain)
+		imported, err := awid.ImportIDCertificateResponse(signed.Signed(), raw, evidence, r.domain)
+		if err != nil {
+			return idParentImportOutput{}, err
+		}
+		if err := withHomeLock(home, func() error {
+			current, err := store.Request(requestID)
+			if err != nil {
+				return err
+			}
+			if current == nil || current.Request != outgoing.Request || current.State != awconfig.IDRequestOutstanding {
+				return &awid.IDCertificateError{Code: "request_binding_mismatch"}
+			}
+			if err := installChain(home.Root, requestID, raw, imported.Chain); err != nil {
+				return err
+			}
+			if strings.TrimSpace(r.record.RegistryURL) == "" {
+				pinned := *r.record
+				pinned.RegistryURL = registryURL
+				if err := standinghome.WriteIdentity(home, &pinned, registryURL); err != nil {
+					return err
+				}
+			}
+			current.State, current.Response = awconfig.IDRequestImported, string(raw)
+			if imported.RegistrationPending {
+				current.Registration = "pending"
+			}
+			*outgoing = *current
+			return store.Put(current)
+		}); err != nil {
+			return idParentImportOutput{}, err
+		}
+	} else if outgoing.Response != string(raw) {
+		return idParentImportOutput{}, &awid.IDCertificateError{Code: "request_binding_mismatch"}
+	}
+
+	out := idParentImportOutput{RequestID: requestID, ID: r.id, Registration: outgoing.Registration, RegisteredAt: outgoing.RegisteredAt}
+	if outgoing.Registration != "pending" {
+		return out, nil
+	}
+	receipt, err := registerImportedLeaf(ctx, r, registry, status, registryURL, chain, outgoing.InvitationID)
+	if err != nil {
+		return out, err
+	}
+	if err := withHomeLock(home, func() error {
+		current, err := store.Request(requestID)
+		if err != nil {
+			return err
+		}
+		if current == nil || current.Response != string(raw) {
+			return &awid.IDCertificateError{Code: "request_binding_mismatch"}
+		}
+		current.Registration, current.RegisteredAt = "registered", receipt
+		*outgoing = *current
+		return store.Put(current)
+	}); err != nil {
+		return out, err
+	}
+	out.Registration, out.RegisteredAt = outgoing.Registration, outgoing.RegisteredAt
+	return out, nil
+}
+
+// registerImportedLeaf registers a registered subject's did:aw and its exact
+// leaf, as aw does, then reads the registry's current chain back: import
+// reports registered only when the current registered leaf is byte-identical
+// to the issued one (docs/design/aweb-cli.md §3, the import row).
+func registerImportedLeaf(ctx context.Context, r *requester, registry *awid.RegistryClient, status *awid.IDStatusClient, registryURL string, chain map[string]any, invitationID string) (string, error) {
+	err := registry.RegisterIdentitySigned(ctx, registryURL, r.record.DID, r.id, awid.KeySigner(r.key))
+	var already *awid.AlreadyRegisteredError
+	if errors.As(err, &already) && already.ExistingDIDKey == r.record.DID {
+		err = nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("register %s (run import again to retry): %w", r.id, err)
+	}
+	receipt, err := registry.RegisterIDCertificateAt(ctx, registryURL, chain, awid.KeySigner(r.key), nil, &invitationID)
+	if err != nil {
+		return "", fmt.Errorf("register the certificate of %s (run import again to retry): %w", r.id, err)
+	}
+	request, err := awid.IDStatusRequest(chain, awid.IDChainSubject{ID: r.id, DIDKey: r.record.DID}, r.domain)
+	if err != nil {
+		return "", err
+	}
+	current, err := status.FetchIDCertificateStatus(ctx, r.domain, request)
+	if err != nil {
+		return "", fmt.Errorf("read back the registration of %s (run import again to retry): %w", r.id, err)
+	}
+	registered, err := awid.RegisteredIDChain(current, r.id)
+	if err != nil {
+		return "", fmt.Errorf("read back the registration of %s: %w", r.id, err)
+	}
+	if !reflect.DeepEqual(lastCertificate(registered), lastCertificate(chain)) {
+		return "", fmt.Errorf("the registry's current certificate for %s is not the one this import holds; it is not reported registered", r.id)
+	}
+	registeredAt, _ := receipt["registered_at"].(string)
+	return registeredAt, nil
+}
+
+func lastCertificate(bundle map[string]any) any {
+	certificates, _ := bundle["certificates"].([]any)
+	if len(certificates) == 0 {
+		return nil
+	}
+	return certificates[len(certificates)-1]
+}
+
+// installChain is aw's installParentChain (cmd/aw/id_parent.go:648-663): the
+// chain goes in through aw's credential update. The caller holds the
+// standing-home lock.
+func installChain(root, requestID string, response []byte, chain map[string]any) error {
+	sum := sha256.Sum256(response)
+	op := awconfig.CredentialOperation{Command: "parent-import", Intent: awconfig.CredentialIntent(map[string]any{
+		"request_id": requestID, "response_sha256": hex.EncodeToString(sum[:])})}
+	return awconfig.UpdateCredentials(root, op, func(begin func() error) error {
+		if err := begin(); err != nil {
+			return err
+		}
+		return awconfig.SaveInstalledIDChain(root, chain)
+	})
+}
+
+func readExchangeFile(path string) ([]byte, error) {
+	if path == "-" {
+		return io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+	}
+	return os.ReadFile(path)
+}
+
+// writeExchangeFile writes an exchange file, refusing to overwrite one, as aw
+// does (cmd/aw/id_child.go:718-730).
+func writeExchangeFile(cmd *cobra.Command, path string, data []byte) error {
+	if path == "" || path == "-" {
+		_, err := cmd.OutOrStdout().Write(append(data, '\n'))
+		return err
+	}
+	if _, err := os.Stat(path); err == nil {
+		return usage("refusing to overwrite %s", path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
+}
