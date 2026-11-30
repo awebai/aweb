@@ -2,7 +2,7 @@
  "model":
  {"path": "docs/spec/trust-model",
   "emitter": "lake exe trust-web-cases",
-  "commit": "9660b97b42d25d8941db8aa7ef74cda28a93b849"},
+  "commit": "66e86805873ee564f1e8698a44663269808ef44e"},
  "localNamespace": "o9",
  "format": "aweb.trust-web-cases/3",
  "description":
@@ -1378,7 +1378,7 @@
      "args": {"subject": "alice"},
      "act": "revokeSelf"}],
    "rule": "any",
-   "propagation": "immediate",
+   "propagation": "after",
    "observe":
    [{"was": false, "is": false, "grant": {"session": "s2"}},
     {"was": true,
