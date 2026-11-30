@@ -35,7 +35,7 @@ func (c *messaging) prepareToEncrypt(ctx context.Context) error {
 	if key.Assertion.Signature != assertion.Signature {
 		return fmt.Errorf("the encryption key of %s changed while it was published; run the command again", filepath.ToSlash(c.Home.Root))
 	}
-	configureE2EEForRead(c.Client, c.Home, &key)
+	configureE2EEForRead(c.Client, c.Home, true, &key)
 	c.Keys = &key
 	return nil
 }
@@ -228,7 +228,7 @@ func (c *messaging) renewEncryptionKey(ctx context.Context, force bool) error {
 	if err != nil {
 		return err
 	}
-	configureE2EEForRead(c.Client, c.Home, &key)
+	configureE2EEForRead(c.Client, c.Home, true, &key)
 	c.Keys = &key
 	return nil
 }

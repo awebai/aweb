@@ -147,3 +147,35 @@ func TestEncryptionKeySetupInitializesAKeyringWithNoActiveKey(t *testing.T) {
 		t.Fatal("setup did not publish the created key")
 	}
 }
+
+// A keyring that keeps its keys but selects none still opens stored mail by
+// the key the wrap names, as aw's archive loader does whatever the active
+// selection (cli/go/cmd/aw/mail.go:631-640).
+func TestAKeyringWithNoActiveKeyStillOpensMailByTheWrapsKey(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, _, _ := keyedMember(t, ctx, w, "alice")
+	_, _, bob := keyedMember(t, ctx, w, "bob")
+	sealed, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "s", Body: "kept key", EncryptE2EE: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := showBody(t, ctx, bin, alice, w.teamID, sealed.MessageID); body != "kept key" {
+		t.Fatalf("with the active key the mail opened as %q", body)
+	}
+
+	statePath := filepath.Join(alice.Root, standinghome.KeyringFile)
+	state, err := awconfig.LoadEncryptionKeyStateFrom(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.ActiveKeyID = ""
+	if err := awconfig.SaveEncryptionKeyStateTo(statePath, state); err != nil {
+		t.Fatal(err)
+	}
+	if body := showBody(t, ctx, bin, alice, w.teamID, sealed.MessageID); body != "kept key" {
+		t.Fatalf("with no active selection the mail opened as %q", body)
+	}
+}
