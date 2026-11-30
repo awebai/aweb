@@ -228,7 +228,8 @@ func executeTeamMembers(ctx context.Context, home standinghome.Home, teamID, reg
 // from the home's own records only:
 //  1. the registry of the home's exact membership in the team;
 //  2. the identity's registry, when the identity's address is in the team's
-//     domain;
+//     domain, or when the home is a member and its identity has no address
+//     (aw's team route: an addressless member uses the identity's pin);
 //  3. otherwise --registry, which is how a team's controller that is not a
 //     member names it.
 //
@@ -239,7 +240,8 @@ func executeTeamMembers(ctx context.Context, home standinghome.Home, teamID, reg
 func teamRegistry(home standinghome.Home, state *awconfig.TeamState, teamID, domain, explicit string) (string, error) {
 	explicit = strings.TrimSpace(explicit)
 	recorded := ""
-	if membership := state.Membership(teamID); membership != nil {
+	membership := state.Membership(teamID)
+	if membership != nil {
 		recorded = strings.TrimSpace(membership.RegistryURL)
 	}
 	if recorded == "" {
@@ -248,7 +250,8 @@ func teamRegistry(home standinghome.Home, state *awconfig.TeamState, teamID, dom
 			return "", err
 		}
 		if identity != nil {
-			if identityDomain, _, ok := awconfig.CutIdentityAddress(identity.Address); ok && strings.EqualFold(identityDomain, domain) {
+			identityDomain, _, addressed := awconfig.CutIdentityAddress(identity.Address)
+			if (addressed && strings.EqualFold(identityDomain, domain)) || (membership != nil && !addressed) {
 				recorded = strings.TrimSpace(identity.RegistryURL)
 			}
 		}
@@ -260,6 +263,9 @@ func teamRegistry(home standinghome.Home, state *awconfig.TeamState, teamID, dom
 		return awid.CanonicalRegistryServerOrigin(recorded)
 	case explicit != "":
 		return awid.CanonicalRegistryServerOrigin(explicit)
+	}
+	if membership != nil {
+		return "", fmt.Errorf("this home records no registry for %s: neither its membership nor its identity names one. Name the team's registry with --registry", teamID)
 	}
 	return "", fmt.Errorf("this home records no registry for %s: it is not a member, and its identity is not in %s. A team controller names the team's registry with --registry", teamID, domain)
 }

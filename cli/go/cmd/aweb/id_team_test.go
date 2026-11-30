@@ -261,3 +261,24 @@ func TestIDTeamMembersRefusesATeamWithNoRegistry(t *testing.T) {
 		t.Fatalf("the refused read made %d requests", n)
 	}
 }
+
+// An addressless local seat whose exact membership records no registry reads
+// its team through the identity's own pin, as aw's team route does
+// (cli/go/cmd/aw/registry_authority.go:114-131 at 8a93651be7).
+func TestIDTeamMembersUsesTheIdentityPinOfAnAddresslessMember(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newTeamWorld(t, ctx)
+	seatKey := newKey(t)
+	seat := world.admit(t, ctx, "seat", seatKey)
+	home := memberHome(t, "", world.teamID, "seat", seatKey, seat)
+	writeIdentity(t, home, awconfig.WorktreeIdentity{DID: didOf(seatKey), RegistryURL: world.stack.RegistryURL})
+
+	answer, err := executeTeamMembers(ctx, resolvedHome(t, home), world.teamID, "", false, world.stack.TXTResolver())
+	if err != nil {
+		t.Fatalf("members: %v", err)
+	}
+	if strings.Join(aliases(answer), ",") != "seat" {
+		t.Fatalf("members %+v, want seat", answer)
+	}
+}
