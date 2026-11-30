@@ -539,7 +539,7 @@ those two. An unrecognized purpose is shown to the admin and grants nothing. A v
 
 Status: **specified, not shipped**, with
 [owner-act delivery](owner-act-delivery.md) (aweb-acgh.16.38) and the
-[human-role holders](design/human-role-holders.md) design that Juan ruled. The Go
+[human-role holders](design/app-approvals/human-role-holders.md) contract. The Go
 interpreter and the Python reader read it; no released client selects it, and
 no app publishes it.
 

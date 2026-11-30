@@ -1188,9 +1188,24 @@ The registry reads the live certificate binding, handle and cut together from
 committed state. Removal committed before the observation prevents positive
 issuance. An aborted write leaves committed state and the feed unchanged.
 Queued signing retains the original cut and expiry. Issuance makes no change
-to the certificate, membership, identity, address, or grants. The statement
-attests membership only. Authority-creating acts still get a live decision
-from their respective owners.
+to the certificate, membership, identity, address, or grants. A team
+certificate's statement attests membership only. Authority-creating acts
+still get a live decision from their respective owners.
+
+The ID statement attests the member's nearest registered identity in the
+verified chain. This is the member itself when registered, or its nearest
+registered ancestor, such as the machine identity of a local seat. This
+identity selects the registry compared with the team certificate's registry.
+When the two differ, the identity registry attests that ID certificate's
+standing with the same six claims and signing bytes. For
+`certificate_sha256`, hash the canonical JSON of the complete checked signed
+ID certificate, including its signature. `member_did_key` is the verified
+signing key of that registered identity. The identity registry owns the
+handle for the exact identity binding, including its key, address evidence
+and chain standing. Renewal of an unchanged binding keeps its handle. The
+registry retires that handle in the commit that ends the binding. Any new
+live binding gets a fresh handle. A change to the binding alone leaves the
+ID certificate in place.
 
 #### Acquiring the statement
 
@@ -1212,6 +1227,19 @@ nears expiry or a server refuses it. This read does not run per request.
 At steady state the registry's renewal load is approximately the number
 of active members divided by the statement lifetime. Issuing on this read
 costs one bounded, indexed lookup and one signature regardless of team size.
+
+For cross-issuer standing, the holder of the nearest registered identity
+obtains the ID statement from the existing holder-authenticated
+`GET /v1/did/{did_aw}/full` at that identity's independently selected
+registry. The registry checks the request signer against the current DID
+key and reads the exact live ID binding, handle and cut from the same
+committed snapshot. A successful mapping read returns optional `standing`
+for the exact current registered ID certificate when the binding is
+eligible and issuance is available. A response carrying it uses
+`Cache-Control: no-store`. The holder checks the statement against its
+signed ID certificate and renews near expiry or on refusal. The local
+member presents that statement with its own team certificate proof.
+The public ID certificate status read retains its existing response.
 
 ### Registry revocation feed
 
@@ -1236,11 +1264,26 @@ inclusive `cut` and ordered `handles`. Each handle advances one position, so
 there are exactly `cut - after` handles. The range also carries `issuer` and
 `observed_at`. These fields and `signature` are the whole response object.
 
+For the commit rule, a credential's standing ends when any fact it relies
+on ends. This includes its membership and the identity evidence bound to it
+at live connect. Revoking the identity or any ancestor in its verified chain,
+replacing the identity's bound key, or reassigning its bound address ends the
+affected credentials' standing. The registry uses indexed bindings from the
+subject identity and its affected descendants to find those credentials.
+A change reads the affected bindings and appends their handles, without
+scanning unrelated team rosters or members.
+
+A server can reuse the key, address, chain and nearest human verified at
+live connect for ordinary admission while that exact credential has
+standing, provided the selected registry commits changes to those
+dependencies with the corresponding invalidations. An independently
+committed dependency requires separate evidence of current authority.
+
 The registry uses one Ed25519 key for member standing and its feed. The
 verifier reads the current public key from the registry origin selected for
-the team certificate's domain, over the authenticated channel it trusts for
-registry answers. A configured key pin for the origin takes precedence. Neither a
-request, a statement nor a feed response can supply the verification key.
+the corresponding certificate's domain, over the authenticated channel it
+trusts for registry answers. A configured key pin for the origin takes
+precedence. Requests, statements and feed responses supply no verification key.
 An unpinned verifier re-reads the key after a signature failure at a bounded
 rate outside request verification. Once it learns a change, it refuses
 statements under the old key and members fetch a new statement.
