@@ -11,6 +11,40 @@ import (
 // selectedHome resolves the standing home through the one resolver, passing
 // --identity-home by presence so an empty value is refused, not ignored.
 func selectedHome(cmd *cobra.Command) (standinghome.Home, error) {
+	home, err := resolveHome(cmd)
+	if err != nil {
+		return standinghome.Home{}, err
+	}
+	if home.State != standinghome.StateStanding {
+		return standinghome.Home{}, fmt.Errorf("no standing identity at %s", home.Root)
+	}
+	return home, nil
+}
+
+// creatableHome is selectedHome for a command that may make the home's first
+// record: it also accepts a fresh home, but only one named explicitly with
+// --identity-home, as aw requires of identity creation, never one inherited
+// from the environment or the working directory.
+func creatableHome(cmd *cobra.Command) (standinghome.Home, error) {
+	home, err := resolveHome(cmd)
+	if err != nil {
+		return standinghome.Home{}, err
+	}
+	if home.State == standinghome.StateFresh {
+		if flag := cmd.Flag("identity-home"); flag == nil || !flag.Changed {
+			return standinghome.Home{}, fmt.Errorf("no standing identity at %s; name a fresh home explicitly with --identity-home", home.Root)
+		}
+		return home, nil
+	}
+	if home.State != standinghome.StateStanding {
+		return standinghome.Home{}, fmt.Errorf("no standing identity at %s", home.Root)
+	}
+	return home, nil
+}
+
+// resolveHome runs the one resolver, passing --identity-home by presence so
+// an empty value is refused, not ignored.
+func resolveHome(cmd *cobra.Command) (standinghome.Home, error) {
 	var explicit *string
 	if flag := cmd.Flag("identity-home"); flag != nil && flag.Changed {
 		value := flag.Value.String()
@@ -20,12 +54,5 @@ func selectedHome(cmd *cobra.Command) (standinghome.Home, error) {
 	if err != nil {
 		return standinghome.Home{}, err
 	}
-	home, err := standinghome.Resolve(wd, explicit)
-	if err != nil {
-		return standinghome.Home{}, err
-	}
-	if home.State != standinghome.StateStanding {
-		return standinghome.Home{}, fmt.Errorf("no standing identity at %s", home.Root)
-	}
-	return home, nil
+	return standinghome.Resolve(wd, explicit)
 }

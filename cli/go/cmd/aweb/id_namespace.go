@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/awebai/aw/awconfig"
 	"github.com/awebai/aw/awid"
+	"github.com/awebai/aw/internal/registrysel"
 	"github.com/awebai/aw/internal/standinghome"
 	"github.com/spf13/cobra"
 )
@@ -60,7 +62,7 @@ func newIDNamespacePrepareControllerCmd() *cobra.Command {
 			"address or create a team.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			home, err := selectedHome(cmd)
+			home, err := creatableHome(cmd)
 			if err != nil {
 				return err
 			}
@@ -83,12 +85,16 @@ func executeIDNamespacePrepareController(home standinghome.Home, domain, registr
 	if err != nil {
 		return idNamespacePrepareControllerOutput{}, err
 	}
-	pin, err := standinghome.IdentityRegistry(home)
+	pin, err := controllerRegistry(home, domain, registry)
 	if err != nil {
 		return idNamespacePrepareControllerOutput{}, err
 	}
-	if strings.TrimSpace(registry) != "" && !awid.SameRegistryOrigin(registry, pin) {
-		return idNamespacePrepareControllerOutput{}, fmt.Errorf("--registry names another registry than this home's pin %s", pin)
+	// A home no identity has been made in becomes a standing home here, as a
+	// create makes it one: the marker is written before any key.
+	if home.State == standinghome.StateFresh {
+		if err := standinghome.WriteMarker(home.Root); err != nil {
+			return idNamespacePrepareControllerOutput{}, err
+		}
 	}
 	key, controllerDID, created, err := resolveOrCreateControllerKey(home.Root, domain, pin, controllerNow().UTC().Format(time.RFC3339))
 	if err != nil {
@@ -119,6 +125,58 @@ func executeIDNamespacePrepareController(home standinghome.Home, domain, registr
 		DNSName:        awid.AWIDTXTName(domain),
 		DNSValue:       fmt.Sprintf("awid=v1; controller=%s; registry=%s;", controllerDID, pin),
 	}, nil
+}
+
+// controllerRegistry is the pin a namespace controller in home names (aweb
+// 4c7ce846): the home's identity pin when it has an identity; else the pin
+// this controller's metadata already records; else --registry, which the
+// operator must then give, canonical and not the frozen registry. A
+// --registry other than an existing pin is refused. The environment never
+// supplies it.
+func controllerRegistry(home standinghome.Home, domain, registry string) (string, error) {
+	explicit := ""
+	if strings.TrimSpace(registry) != "" {
+		origin, err := awid.CanonicalRegistryServerOrigin(registry)
+		if err != nil {
+			return "", fmt.Errorf("--registry: %w", err)
+		}
+		if registrysel.Frozen(origin) {
+			return "", fmt.Errorf("--registry names the frozen registry %s, which a standing identity never uses", origin)
+		}
+		explicit = origin
+	}
+	recorded := func(pin string) (string, error) {
+		if explicit != "" && !awid.SameRegistryOrigin(explicit, pin) {
+			return "", fmt.Errorf("--registry names another registry than this home's pin %s", pin)
+		}
+		return pin, nil
+	}
+	if home.State == standinghome.StateStanding {
+		if _, err := os.Lstat(filepath.Join(home.Root, "identity.yaml")); err == nil {
+			pin, err := standinghome.IdentityRegistry(home)
+			if err != nil {
+				return "", err
+			}
+			return recorded(pin)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		meta, err := standinghome.LoadControllerMeta(home.Root, domain)
+		switch {
+		case err == nil && strings.TrimSpace(meta.RegistryURL) != "":
+			pin, err := awid.CanonicalRegistryServerOrigin(meta.RegistryURL)
+			if err != nil {
+				return "", fmt.Errorf("the controller metadata's registry_url: %w", err)
+			}
+			return recorded(pin)
+		case err != nil && !errors.Is(err, os.ErrNotExist):
+			return "", err
+		}
+	}
+	if explicit == "" {
+		return "", fmt.Errorf("--registry is required: this home has no identity pin yet, so the operator names the registry once, here")
+	}
+	return explicit, nil
 }
 
 // resolveOrCreateControllerKey is aw's (id_create.go:745-800) on the home's

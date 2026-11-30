@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/awebai/aw/awconfig"
 	"github.com/awebai/aw/awid"
@@ -131,5 +134,79 @@ func TestIDNamespacePrepareControllerRefusesBadInput(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(elsewhere); len(entries) != 0 {
 		t.Fatalf("the linked directory received %v", entries)
+	}
+}
+
+// freshHome is an empty directory the resolver reports as fresh: a home no
+// identity has been made in yet.
+func freshNamespaceHome(t *testing.T) (string, standinghome.Home) {
+	t.Helper()
+	root := filepath.Join(canonicalDir(t), "fresh")
+	home, err := standinghome.Resolve(canonicalDir(t), &root)
+	if err != nil || home.State != standinghome.StateFresh {
+		t.Fatalf("a fresh home: %+v, %v", home, err)
+	}
+	return root, home
+}
+
+// In a home no identity has been made in, the operator fixes the pin once:
+// --registry is required, recorded in the controller's metadata as aw
+// records it, and named by the record; the home becomes a standing home.
+// Run again, the recorded pin is used, and another --registry is refused.
+func TestIDNamespacePrepareControllerFixesThePinInAFreshHome(t *testing.T) {
+	root, home := freshNamespaceHome(t)
+	if _, err := executeIDNamespacePrepareController(home, "example.com", ""); err == nil || !strings.Contains(err.Error(), "--registry") {
+		t.Fatalf("a fresh home without --registry: %v, want it refused", err)
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 0 {
+		t.Fatalf("a refused prepare wrote %v", entries)
+	}
+	if _, err := executeIDNamespacePrepareController(home, "example.com", awid.DefaultAWIDRegistryURL); err == nil || !strings.Contains(err.Error(), "frozen") {
+		t.Fatalf("the frozen registry: %v, want it refused", err)
+	}
+
+	out, err := executeIDNamespacePrepareController(home, "example.com", controllerPin+"/")
+	if err != nil || out.Status != "prepared" || out.RegistryURL != controllerPin ||
+		out.DNSValue != "awid=v1; controller="+out.ControllerDID+"; registry="+controllerPin+";" {
+		t.Fatalf("prepare in a fresh home: %+v, %v", out, err)
+	}
+	if meta := readControllerMeta(t, root, "example.com"); meta.RegistryURL != controllerPin {
+		t.Fatalf("controller meta %+v, want the pin recorded", meta)
+	}
+	standing := resolvedHome(t, root)
+
+	again, err := executeIDNamespacePrepareController(standing, "example.com", "")
+	if err != nil || again.Status != "existing" || again.RegistryURL != controllerPin {
+		t.Fatalf("again, with the recorded pin: %+v, %v", again, err)
+	}
+	if _, err := executeIDNamespacePrepareController(standing, "example.com", "https://elsewhere.example"); err == nil || !strings.Contains(err.Error(), "--registry") {
+		t.Fatalf("another registry than the recorded pin: %v, want it refused", err)
+	}
+}
+
+// Through the built binary: a fresh home named with --identity-home is
+// prepared and answered in JSON; a fresh home that is only inherited is not.
+func TestIDNamespacePrepareControllerThroughTheBinary(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	dir := canonicalDir(t)
+	root := filepath.Join(canonicalDir(t), "fresh")
+
+	run := runAweb(t, ctx, bin, dir, "https://unused.example", nil, "--identity-home", root,
+		"id", "namespace", "prepare-controller", "--domain", "example.com", "--registry", controllerPin, "--json")
+	var out idNamespacePrepareControllerOutput
+	if err := json.Unmarshal(run.stdout, &out); err != nil || run.exit != 0 || out.Status != "prepared" || out.RegistryURL != controllerPin {
+		t.Fatalf("exit %d, %v\nstdout: %s\nstderr: %s", run.exit, err, run.stdout, run.stderr)
+	}
+
+	inherited := filepath.Join(canonicalDir(t), "inherited")
+	refused := runAweb(t, ctx, bin, dir, "https://unused.example", []string{standinghome.EnvVar + "=" + inherited},
+		"id", "namespace", "prepare-controller", "--domain", "example.com", "--registry", controllerPin, "--json")
+	if refused.exit == 0 {
+		t.Fatalf("an inherited fresh home was prepared: %s", refused.stdout)
+	}
+	if _, err := os.Stat(inherited); !os.IsNotExist(err) {
+		t.Fatalf("the inherited home was written: %v", err)
 	}
 }
