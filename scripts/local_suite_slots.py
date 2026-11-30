@@ -20,7 +20,6 @@ SLOT_DIRECTORY = Path("/private/tmp/aweb-local-suite-slots")
 class SuiteLabel(StrEnum):
     SERVER = "server"
     REGISTRY = "registry"
-    USER_PATHS = "user-paths"
     PORTABLE = "portable"
 
 
