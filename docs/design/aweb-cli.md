@@ -116,10 +116,10 @@ rename of the command tree, and no legacy alias.
   and no HTTP request. That includes a create into `./.aweb-standing`. A
   frozen caller then gets a refusal it can diagnose, never another identity
   or a new one. `version` selects no home and still answers. A home that one
-  of the three standing selectors chose, but
-  that holds `aw` credentials or is linked, mixed or partial with an `aw` home,
-  is refused: exit 2, `error.code` `identity_home_not_standing`, no HTTP
-  request. Prove the home actually resolved in each case. The clean client
+  of the three standing selectors chose is refused if it has no valid
+  standing marker (`standing-home.json`): an `aw` home, which has `aw`'s file
+  names and no marker, or a linked, mixed or partial home. The refusal is exit
+  2, `error.code` `identity_home_not_standing`, with no HTTP request. Prove the home actually resolved in each case. The clean client
   has its own config, homes, keys, receipts and trust pins, and refuses `aw`
   homes reached through defaults, flags, environment or indirect paths. A
   failure never changes binary, home, issuer, team or protocol. Service and
@@ -643,6 +643,8 @@ existing `awconfig` and `awid` record types are reused where they fit.
 | `requests/` | One `awconfig.IDOutgoingRequest` per request this home sent | parent request and import |
 | `invitations/` | One `awid.IDInvitation` per invitation this home issued, holding its one bound request and response | child invite, receive, approve, refuse |
 | `id-issuance/` | The issuance log | approve (`awconfig.IDIssuanceFileStore`) |
+| `teams.yaml` | `aw`'s team state: the active team and the memberships, each with its `cert_path` | team admission and connect, as `aw` writes it |
+| `team-certs/` | `aw`'s team certificates, one per team, at the paths `teams.yaml` names | the same |
 | `workspace.yaml` | `aw`'s workspace binding, whose `aweb_url` is the home's service. The exact base, mount included, is checked before any request, and an inherited `AWEB_URL` never replaces it | workspace connect (.11.1), as `aw` writes it |
 | `encryption.yaml` | `aw`'s X25519 keyring state, `awconfig.EncryptionKeyState`: the active key and the archived ones | create, then key rotation, as `aw` writes them |
 | `encryption-keys/` | `aw`'s private X25519 key and signed assertion per key ID. They are read only through the link-safe record reader, and a linked directory is refused (install 625e7bb4) | the same writer |
