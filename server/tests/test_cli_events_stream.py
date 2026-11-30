@@ -13,6 +13,7 @@ import pytest
 
 import aweb.routes.events
 from awid.signing import canonical_json_bytes, sign_message
+from messaging_actor_support import install_carried_chain
 from team_request_support import _team_request
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
 from test_messages_http import _make_certificate
@@ -80,6 +81,9 @@ async def test_cli_subscription_survives_the_real_server_stream_cap(
         + "\n-----END ED25519 PRIVATE KEY-----\n",
     )
     (home / "signing.key").chmod(0o600)
+    # The local certificate is new to the server: aw's installed chain is the
+    # evidence that admits it.
+    await install_carried_chain(env, home, actor.did)
     child_env = {
         k: v for k, v in os.environ.items() if not k.startswith(("AWEB_", "AWID_"))
     }

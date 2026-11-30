@@ -19,6 +19,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from messaging_actor_support import install_carried_chain
 import yaml
 
 from awid.signing import canonical_json_bytes, sign_message
@@ -100,6 +101,9 @@ async def test_a_member_refused_for_a_superseded_certificate_installs_its_new_on
     home = tmp_path / "member" / ".aw"
     home.mkdir(parents=True, mode=0o700)
     _pem(home / "signing.key", "ED25519 PRIVATE KEY", actor.sk)
+    # The local certificate is new to the server: aw's installed chain is the
+    # evidence that admits it.
+    await install_carried_chain(env, home, actor.did)
     (home / "identity.yaml").write_text(
         json.dumps(dict(did=actor.did, custody="self", identity_scope="local"))
     )
@@ -154,7 +158,10 @@ async def test_a_member_refused_for_a_superseded_certificate_installs_its_new_on
                 )
         return process.returncode, output.read_text()
 
-    async with registry_listener(env) as (registry, registry_origin):
+    async with registry_listener(env, answer_from=env.registry) as (
+        registry,
+        registry_origin,
+    ):
         child_env["AWID_REGISTRY_URL"] = registry_origin
         await registry.register_team_certificate(
             "example.test",
