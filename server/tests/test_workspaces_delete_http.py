@@ -34,7 +34,12 @@ async def _connect_member(env, *, alias):
     actor = SimpleNamespace(sk=sk, did=did, certificate=certificate)
     env.actors[alias] = actor
     response = await request_as(
-        env, alias=alias, method="POST", path="/v1/connect", payload={}
+        env,
+        alias=alias,
+        method="POST",
+        path="/v1/connect",
+        payload={},
+        creator_chain=True,
     )
     assert response.status_code == 200, response.text
     actor.id = UUID(response.json()["agent_id"])

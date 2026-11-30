@@ -350,6 +350,7 @@ async def _connect_members(env, aliases):
             method="POST",
             path="/v1/connect",
             payload={"hostname": "test", "workspace_path": f"/members/{alias}"},
+            creator_chain=True,
         )
         assert response.status_code == 200, response.text
 
