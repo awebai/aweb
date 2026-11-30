@@ -659,6 +659,10 @@ existing `awconfig` and `awid` record types are reused where they fit.
 | `team-certs/` | `aw`'s team certificates, one per team, at the paths `teams.yaml` names | the same |
 | `team-keys/` | The team keys this home controls, in `aw`'s format and layout, `<domain>/<team>.key` (mode 0600). `aw` keeps them at `~/.awid/team-keys/` (`trust-model.md`:101, :241); here they live in the home. A key set aside as `<team>.key.unconfirmed` is never read as the team key, as in `aw`. They are read only through the link-safe record reader | the team controller, as `aw` writes them |
 | `workspace.yaml` | `aw`'s workspace binding, whose `aweb_url` is the home's service. The exact base, mount included, is checked before any request, and an inherited `AWEB_URL` never replaces it | workspace connect (.11.1), as `aw` writes it |
+| `credential-generation.json` | `aw`'s published credential generation: the generation and the projection of `teams.yaml` and `workspace.yaml` it covers. `LoadService` reads no binding while an update is incomplete | aw's, written by workspace connect through `awconfig.UpdateCredentials` |
+| `credential-update.json` | `aw`'s marker of the credential update in progress, naming the operation that may complete it | the same |
+| `credential-update.lock` | `aw`'s credential update lock | the same |
+| `credential-reader.lock` | `aw`'s credential reader lease | the same |
 | `encryption.yaml` | `aw`'s X25519 keyring state, `awconfig.EncryptionKeyState`: the active key and the archived ones | create, then key rotation, as `aw` writes them |
 | `encryption-keys/` | `aw`'s private X25519 key and signed assertion per key ID. They are read only through the link-safe record reader, and a linked directory is refused (install 625e7bb4) | the same writer |
 
