@@ -391,6 +391,15 @@ async def _ensure_agent(
         inbound_mode = await effective_inbound_mode(
             db, did_aw, for_share=True, default="open"
         )
+    # The policy read may wait on another membership's row: admission is
+    # decided again at the end of the last wait before the member write.
+    require_member_chain(
+        admission,
+        member_chain,
+        team_id=team_id,
+        did_key=did_key,
+        did_aw=did_aw,
+    )
     agent_id = planned_agent_id or uuid.uuid4()
     try:
         async with db.transaction() as insert_tx:

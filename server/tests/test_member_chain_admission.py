@@ -527,6 +527,101 @@ async def test_evidence_that_ages_out_during_a_lock_wait_is_not_admitted(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("expire", [False, True])
+async def test_evidence_that_ages_out_during_the_inbound_policy_wait_is_not_admitted(
+    hosted_app, monkeypatch, expire
+):
+    """A global identity's new membership reads its inbound policy FOR SHARE,
+    which can wait on another membership's row. Admission is decided again
+    after that wait, before the member write (protocol coordination's probe,
+    bdd47fb8); with fresh evidence the same schedule is admitted."""
+    import asyncio
+    from uuid import UUID
+
+    import aweb.member_admission as member_admission
+    from awid.team_certificate import issue_team_certificate
+    from messaging_actor_support import admit_messaging_actor
+    from test_dashboard_privacy import TEAM
+
+    env = hosted_app
+    async with chain_registry(env, monkeypatch) as (writer, domain):
+        actor = await admit_messaging_actor(
+            env,
+            alias="global-probe",
+            team_id=TEAM,
+            kind=IdentityKind.AGENT,
+            chain_namespace=domain,
+        )
+        team_sk, _, team_did = _make_keypair()
+        name = "other-" + uuid4().hex[:12]
+        team_id = name + ":example.test"
+        await writer.register_team(
+            domain="example.test",
+            name=name,
+            display_name=name,
+            team_did_key=team_did,
+            visibility="public",
+            namespace_controller_signing_key=env.namespace_sk,
+        )
+        fields, certificate = issue_team_certificate(
+            team_id=team_id,
+            team_signing_key=team_sk,
+            member_did_key=actor.did_key,
+            alias="global-probe",
+            identity_scope="global",
+            member_did_aw=actor.stable_id,
+            certificate_id="probe-" + uuid4().hex,
+        )
+        await writer.register_team_certificate(
+            "example.test",
+            name,
+            team_controller_signing_key=team_sk,
+            certificate_id=fields["certificate_id"],
+            member_did_key=actor.did_key,
+            member_did_aw=actor.stable_id,
+            member_address="",
+            alias="global-probe",
+            identity_scope="global",
+            certificate=certificate,
+        )
+        headers = _signed_request(actor.signing_key, actor.did_key, team_id, BODY)
+        headers["X-AWID-Team-Certificate"] = certificate
+        headers["Content-Type"] = "application/json"
+        async with asyncio.TaskGroup() as tasks:
+            async with env.db.transaction() as holder:
+                await holder.execute(
+                    "SELECT agent_id FROM {{tables.agents}} WHERE agent_id=$1 FOR UPDATE",
+                    UUID(actor.agent_id),
+                )
+                pending = tasks.create_task(
+                    env.client.post("/v1/connect", content=BODY, headers=headers)
+                )
+                async with asyncio.timeout(3):
+                    while not await env.db.fetch_val(
+                        "SELECT count(*) FROM pg_stat_activity "
+                        "WHERE datname=current_database() AND wait_event_type='Lock' "
+                        "AND query LIKE '%inbound_mode%' AND query LIKE '%FOR SHARE%'"
+                    ):
+                        assert not pending.done(), (
+                            "the new member never reached the policy-row wait"
+                        )
+                        await asyncio.sleep(0.01)
+                if expire:
+                    real = member_admission.monotonic
+                    monkeypatch.setattr(
+                        member_admission, "monotonic", lambda: real() + 61
+                    )
+            response = await pending
+        counts = await member_rows(env, team_id)
+        assert response.status_code == (503 if expire else 200), (response.text, counts)
+        if expire:
+            assert response.json()["detail"] == "member_chain_unavailable"
+            assert counts == {"teams": 0, "agents": 0, "workspaces": 0}
+        else:
+            assert counts == {"teams": 1, "agents": 1, "workspaces": 1}
+
+
+@pytest.mark.asyncio
 async def test_a_global_member_without_live_evidence_is_not_admitted(
     hosted_app, monkeypatch
 ):
