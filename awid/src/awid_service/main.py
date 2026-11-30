@@ -18,7 +18,7 @@ from .attestation_rotation import (
     DEFAULT_ROTATE_MAX_BODY_BYTES,
     rotate_max_body_bytes_from_env,
 )
-from .config import get_settings
+from .config import get_settings, served_namespaces_from_env
 from .routes.a2a_publications import router as a2a_publications_router
 from .routes.attestation_records import router as attestation_records_router
 from .routes.did import router as did_router
@@ -176,6 +176,8 @@ def mount_registry(app: FastAPI) -> None:
     ``/`` and ``/health``, and the limit covers every request to ``app``, so a
     host that embeds AWID in its own app mounts it under a prefix."""
     service_version = _service_version()
+    served_namespaces = served_namespaces_from_env()
+    app.state.awid_served_namespaces = served_namespaces
 
     @app.get("/", tags=["ops"])
     async def root() -> dict:
@@ -195,7 +197,24 @@ def mount_registry(app: FastAPI) -> None:
 
         try:
             db = request.app.state.db.get_manager("aweb")
-            await db.fetch_value("SELECT 1")
+            if served_namespaces is None:
+                await db.fetch_value("SELECT 1")
+            else:
+                out_of_scope = await db.fetch_value(
+                    """
+                    SELECT EXISTS (
+                        SELECT 1 FROM {{tables.dns_namespaces}}
+                        WHERE deleted_at IS NULL AND NOT (domain = ANY($1::text[]))
+                    )
+                    """,
+                    list(served_namespaces),
+                )
+                checks["namespace_scope"] = "error" if out_of_scope else "ok"
+                if out_of_scope:
+                    logger.warning(
+                        "awid readiness refused: live namespace outside registry scope"
+                    )
+                    healthy = False
             checks["database"] = "ok"
         except Exception as exc:
             _public_health_error(component="database", exc=exc, checks=checks)
