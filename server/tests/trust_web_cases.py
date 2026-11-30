@@ -60,11 +60,20 @@ from test_messages_http import (
     _signed_team_headers,
 )
 
-CORPUS_PATH = (
+# The hand-authored seed cases, format 1: kept for the format's own tests.
+V1_CORPUS_PATH = (
     Path(__file__).resolve().parents[2] / "docs/vectors/trust-web-cases-v1.json"
 )
-CORPUS = json.loads(CORPUS_PATH.read_text())
+V1_CORPUS = json.loads(V1_CORPUS_PATH.read_text())
 FORMAT = "aweb.trust-web-cases/1"
+# The cases emitted by the model (lake exe trust-web-cases), format 3: the gate.
+CORPUS_PATH = (
+    Path(__file__).resolve().parents[2] / "docs/vectors/trust-web-cases-model-v3.json"
+)
+CORPUS = json.loads(CORPUS_PATH.read_text())
+FORMAT_3 = "aweb.trust-web-cases/3"
+ADMISSIONS = {"creatorChain", "implicitLocal"}
+PROPAGATIONS = {"after", "immediate"}
 
 # ---------------------------------------------------------------------------
 # The format
@@ -72,7 +81,7 @@ FORMAT = "aweb.trust-web-cases/1"
 
 
 class CaseFormatError(ValueError):
-    """The case file is not a valid aweb.trust-web-cases/1 document."""
+    """The case file is not a valid aweb.trust-web-cases/1 or /3 document."""
 
 
 def _refuse(where: str, message: str) -> None:
@@ -137,6 +146,16 @@ _grant = _record(
     }
 )
 _invite = _record({"token": _symbol, "org": _symbol, "team": _team})
+
+
+def _evidence(value: Any, where: str) -> None:
+    """The model's Evidence: "none", "registered" or {"carried": cert}."""
+    if value in ("none", "registered"):
+        return
+    _fields(value, {"carried"}, where)
+    _cert(value["carried"], f"{where} carried")
+
+
 _team_of = _record({"org": _symbol, "team": _team})
 
 
@@ -180,6 +199,7 @@ ACT_ARGS: dict[str, dict[str, Callable[[Any, str], None]]] = {
     "leave": {"membership": _membership},
     "invite": {"invite": _invite},
     "redeem": {"invite": _invite, "member": _symbol},
+    "accept": {"membership": _membership, "evidence": _evidence},
     "mintGrant": {"grant": _grant},
     "revokeGrant": {"grant": _grant},
     "sendOwn": {},
@@ -243,6 +263,7 @@ OBSERVATIONS: dict[
     "valid": (_record({"org": _symbol, "key": _symbol, "kind": _kind}), _bool),
     "canAct": (_record({"key": _symbol}), _bool),
     "hasTeamCert": (_record({"org": _symbol, "team": _team, "key": _symbol}), _bool),
+    "accepted": (_record({"org": _symbol, "team": _team, "key": _symbol}), _bool),
     "inTeam": (_record({"org": _symbol, "team": _team, "key": _symbol}), _bool),
     "grant": (_record({"session": _symbol}), _bool),
     "grantLive": (_record({"session": _symbol}), _bool),
@@ -263,6 +284,8 @@ CASE_FIELDS = {
     "observe",
 }
 REFUSAL_FIELDS = CASE_FIELDS | {"neighbour"}
+TOP_FIELDS_3 = TOP_FIELDS | {"localNamespace"}
+CASE_FIELDS_3 = CASE_FIELDS | {"admission"}
 RULES = {"any", "built", "admin", "team"}
 # Only results that hold for every rule, or for the rule as built, can be run.
 RUNNABLE_RULES = {"any", "built"}
@@ -275,11 +298,17 @@ class Step:
     args: dict
 
 
+# An observation with no value before the act: format 1 states only after.
+UNSTATED = object()
+
+
 @dataclass(frozen=True)
 class Observation:
     predicate: str
     args: dict
     expected: Any
+    # The value before the act, from the same run of the model (format 3).
+    was: Any = UNSTATED
 
     def label(self) -> str:
         return f"{self.predicate}({json.dumps(self.args, sort_keys=True)})"
@@ -297,6 +326,12 @@ class Case:
     premise: str | None
     neighbour: str | None
     observe: tuple[Observation, ...]
+    format: str = FORMAT
+    # The serving service's policy, and the model organisation it serves as
+    # the literal namespace local (format 3).
+    admission: str = "creatorChain"
+    local_namespace: str | None = None
+    propagation: str | None = None
 
     @property
     def runnable(self) -> bool:
@@ -310,42 +345,73 @@ def _party(value: Any, where: str) -> None:
     PARTY_FORMS[form](inner, f"{where} party {form}")
 
 
-def _step(value: Any, where: str) -> Step:
+def _step(value: Any, where: str, *, failed_premise: str | None = None) -> Step:
+    """One act. In format 3 who asks and the issuer's shape are named premises
+    of some acts, which a refused case may fail: ``failed_premise`` names it."""
     _fields(value, {"who", "act", "args"}, where)
     who, act, args = value["who"], value["act"], value["args"]
     _party(who, where)
     if act not in ACT_ARGS:
         _refuse(where, f"act {act!r} is not a model act")
     _record(ACT_ARGS[act])(args, f"{where} args of {act}")
-    if act == "registerByRoot" and args["cert"]["issuer"] != "root":
+    issuer_premise = failed_premise == f"{act}.Issuer"
+    if (
+        act == "registerByRoot"
+        and args["cert"]["issuer"] != "root"
+        and not issuer_premise
+    ):
         _refuse(where, "registerByRoot registers a certificate issued by the root")
-    if act == "registerByParent" and args["cert"]["issuer"] == "root":
+    if (
+        act == "registerByParent"
+        and args["cert"]["issuer"] == "root"
+        and not issuer_premise
+    ):
         _refuse(where, "registerByParent registers a certificate issued by a member")
     fixed = FIXED_PARTY.get(act)
-    if fixed is not None and who != fixed(args):
+    asker_named = failed_premise in (f"{act}.Asker", f"{act}.Issuer")
+    if fixed is not None and not asker_named and who != fixed(args):
         _refuse(
             where, f"party {who!r} is not the party {act} is asked by, {fixed(args)!r}"
         )
     return Step(who=who, act=act, args=args)
 
 
-def _observation(value: Any, where: str) -> Observation:
-    if type(value) is not dict or "is" not in value or len(value) != 2:
-        _refuse(where, "an observation is one predicate and 'is'")
-    [predicate] = [key for key in value if key != "is"]
+def _observation(value: Any, where: str, *, with_was: bool = False) -> Observation:
+    values = {"is", "was"} if with_was else {"is"}
+    if (
+        type(value) is not dict
+        or not values <= set(value)
+        or len(value) != len(values) + 1
+    ):
+        _refuse(where, f"an observation is one predicate and {sorted(values)}")
+    [predicate] = [key for key in value if key not in values]
     if predicate not in OBSERVATIONS:
         _refuse(where, f"observation {predicate!r} is not known")
     check_args, check_value = OBSERVATIONS[predicate]
     check_args(value[predicate], f"{where} observation {predicate}")
     check_value(value["is"], f"{where} observation {predicate} is")
+    if with_was:
+        check_value(value["was"], f"{where} observation {predicate} was")
+        return Observation(predicate, value[predicate], value["is"], value["was"])
     return Observation(predicate, value[predicate], value["is"])
 
 
-def _case(value: Any) -> Case:
+def _case(value: Any, document_format: str = FORMAT, local_namespace=None) -> Case:
     where = f"case {value.get('id')!r}" if type(value) is dict else "case"
     expect = value.get("expect") if type(value) is dict else None
     refused = type(expect) is dict and expect.get("result") == "refused"
-    _fields(value, REFUSAL_FIELDS if refused else CASE_FIELDS, where)
+    v3 = document_format == FORMAT_3
+    fields = CASE_FIELDS_3 if v3 else CASE_FIELDS
+    if refused:
+        fields = fields | {"neighbour"}
+    if v3 and type(value) is dict and "propagation" in value:
+        fields = fields | {"propagation"}
+    _fields(value, fields, where)
+    if v3:
+        if value["admission"] not in ADMISSIONS:
+            _refuse(where, f"admission {value['admission']!r} is unknown")
+        if value.get("propagation", "after") not in PROPAGATIONS:
+            _refuse(where, f"propagation {value['propagation']!r} is unknown")
     _symbol(value["id"], f"{where} id")
     if value["source"] not in {"seed", "emitted"}:
         _refuse(where, f"source {value['source']!r} is unknown")
@@ -358,7 +424,14 @@ def _case(value: Any) -> Case:
             where,
             f"an implemented case's rule must be any or built, not {value['rule']!r}",
         )
-    step = _step({k: value[k] for k in ("who", "act", "args")}, where)
+    failed_premise = (
+        expect.get("premise") if v3 and refused and type(expect) is dict else None
+    )
+    step = _step(
+        {k: value[k] for k in ("who", "act", "args")},
+        where,
+        failed_premise=failed_premise,
+    )
     if type(value["setup"]) is not list:
         _refuse(where, "setup must be a list of acts")
     setup = tuple(
@@ -369,7 +442,10 @@ def _case(value: Any) -> Case:
     if refused:
         _fields(expect, {"result", "premise"}, f"{where} expect")
         constructor, _, name = str(expect["premise"]).partition(".")
-        if constructor != step.act or name not in PREMISES.get(step.act, set()):
+        # An emitted premise is the name of one of the act's model checks
+        # (rows 92 and 93 of the model); a seed may name only listed ones.
+        nameable = bool(name) if v3 else name in PREMISES.get(step.act, set())
+        if constructor != step.act or not nameable:
             _refuse(
                 where,
                 f"premise {expect['premise']!r} is not a nameable premise of {step.act}",
@@ -381,7 +457,7 @@ def _case(value: Any) -> Case:
     if type(value["observe"]) is not list or not value["observe"]:
         _refuse(where, "a case needs at least one observation")
     observe = tuple(
-        _observation(item, f"{where} observe[{index}]")
+        _observation(item, f"{where} observe[{index}]", with_was=v3)
         for index, item in enumerate(value["observe"])
     )
     return Case(
@@ -395,6 +471,10 @@ def _case(value: Any) -> Case:
         premise=premise,
         neighbour=value.get("neighbour"),
         observe=observe,
+        format=document_format,
+        admission=value["admission"] if v3 else "creatorChain",
+        local_namespace=local_namespace,
+        propagation=value.get("propagation"),
     )
 
 
@@ -419,17 +499,25 @@ def _model(value: Any, emitted: bool) -> None:
 
 
 def load_corpus(corpus: Any) -> list[Case]:
-    """Every case of an aweb.trust-web-cases/1 document, or CaseFormatError."""
-    if type(corpus) is not dict or corpus.get("format") != FORMAT:
-        raise CaseFormatError(f"format is not {FORMAT}")
-    _fields(corpus, TOP_FIELDS, "document")
+    """Every case of an aweb.trust-web-cases/1 or /3 document, or CaseFormatError."""
+    if type(corpus) is not dict or corpus.get("format") not in (FORMAT, FORMAT_3):
+        raise CaseFormatError(f"format is not {FORMAT} or {FORMAT_3}")
+    document_format = corpus["format"]
+    _fields(
+        corpus, TOP_FIELDS_3 if document_format == FORMAT_3 else TOP_FIELDS, "document"
+    )
+    local_namespace = corpus.get("localNamespace")
+    if document_format == FORMAT_3:
+        _symbol(local_namespace, "localNamespace")
     if corpus["status"] != "experimental":
         raise CaseFormatError("document status must be experimental")
     if type(corpus["description"]) is not str:
         raise CaseFormatError("document description must be a string")
     if type(corpus["cases"]) is not list:
         raise CaseFormatError("cases must be a list")
-    cases = [_case(value) for value in corpus["cases"]]
+    cases = [
+        _case(value, document_format, local_namespace) for value in corpus["cases"]
+    ]
     _model(corpus["model"], emitted=any(case.source == "emitted" for case in cases))
     by_id: dict[str, Case] = {}
     for case in cases:
@@ -469,17 +557,52 @@ def load_corpus(corpus: Any) -> list[Case]:
 # cached revocation list refreshes (60 s fresh, 60 s stale:
 # docs/aweb-sot.md:448-466); the model assumes one current record (A4).
 DISAGREEMENTS: dict[str, str] = {
-    "mint-grant-after-removal-refused": "aweb-adyz.2",
-    "remove-member-ends-its-grant": "aweb-adyz.2",
-    # The v2 model admits a member with no identity in the tree; the server
-    # now requires the member's verified creator chain (B8). The v3 corpus
-    # models the server's acceptance and supersedes these.
-    "admit-member": "aweb-adyx.4",
-    "mint-grant": "aweb-adyx.4",
-    "remove-by-other-team-key-refused": "aweb-adyx.4",
-    "remove-member": "aweb-adyx.4",
-    "revoke-grant": "aweb-adyx.4",
+    "model-remove-member-ends-its-grant": "aweb-adyz.2",
 }
+
+# The format 1 diagnostic with no single-premise form in the emitted cases:
+# after a removal both the acceptance and the team standing fail, so a mint
+# then fails two premises. Run from the seed corpus by the disagreement run.
+V1_DISAGREEMENTS: dict[str, str] = {
+    "mint-grant-after-removal-refused": "aweb-adyz.2",
+}
+
+# The emitted cases the runner does not send: each names the act or premise
+# it has no reviewed route or wire refusal for, and the task that owns it.
+UNMAPPED_TASK = "aweb-adzf.10"
+UNMAPPED: dict[str, str] = {
+    "model-register-person-issued-by-member-refused": "premise registerByRoot.Issuer: the runner registers no root registration "
+    "whose certificate names a member issuer",
+    "model-register-person-in-missing-org-refused": "premise registerByRoot.OrgExists: no reviewed wire refusal, and its "
+    "identity status reads as unavailable",
+    "model-register-person-twice-refused": "premise registerByRoot.Fresh: the registry supersedes a current "
+    "certificate rather than refusing it",
+    "model-register-agent-for-another-parent-refused": "premise registerByParent.Asker: no reviewed wire refusal",
+    "model-register-agent-twice-refused": "premise registerByParent.Fresh: the registry supersedes a current "
+    "certificate rather than refusing it",
+    "model-register-agent-issued-by-root-refused": "premise registerByParent.Issuer: the runner registers no parent "
+    "registration whose certificate names the root",
+    "model-revoke-self-unregistered-refused": "act revokeSelf of an unregistered identity: the runner has no did:aw to name",
+    "model-revoke-self-by-another-refused": "premise revokeSelf.Asker: no reviewed wire refusal",
+    "model-revoke-child-unregistered-refused": "act revokeChild of an unregistered identity: the runner has no did:aw to name",
+    "model-revoke-child-issued-by-root-refused": "premise revokeChild.Issuer: the runner sends revokeChild only from the issuer",
+    "model-revoke-child-by-sibling-refused": "premise revokeChild.Asker: the runner sends revokeChild only from the issuer",
+    "model-revoke-by-org-unregistered-refused": "act revokeByOrg of an unregistered identity: the runner has no did:aw to name",
+    "model-revoke-by-other-org-refused": "premise revokeByOrg.Authorised: no reviewed wire refusal",
+    "model-admit-to-admin-team-refused": "premise admit.NotAdminTeam: the registry's certificate write does not check it",
+    "model-admit-local-member-to-second-team-refused": "premise admit.OneTeamIfLocal: the registry's certificate write does not check it",
+    "model-revoke-grant-by-another-refused": "act revokeGrant by a party with no certificate of the grant's team: "
+    "the runner has no request to sign",
+    "model-revoke-grant-not-minted-refused": "act revokeGrant of a grant never minted: the runner has no grant id to name",
+}
+
+# The admission and grant witnesses of the serving service's acceptance (B8):
+# every one is gated, never unmapped.
+B8_WITNESS_PREFIXES = (
+    "model-accept-",
+    "model-mint-grant",
+    "model-remove-member-ends-its-acceptance",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -494,12 +617,61 @@ class Stack:
     client: RegistryClient
 
 
+@asynccontextmanager
+async def running_standalone_server(
+    database_url: str, redis: Redis, registry: Any
+) -> AsyncIterator[Any]:
+    """The server built by its standalone constructor (implicit-local
+    admission), with this stack's database, Redis and AWID client supplied as
+    an embedding host supplies them (as test_dashboard_privacy's stack does)."""
+    from awid.db_config import build_database_config
+    from awid_service.testing import ServiceTransport
+    from pgdbm import AsyncDatabaseManager
+
+    from aweb.api import _build_awid_registry_client, create_app
+    from aweb.db import DatabaseInfra
+    from aweb.member_admission import MemberAdmission
+    from aweb.testing import SERVER_URL, Server
+
+    pool = await AsyncDatabaseManager.create_shared_pool(
+        build_database_config(
+            connection_string=database_url,
+            min_connections=1,
+            max_connections=5,
+            server_settings={"application_name": "trust_web_standalone_server"},
+        )
+    )
+    infra = DatabaseInfra()
+    try:
+        await infra.initialize(shared_pool=pool)
+        app = create_app(public_origin=SERVER_URL)
+        assert app.state.member_admission is MemberAdmission.IMPLICIT_LOCAL
+        app.state.db = infra
+        app.state.redis = redis
+        client = _build_awid_registry_client(
+            app, redis, registry.transport, registry.namespace_authority
+        )
+        app.state.awid_registry_client = client
+        try:
+            yield Server(
+                app=app, db=infra, transport=ServiceTransport(app), url=SERVER_URL
+            )
+        finally:
+            await client.aclose()
+    finally:
+        await infra.close()
+        await pool.close()
+
+
 @pytest_asyncio.fixture
 async def stack_factory(test_db_factory, monkeypatch):
     """Each call: a real AWID and a real aweb server on fresh databases.
 
     The server verifies every team certificate against that AWID and requires
-    it to be registered there (AWEB_REQUIRE_REGISTERED_CERTIFICATES).
+    it to be registered there (AWEB_REQUIRE_REGISTERED_CERTIFICATES). It is the
+    library-mode server, which requires the member's creator chain, unless the
+    case's policy is implicit-local: then the standalone server. Its namespace
+    authority answers from this AWID's own namespaces.
     """
     monkeypatch.setenv("AWEB_DATABASE_URL", "postgresql://unused/test")
     monkeypatch.setenv("AWID_SERVICE_TOKEN", SERVICE_TOKEN)
@@ -507,7 +679,7 @@ async def stack_factory(test_db_factory, monkeypatch):
     monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", "true")
 
     @asynccontextmanager
-    async def start() -> AsyncIterator[Stack]:
+    async def start(admission: str = "creatorChain") -> AsyncIterator[Stack]:
         suffix = uuid4().hex[:8]
         awid_db = await test_db_factory.create_db(suffix=f"trust_web_awid_{suffix}")
         server_db = await test_db_factory.create_db(suffix=f"trust_web_aweb_{suffix}")
@@ -518,9 +690,19 @@ async def stack_factory(test_db_factory, monkeypatch):
             async with running_registry(
                 awid_db.config.get_dsn(), redis=redis
             ) as registry:
-                async with running_server(
-                    server_db.config.get_dsn(), redis, awid_transport=registry.transport
-                ) as server:
+                serving = (
+                    running_standalone_server(
+                        server_db.config.get_dsn(), redis, registry
+                    )
+                    if admission == "implicitLocal"
+                    else running_server(
+                        server_db.config.get_dsn(),
+                        redis,
+                        awid_transport=registry.transport,
+                        domain_verifier=registry.namespace_authority,
+                    )
+                )
+                async with serving as server:
                     client = RegistryClient(
                         registry_url=REGISTRY_URL, transport=registry.transport
                     )
@@ -627,6 +809,9 @@ class World:
     sessions: dict[str, dict] = field(default_factory=dict)
     session_keys: dict[str, SigningKey] = field(default_factory=dict)
     grants: dict[str, _Grant] = field(default_factory=dict)
+    format: str = FORMAT
+    # The model organisation served as the literal namespace local (format 3).
+    local_namespace: str | None = None
 
     # -- symbols ----------------------------------------------------------
 
@@ -640,6 +825,8 @@ class World:
         return self.session_keys.setdefault(session, SigningKey.generate())
 
     def domain(self, org: str) -> str:
+        if org == self.local_namespace:
+            return "local"
         return self.domains.setdefault(org, f"{org}-{uuid4().hex[:10]}.trust-web.test")
 
     def symbol_of_did_aw(self, did_aw: str) -> str:
@@ -715,12 +902,17 @@ class World:
             self.memberships[(team_id, member)] = found
         return found
 
-    def team_headers(self, member: str, team_id: str, body: bytes) -> dict:
+    def team_headers(
+        self, member: str, team_id: str, body: bytes, *, signer: str | None = None
+    ) -> dict:
+        """``member``'s certificate of ``team_id``, presented in a request
+        signed by ``signer`` (the member itself unless named)."""
         certificate = self.memberships[(team_id, member)].certificate
+        signer = signer or member
         return {
             **_signed_team_headers(
-                bytes(self.key(member)),
-                self.did_key(member),
+                bytes(self.key(signer)),
+                self.did_key(signer),
                 team_id,
                 _encode_certificate(certificate),
                 body,
@@ -728,15 +920,19 @@ class World:
             "Content-Type": "application/json",
         }
 
-    async def connect(self, member: str, team_id: str) -> None:
-        """The admitted member's team server learns it, through POST /v1/connect."""
+    async def connect(self, member: str, team_id: str, org: str) -> None:
+        """The admitted member's team server learns it, through POST /v1/connect
+        (format 1, which has no acceptance act). The connection carries a
+        root-issued agent leaf for the member's key: the creator chain the
+        server requires, supplied by the runner as a wire prerequisite."""
         body = json.dumps({"hostname": "trust-web"}).encode()
+        headers = self.team_headers(member, team_id, body)
+        leaf = {"org": org, "subject": member, "kind": "agent", "issuer": "root"}
+        headers["X-AWID-ID-Chain"] = _b64url(
+            canonical_json_bytes(self.carried_chain(leaf))
+        )
         async with self.stack.server.client() as client:
-            response = await client.post(
-                "/v1/connect",
-                content=body,
-                headers=self.team_headers(member, team_id, body),
-            )
+            response = await client.post("/v1/connect", content=body, headers=headers)
         if response.status_code != 200:
             raise SetupRefused(
                 f"connect {member} to {team_id}: {response.status_code} {response.text}"
@@ -849,8 +1045,12 @@ class World:
         membership = self.membership(m["org"], m["team"], m["member"])
         signer = self.party_key(step.who)
         # The certificate is always the team's own, signed by its key; only the
-        # party asking for its registration is the case's. A local member: a
-        # did:key with no did:aw, in this one team.
+        # party asking for its registration is the case's. A member the case
+        # registered is its identity: the certificate names that did:aw (format
+        # 3). Any other member is local, a did:key with no did:aw.
+        enrolled = self.identities.get(m["member"]) if self.format == FORMAT_3 else None
+        did_aw = enrolled.did_aw if enrolled is not None else None
+        scope = "global" if enrolled is not None else "local"
         team_key = self.team_keys[membership.team_id]
         certificate = _make_certificate(
             bytes(team_key),
@@ -859,7 +1059,8 @@ class World:
             certificate_id=membership.certificate_id,
             team_id=membership.team_id,
             alias=m["member"],
-            identity_scope="local",
+            identity_scope=scope,
+            member_did_aw=did_aw or "",
         )
         name, domain = membership.team_id.split(":", 1)
         await self.stack.client.register_team_certificate(
@@ -868,16 +1069,93 @@ class World:
             team_controller_signing_key=bytes(signer),
             certificate_id=membership.certificate_id,
             member_did_key=self.did_key(m["member"]),
-            member_did_aw=None,
+            member_did_aw=did_aw,
             member_address=None,
             alias=m["member"],
-            identity_scope="local",
+            identity_scope=scope,
             certificate=base64.b64encode(canonical_json_bytes(certificate)).decode(
                 "ascii"
             ),
         )
         membership.certificate = certificate
-        await self.connect(m["member"], membership.team_id)
+        if self.format == FORMAT:
+            # Format 1 has no acceptance act: admitting also connects.
+            await self.connect(m["member"], membership.team_id, m["org"])
+
+    def carried_chain(self, cert: dict) -> dict:
+        """The chain a request carries for ``cert``: a leaf for the subject's
+        exact local key, signed by its issuer, above the issuer's own chain."""
+        domain = self.domain(cert["org"])
+        issuer = cert["issuer"]
+        if issuer == "root":
+            parent = {"kind": "namespace", "id": domain}
+            signer = self.roots[cert["org"]]
+            above: list[dict] = []
+        else:
+            parent_identity = self.identities[issuer["member"]]
+            parent = {"kind": "identity", "id": parent_identity.did_aw}
+            signer = self.key(issuer["member"])
+            above = parent_identity.chain
+        fields = {
+            "v": 1,
+            "type": "aweb.id-certificate",
+            "id": self.did_key(cert["subject"]),
+            "domain": domain,
+            "parent": parent,
+            "kind": {"person": "human", "agent": "agent"}[cert["kind"]],
+            "issuer_key": did_key_from_signing_key(bytes(signer)),
+            "issued_at": _now(),
+        }
+        leaf = {
+            "certificate": fields,
+            "signature": _b64url(
+                signer.sign(id_certificate_signing_bytes(fields)).signature
+            ),
+        }
+        return {"v": 1, "type": "aweb.id-chain", "certificates": [*above, leaf]}
+
+    async def _act_accept(self, step: Step) -> None:
+        """The member's request to its team's server, POST /v1/connect, with the
+        evidence the case names: none, the registered identity its certificate
+        names, or a carried leaf in X-AWID-ID-Chain."""
+        m = step.args["membership"]
+        membership = self.membership(m["org"], m["team"], m["member"])
+        if not membership.certificate:
+            # The model's member holds no certificate: the request presents
+            # one the team signs that the registry does not hold.
+            team_key = self.team_keys[membership.team_id]
+            membership.certificate = _make_certificate(
+                bytes(team_key),
+                did_key_from_signing_key(bytes(team_key)),
+                self.did_key(m["member"]),
+                certificate_id=membership.certificate_id,
+                team_id=membership.team_id,
+                alias=m["member"],
+                identity_scope="local",
+            )
+        body = json.dumps({"hostname": "trust-web"}).encode()
+        headers = self.team_headers(
+            m["member"], membership.team_id, body, signer=step.who["id"]
+        )
+        evidence = step.args["evidence"]
+        if isinstance(evidence, dict):
+            # Encoded as the wire carries it, without the client's own shape
+            # check, so the server's verifier judges a shape the model refuses.
+            raw = canonical_json_bytes(self.carried_chain(evidence["carried"]))
+            headers["X-AWID-ID-Chain"] = _b64url(raw)
+        await self._server("POST", "/v1/connect", headers, body)
+
+    async def settle_identity_evidence(self) -> None:
+        """Reach the propagation boundary for identity revocations: the server's
+        cached identity-tree status for every namespace of the case is
+        invalidated, so its next read is current. Team-certificate caches are
+        left alone (aweb-adyz.2)."""
+        client = self.stack.server.app.state.awid_registry_client
+        for org in {
+            *self.domains,
+            *([self.local_namespace] if self.local_namespace else []),
+        }:
+            await client._invalidate_id_status_cache(self.domain(org))
 
     async def _act_remove(self, step: Step) -> None:
         m = step.args["membership"]
@@ -914,7 +1192,7 @@ class World:
         minted = await self._server(
             "POST",
             "/v1/identity-grants",
-            self.team_headers(g["subject"], team_id, body),
+            self.team_headers(g["subject"], team_id, body, signer=step.who["id"]),
             body,
         )
         self.grants[g["session"]] = _Grant(
@@ -1038,6 +1316,31 @@ class World:
         )
         return status is not None and status["status"] == "active"
 
+    async def _read_accepted(self, args: dict) -> bool:
+        """Whether the server accepts the member's credential now: its own row
+        holds this exact certificate as accepted, and the certificate stands at
+        the registry, read uncached."""
+        membership = self.membership(args["org"], args["team"], args["key"])
+        accepted = await self.stack.server.db.get_manager("aweb").fetch_value(
+            "SELECT certificate_id FROM {{tables.agents}} "
+            "WHERE team_id = $1 AND did_key = $2 AND deleted_at IS NULL",
+            membership.team_id,
+            self.did_key(args["key"]),
+        )
+        if accepted != membership.certificate_id:
+            return False
+        return await self._read_hasTeamCert(args)
+
+    async def _grant_rows(self, session: str) -> list:
+        """The server's own grants for ``session``'s key, unrevoked, whoever
+        may list them."""
+        key = did_key_from_signing_key(bytes(self.session_key(session)))
+        return await self.stack.server.db.get_manager("aweb").fetch_all(
+            "SELECT grant_id FROM {{tables.identity_session_grants}} "
+            "WHERE grant_did_key = $1 AND revoked_at IS NULL",
+            key,
+        )
+
     async def _subject_read(self, session: str, path: str) -> dict:
         """A read of ``session``'s grant by its subject, signed with the
         subject's own team certificate."""
@@ -1068,6 +1371,13 @@ class World:
         """
         session = args["session"]
         grant = self.grants.get(session)
+        if grant is None and self.format == FORMAT_3:
+            # The subject may hold no accepted row from which to list grants.
+            if await self._grant_rows(session):
+                raise Unavailable(
+                    f"session {session} has a grant the runner was not given"
+                )
+            return False
         if grant is None:
             listed = await self._subject_read(session, "/v1/identity-grants")
             key = did_key_from_signing_key(bytes(self.session_key(session)))
@@ -1168,7 +1478,7 @@ async def run_case(stack: Stack, case: Case) -> Run:
     """Replay ``case``'s setup, read its observations, send its act, read them again."""
     if not case.runnable:
         raise NotRunnable(f"case {case.id} is a design case and is never sent")
-    world = World(stack)
+    world = World(stack, format=case.format, local_namespace=case.local_namespace)
     for index, step in enumerate(case.setup):
         await world.ensure_teams(step)
         refusal = await world.perform(step)
@@ -1176,6 +1486,8 @@ async def run_case(stack: Stack, case: Case) -> Run:
             raise SetupRefused(
                 f"setup[{index}] {step.act} by {step.who} refused: {refusal.describe()} {refusal.detail}"
             )
+    if case.propagation == "after":
+        await world.settle_identity_evidence()
     await world.ensure_teams(case.step)
     if case.step.act in ("registerByRoot", "registerByParent"):
         # The subject's did:aw is a wire prerequisite of the registration,
@@ -1184,6 +1496,8 @@ async def run_case(stack: Stack, case: Case) -> Run:
         await world.did_aw(cert["subject"], cert["org"])
     before = {o.label(): await world.observe(o) for o in case.observe}
     refusal = await world.perform(case.step)
+    if case.propagation == "after":
+        await world.settle_identity_evidence()
     after = {o.label(): await world.observe(o) for o in case.observe}
     return Run(refusal=refusal, before=before, after=after)
 
@@ -1203,15 +1517,23 @@ class WireRefusal:
     code: str | None = None
     detail: str | None = None
     source: str = ""
+    # A detail that names the request's own key or team: its fixed opening.
+    detail_prefix: str | None = None
 
     def matches(self, refusal: Refusal) -> bool:
         if refusal.status != self.status:
             return False
         if self.code is not None:
             return refusal.code == self.code
+        if self.detail_prefix is not None:
+            return refusal.code is None and refusal.detail.startswith(
+                self.detail_prefix
+            )
         return refusal.code is None and refusal.detail == self.detail
 
     def describe(self) -> str:
+        if self.detail_prefix is not None:
+            return f"{self.status} {self.detail_prefix!r}..."
         return f"{self.status} {self.code or repr(self.detail)}"
 
 
@@ -1228,6 +1550,17 @@ class PremiseRefusals:
     def describe(self) -> str:
         return " or ".join(form.describe() for form in self.forms)
 
+
+SIGNER_IS_NOT_THE_MEMBER = PremiseRefusals(
+    (
+        WireRefusal(
+            401,
+            detail="member_key_mismatch",
+            source="awid/src/awid/team_certificate.py:292-293, "
+            "server/src/aweb/team_auth_deps.py:935",
+        ),
+    )
+)
 
 TEAM_CONTROLLER_ONLY = PremiseRefusals(
     (
@@ -1296,6 +1629,82 @@ REFUSALS: dict[str, PremiseRefusals] = {
             ),
         )
     ),
+    # The member's request presents a team-signed certificate the registry
+    # does not hold (AWEB_REQUIRE_REGISTERED_CERTIFICATES).
+    "accept.Stands": PremiseRefusals(
+        (
+            WireRefusal(
+                401,
+                detail="unregistered",
+                source="server/src/aweb/team_auth_deps.py:929-935, "
+                "server/src/aweb/team_auth.py:55-57",
+            ),
+        )
+    ),
+    # Another key signs a request presenting the member's certificate.
+    "accept.Asker": SIGNER_IS_NOT_THE_MEMBER,
+    "mintGrant.Asker": SIGNER_IS_NOT_THE_MEMBER,
+    # The subject signs with a standing certificate the server has accepted no
+    # row under.
+    "mintGrant.Accepted": PremiseRefusals(
+        (
+            WireRefusal(
+                403,
+                detail_prefix="Agent not connected: no agent with did_key ",
+                source="server/src/aweb/team_auth_deps.py:526-530",
+            ),
+        )
+    ),
+    "mintGrant.FreshSession": PremiseRefusals(
+        (
+            WireRefusal(
+                409,
+                detail="an active grant already exists for this grant_did_key",
+                source="server/src/aweb/routes/identity_grants.py:149-152",
+            ),
+        )
+    ),
+}
+
+# The member's request carries no chain where its policy requires one.
+MEMBER_CHAIN_REQUIRED = PremiseRefusals(
+    (
+        WireRefusal(
+            403,
+            detail="member_chain_required",
+            source="server/src/aweb/member_admission.py:68-74, "
+            "server/src/aweb/routes/connect.py (MemberChainRefusal)",
+        ),
+    )
+)
+
+
+def _chain_refused(reason: str) -> PremiseRefusals:
+    """The verifier's typed reason for the chain a request carries, refused
+    before admission (docs/id-certificates.md:118-123)."""
+    return PremiseRefusals(
+        (
+            WireRefusal(
+                403,
+                detail=reason,
+                source="server/src/aweb/id_chain_auth.py:143-147, "
+                "awid/src/awid/id_certificates.py (verify_id_chain)",
+            ),
+        )
+    )
+
+
+# Where one premise joins inputs the route tells apart, each case's own
+# reviewed refusal: the failure of its premise on its exact input.
+CASE_REFUSALS: dict[str, PremiseRefusals] = {
+    "model-accept-without-chain-refused": MEMBER_CHAIN_REQUIRED,
+    "model-accept-local-namespace-under-creator-chain-refused": MEMBER_CHAIN_REQUIRED,
+    "model-accept-standalone-chainless-outside-local-refused": MEMBER_CHAIN_REQUIRED,
+    "model-accept-chain-for-another-key-refused": _chain_refused("subject_mismatch"),
+    "model-accept-carried-person-leaf-refused": _chain_refused("invalid_shape"),
+    # The subject's parent revoked itself: its registered chain is refused at
+    # the request, at current evidence.
+    "model-mint-grant-after-ancestor-revocation-refused": _chain_refused("revoked"),
 }
 
 
@@ -1314,7 +1723,7 @@ def compare(case: Case, run: Run) -> list[str]:
     elif run.refusal is None:
         mismatches.append(f"decision: expected refused ({case.premise}), code allowed")
     else:
-        expected = REFUSALS.get(case.premise)
+        expected = CASE_REFUSALS.get(case.id) or REFUSALS.get(case.premise)
         if expected is None:
             mismatches.append(
                 f"reason: no reviewed wire refusal for premise {case.premise}; "
@@ -1328,6 +1737,19 @@ def compare(case: Case, run: Run) -> list[str]:
     for observation in case.observe:
         label, expected = observation.label(), observation.expected
         before, after = run.before[label], run.after[label]
+        if observation.was is not UNSTATED:
+            # Format 3 states the value before and after from one model run:
+            # both are compared, so the facts that stay are witnessed too.
+            if before != observation.was:
+                mismatches.append(
+                    f"observe {label}: expected before {_json(observation.was)}, "
+                    f"read {_json(before)}"
+                )
+            if after != expected:
+                mismatches.append(
+                    f"observe {label}: expected after {_json(expected)}, read {_json(after)}"
+                )
+            continue
         if after != expected:
             mismatches.append(
                 f"observe {label}: expected after {_json(expected)}, read {_json(after)}"

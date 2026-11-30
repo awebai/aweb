@@ -825,9 +825,21 @@ and principal. No implementation consumes it until the shared
 
 ## Experimental trust-model cases
 
-### `trust-web-cases-model-v2.json` — experimental, generated
+### `trust-web-cases-model-v3.json` — experimental, generated
 
-Cases emitted by the trust-web model in `docs/spec/trust-model` (`lake exe trust-web-cases`), format `aweb.trust-web-cases/2`. The model's build fails unless this file is the generator's current output; regenerate it, never edit it. The trust-web case runner in the server's tests is its consumer.
+Cases emitted by the trust-web model in `docs/spec/trust-model` (`lake exe trust-web-cases`), format `aweb.trust-web-cases/3`. The model's build fails unless this file is the generator's current output; regenerate it, never edit it. `server/tests/test_trust_web_cases.py` runs it as the trust-web gate against a real AWID registry and a real aweb server. Format 3 is format 1's case shape (below) with these differences:
+
+- The document names `localNamespace`, the model organisation the runner serves as the literal namespace `local`.
+- Each case states `admission`, the serving service's policy for the whole case: `creatorChain`, which the runner serves with the library-mode server, or `implicitLocal`, served with the standalone server. A case may state `propagation`: `after` when the runner reaches the server's propagation boundary for identity revocations before the act and before reading back, `immediate` when it judges at once.
+- Each observation states `was` and `is`, its value before and after the act from the same run of the model; the runner compares both.
+- `expect.premise` may name any of the act's model checks, and an act's party may differ from the one its arguments fix when the refusal names that act's `Asker` or `Issuer` premise.
+- The act `accept` carries `membership` and `evidence`: `"none"`, `"registered"` (the certificate names the member's registered identity), or `{"carried": cert}` (an agent leaf for the member's exact local key in `X-AWID-ID-Chain`).
+
+Every emitted case is gated, filed as a disagreement, or listed unmapped with the act or premise the runner has no reviewed route or wire refusal for (`trust_web_cases.UNMAPPED`); a test fails on an omission, an overlap or a stale entry.
+
+### `trust-web-cases-model-v2.json` — experimental, generated, historical
+
+Cases emitted by the trust-web model before the serving service's acceptance was modelled, format `aweb.trust-web-cases/2`, kept unchanged with the commit it names. The build no longer regenerates it, and no runner consumes it.
 
 ## Experimental and compatibility A2A fixtures
 
@@ -865,9 +877,11 @@ Both are required.
 
 Cases of the experimental trust-web model in `docs/spec/trust-model` (a Lean 4
 model of selected trust rules). The model's author owns its decisions, the
-cases it emits and their meaning. `server/tests/test_trust_web_cases.py` runs
-every implemented case against a real AWID registry and a real aweb server, and
-compares the code's decision and the evidence it commits with the case. The
+cases it emits and their meaning. These hand-written seed cases qualified the
+runner; `server/tests/test_trust_web_cases.py` now uses them for the format's
+own tests, and the trust-web gate runs the emitted
+`trust-web-cases-model-v3.json` instead. The runner compares the code's
+decision and the evidence it commits with each case. The
 file proves nothing about a rule unless a case pins that rule and the runner
 reads it from committed evidence.
 
@@ -1014,7 +1028,8 @@ reference duplication are mutation-tested failures.
 | `pin-store-raw-wire-v1.json` | Go shared `pin_store_raw_wire_test.go`; TypeScript channel-core `pin_store_raw_wire.test.ts` |
 | `rotation-announcements-v1.json` | Python AWID and aweb conformance tests; Go shared `conformance_test.go` |
 | `stable-id-v1.json` | Python AWID and aweb conformance tests; Go shared `conformance_test.go` |
-| `trust-web-cases-v1.json` | Python aweb `trust_web_cases.py`, run by `test_trust_web_cases.py` against a real AWID and aweb server |
+| `trust-web-cases-model-v3.json` | Python aweb `trust_web_cases.py`, run by `test_trust_web_cases.py` against a real AWID and aweb server (the gate) |
+| `trust-web-cases-v1.json` | Python aweb `trust_web_cases.py`: its format tests in `test_trust_web_cases.py`, and the seed diagnostic its disagreement run executes |
 | `secrets-runner-protocol-v1.json` | secrets `test_runner_protocol_vectors.py` and production-server `test_runner_server_protocol.py` |
 | `secrets-runner-http-v1.json` | secrets `test_runner_protocol_vectors.py` |
 | `team-auth-envelope-v2.json` | Python aweb `test_team_auth_envelope.py`; naapp-lib `test_team_auth_vectors.py`; Go shared `conformance_test.go`, including its root-equality check for the managed embedded copy; TypeScript channel-core `request_auth_v2.test.ts`; Go AWID `request_envelope_as_message_test.go` and TypeScript channel-core `request_envelope_as_message.test.ts`, which present each signed request as a message |

@@ -1,11 +1,13 @@
 """The trust-web model's cases, run against the real AWID registry and aweb server.
 
-The cases are the corpus trust_web_cases.py loads (format
-``aweb.trust-web-cases/1``, docs/vectors/README.md). Every implemented case
-runs here: setup is replayed as model acts through signed public routes, the
-act is sent, and the decision and the committed evidence read back are
-compared with the case. A case the code decides differently stays a failing
-comparison, pinned to its filed disagreement; design cases are never sent.
+The gate runs the cases the model emits (docs/vectors/trust-web-cases-model-v3.json,
+format ``aweb.trust-web-cases/3``): setup is replayed as model acts through
+signed public routes, the act is sent, and the decision and the committed
+evidence read back before and after are compared with the case. Every emitted
+case is gated, filed as a disagreement (run by trust_web_disagreements.py), or
+unmapped with the act or premise the runner has no reviewed route or refusal
+for. The hand-authored seed cases (format 1) are kept for the format's own
+tests; design cases are never sent.
 """
 
 from __future__ import annotations
@@ -17,8 +19,15 @@ import json
 import pytest
 
 from trust_web_cases import (
+    B8_WITNESS_PREFIXES,
+    CASE_REFUSALS,
     CORPUS,
     DISAGREEMENTS,
+    REFUSALS,
+    UNMAPPED,
+    UNMAPPED_TASK,
+    V1_CORPUS,
+    V1_DISAGREEMENTS,
     CaseFormatError,
     NotRunnable,
     Step,
@@ -36,7 +45,7 @@ __all__ = ["stack_factory"]
 
 
 def _valid() -> dict:
-    return copy.deepcopy(CORPUS)
+    return copy.deepcopy(V1_CORPUS)
 
 
 def _case(corpus: dict, case_id: str) -> dict:
@@ -274,27 +283,75 @@ async def test_a_grant_revocation_naming_another_grant_is_not_sent():
 # ---------------------------------------------------------------------------
 
 CASES = {case.id: case for case in load_corpus(CORPUS)}
+V1_CASES = {case.id: case for case in load_corpus(V1_CORPUS)}
 RUNNABLE = sorted(case_id for case_id, case in CASES.items() if case.runnable)
-GATED = sorted(set(RUNNABLE) - set(DISAGREEMENTS))
-DESIGN = sorted(case_id for case_id, case in CASES.items() if not case.runnable)
+GATED = sorted(set(RUNNABLE) - set(DISAGREEMENTS) - set(UNMAPPED))
+DESIGN = sorted(case_id for case_id, case in V1_CASES.items() if not case.runnable)
+
+
+def test_the_emitted_corpus_conforms_to_format_3():
+    cases = load_corpus(copy.deepcopy(CORPUS))
+    assert all(case.source == "emitted" and case.runnable for case in cases)
+    assert {case.admission for case in cases} == {"creatorChain", "implicitLocal"}
+
+
+def test_every_emitted_case_is_classified_exactly_once():
+    """Gated, a filed disagreement or unmapped: never two, never none, and no
+    entry for a case the corpus does not hold."""
+    ids = set(CASES)
+    assert set(DISAGREEMENTS) <= ids, sorted(set(DISAGREEMENTS) - ids)
+    assert set(UNMAPPED) <= ids, sorted(set(UNMAPPED) - ids)
+    assert not set(DISAGREEMENTS) & set(UNMAPPED)
+    assert set(GATED) | set(DISAGREEMENTS) | set(UNMAPPED) == ids
+    assert set(V1_DISAGREEMENTS) <= set(V1_CASES)
+
+
+@pytest.mark.parametrize("case_id", sorted(UNMAPPED))
+def test_an_unmapped_case_names_what_is_missing_and_its_task(case_id):
+    reason = UNMAPPED[case_id]
+    case = CASES[case_id]
+    assert reason.startswith(("act ", "premise ")), reason
+    named = reason.split(":", 1)[0].split(" ", 1)[1]
+    if reason.startswith("premise "):
+        assert named.split(" ")[0] == case.premise, (named, case.premise)
+    else:
+        assert named.split(" ")[0] == case.step.act, (named, case.step.act)
+    assert not case_id.startswith(B8_WITNESS_PREFIXES), case_id
+    assert UNMAPPED_TASK == "aweb-adzf.10"
+
+
+@pytest.mark.parametrize("case_id", [c for c in GATED if CASES[c].result == "refused"])
+def test_a_gated_refusal_has_a_reviewed_wire_refusal(case_id):
+    case = CASES[case_id]
+    assert case_id in CASE_REFUSALS or case.premise in REFUSALS, case.premise
+
+
+def test_every_admission_and_grant_witness_is_gated():
+    witnesses = {c for c in CASES if c.startswith(B8_WITNESS_PREFIXES)}
+    assert witnesses and witnesses <= set(GATED), sorted(witnesses - set(GATED))
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case_id", GATED)
 async def test_the_code_decides_the_case_as_the_model_does(stack_factory, case_id):
     case = CASES[case_id]
-    async with stack_factory() as stack:
+    async with stack_factory(case.admission) as stack:
         run = await run_case(stack, case)
     mismatches = compare(case, run)
     assert mismatches == [], "\n".join(mismatches)
 
 
-@pytest.mark.parametrize("case_id", sorted(DISAGREEMENTS))
-def test_held_out_of_the_gate_as_a_filed_disagreement(case_id):
+@pytest.mark.parametrize(
+    "case_id, filed",
+    [(c, DISAGREEMENTS[c]) for c in sorted(DISAGREEMENTS)]
+    + [(c, V1_DISAGREEMENTS[c]) for c in sorted(V1_DISAGREEMENTS)],
+)
+def test_held_out_of_the_gate_as_a_filed_disagreement(case_id, filed):
     """The gate names each implemented case it does not run, and why: a filed
     disagreement that the disagreement run executes."""
-    assert CASES[case_id].runnable, f"{case_id} is not an implemented case"
-    assert DISAGREEMENTS[case_id].startswith("aweb-"), DISAGREEMENTS[case_id]
+    case = CASES.get(case_id) or V1_CASES[case_id]
+    assert case.runnable, f"{case_id} is not an implemented case"
+    assert filed.startswith("aweb-"), filed
     assert case_id in DISAGREEMENT_RUN, f"{case_id} is not in the disagreement run"
 
 
@@ -307,7 +364,7 @@ async def test_a_design_case_is_never_sent(stack_factory, case_id):
             len(stack.server.transport.calls),
         )
         with pytest.raises(NotRunnable, match="design"):
-            await run_case(stack, CASES[case_id])
+            await run_case(stack, V1_CASES[case_id])
         after = (len(stack.registry.transport.calls), len(stack.server.transport.calls))
     assert after == before
 
@@ -320,8 +377,8 @@ def _expecting(case, **changes):
 async def test_the_comparator_fails_on_a_deliberately_wrong_expectation(stack_factory):
     """One real allowed run and one real refused run, compared with their own
     cases and with expectations changed one fact at a time."""
-    allowed = CASES["register-agent-by-agent-parent"]
-    refused = CASES["register-person-by-agent-parent-refused"]
+    allowed = CASES["model-register-agent-by-agent-parent"]
+    refused = CASES["model-register-person-by-agent-parent-refused"]
     async with stack_factory() as stack:
         allowed_run = await run_case(stack, allowed)
     async with stack_factory() as stack:
