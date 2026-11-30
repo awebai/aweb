@@ -29,7 +29,6 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-import httpx
 from awid.team_certificate import (
     CheckedTeamCertificate,
     TeamCertificateError,
@@ -39,6 +38,7 @@ from fastapi import HTTPException
 
 from aweb.member_standing import (
     FeedFollower,
+    RegistryFeedReader,
     FeedView,
     Statement,
     StandingRefusal,
@@ -120,12 +120,12 @@ class StandingFeeds:
         self,
         *,
         clock: Callable[[], datetime | None],
-        http_for: Callable[[str], httpx.AsyncClient] | None = None,
+        reader_for: Callable[[str], object] | None = None,
         pins: Mapping[str, bytes] | None = None,
         poll_interval: float = 5.0,
     ) -> None:
         self.clock = clock
-        self._http_for = http_for
+        self._reader_for = reader_for
         self._pins = dict(pins or {})
         self._poll_interval = poll_interval
         self._followers: dict[str, FeedFollower] = {}
@@ -137,10 +137,10 @@ class StandingFeeds:
     def follower(self, issuer: str) -> FeedFollower | None:
         """The issuer's follower, starting one in the background if none."""
         follower = self._followers.get(issuer)
-        if follower is None and self._http_for is not None:
+        if follower is None and self._reader_for is not None:
             follower = FeedFollower(
                 issuer=issuer,
-                http=self._http_for(issuer),
+                reader=self._reader_for(issuer),
                 clock=self.clock,
                 pinned_key=self._pins.get(issuer),
             )
@@ -365,23 +365,10 @@ class QualifiedClock:
         return datetime.fromtimestamp(wall, timezone.utc)
 
 
-def build_standing_feeds() -> StandingFeeds:
-    """One process's followers, reading each issuer's public feed over HTTPS."""
-    clients: list[httpx.AsyncClient] = []
-
-    def http_for(issuer: str) -> httpx.AsyncClient:
-        client = httpx.AsyncClient(base_url=issuer, timeout=5.0)
-        clients.append(client)
-        return client
-
-    feeds = StandingFeeds(
-        clock=QualifiedClock(), http_for=http_for, pins=member_standing_key_pins()
+def build_standing_feeds(registry_client) -> StandingFeeds:
+    """One process's followers, reading each issuer through the registry client."""
+    return StandingFeeds(
+        clock=QualifiedClock(),
+        reader_for=lambda issuer: RegistryFeedReader(registry_client, issuer),
+        pins=member_standing_key_pins(),
     )
-    close = feeds.aclose
-
-    async def aclose() -> None:
-        await close()
-        await asyncio.gather(*(client.aclose() for client in clients))
-
-    feeds.aclose = aclose
-    return feeds
