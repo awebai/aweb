@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -47,6 +48,35 @@ func newTeamWorld(t *testing.T, ctx context.Context, env ...string) *teamWorld {
 		t.Fatalf("create the team: %v", err)
 	}
 	return &teamWorld{stack: stack, registry: registry, domain: domain, team: "crew", teamID: awid.BuildTeamID(domain, "crew"), teamKey: teamKey, namespaceKey: namespaceKey}
+}
+
+// agentLeaf is the creator-signed position of a local seat: an agent ID
+// certificate for key's did:key, issued by the namespace's controller under
+// the namespace (docs/id-certificates.md, "Member admission"). A local seat
+// carries it; nothing is registered.
+func (w *teamWorld) agentLeaf(t *testing.T, key ed25519.PrivateKey) map[string]any {
+	t.Helper()
+	certificate := map[string]any{
+		"v": 1, "type": "aweb.id-certificate",
+		"id": didOf(key), "domain": w.domain,
+		"parent": map[string]any{"kind": "namespace", "id": w.domain}, "kind": "agent",
+		"issuer_key": didOf(w.namespaceKey), "issued_at": time.Now().UTC().Format("2006-01-02T15:04:05Z"),
+	}
+	payload, err := awid.IDCertificateSigningBytes(certificate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed := map[string]any{"certificate": certificate, "signature": base64.RawURLEncoding.EncodeToString(ed25519.Sign(w.namespaceKey, payload))}
+	return map[string]any{"v": 1, "type": "aweb.id-chain", "certificates": []any{signed}}
+}
+
+// installAgentLeaf installs key's agent leaf as the home's id-chain.json, the
+// chain its admitting requests carry.
+func (w *teamWorld) installAgentLeaf(t *testing.T, root string, key ed25519.PrivateKey) {
+	t.Helper()
+	if err := awconfig.SaveInstalledIDChain(root, w.agentLeaf(t, key)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // admit signs and registers a local member certificate for key.

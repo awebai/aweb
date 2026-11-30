@@ -40,13 +40,16 @@ func boundMember(t *testing.T, w *teamWorld, alias string, key ed25519.PrivateKe
 	return resolvedHome(t, root)
 }
 
-// connectMember makes the request aw's connect makes
-// (cli/go/cmd/aw/init_connect.go postConnectClient): a certificate-signed
-// POST /v1/connect to the real service, so the server knows the member.
-func connectMember(t *testing.T, ctx context.Context, service string, key ed25519.PrivateKey, cert *awid.TeamCertificate) {
+// connectMember makes the request aweb's connect makes: a certificate-signed
+// POST /v1/connect to the real service carrying the member's creator-signed
+// agent leaf, so the server admits the member.
+func (w *teamWorld) connectMember(t *testing.T, ctx context.Context, key ed25519.PrivateKey, cert *awid.TeamCertificate) {
 	t.Helper()
-	client, err := awid.NewWithCertificate(service, key, cert)
+	client, err := awid.NewWithCertificate(w.stack.ServerURL, key, cert)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SetIDChain(w.agentLeaf(t, key)); err != nil {
 		t.Fatal(err)
 	}
 	resp, err := client.DoRaw(ctx, http.MethodPost, "/v1/connect", "application/json",
@@ -71,7 +74,7 @@ func TestTeamClientIsAcceptedByTheRealService(t *testing.T) {
 	w := newTeamWorld(t, ctx)
 	key := newKey(t)
 	cert := w.admit(t, ctx, "alice", key)
-	connectMember(t, ctx, w.stack.ServerURL, key, cert)
+	w.connectMember(t, ctx, key, cert)
 	home := boundMember(t, w, "alice", key, cert, w.stack.ServerURL)
 
 	c, service, err := newTeamClient(ctx, home, "")
@@ -155,7 +158,7 @@ func TestTeamClientUsesOnlyWhatItReadUnderTheLock(t *testing.T) {
 	server, requests := countingServer(t)
 	key := newKey(t)
 	cert := w.admit(t, ctx, "alice", key)
-	connectMember(t, ctx, w.stack.ServerURL, key, cert)
+	w.connectMember(t, ctx, key, cert)
 	home := boundMember(t, w, "alice", key, cert, w.stack.ServerURL)
 	afterBindingRead = func() {
 		state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)

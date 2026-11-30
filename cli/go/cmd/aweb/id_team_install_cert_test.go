@@ -100,6 +100,8 @@ func TestIDTeamFetchCertAdmitsAFreshSeat(t *testing.T) {
 	key := newKey(t)
 	certID := world.addSeat(t, ctx, "seat", key)
 	home := pinnedSeat(t, world.stack.RegistryURL, key)
+	// The seat holds its creator-signed leaf before its first admission.
+	world.installAgentLeaf(t, home, key)
 
 	out, err := executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, certID, false, world.stack.TXTResolver())
 	if err != nil {
@@ -145,6 +147,8 @@ func TestIDTeamFetchCertAgainKeepsTheBinding(t *testing.T) {
 	key := newKey(t)
 	certID := world.addSeat(t, ctx, "seat", key)
 	home := pinnedSeat(t, world.stack.RegistryURL, key)
+	// The seat holds its creator-signed leaf before its first admission.
+	world.installAgentLeaf(t, home, key)
 	if _, err := executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, certID, false, world.stack.TXTResolver()); err != nil {
 		t.Fatalf("fetch-cert: %v", err)
 	}
@@ -392,6 +396,8 @@ func TestIDTeamFetchCertForceReplacesARenewedCertificate(t *testing.T) {
 	key := newKey(t)
 	first := world.addSeat(t, ctx, "seat", key)
 	home := pinnedSeat(t, world.stack.RegistryURL, key)
+	// The seat holds its creator-signed leaf before its first admission.
+	world.installAgentLeaf(t, home, key)
 	if _, err := executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, first, false, world.stack.TXTResolver()); err != nil {
 		t.Fatalf("fetch-cert: %v", err)
 	}

@@ -89,8 +89,18 @@ func (w *teamWorld) publishServer(t *testing.T, ctx context.Context, serverURL s
 }
 
 // seat admits a local member and returns its standing home and key, with the
-// membership pinned to the team's registry.
+// membership pinned to the team's registry and the seat's creator-signed
+// agent leaf installed.
 func (w *serviceTeam) seat(t *testing.T, ctx context.Context, alias string) (string, ed25519.PrivateKey) {
+	t.Helper()
+	home, key := w.chainlessSeat(t, ctx, alias)
+	w.installAgentLeaf(t, home, key)
+	return home, key
+}
+
+// chainlessSeat is a seat with a registered team certificate and no installed
+// chain: no creator has signed its place.
+func (w *serviceTeam) chainlessSeat(t *testing.T, ctx context.Context, alias string) (string, ed25519.PrivateKey) {
 	t.Helper()
 	key := newKey(t)
 	cert := w.admit(t, ctx, alias, key)
@@ -159,6 +169,22 @@ func TestWorkspaceConnectRefusesTheSameOriginAtAnotherMount(t *testing.T) {
 	}
 	if n := requests(); n != 0 {
 		t.Fatalf("the refused candidate received %d requests", n)
+	}
+	wantUnbound(t, home)
+}
+
+// The client floor: a seat whose team certificate is registered but whose
+// place no creator signed is not admitted. The service refuses its connect
+// with member_chain_required, and the home records no binding.
+func TestWorkspaceConnectRefusesASeatWithNoCreatorChain(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newServiceTeam(t, ctx)
+	home, _ := world.chainlessSeat(t, ctx, "seat")
+
+	_, err := executeWorkspaceConnect(ctx, resolvedHome(t, home), world.stack.ServerURL, world.teamID, world.stack.TXTResolver())
+	if err == nil || !strings.Contains(err.Error(), "403") || !strings.Contains(err.Error(), "member_chain_required") {
+		t.Fatalf("connect: %v, want the service's 403 member_chain_required", err)
 	}
 	wantUnbound(t, home)
 }
