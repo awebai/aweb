@@ -10,6 +10,7 @@ from aweb.messaging.conversations import create_conversation
 
 import pytest
 import pytest_asyncio
+from awid.address_names import address_name_key
 from awid.signing import canonical_json_bytes, sign_message
 from identity_binding_support import register_global_identity
 from test_addressless_sender_cli import _registry_http
@@ -52,8 +53,9 @@ async def addressed_human(privacy_app, tmp_path):
         env.team_did,
     )
     await env.registry_db.execute(
-        "INSERT INTO {{tables.public_addresses}} (namespace_id,name,did_aw) VALUES ($1,'alice',$2)",
+        "INSERT INTO {{tables.public_addresses}} (namespace_id,name,name_key,did_aw) VALUES ($1,'alice',$2,$3)",
         namespace["namespace_id"],
+        address_name_key("alice"),
         stable["alice"],
     )
     # A later membership of the SAME verified global human, as in the real walk.
