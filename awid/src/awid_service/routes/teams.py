@@ -2023,8 +2023,8 @@ async def list_revocations(
     # the team again does not revive a revoked certificate (docs/awid-sot.md,
     # revocations). Every revoked row carries its team's domain and name
     # (set_team_certificate_revocation_scope; no route changes a team's
-    # domain or name), so those two columns select exactly every
-    # incarnation's revocations, and idx_team_certificates_revocation_page
+    # domain or name), so those two columns select exactly the revocations
+    # of every such team, and idx_team_certificates_revocation_page
     # serves each page in order.
     where_clauses = [
         "revoked_domain = $1",

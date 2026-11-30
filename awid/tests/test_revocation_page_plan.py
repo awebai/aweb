@@ -1,6 +1,7 @@
 """A revocations page reads only its own rows, however long the team's history.
 
-The list covers every incarnation of a team name and pages by (revoked_at, id).
+The list covers every team ever created under a name and pages by
+(revoked_at, id).
 The route's own page SQL is observed from a product-built team, then run over
 a disposable relation created LIKE team_certificates INCLUDING INDEXES, so it
 carries the schema's real indexes, holding a history of two sizes ten times
