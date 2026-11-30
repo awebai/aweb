@@ -5,7 +5,6 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
-import httpx
 import pytest
 
 from aweb.application_state import application_registry_client
@@ -14,7 +13,7 @@ from aweb.mcp.server import create_mcp_app
 from aweb.mcp.signing import HostedMessageSigningResult, canonical_signed_payload
 from awid.registry import RegistryClient
 from awid.signing import canonical_json_bytes, sign_message
-from messaging_actor_support import admit_messaging_actor, register_messaging_team
+from messaging_actor_support import admit_messaging_actor
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
 from test_messages_http import _signed_team_headers
 from test_same_origin_delivery import (
@@ -50,32 +49,18 @@ async def test_remote_human_refusal_keeps_typed_body_through_source(
         address="example.test/alice",
         signing_key=bytes(env.actors["alice"].sk),
         kind=IdentityKind.AGENT,
+        chain_namespace=await same_origin.root_namespace(),
     )
     source_registry = application_registry_client(env.app.state)
     target = same_origin.target
-    receiver_team = await foreign_receiver.db.fetch_value(
-        "SELECT team_id FROM {{tables.agents}} WHERE agent_id=$1", target.id
+    # bob is the receiver's resident recipient, written directly and never
+    # admitted: its did:aw and address are published with no creator chain,
+    # so the registry holds no kind fact until verify_human enrolls a person.
+    bob = SimpleNamespace(
+        stable_id=same_origin.target_did,
+        did_key=target.did,
+        address=same_origin.target_address,
     )
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=foreign_receiver.app),
-        base_url=foreign_receiver.origin,
-    ) as receiver_client:
-        receiver_env = SimpleNamespace(
-            app=foreign_receiver.app,
-            client=receiver_client,
-            registry=env.registry,
-            team_sk=env.team_sk,
-            team_did=env.team_did,
-        )
-        await register_messaging_team(receiver_env, team_id=receiver_team)
-        bob = await admit_messaging_actor(
-            receiver_env,
-            alias="recipient",
-            team_id=receiver_team,
-            address=same_origin.target_address,
-            signing_key=bytes(target.sk),
-            kind=IdentityKind.AGENT,
-        )
 
     kind_lookups = []
     original_fresh = source_registry.resolve_key_fresh

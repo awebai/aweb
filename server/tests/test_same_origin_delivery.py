@@ -448,6 +448,8 @@ async def same_origin(privacy_app, monkeypatch, same_origin_registry_socket):
                 resident=resident,
                 send=send_message,
                 admit=admit,
+                root_namespace=root_namespace,
+                domain_verifier=exact_dns,
                 dns=SimpleNamespace(lookup_txt=lookup_txt),
                 ingress=ingress,
                 effects=effects,
@@ -718,6 +720,13 @@ async def foreign_receiver(same_origin, test_db_factory, monkeypatch):
         activation = receiver.app.state.federation_authority
         activation.test_default_registry_authority = None
         activation.txt_resolver = same_origin.dns
+        # The receiver reads the same registry and namespaces: its client
+        # answers their authority as the sending fixture's does.
+        object.__setattr__(
+            receiver.app.state.awid_registry_client,
+            "_domain_verifier",
+            same_origin.domain_verifier,
+        )
         manager = receiver.db.get_manager("aweb")
         await same_origin.resident(db=manager)
         await env.registry_db.execute(

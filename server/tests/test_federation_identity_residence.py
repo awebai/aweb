@@ -10,7 +10,11 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from awid.id_certificates import encode_id_chain_header
+from awid.identity_observation import IdentityKind
+from nacl.signing import SigningKey
 from awid.signing import canonical_json_bytes, sign_message
+from messaging_actor_support import register_creator_chain, root_agent_chain
 from test_dashboard_privacy import privacy_app as privacy_app
 from test_messages_http import (
     _encode_certificate,
@@ -92,6 +96,9 @@ async def _supersede_resident_membership(fixture, receiver) -> None:
                     certificate,
                     body,
                 ),
+                "X-AWID-ID-Chain": encode_id_chain_header(
+                    root_agent_chain(await fixture.root_namespace(), member_did)
+                ),
                 "Content-Type": "application/json",
             },
         )
@@ -156,6 +163,15 @@ async def _publish_resident_encryption_key(fixture, receiver) -> dict:
 
     receiver.app.state.awid_txt_resolver = fixture.controller_dns
     target, env = fixture.target, fixture.env
+    # The member route's fresh certificate is admitted on the target's
+    # registered creator chain, issued in the fixture's root namespace.
+    await register_creator_chain(
+        env,
+        kind=IdentityKind.AGENT,
+        stable_id=fixture.target_did,
+        key=SigningKey(target.sk),
+        namespace=await fixture.root_namespace(),
+    )
     _, public_key = generate_x25519_keypair()
     assertion = build_encryption_key_assertion(
         signing_key=target.sk,
