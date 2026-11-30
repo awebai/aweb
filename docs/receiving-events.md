@@ -305,12 +305,8 @@ aggregates participants and reads messages only for those sessions. Current
 participant rows determine session membership. The query preserves unread
 receipts and encrypted-message redaction.
 
-Migration `019_chat_participant_lookup.sql` adds DID and non-null agent-ID
-indexes supporting that lookup. It does not rewrite existing migrations or
-change stored rows. Index creation uses the normal migration transaction and
-can block writes while building; applying it requires the deployment's usual
-migration window. Source tests and local query plans are not production
-migration or performance evidence.
+The schema has DID and non-null agent-ID indexes supporting that lookup. Source
+tests and local query plans are not production performance evidence.
 
 ### Communication event fields
 

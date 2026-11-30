@@ -1,4 +1,4 @@
-"""Real pgdbm upgrade of both retired signers, including configurable schemas."""
+"""Real pgdbm upgrade of the passkeys module's retired signer, including configurable schemas."""
 
 from importlib.resources import files
 from pathlib import Path
@@ -7,31 +7,8 @@ from shutil import copyfile
 import pytest
 from pgdbm import AsyncDatabaseManager, AsyncMigrationManager
 
-ROOT = Path(__file__).resolve().parents[2]
 # The installed aweb-naapp's passkeys migrations, which the server applies.
 PASSKEYS_MIGRATIONS = Path(str(files("aweb_naapp.runtime.passkeys") / "migrations"))
-ARCHIVE = Path(__file__).parent / "fixtures/retired_signer_migrations"
-SERVER_TABLES = (
-    "protected_authorizer_bindings",
-    "protected_requester_bindings",
-    "protected_local_audit",
-    "protected_operator_bootstraps",
-    "protected_admission_policies",
-    "protected_root_endorsements",
-    "protected_root_admissions",
-)
-SHARED_TABLES = ("protected_signer_operations", "protected_signer_notice_reservations")
-OLD_MODULES = {
-    "server": "aweb_independent_protected_signer",
-    "shared": "aweb_naapp_protected_signer",
-}
-CLEANUPS = (
-    (ROOT / "server/src/aweb/migrations/aweb/053_drop_retired_signer.sql", "aweb-aweb"),
-    (
-        PASSKEYS_MIGRATIONS / "007_drop_retired_signer.sql",
-        "aweb_naapp_passkeys",
-    ),
-)
 
 
 @pytest.mark.asyncio

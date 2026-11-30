@@ -676,60 +676,21 @@ forward migration**, never editing an existing one. Concrete cases:
 The principle holds across every deployment using pgdbm (the aweb server,
 AWID service, and any hosted operator schema). Once shipped, immutable.
 
-**Migration 048 (`048_chat_session_seq.sql`) and server order.** It adds
-`chat_sessions.last_seq`, `chat_messages.seq` and `chat_read_receipts.seq`,
-numbers the existing rows, and installs the triggers that number every later
-write. Apply it before running a server release that reads `seq`: the chat
-stream, the MCP reply wait and `up_to_message_id` fail without the columns. A
-server release that predates the columns keeps working once the migration is
-applied, because the triggers number its inserts, so a rolling deploy applies
-the migration first and replaces processes afterwards. The migration holds
-`ACCESS EXCLUSIVE` on the three tables for its one transaction; chat reads and
-writes wait for it. A hosted deployment that keeps its own copy of the aweb
-migrations needs the same file in that copy.
-
-**Migration 049 (`049_dead_row_indexes.sql`).** It adds an index on
-`app_events.created_at`, `control_signals.consumed_at` and
-`federation_mutation_outbox.delivered_at` for
-[`aweb delete-dead-rows`](#garbage-collection). Each index build blocks writes
-to its table, and not reads, until the migration's transaction commits. No
-server code depends on the indexes. A hosted deployment that keeps its own copy
-of the aweb migrations needs the same file in that copy.
-
-**Migration 057 (`057_legacy_mail_index.sql`).** The ordinary transactional
-build adds `idx_messages_legacy_created_id` on
-`messages (created_at DESC, message_id DESC)` for rows without a conversation
-ID. Message writes can wait while the index builds. The migration limits
-lock acquisition to two seconds and the whole CREATE INDEX statement to five
-seconds, including time spent acquiring its lock. If either timeout fires, the
-transaction rolls back and the migration remains pending. Retry through the
-migration manager after the writer completes or the build can meet its bound.
-The index changes query plans without rewriting messages or changing the
-conversation API.
-
-**Migration 061 (`061_leave_path_indexes.sql`).** The ordinary transactional
-build adds three indexes:
-- `idx_workspaces_agent` on `workspaces (agent_id)`;
-- `idx_chat_sessions_wait_started_by` on `chat_sessions (wait_started_by)`,
-  for open waits only;
-- `idx_identity_grant_liveness_workspace` on
-  `identity_grant_liveness (workspace_id)`.
-
-They serve an agent's leave (its workspaces and the chat waits it started), the
-roster's grant liveness and the workspace activity read, which otherwise read
-each table whole. Writes to the three tables can wait while the indexes build.
-The migration limits lock acquisition to two seconds and the whole statement to
-five, as 057 does. The indexes change query plans and nothing else.
-
-**Migration 062 (`062_messages_recipient_index.sql`).** The ordinary
-transactional build adds `idx_messages_recipient` on
-`messages (to_did, created_at)` for every message. `idx_messages_inbox` covers
-only unread mail, so this is the index that reads a reader's whole mailbox by
-recipient. It uses the same two-second lock and five-second statement bounds as
-migration 057, with the same rollback and retry. Because it covers the whole
-table, a deployment with a large existing messages table should expect the
-build to need its own window. The index changes query plans without rewriting
-messages or changing the mail API.
+`001_initial.sql` creates the whole schema on a new database. It includes the
+per-session chat numbering (`chat_sessions.last_seq`, `chat_messages.seq` and
+`chat_read_receipts.seq`, with the triggers that number every write), and these
+indexes:
+- `app_events.created_at`, `control_signals.consumed_at` and
+  `federation_mutation_outbox.delivered_at`, which
+  [`aweb delete-dead-rows`](#garbage-collection) reads by;
+- `idx_messages_legacy_created_id` on `messages (created_at DESC, message_id
+  DESC)` for rows without a conversation ID;
+- `idx_workspaces_agent`, `idx_chat_sessions_wait_started_by` (open waits only)
+  and `idx_identity_grant_liveness_workspace`, which serve an agent's leave, the
+  roster's grant liveness and the workspace activity read;
+- `idx_messages_recipient` on `messages (to_did, created_at)`, which reads a
+  reader's whole mailbox by recipient; `idx_messages_inbox` covers only unread
+  mail.
 
 ### Current table inventory
 
@@ -744,63 +705,63 @@ migration). Column, constraint, and index
 authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 
 <!-- BEGIN SOURCE INVENTORY: aweb-tables -->
-- `teams`
+- `agent_encryption_keys`
 - `agents`
-- `conversations`
-- `conversation_participants`
-- `messages`
-- `chat_sessions`
-- `chat_participants`
+- `alias_prefix_backfill`
+- `app_event_subscriptions`
+- `app_events`
+- `app_hook_bindings`
+- `app_install_admin_audit`
+- `app_installation_requests`
+- `app_installation_verifications`
+- `app_registry_apps`
+- `app_registry_emit_keys`
+- `app_registry_entries`
+- `app_registry_event_types`
+- `audit_log`
+- `chat_message_reads`
 - `chat_messages`
+- `chat_participants`
 - `chat_read_receipts`
+- `chat_sessions`
 - `contacts`
 - `control_signals`
-- `repos`
-- `workspaces`
-- `audit_log`
+- `conversation_participant_successions`
+- `conversation_participants`
+- `conversations`
 - `federated_message_deliveries`
-- `agent_encryption_keys`
-- `app_registry_apps`
-- `app_registry_entries`
-- `team_app_installs`
-- `app_registry_event_types`
-- `app_registry_emit_keys`
-- `app_events`
-- `app_event_subscriptions`
-- `session_admission_leases`
-- `chat_message_reads`
-- `lifecycle_side_effect_outbox`
-- `federation_did_checkpoints`
 - `federation_address_authority_cohorts`
 - `federation_authority_fences`
 - `federation_authority_leases`
-- `federation_authority_results`
 - `federation_authority_permits`
+- `federation_authority_results`
 - `federation_authority_token_buckets`
-- `message_ingress_receipts`
+- `federation_did_checkpoints`
 - `federation_mutation_outbox`
-- `identity_session_grants`
-- `identity_grant_liveness`
-- `message_attachments`
-- `team_app_emit_keys`
-- `team_app_event_types`
-- `team_app_keys`
-- `app_hook_bindings`
-- `team_app_install_counters`
-- `app_installation_requests`
-- `app_installation_verifications`
-- `team_app_install_admins`
-- `app_install_admin_audit`
-- `human_channel_sends`
 - `human_channel_ingress`
 - `human_channel_mutations`
-- `team_rooms`
+- `human_channel_sends`
+- `identity_grant_liveness`
+- `identity_session_grants`
+- `lifecycle_side_effect_outbox`
+- `local_human_successions`
+- `maintenance_leases`
+- `message_attachments`
+- `message_ingress_receipts`
+- `messages`
+- `repos`
 - `room_messages`
 - `room_post_notices`
-- `local_human_successions`
-- `conversation_participant_successions`
-- `maintenance_leases`
-- `alias_prefix_backfill`
+- `session_admission_leases`
+- `team_app_emit_keys`
+- `team_app_event_types`
+- `team_app_install_admins`
+- `team_app_install_counters`
+- `team_app_installs`
+- `team_app_keys`
+- `team_rooms`
+- `teams`
+- `workspaces`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
 Migration `060_maintenance_leases` adds `maintenance_leases`: one row per periodic
@@ -1121,9 +1082,9 @@ failure bodies and exact HTTP/retryability compatibility are generated in
 [`federation-error-reference.md`](federation-error-reference.md). In short:
 awid is authoritative for `domain/name` address bindings, current keys, and
 address-route delivery metadata. Legacy reachability/visibility request fields
-are accepted and ignored at AWID compatibility boundaries; migration 003
-removed the corresponding stored columns, so they are not live delivery
-authority or current registry state. Aweb cached global
+are accepted and ignored at AWID compatibility boundaries; the registry stores
+no such columns, so they are not live delivery authority or current registry
+state. Aweb cached global
 identity rows are routing/cache state, not address authority. If a global
 direct-address send cannot be resolved through awid, aweb may use a local
 cached global row only when the client supplied a signed recipient binding that
@@ -2003,10 +1964,8 @@ The server deletes no mail or chat message automatically.
 
 Each `DELETE` statement removes at most 1000 rows and commits on its own, so a
 run holds no long lock and may be stopped and run again. Each rule selects its
-rows through an index on the dated column; migration `049_dead_row_indexes.sql`
-adds the three that `app_events`, `control_signals` and
-`federation_mutation_outbox` need; without it the command scans those tables
-whole.
+rows through an index on the dated column, including the three on
+`app_events`, `control_signals` and `federation_mutation_outbox`.
 
 The aweb server process does not run the command. Operators run it on a
 schedule (cron, a Kubernetes CronJob, or equivalent; typically nightly) with
