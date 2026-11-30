@@ -601,12 +601,12 @@ including `did_key`, `did_aw` and `registry_status`.
 The B10 invocations below carry none of `aw`'s hosted creation, API keys,
 `--org`, `--root-parent`, `--human-parent`, `--resign` or `--as-root`. A
 namespace root or person key held in pilot custody is never acted as by the
-clean client. That scope is B10's alone. O0's first admin still makes a
-subject-side request whose parent is the namespace (`{kind: namespace, id: D}`,
-`id-certificates.md`:1091–1095), and imports the response, with the person's
-own key. Pilot custody relies on that lane (aweb-cloud `725d365`:1853–1860,
-1930). Its flags follow the O0 onboarding contract, not this section, and
-signing as the namespace root stays outside the clean client. `--registry R` sets a fresh home's issuer pin; on a home that
+clean client. That scope is B10's alone. An organisation's first person, on
+its own domain, makes a subject-side request whose parent is the namespace
+(`{kind: namespace, id: D}`, `id-certificates.md`:1091–1095), and imports the
+response with their own key. The organisation does that key work itself
+(pilot custody, section 8.3), and signing as the namespace root stays outside
+the clean client. `--registry R` sets a fresh home's issuer pin; on a home that
 already has one, another origin is refused before any request. A domain whose
 `_awid` record names `api.awid.ai` is frozen, and the clean client refuses it
 rather than treating it as naming no registry.
