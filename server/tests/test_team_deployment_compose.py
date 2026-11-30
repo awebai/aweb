@@ -30,9 +30,7 @@ AWEB = yaml.safe_load(
 
 APPS = {
     name: yaml.safe_load(
-        (REPO_ROOT / "naapp" / name / f"compose.{name}.yaml").read_text(
-            encoding="utf-8"
-        )
+        (TEAM / "services" / f"compose.{name}.yaml").read_text(encoding="utf-8")
     )["services"][name]
     for name in ("secrets", "logs")
 }
@@ -304,6 +302,7 @@ UNSET_UNLESS_GIVEN = (
     "HOOK_INTERNAL_ORIGINS",
     "HOOK_INTERNAL_DESTINATIONS",
     "HOOK_INTERNAL_CIDR",
+    "TEAM_SERVER_INTERNAL_ORIGINS",
     "CLIENT_ADDRESS_HEADER",
     "EMAIL_CA_FILE",
     "HOOK_CA_FILE",
