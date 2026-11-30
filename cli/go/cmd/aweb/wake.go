@@ -78,14 +78,25 @@ func resolveStandingIdentityHome(field, raw string) error {
 	return nil
 }
 
-// refuseUnverifiedBinding refuses a registration whose identity homes all
-// resolved as standing. A receive binding needs the home's verified identity
-// record (B9 §3.1 identity.json) and the verified home, team and issuer it
-// carries, and that record's reader is not built yet: a marker alone is also
-// the state of an unfinished create. So no binding, and no team or controls
-// claim, can be backed by the home's facts.
-func refuseUnverifiedBinding() error {
-	return refuse(codeWakeBindingUnverified, "the verified identity record of a standing home cannot be read yet, so no receive binding is verified")
+// verifyIdentityRecords refuses a registration naming an identity home whose
+// completed identity record (B9 §3.1 identity.json) cannot be read: a marker
+// alone is also the state of an unfinished create, so nothing backs a binding
+// of that home. A team claim is refused earlier, because no standing record
+// holds a verified membership.
+func verifyIdentityRecords(reg wake.Registration) error {
+	fields := [][2]string{{"identity_home", reg.IdentityHome}, {"primary_identity_home", reg.PrimaryIdentityHome}}
+	for index, binding := range reg.ReceiveIdentities {
+		fields = append(fields, [2]string{fmt.Sprintf("receive_identities[%d].identity_home", index), binding.IdentityHome})
+	}
+	for _, field := range fields {
+		if field[1] == "" {
+			continue
+		}
+		if _, err := standinghome.LoadIdentity(field[1]); err != nil {
+			return refuse(codeWakeBindingUnverified, "%s %s has no verified identity record: %v", field[0], field[1], err)
+		}
+	}
+	return nil
 }
 
 // checkInstanceHome applies the released requirement, an absolute instance
@@ -169,6 +180,11 @@ func wakeStore(stateDir string, initialize bool) (*wake.Store, error) {
 		return nil, storeRefusal(err)
 	}
 	if initialize {
+		// A fresh store is published only once the socket it would use is
+		// checked, so a refusal leaves the destination absent.
+		if err := standingwake.Fence(path, wakeSocketPath(path)); err != nil {
+			return nil, storeRefusal(err)
+		}
 		if err := standingwake.Initialize(path); err != nil {
 			return nil, storeRefusal(err)
 		}
@@ -354,7 +370,7 @@ func newWakeCommand() *cobra.Command {
 					reg.ReceiveIdentities = append(reg.ReceiveIdentities, binding)
 				}
 			}
-			if err := refuseUnverifiedBinding(); err != nil {
+			if err := verifyIdentityRecords(reg); err != nil {
 				return err
 			}
 			if reg.RegisteredAt.IsZero() {

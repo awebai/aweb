@@ -80,6 +80,16 @@ func (w *wakeWorld) standingHome(name string) string {
 	return root
 }
 
+// verifiedHome is a standing home with a completed identity record.
+func (w *wakeWorld) verifiedHome(name string) string {
+	w.t.Helper()
+	root := w.standingHome(name)
+	if err := standinghome.SaveIdentity(root, standinghome.Identity{DIDKey: "did:key:z6MkverifiedHome" + name}); err != nil {
+		w.t.Fatalf("write identity record: %v", err)
+	}
+	return root
+}
+
 func (w *wakeWorld) frozenHome(name string) string {
 	w.t.Helper()
 	root := filepath.Join(filepath.Dir(w.home), name)
@@ -234,8 +244,8 @@ func TestWakeRegisterRefusesPresenceIdentitiesWhateverTheirValue(t *testing.T) {
 
 func TestWakeRegisterRefusesAnUnbackedTeamClaim(t *testing.T) {
 	w := newWakeWorld(t)
-	primary := w.standingHome("primary")
-	seat := w.standingHome("seat")
+	primary := w.verifiedHome("primary")
+	seat := w.verifiedHome("seat")
 	doc := `{"home":"` + w.instance + `","runtime_delivery":"external-session","delivery":"session","receive_identities":[{"identity_home":"` + seat + `","team_id":"aweb:awebai.org","controls":true}],"identity_home":"` + primary + `"}`
 	wantRefused(t, w.run(doc, "wake", "register", "--registration-json", "-"), "wake_binding_unverified")
 	w.wantNoStore()
@@ -245,10 +255,10 @@ func TestWakeRegisterRefusesAnUnbackedTeamClaim(t *testing.T) {
 	w.wantNoStore()
 }
 
-// A standing home whose marker is all it holds is also an unfinished create.
-// Until create's verified identity record can be read, no binding of any
-// standing home is verified, so registration refuses for every home.
-func TestWakeRegisterRefusesUntilTheHomesBindingIsVerified(t *testing.T) {
+// A standing home whose marker is all it holds is also an unfinished create:
+// with no identity record, no binding of it is verified. A linked record makes
+// the home linked, which the resolver refuses first.
+func TestWakeRegisterRefusesAHomeWithoutAVerifiedIdentityRecord(t *testing.T) {
 	w := newWakeWorld(t)
 	id := w.standingHome("seat")
 	r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", id, "--delivery", "session")
@@ -257,15 +267,93 @@ func TestWakeRegisterRefusesUntilTheHomesBindingIsVerified(t *testing.T) {
 	doc := `{"home":"` + w.instance + `","delivery":"session","identity_home":"` + id + `"}`
 	wantRefused(t, w.run(doc, "wake", "register", "--registration-json", "-"), "wake_binding_unverified")
 	w.wantNoStore()
+
+	linked := w.standingHome("linked-seat")
+	elsewhere := filepath.Join(w.verifiedHome("elsewhere"), standinghome.IdentityFile)
+	if err := os.Symlink(elsewhere, filepath.Join(linked, standinghome.IdentityFile)); err != nil {
+		t.Fatal(err)
+	}
+	wantRefused(t, w.run("", "wake", "register", "--home", w.instance, "--identity-home", linked, "--delivery", "session"), "identity_home_not_standing")
+	w.wantNoStore()
 }
 
+// The positive witness: a verified external-session primary with controls
+// and no team claim is saved, then status, pause, resume and deregister work
+// on it end to end.
+func TestWakeRegisterSavesAVerifiedHomeWithoutATeamClaim(t *testing.T) {
+	w := newWakeWorld(t)
+	primary := w.verifiedHome("primary")
+	seat := w.verifiedHome("seat")
+	doc := `{"home":"` + w.instance + `","runtime_delivery":"external-session","delivery":"session","identity_home":"` + primary + `","receive_identities":[{"identity_home":"` + seat + `","controls":true}]}`
+	if r := w.run(doc, "wake", "register", "--registration-json", "-"); r.exit != 0 || r.stdout != "" {
+		t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
+	}
+	w.wantRegistered(w.instance)
+	r := w.run("", "wake", "status", "--home", w.instance, "--json")
+	if r.exit != 0 || !strings.Contains(r.stdout, `"code":"daemon_not_running"`) {
+		t.Fatalf("status of the saved home: exit %d stdout %q", r.exit, r.stdout)
+	}
+	for _, verb := range []string{"pause", "resume", "deregister"} {
+		if r := w.run("", "wake", verb, "--home", w.instance); r.exit != 0 || r.stdout != "" {
+			t.Fatalf("%s: exit %d stdout %q stderr %q", verb, r.exit, r.stdout, r.stderr)
+		}
+	}
+	if entries, err := os.ReadDir(filepath.Join(w.defaultStore(), "registry.d")); err != nil || len(entries) != 0 {
+		t.Fatalf("deregister left %d registrations (%v)", len(entries), err)
+	}
+
+	// The single-identity flag form saves too.
+	if r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
+		t.Fatalf("flag register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
+	}
+	w.wantRegistered(w.instance)
+}
+
+// A native primary owns delivery, so a receive binding beside it cannot also
+// claim runtime controls: refused by the released structural rules.
 func TestWakeRegisterNativeControlsClaimIsRefusedWithoutEffect(t *testing.T) {
 	w := newWakeWorld(t)
-	primary := w.standingHome("primary")
-	seat := w.standingHome("seat")
+	primary := w.verifiedHome("primary")
+	seat := w.verifiedHome("seat")
 	doc := `{"home":"` + w.instance + `","runtime_delivery":"native-channel","primary_identity_home":"` + primary + `","receive_identities":[{"identity_home":"` + seat + `","controls":true}]}`
-	wantRefused(t, w.run(doc, "wake", "register", "--registration-json", "-"), "wake_binding_unverified")
+	wantRefused(t, w.run(doc, "wake", "register", "--registration-json", "-"), "error")
 	w.wantNoStore()
+}
+
+// The released normalization derives a team from grant.yaml or teams.yaml in
+// the identity home when none is claimed. A home holding either is mixed, and
+// the resolver refuses it before any team can be derived.
+func TestWakeRegisterRefusesATeamDerivedFromTheIdentityHome(t *testing.T) {
+	w := newWakeWorld(t)
+	seat := w.verifiedHome("seat")
+	if err := os.WriteFile(filepath.Join(seat, "grant.yaml"), []byte("team_id: aweb:awebai.org\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantRefused(t, w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"), "identity_home_not_standing")
+	w.wantNoStore()
+}
+
+// A fresh store is never published while the control socket it would use is
+// a link: the refusal leaves the destination absent.
+func TestWakeRegisterFencesTheSocketBeforeAFreshStoreIsPublished(t *testing.T) {
+	w := newWakeWorld(t)
+	seat := w.verifiedHome("seat")
+	long := filepath.Join(w.home, strings.Repeat("s", 60), strings.Repeat("t", 60), "wake")
+	socket := wakeSocketPath(long)
+	if filepath.Dir(socket) == long {
+		t.Fatalf("fixture: socket %s was not shortened", socket)
+	}
+	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(w.frozen, "control.sock"), socket); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(socket) })
+	wantRefused(t, w.run("", "wake", "register", "--state-dir", long, "--home", w.instance, "--identity-home", seat, "--delivery", "session"), "wake_store_not_standing")
+	if _, err := os.Lstat(long); !os.IsNotExist(err) {
+		t.Fatalf("a store was published at %s: %v", long, err)
+	}
 }
 
 func TestWakeRegisterRefusesAnAlternateCaseOrRepeatedKey(t *testing.T) {
