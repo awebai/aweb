@@ -26,8 +26,8 @@ Despite its name, this content-only package supports Pi. Run `/reload` or restar
 Pi after installing it. If OATS or another orchestrator supplies per-home aweb
 skills, use that composed set. Do not install this skills package user-wide on a
 host running OATS Pi homes: user-wide skills load in every Pi folder on that host.
-Messaging works without skills: check `aw workspace status`, then read
-`aw mail inbox` and `aw chat pending`.
+Messaging works without skills: check `aw workspace status`, read `aw mail inbox`
+and `aw chat pending`, then read `aw instructions show` for the team's rules.
 
 Installing skills does not choose a tracker. Use `aweb-tasks` only when the team
 has aweb tasks or its instructions say it uses them. Creating the first task is

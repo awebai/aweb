@@ -306,7 +306,7 @@ func runRemoveClaudeNotifyHook(cmd *cobra.Command) error {
 			conflict = flag.Name
 		}
 	})
-	if conflict != "" || initSetupHooks || initSetupChannel {
+	if conflict != "" || initSetupHooks || initSetupChannel || initInjectDocs {
 		return usageError("--remove-notify-hook cannot be combined with other init actions; run it on its own")
 	}
 	wd, err := os.Getwd()

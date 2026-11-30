@@ -58,7 +58,7 @@ that state as private identity material. Never delete it casually.
 ## Migration guidance
 
 - Instructions from `agents/instructions.md` can be copied into a resource pack
-  or into the docs every agent reads. Role files under `agents/roles/`
+  or applied explicitly with `aw instructions`. Role files under `agents/roles/`
   have no aw equivalent: aw has no team roles.
 - Per-agent startup text from `agents/home/<responsibility>/AGENTS.md` can move
   into blueprint profile instructions or a manually maintained home.

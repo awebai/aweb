@@ -38,6 +38,10 @@ func TestCodedRefusalPrintsTheServersMessage(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(awid.ListAgentsResponse{TeamID: "backend:demo", Agents: []awid.AgentView{{AgentID: "agent-bob", Alias: "bob", DIDKey: "did:key:z6Mkbob"}}})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages":
 			coded(w, http.StatusGone, "participant_retired", "bob has moved; start a new mail to bob in ops")
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/instructions/active":
+			_ = json.NewEncoder(w).Encode(map[string]any{"team_instructions_id": "instructions-1", "active_team_instructions_id": "instructions-1", "team_id": "backend:demo", "version": 1, "updated_at": "2026-03-10T10:00:00Z", "document": map[string]any{"body_md": "Old rules.", "format": "markdown"}})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/instructions":
+			coded(w, http.StatusForbidden, "admin_required", "Only an admin human can publish instructions.")
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/agents/heartbeat":
 			w.WriteHeader(http.StatusOK)
 		default:
@@ -67,6 +71,8 @@ func TestCodedRefusalPrintsTheServersMessage(t *testing.T) {
 	}{
 		{name: "participant retired", code: "participant_retired", message: "bob has moved; start a new mail to bob in ops",
 			args: []string{"mail", "send", "--to", "bob", "--subject", "Status", "--body", "hello"}},
+		{name: "admin required", stdin: "New rules.", code: "admin_required", message: "Only an admin human can publish instructions.",
+			args: []string{"instructions", "set", "--body-file", "-"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			exit, _, stderr := run(tc.stdin, tc.args...)

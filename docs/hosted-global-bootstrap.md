@@ -44,7 +44,8 @@ After establishing private capture below, run the selected command once:
 
 ```sh
 aw init --global --name "$GLOBAL_NAME" \
-  --aweb-url "$SERVICE_URL" --awid-registry "$REGISTRY_URL" --json
+  --aweb-url "$SERVICE_URL" --awid-registry "$REGISTRY_URL" \
+  --do-not-touch-agents-md --json
 ```
 
 The selected key determines the hosted team. A canonical provider-team ID,

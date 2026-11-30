@@ -116,7 +116,7 @@ func TestHostedSignupRecoveryRetainsSignerAndCredential(t *testing.T) {
 			defer server.Close()
 			t.Setenv("AWID_REGISTRY_URL", server.URL)
 			var output bytes.Buffer
-			request := guidedOnboardingRequest{WorkingDir: directory, BaseURL: server.URL, Username: "recover", Alias: "terminal", NonInteractive: true, PromptOut: &output, PromptIn: strings.NewReader("")}
+			request := guidedOnboardingRequest{WorkingDir: directory, BaseURL: server.URL, Username: "recover", Alias: "terminal", NonInteractive: true, PromptOut: &output, PromptIn: strings.NewReader(""), DoNotTouchAgentsMD: true}
 			if failure == "lost signup response" {
 				t.Setenv("AWEB_URL", server.URL)
 				request.BaseURL = ""
@@ -147,7 +147,7 @@ func TestHostedSignupRecoveryRetainsSignerAndCredential(t *testing.T) {
 			binary := filepath.Join(t.TempDir(), "aw")
 			buildAwBinary(t, ctx, binary)
 			for _, changed := range [][]string{{"--username", "another"}, {"--global"}, {"--url", "http://127.0.0.1:1"}, {"--invite", "aw_inv_another_fixture"}} {
-				args := append([]string{"init", "--json"}, changed...)
+				args := append([]string{"init", "--json", "--do-not-touch-agents-md"}, changed...)
 				refused := exec.CommandContext(ctx, binary, args...)
 				refused.Dir, refused.Env = directory, idCreateCommandEnv(directory)
 				diagnostic, err := refused.CombinedOutput()
@@ -178,7 +178,7 @@ func TestHostedSignupRecoveryRetainsSignerAndCredential(t *testing.T) {
 			if !foundRecovery || bytes.Contains(diagnosed, []byte(credential)) {
 				t.Fatalf("doctor lost or exposed recovery: %s", diagnosed)
 			}
-			command := exec.CommandContext(ctx, binary, "init", "--json", "--url", server.URL, "--write-context=false")
+			command := exec.CommandContext(ctx, binary, "init", "--json", "--do-not-touch-agents-md", "--url", server.URL, "--write-context=false")
 			command.Dir, command.Env = directory, idCreateCommandEnv(directory)
 			if raw, err := command.CombinedOutput(); err != nil {
 				t.Fatalf("command resume: %v %s", err, raw)
@@ -289,7 +289,7 @@ func TestHostedSignupDefinitiveLocalRefusalLeavesNoIdentityHome(t *testing.T) {
 
 	run := func(directory, username string) ([]byte, error) {
 		t.Helper()
-		cmd := exec.CommandContext(ctx, binary, "init", "--new-account", "--username", username, "--name", "fixture-root", "--url", server.URL)
+		cmd := exec.CommandContext(ctx, binary, "init", "--new-account", "--username", username, "--name", "fixture-root", "--do-not-touch-agents-md", "--url", server.URL)
 		cmd.Dir = directory
 		cmd.Env = append(idCreateCommandEnv(userHome), "AWEB_API_KEY=", "AWEB_IDENTITY_HOME=", "AWID_REGISTRY_URL="+server.URL)
 		return cmd.CombinedOutput()
@@ -333,7 +333,7 @@ func TestHostedSignupDefinitiveLocalRefusalLeavesNoIdentityHome(t *testing.T) {
 	var prompt bytes.Buffer
 	_, err = executeHostedPath(guidedOnboardingRequest{
 		WorkingDir: t.TempDir(), BaseURL: server.URL, Username: "fixture-taken", Alias: "fixture-root",
-		PromptIn: strings.NewReader("fixture-next\n"), PromptOut: &prompt,
+		PromptIn: strings.NewReader("fixture-next\n"), PromptOut: &prompt, DoNotTouchAgentsMD: true,
 	})
 	if err != nil || !strings.Contains(prompt.String(), `Username "fixture-taken" was taken during signup. Choose another.`) {
 		t.Fatalf("interactive signup did not accept a new username: %v\n%s", err, prompt.String())

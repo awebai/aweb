@@ -546,7 +546,7 @@ alice_invite="$(run_cli alice id team invite --team alpha --namespace alpha.exam
 printf '%s' "$alice_invite" | assert_invite_human "$ALICE_HUMAN"
 run_cli alice id team accept-invite "$(printf '%s' "$alice_invite" | json_field token)" --name alice --global --json >/dev/null
 [[ "$(who_json alice)" == "$ALICE_WHO" ]]
-run_cli alice init --url http://aweb-a:8000 --name alice >/dev/null
+run_cli alice init --url http://aweb-a:8000 --name alice --do-not-touch-agents-md >/dev/null
 [[ "$(who_json alice)" == "$ALICE_WHO" ]]
 
 run_cli bob id team create --name beta --namespace beta.example.net --registry http://awid-b:8010 --json >/dev/null
@@ -554,7 +554,7 @@ bob_invite="$(run_cli bob id team invite --team beta --namespace beta.example.ne
 printf '%s' "$bob_invite" | assert_invite_human ""
 run_cli bob id team accept-invite "$(printf '%s' "$bob_invite" | json_field token)" --name bob --global --json >/dev/null
 [[ "$(who_json bob)" == "$BOB_WHO" ]]
-run_cli bob init --url http://aweb-b:8000 --name bob >/dev/null
+run_cli bob init --url http://aweb-b:8000 --name bob --do-not-touch-agents-md >/dev/null
 [[ "$(who_json bob)" == "$BOB_WHO" ]]
 echo "PASS: team join and aweb connection keep each identity's exact aw who chain"
 
@@ -623,7 +623,7 @@ printf '%s' "$plain_invite" | assert_invite_human ""
 run_cli plain id team accept-invite "$(printf '%s' "$plain_invite" | json_field token)" --name plain --global --json >/dev/null
 [[ "$(file_snapshot plain identity.yaml signing.key id-chain.json)" == "$plain_identity" ]]
 
-run_cli plain init --url http://aweb-a:8000 --name plain >/dev/null
+run_cli plain init --url http://aweb-a:8000 --name plain --do-not-touch-agents-md >/dev/null
 plain_mail="$(run_cli plain mail send --plaintext --to-address beta.example.net/bob --subject 'chainless sender' --body 'no human inferred' --json)"
 PLAIN_MAIL_ID="$(printf '%s' "$plain_mail" | json_field message_id)"
 run_cli bob who --message-id "$PLAIN_MAIL_ID" --json | python3 -c '

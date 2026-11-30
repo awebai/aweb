@@ -37,21 +37,15 @@
     `IsProtocolEvent`, `IsCoordinationEvent`, `ProtocolWakeFilter`,
     `CoordinationWakeFilter` and `DefaultWakeFilter`. Their only user was
     `aw run`.
-- Shared team instructions are gone, from aw, the server and its MCP tools.
-  - Gone: `aw instructions` (`show`, `history`, `set`, `activate`, `reset`),
-    the `/v1/instructions` routes, the dashboard's
-    `/v1/teams/{team_id}/instructions/active`, and the `instructions_show` and
-    `instructions_history` MCP tools. Each former route answers 404.
+- The server drops shared team instructions.
+  - Gone: the `/v1/instructions` routes, the dashboard's
+    `/v1/teams/{team_id}/instructions/active`, the `instructions_show` and
+    `instructions_history` MCP tools and the shipped default instructions.
+    Each former route answers 404.
   - Migration 065 drops `team_instructions` and the instructions it holds.
-    Export a team's current text with an earlier aw before deploying it.
-  - `aw init` no longer writes an aweb section into `AGENTS.md` or
-    `CLAUDE.md`, and `--inject-docs` and `--do-not-touch-agents-md` are gone:
-    passing either fails with `unknown flag`.
-  - `instructions` stays a reserved app id, because released aw has the
-    command.
-  - Resource packs keep `resources.instructions`; a team places that file where
-    its agents read it instead of publishing it.
-- aw drops team roles.
+    Export a team's current text before deploying it.
+  - aw is unchanged: it talks to the frozen service, which keeps them.
+- aw drops team roles. Shared team instructions stay.
   - Gone: `aw roles`, `aw role-name set`, `--role` and `--role-name` on
     `aw init` and `aw service init`, the `AWEB_ROLE_NAME` and `AWEB_ROLE`
     fallback, and the server's MCP `roles_show` and `roles_list` tools.

@@ -2114,10 +2114,12 @@ func TestExecuteBYODPathUsesSplitOriginServiceDiscovery(t *testing.T) {
 
 func TestGuidedOnboardingReconnectRunsPostInitSetupOnce(t *testing.T) {
 	oldConnect := guidedOnboardingConnect
+	oldInjectDocs := guidedOnboardingInjectDocs
 	oldSetupHooks := guidedOnboardingSetupHooks
 	oldSetupChannel := guidedOnboardingSetupChannel
 	t.Cleanup(func() {
 		guidedOnboardingConnect = oldConnect
+		guidedOnboardingInjectDocs = oldInjectDocs
 		guidedOnboardingSetupHooks = oldSetupHooks
 		guidedOnboardingSetupChannel = oldSetupChannel
 	})
@@ -2141,7 +2143,7 @@ func TestGuidedOnboardingReconnectRunsPostInitSetupOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var hooksCalls, channelCalls int
+	var docsCalls, hooksCalls, channelCalls int
 	guidedOnboardingConnect = func(workingDir, serverURL string, opts certificateConnectOptions) (connectOutput, error) {
 		return connectOutput{
 			Status:  "connected",
@@ -2149,6 +2151,10 @@ func TestGuidedOnboardingReconnectRunsPostInitSetupOnce(t *testing.T) {
 			Alias:   "alice",
 			AwebURL: serverURL,
 		}, nil
+	}
+	guidedOnboardingInjectDocs = func(repoRoot string) *injectDocsResult {
+		docsCalls++
+		return &injectDocsResult{}
 	}
 	guidedOnboardingSetupChannel = func(repoRoot string, askConfirmation bool) *claudeHooksResult {
 		channelCalls++
@@ -2161,15 +2167,19 @@ func TestGuidedOnboardingReconnectRunsPostInitSetupOnce(t *testing.T) {
 
 	_, err = executeGuidedOnboardingWizard(guidedOnboardingRequest{
 		WorkingDir:         tmp,
-		PromptIn:           &singleByteReader{data: "y\n"},
+		PromptIn:           &singleByteReader{data: "n\nn\n"},
 		PromptOut:          &bytes.Buffer{},
 		BaseURL:            "https://app.example",
+		InjectAgentDocs:    true,
 		AskPostCreateSetup: true,
 	})
 	if err != nil {
 		t.Fatalf("executeGuidedOnboardingWizard: %v", err)
 	}
-	if channelCalls != 1 {
+	if docsCalls != 1 {
+		t.Fatalf("docs calls=%d", docsCalls)
+	}
+	if channelCalls != 0 {
 		t.Fatalf("channel calls=%d", channelCalls)
 	}
 	if hooksCalls != 0 {
@@ -2177,17 +2187,23 @@ func TestGuidedOnboardingReconnectRunsPostInitSetupOnce(t *testing.T) {
 	}
 }
 
-func TestRunGuidedSetupKeepsChannelHooksPrompts(t *testing.T) {
+func TestRunGuidedSetupKeepsDocsChannelHooksPrompts(t *testing.T) {
+	oldInjectDocs := guidedOnboardingInjectDocs
 	oldSetupHooks := guidedOnboardingSetupHooks
 	oldSetupChannel := guidedOnboardingSetupChannel
 	t.Cleanup(func() {
+		guidedOnboardingInjectDocs = oldInjectDocs
 		guidedOnboardingSetupHooks = oldSetupHooks
 		guidedOnboardingSetupChannel = oldSetupChannel
 	})
 
 	tmp := t.TempDir()
-	var hooksRepo, channelRepo string
+	var docsRepo, hooksRepo, channelRepo string
 	var hooksAsk bool
+	guidedOnboardingInjectDocs = func(repoRoot string) *injectDocsResult {
+		docsRepo = repoRoot
+		return &injectDocsResult{}
+	}
 	guidedOnboardingSetupChannel = func(repoRoot string, askConfirmation bool) *claudeHooksResult {
 		channelRepo = repoRoot
 		return &claudeHooksResult{}
@@ -2202,10 +2218,14 @@ func TestRunGuidedSetupKeepsChannelHooksPrompts(t *testing.T) {
 		WorkingDir:         tmp,
 		PromptIn:           &singleByteReader{data: "n\ny\n"},
 		PromptOut:          &bytes.Buffer{},
+		InjectAgentDocs:    true,
 		AskPostCreateSetup: true,
 	})
 	if err != nil {
 		t.Fatalf("runGuidedSetup: %v", err)
+	}
+	if docsRepo != tmp {
+		t.Fatalf("docs_repo=%q", docsRepo)
 	}
 	if channelRepo != "" {
 		t.Fatalf("expected channel setup to be skipped, got %q", channelRepo)
@@ -2218,16 +2238,25 @@ func TestRunGuidedSetupKeepsChannelHooksPrompts(t *testing.T) {
 	}
 }
 
-func TestRunGuidedSetupDefaultsChannelToYes(t *testing.T) {
+func TestRunGuidedSetupDefaultsDocsAndChannelToYes(t *testing.T) {
+	oldInjectDocs := guidedOnboardingInjectDocs
 	oldSetupHooks := guidedOnboardingSetupHooks
 	oldSetupChannel := guidedOnboardingSetupChannel
 	t.Cleanup(func() {
+		guidedOnboardingInjectDocs = oldInjectDocs
 		guidedOnboardingSetupHooks = oldSetupHooks
 		guidedOnboardingSetupChannel = oldSetupChannel
 	})
 
 	tmp := t.TempDir()
-	var channelCalls, hooksCalls int
+	var docsCalls, channelCalls, hooksCalls int
+	guidedOnboardingInjectDocs = func(repoRoot string) *injectDocsResult {
+		docsCalls++
+		if repoRoot != tmp {
+			t.Fatalf("docs repo=%q", repoRoot)
+		}
+		return &injectDocsResult{}
+	}
 	guidedOnboardingSetupChannel = func(repoRoot string, askConfirmation bool) *claudeHooksResult {
 		channelCalls++
 		if repoRoot != tmp {
@@ -2248,10 +2277,14 @@ func TestRunGuidedSetupDefaultsChannelToYes(t *testing.T) {
 		WorkingDir:         tmp,
 		PromptIn:           &singleByteReader{data: "\n\n"},
 		PromptOut:          &out,
+		InjectAgentDocs:    true,
 		AskPostCreateSetup: true,
 	})
 	if err != nil {
 		t.Fatalf("runGuidedSetup: %v", err)
+	}
+	if docsCalls != 1 {
+		t.Fatalf("docs calls=%d", docsCalls)
 	}
 	if channelCalls != 1 {
 		t.Fatalf("channel calls=%d", channelCalls)
@@ -2265,10 +2298,59 @@ func TestRunGuidedSetupDefaultsChannelToYes(t *testing.T) {
 	}
 }
 
-func TestExecuteHostedPathOffersClaimHumanAfterPostInitSetup(t *testing.T) {
+func TestRunGuidedSetupCanSkipAgentDocsMutation(t *testing.T) {
+	oldInjectDocs := guidedOnboardingInjectDocs
 	oldSetupHooks := guidedOnboardingSetupHooks
 	oldSetupChannel := guidedOnboardingSetupChannel
 	t.Cleanup(func() {
+		guidedOnboardingInjectDocs = oldInjectDocs
+		guidedOnboardingSetupHooks = oldSetupHooks
+		guidedOnboardingSetupChannel = oldSetupChannel
+	})
+
+	tmp := t.TempDir()
+	var docsCalls, channelCalls, hooksCalls int
+	guidedOnboardingInjectDocs = func(repoRoot string) *injectDocsResult {
+		docsCalls++
+		return &injectDocsResult{}
+	}
+	guidedOnboardingSetupChannel = func(repoRoot string, askConfirmation bool) *claudeHooksResult {
+		channelCalls++
+		return &claudeHooksResult{}
+	}
+	guidedOnboardingSetupHooks = func(repoRoot string, askConfirmation bool) *claudeHooksResult {
+		hooksCalls++
+		return &claudeHooksResult{}
+	}
+
+	_, err := runGuidedSetup(guidedOnboardingRequest{
+		WorkingDir:         tmp,
+		PromptIn:           &singleByteReader{data: "\n"},
+		PromptOut:          &bytes.Buffer{},
+		InjectAgentDocs:    true,
+		DoNotTouchAgentsMD: true,
+		AskPostCreateSetup: true,
+	})
+	if err != nil {
+		t.Fatalf("runGuidedSetup: %v", err)
+	}
+	if docsCalls != 0 {
+		t.Fatalf("docs calls=%d", docsCalls)
+	}
+	if channelCalls != 1 {
+		t.Fatalf("channel calls=%d", channelCalls)
+	}
+	if hooksCalls != 0 {
+		t.Fatalf("hooks calls=%d", hooksCalls)
+	}
+}
+
+func TestExecuteHostedPathOffersClaimHumanAfterPostInitSetup(t *testing.T) {
+	oldInjectDocs := guidedOnboardingInjectDocs
+	oldSetupHooks := guidedOnboardingSetupHooks
+	oldSetupChannel := guidedOnboardingSetupChannel
+	t.Cleanup(func() {
+		guidedOnboardingInjectDocs = oldInjectDocs
 		guidedOnboardingSetupHooks = oldSetupHooks
 		guidedOnboardingSetupChannel = oldSetupChannel
 	})
@@ -2279,6 +2361,10 @@ func TestExecuteHostedPathOffersClaimHumanAfterPostInitSetup(t *testing.T) {
 	}
 
 	var events []string
+	guidedOnboardingInjectDocs = func(repoRoot string) *injectDocsResult {
+		events = append(events, "docs")
+		return &injectDocsResult{}
+	}
 	guidedOnboardingSetupChannel = func(repoRoot string, askConfirmation bool) *claudeHooksResult {
 		events = append(events, "channel")
 		return &claudeHooksResult{}
@@ -2360,13 +2446,14 @@ func TestExecuteHostedPathOffersClaimHumanAfterPostInitSetup(t *testing.T) {
 		PromptIn:           strings.NewReader("jack\nlaptop\n\ny\njack@example.com\n"),
 		PromptOut:          &out,
 		BaseURL:            server.URL,
+		InjectAgentDocs:    true,
 		AskPostCreateSetup: true,
 	})
 	if err != nil {
 		t.Fatalf("executeHostedPath: %v", err)
 	}
 
-	if got := strings.Join(events, ","); got != "channel,claim-human" {
+	if got := strings.Join(events, ","); got != "docs,channel,claim-human" {
 		t.Fatalf("event order=%s", got)
 	}
 	output := out.String()

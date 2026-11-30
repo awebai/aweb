@@ -23,6 +23,7 @@ func TestRunInitSetupChannelExistingWorkspaceStaysAddonWithURLFlags(t *testing.T
 	oldDomain := initDomain
 	oldAlias := initAlias
 	oldName := initName
+	oldInjectDocs := initInjectDocs
 	oldSetupHooks := initSetupHooks
 	oldSetupChannel := initSetupChannel
 	oldPersistent := initGlobal
@@ -36,6 +37,7 @@ func TestRunInitSetupChannelExistingWorkspaceStaysAddonWithURLFlags(t *testing.T
 		initDomain = oldDomain
 		initAlias = oldAlias
 		initName = oldName
+		initInjectDocs = oldInjectDocs
 		initSetupHooks = oldSetupHooks
 		initSetupChannel = oldSetupChannel
 		initGlobal = oldPersistent
@@ -66,6 +68,7 @@ func TestRunInitSetupChannelExistingWorkspaceStaysAddonWithURLFlags(t *testing.T
 	initDomain = ""
 	initAlias = ""
 	initName = ""
+	initInjectDocs = false
 	initSetupHooks = false
 	initSetupChannel = true
 	initGlobal = false
@@ -103,7 +106,7 @@ func TestInitAddonRefusesMalformedWorkspaceBeforeChangingFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := snapshotJoinFiles(t, root)
-	command := exec.CommandContext(ctx, bin, "init", "--setup-channel", "--json")
+	command := exec.CommandContext(ctx, bin, "init", "--inject-docs", "--json")
 	command.Dir = root
 	command.Env = append(testCommandEnv(t.TempDir()), "AWEB_IDENTITY_HOME=", "AWEB_API_KEY=", "AWEB_URL=", "AW_NO_UPDATE_CHECK=1")
 	output, err := command.CombinedOutput()

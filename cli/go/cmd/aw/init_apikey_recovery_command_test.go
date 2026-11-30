@@ -206,7 +206,7 @@ func TestAPIKeyGlobalRecoveryCommand(t *testing.T) {
 				// Exactly the documented capture recipe: independent stdout/stderr/status,
 				// exclusive owned directory, no environment or invocation logging.
 				script := nativeBootstrapCaptureExample(t)
-				cmd := exec.CommandContext(ctx, "/bin/sh", "-c", script, "capture", bin, "init", "--global", "--name", "alice", "--aweb-url", server.URL, "--awid-registry", server.URL, "--json")
+				cmd := exec.CommandContext(ctx, "/bin/sh", "-c", script, "capture", bin, "init", "--global", "--name", "alice", "--aweb-url", server.URL, "--awid-registry", server.URL, "--do-not-touch-agents-md", "--json")
 				cmd.Dir = target
 				cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "USER=fixture", "AW_NO_UPDATE_CHECK=1", "AWEB_API_KEY=" + key, "CAPTURE_DIR=" + evidence}
 				err := cmd.Run()

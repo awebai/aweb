@@ -10,7 +10,7 @@ Use this skill only when the team has aweb tasks or its instructions say it uses
 
 ## Choosing the team's tracker
 
-Read the team's operating rules and its existing work context. If the tracker
+Read `aw instructions show` and the team's existing work context. If the tracker
 is unclear, `aw task list` is a read-only way to check whether the team has tasks.
 Empty `aw work ready` and `aw work active` results do not establish that the team
 has no tasks: it may have only closed tasks. An unavailable task service is an

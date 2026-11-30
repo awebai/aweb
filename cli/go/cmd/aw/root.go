@@ -110,6 +110,7 @@ func init() {
 	taskCmd.GroupID = groupCoordination
 	lockCmd.GroupID = groupCoordination
 	notifyCmd.GroupID = groupCoordination
+	instructionsCmd.GroupID = groupCoordination
 	custodyCmd.GroupID = groupIdentity
 
 	versionCmd.GroupID = groupUtility
@@ -133,6 +134,7 @@ func init() {
 	bindTeamSelector(checkCmd)
 	bindTeamSelector(lockCmd)
 	bindTeamSelector(notifyCmd)
+	bindTeamSelector(instructionsCmd)
 	bindTeamSelector(heartbeatCmd)
 	bindTeamSelector(eventsCmd)
 	bindTeamSelector(controlCmd)

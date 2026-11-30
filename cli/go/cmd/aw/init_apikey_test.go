@@ -215,22 +215,7 @@ func TestInitAPIKeyAliasCreatesLocalSelfCustodialCLIWorkspace(t *testing.T) {
 			if keyKind != creationKeyKindUnspecified {
 				bin := filepath.Join(t.TempDir(), "aw")
 				buildAwBinary(t, context.Background(), bin)
-				// aw init writes nothing to the agent docs a folder already has.
-				agentDocs := map[string]string{"AGENTS.md": "# Team rules\n", "CLAUDE.md": "# Claude rules\n"}
-				for name, content := range agentDocs {
-					if err := os.WriteFile(filepath.Join(tmp, name), []byte(content), 0o600); err != nil {
-						t.Fatal(err)
-					}
-				}
-				defer func() {
-					for name, content := range agentDocs {
-						got, err := os.ReadFile(filepath.Join(tmp, name))
-						if err != nil || string(got) != content {
-							t.Errorf("aw init changed %s: %q %v", name, got, err)
-						}
-					}
-				}()
-				command := exec.Command(bin, "init", "--name", "requested-alias", "--json")
+				command := exec.Command(bin, "init", "--name", "requested-alias", "--json", "--do-not-touch-agents-md")
 				command.Dir = tmp
 				command.Env = append(testCommandEnv(t.TempDir()), "AWEB_URL="+externalLikeTestURL(t, server.URL), "AWEB_API_KEY="+apiKey, "AWID_REGISTRY_URL="+server.URL)
 				var stderr bytes.Buffer
@@ -469,7 +454,7 @@ func TestInitAPIKeyGlobalNameCreatesSelfCustodialGlobalCLIIdentity(t *testing.T)
 	tmp := t.TempDir()
 	bin := filepath.Join(t.TempDir(), "aw")
 	buildAwBinary(t, t.Context(), bin)
-	command := exec.CommandContext(t.Context(), bin, "init", "--global", "--name", "alice", "--json", "--human-name", "Alice", "--agent-type", "codex")
+	command := exec.CommandContext(t.Context(), bin, "init", "--global", "--name", "alice", "--do-not-touch-agents-md", "--json", "--human-name", "Alice", "--agent-type", "codex")
 	command.Dir = tmp
 	command.Env = append(testCommandEnv(t.TempDir()), "AWEB_URL="+externalLikeTestURL(t, server.URL), "AWEB_API_KEY="+apiKey, "AWID_REGISTRY_URL="+server.URL)
 	var stderr bytes.Buffer

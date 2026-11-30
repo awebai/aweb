@@ -454,7 +454,7 @@ create_identity_and_join_team() {
   assert_not_empty "$name invite token" "$token"
   capture_success accept_out "accept_out" run_aw_in "$dir" id team accept-invite "$token" --alias "$name" --json
   assert_eq "$name invite accepted" "accepted" "$(echo "$accept_out" | jq_field status)"
-  capture_success init_out "$name init" run_aw_in "$dir" init --url "$url" --alias "$name"
+  capture_success init_out "$name init" run_aw_in "$dir" init --url "$url" --alias "$name" --do-not-touch-agents-md
   assert_contains "$name init connected" "$init_out" "connected"
 }
 
@@ -872,7 +872,7 @@ assert_eq "alpha team id" "alpha:alpha.test.local" "$(echo "$alpha_team" | jq_fi
 capture_success alice_invite "alice_invite" run_aw_in "$ALICE_DIR" id team invite --team alpha --namespace alpha.test.local --member-global --json
 alice_token="$(echo "$alice_invite" | jq_field token)"
 run_success "alice accept invite" run_aw_in "$ALICE_DIR" id team accept-invite "$alice_token" --alias alice --global --json
-run_success "alice init" run_aw_in "$ALICE_DIR" init --url "$ALPHA_URL" --alias alice
+run_success "alice init" run_aw_in "$ALICE_DIR" init --url "$ALPHA_URL" --alias alice --do-not-touch-agents-md
 
 capture_success ann_create "ann_create" run_aw_in "$ANN_DIR" id create --name ann --domain alpha.test.local --registry "$AWID_URL" --skip-dns-verify --json
 ANN_DID_AW="$(echo "$ann_create" | jq_field did_aw)"
@@ -880,7 +880,7 @@ assert_not_empty "ann did_aw" "$ANN_DID_AW"
 capture_success ann_invite "ann_invite" run_aw_in "$ALICE_DIR" id team invite --team alpha --namespace alpha.test.local --member-global --json
 ann_token="$(echo "$ann_invite" | jq_field token)"
 run_success "ann accept invite" run_aw_in "$ANN_DIR" id team accept-invite "$ann_token" --alias ann --global --json
-run_success "ann init" run_aw_in "$ANN_DIR" init --url "$ALPHA_URL" --alias ann
+run_success "ann init" run_aw_in "$ANN_DIR" init --url "$ALPHA_URL" --alias ann --do-not-touch-agents-md
 
 capture_success ned_create "ned_create" run_aw_in "$NED_DIR" id create --name ned --domain alpha.test.local --registry "$AWID_URL" --skip-dns-verify --json
 NED_DID_AW="$(echo "$ned_create" | jq_field did_aw)"
@@ -888,7 +888,7 @@ assert_not_empty "ned did_aw" "$NED_DID_AW"
 capture_success ned_invite "ned_invite" run_aw_in "$ALICE_DIR" id team invite --team alpha --namespace alpha.test.local --member-global --json
 ned_token="$(echo "$ned_invite" | jq_field token)"
 run_success "ned accept invite" run_aw_in "$NED_DIR" id team accept-invite "$ned_token" --alias ned --global --json
-run_success "ned init" run_aw_in "$NED_DIR" init --url "$ALPHA_URL" --alias ned
+run_success "ned init" run_aw_in "$NED_DIR" init --url "$ALPHA_URL" --alias ned --do-not-touch-agents-md
 
 capture_success bob_create "bob_create" run_aw_in "$BOB_DIR" id create --name bob --domain beta.test.local --registry "$AWID_URL" --skip-dns-verify --json
 BOB_DID_AW="$(echo "$bob_create" | jq_field did_aw)"
@@ -902,12 +902,12 @@ assert_eq "beta team id" "beta:beta.test.local" "$(echo "$beta_team" | jq_field 
 capture_success bob_invite "bob_invite" run_aw_in "$BOB_DIR" id team invite --team beta --namespace beta.test.local --member-global --json
 bob_token="$(echo "$bob_invite" | jq_field token)"
 run_success "bob accept invite" run_aw_in "$BOB_DIR" id team accept-invite "$bob_token" --alias bob --global --json
-run_success "bob init" run_aw_in "$BOB_DIR" init --url "$BETA_URL" --alias bob
+run_success "bob init" run_aw_in "$BOB_DIR" init --url "$BETA_URL" --alias bob --do-not-touch-agents-md
 
 capture_success dave_invite "dave_invite" run_aw_in "$BOB_DIR" id team invite --team beta --namespace beta.test.local --json
 dave_token="$(echo "$dave_invite" | jq_field token)"
 run_success "dave accept invite" run_aw_in "$DAVE_DIR" id team accept-invite "$dave_token" --alias dave --json
-run_success "dave init" run_aw_in "$DAVE_DIR" init --url "$BETA_URL" --alias dave
+run_success "dave init" run_aw_in "$DAVE_DIR" init --url "$BETA_URL" --alias dave --do-not-touch-agents-md
 capture_success dave_whoami "dave_whoami" run_aw_in "$DAVE_DIR" whoami --json
 DAVE_DID_KEY="$(echo "$dave_whoami" | jq_field did)"
 assert_not_empty "dave local did_key" "$DAVE_DID_KEY"

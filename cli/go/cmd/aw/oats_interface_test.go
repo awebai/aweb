@@ -370,7 +370,7 @@ func TestOATSJoinFromRefusesDirtyExplicitHomeBeforeMint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(bin, "--identity-home", target, "init", "--join-from", filepath.Join(dir, "missing-source"), "--name", "worker", "--json")
+	cmd := exec.Command(bin, "--identity-home", target, "init", "--join-from", filepath.Join(dir, "missing-source"), "--name", "worker", "--do-not-touch-agents-md", "--json")
 	cmd.Dir = dir
 	cmd.Env = append(testCommandEnv(dir), "AW_NO_UPDATE_CHECK=1", "AWEB_IDENTITY_HOME=")
 	out, err := cmd.CombinedOutput()
@@ -394,7 +394,7 @@ func TestOATSJoinFromInviteFailureHasStableCodeAndOriginalSuffix(t *testing.T) {
 	if err := awconfig.SaveTeamState(source, state); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(bin, "init", "--join-from", source, "--join-team", state.ActiveTeam, "--name", "worker", "--json")
+	cmd := exec.Command(bin, "init", "--join-from", source, "--join-team", state.ActiveTeam, "--name", "worker", "--do-not-touch-agents-md", "--json")
 	cmd.Dir = dir
 	cmd.Env = append(testCommandEnv(dir), "AW_NO_UPDATE_CHECK=1", "AWEB_IDENTITY_HOME=")
 	var stdout, stderr strings.Builder

@@ -62,15 +62,14 @@ func TestReadOnlyCommandsUseExternalIdentityHome(t *testing.T) {
 							t.Errorf("request not signed by external principal: %q", r.Header.Get("Authorization"))
 						}
 						switch r.URL.Path {
-						case "/v1/tasks":
+						case "/v1/instructions/active", "/v1/instructions/instructions-1":
 							if kind == "native" {
 								cert := requireCertificateAuthForTest(t, r)
 								if cert.Team != teamID {
 									t.Errorf("certificate team=%q", cert.Team)
 								}
 							}
-							task := map[string]any{"task_id": "task-1", "task_ref": "TASK-001", "task_number": 1, "title": "External principal task", "status": "open", "priority": 1, "task_type": "task", "created_at": "2026-07-26T00:00:00Z", "updated_at": "2026-07-26T00:00:00Z"}
-							_ = json.NewEncoder(w).Encode(map[string]any{"tasks": []any{task}})
+							_ = json.NewEncoder(w).Encode(map[string]any{"team_instructions_id": "instructions-1", "team_id": teamID, "version": 19, "document": map[string]string{"body_md": "External principal rules", "format": "markdown"}})
 						case "/v1/agents":
 							if kind != "grant" {
 								t.Error("native roster switched away from AWID")
@@ -110,19 +109,19 @@ func TestReadOnlyCommandsUseExternalIdentityHome(t *testing.T) {
 						}
 					}
 					if cwdKind == "shadow" {
-						writeDefaultWorkspaceBindingForTest(t, instance, "http://127.0.0.1:1")
+						writeTestConfig(t, instance, "http://127.0.0.1:1")
 					}
 					before := fileDigestsForTest(t, identityHome)
 					shadowBefore := fileDigestsForTest(t, instance)
-					for _, args := range [][]string{{"task", "list"}, {"id", "team", "members"}} {
+					for _, args := range [][]string{{"instructions", "show"}, {"instructions", "show", "instructions-1"}, {"id", "team", "members"}} {
 						out, err := runReadOnlyBinaryWithRegistry(ctx, bin, instance, filepath.Join(dir, "user"), identityHome, source, server.URL, append(args, "--json")...)
 						if err != nil {
 							t.Errorf("authorized %v failed: %v\n%s", args, err, out)
 							continue
 						}
-						if args[0] == "task" {
-							if !strings.Contains(out, "External principal task") {
-								t.Errorf("wrong tasks: %s", out)
+						if args[0] == "instructions" {
+							if !strings.Contains(out, "External principal rules") {
+								t.Errorf("wrong instructions: %s", out)
 							}
 						} else {
 							var got struct {
@@ -234,21 +233,21 @@ func TestReadOnlyGrantBoundaries(t *testing.T) {
 		expired      bool
 	}{
 		{name: "roster-any-valid-grant", args: []string{"id", "team", "members"}, want: "agents only (people are not included)", requests: 1},
-		{name: "tasks-outside-scope", args: []string{"task", "list"}, want: "outside grant scope", requests: 1, status: 403},
+		{name: "instructions-outside-scope", args: []string{"instructions", "show"}, want: "outside grant scope", requests: 1, status: 403},
 		{name: "roster-revoked-grant", args: []string{"id", "team", "members"}, want: "identity grant rejected", requests: 1, status: 403},
 		{name: "roster-server-failure", args: []string{"id", "team", "members"}, want: "roster unavailable", requests: 4, status: 503},
 		{name: "roster-wrong-response-team", args: []string{"id", "team", "members"}, want: "roster response does not match", requests: 1, responseTeam: "other:acme.com"},
 		{name: "roster-missing-response-team", args: []string{"id", "team", "members"}, want: "roster response does not match", requests: 1, responseTeam: "missing"},
 		{name: "roster-expired", args: []string{"id", "team", "members"}, want: "expired", expired: true},
-		{name: "tasks-expired", args: []string{"task", "list"}, want: "expired", expired: true},
+		{name: "instructions-expired", args: []string{"instructions", "show"}, want: "expired", expired: true},
 		{name: "roster-team-id", args: []string{"id", "team", "members", "--team-id", "other:acme.com"}, want: "conflicts"},
 		{name: "roster-team", args: []string{"id", "team", "members", "--team", "other"}, want: "conflicts"},
 		{name: "roster-namespace", args: []string{"id", "team", "members", "--namespace", "other.test"}, want: "conflicts"},
 		{name: "roster-conflicting-selectors", args: []string{"id", "team", "members", "--team-id", "backend:acme.com", "--team", "backend"}, want: "cannot be combined"},
-		{name: "tasks-team", args: []string{"task", "list", "--team", "other:acme.com"}, want: "conflicts"},
+		{name: "instructions-team", args: []string{"instructions", "show", "--team", "other:acme.com"}, want: "conflicts"},
 		{name: "roster-registry", args: []string{"id", "team", "members", "--registry", "http://127.0.0.1:1"}, want: "--registry"},
 		{name: "roster-revoked", args: []string{"id", "team", "members", "--include-revoked"}, want: "--include-revoked"},
-		{name: "tasks-mutation-server-denied", args: []string{"task", "delete", "TASK-001"}, want: "outside grant scope", requests: 1, status: 403},
+		{name: "instructions-mutation-server-denied", args: []string{"instructions", "set", "--body", "replace"}, want: "outside grant scope", requests: 1, status: 403},
 		{name: "roster-same-team", args: []string{"id", "team", "members", "--team-id", "backend:acme.com", "--json"}, want: "service-roster", requests: 1},
 		{name: "roster-same-parts", args: []string{"id", "team", "members", "--team", "backend", "--namespace", "acme.com", "--json"}, want: "service-roster", requests: 1},
 	} {

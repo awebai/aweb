@@ -116,7 +116,7 @@ func TestInitTeamAPIKeySecondAgentCommand(t *testing.T) {
 	} {
 		t.Run(tc.alias, func(t *testing.T) {
 			dir, home := t.TempDir(), t.TempDir()
-			args := []string{"init", "--aweb-url", server.URL, "--awid-registry", server.URL}
+			args := []string{"init", "--aweb-url", server.URL, "--awid-registry", server.URL, "--do-not-touch-agents-md"}
 			if tc.name != "" {
 				args = append(args, "--name", tc.name)
 			}

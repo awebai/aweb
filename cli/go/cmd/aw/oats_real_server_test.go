@@ -84,7 +84,7 @@ func TestOATSRealExplicitHomeJoinFrom(t *testing.T) {
 		t.Fatal(err)
 	}
 	sourceBefore := fileDigestsForTest(t, source.Home)
-	out := world.requireCommand(t, target, "init", "--join-from", source.Home, "--join-team", world.TeamID, "--name", "worker")
+	out := world.requireCommand(t, target, "init", "--join-from", source.Home, "--join-team", world.TeamID, "--name", "worker", "--do-not-touch-agents-md")
 	if strings.Contains(out, "aw_inv_") {
 		t.Fatalf("join exposed invite token: %s", out)
 	}
@@ -139,7 +139,7 @@ func TestOATSRealExplicitHomeJoinFrom(t *testing.T) {
 		t.Fatal(err)
 	}
 	neighborTarget := filepath.Join(filepath.Dir(target), "named-with-checkout-principal")
-	world.requireCommand(t, neighborTarget, "init", "--join-from", source.Home, "--join-team", world.TeamID, "--name", "neighbor-worker")
+	world.requireCommand(t, neighborTarget, "init", "--join-from", source.Home, "--join-team", world.TeamID, "--name", "neighbor-worker", "--do-not-touch-agents-md")
 	neighborJSON := world.requireCommand(t, neighborTarget, "id", "status", "--team", world.TeamID)
 	var neighbor identityStatusOutput
 	if err := json.Unmarshal([]byte(neighborJSON), &neighbor); err != nil {

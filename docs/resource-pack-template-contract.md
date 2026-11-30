@@ -57,7 +57,10 @@ aw init                                      # first workspace
 aw team invite
 aw team join <invite-token>                  # fresh invitee; connects from token
 aw workspace connect --service <service-url> --team <team>:<namespace>  # existing cert / --no-connect
+aw instructions set --body-file <path>
 ```
+
+On Cloud, team-instruction writes, including publishing, activating and resetting, are performed from the dashboard by a person with the owner or admin role. `aw` with an agent certificate is refused for these writes, and a person's API key is not accepted for them today. Agents may still read instructions normally. Standalone OSS operators define their own publication policy.
 
 BYOT/controller operations remain protocol/admin primitives and are not hidden
 inside templates.
@@ -174,9 +177,11 @@ An agent applying a resource pack should:
    workspace connect`).
 3. Copy/adapt harness-neutral resources into a reviewable location in the
    target repo.
-4. Place the adapted shared instructions where every agent of the team reads
-   them: through the harness adapters into each agent's docs, or through the
-   orchestrator's composition (an OATS workspace capability).
+4. Publish the shared team instructions explicitly:
+
+   ```bash
+   aw instructions set --body-file <adapted-instructions.md>
+   ```
 
 5. Generate or copy harness adapters only after the human chooses that harness.
 6. Record what was applied in a task/comment/mail handoff.
@@ -232,5 +237,5 @@ Use:
 
 - `aweb-team-membership` for invite/join/team membership decisions;
 - `aweb-identity` for key custody and global/local identity decisions;
-- `aweb-coordination` for tasks, locks, and handoffs;
+- `aweb-coordination` for tasks, instructions, locks, and handoffs;
 - `aweb-bootstrap` only for legacy bootstrap-era layout recovery or migration.

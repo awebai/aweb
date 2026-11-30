@@ -707,9 +707,10 @@ A hosted deployment that keeps its own copy of the aweb migrations needs the
 same file in that copy.
 
 Creation of a team's roles version takes the same per-team transaction
-advisory lock as activation (`team-roles-activation`). Version allocation and the optional active-base check
-run after taking that lock, so concurrent creators allocate distinct ordered
-versions rather than racing on `MAX(version) + 1`. The database's one-active
+advisory lock as activation (`team-roles-activation`). Version allocation and
+the optional active-base check run after taking that lock, so concurrent
+creators allocate distinct ordered versions rather than racing on
+`MAX(version) + 1`. The database's one-active
 indexes remain the final invariant for every writer.
 
 **Migration 057 (`057_legacy_mail_index.sql`).** The ordinary transactional
@@ -749,9 +750,10 @@ messages or changing the mail API.
 
 **Migration 065 (`065_drop_team_instructions.sql`).** It drops
 `team_instructions` and the team instructions it holds. The server has no
-instructions routes or MCP tools and `aw` has no `aw instructions`, so nothing
-reads the table. A team that wants its current instructions text exports it
-with an earlier aw before the deployment that applies this migration.
+instructions routes or MCP tools, so nothing reads the table; the released
+`aw instructions` is a client of the frozen service, not of this one. A team
+that wants its current instructions text exports it before the deployment that
+applies this migration.
 
 ### Current table inventory
 
@@ -1758,6 +1760,7 @@ aw work ready/active/blocked
 aw task create/list/show/update/close/reopen/delete
 aw task comment/dep/stats
 aw lock acquire/renew/release/revoke/list
+aw instructions show/set/activate/reset
 aw contacts list/add/remove
 aw control pause/resume/interrupt
 aw events stream
