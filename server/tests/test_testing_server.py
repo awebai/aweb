@@ -16,6 +16,10 @@ from awid_service.testing import SERVICE_TOKEN, running_registry
 from redis.asyncio import Redis
 
 from aweb.testing import running_server
+from messaging_actor_support import (
+    answer_namespace_authority_from,
+    carried_chain_header,
+)
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
@@ -142,6 +146,17 @@ async def test_a_member_connects_through_the_servers_own_route(stack) -> None:
     body = json.dumps({"hostname": "test-host"}).encode()
     headers = _signed_team_headers(
         member_sk, member_did, TEAM_ID, _encode_certificate(cert), body
+    )
+    # The server admits the member on its creator-signed position: a
+    # root-issued agent leaf for its key, in a namespace the server's registry
+    # client resolves at the fixture registry.
+    registry = stack.registry
+    answer_namespace_authority_from(
+        stack.server.app.state.awid_registry_client,
+        (registry, registry.registry_url),
+    )
+    headers["X-AWID-ID-Chain"] = await carried_chain_header(
+        SimpleNamespace(registry=registry), member_did
     )
     async with stack.server.client() as client:
         connected = await client.post(
