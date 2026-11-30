@@ -307,6 +307,7 @@ func (m *agentMeta) namesPin(pinKey string, pin *Pin) bool {
 // - higher-level coordination products built on the same transport
 type Client struct {
 	standingSource          MemberStandingSource
+	standingOnConnect       bool
 	idChainHeader           string // optional adjacent public proof, outside signed message formats
 	baseURL                 string
 	httpClient              *http.Client
@@ -1892,7 +1893,7 @@ func (c *Client) DoRawWithHeaders(ctx context.Context, method, path, accept stri
 			}
 		}
 		if !standingRenewed {
-			retry, err := c.refreshMemberStanding(resp)
+			retry, err := c.refreshMemberStanding(req, resp)
 			if err != nil {
 				_ = resp.Body.Close()
 				return nil, err
@@ -2217,8 +2218,8 @@ func (c *Client) signRequest(req *http.Request, body []byte) error {
 	var didKey, signature, canonical string
 	var err error
 	var custom map[string]any
-	if teamCertHeader != "" && c.standingSource != nil {
-		statements, sourceErr := c.standingSource.Statements(req.Context())
+	if source := c.standingSourceForRequest(req); teamCertHeader != "" && source != nil {
+		statements, sourceErr := source.Statements(req.Context())
 		if sourceErr != nil {
 			return &MemberStandingError{Err: sourceErr}
 		}

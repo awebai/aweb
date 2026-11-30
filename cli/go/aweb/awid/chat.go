@@ -1110,7 +1110,7 @@ func (c *Client) openStream(ctx context.Context, path string) (*http.Response, e
 			}
 		}
 		if !standingRenewed {
-			retry, err := c.refreshMemberStanding(resp)
+			retry, err := c.refreshMemberStanding(req, resp)
 			if err != nil {
 				_ = resp.Body.Close()
 				return nil, err

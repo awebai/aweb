@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/awebai/aw/aweb/internal/signaturewire"
@@ -19,7 +21,8 @@ import (
 
 // MemberStandingSource supplies the complete ordered statement array before
 // the existing v2 request signer runs. Sources select their own trusted issuer;
-// a response never selects it. Live authority clients do not install this source.
+// a response never selects it. The shared signer selects it by operation;
+// the ordinary source is never consulted for a live authority act.
 type MemberStandingSource interface {
 	Statements(context.Context) ([]json.RawMessage, error)
 	Renew()
@@ -33,10 +36,81 @@ type MemberStandingError struct{ Err error }
 func (e *MemberStandingError) Error() string { return "member standing: " + e.Err.Error() }
 func (e *MemberStandingError) Unwrap() error { return e.Err }
 
-// SetMemberStandingSource is used only by a team-certificate client for
-// ordinary effects, or by connect with its ID-only source. Other auth families
-// keep their own contracts and never consult it.
-func (c *Client) SetMemberStandingSource(source MemberStandingSource) { c.standingSource = source }
+// SetMemberStandingSource configures ordinary member evidence on a selected
+// client. Its live operations still use their existing live check and acquire
+// no team statement. Other auth families never consult this source.
+func (c *Client) SetMemberStandingSource(source MemberStandingSource) {
+	c.standingSource, c.standingOnConnect = source, false
+}
+
+// SetConnectIDStandingSource configures the separately acquired ID-only
+// exception for cross-issuer connect. It uses the same v2 signer and does not
+// acquire a team proof or replace connect's live authority check.
+func (c *Client) SetConnectIDStandingSource(source MemberStandingSource) {
+	c.standingSource, c.standingOnConnect = source, true
+}
+
+func (c *Client) standingSourceForRequest(req *http.Request) MemberStandingSource {
+	if c.standingSource == nil {
+		return nil
+	}
+	path := req.URL.Path
+	base, err := url.Parse(c.baseURL)
+	if err != nil {
+		return c.standingSource
+	}
+	path, inside := strings.CutPrefix(path, strings.TrimSuffix(base.Path, "/"))
+	if !inside || !strings.HasPrefix(path, "/") {
+		if c.standingOnConnect {
+			return nil
+		}
+		return c.standingSource
+	}
+	connect := req.Method == http.MethodPost && path == "/v1/connect"
+	if c.standingOnConnect {
+		if connect {
+			return c.standingSource
+		}
+		return nil
+	}
+	if liveAuthorityOperation(req.Method, path) {
+		return nil
+	}
+	return c.standingSource
+}
+
+// Match the server's live dependency at the actual method and operation,
+// relative to its configured API base (team-auth-envelope-v2, ordinary member
+// standing). Reads on these resources remain ordinary. This changes only
+// what evidence is carried; the server still decides authority independently.
+func liveAuthorityOperation(method, path string) bool {
+	if method == http.MethodPut && path == "/v1/agents/me/encryption-key" {
+		return true
+	}
+	if method == http.MethodPatch && path == "/v1/agents/me/inbound-mode" {
+		return true
+	}
+	if method != http.MethodPost {
+		return false
+	}
+	switch path {
+	case "/v1/connect", "/v1/identity-grants", "/v1/apps/install":
+		return true
+	}
+	parts := strings.Split(strings.TrimPrefix(path, "/v1/"), "/")
+	if len(parts) == 3 && parts[0] == "apps" && parts[1] != "" {
+		return parts[2] == "reverify" || parts[2] == "uninstall"
+	}
+	if len(parts) == 4 && parts[0] == "apps" && parts[2] != "" {
+		switch parts[1] {
+		case "requests":
+			return parts[3] == "approve" || parts[3] == "decline"
+		case "hook-bindings":
+			return parts[3] == "activate" || parts[3] == "revoke"
+		}
+	}
+	return false
+}
 
 func standingClaims(statements []json.RawMessage) ([]any, error) {
 	if len(statements) < 1 || len(statements) > 2 {
@@ -59,8 +133,9 @@ func standingClaims(statements []json.RawMessage) ([]any, error) {
 // refreshMemberStanding retries only an explicit pre-effect standing refusal,
 // once per operation. Other 401/403 responses and transport failures do not
 // cause statement renewal or replay a request.
-func (c *Client) refreshMemberStanding(resp *http.Response) (bool, error) {
-	if c.standingSource == nil || c.teamCertificateHeader() == "" || (resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden) {
+func (c *Client) refreshMemberStanding(req *http.Request, resp *http.Response) (bool, error) {
+	source := c.standingSourceForRequest(req)
+	if source == nil || c.teamCertificateHeader() == "" || (resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden) {
 		return false, nil
 	}
 	data, err := ReadAllBounded(resp.Body, MaxResponseSize)
@@ -79,7 +154,7 @@ func (c *Client) refreshMemberStanding(resp *http.Response) (bool, error) {
 	}
 	switch refusal.Detail.Code {
 	case "standing_required", "standing_invalid", "standing_denied":
-		c.standingSource.Renew()
+		source.Renew()
 		return true, nil
 	}
 	return false, nil

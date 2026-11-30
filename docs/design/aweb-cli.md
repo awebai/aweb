@@ -683,8 +683,11 @@ publishing the evidence under the exclusive home lock, the writer rechecks
 the same service, team, issuer, certificate and signing key. Evidence does
 not alter the credential projection or start a new lifetime. Connect and
 other live authority acts retain their separate contracts: this team evidence
-is configured only on the ordinary client, and cross-issuer connect carries
-only the ID source through the same v2 signer.
+is selected by the concrete HTTP method and operation, relative to the
+configured service base, in the shared signer. Live authority operations do
+not acquire or attach it, and their responses do not renew that ordinary
+source. The separately configured cross-issuer connect source carries only
+the ID statement through the same v2 signer.
 
 - **The home type is known before any network use.** The resolver accepts a
   home only when its marker is valid and every entry is in this table. Any

@@ -244,6 +244,16 @@ func TestStandingTeamClientReusesVerifiedRegistryEvidence(t *testing.T) {
 // The key writer uses live authority. An unseeded home proves the act does
 // not acquire an ordinary prerequisite or carry a team statement.
 func TestStandingLiveKeyPublicationCarriesNoStanding(t *testing.T) {
+	for _, mount := range []string{"", "/api"} {
+		name := "origin"
+		if mount != "" {
+			name = "mounted"
+		}
+		t.Run(name, func(t *testing.T) { checkLiveKeyPublication(t, mount) })
+	}
+}
+
+func checkLiveKeyPublication(t *testing.T, mount string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	cache, err := exec.Command("go", "env", "GOMODCACHE").Output()
@@ -253,7 +263,7 @@ func TestStandingLiveKeyPublicationCarriesNoStanding(t *testing.T) {
 	t.Setenv("GOMODCACHE", strings.TrimSpace(string(cache)))
 	t.Setenv("HOME", canonicalDir(t))
 	receipts := filepath.Join(t.TempDir(), "requests.jsonl")
-	world := newTeamWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_STANDING=true", "AW_COMMAND_HTTP_RECEIPTS="+receipts)
+	world := newTeamWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_STANDING=true", "AW_COMMAND_HTTP_RECEIPTS="+receipts, "AW_COMMAND_SERVER_MOUNT="+mount)
 	key := newKey(t)
 	cert := world.admit(t, ctx, "seat", key)
 	connectMember(t, ctx, world.stack.ServerURL, key, cert)
@@ -297,7 +307,7 @@ func TestStandingSharedClientSeparatesLiveOperationsFromReads(t *testing.T) {
 	defer cancel()
 	t.Setenv("HOME", canonicalDir(t))
 	receipts := filepath.Join(t.TempDir(), "requests.jsonl")
-	world := newTeamWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_HTTP_RECEIPTS="+receipts)
+	world := newTeamWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_HTTP_RECEIPTS="+receipts, "AW_COMMAND_SERVER_MOUNT=/api")
 	key := newKey(t)
 	cert := world.admit(t, ctx, "seat", key)
 	connectMember(t, ctx, world.stack.ServerURL, key, cert)
@@ -353,7 +363,7 @@ func TestStandingSharedClientSeparatesLiveOperationsFromReads(t *testing.T) {
 		if r.Service == "registry" && r.Method == http.MethodGet && strings.HasSuffix(r.Path, "/certificates/"+cert.CertificateID) {
 			fetches++
 		}
-		if r.Service == "server" && r.Method == http.MethodGet && r.Path == "/v1/agents/me/inbound-mode" && r.Count == 1 {
+		if r.Service == "server" && r.Method == http.MethodGet && strings.HasSuffix(r.Path, "/v1/agents/me/inbound-mode") && r.Count == 1 {
 			ordinary++
 		}
 	}
