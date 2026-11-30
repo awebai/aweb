@@ -346,7 +346,6 @@ def main():
         with phase("setup"):
             start_stack()
         stack_started = True
-        status = 0
         with phase("aweb"):
             try:
                 compose(
@@ -362,7 +361,10 @@ def main():
                     "/work/aweb",
                 )
             except subprocess.CalledProcessError:
-                status = 1
+                pass
+            else:
+                # Only a runner invocation that returned cleanly may count.
+                status = 0
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)

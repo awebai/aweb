@@ -202,8 +202,11 @@ for stage in $REQUESTED; do
     reused="${reused:+$reused }$stage"
     printf 'gate: tree %s already passed %s; original log %s\n' "$TREE" "$stage" "$(recorded "$stage" | cut -f6)"
     if [[ "$stage" == user-paths ]]; then
-      # Reusing the proof must not hide its coverage gap in an otherwise green gate.
-      grep -E 'NOT COVERED: pending aweb-actu$|^incomplete: human paths not covered$' "$(recorded "$stage" | cut -f6)" || true
+      # Reusing the proof must not hide its coverage gap in an otherwise green
+      # gate: replay the passed run's pending list and its final coverage
+      # statement, as the line a fresh run prints.
+      grep -E '^pending through aweb: ' "$(recorded "$stage" | cut -f6)" || true
+      sed -n 's/^user-paths PASSED; /user-paths coverage: /p' "$(recorded "$stage" | cut -f6)"
     fi
   elif [[ " $pending " != *" $stage "* ]]; then
     pending="${pending:+$pending }$stage"
