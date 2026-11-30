@@ -240,3 +240,124 @@ func TestStandingTeamClientReusesVerifiedRegistryEvidence(t *testing.T) {
 		}
 	})
 }
+
+// The key writer uses live authority. An unseeded home proves the act does
+// not acquire an ordinary prerequisite or carry a team statement.
+func TestStandingLiveKeyPublicationCarriesNoStanding(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cache, err := exec.Command("go", "env", "GOMODCACHE").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOMODCACHE", strings.TrimSpace(string(cache)))
+	t.Setenv("HOME", canonicalDir(t))
+	receipts := filepath.Join(t.TempDir(), "requests.jsonl")
+	world := newTeamWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_STANDING=true", "AW_COMMAND_HTTP_RECEIPTS="+receipts)
+	key := newKey(t)
+	cert := world.admit(t, ctx, "seat", key)
+	connectMember(t, ctx, world.stack.ServerURL, key, cert)
+	home := boundMemberWithoutStanding(t, world, "seat", key, cert, world.stack.ServerURL)
+	binary := buildAweb(t, ctx)
+	run := runAweb(t, ctx, binary, canonicalDir(t), world.stack.ServerURL, []string{
+		"SSL_CERT_FILE=" + world.stack.RegistryCAFile,
+		"GODEBUG=x509sslcertoverrideplatform=1",
+	}, "--identity-home", home.Root, "id", "encryption-key", "setup", "--json")
+	if run.exit != 0 {
+		t.Fatalf("key publication failed: %d %s %s", run.exit, run.stdout, run.stderr)
+	}
+	var publications, holderFetches int
+	for _, r := range readStandingReceipts(t, receipts) {
+		if r.Service == "registry" && r.Method == http.MethodGet && strings.HasSuffix(r.Path, "/certificates/"+cert.CertificateID) {
+			holderFetches++
+		}
+		if r.Service == "server" && r.Method == http.MethodPut && strings.HasSuffix(r.Path, "/agents/me/encryption-key") {
+			publications++
+			if r.Count != 0 {
+				t.Errorf("live key publication carried %d standing statements (HTTP %d)", r.Count, r.Status)
+			}
+			if r.Status != http.StatusOK {
+				t.Errorf("live key publication returned HTTP %d", r.Status)
+			}
+		}
+	}
+	if publications != 1 {
+		t.Fatalf("expected one real key publication, got %d", publications)
+	}
+	if holderFetches != 0 {
+		t.Errorf("live authority act acquired standing %d times", holderFetches)
+	}
+}
+
+// Raw and typed callers share the operation boundary. The real service may
+// refuse an incomplete owner act; those requests still must not acquire an
+// ordinary proof. The final read is the same client's valid ordinary neighbor.
+func TestStandingSharedClientSeparatesLiveOperationsFromReads(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	receipts := filepath.Join(t.TempDir(), "requests.jsonl")
+	world := newTeamWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_HTTP_RECEIPTS="+receipts)
+	key := newKey(t)
+	cert := world.admit(t, ctx, "seat", key)
+	connectMember(t, ctx, world.stack.ServerURL, key, cert)
+	home := boundMemberWithoutStanding(t, world, "seat", key, cert, world.stack.ServerURL)
+	client, _, err := signedTeamClient(ctx, home, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodPost, "/v1/connect", map[string]string{"hostname": "test-host", "workspace_path": home.Root}},
+		{http.MethodPatch, "/v1/agents/me/inbound-mode", map[string]string{"inbound_mode": "open"}},
+		{http.MethodPost, "/v1/identity-grants", map[string]any{}},
+		{http.MethodPost, "/v1/apps/install", map[string]any{}},
+		{http.MethodPost, "/v1/apps/requests/00000000-0000-4000-8000-000000000001/approve", map[string]any{}},
+		{http.MethodPost, "/v1/apps/requests/00000000-0000-4000-8000-000000000001/decline", map[string]any{}},
+		{http.MethodPost, "/v1/apps/sample/reverify", map[string]any{}},
+		{http.MethodPost, "/v1/apps/sample/uninstall", map[string]any{}},
+		{http.MethodPost, "/v1/apps/hook-bindings/00000000-0000-4000-8000-000000000001/activate", map[string]any{}},
+		{http.MethodPost, "/v1/apps/hook-bindings/00000000-0000-4000-8000-000000000001/revoke", map[string]any{}},
+	} {
+		t.Run(test.method+test.path, func(t *testing.T) {
+			response, err := client.DoRaw(ctx, test.method, test.path, "application/json", test.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = response.Body.Close()
+			if response.StatusCode >= 500 {
+				t.Fatalf("real live route returned %d", response.StatusCode)
+			}
+		})
+	}
+	for _, r := range readStandingReceipts(t, receipts) {
+		if r.Service == "registry" && r.Method == http.MethodGet && strings.HasSuffix(r.Path, "/certificates/"+cert.CertificateID) {
+			t.Errorf("live requests fetched ordinary standing")
+		}
+		if r.Service == "server" && r.Count != 0 {
+			t.Errorf("live %s %s carried %d statements", r.Method, r.Path, r.Count)
+		}
+	}
+	response, err := client.DoRaw(ctx, http.MethodGet, "/v1/agents/me/inbound-mode", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("ordinary neighbor returned %d", response.StatusCode)
+	}
+	var ordinary, fetches int
+	for _, r := range readStandingReceipts(t, receipts) {
+		if r.Service == "registry" && r.Method == http.MethodGet && strings.HasSuffix(r.Path, "/certificates/"+cert.CertificateID) {
+			fetches++
+		}
+		if r.Service == "server" && r.Method == http.MethodGet && r.Path == "/v1/agents/me/inbound-mode" && r.Count == 1 {
+			ordinary++
+		}
+	}
+	if ordinary != 1 || fetches != 1 {
+		t.Fatalf("ordinary read receipts=%d fetches=%d, want 1/1", ordinary, fetches)
+	}
+}
