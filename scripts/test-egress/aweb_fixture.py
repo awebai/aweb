@@ -8,12 +8,15 @@ the services and drops only this fixture's database.
 """
 
 import asyncio
+import base64
 from contextlib import AsyncExitStack
+import hashlib
 import json
 import os
 from pathlib import Path
 import socket
 import sys
+import tempfile
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -21,15 +24,51 @@ import asyncpg
 import dns.asyncresolver
 from aweb.config import enforce_team_key_pins, require_registered_certificates
 from aweb.testing import running_server
-from aweb_naapp_testing.network import DnsServer
+from aweb_naapp_testing.network import Certificates, DnsServer, make_certificates
 from awid import registry as awid_registry
 from awid.ratelimit import MemoryFixedWindowRateLimiter
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
+from awid.did import did_key_from_signing_key, generate_keypair
+from awid.member_standing import FeedFollower, RegistryFeedReader
+from awid.standing_clock import QualifiedClock
+from awid_service.standing_feed import StandingSigner
+from aweb.application_state import application_registry_client
 from redis.asyncio import Redis
 from fastapi import FastAPI
 from starlette.applications import Starlette
 from starlette.routing import Mount
 import uvicorn
+
+
+def record_requests(app: FastAPI, destination: Path, service: str) -> None:
+    """Record actual request outcomes, without credentials or request bodies."""
+
+    @app.middleware("http")
+    async def record(request, call_next):
+        response = await call_next(request)
+        event = {
+            "service": service,
+            "method": request.method,
+            "path": request.url.path,
+            "status": response.status_code,
+        }
+        if service == "server":
+            encoded = request.headers.get("X-AWEB-Signed-Payload")
+            if encoded:
+                payload = json.loads(
+                    base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+                )
+                standing = payload.get("standing")
+                if isinstance(standing, list):
+                    event["standing_count"] = len(standing)
+                    event["standing_sha256"] = hashlib.sha256(
+                        json.dumps(
+                            standing, sort_keys=True, separators=(",", ":")
+                        ).encode()
+                    ).hexdigest()
+        with destination.open("a") as output:
+            output.write(json.dumps(event) + "\n")
+        return response
 
 
 async def lose_committed_body(body, reason):
@@ -101,10 +140,18 @@ def bind_loopback_listener() -> tuple[socket.socket, str]:
 
 
 async def serve_fixture_app(
-    app, *, sock: socket.socket, resources: AsyncExitStack
+    app, *, sock: socket.socket, resources: AsyncExitStack, certificates=None
 ) -> None:
+    tls = (
+        {
+            "ssl_certfile": str(certificates.cert_file),
+            "ssl_keyfile": str(certificates.key_file),
+        }
+        if certificates
+        else {}
+    )
     server = uvicorn.Server(
-        uvicorn.Config(app, lifespan="off", log_level="warning", ws="none")
+        uvicorn.Config(app, lifespan="off", log_level="warning", ws="none", **tls)
     )
     task = asyncio.create_task(server.serve(sockets=[sock]))
 
@@ -144,10 +191,32 @@ async def main() -> None:
             admin.execute, f'DROP DATABASE "{database}" WITH (FORCE)'
         )
         dsn = f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{database}"
+        standing = os.environ.get("AW_COMMAND_STANDING") == "true"
+        certificates = None
+        if standing:
+            if selected_tls := os.environ.get("AW_COMMAND_TLS_DIR"):
+                directory = Path(selected_tls)
+                certificates = Certificates(
+                    directory / "ca.pem",
+                    directory / "server.pem",
+                    directory / "server.key",
+                )
+                if not certificates.ca_file.exists():
+                    certificates = make_certificates(directory, ["localhost"], [])
+            else:
+                directory = Path(
+                    resources.enter_context(
+                        tempfile.TemporaryDirectory(prefix="aweb-standing-tls-")
+                    )
+                )
+                certificates = make_certificates(directory, ["localhost"], [])
         registry_sock, registry_url = bind_loopback_listener()
         resources.callback(registry_sock.close)
+        if standing:
+            registry_url = registry_url.replace("http://127.0.0.1", "https://localhost")
         server_sock, server_url = bind_loopback_listener()
         resources.callback(server_sock.close)
+        server_listener_origin = server_url
         # AW_COMMAND_SERVER_HOST names the server's loopback host (localhost,
         # which a team server record may name in development, where a literal
         # IP is refused), and AW_COMMAND_SERVER_MOUNT serves its API under a
@@ -155,6 +224,8 @@ async def main() -> None:
         server_origin = server_url
         if server_host := os.environ.get("AW_COMMAND_SERVER_HOST"):
             server_origin = server_url.replace("127.0.0.1", server_host, 1)
+        if public_origin := os.environ.get("AW_COMMAND_SERVER_PUBLIC_ORIGIN"):
+            server_origin = public_origin
         server_mount = os.environ.get("AW_COMMAND_SERVER_MOUNT", "")
         server_url = server_origin + server_mount
         domain, controller = (
@@ -178,7 +249,7 @@ async def main() -> None:
             AWEB_DATABASE_URL=dsn,
             AWID_DATABASE_URL=dsn,
             AWID_SERVICE_TOKEN=SERVICE_TOKEN,
-            AWID_REGISTRY_URL=REGISTRY_URL,
+            AWID_REGISTRY_URL=registry_url if standing else REGISTRY_URL,
             AWID_PUBLIC_REGISTRY_URL=registry_url,
             AWEB_PUBLIC_ORIGIN=server_origin,
             AWEB_DISCOVERY_ORIGIN=server_origin,
@@ -200,6 +271,15 @@ async def main() -> None:
         )
         registry.app.state.rate_limiter = MemoryFixedWindowRateLimiter()
         registry.app.state.awid_public_origins = (REGISTRY_URL, registry_url)
+        if standing:
+            # The fixture owns its loopback issuer and signing key. Use the
+            # real issuer and feed code; no synthetic statement or deny state.
+            seed, verify_key = generate_keypair()
+            registry.app.state.standing_signer = StandingSigner(
+                registry_url, seed, did_key_from_signing_key(seed)
+            )
+        if receipts := os.environ.get("AW_COMMAND_HTTP_RECEIPTS"):
+            record_requests(registry.app, Path(receipts), "registry")
         if destination := os.environ.get("AW_COMMAND_CERTIFICATE_DESTINATION"):
             fail_after_certificate_registration(
                 registry.app,
@@ -208,7 +288,12 @@ async def main() -> None:
                 lose_response=os.environ.get("AW_COMMAND_CERTIFICATE_RESPONSE_LOSS")
                 == "true",
             )
-        await serve_fixture_app(registry.app, sock=registry_sock, resources=resources)
+        await serve_fixture_app(
+            registry.app,
+            sock=registry_sock,
+            resources=resources,
+            certificates=certificates,
+        )
         server = await resources.enter_async_context(
             running_server(
                 dsn,
@@ -217,6 +302,35 @@ async def main() -> None:
                 public_origin=server_origin,
             )
         )
+        if standing:
+            # A test supplies the qualification input on macOS, where the
+            # Linux kernel NTP probe is unavailable. Wall/monotonic time and
+            # the production clock's fault/step checks remain real.
+            clock = QualifiedClock(synchronized=lambda: True)
+            feeds = server.app.state.standing_feeds
+            feeds.clock = clock
+            reader = RegistryFeedReader(
+                application_registry_client(server.app.state), registry_url
+            )
+            follower = FeedFollower(
+                issuer=registry_url,
+                reader=reader,
+                clock=clock,
+                pinned_key=verify_key,
+            )
+            # A verified complete head can initialize a cold floor. Read it
+            # from the real registry before publishing fixture readiness.
+            follower.view.apply(await reader.read_range(0), now=clock())
+            feeds.add(follower)
+            feed_task = asyncio.create_task(follower.run(poll_interval=1.0))
+
+            async def stop_feed():
+                feed_task.cancel()
+                await asyncio.gather(feed_task, return_exceptions=True)
+
+            resources.push_async_callback(stop_feed)
+        if receipts:
+            record_requests(server.app, Path(receipts), "server")
         if os.environ.get("AW_COMMAND_GRANT_REVOKE_RESPONSE_LOSS") == "true":
             lose_first_grant_revoke_response(server.app)
         served = server.app
@@ -230,9 +344,13 @@ async def main() -> None:
                 {
                     "registry_url": registry_url,
                     "server_url": server_url,
+                    "server_listener_url": server_listener_origin + server_mount,
                     # The authoritative zone, for clients that resolve the
                     # domain's _awid record themselves.
                     "dns_port": zone.port,
+                    "registry_ca_file": str(certificates.ca_file)
+                    if certificates
+                    else "",
                     # The longest a revocation may take to reach this server:
                     # one fresh window of the cached revocation list plus its
                     # stale-while-revalidate window.

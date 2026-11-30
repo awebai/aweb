@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -11,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // Copied from aw's events stream tests (cmd/aw/events_test.go,
@@ -58,47 +61,81 @@ func eventsServe(t *testing.T, w http.ResponseWriter, events ...string) {
 	}
 }
 
-// eventsService serves the event stream under /mount, refusing any stream
-// request without the team certificate the standing binding signs with.
-func eventsService(t *testing.T, stream func(open int64, w http.ResponseWriter, r *http.Request)) (*atomic.Int64, string) {
+// eventsFixture has real registry evidence and a real, enforcing server.
+// Its proxy applies the test's stream bytes only after that server has
+// authenticated the actual signed request. Frame/cut corruption is a transport
+// fault; it never supplies membership or bypasses admission.
+type eventsFixture struct {
+	home    standinghome.Home
+	userDir string
+}
+
+func eventsService(t *testing.T, stream func(open int64, w http.ResponseWriter, r *http.Request)) (*atomic.Int64, *eventsFixture) {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	t.Cleanup(cancel)
 	var opens atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case strings.HasPrefix(r.URL.Path, "/mount/v1/events/stream"):
-			if r.Header.Get("X-AWID-Team-Certificate") == "" {
-				t.Errorf("a stream request without the team certificate")
-			}
-			stream(opens.Add(1), w, r)
-		case r.URL.Path == "/mount/v1/agents/heartbeat":
-			w.WriteHeader(http.StatusOK)
-		default:
-			t.Errorf("unexpected path=%s", r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
+	var backend string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		target := backend + r.URL.RequestURI()
+		request, err := http.NewRequestWithContext(r.Context(), r.Method, target, r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
 		}
+		request.Header = r.Header.Clone()
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer response.Body.Close()
+		if response.StatusCode == http.StatusOK && strings.HasPrefix(r.URL.Path, "/mount/v1/events/stream") {
+			stream(opens.Add(1), w, r)
+			return
+		}
+		for name, values := range response.Header {
+			for _, value := range values {
+				w.Header().Add(name, value)
+			}
+		}
+		w.WriteHeader(response.StatusCode)
+		_, _ = io.Copy(w, response.Body)
 	}))
-	t.Cleanup(server.Close)
-	return &opens, server.URL + "/mount"
+	t.Cleanup(proxy.Close)
+	world := newTeamWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_STANDING=true", "AW_COMMAND_SERVER_MOUNT=/mount", "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+proxy.URL)
+	backend = strings.TrimSuffix(world.stack.ServerListenerURL, "/mount")
+	key := newKey(t)
+	cert := world.admit(t, ctx, "seat", key)
+	connectMember(t, ctx, world.stack.ServerURL, key, cert)
+	home := boundMember(t, world, "seat", key, cert, world.stack.ServerURL)
+	selected, err := standinghome.LoadSignedService(home, world.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := &teamStandingSource{home: home, signed: selected, cached: selected.Membership.Standing, registry: world.registry}
+	if _, err := source.Statements(ctx); err != nil {
+		t.Fatalf("acquire actual registry evidence: %v", err)
+	}
+	return &opens, &eventsFixture{home: home, userDir: canonicalDir(t)}
 }
 
 // runEvents runs `aweb events stream` for a home bound to base.
-func runEvents(t *testing.T, base string, timeoutSeconds int, extra ...string) (string, error) {
+func runEvents(t *testing.T, base *eventsFixture, timeoutSeconds int, extra ...string) (string, error) {
 	t.Helper()
 	stdout, stderr, err := runEventsSplit(t, base, timeoutSeconds, extra...)
 	return stdout + stderr, err
 }
 
 // runEventsSplit runs `aweb events stream` and keeps stdout and stderr apart.
-func runEventsSplit(t *testing.T, base string, timeoutSeconds int, extra ...string) (string, string, error) {
+func runEventsSplit(t *testing.T, base *eventsFixture, timeoutSeconds int, extra ...string) (string, string, error) {
 	t.Helper()
-	w := newWakeWorld(t)
-	seat := w.boundSeat("seat", base, base)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSeconds+60)*time.Second)
 	defer cancel()
-	args := append([]string{"--identity-home", seat, "events", "stream", "--timeout", fmt.Sprint(timeoutSeconds)}, extra...)
+	args := append([]string{"--identity-home", base.home.Root, "events", "stream", "--timeout", fmt.Sprint(timeoutSeconds)}, extra...)
 	cmd := exec.CommandContext(ctx, awebBinary(t), args...)
-	cmd.Dir = w.instance
-	cmd.Env = []string{"HOME=" + w.home, "PATH=/usr/bin:/bin"}
+	cmd.Dir = base.userDir
+	cmd.Env = []string{"HOME=" + base.userDir, "PATH=/usr/bin:/bin"}
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()

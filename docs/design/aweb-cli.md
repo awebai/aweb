@@ -666,7 +666,7 @@ existing `awconfig` and `awid` record types are reused where they fit.
 | `requests/` | One `awconfig.IDOutgoingRequest` per request this home sent | parent request and import |
 | `invitations/` | One `awid.IDInvitation` per invitation this home issued, holding its one bound request and response | child invite, receive, approve, refuse |
 | `id-issuance/` | The issuance log | approve (`awconfig.IDIssuanceFileStore`) |
-| `teams.yaml` | `aw`'s team state: the active team and the memberships, each with its `cert_path` | team admission and connect, as `aw` writes it |
+| `teams.yaml` | The active team and memberships, each with its `cert_path`. An optional `standing` evidence member keeps the registry-signed statement and the verification key read from that membership's selected registry | team admission and connect; the ordinary request client renews only its selected membership's evidence |
 | `team-certs/` | `aw`'s team certificates, one per team, at the paths `teams.yaml` names | the same |
 | `team-keys/` | The team keys this home controls, in `aw`'s format and layout, `<domain>/<team>.key` (mode 0600). `aw` keeps them at `~/.awid/team-keys/` (`trust-model.md`:101, :241); here they live in the home. A key set aside as `<team>.key.unconfirmed` is never read as the team key, as in `aw`. They are read only through the link-safe record reader | the team controller, as `aw` writes them |
 | `workspace.yaml` | `aw`'s workspace binding, whose `aweb_url` is the home's service. The exact base, mount included, is checked before any request, and an inherited `AWEB_URL` never replaces it | workspace connect (.11.1), as `aw` writes it |
@@ -677,6 +677,22 @@ existing `awconfig` and `awid` record types are reused where they fit.
 | `retirements/` | `aw`'s retirement receipts, one per retired workspace, `<workspace UUID>.json`, each beside its `.json.lock`, in `aw`'s format: the team, certificate, member key, registry pin, whether revoked, and the delete's result | `workspace delete --retire-member`, as `aw` writes them, under each receipt's own lock and not the home's |
 | `encryption.yaml` | `aw`'s X25519 keyring state, `awconfig.EncryptionKeyState`: the active key and the archived ones | `aweb id encryption-key setup` and `rotate`, and the key setup, re-signing and renewal before an encrypted send or a mail or chat command, as `aw` writes them (section 2.4) |
 | `encryption-keys/` | `aw`'s private X25519 key and signed assertion per key ID. They are read only through the link-safe record reader, and a linked directory is refused (install 625e7bb4) | the same writer |
+
+The ordinary client verifies cached standing against the selected registry,
+the exact certificate digest and member key, its registry signature and its
+original expiry on each use. It renews within one minute of expiry or once
+after an explicit standing refusal. A missing or unusable statement refuses;
+it never falls back to a statement-free ordinary request. Acquisition uses
+the existing member-signed certificate fetch, outside the home lock. Before
+publishing the evidence under the exclusive home lock, the writer rechecks
+the same service, team, issuer, certificate and signing key. Evidence does
+not alter the credential projection or start a new lifetime. Connect and
+other live authority acts retain their separate contracts: this team evidence
+is selected by the concrete HTTP method and operation, relative to the
+configured service base, in the shared signer. Live authority operations do
+not acquire or attach it, and their responses do not renew that ordinary
+source. The separately configured cross-issuer connect source carries only
+the ID statement through the same v2 signer.
 
 - **The home type is known before any network use.** The resolver accepts a
   home only when its marker is valid and every entry is in this table. Any

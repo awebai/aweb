@@ -106,6 +106,12 @@ func readService(home Home, team string, signed bool) (SignedService, error) {
 		return SignedService{}, err
 	}
 	defer lock.Close()
+	return readServiceLocked(home, team, signed)
+}
+
+// readServiceLocked is the coherent reader shared by ordinary readers and
+// writers rechecking their selection under the home's exclusive lock.
+func readServiceLocked(home Home, team string, signed bool) (SignedService, error) {
 	before, err := publishedCredentials(home)
 	if err != nil {
 		return SignedService{}, err

@@ -76,6 +76,7 @@ func signedTeamClient(ctx context.Context, home standinghome.Home, team string, 
 	if err := configureStandingClient(c, signed, pins, pinPath); err != nil {
 		return nil, standinghome.SignedService{}, err
 	}
+	c.SetMemberStandingSource(&teamStandingSource{home: home, signed: signed, cached: signed.Membership.Standing})
 	return c, signed, nil
 }
 
