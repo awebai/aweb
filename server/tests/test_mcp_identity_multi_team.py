@@ -10,6 +10,9 @@ from mcp_runtime_fixtures import mounted_mcp
 from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app as privacy_app
+from awid.identity_observation import IdentityKind
+from messaging_actor_support import register_creator_chain
+from nacl.signing import SigningKey
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
@@ -89,8 +92,12 @@ async def test_global_identity_reads_use_same_auth_for_http_and_mcp(
     # for its inbox. A presented team certificate still selects that team.
     env = privacy_app
     actor = env.actors["bob"]
-    async with registry_listener(env) as (registry, _):
+    async with registry_listener(env, answer_from=env.registry) as (registry, _):
         stable = (await registry.register_did(actor.did, actor.sk)).did_aw
+        # The global member is admitted on its registered creator chain.
+        await register_creator_chain(
+            env, kind=IdentityKind.AGENT, stable_id=stable, key=SigningKey(actor.sk)
+        )
         certificates = {
             TEAM: await _connect_global_member(
                 env, actor=actor, team_id=TEAM, stable_did=stable
