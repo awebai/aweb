@@ -188,3 +188,54 @@ func TestLoadServiceUsesTheSelectedTeam(t *testing.T) {
 		t.Fatalf("the active team: %+v, %v", service, err)
 	}
 }
+
+// A refused URL carrying credentials is never echoed: the refusal names the
+// field, not the value (protocol coordination 4e687cb3).
+func TestLoadServiceNeverEchoesARefusedURL(t *testing.T) {
+	const secret = "s3cr3t-token"
+	withCredentials := func(origin string) string {
+		return strings.Replace(origin, "https://", "https://user:"+secret+"@", 1)
+	}
+	t.Run("registry", func(t *testing.T) {
+		home := boundHome(t, pilotBase, withCredentials(pilotRegistry), pilotBase, "")
+		if _, err := LoadService(home, pilotTeam); err == nil || strings.Contains(err.Error(), secret) {
+			t.Fatalf("refusal %v", err)
+		}
+	})
+	t.Run("team base", func(t *testing.T) {
+		home := boundHome(t, pilotBase, pilotRegistry, withCredentials(pilotBase), pilotRegistry)
+		if _, err := LoadService(home, pilotTeam); err == nil || strings.Contains(err.Error(), secret) {
+			t.Fatalf("refusal %v", err)
+		}
+	})
+	t.Run("workspace base", func(t *testing.T) {
+		home := boundHome(t, pilotBase, pilotRegistry, pilotBase, pilotRegistry)
+		path := filepath.Join(home.Root, "workspace.yaml")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edited := strings.Replace(string(data), "aweb_url: "+pilotBase, "aweb_url: "+withCredentials(pilotBase), 1)
+		if err := os.WriteFile(path, []byte(edited), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadService(home, pilotTeam); err == nil || strings.Contains(err.Error(), secret) {
+			t.Fatalf("refusal %v", err)
+		}
+	})
+}
+
+// Registries are compared as origins, not strings: a trailing-dot spelling
+// of the identity's pin is the same registry, and the identity's pin is what
+// is returned. A different origin is still crossed.
+func TestLoadServiceComparesRegistriesAsOrigins(t *testing.T) {
+	home := boundHome(t, pilotBase, pilotRegistry, pilotBase, "https://api.awdid.org.")
+	service, err := LoadService(home, pilotTeam)
+	if err != nil || service.Registry != pilotRegistry {
+		t.Fatalf("service %+v, %v; want the identity's pin %s", service, err, pilotRegistry)
+	}
+	crossed := boundHome(t, pilotBase, pilotRegistry, pilotBase, "https://other-registry.example")
+	if _, err := LoadService(crossed, pilotTeam); err == nil || !strings.Contains(err.Error(), "crossed") {
+		t.Fatalf("a different registry: %v", err)
+	}
+}
