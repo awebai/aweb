@@ -94,6 +94,9 @@ class UserPathsAdmission(unittest.TestCase):
                 "aweb/mail/show-conversation",
                 "aweb/mail/threads",
                 "aweb/mail/unread-count",
+                "aweb/chat/send-and-leave",
+                "aweb/chat/send-and-wait",
+                "aweb/chat/send",
             ],
         )
         build = dict(case="aweb/version/head-build", status="PASSED")

@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import sys
 
 AWEB = os.environ["AWEB_BIN"]
@@ -540,6 +541,166 @@ def mail_unread_count():
     return dict(member=member, counted=counted, stored=stored)
 
 
+def body_file(body):
+    path = WORK / "aweb" / f"chat-{os.getpid()}-{abs(hash(body))}.md"
+    path.write_text(body + "\n")
+    return str(path)
+
+
+def chat_args(member, *args):
+    return [
+        "--json",
+        "--identity-home",
+        member["home"],
+        "--team",
+        member["team_id"],
+        "chat",
+        *args,
+    ]
+
+
+def chat_rows(session_id):
+    """A chat session's messages as the service stores them, oldest first."""
+    row = server_row(
+        "SELECT json_agg(json_build_object('from', from_alias, 'body', body, "
+        "'leaving', sender_leaving) ORDER BY created_at) AS messages "
+        "FROM aweb.chat_messages WHERE session_id = $1::uuid",
+        session_id,
+    )
+    return json.loads(row["messages"] or "[]")
+
+
+def chat_session_of(alias, body):
+    """The session of the newest message alias sent with body."""
+    return server_row(
+        "SELECT session_id FROM aweb.chat_messages WHERE from_alias = $1 AND body = $2 "
+        "ORDER BY created_at DESC LIMIT 1",
+        alias,
+        body,
+    )
+
+
+def chat_send_and_leave():
+    """chat send-and-leave reaches the teammate in a new session, and the
+    service stores the message as the sender's leaving one."""
+    member, sender = correspondents("listener")
+    sent = answer(
+        aweb(
+            *chat_args(
+                sender,
+                "send-and-leave",
+                member["alias"],
+                "--body-file",
+                body_file("hello"),
+            )
+        ),
+        "aweb chat send-and-leave",
+    )
+    rows = chat_rows(sent["session_id"])
+    if rows != [{"from": sender["alias"], "body": "hello", "leaving": True}]:
+        raise AssertionError(f"the service stores {rows} for the session")
+    return dict(member=member, sent=sent, rows=rows)
+
+
+def chat_send():
+    """chat send --session-id continues an exact session: the member's message
+    joins the session the teammate started."""
+    member, sender = correspondents("continuer")
+    started = answer(
+        aweb(
+            *chat_args(
+                sender,
+                "send-and-leave",
+                member["alias"],
+                "--body-file",
+                body_file("start"),
+            )
+        ),
+        "aweb chat send-and-leave",
+    )
+    continued = answer(
+        aweb(
+            *chat_args(
+                member,
+                "send",
+                "--session-id",
+                started["session_id"],
+                "--body-file",
+                body_file("continued"),
+            )
+        ),
+        "aweb chat send --session-id",
+    )
+    rows = chat_rows(started["session_id"])
+    if [(row["from"], row["body"]) for row in rows] != [
+        (sender["alias"], "start"),
+        (member["alias"], "continued"),
+    ]:
+        raise AssertionError(f"the service stores {rows} for the session")
+    return dict(member=member, continued=continued, rows=rows)
+
+
+def chat_send_and_wait():
+    """chat send-and-wait waits in its session for the teammate's reply and
+    answers with it; the teammate replies with chat send --session-id."""
+    member, sender = correspondents("waiter")
+    waiting = subprocess.Popen(
+        [
+            AWEB,
+            *chat_args(
+                member,
+                "send-and-wait",
+                sender["alias"],
+                "--wait",
+                "90",
+                "--body-file",
+                body_file("ping"),
+            ),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    session = None
+    for _ in range(300):
+        session = chat_session_of(member["alias"], "ping")
+        if session:
+            break
+        if waiting.poll() is not None:
+            break
+        time.sleep(0.2)
+    if not session:
+        waiting.kill()
+        raise AssertionError(f"send-and-wait never sent: {waiting.communicate()}")
+    answer(
+        aweb(
+            *chat_args(
+                sender,
+                "send",
+                "--session-id",
+                session["session_id"],
+                "--body-file",
+                body_file("pong"),
+            )
+        ),
+        "aweb chat send --session-id (the reply)",
+    )
+    out, err = waiting.communicate(timeout=120)
+    waited = answer(
+        subprocess.CompletedProcess(waiting.args, waiting.returncode, out, err),
+        "aweb chat send-and-wait",
+    )
+    if waited["reply"] != "pong" or waited["session_id"] != session["session_id"]:
+        raise AssertionError(f"send-and-wait answered {waited}")
+    rows = chat_rows(session["session_id"])
+    if [(row["from"], row["body"]) for row in rows] != [
+        (member["alias"], "ping"),
+        (sender["alias"], "pong"),
+    ]:
+        raise AssertionError(f"the service stores {rows} for the session")
+    return dict(member=member, waited=waited, rows=rows)
+
+
 CASES = {
     "aweb/version/head-build": head_build,
     "aweb/workspace/connect-and-status": workspace_connect_and_status,
@@ -550,6 +711,9 @@ CASES = {
     "aweb/mail/show-conversation": mail_show_conversation,
     "aweb/mail/threads": mail_threads,
     "aweb/mail/unread-count": mail_unread_count,
+    "aweb/chat/send-and-leave": chat_send_and_leave,
+    "aweb/chat/send-and-wait": chat_send_and_wait,
+    "aweb/chat/send": chat_send,
 }
 
 
