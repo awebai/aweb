@@ -257,7 +257,7 @@ async def test_signed_feed_covers_unreplaced_old_key_statement(
     signature = feed_signing_config.sign(plain).signature
     feed_signing_config.verify_key.verify(plain, signature)
 
-    async def rotate(key):
+    async def rotate(expected_key, key):
         return await send_controller_request(
             env,
             "POST",
@@ -266,13 +266,14 @@ async def test_signed_feed_covers_unreplaced_old_key_statement(
                 "domain": "local",
                 "operation": "rotate_team_key",
                 "name": "base",
+                "expected_team_did_key": expected_key,
                 "new_team_did_key": key,
             },
-            {"new_team_did_key": key},
+            {"expected_team_did_key": expected_key, "new_team_did_key": key},
         )
 
     new_key = controller_keypair()[1] if real_change else env.team[1]
-    response = await rotate(new_key)
+    response = await rotate(env.team[1], new_key)
     assert response.status_code == 200, response.text
     assert response.json()["key_changed"] is real_change
     page = await env.client.get("/v1/revocation-feed", params={"after": claims["cut"]})
@@ -280,7 +281,7 @@ async def test_signed_feed_covers_unreplaced_old_key_statement(
     observed = _claims(page.json(), bytes(feed_signing_config.verify_key))
     assert observed["handles"] == ([claims["handle"]] if real_change else [])
     if real_change:
-        assert (await rotate(env.team[1])).status_code == 200
+        assert (await rotate(new_key, env.team[1])).status_code == 200
         row = await env.db.fetch_one(
             """
             SELECT revoked_at, standing_handle, standing_handle_ended

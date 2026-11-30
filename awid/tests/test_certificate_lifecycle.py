@@ -19,7 +19,12 @@ async def _setup_team(client, ns_key, ns_did, domain, team_name):
     team_key, team_pub = generate_keypair()
     team_did = did_from_public_key(team_pub)
     headers = _sign(
-        ns_key, ns_did, domain=domain, operation="create_team", name=team_name
+        ns_key,
+        ns_did,
+        domain=domain,
+        operation="create_team",
+        team_did_key=team_did,
+        name=team_name,
     )
     resp = await client.post(
         f"/v1/namespaces/{domain}/teams",

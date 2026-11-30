@@ -200,9 +200,11 @@ if [[ -n "$failed" ]]; then
   exit 1
 fi
 pending=""
+reused=""
 for stage in $REQUESTED; do
   [[ " $CANDIDATE_STAGES " == *" $stage "* ]] || refuse "unknown stage '$stage'"
   if [[ "$(recorded "$stage" | cut -f3)" == passed ]]; then
+    reused="${reused:+$reused }$stage"
     printf 'gate: tree %s already passed %s; original log %s\n' "$TREE" "$stage" "$(recorded "$stage" | cut -f6)"
     if [[ "$stage" == user-paths ]]; then
       # Reusing the proof must not hide its coverage gap in an otherwise green gate.
@@ -288,6 +290,7 @@ if [[ -n "${USER_PATHS_LATEST_METADATA:-}" ]]; then
   [[ "$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$USER_PATHS_LATEST_METADATA")" == "$USER_PATHS_LATEST_SHA256" ]] \
     || refuse "released aw metadata changed after the ledger lookup"
 fi
+mark_gate phase source-preparation begin
 checkout="$work/aweb"
 [[ "$(git -C "$ROOT" rev-parse --verify 'refs/remotes/origin/main^{commit}')" == "$SYNCHRONIZED_MAIN_SHA" ]] \
   || refuse "synchronized origin/main changed or disappeared. Synchronize main and start a new gate invocation."
@@ -313,16 +316,20 @@ git -C "$checkout" diff --quiet && git -C "$checkout" diff --cached --quiet \
   || refuse "cloned checkout contains untracked input"
 
 printf '%s\n' "$SOURCE_SHA" > "$LOG_DIR/source-sha"
+mark_gate phase source-preparation end
 
 python3 "$ROOT/scripts/candidate-host-pressure.py" capture "$LOG_DIR/host-before.json"
 # The published socket belongs to the Docker host, not the bridge runner.
 host_port_status=0
 if [[ " $pending " == *" checks "* ]]; then
+  mark_gate phase host-published-port begin
   AWEB_CANDIDATE_RESOURCE_LABEL="$resource_label" python3 \
     "$checkout/scripts/e2e/test_candidate_gate_docker_boundaries.py" \
     --image unused HostPublishedPortTests -v > "$LOG_DIR/host-published-port.log" 2>&1 \
     || host_port_status=$?
+  mark_gate phase host-published-port end "exit=$host_port_status"
 fi
+mark_gate phase image-preparation begin
 mkdir -p "$buildx_config"
 printf 'builder\t%s\n' "$builder_name" >> "$LOG_DIR/owned-resources.tsv"
 BUILDX_CONFIG="$buildx_config" docker buildx create \
@@ -341,6 +348,7 @@ BUILDX_CONFIG="$buildx_config" docker buildx build --builder "$builder_name" --l
   --label "aweb.candidate-gate=$resource_label" \
   -f "$checkout/candidate-gate/Dockerfile" -t "$IMAGE" "$checkout" \
   2>&1 | tee "$LOG_DIR/docker-build.log"
+mark_gate phase image-preparation end
 
 # Record the run's mutable inputs in the evidence (adoption compares them):
 # the resolved base-image digest and the tracked lock-set hash. Package
@@ -456,8 +464,10 @@ socket_gid="$(docker run --rm \
   -v /var/run/docker.sock:/var/run/docker.sock \
   "$IMAGE" stat -c '%g' /var/run/docker.sock)"
 for lane in $pending; do
+  mark_gate lane-setup "$lane" begin
   start_lane_services "$lane"
   seed_lane_workspace "$lane"
+  mark_gate lane-setup "$lane" end
 done
 
 # Runs one stage in its lane. The exit file is how the wrapper learns it ended,
@@ -466,6 +476,7 @@ run_lane() {
   local lane="$1" name="$runner_name-$1" builder="$builder_name" lane_status=0
   local pg="$owned_network-$1-postgres" redis="$owned_network-$1-redis"
   printf 'runner\t%s\n' "$name" >> "$LOG_DIR/owned-resources.tsv"
+  mark_gate lane "$lane" begin
   docker run --rm --init \
     --name "$name" \
     --label "aweb.candidate-gate=$resource_label" \
@@ -535,6 +546,7 @@ run_lane() {
     -w "$checkout" \
     "$IMAGE" \
     bash scripts/candidate-suite.sh --summary "$LOG_DIR/lanes/$lane.tsv" "$lane" > "$LOG_DIR/lanes/$lane.out" 2>&1 || lane_status=$?
+  mark_gate lane "$lane" end "exit=$lane_status"
   printf '%s\n' "$lane_status" > "$LOG_DIR/lanes/$lane.exit"
 }
 
@@ -552,6 +564,7 @@ finish_lane() {
     return
   fi
   if [[ -n "$stopped_by" ]]; then
+    mark_gate lane "$lane" stopped "after $stopped_by FAILED"
     printf 'candidate: %s STOPPED (after %s FAILED)\n' "$lane" "$stopped_by"
     printf '%s\tSTOPPED\t-\t%ss\tafter %s FAILED\n' "$lane" "$(( SECONDS - lane_started ))" "$stopped_by" >> "$LOG_DIR/summary.tsv"
     printf 'candidate stage-verdict: %s STOPPED\n' "$lane"
@@ -576,6 +589,7 @@ if [[ " $pending " == *" static "* ]]; then
   if ! lane_passed static; then
     status=1
     for lane in $lanes; do
+      mark_gate lane "$lane" not-run 'static FAILED'
       printf 'candidate: %s NOT-RUN (static FAILED)\n' "$lane"
       printf '%s\tNOT-RUN\t-\t0s\tstatic FAILED\n' "$lane" >> "$LOG_DIR/summary.tsv"
     done
@@ -639,8 +653,10 @@ printf 'candidate gate PASSED at %s; logs: %s\n' \
 source "$ROOT/scripts/candidate-record.sh"
 started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 run_log="$LEDGER_LOGS/${KEY:0:12}-run-$run_id.log"
-wait_for_disk
 mkdir -- "$LOG_DIR" || refuse "could not allocate run logs: $LOG_DIR"
+mark_gate phase disk-admission begin
+wait_for_disk
+mark_gate phase disk-admission end
 output_pipe="$LOG_DIR/output.pipe"
 mkfifo "$output_pipe"
 if [[ -n "${AWEB_GATE_RUN_REGISTRY:-}" ]]; then
@@ -648,6 +664,10 @@ if [[ -n "${AWEB_GATE_RUN_REGISTRY:-}" ]]; then
 fi
 trap 'candidate_interrupted 130 INT' INT
 trap 'candidate_interrupted 143 TERM' TERM
+mark_gate phase candidate begin
+for stage in ${reused:-}; do
+  mark_gate lane "$stage" reused "$(recorded "$stage" | cut -f6)"
+done
 (trap '' INT TERM; record_stages_as_they_pass) < "$output_pipe" &
 candidate_writer=$!
 run_candidate > "$output_pipe" 2>&1 &
@@ -657,6 +677,7 @@ wait "$candidate_job"
 status=$?
 candidate_child_status=$status
 trap '' INT TERM
+mark_gate phase candidate end "exit=$status"
 finish_candidate_output
 if [[ "$status" == 0 && "$candidate_writer_status" != 0 ]]; then status=1; fi
 finalize_candidate "$status"

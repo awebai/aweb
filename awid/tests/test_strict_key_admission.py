@@ -356,6 +356,7 @@ async def test_a_team_cannot_be_created_with_a_degenerate_key(
             ns_did,
             domain="team.example",
             operation="create_team",
+            team_did_key=bad_key,
             name="backend",
         ),
     )
@@ -376,6 +377,7 @@ async def test_a_team_cannot_be_created_with_a_degenerate_key(
             ns_did,
             domain="team.example",
             operation="create_team",
+            team_did_key=team_did,
             name="backend",
         ),
     )
