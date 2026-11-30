@@ -304,6 +304,9 @@ class FrozenGateInput(unittest.TestCase):
                 )
                 (repo / "candidate-gate").mkdir(exist_ok=True)
                 (repo / "candidate-gate/Dockerfile").write_text("FROM scratch\n")
+                frozen_aw = repo / "cli/go/cmd/aw"
+                frozen_aw.mkdir(parents=True)
+                (frozen_aw / "main.go").write_text("package main\nfunc main() {}\n")
                 (repo / "naapp/library/test-vectors/blueprints/team").mkdir(
                     parents=True
                 )
@@ -477,7 +480,15 @@ if args[:2] in [['network','create'],['volume','create']]: print('owned');sys.ex
                 self.assertEqual(receipt["declared"], digest)
                 tree = git("rev-parse", "HEAD^{tree}")
                 main = git("rev-parse", "refs/remotes/origin/main")
-                external = f"CLI_VERSION=1.36.54\nA2A_GATEWAY_VERSION=1.27.6\nREVIEWED_PRODUCT_TABLE_CEILINGS=absent\nRELEASED_AW={digest}\n"
+                frozen_aw_entry = git("ls-tree", main, "--", "cli/go/cmd/aw")
+                self.assertTrue(frozen_aw_entry)
+                external = (
+                    "CLI_VERSION=1.36.54\n"
+                    "A2A_GATEWAY_VERSION=1.27.6\n"
+                    f"FROZEN_AW_TREE={frozen_aw_entry}\n"
+                    "REVIEWED_PRODUCT_TABLE_CEILINGS=absent\n"
+                    f"RELEASED_AW={digest}\n"
+                )
                 self.assertEqual(
                     ledger[0].split("\t")[0],
                     tree + "-" + hashlib.sha256(external.encode()).hexdigest(),
