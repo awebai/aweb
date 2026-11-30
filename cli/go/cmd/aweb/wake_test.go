@@ -467,7 +467,7 @@ func (w *wakeWorld) seedRegistration(identityHome string) {
 
 func TestWakePauseResumeAndDeregisterARegisteredHome(t *testing.T) {
 	w := newWakeWorld(t)
-	w.seedRegistration(w.standingHome("seat"))
+	w.seedRegistration(w.verifiedHome("seat"))
 	for _, verb := range []string{"pause", "resume", "deregister"} {
 		if r := w.run("", "wake", verb, "--home", w.instance); r.exit != 0 || r.stdout != "" {
 			t.Fatalf("%s: exit %d stdout %q stderr %q", verb, r.exit, r.stdout, r.stderr)
@@ -540,7 +540,7 @@ func TestWakeFencesAShortenedSocketBeforeTheStoreIsOpened(t *testing.T) {
 // file with the same content is the control and pauses.
 func TestWakeRefusesAStateFileSharedWithAnotherStore(t *testing.T) {
 	w := newWakeWorld(t)
-	w.seedRegistration(w.standingHome("seat"))
+	w.seedRegistration(w.verifiedHome("seat"))
 	if r := w.run("", "wake", "pause", "--home", w.instance); r.exit != 0 {
 		t.Fatalf("control pause: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
 	}

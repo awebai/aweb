@@ -127,9 +127,10 @@ func judgedHomes(status wake.Status, rejected map[string]string, home string) []
 	return append(homes, extra...)
 }
 
-// rejectedRegistration resolves a stored registration's identity homes
-// again. It returns the diagnosis for the first one that is not standing, or
-// "" when every one is.
+// rejectedRegistration checks a stored registration again on load: each
+// identity home must still resolve as standing, and each binding's claims
+// must still be backed by the home's facts. It returns the diagnosis of the
+// first failure, or "" when the registration is accepted.
 func rejectedRegistration(registration wake.Registration) string {
 	fields := [][2]string{{"identity_home", registration.IdentityHome}, {"primary_identity_home", registration.PrimaryIdentityHome}}
 	for index, binding := range registration.ReceiveIdentities {
@@ -140,15 +141,28 @@ func rejectedRegistration(registration wake.Registration) string {
 			continue
 		}
 		if err := resolveStandingIdentityHome(field[0], field[1]); err != nil {
-			var typed *refusal
-			message := err.Error()
-			if errors.As(err, &typed) {
-				message = typed.message
-			}
-			return codeIdentityHomeNotStanding + ": " + message
+			return codeIdentityHomeNotStanding + ": " + refusalMessage(err)
+		}
+	}
+	// Every home still resolves: each binding's claims are checked again
+	// against the home's facts, as at registration.
+	if err := verifyIdentityRecords(registration); err != nil {
+		return codeWakeBindingUnverified + ": " + refusalMessage(err)
+	}
+	for index, binding := range registration.ReceiveIdentities {
+		if binding.TeamID != "" {
+			return fmt.Sprintf("%s: receive_identities[%d].team_id %s is not backed by a verified membership of its identity home", codeWakeBindingUnverified, index, binding.TeamID)
 		}
 	}
 	return ""
+}
+
+func refusalMessage(err error) string {
+	var typed *refusal
+	if errors.As(err, &typed) {
+		return typed.message
+	}
+	return err.Error()
 }
 
 // withoutRejected removes what a rejected registration would contribute to
@@ -238,32 +252,45 @@ func guardedDeregister(stateDir, home, expectedSource string) (*wake.ManagedStop
 	return receipt, nil
 }
 
-// formatWakeStatus is the plain form of wake status: the broker, its
-// streams, unreadable registrations, the instances and one line per verdict.
-func formatWakeStatus(w io.Writer, status wake.Status, verdicts []wake.ReadinessVerdict) error {
+// formatWakeStatus is the plain form of wake status, copied from aw's
+// without the presence lines, which the standing client refuses.
+func formatWakeStatus(v any) string {
+	status, ok := v.(wake.Status)
+	if !ok {
+		return ""
+	}
 	var b strings.Builder
 	daemon := "not running"
 	if status.DaemonRunning {
-		version := "version unreported: compatibility unproven"
+		daemonVersion := "version unreported: compatibility unproven; restart the wake service on a supported release"
 		if status.DaemonVersion != "" {
-			version = status.DaemonVersion
+			daemonVersion = status.DaemonVersion
 			if status.DaemonCommit != "" {
-				version += " @ " + status.DaemonCommit
+				daemonVersion += " @ " + status.DaemonCommit
 			}
 		}
-		daemon = fmt.Sprintf("running (pid %d, %s)", status.DaemonPID, version)
+		daemon = fmt.Sprintf("running (pid %d, %s)", status.DaemonPID, daemonVersion)
 	}
 	fmt.Fprintf(&b, "wake broker: %s\n", daemon)
-	fmt.Fprintf(&b, "  state dir:   %s\n", dashIfEmpty(status.StateDir))
+	fmt.Fprintf(&b, "  state dir:   %s\n", status.StateDir)
 	fmt.Fprintf(&b, "  max streams: %d\n", status.MaxStreams)
+
 	if len(status.Streams) == 0 {
 		b.WriteString("\nStreams: none\n")
 	} else {
 		b.WriteString("\nStreams:\n")
 		for _, stream := range status.Streams {
 			line := fmt.Sprintf("  %s  %s", stream.Phase, stream.IdentityHome)
-			if !stream.Admitted {
+			switch {
+			case stream.Phase == string(wake.StreamRefused):
+				line += "  [refused by the server: " + dashIfEmpty(stream.Cause) + "; next try " + stampOrDash(stream.NextAttemptAt) + "]"
+			case !stream.Admitted:
 				line += "  [over the stream bound; registration kept]"
+			case stream.Phase == string(wake.StreamRetrying) && !stream.NextAttemptAt.IsZero():
+				line += "  [next try " + stampOrDash(stream.NextAttemptAt) + "]"
+			}
+			if stream.UnreadCount > 0 {
+				line += fmt.Sprintf("  unread=%d", stream.UnreadCount)
 			}
 			if strings.TrimSpace(stream.LastError) != "" {
 				line += "  error=" + stream.LastError
@@ -271,35 +298,73 @@ func formatWakeStatus(w io.Writer, status wake.Status, verdicts []wake.Readiness
 			b.WriteString(line + "\n")
 		}
 	}
+
 	if len(status.RegistrationFaults) > 0 {
 		b.WriteString("\nUnreadable registrations (skipped):\n")
 		for _, fault := range status.RegistrationFaults {
 			fmt.Fprintf(&b, "  %s  error=%s\n", fault.Path, fault.Error)
 		}
 	}
+
 	if len(status.Instances) == 0 {
 		b.WriteString("\nInstances: none registered\n")
-	} else {
-		b.WriteString("\nInstances:\n")
-		for _, inst := range status.Instances {
-			fmt.Fprintf(&b, "  %s\n", inst.Home)
-			fmt.Fprintf(&b, "    phase=%s paused=%t identity_home=%s runtime_delivery=%s\n", inst.Phase, inst.Paused, dashIfEmpty(inst.IdentityHome), dashIfEmpty(inst.RuntimeDelivery))
-			for _, recv := range inst.ReceiveIdentities {
-				fmt.Fprintf(&b, "    receive identity_home=%s controls=%t stream_admitted=%t stream_phase=%s\n", recv.IdentityHome, recv.Controls, recv.StreamAdmitted, dashIfEmpty(recv.StreamPhase))
+		return b.String()
+	}
+	b.WriteString("\nInstances:\n")
+	for _, inst := range status.Instances {
+		fmt.Fprintf(&b, "  %s\n", inst.Home)
+		fmt.Fprintf(&b, "    phase=%s evicted=%d paused=%t\n", inst.Phase, inst.Evicted, inst.Paused)
+		fmt.Fprintf(&b, "    identity_home=%s backend=%s runtime_delivery=%s primary_identity_home=%s\n",
+			dashIfEmpty(inst.IdentityHome), dashIfEmpty(inst.Backend), dashIfEmpty(inst.RuntimeDelivery), dashIfEmpty(inst.PrimaryIdentityHome))
+		for _, recv := range inst.ReceiveIdentities {
+			line := fmt.Sprintf("    receive identity_home=%s owner=%s controls=%t stream_admitted=%t",
+				recv.IdentityHome, dashIfEmpty(recv.DeliveryOwner), recv.Controls, recv.StreamAdmitted)
+			if strings.TrimSpace(recv.StreamPhase) != "" {
+				line += " stream_phase=" + recv.StreamPhase
 			}
-			if strings.TrimSpace(inst.LastError) != "" {
-				fmt.Fprintf(&b, "    last_error=%s\n", inst.LastError)
+			if strings.TrimSpace(recv.StreamCause) != "" {
+				line += " stream_cause=" + recv.StreamCause
+			}
+			if !recv.StreamNextAttemptAt.IsZero() {
+				line += " stream_next_try=" + stampOrDash(recv.StreamNextAttemptAt)
+			}
+			if strings.TrimSpace(recv.StreamError) != "" {
+				line += " stream_error=" + recv.StreamError
+			}
+			if strings.TrimSpace(recv.TeamID) != "" {
+				line += " team=" + recv.TeamID
+			}
+			if strings.TrimSpace(recv.Label) != "" {
+				line += " label=" + recv.Label
+			}
+			if len(recv.EventClasses) > 0 {
+				line += " events=" + strings.Join(recv.EventClasses, ",")
+			}
+			b.WriteString(line + "\n")
+		}
+		fmt.Fprintf(&b, "    last_state=%s last_inspect=%s\n",
+			dashIfEmpty(inst.LastState), stampOrDash(inst.LastInspectAt))
+		if strings.TrimSpace(inst.ConflictHome) != "" {
+			fmt.Fprintf(&b, "    conflict=%s\n", inst.ConflictHome)
+		}
+		if inst.UnreadCount > 0 {
+			fmt.Fprintf(&b, "    unread=%d\n", inst.UnreadCount)
+		}
+		if strings.TrimSpace(inst.ChannelCore.NodePath) != "" || strings.TrimSpace(inst.ChannelCore.LastError) != "" || inst.ChannelCore.RestartCount > 0 {
+			fmt.Fprintf(&b, "    channel_core node=%s bundle=%s last_success=%s\n",
+				dashIfEmpty(inst.ChannelCore.NodePath), dashIfEmpty(inst.ChannelCore.BundlePath), stampOrDash(inst.ChannelCore.LastSuccessAt))
+			if inst.ChannelCore.RestartCount > 0 || strings.TrimSpace(inst.ChannelCore.LastExit) != "" {
+				fmt.Fprintf(&b, "    channel_core_restarts=%d next_retry=%s last_exit=%s\n", inst.ChannelCore.RestartCount, stampOrDash(inst.ChannelCore.NextRetryAt), dashIfEmpty(inst.ChannelCore.LastExit))
+			}
+			if strings.TrimSpace(inst.ChannelCore.LastError) != "" {
+				fmt.Fprintf(&b, "    channel_core_error=%s\n", inst.ChannelCore.LastError)
 			}
 		}
-	}
-	for _, verdict := range verdicts {
-		fmt.Fprintf(&b, "\n%s: %s — %s\n", verdict.Home, verdict.Code, verdict.Reason)
-		if verdict.Detail != "" {
-			fmt.Fprintf(&b, "  %s\n", verdict.Detail)
+		if strings.TrimSpace(inst.LastError) != "" {
+			fmt.Fprintf(&b, "    last_error=%s\n", inst.LastError)
 		}
 	}
-	_, err := io.WriteString(w, b.String())
-	return err
+	return b.String()
 }
 
 func dashIfEmpty(s string) string {
@@ -307,4 +372,26 @@ func dashIfEmpty(s string) string {
 		return "-"
 	}
 	return s
+}
+
+func stampOrDash(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+// writeWakeStatus prints the plain status and one line per verdict, with the
+// verdict's detail so the plain form shows the same cause as the JSON.
+func writeWakeStatus(w io.Writer, status wake.Status, verdicts []wake.ReadinessVerdict) error {
+	var result strings.Builder
+	result.WriteString(formatWakeStatus(status))
+	for _, verdict := range verdicts {
+		fmt.Fprintf(&result, "\n%s: %s — %s\n", verdict.Home, verdict.Code, verdict.Reason)
+		if verdict.Detail != "" {
+			fmt.Fprintf(&result, "  %s\n", verdict.Detail)
+		}
+	}
+	_, err := io.WriteString(w, result.String())
+	return err
 }

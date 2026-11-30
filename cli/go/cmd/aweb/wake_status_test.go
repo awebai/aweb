@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/internal/standinghome"
 	"github.com/awebai/aw/internal/standingwake"
 	"github.com/awebai/aw/internal/wake"
 )
@@ -96,9 +97,9 @@ func TestWakeStatusRefusesAnInvalidMinimumVersion(t *testing.T) {
 func TestWakeStatusReportsAStoredRegistrationThatStoppedResolving(t *testing.T) {
 	w := newWakeWorld(t)
 	broken := filepath.Join(filepath.Dir(w.home), "broken-instance")
-	brokenSeat := w.standingHome("broken-seat")
+	brokenSeat := w.verifiedHome("broken-seat")
 	w.seedRegistrationFor(broken, brokenSeat)
-	w.seedRegistrationFor(w.instance, w.standingHome("seat"))
+	w.seedRegistrationFor(w.instance, w.verifiedHome("seat"))
 	// aw credentials appear in the first seat: it is mixed, never standing.
 	if err := os.WriteFile(filepath.Join(brokenSeat, "identity.yaml"), []byte("did: did:key:z6Mk\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -126,6 +127,58 @@ func TestWakeStatusReportsAStoredRegistrationThatStoppedResolving(t *testing.T) 
 	plain := w.run("", "wake", "status")
 	if plain.exit != 0 || !strings.Contains(plain.stdout, broken+": registration_mismatch") || !strings.Contains(plain.stdout, "identity_home_not_standing") {
 		t.Fatalf("plain status does not show the cause: exit %d stdout %q", plain.exit, plain.stdout)
+	}
+}
+
+// A stored binding whose claim no longer holds on load is reported, not
+// streamed: its identity record is gone, or it claims a team no verified
+// membership backs. Both are registration_mismatch with wake_binding_unverified
+// in detail.
+func TestWakeStatusReportsAStoredBindingThatIsNoLongerVerified(t *testing.T) {
+	for name, spoil := range map[string]func(t *testing.T, w *wakeWorld, home, seat string){
+		"identity record removed": func(t *testing.T, w *wakeWorld, home, seat string) {
+			w.seedRegistrationFor(home, seat)
+			if err := os.Remove(filepath.Join(seat, standinghome.IdentityFile)); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"team claim stored": func(t *testing.T, w *wakeWorld, home, seat string) {
+			if err := os.MkdirAll(home, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := standingwake.Initialize(w.defaultStore()); err != nil {
+				t.Fatal(err)
+			}
+			store, err := wake.NewStore(w.defaultStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			reg := wake.Registration{Home: home, IdentityHome: seat, RuntimeDelivery: "external-session", Delivery: "session", RegisteredAt: time.Now().UTC(),
+				ReceiveIdentities: []wake.ReceiveIdentity{{IdentityHome: seat, TeamID: "aweb:awebai.org", Controls: true}}}
+			if err := wake.RegisterInStore(store, reg); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWakeWorld(t)
+			spoiled := filepath.Join(filepath.Dir(w.home), "spoiled-instance")
+			spoil(t, w, spoiled, w.verifiedHome("spoiled-seat"))
+			w.seedRegistrationFor(w.instance, w.verifiedHome("seat"))
+			var all statusAnswer
+			decodeOK(t, w.run("", "wake", "status", "--json"), &all)
+			verdicts := map[string]verdictAnswer{}
+			for _, v := range all.Readiness {
+				verdicts[v.Home] = v
+			}
+			got := verdicts[spoiled]
+			if got.Ready || got.Code != "registration_mismatch" || !strings.HasPrefix(got.Detail, "wake_binding_unverified: ") {
+				t.Fatalf("spoiled binding verdict %+v", got)
+			}
+			if neighbour := verdicts[w.instance]; neighbour.Code != "daemon_not_running" {
+				t.Fatalf("the neighbour was judged by the spoiled binding: %+v", neighbour)
+			}
+		})
 	}
 }
 
@@ -167,7 +220,7 @@ func TestWakeGuardedDeregisterNeedsBothGuards(t *testing.T) {
 
 func TestWakeGuardedDeregisterRefusesAnotherHome(t *testing.T) {
 	w := newWakeWorld(t)
-	w.seedRegistration(w.standingHome("seat"))
+	w.seedRegistration(w.verifiedHome("seat"))
 	other := filepath.Join(filepath.Dir(w.home), "other-instance")
 	if err := os.MkdirAll(other, 0o700); err != nil {
 		t.Fatal(err)
@@ -188,7 +241,7 @@ func TestWakeGuardedDeregisterOnAMissingStoreHasNoManagedWorker(t *testing.T) {
 // ordinary deregister never runs in its place.
 func TestWakeGuardedDeregisterWithoutABrokerIsUnknownAndKeepsTheRegistration(t *testing.T) {
 	w := newWakeWorld(t)
-	w.seedRegistration(w.standingHome("seat"))
+	w.seedRegistration(w.verifiedHome("seat"))
 	expected := w.expectedReceiver(w.instance)
 	wantRefused(t, w.run("", "wake", "deregister", "--home", w.instance, "--require-managed-stop", "--expect-registration", expected, "--json"), "E_WAKE_STOP_UNKNOWN")
 	w.wantRegistrationKept()
@@ -201,7 +254,7 @@ func TestWakeGuardedDeregisterTreatsALostOrMalformedAnswerAsUnknown(t *testing.T
 	for name, answer := range map[string]string{"lost": "", "malformed": "not json\n"} {
 		t.Run(name, func(t *testing.T) {
 			w := newWakeWorld(t)
-			w.seedRegistration(w.standingHome("seat"))
+			w.seedRegistration(w.verifiedHome("seat"))
 			listener, err := net.Listen("unix", wakeSocketPath(w.defaultStore()))
 			if err != nil {
 				t.Fatal(err)

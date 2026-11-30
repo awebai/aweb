@@ -503,7 +503,7 @@ func newWakeCommand() *cobra.Command {
 				return err
 			}
 			if jsonOutput, _ := c.Flags().GetBool("json"); !jsonOutput {
-				return formatWakeStatus(c.OutOrStdout(), current, verdicts)
+				return writeWakeStatus(c.OutOrStdout(), current, verdicts)
 			}
 			controlError := ""
 			if controlErr != nil {
