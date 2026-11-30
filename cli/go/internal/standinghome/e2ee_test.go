@@ -372,3 +372,55 @@ func TestRecordEncryptionKeyPublishedOnlyForTheSavedAssertion(t *testing.T) {
 		t.Fatal("recorded the publication of a key rotated since")
 	}
 }
+
+// Renewal is aw's: nothing is due outside the window; inside it the active
+// key's assertion is re-signed for a new window, keeping the key and every
+// other signed field, with the attempt recorded first; a second attempt waits
+// out the backoff unless forced; and the renewal is saved only over the
+// assertion it renews.
+func TestRenewalReSignsOnlyAnExpiringAssertion(t *testing.T) {
+	root, signing, bound := makeSigningHome(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	fresh := addKey(t, root, signing, bound, now)
+	if renewal, err := PrepareRenewal(root, signing, bound.DIDKey, bound.DIDAW, true, now); err != nil || renewal != nil {
+		t.Fatalf("a fresh assertion was renewed: %+v %v", renewal, err)
+	}
+
+	root, signing, bound = makeSigningHome(t)
+	old := addKey(t, root, signing, bound, now.Add(-80*24*time.Hour))
+	renewal, err := PrepareRenewal(root, signing, bound.DIDKey, bound.DIDAW, false, now)
+	if err != nil || renewal == nil {
+		t.Fatalf("an assertion expiring in ten days was not renewed: %v", err)
+	}
+	r := renewal.Assertion
+	if r.EncryptionKeyID != old.EncryptionKeyID || r.EncryptionPublicKey != old.EncryptionPublicKey || renewal.Renews != old.Signature {
+		t.Fatalf("the renewal changed the key: %+v", r)
+	}
+	if err := awid.VerifyEncryptionKeyAssertion(r, bound.DIDKey, bound.DIDAW, now); err != nil {
+		t.Fatalf("the renewal does not verify: %v", err)
+	}
+	if expiry, _ := time.Parse(time.RFC3339, r.ExpiresAt); expiry.Before(now.Add(89 * 24 * time.Hour)) {
+		t.Fatalf("the renewal expires at %s", r.ExpiresAt)
+	}
+	if again, err := PrepareRenewal(root, signing, bound.DIDKey, bound.DIDAW, false, now); err != nil || again != nil {
+		t.Fatalf("a renewal inside the backoff was attempted again: %+v %v", again, err)
+	}
+	if forced, err := PrepareRenewal(root, signing, bound.DIDKey, bound.DIDAW, true, now); err != nil || forced == nil {
+		t.Fatalf("a forced renewal inside the backoff was not made: %v", err)
+	}
+
+	if err := SaveRenewal(root, &Renewal{Assertion: r, Renews: fresh.Signature}, now); err == nil {
+		t.Fatal("saved a renewal over an assertion it does not renew")
+	}
+	if err := SaveRenewal(root, renewal, now); err != nil {
+		t.Fatal(err)
+	}
+	active, err := LoadActiveEncryptionKey(root)
+	if err != nil || active.Assertion.Signature != r.Signature {
+		t.Fatalf("the saved assertion is not the renewal: %v", err)
+	}
+	state, err := awconfig.LoadEncryptionKeyStateFrom(filepath.Join(root, KeyringFile))
+	if err != nil || state.ActiveRecord().LastRenewalAttempt != "" || state.ActiveRecord().ExpiresAt != r.ExpiresAt || state.ActiveRecord().PublishedAt == "" {
+		t.Fatalf("the record after the renewal: %+v %v", state.ActiveRecord(), err)
+	}
+}

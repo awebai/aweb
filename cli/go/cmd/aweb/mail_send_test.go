@@ -528,3 +528,50 @@ func TestEncryptedMailRebindsAKeyForAnotherBinding(t *testing.T) {
 		t.Fatalf("the roster publishes %q, not the re-signed key %q", published, kept)
 	}
 }
+
+// A messaging command renews an assertion that expires within the renewal
+// window, as aw does before a command: after an ordinary mail show, the
+// home's assertion and the one the roster publishes run for a new window, for
+// the same key.
+func TestMessagingRenewsAnExpiringKey(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, aliceKey, aliceClient := member(t, ctx, w, "alice")
+	_, _, bob := member(t, ctx, w, "bob")
+	publishKey(t, ctx, alice, aliceKey, aliceClient, func() time.Time { return time.Now().Add(-80 * 24 * time.Hour) })
+	key := activeKeyID(t, alice)
+	source, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "s", Body: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	show := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", alice.Root, "--team", w.teamID, "mail", "show", "--message-id", source.MessageID, "--json")
+	if show.exit != 0 || strings.Contains(string(show.stderr), "renewal failed") {
+		t.Fatalf("mail show: exit %d; stderr=%s", show.exit, show.stderr)
+	}
+	renewedBy := time.Now().Add(80 * 24 * time.Hour)
+	active, err := standinghome.LoadActiveEncryptionKey(alice.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expiry, _ := time.Parse(time.RFC3339, active.Assertion.ExpiresAt); active.Assertion.EncryptionKeyID != key || expiry.Before(renewedBy) {
+		t.Fatalf("the home's assertion was not renewed: %s expires %s", active.Assertion.EncryptionKeyID, active.Assertion.ExpiresAt)
+	}
+	agents, err := bob.ListAgents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range agents.Agents {
+		if agent.DIDKey != didOf(aliceKey) {
+			continue
+		}
+		if agent.EncryptionKey == nil || agent.EncryptionKey.Signature != active.Assertion.Signature {
+			t.Fatalf("the roster publishes %+v, not the renewed assertion", agent.EncryptionKey)
+		}
+		return
+	}
+	t.Fatal("alice is not on the roster")
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"path/filepath"
 	"strings"
@@ -29,11 +30,16 @@ import (
 // assertion is still the active one. Publication goes only to the home's
 // pinned registry and its checked service.
 func (c *messaging) prepareToEncrypt(ctx context.Context) error {
+	// aw renews an expiring assertion first; a binding mismatch is left for
+	// prepareSendKey to re-sign.
+	if err := c.renewEncryptionKey(ctx, true); err != nil && !shouldRefreshEncryptionKeyForIdentityBinding(err) {
+		return err
+	}
 	assertion, err := c.prepareSendKey(ctx)
 	if err != nil {
 		return err
 	}
-	published, registryCurrent, err := c.publishEncryptionKey(ctx, assertion)
+	published, registryCurrent, err := c.publishEncryptionKey(ctx, assertion, true)
 	if err != nil {
 		return err
 	}
@@ -95,12 +101,12 @@ func (c *messaging) prepareSendKey(ctx context.Context) (*awid.EncryptionKeyAsse
 	return assertion, err
 }
 
-// publishEncryptionKey is aw's publishIdentityEncryptionKey in its
-// publish-if-needed mode (cli/go/cmd/aw/id_encryption_key.go): an identity
-// with a stable ID publishes at its registry, here the home's pinned
-// registry, unless the registry already has this exact key current; and the
-// key is always published to the home's service.
-func (c *messaging) publishEncryptionKey(ctx context.Context, assertion *awid.EncryptionKeyAssertion) ([]string, bool, error) {
+// publishEncryptionKey is aw's publishIdentityEncryptionKey
+// (cli/go/cmd/aw/id_encryption_key.go): an identity with a stable ID
+// publishes at its registry, here the home's pinned registry, unless, when
+// ifNeeded, the registry already has this exact key current; and the key is
+// always published to the home's service.
+func (c *messaging) publishEncryptionKey(ctx context.Context, assertion *awid.EncryptionKeyAssertion, ifNeeded bool) ([]string, bool, error) {
 	var published []string
 	registryCurrent := false
 	if stableID := strings.TrimSpace(c.StableID()); stableID != "" {
@@ -108,7 +114,7 @@ func (c *messaging) publishEncryptionKey(ctx context.Context, assertion *awid.En
 		if err := registry.Resolver.TrustRegistryOrigin(c.Service.Registry); err != nil {
 			return nil, false, err
 		}
-		if c.registryHasCurrentEncryptionKey(ctx, registry, stableID, assertion.EncryptionKeyID) {
+		if ifNeeded && c.registryHasCurrentEncryptionKey(ctx, registry, stableID, assertion.EncryptionKeyID) {
 			registryCurrent = true
 		} else if err := registry.PublishEncryptionKey(ctx, c.Service.Registry, stableID, assertion); err != nil {
 			return nil, false, fmt.Errorf("publish encryption key to awid: %w", err)
@@ -120,6 +126,61 @@ func (c *messaging) publishEncryptionKey(ctx context.Context, assertion *awid.En
 		return nil, false, fmt.Errorf("publish encryption key to aweb service: %w", err)
 	}
 	return append(published, "aweb-service"), registryCurrent, nil
+}
+
+// renewEncryptionKey is aw's renewIdentityEncryptionAssertionWithBackoff
+// (cli/go/cmd/aw/encryption_renewal.go:26-125): an active assertion expiring
+// within the renewal window is re-signed for a new window, published, and
+// then saved. Unless force, a renewal attempted within the backoff is not
+// retried, and a home another writer holds is left for the next command. As
+// in prepareToEncrypt, the home lock is not held across the publication.
+func (c *messaging) renewEncryptionKey(ctx context.Context, force bool) error {
+	var renewal *standinghome.Renewal
+	err := withHomeLock(c.Home, func() error {
+		var err error
+		renewal, err = standinghome.PrepareRenewal(c.Home.Root, c.SigningKey(), c.DID(), c.StableID(), force, time.Now())
+		return err
+	})
+	if errors.Is(err, awconfig.ErrLockUnavailable) || (err == nil && renewal == nil) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	published, _, err := c.publishEncryptionKey(ctx, renewal.Assertion, false)
+	if err != nil {
+		return err
+	}
+	if len(published) == 0 {
+		return errors.New("no public discovery target available")
+	}
+	if err := withHomeLock(c.Home, func() error {
+		return standinghome.SaveRenewal(c.Home.Root, renewal, time.Now())
+	}); err != nil {
+		return err
+	}
+	if c.Keys == nil {
+		return nil
+	}
+	key, err := standinghome.LoadActiveEncryptionKey(c.Home.Root)
+	if err != nil {
+		return err
+	}
+	configureE2EEForRead(c.Client, c.Home, &key)
+	c.Keys = &key
+	return nil
+}
+
+// maybeRenewEncryptionKey is aw's best-effort renewal before a command that
+// uses the network (cli/go/cmd/aw/encryption_renewal.go:127-139,
+// root_preparation.go:132): it takes at most five seconds, and a failure is a
+// warning, never the command's failure.
+func (c *messaging) maybeRenewEncryptionKey(ctx context.Context, warnings io.Writer) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := c.renewEncryptionKey(ctx, false); err != nil {
+		fmt.Fprintf(warnings, "Warning: E2E encryption-key assertion renewal failed: %v; automatic renewal will retry in one hour.\n", err)
+	}
 }
 
 // registryHasCurrentEncryptionKey is aw's (cli/go/cmd/aw/id_encryption_key.go:

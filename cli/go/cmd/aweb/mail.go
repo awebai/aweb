@@ -111,7 +111,9 @@ func newMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse) (me
 		return messaging{}, err
 	}
 	configureE2EEForRead(c, home, keys)
-	return messaging{Client: c, Keys: keys, Service: service, Home: home}, nil
+	m := messaging{Client: c, Keys: keys, Service: service, Home: home}
+	m.maybeRenewEncryptionKey(ctx, cmd.ErrOrStderr())
+	return m, nil
 }
 
 // messaging is a team client with the home's keys set, the keys, nil when the
