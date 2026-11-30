@@ -114,7 +114,7 @@ func executeWorkspaceConnect(ctx context.Context, home standinghome.Home, servic
 	if _, err := registrysel.CheckPin(ctx, resolver, selection.domain, selection.registry); err != nil {
 		return connectOutput{}, err
 	}
-	if err := verifyTeamServer(ctx, home, resolver, selection.registry, selection.domain, selection.team, selection.teamID, base); err != nil {
+	if _, err := verifyTeamServer(ctx, home, resolver, selection.registry, selection.domain, selection.team, selection.teamID, base); err != nil {
 		return connectOutput{}, err
 	}
 
@@ -337,23 +337,24 @@ func checkBinding(workspacePath, base string) error {
 
 // verifyTeamServer reads the team's server record from the pinned registry
 // and verifies it under the team's current key, as aw's show-server does; the
-// verified server_url must be base exactly, mount included.
-func verifyTeamServer(ctx context.Context, home standinghome.Home, resolver awid.TXTResolver, pin, domain, team, teamID, base string) error {
+// verified server_url must be base exactly, mount included. It returns the
+// team key the record verified under.
+func verifyTeamServer(ctx context.Context, home standinghome.Home, resolver awid.TXTResolver, pin, domain, team, teamID, base string) (string, error) {
 	client := awid.NewAWIDRegistryClient(nil, resolver)
 	if err := client.Resolver.TrustRegistryOrigin(pin); err != nil {
-		return err
+		return "", err
 	}
 	stored, err := client.GetTeamServerRecord(ctx, pin, domain, team)
 	if err != nil {
 		var missing *awid.RegistryError
 		if errors.As(err, &missing) && missing.StatusCode == http.StatusNotFound {
-			return fmt.Errorf("no team server record is published for %s, so no service is verified for it", teamID)
+			return "", fmt.Errorf("no team server record is published for %s, so no service is verified for it", teamID)
 		}
-		return fmt.Errorf("read team server for %s: %w", teamID, err)
+		return "", fmt.Errorf("read team server for %s: %w", teamID, err)
 	}
 	signers, err := teamReadSigners(home.Root, domain, team)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var current *awid.RegistryTeam
 	if err := readSignedTeamState(signers, func(key ed25519.PrivateKey) error {
@@ -362,18 +363,18 @@ func verifyTeamServer(ctx context.Context, home standinghome.Home, resolver awid
 		return readErr
 	}); err != nil {
 		if friendly := friendlyTeamReadError(err, teamID, len(signers) > 0); friendly != err {
-			return friendly
+			return "", friendly
 		}
-		return fmt.Errorf("load AWID team %s: %w", teamID, err)
+		return "", fmt.Errorf("load AWID team %s: %w", teamID, err)
 	}
 	verified, err := awid.VerifyTeamServerRecord(stored.Record, stored.Signature, teamID, strings.TrimSpace(current.TeamDIDKey), time.Now())
 	if err != nil {
-		return fmt.Errorf("team server record for %s does not verify: %w", teamID, err)
+		return "", fmt.Errorf("team server record for %s does not verify: %w", teamID, err)
 	}
 	if verified.ServerURL != base {
-		return fmt.Errorf("--service is not the server that %s's verified team server record names", teamID)
+		return "", fmt.Errorf("--service is not the server that %s's verified team server record names", teamID)
 	}
-	return nil
+	return strings.TrimSpace(current.TeamDIDKey), nil
 }
 
 // postConnect is aw's (init_connect.go:288-322): the request is signed with

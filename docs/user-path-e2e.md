@@ -41,6 +41,14 @@ It returns its evidence, or raises.
 - `aweb/workspace/connect-and-status` prepares a member, connects its standing
   home with `aweb workspace connect`, checks `aweb workspace status`, and reads
   the workspace back from the server's database.
+- `aweb/id-grant/mint` connects a member and mints a grant with
+  `aweb id grant mint`. It reads the seat back independently (its three files,
+  grant.yaml's verified service and team key, the session key's did:key) and
+  the grant's row from the server's database, held for that session key.
+- `aweb/id-grant/list-show-revoke` connects a member, mints a grant, and checks
+  `aweb id grant list`, `show` and `revoke --expect-subject` against the
+  server's stored grant: the confirmed release, the recorded revocation, and a
+  repeated revoke answering the original revocation.
 
 A member's standing home comes from `user-paths-seat` (`cli/go/cmd/user-paths-seat`),
 until aweb can make it itself. The tool registers a namespace, publishing its
