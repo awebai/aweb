@@ -113,6 +113,7 @@ class TestConnect:
             role="developer",
             human_name="",
             agent_type="agent",
+            member_chain=verified_member_chain(cert_info),
         )
 
         result1 = await connect_agent(**kwargs)
@@ -268,6 +269,7 @@ async def test_planned_connect_uses_exact_ids_and_rejects_changed_replay_atomica
         role="",
         human_name="",
         agent_type="agent",
+        member_chain=verified_member_chain({"did_key": member_key}),
     )
     result = await connect_agent(**arguments, planned_ids=planned)
     assert result["agent_id"] == str(planned.agent_id)

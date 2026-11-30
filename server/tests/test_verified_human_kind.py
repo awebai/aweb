@@ -15,6 +15,7 @@ from aweb.api import _build_awid_registry_client
 from test_dashboard_privacy import privacy_app, TEAM
 from test_coordination_state_http import coordination_mcp, call_mcp
 from test_cli_never_grants import registry_listener
+from messaging_actor_support import verified_member_chain
 from test_id_chain_request_auth import (
     ALICE,
     ROOT,
@@ -364,6 +365,7 @@ async def test_connect_rejects_kind_observation_for_another_subject(aweb_cloud_d
         role="",
         human_name="",
         agent_type="human",
+        member_chain=verified_member_chain({"did_key": key}),
     )
     for evidence in [
         observed,
