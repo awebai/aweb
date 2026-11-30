@@ -669,6 +669,7 @@ existing `awconfig` and `awid` record types are reused where they fit.
 | `credential-update.lock` | `aw`'s credential update lock | the same |
 | `credential-reader.lock` | `aw`'s credential reader lease | the same |
 | `retirements/` | `aw`'s retirement receipts, one per retired workspace, `<workspace UUID>.json`, each beside its `.json.lock`, in `aw`'s format: the team, certificate, member key, registry pin, whether revoked, and the delete's result | `workspace delete --retire-member`, as `aw` writes them, under each receipt's own lock and not the home's |
+| `team-invites/` | `awconfig.TeamInvite` in `aw`'s JSON format, `<invite ID>.json` beside `<invite ID>.lock`; the private bearer, routing, lifetime, actual issuer's ID-child exchange link and retained issuance state. `aw` stores these in user state; standing admission keeps them in the selected issuer home | team invite mint, inspection and acceptance; local changes take the invite lock and the home marker lock, releasing both before remote work and rechecking the retained attempt afterward (coordinator `a660b6df`) |
 | `encryption.yaml` | `aw`'s X25519 keyring state, `awconfig.EncryptionKeyState`: the active key and the archived ones | create, then key rotation, as `aw` writes them |
 | `encryption-keys/` | `aw`'s private X25519 key and signed assertion per key ID. They are read only through the link-safe record reader, and a linked directory is refused (install 625e7bb4) | the same writer |
 
