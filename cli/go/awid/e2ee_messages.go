@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -169,8 +170,18 @@ func (c *Client) DecryptE2EEEnvelope(envelope *E2EEMessageEnvelope) (*E2EEInnerP
 }
 
 func (c *Client) DecryptE2EEEnvelopeWithContext(ctx context.Context, envelope *E2EEMessageEnvelope) (*E2EEInnerPayload, error) {
+	return c.decryptE2EEEnvelope(ctx, envelope, nil)
+}
+
+// decryptE2EEEnvelope opens envelope through this client's custody host or
+// its own keys. signed, when given, is the caller's verified copy, and is
+// what is opened.
+func (c *Client) decryptE2EEEnvelope(ctx context.Context, envelope *E2EEMessageEnvelope, signed *SignedE2EEEnvelope) (*E2EEInnerPayload, error) {
 	if c == nil {
 		return nil, fmt.Errorf("missing client")
+	}
+	if signed != nil {
+		envelope = signed.envelope
 	}
 	if c.e2eePrivateKey == nil {
 		if custody := c.e2eeCustody(); custody != nil {
@@ -178,36 +189,180 @@ func (c *Client) DecryptE2EEEnvelopeWithContext(ctx context.Context, envelope *E
 			if err != nil {
 				return nil, err
 			}
-			req := &E2EEUnwrapRequest{Version: 1, Operation: "unwrap_e2ee_message", GrantID: strings.TrimSpace(c.grantID), SessionDIDKey: strings.TrimSpace(c.did), TeamID: firstNonEmptyString(c.custodySubject.TeamID, c.teamID), SubjectDIDAW: firstNonEmptyString(c.custodySubject.DIDAW, c.stableID), SubjectDIDKey: strings.TrimSpace(c.custodySubject.DIDKey), Audience: audience, Kind: strings.TrimSpace(envelope.Kind), MessageID: strings.TrimSpace(envelope.MessageID), ConversationID: strings.TrimSpace(envelope.ConversationID), OutputMode: "plaintext", Envelope: envelope}
+			req := &E2EEUnwrapRequest{Version: 1, Operation: "unwrap_e2ee_message", GrantID: strings.TrimSpace(c.grantID), SessionDIDKey: strings.TrimSpace(c.did), TeamID: firstNonEmptyString(c.custodySubject.TeamID, c.teamID), SubjectDIDAW: firstNonEmptyString(c.custodySubject.DIDAW, c.stableID), SubjectDIDKey: strings.TrimSpace(c.custodySubject.DIDKey), Audience: audience, Kind: strings.TrimSpace(envelope.Kind), MessageID: strings.TrimSpace(envelope.MessageID), ConversationID: strings.TrimSpace(envelope.ConversationID), OutputMode: "plaintext", Envelope: cloneE2EEEnvelope(envelope)}
 			if err := SignE2EEUnwrapCustodyProof(c.signingKey, req); err != nil {
 				return nil, err
 			}
 			out, err := custody.UnwrapE2EEMessage(ctx, req)
 			if err != nil {
-				return nil, err
+				return nil, custodyDecryptionError(err)
 			}
 			if out == nil {
 				return nil, fmt.Errorf("custody returned no plaintext")
 			}
 			return &E2EEInnerPayload{InnerVersion: E2EEMessageVersion, Kind: out.Kind, MessageID: out.MessageID, ConversationID: out.ConversationID, CreatedAt: out.CreatedAt, From: out.From, Recipients: out.Recipients, Subject: out.Subject, Body: out.Body, Attachments: out.Attachments}, nil
 		}
-		return nil, &DecryptionError{Code: "encryption_key_missing", err: errors.New("encrypted message requires local encryption private key; restore .aw/encryption-keys or run `aw id encryption-key setup` for future messages")}
 	}
-	stableID := c.stableID
-	encryptionKeyID := ""
-	if c.e2eeEncryptionKey != nil {
-		encryptionKeyID = strings.TrimSpace(c.e2eeEncryptionKey.EncryptionKeyID)
-		if c.e2eeEncryptionKey.IdentityStableID != nil && strings.TrimSpace(*c.e2eeEncryptionKey.IdentityStableID) != "" {
-			stableID = strings.TrimSpace(*c.e2eeEncryptionKey.IdentityStableID)
+	if signed == nil {
+		return OpenE2EEMessage(envelope, c.e2eeDecryptIdentity(), c.e2eeArchivedKey)
+	}
+	return signed.Open(c.e2eeDecryptIdentity(), c.e2eeArchivedKey)
+}
+
+// custodyRowLocalCodes are the custody refusals that concern one message's
+// keys or contents after the grant was admitted. Every other refusal is about
+// authority, the request or the custody host, and fails the command.
+var custodyRowLocalCodes = map[string]string{
+	"archived_key_unavailable":  "encryption_key_missing",
+	"recipient_key_unavailable": "encryption_key_missing",
+	"not_a_recipient":           "decrypt_failed",
+	"decrypt_failed":            "decrypt_failed",
+}
+
+func custodyDecryptionError(err error) error {
+	var refusal *CustodyError
+	if errors.As(err, &refusal) {
+		if code, ok := custodyRowLocalCodes[refusal.Code]; ok {
+			return &DecryptionError{Code: code, err: err}
 		}
 	}
-	return DecryptE2EEMessage(envelope, E2EEDecryptIdentity{
-		Address:         c.address,
-		DID:             c.did,
-		StableID:        stableID,
-		EncryptionKeyID: encryptionKeyID,
-		PrivateKey:      c.e2eePrivateKey,
-	})
+	return err
+}
+
+// ErrE2EENotARecipient is the refusal for an envelope with no key wrap
+// addressed to the reading identity.
+var ErrE2EENotARecipient = errors.New("not a recipient")
+
+// OpenE2EEMessage verifies envelope's evidence once, then opens it with the
+// private key a wrap addressed to identity names (docs/e2e-messaging-contract.md
+// "Key Wraps"): the active key when such a wrap names it, otherwise the
+// archived key named by the first such wrap that archived can load. Keys are
+// found by the key id a wrap names, never by trial.
+func OpenE2EEMessage(envelope *E2EEMessageEnvelope, identity E2EEDecryptIdentity, archived E2EEArchivedKeyLoader) (*E2EEInnerPayload, error) {
+	signed, err := VerifySignedE2EEEnvelope(envelope)
+	if err != nil {
+		return nil, &DecryptionError{Code: "decrypt_failed", err: err}
+	}
+	return signed.Open(identity, archived)
+}
+
+// SignedE2EEEnvelope holds its own copy of an envelope whose sender signature
+// was verified, so a caller that checks the signature before other refusals
+// can authorize from it and open it without verifying the signature again.
+// Changes to the caller's envelope after verification do not reach it.
+type SignedE2EEEnvelope struct {
+	envelope *E2EEMessageEnvelope
+}
+
+// VerifySignedE2EEEnvelope copies envelope and verifies the copy's sender
+// signature.
+func VerifySignedE2EEEnvelope(envelope *E2EEMessageEnvelope) (*SignedE2EEEnvelope, error) {
+	snapshot := cloneE2EEEnvelope(envelope)
+	if err := VerifyE2EEMessageEnvelopeSignature(snapshot); err != nil {
+		return nil, err
+	}
+	return &SignedE2EEEnvelope{envelope: snapshot}, nil
+}
+
+// Envelope returns a copy of the verified envelope.
+func (s *SignedE2EEEnvelope) Envelope() *E2EEMessageEnvelope {
+	return cloneE2EEEnvelope(s.envelope)
+}
+
+// cloneE2EEEnvelope returns a copy of envelope that shares no mutable storage
+// with it; strings are immutable and shared.
+func cloneE2EEEnvelope(envelope *E2EEMessageEnvelope) *E2EEMessageEnvelope {
+	if envelope == nil {
+		return nil
+	}
+	clone := *envelope
+	clone.Recipients = slices.Clone(envelope.Recipients)
+	clone.KeyWraps = slices.Clone(envelope.KeyWraps)
+	if key := envelope.SenderEncryptionKey; key != nil {
+		keyClone := *key
+		keyClone.IdentityStableID = cloneStringPointer(key.IdentityStableID)
+		keyClone.PreviousEncryptionKeyID = cloneStringPointer(key.PreviousEncryptionKeyID)
+		clone.SenderEncryptionKey = &keyClone
+	}
+	return &clone
+}
+
+func cloneStringPointer(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	clone := *value
+	return &clone
+}
+
+// Open checks the rest of the envelope's evidence (version, ciphertext and
+// key-wrap hashes) and opens it as OpenE2EEMessage describes.
+func (s *SignedE2EEEnvelope) Open(identity E2EEDecryptIdentity, archived E2EEArchivedKeyLoader) (*E2EEInnerPayload, error) {
+	// One read of the snapshot serves the whole open, so nothing the archive
+	// loader does to s can change what is checked, keyed and decrypted.
+	envelope := s.envelope
+	if err := checkE2EEEnvelopeContents(envelope); err != nil {
+		return nil, &DecryptionError{Code: "decrypt_failed", err: err}
+	}
+	identity, err := e2eeDecryptKeyFor(envelope, identity, archived)
+	if err != nil {
+		return nil, err
+	}
+	return openVerifiedE2EEMessage(envelope, identity)
+}
+
+// e2eeDecryptKeyFor returns identity with the private key that opens a
+// verified envelope, as OpenE2EEMessage describes.
+func e2eeDecryptKeyFor(envelope *E2EEMessageEnvelope, identity E2EEDecryptIdentity, archived E2EEArchivedKeyLoader) (E2EEDecryptIdentity, error) {
+	if identity.PrivateKey == nil && archived == nil {
+		return E2EEDecryptIdentity{}, &DecryptionError{Code: "encryption_key_missing", err: errors.New("encrypted message requires local encryption private key; restore .aw/encryption-keys or run `aw id encryption-key setup` for future messages")}
+	}
+	activeKeyID := strings.TrimSpace(identity.EncryptionKeyID)
+	if activeKeyID == "" && identity.PrivateKey != nil {
+		var err error
+		if activeKeyID, err = ComputeEncryptionKeyID(identity.PrivateKey.PublicKey().Bytes()); err != nil {
+			return E2EEDecryptIdentity{}, &DecryptionError{Code: "decrypt_failed", err: err}
+		}
+		identity.EncryptionKeyID = activeKeyID
+	}
+	var archivedKeyIDs []string
+	for _, keyID := range e2eeWrapKeyIDs(envelope, identity) {
+		if identity.PrivateKey != nil && keyID == activeKeyID {
+			return identity, nil
+		}
+		if keyID != activeKeyID {
+			archivedKeyIDs = append(archivedKeyIDs, keyID)
+		}
+	}
+	if len(archivedKeyIDs) == 0 {
+		return E2EEDecryptIdentity{}, &DecryptionError{Code: "decrypt_failed", err: ErrE2EENotARecipient}
+	}
+	failures := []error{errMissingEncryptionPrivateKey}
+	if archived != nil {
+		failures = failures[:0]
+		for _, keyID := range archivedKeyIDs {
+			key, err := archived(keyID)
+			if err == nil {
+				identity.EncryptionKeyID, identity.PrivateKey = keyID, key
+				return identity, nil
+			}
+			failures = append(failures, err)
+		}
+	}
+	return E2EEDecryptIdentity{}, &DecryptionError{Code: "encryption_key_missing", err: fmt.Errorf("encrypted message is wrapped to encryption key %s, which this identity cannot load (%w); restore it from the .aw/encryption-keys backup", strings.Join(archivedKeyIDs, ", "), errors.Join(failures...))}
+}
+
+// e2eeDecryptIdentity is this client's local reading identity with its active
+// encryption key, when one is installed.
+func (c *Client) e2eeDecryptIdentity() E2EEDecryptIdentity {
+	identity := E2EEDecryptIdentity{Address: c.address, DID: c.did, StableID: c.stableID, PrivateKey: c.e2eePrivateKey}
+	if c.e2eeEncryptionKey != nil {
+		identity.EncryptionKeyID = strings.TrimSpace(c.e2eeEncryptionKey.EncryptionKeyID)
+		if c.e2eeEncryptionKey.IdentityStableID != nil && strings.TrimSpace(*c.e2eeEncryptionKey.IdentityStableID) != "" {
+			identity.StableID = strings.TrimSpace(*c.e2eeEncryptionKey.IdentityStableID)
+		}
+	}
+	return identity
 }
 
 func EncryptE2EEMail(params E2EEEncryptMailParams) (*E2EEMessageEnvelope, error) {
@@ -449,8 +604,9 @@ func e2eeSingleRecipientField(recipients []E2EERecipientRef, field string) strin
 }
 
 // DecryptionError is a message this identity could not decrypt. Code is
-// encryption_key_missing when no local encryption private key is available,
-// and decrypt_failed for any other failure to open or validate the envelope.
+// encryption_key_missing when the private key the message's wrap names is not
+// available, active or archived, and decrypt_failed for any other failure to
+// open or validate the envelope.
 type DecryptionError struct {
 	Code string
 	err  error
@@ -463,7 +619,15 @@ func (e *DecryptionError) Unwrap() error { return e.err }
 var errMissingEncryptionPrivateKey = errors.New("missing local encryption private key")
 
 func DecryptE2EEMessage(envelope *E2EEMessageEnvelope, identity E2EEDecryptIdentity) (*E2EEInnerPayload, error) {
-	plain, err := decryptE2EEMessage(envelope, identity)
+	if err := verifyE2EEMessageEnvelope(envelope); err != nil {
+		return nil, &DecryptionError{Code: "decrypt_failed", err: err}
+	}
+	return openVerifiedE2EEMessage(envelope, identity)
+}
+
+// openVerifiedE2EEMessage opens an envelope whose evidence was verified.
+func openVerifiedE2EEMessage(envelope *E2EEMessageEnvelope, identity E2EEDecryptIdentity) (*E2EEInnerPayload, error) {
+	plain, err := decryptVerifiedE2EEMessage(envelope, identity)
 	if err != nil {
 		code := "decrypt_failed"
 		if errors.Is(err, errMissingEncryptionPrivateKey) {
@@ -474,6 +638,8 @@ func DecryptE2EEMessage(envelope *E2EEMessageEnvelope, identity E2EEDecryptIdent
 	return plain, nil
 }
 
+// verifyE2EEMessageEnvelope checks an envelope's version, signature and
+// hashes.
 func verifyE2EEMessageEnvelope(envelope *E2EEMessageEnvelope) error {
 	if envelope == nil {
 		return fmt.Errorf("missing e2ee envelope")
@@ -483,6 +649,16 @@ func verifyE2EEMessageEnvelope(envelope *E2EEMessageEnvelope) error {
 	}
 	if err := VerifyE2EEMessageEnvelopeSignature(envelope); err != nil {
 		return err
+	}
+	return checkE2EEEnvelopeContents(envelope)
+}
+
+// checkE2EEEnvelopeContents checks the evidence an envelope's signature
+// covers but does not itself establish: the version, and the ciphertext and
+// key-wrap hashes.
+func checkE2EEEnvelopeContents(envelope *E2EEMessageEnvelope) error {
+	if envelope.MessageVersion != E2EEMessageVersion || envelope.EnvelopeType != E2EEEnvelopeType {
+		return fmt.Errorf("unsupported e2ee envelope version")
 	}
 	ciphertext, err := base64.RawStdEncoding.DecodeString(strings.TrimSpace(envelope.Ciphertext))
 	if err != nil {
@@ -502,10 +678,7 @@ func verifyE2EEMessageEnvelope(envelope *E2EEMessageEnvelope) error {
 	return nil
 }
 
-func decryptE2EEMessage(envelope *E2EEMessageEnvelope, identity E2EEDecryptIdentity) (*E2EEInnerPayload, error) {
-	if err := verifyE2EEMessageEnvelope(envelope); err != nil {
-		return nil, err
-	}
+func decryptVerifiedE2EEMessage(envelope *E2EEMessageEnvelope, identity E2EEDecryptIdentity) (*E2EEInnerPayload, error) {
 	if identity.PrivateKey == nil {
 		return nil, errMissingEncryptionPrivateKey
 	}
@@ -641,6 +814,24 @@ func buildE2EEKeyWrap(cek []byte, messageID, conversationID string, sender E2EEI
 		EncapsulatedKey:          base64.RawStdEncoding.EncodeToString(enc),
 		WrappedCEK:               base64.RawStdEncoding.EncodeToString(wrapped),
 	}, nil
+}
+
+// e2eeWrapKeyIDs returns, in envelope order, the recipient encryption key ids
+// of the key wraps whose recipient identity fields match identity, ignoring
+// identity's own key id and wraps that name no key.
+func e2eeWrapKeyIDs(envelope *E2EEMessageEnvelope, identity E2EEDecryptIdentity) []string {
+	var keyIDs []string
+	for i := range envelope.KeyWraps {
+		wrap := &envelope.KeyWraps[i]
+		keyID := strings.TrimSpace(wrap.RecipientEncryptionKeyID)
+		if keyID != "" &&
+			identityFieldMatches(wrap.RecipientDID, identity.DID) &&
+			identityFieldMatches(wrap.RecipientStableID, identity.StableID) &&
+			identityFieldMatches(wrap.RecipientAddress, identity.Address) {
+			keyIDs = append(keyIDs, keyID)
+		}
+	}
+	return keyIDs
 }
 
 func selectE2EEKeyWrap(envelope *E2EEMessageEnvelope, identity E2EEDecryptIdentity) (*E2EEKeyWrap, error) {

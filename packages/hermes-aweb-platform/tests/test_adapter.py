@@ -7,6 +7,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve()
 
+from hermes_output import HermesTestCase, use_temp_hermes_home  # noqa: E402
+
+use_temp_hermes_home()
+
 if "yaml" not in sys.modules:
     yaml_stub = types.ModuleType("yaml")
     yaml_stub.safe_load = lambda *args, **kwargs: None
@@ -91,7 +95,7 @@ class FakeAwebAdapter(adapter_mod.AwebAdapter):
         self.delivered.append(event)
 
 
-class AwebAdapterTests(unittest.IsolatedAsyncioTestCase):
+class AwebAdapterTests(HermesTestCase):
     async def test_mail_event_fetches_body_and_records_reply_route(self):
         adapter = FakeAwebAdapter()
         await adapter._dispatch_mail_event(

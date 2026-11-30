@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "cli/go/cmd/aw/mail.go"
 # Each copy, and whether it is Markdown that may set commands in code spans.
 COPIES = {
-    "channel-core/src/channel.ts": False,
+    "packages/channel-core/src/channel.ts": False,
     "skills/aweb-messaging/SKILL.md": False,
     "packages/codex-plugin/skills/aweb-messaging/SKILL.md": False,
     "docs/mail-and-chat.md": True,

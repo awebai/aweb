@@ -149,6 +149,36 @@ same bytes for the same call.
 
 These fixtures govern shipped non-A2A protocol behavior.
 
+### `standing-integration-contract-v1.json` and `standing-integration-codes-v1.json`
+
+The machine list and code list of the standing edition of the framework
+contract, version 1: the requirements the clean client (working name `aweb`;
+`aw` after the cut) is built to. They are derived from the approved `aw`
+contract v1 at `ab3e3052c6`. Argument arrays name the executable `CLIENT`, the
+exact path the version probe checked. The identity selector is the standing
+one, two frozen-authority scenarios are typed unsupported refusals, hosted
+retirement has its own refusal entry, the v1 code additions are merged with
+two proposed codes, and the released-`aw` appendix is dropped. The list pins
+the code list by digest. See [the clean client](../design/aweb-cli.md#1-framework-contract-requirements).
+They have no consumer yet: the test that checks every listed answer from a
+real run lands with the client.
+
+### `standing-wake-delta-v1.json`
+
+A proposed delta to the standing edition for the wake surface (aweb-adyx.25
+step 0). It carries:
+- the new wake entries;
+- the status keys promoted from `diagnostic`, typed from the released wake
+  structs;
+- the standing store and identity rules;
+- one proposed erratum to v1's `wake_register` (`controls` is a bool);
+- the proposed codes.
+
+It pins the edition, the code list and the message-presentation vector by
+digest. Once both sides approve it, the derive tool folds it into the edition.
+See [the wake surface](../design/aweb-cli.md#27-the-wake-surface-aweb-adyx25-step-0).
+It has no consumer yet: the executable fixtures land with the client's step 1.
+
 ### `cli-integration-codes-v1.json`
 
 CLI error codes and classifications, invite cancellation and inspection states, and wake
@@ -245,7 +275,7 @@ separator escape, and key order with non-ASCII keys. The reference is Python
 reproduces every case. Go `cli/go/awid/canonical_json_vector_test.go`
 reproduces every case with `CanonicalJSONValue`, `StrictCanonicalJSON` and the
 ID-certificate canonical form, and the string cases with the message envelope.
-TypeScript `channel-core/test/canonical_json_vector.test.ts` reproduces every
+TypeScript `packages/channel-core/test/canonical_json_vector.test.ts` reproduces every
 case with `canonicalJSONValue`. The file is ASCII: every other character is
 written as an escape, and expected bytes are hex.
 
@@ -260,7 +290,7 @@ code point the U+E000-U+FFFF key comes first. `code_point_key_order_cases`
 holds such keys (against U+E000, against U+FFFF, pairs of keys outside the
 plane, nested objects); the three tests assert every case. Go sorts the UTF-8
 bytes of the keys, Python compares `str` values, and TypeScript compares code
-points with `compareByCodePoint` (`channel-core/src/identity/canonical.ts`).
+points with `compareByCodePoint` (`packages/channel-core/src/identity/canonical.ts`).
 
 #### Numbers
 
@@ -999,6 +1029,9 @@ reference duplication are mutation-tested failures.
 | `a2a-v1.json` | Go A2A `card_test.go`; Go gateway `gateway_rpc_test.go`; Go shared `conformance_test.go` |
 | `canonical-json-v1.json` | Python AWID `test_canonical_json_vectors.py`; Go AWID `canonical_json_vector_test.go`; Go A2A `card_test.go`; TypeScript channel-core `canonical_json_vector.test.ts` |
 | `cli-integration-codes-v1.json` | Go CLI `team_invite_issuance_test.go` |
+| `standing-integration-contract-v1.json` | none yet (requirements; its shape test lands with the clean client) |
+| `standing-integration-codes-v1.json` | none yet (requirements; its shape test lands with the clean client) |
+| `standing-wake-delta-v1.json` | none yet (a proposed delta; its fixtures land with the client's wake step 1) |
 | `atomic-address-claim-conflict-codes-v1.json` | Python AWID `test_atomic_claim_route.py`; Go AWID `atomic_address_claim_test.go` |
 | `atomic-address-claim-v1.json` | Python AWID `test_atomic_claim.py`; Go AWID `atomic_address_claim_test.go` |
 | `dns-txt-v1.json` | Python AWID `test_conformance_vectors.py`; Python aweb `test_identity_conformance_vectors.py`; TypeScript channel-core `registry.test.ts` |
@@ -1066,7 +1099,7 @@ TypeScript trust/pin-store consumers run through the normal channel-core test
 suite after its declared npm dependencies are installed:
 
 ```bash
-cd channel-core
+cd packages/channel-core
 npm test
 ```
 

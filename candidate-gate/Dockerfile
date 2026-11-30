@@ -67,11 +67,11 @@ COPY scripts/fetch_released_aw.py candidate-gate/released-aw-home.json /opt/rele
 RUN python3 /opt/released-aw-home-prep/fetch_released_aw.py /opt/released-aw-home \
         --metadata-input /opt/released-aw-home-prep/released-aw-home.json \
     && chmod 0755 /opt/released-aw-home/aw
-COPY channel-core/package.json channel-core/package-lock.json /journey/channel-core/
+COPY packages/channel-core/package.json packages/channel-core/package-lock.json /journey/channel-core/
 WORKDIR /journey/channel-core
 RUN npm ci
-COPY channel-core/tsconfig.json ./
-COPY channel-core/src ./src
+COPY packages/channel-core/tsconfig.json ./
+COPY packages/channel-core/src ./src
 RUN npm run build
 # Released kernel/provider inputs are installed only while preparing this image.
 COPY candidate-gate/released-oats /opt/user-paths/released-oats/
