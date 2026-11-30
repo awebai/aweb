@@ -189,15 +189,6 @@ def queue_team_event(pipeline: Pipeline, event: TeamEvent) -> None:
     pipeline.publish(team_events_channel_name(event.team_id), event.to_json())
 
 
-async def publish_team_event(redis: Redis, event: TeamEvent) -> int:
-    """Publish a dashboard-shaped event to the team pub/sub channel."""
-    channel = team_events_channel_name(event.team_id)
-    message = event.to_json()
-    count = await redis.publish(channel, message)
-    logger.debug("Published %s to %s, %s subscribers", event.type, channel, count)
-    return count
-
-
 async def publish_chat_session_signal(
     redis: Redis,
     *,

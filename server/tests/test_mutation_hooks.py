@@ -55,9 +55,6 @@ async def test_mutation_handler_backfills_from_did_aw_from_agent_id(
         return None
 
     monkeypatch.setattr(mutation_hooks, "_translate", _capture_translate)
-    monkeypatch.setattr(
-        mutation_hooks, "_translate_team_event", lambda event_type, ctx: None
-    )
 
     handler = mutation_hooks.create_mutation_handler(
         redis=None, db_infra=_DbShim(aweb_cloud_db.aweb_db)
@@ -92,19 +89,6 @@ def test_translate_redacts_encrypted_mail_subjects():
     assert delivered.subject == ""
     assert delivered.encrypted is True
     assert delivered.content_mode == "encrypted_v2"
-
-    team_event = mutation_hooks._translate_team_event(
-        "message.sent",
-        {
-            "team_id": "backend:acme.com",
-            "from_alias": "alice",
-            "to_alias": "bob",
-            "message_id": str(uuid4()),
-            "subject": "secret subject",
-            "content_mode": "encrypted_v2",
-        },
-    )
-    assert team_event is None
 
 
 @pytest.mark.asyncio

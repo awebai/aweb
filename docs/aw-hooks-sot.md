@@ -148,7 +148,7 @@ effective when it adopts named event constants.
 
 Both standalone and library-mode `create_app` lifespans install
 `create_mutation_handler(redis, db_infra)` as `app.state.on_mutation`. That
-handler translates selected mutations into workspace/team SSE events and runs
+handler translates selected mutations into workspace SSE events and runs
 the lifecycle cleanup cascade of `agent.deleted`.
 
 An embedder that replaces `app.state.on_mutation` replaces that default handler;
@@ -274,8 +274,7 @@ Before translating, the default handler may backfill:
 Those enriched keys belong to the built-in handler's local copy of the context;
 the route does not promise them to a replacement callback. The default handler
 then translates recognized events into the existing SSE event classes, performs
-best-effort enrichment, and publishes workspace and/or team events through
-Redis. Translation or publication errors are logged and do not change the
+best-effort enrichment, and publishes workspace events through Redis. Translation or publication errors are logged and do not change the
 already-successful route mutation.
 
 ## Lifecycle and stability

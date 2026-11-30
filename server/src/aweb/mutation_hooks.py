@@ -19,10 +19,8 @@ from .events import (
     Event,
     MessageAcknowledgedEvent,
     MessageDeliveredEvent,
-    TeamEvent,
     publish_chat_session_signal,
     publish_event,
-    publish_team_event,
 )
 from .hooks import (
     MutationCallback,
@@ -197,9 +195,6 @@ def create_mutation_handler(
             if event_type in INTENTIONALLY_UNPUBLISHED_EVENTS:
                 return outcome()
             event = _translate(event_type, context)
-            team_event = _translate_team_event(event_type, context)
-            if event is None and team_event is None:
-                return outcome()
             if event is not None:
                 if not event.workspace_id:
                     logger.warning(
@@ -215,8 +210,6 @@ def create_mutation_handler(
                             exc_info=True,
                         )
                     await publish_event(redis, event)
-            if team_event is not None:
-                await publish_team_event(redis, team_event)
             if event_type == MutationEventType.CHAT_MESSAGE_SENT:
                 session_id = str(context.get("session_id", "")).strip()
                 if session_id:
@@ -394,13 +387,4 @@ _WORKSPACE_BUILDERS: dict[str, Callable[[dict], Event | None]] = {
 def _translate(event_type: str, ctx: dict) -> Event | None:
     """Build the supported stream projection; custom names remain unhandled."""
     builder = _WORKSPACE_BUILDERS.get(event_type)
-    return builder(ctx) if builder is not None else None
-
-
-_TEAM_BUILDERS: dict[str, Callable[[dict], TeamEvent | None]] = {}
-
-
-def _translate_team_event(event_type: str, ctx: dict) -> TeamEvent | None:
-    """Build the supported stream projection; custom names remain unhandled."""
-    builder = _TEAM_BUILDERS.get(event_type)
     return builder(ctx) if builder is not None else None
