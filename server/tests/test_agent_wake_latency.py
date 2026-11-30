@@ -618,7 +618,9 @@ async def test_succession_addressed_mail_wakes_the_successor(route_pair):  # noq
 
     node = route_pair.source
     old, agent = node.local, node.global_actor
-    successor = await _actor(node, "account-human", global_identity=True)
+    successor = await _actor(
+        node, "account-human", global_identity=True, admitted_via=route_pair.dns
+    )
     await _human(old)
     await _human(successor)
     response, first = await _send(agent, old, "mail")

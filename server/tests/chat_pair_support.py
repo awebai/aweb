@@ -240,7 +240,10 @@ async def _admit(node, actor, dns_server, *, carried):
     assert response.status_code == 200, response.text
 
 
-async def _actor(node, alias, *, global_identity):
+async def _actor(node, alias, *, global_identity, admitted_via=None):
+    """A member row of ``node``'s team with its registered certificate. With
+    ``admitted_via``, the pair's routing DNS, it is admitted with its chain as
+    the fixture's own members are; without, the row holds no certificate."""
     sk, _, did = _make_keypair()
     stable, address = "", ""
     if global_identity:
@@ -320,7 +323,7 @@ async def _actor(node, alias, *, global_identity):
         team_id=node.team_id,
         assertion=assertion,
     )
-    return SimpleNamespace(
+    actor = SimpleNamespace(
         node=node,
         alias=alias,
         sk=sk,
@@ -334,6 +337,9 @@ async def _actor(node, alias, *, global_identity):
         encryption_private=encryption_private,
         encryption_key=assertion,
     )
+    if admitted_via is not None:
+        await _admit(node, actor, admitted_via, carried=not global_identity)
+    return actor
 
 
 def _submission(sender, target, kind, *, encrypted=False, continuation=None):

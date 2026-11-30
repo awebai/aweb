@@ -133,8 +133,12 @@ async def test_chat_to_a_teammate_alias_never_reaches_an_outsider_with_that_name
 ):
     pair = route_pair
     me = pair.target.global_actor
-    teammate = await _actor(pair.target, "bob", global_identity=False)
-    outsider = await _actor(pair.source, "bob", global_identity=True)
+    teammate = await _actor(
+        pair.target, "bob", global_identity=False, admitted_via=pair.dns
+    )
+    outsider = await _actor(
+        pair.source, "bob", global_identity=True, admitted_via=pair.dns
+    )
     root, env = _cli_home(tmp_path, me)
     binary = Path(os.environ["AW_TEST_CLI_BINARY"])
 
@@ -220,8 +224,10 @@ async def test_extend_wait_to_a_teammate_alias_never_posts_into_an_outsiders_ses
 ):
     pair = route_pair
     me = pair.target.global_actor
-    await _actor(pair.target, "bob", global_identity=False)
-    outsider = await _actor(pair.source, "bob", global_identity=True)
+    await _actor(pair.target, "bob", global_identity=False, admitted_via=pair.dns)
+    outsider = await _actor(
+        pair.source, "bob", global_identity=True, admitted_via=pair.dns
+    )
     root, env = _cli_home(tmp_path, me)
     binary = Path(os.environ["AW_TEST_CLI_BINARY"])
 
@@ -295,8 +301,12 @@ async def test_reading_a_teammate_alias_uses_the_teammates_session_never_the_out
 ):
     pair = route_pair
     me = pair.target.global_actor
-    teammate = await _actor(pair.target, "bob", global_identity=False)
-    outsider = await _actor(pair.source, "bob", global_identity=True)
+    teammate = await _actor(
+        pair.target, "bob", global_identity=False, admitted_via=pair.dns
+    )
+    outsider = await _actor(
+        pair.source, "bob", global_identity=True, admitted_via=pair.dns
+    )
     root, env = _cli_home(tmp_path, me)
     binary = Path(os.environ["AW_TEST_CLI_BINARY"])
 
@@ -347,8 +357,12 @@ async def test_encrypted_first_chat_to_a_teammate_alias_is_encrypted_to_the_team
 ):
     pair = route_pair
     me = pair.target.global_actor
-    teammate = await _actor(pair.target, "bob", global_identity=False)
-    outsider = await _actor(pair.source, "bob", global_identity=True)
+    teammate = await _actor(
+        pair.target, "bob", global_identity=False, admitted_via=pair.dns
+    )
+    outsider = await _actor(
+        pair.source, "bob", global_identity=True, admitted_via=pair.dns
+    )
     root, env = _cli_home(tmp_path, me)
     teammate_root, teammate_env = _cli_home(tmp_path, teammate)
     binary = Path(os.environ["AW_TEST_CLI_BINARY"])
@@ -403,7 +417,9 @@ async def test_a_chat_read_whose_encryption_key_cannot_load_says_so(
 ):
     pair = route_pair
     me = pair.target.global_actor
-    teammate = await _actor(pair.target, "bob", global_identity=False)
+    teammate = await _actor(
+        pair.target, "bob", global_identity=False, admitted_via=pair.dns
+    )
     root, env = _cli_home(tmp_path, me)
     teammate_root, teammate_env = _cli_home(tmp_path, teammate)
     binary = Path(os.environ["AW_TEST_CLI_BINARY"])
