@@ -75,6 +75,11 @@ from awid.log import (
     initial_registration_entry,
     log_entry_payload,
 )
+from awid.organisation_record import (
+    OrganisationRecord,
+    validate_organisation_domain,
+    verify_organisation_record,
+)
 from awid.ratelimit import normalize_service_token
 from awid.registry_auth import RegistryRequestAuth, path_signature_headers
 from awid.registry_paths import address_segment
@@ -109,6 +114,14 @@ DomainRegistryResolver = Callable[[str], Awaitable[str]]
 PayloadSigner = Callable[[bytes], "tuple[str, bytes] | Awaitable[tuple[str, bytes]]"]
 
 logger = logging.getLogger(__name__)
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate registry response member")
+    return result
+
 
 MAX_REGISTRY_RESPONSE_BYTES = 10 * 1024 * 1024
 MAX_REGISTRY_ERROR_BYTES = 64 * 1024
@@ -833,6 +846,7 @@ class RegistryClient:
         content: bytes | None = None,
         registry_url: str | None = None,
         retry_throttled: bool = True,
+        reject_duplicate_members: bool = False,
     ) -> dict[str, Any]:
         method = method.upper()
         supplied_headers = {
@@ -941,7 +955,14 @@ class RegistryClient:
             _raise_registry_response_error(
                 status_code=response.status_code, content=response_content
             )
-        parsed = json_loads(response_content) if response_content else {}
+        parsed = {}
+        if response_content:
+            parsed = json_loads(
+                response_content,
+                object_pairs_hook=_unique_json_object
+                if reject_duplicate_members
+                else None,
+            )
         # Cancellation is delivered at awaits. Also enforce the same original
         # budget after synchronous JSON decoding, before returning authority.
         if _read_retry_now() >= deadline:
@@ -1548,6 +1569,59 @@ class RegistryClient:
             )
             return _namespace_from_json(data) if data is not None else None
         return await self.get_namespace(domain)
+
+    async def get_public_organisation_record(
+        self,
+        domain: str,
+        *,
+        controller_did_key: str,
+        registry_origin: str | None = None,
+    ) -> OrganisationRecord | None:
+        """Read the applied record using independently verified namespace authority.
+
+        The supplied controller must be current. This read bypasses the SDK
+        namespace cache and only uses the selected origin.
+        """
+        validate_organisation_domain(domain)
+        origin = (
+            await self._registry_url_for_domain(domain, fallback_on_dns_error=False)
+            if registry_origin is None
+            else canonical_server_origin(registry_origin)
+        )
+        try:
+            data = await self._request_json(
+                "GET",
+                f"/v1/namespaces/{domain}",
+                headers={"Cache-Control": "no-cache"},
+                registry_url=origin,
+                reject_duplicate_members=True,
+            )
+            if type(data) is not dict or data.get("domain") != domain:
+                raise ValueError(
+                    "namespace response did not match the requested domain"
+                )
+            if "organisation_record" not in data:
+                return None
+            if data.get("controller_did") != controller_did_key:
+                raise ValueError(
+                    "namespace response did not match the current controller"
+                )
+            return verify_organisation_record(
+                data["organisation_record"],
+                domain=domain,
+                registry_origin=origin,
+                controller_did_key=controller_did_key,
+            )
+        except RegistryError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        except ValueError as exc:
+            raise RegistryError(
+                "AWID returned an invalid organisation record",
+                status_code=502,
+                code="organisation_record_invalid",
+            ) from exc
 
     async def update_namespace_delivery_origin(
         self,

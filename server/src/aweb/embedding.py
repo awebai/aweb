@@ -30,6 +30,7 @@ from aweb.mcp.server import ManagedMCPApp, create_mcp_app
 from aweb.migrations import pending_native_migrations
 from aweb.mutation_hooks import create_mutation_handler
 from aweb.outbox_recovery import start_outbox_recovery, stop_outbox_recovery
+from aweb.standing_admission import build_standing_feeds
 from aweb.resource_startup import (
     start_agent_wakes,
     stop_agent_wakes,
@@ -221,6 +222,9 @@ async def start_native_resources(
             )
             cleanup.push_async_callback(resources.federation_authority.aclose)
             api_app.state.federation_authority = resources.federation_authority
+            standing_feeds = build_standing_feeds()
+            cleanup.push_async_callback(standing_feeds.aclose)
+            api_app.state.standing_feeds = standing_feeds
             resources._stage = ResourceStartupStage.WAKES
             cleanup.push_async_callback(stop_agent_wakes, api_app)
             await start_agent_wakes(api_app, redis)

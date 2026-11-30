@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import HTTPException, Request
 
 from aweb.application_state import application_registry_client
+from aweb.config import require_member_standing
 from aweb.auth_context import (
     MessagingAuth,
     TeamIdentity,
@@ -24,6 +25,7 @@ from aweb.member_team_key import (
     member_key_columns_sql,
     read_member_projection,
 )
+from aweb.standing_admission import recheck_member_standing, require_bound_row
 from aweb.team_auth_deps import admitted_member_projection
 from aweb.team_registry import native_database_manager
 
@@ -89,11 +91,34 @@ async def require_valid_stream_grant(
         raise HTTPException(status_code=403, detail=GRANT_TERMINAL_DETAILS[reason])
 
 
+async def standing_stream_terminal_reason(
+    request: Request, db, *, agent_id
+) -> str | None:
+    """At the standing cutover, a stream's ongoing member check.
+
+    The member's row must still bind the exact admitted credential, and the
+    statement that admitted this request must still admit against the applied
+    feed: otherwise the stream ends and the member renews and reconnects. No
+    registry read.
+    """
+    admitted = getattr(request.state, "member_standing", None)
+    if admitted is None:
+        return "team_membership_not_current"
+    feeds, receipt = admitted
+    try:
+        await require_bound_row(db, agent_id=agent_id, admitted=receipt)
+        recheck_member_standing(feeds, receipt)
+    except HTTPException:
+        return "team_membership_not_current"
+    return None
+
+
 async def _certificate_terminal_reason(
     request: Request,
     identity: StreamIdentity,
     row: MemberProjection | None,
     *,
+    db,
     continue_on_registry_outage: bool = False,
 ) -> str | None:
     checked_key = identity.verified_team_did_key
@@ -104,6 +129,10 @@ async def _certificate_terminal_reason(
         or not current_member(row, checked_key=checked_key)
     ):
         return "team_membership_not_current"
+    if require_member_standing():
+        return await standing_stream_terminal_reason(
+            request, native_database_manager(db), agent_id=row["agent_id"]
+        )
     registry = application_registry_client(request.app.state)
     try:
         member = await current_membership(
@@ -154,6 +183,7 @@ async def grant_terminal_reason(
             request,
             identity,
             row,
+            db=db,
             continue_on_registry_outage=continue_on_registry_outage,
         )
     now = datetime.now(timezone.utc)

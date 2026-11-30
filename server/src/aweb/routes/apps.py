@@ -55,7 +55,7 @@ from aweb.service_errors import (
     IdentityBindingError,
 )
 from aweb.application_state import RegistryClientUnavailable
-from aweb.team_auth_deps import get_team_identity
+from aweb.team_auth_deps import get_live_team_identity, get_team_identity
 
 router = APIRouter(prefix="/v1/apps", tags=["apps"], route_class=OperatorAuditRoute)
 MAX_INSTALL_BODY_BYTES = 1 << 20
@@ -139,7 +139,13 @@ def _failure(exc: ServiceError) -> HTTPException:
     return HTTPException(status_code=exc.status_code, detail=detail)
 
 
-async def _caller(request: Request, infra: DatabaseInfra, requested: str | None):
+async def _caller(
+    request: Request,
+    infra: DatabaseInfra,
+    requested: str | None,
+    *,
+    live: bool = False,
+):
     internal = parse_internal_auth_context(request)
     if internal is not None:
         # A forwarded actor that names an agent must be an active member; one
@@ -157,7 +163,11 @@ async def _caller(request: Request, infra: DatabaseInfra, requested: str | None)
         )
         identity = None
     else:
-        identity = await get_team_identity(request, infra)
+        if live:
+            # Installation and approval create authority: their live lane.
+            identity = await get_live_team_identity(request, infra)
+        else:
+            identity = await get_team_identity(request, infra)
         team_id = identity.team_id
     if requested is not None and validate_team_id(requested) != team_id:
         raise HTTPException(status_code=404, detail=RESOURCE_NOT_FOUND_DETAIL)
@@ -349,7 +359,7 @@ async def approve_installation_request_route(
 ):
     payload = await _payload(request, InstallationApproval)
     try:
-        authorized, identity = await _caller(request, db_infra, team_id)
+        authorized, identity = await _caller(request, db_infra, team_id, live=True)
         db = db_infra.get_manager("aweb")
         async with db.transaction() as tx:
             pending = await get_installation_request_on(
@@ -476,7 +486,7 @@ async def install_app_route(
         f"app:{supplied_id}" if APP_ID_RE.fullmatch(supplied_id) else "app:invalid"
     )
     try:
-        authorized, identity = await _caller(request, db_infra, team_id)
+        authorized, identity = await _caller(request, db_infra, team_id, live=True)
         app_id = normalize_app_id(payload.app_id)
         db = db_infra.get_manager("aweb")
         # Admission permits only network work. Final authority uses the verified

@@ -1,0 +1,489 @@
+"""The ordinary member standing gate and its refusals (aeal.5.4).
+
+The gate takes the signed v2 payload, the presented certificate and the
+member's live-connect row. It makes no registry call: the certificate is
+checked with the row's accepted team key, the statement with the row's
+issuer and the process's applied feed view. Refusals follow protocol
+coordination's mapping (401 standing_required and standing_invalid, 403
+standing_denied, 503 standing_unavailable with Retry-After).
+"""
+
+from datetime import datetime, timedelta
+
+import pytest
+from awid.team_certificate import verify_team_certificate_claims
+from fastapi import HTTPException
+from test_member_standing import OBSERVED, Registry
+from test_messages_http import _encode_certificate, _make_certificate, _make_keypair
+
+from aweb.member_standing import FeedFollower, FeedView
+from aweb.standing_admission import StandingFeeds, admit_member_standing
+
+
+TEAM = "standing:example.test"
+
+
+class Clock:
+    def __init__(self, now: datetime | None) -> None:
+        self.now = now
+
+    def __call__(self) -> datetime | None:
+        return self.now
+
+
+class Member:
+    def __init__(self, registry: Registry) -> None:
+        self.team_sk, _, self.team_did = _make_keypair()
+        _sk, _, self.did_key = _make_keypair()
+        cert = _make_certificate(
+            self.team_sk,
+            self.team_did,
+            self.did_key,
+            team_id=TEAM,
+            alias="alice",
+            identity_scope="local",
+            certificate_id="standing-cert",
+        )
+        self.header = _encode_certificate(cert)
+        self.fingerprint = verify_team_certificate_claims(
+            self.header, subject_did_key=self.did_key, team_did_key=self.team_did
+        ).fingerprint
+        self.handle = registry.new_handle()
+        self.registry = registry
+
+    def row(self, **changes) -> dict:
+        row = {
+            "team_id": TEAM,
+            "did_key": self.did_key,
+            "accepted_team_did_key": self.team_did,
+            "standing_certificate_sha256": self.fingerprint,
+            "standing_issuer": self.registry.issuer,
+        }
+        row.update(changes)
+        return row
+
+    def payload(self, **statement_changes) -> dict:
+        statement = self.registry.statement(
+            cut=self.registry.head,
+            handle=self.handle,
+            member_did_key=self.did_key,
+            fingerprint=self.fingerprint,
+            **statement_changes,
+        )
+        return {"v": 2, "team_id": TEAM, "standing": [statement]}
+
+
+@pytest.fixture
+def registry() -> Registry:
+    return Registry()
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock(OBSERVED + timedelta(seconds=1))
+
+
+@pytest.fixture
+def feeds(registry, clock) -> StandingFeeds:
+    feeds = StandingFeeds(clock=clock)
+    follower = FeedFollower(
+        issuer=registry.issuer, http=None, clock=clock, pinned_key=registry.verify_key
+    )
+    follower.view.apply(registry.range(0, observed=OBSERVED), now=OBSERVED)
+    feeds.add(follower)
+    return feeds
+
+
+async def _admit(feeds, member, *, payload=None, row="default", header=None):
+    return await admit_member_standing(
+        feeds,
+        payload=member.payload() if payload is None else payload,
+        cert_header=member.header if header is None else header,
+        did_key=member.did_key,
+        row=member.row() if row == "default" else row,
+    )
+
+
+async def _refusal(coroutine) -> HTTPException:
+    with pytest.raises(HTTPException) as refused:
+        await coroutine
+    return refused.value
+
+
+@pytest.mark.asyncio
+async def test_matching_row_statement_and_fresh_feed_admit(feeds, registry):
+    member = Member(registry)
+    admitted = await _admit(feeds, member)
+    assert admitted.certificate.fingerprint == member.fingerprint
+
+
+@pytest.mark.asyncio
+async def test_missing_statement_is_standing_required(feeds, registry):
+    member = Member(registry)
+    refusal = await _refusal(_admit(feeds, member, payload={"v": 2, "team_id": TEAM}))
+    assert (refusal.status_code, refusal.detail["code"]) == (401, "standing_required")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "row_change",
+    [
+        None,
+        {"standing_certificate_sha256": None, "standing_issuer": None},
+        {"standing_certificate_sha256": "f" * 64},
+    ],
+)
+async def test_row_without_this_credential_is_denied_with_the_connect_remedy(
+    feeds, registry, row_change
+):
+    member = Member(registry)
+    row = None if row_change is None else member.row(**row_change)
+    refusal = await _refusal(_admit(feeds, member, row=row))
+    assert (refusal.status_code, refusal.detail["code"]) == (403, "standing_denied")
+    assert "connect" in refusal.detail["message"]
+
+
+@pytest.mark.asyncio
+async def test_certificate_not_signed_by_the_rows_team_key_refuses(feeds, registry):
+    member = Member(registry)
+    _sk, _, other_team = _make_keypair()
+    refusal = await _refusal(
+        _admit(feeds, member, row=member.row(accepted_team_did_key=other_team))
+    )
+    assert refusal.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_invalid_statement_is_standing_invalid(feeds, registry):
+    member = Member(registry)
+    payload = member.payload()
+    payload["standing"][0]["cut"] = "7"
+    refusal = await _refusal(_admit(feeds, member, payload=payload))
+    assert (refusal.status_code, refusal.detail["code"]) == (401, "standing_invalid")
+
+
+@pytest.mark.asyncio
+async def test_issuer_without_a_known_key_is_unavailable(registry, clock):
+    member = Member(registry)
+    refusal = await _refusal(_admit(StandingFeeds(clock=clock), member))
+    assert (refusal.status_code, refusal.detail["code"]) == (
+        503,
+        "standing_unavailable",
+    )
+    assert refusal.headers["Retry-After"]
+
+
+@pytest.mark.asyncio
+async def test_stale_feed_is_unavailable(feeds, registry, clock):
+    member = Member(registry)
+    clock.now = OBSERVED + timedelta(seconds=30)
+    refusal = await _refusal(_admit(feeds, member))
+    assert (refusal.status_code, refusal.detail["code"]) == (
+        503,
+        "standing_unavailable",
+    )
+
+
+@pytest.mark.asyncio
+async def test_unqualified_clock_is_unavailable(feeds, registry, clock):
+    member = Member(registry)
+    clock.now = None
+    refusal = await _refusal(_admit(feeds, member))
+    assert (refusal.status_code, refusal.detail["code"]) == (
+        503,
+        "standing_unavailable",
+    )
+
+
+@pytest.mark.asyncio
+async def test_applied_deny_is_standing_denied(feeds, registry, clock):
+    member = Member(registry)
+    payload = member.payload()
+    registry.invalidate(member.handle)
+    later = OBSERVED + timedelta(seconds=5)
+    feeds.follower(registry.issuer).view.apply(
+        registry.range(0, observed=later), now=later
+    )
+    clock.now = later
+    refusal = await _refusal(_admit(feeds, member, payload=payload))
+    assert (refusal.status_code, refusal.detail["code"]) == (403, "standing_denied")
+
+
+@pytest.mark.asyncio
+async def test_expired_statement_is_standing_invalid(feeds, registry, clock):
+    member = Member(registry)
+    payload = member.payload()
+    deadline = OBSERVED + timedelta(minutes=30)
+    feeds.follower(registry.issuer).view.apply(
+        registry.range(0, observed=deadline - timedelta(seconds=1)), now=deadline
+    )
+    clock.now = deadline
+    refusal = await _refusal(_admit(feeds, member, payload=payload))
+    assert (refusal.status_code, refusal.detail["code"]) == (401, "standing_invalid")
+
+
+@pytest.mark.asyncio
+async def test_cold_view_anchors_on_the_statement_and_is_unavailable(registry, clock):
+    member = Member(registry)
+    feeds = StandingFeeds(clock=clock)
+    follower = FeedFollower(
+        issuer=registry.issuer, http=None, clock=clock, pinned_key=registry.verify_key
+    )
+    feeds.add(follower)
+    refusal = await _refusal(_admit(feeds, member))
+    assert (refusal.status_code, refusal.detail["code"]) == (
+        503,
+        "standing_unavailable",
+    )
+    assert follower.view.resume_after() == registry.head
+
+
+@pytest.mark.asyncio
+async def test_recheck_after_a_lock_wait_applies_a_deny_that_arrived_meanwhile(
+    feeds, registry, clock
+):
+    from aweb.standing_admission import recheck_member_standing
+
+    member = Member(registry)
+    admitted = await _admit(feeds, member)
+    recheck_member_standing(feeds, admitted)
+    registry.invalidate(member.handle)
+    later = OBSERVED + timedelta(seconds=5)
+    feeds.follower(registry.issuer).view.apply(
+        registry.range(0, observed=later), now=later
+    )
+    clock.now = later
+    with pytest.raises(HTTPException) as refused:
+        recheck_member_standing(feeds, admitted)
+    assert (refused.value.status_code, refused.value.detail["code"]) == (
+        403,
+        "standing_denied",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_receipt_from_before_a_key_change_refuses_on_recheck(
+    feeds, registry, clock
+):
+    from nacl.signing import SigningKey
+
+    from aweb.standing_admission import recheck_member_standing
+
+    member = Member(registry)
+    admitted = await _admit(feeds, member)
+    feeds.follower(registry.issuer).view.rekey(bytes(SigningKey.generate().verify_key))
+    with pytest.raises(HTTPException) as refused:
+        recheck_member_standing(feeds, admitted)
+    assert (refused.value.status_code, refused.value.detail["code"]) == (
+        401,
+        "standing_invalid",
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_unpinned_bad_signature_signals_a_key_reread(registry, clock):
+    member = Member(registry)
+    feeds = StandingFeeds(clock=clock)
+    follower = FeedFollower(issuer=registry.issuer, http=None, clock=clock)
+    follower.registry_key = Registry().verify_key
+    follower.view = FeedView(issuer=registry.issuer, registry_key=follower.registry_key)
+    feeds.add(follower)
+    refusal = await _refusal(_admit(feeds, member))
+    assert (refusal.status_code, refusal.detail["code"]) == (
+        503,
+        "standing_unavailable",
+    )
+    assert follower._refresh_requests > follower._refresh_served
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_bad_signature_is_invalid(registry, clock):
+    member = Member(registry)
+    feeds = StandingFeeds(clock=clock)
+    follower = FeedFollower(
+        issuer=registry.issuer, http=None, clock=clock, pinned_key=Registry().verify_key
+    )
+    feeds.add(follower)
+    refusal = await _refusal(_admit(feeds, member))
+    assert (refusal.status_code, refusal.detail["code"]) == (401, "standing_invalid")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["object", "two", "empty"])
+async def test_standing_is_exactly_one_team_statement(feeds, registry, shape):
+    member = Member(registry)
+    statement = member.payload()["standing"][0]
+    standing = {"object": statement, "two": [statement, statement], "empty": []}[shape]
+    refusal = await _refusal(
+        _admit(feeds, member, payload={"v": 2, "team_id": TEAM, "standing": standing})
+    )
+    assert (refusal.status_code, refusal.detail["code"]) == (401, "standing_invalid")
+
+
+# Review return 1, item 5: the production clock seam and configured pins.
+
+
+class Sources:
+    def __init__(self) -> None:
+        self.wall = 1_800_000_000.0
+        self.mono = 100.0
+        self.synchronized = True
+        self.qualified_at: float | None = None
+
+    def advance(self, seconds: float) -> None:
+        self.wall += seconds
+        self.mono += seconds
+
+
+def _clock(sources: "Sources"):
+    from aweb.standing_admission import QualifiedClock
+
+    return QualifiedClock(
+        wall=lambda: sources.wall,
+        monotonic=lambda: sources.mono,
+        synchronized=lambda: sources.synchronized,
+        qualified_since=lambda: sources.qualified_at,
+    )
+
+
+def test_qualified_clock_reads_utc_while_synchronized_and_steady():
+    sources = Sources()
+    clock = _clock(sources)
+    first = clock()
+    sources.advance(2.0)
+    second = clock()
+    assert first is not None and second is not None
+    assert (second - first).total_seconds() == pytest.approx(2.0)
+    assert second.tzinfo is not None
+
+
+@pytest.mark.parametrize("step", [5.0, -5.0])
+def test_a_clock_step_stays_unqualified_through_steady_reads(step):
+    sources = Sources()
+    clock = _clock(sources)
+    assert clock() is not None
+    sources.wall += step
+    sources.mono += 1.0
+    assert clock() is None
+    for _ in range(5):
+        sources.advance(1.0)
+        assert clock() is None
+
+
+def test_requalification_after_the_fault_restores_the_clock():
+    sources = Sources()
+    clock = _clock(sources)
+    assert clock() is not None
+    sources.wall -= 5.0
+    assert clock() is None
+    sources.qualified_at = sources.mono - 1.0
+    assert clock() is None
+    sources.advance(1.0)
+    sources.qualified_at = sources.mono
+    restored = clock()
+    assert restored is not None
+    assert restored.timestamp() == sources.wall
+
+
+def test_known_sync_loss_stays_unqualified_until_requalified():
+    sources = Sources()
+    clock = _clock(sources)
+    assert clock() is not None
+    sources.synchronized = False
+    assert clock() is None
+    sources.synchronized = True
+    sources.advance(1.0)
+    assert clock() is None
+    sources.qualified_at = sources.mono
+    assert clock() is not None
+
+
+def test_unknown_sync_state_is_unqualified():
+    from aweb.standing_admission import QualifiedClock
+
+    clock = QualifiedClock(
+        wall=lambda: 1.0, monotonic=lambda: 1.0, synchronized=lambda: None
+    )
+    assert clock() is None
+
+
+def test_through_a_step_and_recovery_stale_feeds_and_expired_statements_refuse(
+    registry,
+):
+    from datetime import datetime, timezone
+
+    from awid.did import did_key_from_signing_key
+    from nacl.signing import SigningKey
+
+    from aweb.member_standing import (
+        StandingRefusal,
+        StandingRefusalReason,
+        verify_statement,
+    )
+
+    sources = Sources()
+    sources.wall = OBSERVED.timestamp()
+    clock = _clock(sources)
+    member = did_key_from_signing_key(bytes(SigningKey.generate()))
+    statement = verify_statement(
+        registry.statement(cut=0, handle=registry.new_handle(), member_did_key=member),
+        issuer=registry.issuer,
+        registry_key=registry.verify_key,
+        certificate_fingerprint="a" * 64,
+        member_did_key=member,
+    )
+    view = FeedView(issuer=registry.issuer, registry_key=registry.verify_key)
+    view.apply(registry.range(0, observed=OBSERVED), now=clock())
+    view.admit(statement, now=clock(), generation=view.generation)
+
+    def refused(reason):
+        with pytest.raises(StandingRefusal) as raised:
+            view.admit(statement, now=clock(), generation=view.generation)
+        assert raised.value.reason is reason
+
+    sources.wall -= 20.0
+    refused(StandingRefusalReason.CLOCK_UNQUALIFIED)
+    sources.advance(40.0)
+    refused(StandingRefusalReason.CLOCK_UNQUALIFIED)
+    sources.qualified_at = sources.mono
+    sources.wall = (OBSERVED + timedelta(seconds=40)).timestamp()
+    refused(StandingRefusalReason.STALE)
+    sources.wall = (OBSERVED + timedelta(minutes=31)).timestamp()
+    sources.qualified_at = sources.mono
+    refused(StandingRefusalReason.EXPIRED)
+    assert datetime.fromtimestamp(sources.wall, timezone.utc) > statement.expires_at
+
+
+@pytest.mark.asyncio
+async def test_a_configured_origin_pin_reaches_the_production_follower(monkeypatch):
+    import json
+
+    from awid.did import did_key_from_signing_key
+    from nacl.signing import SigningKey
+
+    from aweb.standing_admission import build_standing_feeds
+
+    key = SigningKey.generate()
+    monkeypatch.setenv(
+        "AWEB_STANDING_KEY_PINS",
+        json.dumps({"https://registry.example": did_key_from_signing_key(bytes(key))}),
+    )
+    feeds = build_standing_feeds()
+    try:
+        follower = feeds.follower("https://registry.example")
+        assert follower.pinned
+        assert follower.registry_key == bytes(key.verify_key)
+    finally:
+        await feeds.aclose()
+
+
+def test_the_kernel_sync_probe_answers_on_linux_and_is_unknown_elsewhere():
+    import sys
+
+    from aweb.standing_admission import KernelClockSync
+
+    state = KernelClockSync()()
+    if sys.platform == "linux":
+        assert state in (True, False)
+    else:
+        assert state is None
