@@ -9,7 +9,7 @@ import (
 )
 
 // The mail text formatters are aw's (cli/go/cmd/aw/format.go:17-88,
-// 252-266, 307-343), with the reply hint naming this client.
+// 252-256, 307-343). aw's reply hint is left out until aweb has mail reply.
 
 func formatVerificationTag(status awid.VerificationStatus) string {
 	if status.Trusted() {
@@ -74,16 +74,6 @@ func writeMailMessageID(sb *strings.Builder, messageID string) {
 	}
 }
 
-// writeMailReplyHint says once how to reply when any listed message has an id.
-func writeMailReplyHint(sb *strings.Builder, messages []awid.InboxMessage) {
-	for _, msg := range messages {
-		if strings.TrimSpace(msg.MessageID) != "" {
-			sb.WriteString("\nTo reply: aweb mail reply <message-id> --body-file <file>\n")
-			return
-		}
-	}
-}
-
 func formatMailExactMessage(v any) string {
 	return formatMailShowResponse(v.(*awid.InboxResponse), "")
 }
@@ -118,6 +108,5 @@ func formatMailShowResponse(resp *awid.InboxResponse, notice string) string {
 		}
 		writeMailMessageID(&sb, msg.MessageID)
 	}
-	writeMailReplyHint(&sb, resp.Messages)
 	return sb.String()
 }

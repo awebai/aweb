@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -43,11 +45,17 @@ func newMailShowCmd() *cobra.Command {
 			if ctx == nil {
 				ctx = context.Background()
 			}
+			// The home's keys are read before the client, so every local
+			// credential check runs before the team-key reconfirmation.
+			keys, err := loadReadKeys(cmd, home)
+			if err != nil {
+				return err
+			}
 			c, _, err := newTeamClient(ctx, home, selectedTeam(cmd))
 			if err != nil {
 				return err
 			}
-			if err := configureE2EEForRead(cmd, c, home); err != nil {
+			if err := configureE2EEForRead(cmd, c, home, keys); err != nil {
 				return err
 			}
 			resp, err := c.Message(ctx, messageID)
@@ -69,19 +77,29 @@ func selectedTeam(cmd *cobra.Command) string {
 	return ""
 }
 
+// loadReadKeys reads the home's active encryption key, or nil when the home
+// has no keyring at all, which reads without decryption with a warning, as
+// aw does. A keyring that is present but whose files are missing, linked or
+// wrong is refused (cli/go/cmd/aw/mail.go:621-650).
+func loadReadKeys(cmd *cobra.Command, home standinghome.Home) (*standinghome.EncryptionKey, error) {
+	if _, err := os.Lstat(filepath.Join(home.Root, standinghome.KeyringFile)); errors.Is(err, fs.ErrNotExist) {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: E2E decryption unavailable: %s has no encryption keys\n", home.Root)
+		return nil, nil
+	}
+	active, err := standinghome.LoadActiveEncryptionKey(home.Root)
+	if err != nil {
+		return nil, fmt.Errorf("read the home's encryption keys: %w", err)
+	}
+	return &active, nil
+}
+
 // configureE2EEForRead is aw's read-side key setup (cli/go/cmd/aw/mail.go:578-660)
 // on the standing keyring: the active key opens new mail, an archived key is
 // loaded by the wrap's exact key ID, and an assertion is checked for this
 // identity as of just before its expiry, so expired keys still open old mail.
-// A home with no keyring reads without decryption, with a warning, as aw does.
-func configureE2EEForRead(cmd *cobra.Command, c *aweb.Client, home standinghome.Home) error {
-	active, err := standinghome.LoadActiveEncryptionKey(home.Root)
-	if errors.Is(err, fs.ErrNotExist) {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: E2E decryption unavailable: %s has no encryption keys\n", home.Root)
+func configureE2EEForRead(cmd *cobra.Command, c *aweb.Client, home standinghome.Home, active *standinghome.EncryptionKey) error {
+	if active == nil {
 		return nil
-	}
-	if err != nil {
-		return err
 	}
 	now := time.Now().UTC()
 	if expiry, err := time.Parse(time.RFC3339Nano, active.Assertion.ExpiresAt); err == nil && !expiry.After(now) {

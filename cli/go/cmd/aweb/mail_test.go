@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/awconfig"
 	"github.com/awebai/aw/awid"
 	"github.com/awebai/aw/internal/standinghome"
 )
@@ -131,5 +134,155 @@ func TestMailShowUsesTheHomesOwnKeys(t *testing.T) {
 		"--identity-home", other.Root, "--team", w.teamID, "mail", "show", "--message-id", otherMessage, "--json")
 	if refused.exit != 2 || !strings.Contains(string(refused.stdout), "encryption key") {
 		t.Fatalf("a keyring for another identity: exit %d; stdout=%s stderr=%s", refused.exit, refused.stdout, refused.stderr)
+	}
+}
+
+// keyedMember is a connected member whose home has a keyring, with its active
+// key published to the service as aw publishes it, and an SDK client that
+// holds that key.
+func keyedMember(t *testing.T, ctx context.Context, w *teamWorld, alias string) (standinghome.Home, ed25519.PrivateKey, *awid.Client) {
+	t.Helper()
+	key := newKey(t)
+	cert := w.admit(t, ctx, alias, key)
+	connectMember(t, ctx, w.stack.ServerURL, key, cert)
+	home := boundMember(t, w, alias, key, cert, w.stack.ServerURL)
+	client, err := awid.NewWithCertificate(w.stack.ServerURL, key, cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishKey(t, ctx, home, key, client, time.Now)
+	return home, key, client
+}
+
+// publishKey adds a key to the home's keyring at clock's time, publishes it
+// and sets it on client.
+func publishKey(t *testing.T, ctx context.Context, home standinghome.Home, key ed25519.PrivateKey, client *awid.Client, clock func() time.Time) {
+	t.Helper()
+	if _, err := standinghome.AddEncryptionKey(ctx, home.Root, key, standinghome.Bound{DIDKey: didOf(key)}, clock); err != nil {
+		t.Fatal(err)
+	}
+	active, err := standinghome.LoadActiveEncryptionKey(home.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.PublishMyEncryptionKey(ctx, active.Assertion); err != nil {
+		t.Fatalf("publish the encryption key: %v", err)
+	}
+	client.SetE2EEKey(active.Assertion, active.Private)
+}
+
+func showBody(t *testing.T, ctx context.Context, bin string, home standinghome.Home, team, messageID string) string {
+	t.Helper()
+	show := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", home.Root, "--team", team, "mail", "show", "--message-id", messageID, "--json")
+	if show.exit != 0 {
+		t.Fatalf("mail show %s: exit %d; stdout=%s stderr=%s", messageID, show.exit, show.stdout, show.stderr)
+	}
+	var answer mailShowAnswer
+	if err := json.Unmarshal(show.stdout, &answer); err != nil || len(answer.Messages) != 1 {
+		t.Fatalf("mail show %s stdout %q: %v", messageID, show.stdout, err)
+	}
+	return answer.Messages[0].Body
+}
+
+// Encrypted mail opens with the active key, and mail sealed before a rotation
+// opens with the archived key its wrap names.
+func TestMailShowOpensEncryptedMailWithActiveAndArchivedKeys(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, aliceKey, aliceClient := keyedMember(t, ctx, w, "alice")
+	_, _, bob := keyedMember(t, ctx, w, "bob")
+
+	before, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "sealed", Body: "for the first key", EncryptE2EE: true})
+	if err != nil {
+		t.Fatalf("bob sends encrypted: %v", err)
+	}
+	// The rotation waits for the clock to pass the first key's second, as aw's does.
+	publishKey(t, ctx, alice, aliceKey, aliceClient, time.Now)
+	_, _, carol := keyedMember(t, ctx, w, "carol")
+	after, err := carol.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "sealed", Body: "for the second key", EncryptE2EE: true})
+	if err != nil {
+		t.Fatalf("carol sends encrypted: %v", err)
+	}
+
+	if body := showBody(t, ctx, bin, alice, w.teamID, after.MessageID); body != "for the second key" {
+		t.Fatalf("the active key opened %q", body)
+	}
+	if body := showBody(t, ctx, bin, alice, w.teamID, before.MessageID); body != "for the first key" {
+		t.Fatalf("the archived key opened %q", body)
+	}
+}
+
+// A keyring whose active private key file is missing is refused, not read as
+// a home with no keys.
+func TestMailShowRefusesAKeyringMissingItsKeyFile(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, aliceKey, messageID := sentTo(t, ctx, w, "alice", "bob")
+	if _, err := standinghome.AddEncryptionKey(ctx, alice.Root, aliceKey, standinghome.Bound{DIDKey: didOf(aliceKey)}, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(activeKeyPath(t, alice)); err != nil {
+		t.Fatal(err)
+	}
+	show := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", alice.Root, "--team", w.teamID, "mail", "show", "--message-id", messageID, "--json")
+	if show.exit != 2 || strings.Contains(string(show.stderr), "no encryption keys") {
+		t.Fatalf("a keyring missing its key file: exit %d; stdout=%s stderr=%s", show.exit, show.stdout, show.stderr)
+	}
+}
+
+// activeKeyPath is the home's active private key file, as its keyring names it.
+func activeKeyPath(t *testing.T, home standinghome.Home) string {
+	t.Helper()
+	state, err := awconfig.LoadEncryptionKeyStateFrom(filepath.Join(home.Root, standinghome.KeyringFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(home.Root, state.ActiveRecord().PrivateKeyPath)
+}
+
+// With an unconfirmed team key, which would send the reconfirmation to the
+// registry, a linked active key is refused before any request.
+func TestMailShowRefusesALinkedKeyBeforeReconfirmation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	registry, registryRequests := countingServer(t)
+	service, serviceRequests := countingServer(t)
+	key := newKey(t)
+	cert := w.admit(t, ctx, "alice", key)
+	home := boundMember(t, w, "alice", key, cert, service.URL)
+	state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Memberships[0].RegistryURL = registry.URL
+	state.Memberships[0].TeamKey = &awid.TeamKeyEvidence{DIDKey: cert.TeamDIDKey, State: awid.TeamKeyUnconfirmed}
+	if err := awconfig.SaveTeamStateToIdentityHome(home.Root, state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := standinghome.AddEncryptionKey(ctx, home.Root, key, standinghome.Bound{DIDKey: didOf(key)}, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	keyPath := activeKeyPath(t, home)
+	if err := os.Rename(keyPath, keyPath+".real"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(keyPath+".real", keyPath); err != nil {
+		t.Fatal(err)
+	}
+	show := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", home.Root, "--team", w.teamID, "mail", "show", "--message-id", "m-1", "--json")
+	if show.exit != 2 {
+		t.Fatalf("a linked key: exit %d; stdout=%s stderr=%s", show.exit, show.stdout, show.stderr)
+	}
+	if got := registryRequests.Load() + serviceRequests.Load(); got != 0 {
+		t.Fatalf("%d requests were sent before the linked key was refused", got)
 	}
 }
