@@ -154,7 +154,8 @@ binding and timestamp failures have no post effects.
 
 Reuse `X-AWID-ID-Chain`, authenticated after ordinary sender authentication by
 `server/src/aweb/id_chain_auth.py:30-70`. Store the admitted chain in a JSONB
-column beside the message, outside the signed bytes, following migration 042.
+column beside the message, outside the signed bytes, as `messages.id_chain` and
+`chat_messages.id_chain` do.
 Return it unchanged on history and exact reads. Grant admission binds it to
 the subject as in `server/src/aweb/identity_grant_auth.py:212-217`.
 
@@ -203,7 +204,7 @@ V1 adds no encrypted room key distribution or historical rewrapping.
 The initial post transaction creates a notice for every current active team
 member except the posting subject, with unique `(message_id, recipient_agent_id)`.
 Exact signed retries add no notices. A future member gets the retained history
-but no historical notices. Migration 044 stores these independently of mail
+but no historical notices. `room_post_notices` stores these independently of mail
 and chat and cascades team/agent deletion; soft removal also clears notices.
 Cleanup is storage housekeeping, never membership authority.
 

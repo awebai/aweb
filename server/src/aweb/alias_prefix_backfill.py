@@ -1,8 +1,7 @@
 """Key existing agent and workspace aliases with their stored name prefix.
 
-Migration 063 adds name_prefix; live writers store extract_name_prefix(alias)
-with the alias. Rows written before that, or by a writer that does not set it,
-stay NULL, and their team's alias suggestion is unavailable until this keys
+Live writers store extract_name_prefix(alias) in name_prefix with the alias.
+Rows written by a writer that does not set it stay NULL, and their team's alias suggestion is unavailable until this keys
 them. Keys are computed here by the same Python function, never in SQL.
 
 Each batch keys rows that are still NULL, so a run can stop at any point and

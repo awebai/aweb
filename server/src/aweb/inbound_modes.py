@@ -1,7 +1,7 @@
 """Canonical inbound policy values for aweb and embedding hosts.
 
-Defaults belong to the provisioning caller. Migration 056 makes stored native
-policy explicit. Delivery still rejects missing identity or policy evidence.
+Defaults belong to the provisioning caller. Stored native policy is explicit:
+agents.inbound_mode is NOT NULL. Delivery still rejects missing identity or policy evidence.
 """
 
 from __future__ import annotations

@@ -764,18 +764,17 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `workspaces`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
-Migration `060_maintenance_leases` adds `maintenance_leases`: one row per periodic
+`maintenance_leases` holds one row per periodic
 maintenance stage. A serving process runs the stage only after it claims the
 row's passed interval, so the processes of one deployment run it once per
 interval between them.
 
-Migration `046_local_human_succession` adds:
+Local human succession uses two tables:
 
 - `local_human_successions` records authorized local human predecessor identities and their successors.
 - `conversation_participant_successions` scopes predecessor target and historical attribution evidence to existing mail threads.
 
-Migrations `035_team_app_installation_identity` and `036_app_installation_management`
-add installation identity and management. They use these tables:
+Installation identity and management use these tables:
 
 - `team_app_install_counters` keeps the last issued generation for each team and
   app, surviving installation and team deletion so generations are never reused.
