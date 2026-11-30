@@ -62,6 +62,7 @@ from aweb.service_errors import ForbiddenError
 from aweb.team_registry import resolve_team_key
 from aweb.team_auth_deps import (
     TeamIdentity,
+    get_live_team_identity,
     get_team_identity,
     team_identity_with_grant_scope,
 )
@@ -734,7 +735,7 @@ async def update_my_inbound_mode(
     request: Request,
     payload: UpdateAgentInboundModeRequest,
     db=Depends(get_db),
-    identity: TeamIdentity = Depends(get_team_identity),
+    identity: TeamIdentity = Depends(get_live_team_identity),
 ) -> AgentInboundModeResponse:
     """Update the calling global agent's inbound delivery mode."""
     state = await _load_current_agent_inbound_mode(db, identity)
@@ -763,7 +764,7 @@ async def publish_my_encryption_key(
     request: Request,
     payload: EncryptionKeyAssertion,
     db=Depends(get_db),
-    identity: TeamIdentity = Depends(get_team_identity),
+    identity: TeamIdentity = Depends(get_live_team_identity),
 ) -> PublishEncryptionKeyResponse:
     """Publish the calling agent's identity-signed E2E encryption key."""
     return await publish_encryption_key(
