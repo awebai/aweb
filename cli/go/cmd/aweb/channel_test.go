@@ -199,7 +199,7 @@ func TestChannelStdioRefusesAnUnverifiedBindingBeforeAnyRequest(t *testing.T) {
 	bound, other, frozen := newRecordingService(t), newRecordingService(t), newRecordingService(t)
 	seat := w.boundSeat("seat", bound.URL+"/mount", other.URL+"/mount")
 	exit, stderr := w.startChannel(seat, frozen, 10*time.Second)
-	if exit == 0 || strings.Contains(stderr, "[aweb-channel]") || !strings.Contains(stderr, "records the service") {
+	if exit == 0 || strings.Contains(stderr, "[aweb-channel]") || !strings.Contains(stderr, "service binding") {
 		t.Fatalf("a crossed binding was not refused before node: exit %d stderr %q", exit, stderr)
 	}
 	for name, service := range map[string]*recordingService{"bound": bound, "other": other, "frozen": frozen} {
