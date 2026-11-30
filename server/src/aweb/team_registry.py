@@ -10,7 +10,11 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from awid.registry import MalformedTeamKeyError, RegistryError, TeamCertificateStanding
+from awid.registry import (
+    MalformedTeamKeyError,
+    TeamCertificateStanding,
+    checked_team_certificate_status,
+)
 from awid.team_ids import build_team_id, parse_team_id
 from awid.team_key_acts import TeamKeyMemo, TeamKeyUnverified
 from fastapi import HTTPException, Request
@@ -204,28 +208,31 @@ async def refresh_certificate_standing(
 
 
 async def certificate_status(
-    registry_client, team_id: str, *, certificate_id: str
+    registry_client, team_id: str, *, certificate_id: str, fresh: bool
 ) -> dict[str, Any] | None:
-    """The fresh exact status of one certificate, or None when it is not found.
+    """The exact status of one certificate, or None when it is not found.
 
     docs/awid-sot.md, the per-certificate status read: exactly ``team_id``,
     the current ``team_did_key``, ``status`` and ``revoked_at``. It reads no
-    team list.
+    team list. ``fresh`` reads it live, for a live authority decision;
+    otherwise the client may answer within the certificate's freshness.
     """
     if registry_client is None:
         raise RegistryClientUnavailable()
     domain, team_name = member_team_scope(team_id)
     try:
+        if not fresh:
+            return await registry_client.get_team_certificate_status(
+                domain, team_name, certificate_id
+            )
         status = await registry_client.get_team_certificate_status_fresh(
             domain, team_name, certificate_id
         )
-        if status is not None and not _valid_certificate_status(
+        if status is None:
+            return None
+        return checked_team_certificate_status(
             status, team_id=build_team_id(domain, team_name)
-        ):
-            raise RegistryError(
-                "Invalid AWID certificate status response", status_code=502
-            )
-        return status
+        )
     except AWID_DEPENDENCY_ERRORS as exc:
         raise _team_read_failure(
             exc,
@@ -234,20 +241,6 @@ async def certificate_status(
             operation="AWID certificate status check",
             reading="certificate status check",
         ) from exc
-
-
-def _valid_certificate_status(status: Any, *, team_id: str) -> bool:
-    if not isinstance(status, dict):
-        return False
-    state, revoked_at = status.get("status"), status.get("revoked_at")
-    team_did_key = status.get("team_did_key")
-    return (
-        status.get("team_id") == team_id
-        and isinstance(team_did_key, str)
-        and bool(team_did_key)
-        and (state, revoked_at is None) in (("active", True), ("revoked", False))
-        and (revoked_at is None or isinstance(revoked_at, str))
-    )
 
 
 async def registered_certificates(

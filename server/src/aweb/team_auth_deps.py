@@ -985,7 +985,7 @@ async def _verify_admitting_certificate(
             # certificate's fresh status, never the team's list
             # (docs/team-auth-envelope-v2.md:131-134).
             standing, current_team_did_key = await read_exact_certificate_standing(
-                registry_client, cert_team_id, certificate_id
+                registry_client, cert_team_id, certificate_id, fresh=True
             )
             standing.require_active()
             if current_team_did_key != team_did_key:

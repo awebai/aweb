@@ -39,6 +39,7 @@ from aweb.certificate_registration import (
     observe_certificate_registrations,
     record_certificate_registration,
 )
+from aweb.config import require_member_standing
 from aweb.identity_scope import IdentityScope
 from aweb.member_status import MemberStatus as MemberStatus
 from aweb.service_errors import NotFoundError
@@ -512,17 +513,18 @@ class CertificateStanding:
 
 
 async def read_exact_certificate_standing(
-    registry_client, team_id: str, certificate_id: str
+    registry_client, team_id: str, certificate_id: str, *, fresh: bool
 ) -> tuple[CertificateStanding, str | None]:
-    """One certificate's live standing and the registry's current team key.
+    """One certificate's standing and the registry's current team key.
 
-    The statement-free live check (docs/team-auth-envelope-v2.md, "Ordinary
-    member standing"): the fresh exact status read, never a team list. A
-    certificate the registry does not know is unregistered.
+    The exact status read, never a team list. ``fresh`` is a statement-free
+    live act's check (docs/team-auth-envelope-v2.md, "Ordinary member
+    standing"); another member's credential may be answered within its
+    freshness. A certificate the registry does not know is unregistered.
     """
     try:
         status = await certificate_status(
-            registry_client, team_id, certificate_id=certificate_id
+            registry_client, team_id, certificate_id=certificate_id, fresh=fresh
         )
     except HTTPException as exc:
         if exc.status_code < 500:
@@ -696,12 +698,19 @@ async def current_membership(
     certificate_id = str(row.get("certificate_id") or "").strip()
     if not certificate_id:
         return row
-    standings = await read_certificate_standings(
-        registry_client, team_id, [certificate_id], request=request
-    )
-    return _with_certificate_standing(
-        row, team_id, certificate_id, standings[certificate_id]
-    )
+    if require_member_standing():
+        # Another member's, or a statement-free caller's, credential: its
+        # exact status within its freshness, never the team list.
+        standing, _ = await read_exact_certificate_standing(
+            registry_client, team_id, certificate_id, fresh=False
+        )
+    else:
+        standing = (
+            await read_certificate_standings(
+                registry_client, team_id, [certificate_id], request=request
+            )
+        )[certificate_id]
+    return _with_certificate_standing(row, team_id, certificate_id, standing)
 
 
 def _with_certificate_standing(
@@ -767,12 +776,27 @@ async def current_member_team_ids_for_identities(
             certificates_by_team.setdefault(row["team_id"], set()).add(certificate_id)
     # Read after the row selection and any caller-held locks. Each team keeps
     # its own registry origin and each certificate its own standing decision.
-    standings_by_team = {
-        team_id: await read_certificate_standings(
-            registry_client, team_id, certificate_ids
-        )
-        for team_id, certificate_ids in certificates_by_team.items()
-    }
+    if require_member_standing():
+        # Each certificate's exact status within its freshness, scoped to its
+        # team's registry; never a team list.
+        standings_by_team = {
+            team_id: {
+                certificate_id: (
+                    await read_exact_certificate_standing(
+                        registry_client, team_id, certificate_id, fresh=False
+                    )
+                )[0]
+                for certificate_id in sorted(certificate_ids)
+            }
+            for team_id, certificate_ids in certificates_by_team.items()
+        }
+    else:
+        standings_by_team = {
+            team_id: await read_certificate_standings(
+                registry_client, team_id, certificate_ids
+            )
+            for team_id, certificate_ids in certificates_by_team.items()
+        }
     results = []
     for scope in scopes:
         teams = set()
