@@ -517,6 +517,47 @@ class ServersRun(unittest.TestCase):
             [{"images/release.json": manifest}] * 2,
         )
 
+    def test_an_input_reaches_a_fresh_run_directory_owned_by_the_step_user(self):
+        artifact = "{run_dir}/b7/awid.json"
+        build = self.step(
+            "build",
+            f"mkdir -p {{run_dir}}/b7 && echo digest > {artifact}",
+            files=[artifact],
+        )
+        qualify = self.step(
+            "qualify",
+            f'test -O {{run_dir}} && test -O {artifact} && test "$(cat {artifact})" = digest',
+            needs=["build"],
+            inputs=[{"from": "build", "path": artifact, "to": artifact}],
+        )
+        code, result = self.run_spec([build, qualify])
+        self.assertEqual(code, 0, result)
+        producer, consumer = result["steps"]
+        self.assertEqual(consumer["inputs"], {artifact: producer["files"][artifact]})
+        self.assertEqual((consumer["uid"], consumer["exit"]), (os.getuid(), 0))
+
+    def test_an_input_cannot_use_a_symlink_as_its_run_directory(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        artifact = "{run_dir}/b7/awid.json"
+        build = self.step(
+            "build",
+            f"mkdir -p {{run_dir}}/b7 && echo digest > {artifact} && "
+            f"ln -s {outside} {{run_dir}}/../qualify",
+            files=[artifact],
+        )
+        qualify = self.step(
+            "qualify",
+            "true",
+            needs=["build"],
+            inputs=[{"from": "build", "path": artifact, "to": artifact}],
+        )
+        code, result = self.run_spec([build, qualify])
+        self.assertEqual(code, 1, result)
+        consumer = result["steps"][1]
+        self.assertEqual((consumer["verdict"], consumer["exit"]), ("failed", None))
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_an_input_destination_that_is_not_a_regular_file_in_the_checkout_is_red(
         self,
     ):

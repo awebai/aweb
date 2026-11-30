@@ -299,6 +299,19 @@ def run_step(step, results, paths, record, save):
             )
             return
         base, relative = declared(item["to"], cwd, run_dir)
+        if base == run_dir:
+            # The runner already runs as the step user. Establish the base before
+            # checking descendants, without accepting a link as the base itself.
+            try:
+                if run_dir.is_symlink():
+                    raise ValueError("run directory is a symbolic link")
+                run_dir.mkdir(exist_ok=True)
+            except (OSError, ValueError) as error:
+                record["verdict"] = "failed"
+                record["reason"] = (
+                    f"cannot prepare input destination {item['to']}: {error}"
+                )
+                return
         target = base / relative
         # The destination is a regular file inside the consumer's base, or nothing yet.
         if target.is_symlink() or (target.exists() and not target.is_file()):
