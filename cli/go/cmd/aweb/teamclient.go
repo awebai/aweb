@@ -74,6 +74,28 @@ func newTeamClient(ctx context.Context, home standinghome.Home, team string) (*a
 	if strings.TrimSpace(identity.DID) != signingDID {
 		return nil, standinghome.Service{}, fmt.Errorf("the identity recorded in %s is for another key than this home's signing key", filepath.ToSlash(home.Root))
 	}
+	// Every local credential and trust-store check runs before the network:
+	// the chain through the standing record reader, so a link, a special or
+	// an oversized file refuses rather than reads as no chain, and the pin
+	// store failing closed, as aw's does, rather than reopen first-contact
+	// trust.
+	chain, err := standinghome.LoadInstalledChain(home.Root)
+	if err != nil {
+		return nil, standinghome.Service{}, fmt.Errorf("load the ID chain of %s: %w", filepath.ToSlash(home.Root), err)
+	}
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		return nil, standinghome.Service{}, err
+	}
+	pinPath, err := defaultKnownAgentsPathUnder(userHome)
+	if err != nil {
+		return nil, standinghome.Service{}, err
+	}
+	pins, err := awid.LoadPinStore(pinPath)
+	if err != nil {
+		return nil, standinghome.Service{}, fmt.Errorf("%w; refusing to continue without the trust database", err)
+	}
+	// The one network check before the client is returned.
 	if err := recheckUnconfirmedTeamKey(ctx, home, membership, service.Registry, cert); err != nil {
 		return nil, standinghome.Service{}, err
 	}
@@ -94,32 +116,12 @@ func newTeamClient(ctx context.Context, home standinghome.Home, team string) (*a
 	}
 	c.SetRequireRecipientBindingForDirectAddresses(global || strings.TrimSpace(identity.StableID) != "")
 	// The chain belongs to the identity, never the team.
-	// Read through the standing record reader: a link, a special or an
-	// oversized file refuses, never reads as no chain.
-	chain, err := standinghome.LoadInstalledChain(home.Root)
-	if err != nil {
-		return nil, standinghome.Service{}, fmt.Errorf("load the ID chain of %s: %w", filepath.ToSlash(home.Root), err)
-	}
 	if chain != nil {
 		if err := c.SetIDChain(chain); err != nil {
 			return nil, standinghome.Service{}, err
 		}
 	}
 
-	userHome, err := os.UserHomeDir()
-	if err != nil {
-		return nil, standinghome.Service{}, err
-	}
-	pinPath, err := defaultKnownAgentsPathUnder(userHome)
-	if err != nil {
-		return nil, standinghome.Service{}, err
-	}
-	// Fail closed, as aw does: anything but an absent store aborts, rather
-	// than reopen first-contact trust.
-	pins, err := awid.LoadPinStore(pinPath)
-	if err != nil {
-		return nil, standinghome.Service{}, fmt.Errorf("%w; refusing to continue without the trust database", err)
-	}
 	c.SetPinStore(pins, pinPath)
 	c.SetPinStorePersister(compareAndSetPinStore)
 

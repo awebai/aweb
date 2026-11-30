@@ -202,3 +202,36 @@ func TestTeamClientRefusesALinkedChain(t *testing.T) {
 		t.Fatal("built a client with a linked chain")
 	}
 }
+
+// With an unconfirmed team key, which would send the reconfirmation to the
+// registry, a linked chain is still refused before any request: every local
+// credential check runs before the network.
+func TestTeamClientRefusesALinkedChainBeforeReconfirmation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	w := newTeamWorld(t, ctx)
+	registry, registryRequests := countingServer(t)
+	service, serviceRequests := countingServer(t)
+	key := newKey(t)
+	cert := w.admit(t, ctx, "alice", key)
+	home := boundMember(t, w, "alice", key, cert, service.URL)
+	state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Memberships[0].RegistryURL = registry.URL
+	state.Memberships[0].TeamKey = &awid.TeamKeyEvidence{DIDKey: cert.TeamDIDKey, State: awid.TeamKeyUnconfirmed}
+	if err := awconfig.SaveTeamStateToIdentityHome(home.Root, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(canonicalDir(t), "missing.json"), filepath.Join(home.Root, standinghome.InstalledChainFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := newTeamClient(ctx, home, ""); err == nil {
+		t.Fatal("built a client with a linked chain")
+	}
+	if got := registryRequests.Load() + serviceRequests.Load(); got != 0 {
+		t.Fatalf("%d requests were sent before the linked chain was refused", got)
+	}
+}
