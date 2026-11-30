@@ -175,9 +175,12 @@ func executeTeamFetchCert(ctx context.Context, home standinghome.Home, domain, t
 	if err != nil {
 		return teamFetchCertOutput{}, err
 	}
+	// The fetch checks the certificate current at this same registry
+	// (awid FetchTeamCertificate); the one pin is carried to the commit,
+	// which rechecks it under the lock.
 	cert, err := registry.FetchTeamCertificate(ctx, pin, domain, team, certificateID, signingKey)
 	if err != nil {
-		return teamFetchCertOutput{}, fmt.Errorf("fetch certificate: %w", err)
+		return teamFetchCertOutput{}, currentCertificateRefusal(fmt.Errorf("fetch certificate: %w", err))
 	}
 	if strings.TrimSpace(cert.Team) != teamID || strings.TrimSpace(cert.CertificateID) != certificateID {
 		return teamFetchCertOutput{}, fmt.Errorf("the registry returned certificate %s of %s, not %s of %s", cert.CertificateID, cert.Team, certificateID, teamID)
@@ -186,17 +189,34 @@ func executeTeamFetchCert(ctx context.Context, home standinghome.Home, domain, t
 	if force {
 		replacement = allowReplacement
 	}
-	installed, err := installTeamCertificate(ctx, home, cert, "fetch-cert", replacement, resolver)
+	member, err := checkCertificateMember(home, cert)
+	if err != nil {
+		return teamFetchCertOutput{}, err
+	}
+	if _, err := homeInstallStatus(home.Root, cert, replacement); err != nil {
+		return teamFetchCertOutput{}, err
+	}
+	status, err := commitTeamCertificate(home, cert, "fetch-cert", replacement, member, pin)
 	if err != nil {
 		return teamFetchCertOutput{}, err
 	}
 	return teamFetchCertOutput{
-		Status:        installed.Status,
+		Status:        string(status),
 		TeamID:        teamID,
 		Alias:         strings.TrimSpace(cert.Alias),
 		CertificateID: strings.TrimSpace(cert.CertificateID),
-		CertPath:      awconfig.TeamCertificateRelativePath(teamID),
+		CertPath:      installedCertPath(home.Root, teamID),
 	}, nil
+}
+
+// currentCertificateRefusal gives a current-certificate refusal from the
+// registry client its typed code, as aw's install refusals carry it.
+func currentCertificateRefusal(err error) error {
+	var current *awid.CurrentTeamCertificateError
+	if errors.As(err, &current) {
+		return refuse(string(current.Code), "%v", err)
+	}
+	return err
 }
 
 // admissionRegistry is a client for the registry a certificate of teamID is
@@ -241,11 +261,7 @@ func installTeamCertificate(ctx context.Context, home standinghome.Home, cert *a
 		return teamInstallCertOutput{}, err
 	}
 	if err := registry.CheckCurrentTeamCertificate(ctx, awid.CurrentTeamCertificateCheck{RegistryURL: pin, Certificate: cert}); err != nil {
-		var current *awid.CurrentTeamCertificateError
-		if errors.As(err, &current) {
-			return teamInstallCertOutput{}, refuse(string(current.Code), "%v", err)
-		}
-		return teamInstallCertOutput{}, err
+		return teamInstallCertOutput{}, currentCertificateRefusal(err)
 	}
 	status, err := commitTeamCertificate(home, cert, command, replacement, member, pin)
 	if err != nil {
@@ -285,6 +301,10 @@ func checkCertificateMember(home standinghome.Home, cert *awid.TeamCertificate) 
 // saveWorktreeWorkspaceTo is, so a test can interrupt the update between its
 // two writes.
 var saveAdmittedTeamState = awconfig.SaveTeamStateToIdentityHome
+
+// saveAdmittedCertificate writes the certificate file; a variable for the
+// same reason.
+var saveAdmittedCertificate = awid.SaveTeamCertificate
 
 // commitTeamCertificate is aw's: cert and its membership recorded in home as
 // one credential update (awconfig.UpdateCredentials), here under the standing
@@ -361,7 +381,11 @@ func homeInstallStatus(home string, cert *awid.TeamCertificate, replacement cert
 			return "", err
 		}
 	}
-	existing, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(home, cert.Team)
+	stored, err := awconfig.IdentityHomeStoredPath(awconfig.IdentityHome{Root: home}, installedCertPath(home, cert.Team))
+	if err != nil {
+		return "", refuse("certificate_conflict", "%s records a certificate path for %s that cannot be used: %v", home, cert.Team, err)
+	}
+	existing, err := awid.LoadTeamCertificate(stored)
 	switch {
 	case os.IsNotExist(err):
 		return certificateInstalled, nil
@@ -398,17 +422,40 @@ func localHomeOfOtherTeam(home, team string) error {
 			}
 		}
 	}
-	entries, err := os.ReadDir(filepath.Join(home, "team-certs"))
+	dir := filepath.Join(home, "team-certs")
+	entries, err := os.ReadDir(dir)
 	if err != nil && !os.IsNotExist(err) {
 		return refuse("certificate_conflict", "%s holds team certificates that cannot be read: %v", home, err)
 	}
-	own := filepath.Base(filepath.FromSlash(awconfig.TeamCertificateRelativePath(team)))
+	own := filepath.Join(home, filepath.FromSlash(installedCertPath(home, team)))
 	for _, entry := range entries {
-		if entry.Name() != own {
-			return refuse("certificate_conflict", "%s holds team certificate %s of another team; a local identity belongs to one team", home, entry.Name())
+		path := filepath.Join(dir, entry.Name())
+		if path == own {
+			continue
 		}
+		// The atomic writer's staging file, left by an interrupted install,
+		// is no team's certificate.
+		if staging, err := standinghome.IsStagingFile(path); err != nil {
+			return refuse("certificate_conflict", "%s holds team certificates that cannot be read: %v", home, err)
+		} else if staging {
+			continue
+		}
+		return refuse("certificate_conflict", "%s holds team certificate %s of another team; a local identity belongs to one team", home, entry.Name())
 	}
 	return nil
+}
+
+// installedCertPath is where home keeps team's certificate, relative to
+// home: the path its membership records (teams.yaml's cert_path, as aw's
+// stored-path loader reads it, helpers.go:712-733), and for a team with no
+// recorded membership the path install-cert chooses.
+func installedCertPath(home, team string) string {
+	if state, err := awconfig.LoadTeamStateFromIdentityHome(home); err == nil {
+		if membership := state.Membership(team); membership != nil && strings.TrimSpace(membership.CertPath) != "" {
+			return filepath.ToSlash(strings.TrimSpace(membership.CertPath))
+		}
+	}
+	return awconfig.TeamCertificateRelativePath(team)
 }
 
 // sameTeamCertificate reports whether a and b are the same signed
@@ -436,12 +483,17 @@ func recordTeamCertificate(home string, cert *awid.TeamCertificate, registryURL 
 	if err := begin(); err != nil {
 		return err
 	}
+	certPath := installedCertPath(home, cert.Team)
 	if status != certificateAlreadyInstalled {
-		if _, err := awconfig.SaveTeamCertificateForTeamToIdentityHome(home, cert.Team, cert); err != nil {
+		stored, err := awconfig.IdentityHomeStoredPath(awconfig.IdentityHome{Root: home}, certPath)
+		if err != nil {
+			return err
+		}
+		if err := saveAdmittedCertificate(stored, cert); err != nil {
 			return err
 		}
 	}
-	return upsertTeamMembership(home, cert, registryURL)
+	return upsertTeamMembership(home, cert, certPath, registryURL)
 }
 
 // membershipRecorded is aw's: whether home already records cert's team
@@ -452,7 +504,7 @@ func membershipRecorded(home string, cert *awid.TeamCertificate, registryURL str
 		return false
 	}
 	membership := state.Membership(cert.Team)
-	return membership != nil && membership.CertPath == awconfig.TeamCertificateRelativePath(cert.Team) && membership.RegistryURL == registryURL
+	return membership != nil && membership.CertPath == installedCertPath(home, cert.Team) && membership.RegistryURL == registryURL
 }
 
 // upsertTeamMembership is aw's upsertAcceptedTeamMembershipState
@@ -461,7 +513,7 @@ func membershipRecorded(home string, cert *awid.TeamCertificate, registryURL str
 // membership is made active only when the home has no active team. aw's
 // operator registry origin, which follows aw's command line and environment,
 // is not recorded.
-func upsertTeamMembership(home string, cert *awid.TeamCertificate, registryURL string) error {
+func upsertTeamMembership(home string, cert *awid.TeamCertificate, certPath, registryURL string) error {
 	state, err := awconfig.LoadTeamStateFromIdentityHome(home)
 	if err != nil && !os.IsNotExist(err) {
 		return err
@@ -487,7 +539,7 @@ func upsertTeamMembership(home string, cert *awid.TeamCertificate, registryURL s
 	state.AddMembership(awconfig.TeamMembership{
 		TeamKey: keyEvidence,
 		TeamID:  strings.TrimSpace(cert.Team), Alias: strings.TrimSpace(cert.Alias),
-		CertPath: awconfig.TeamCertificateRelativePath(cert.Team), JoinedAt: joinedAt,
+		CertPath: certPath, JoinedAt: joinedAt,
 		RegistryURL: strings.TrimSpace(registryURL), AwebURL: awebURL,
 	})
 	if strings.TrimSpace(state.ActiveTeam) == "" {

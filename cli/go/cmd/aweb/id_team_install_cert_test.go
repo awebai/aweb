@@ -411,8 +411,9 @@ func TestIDTeamFetchCertForceReplacesARenewedCertificate(t *testing.T) {
 	}
 	wantUnchanged(t, home, before)
 
-	if _, err := executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, first, true, world.stack.TXTResolver()); err == nil {
-		t.Fatal("--force accepted a revoked certificate")
+	// The registry refuses to serve a revoked certificate, as aw meets it.
+	if _, err := executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, first, true, world.stack.TXTResolver()); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("fetch --force of a revoked certificate: %v, want it refused", err)
 	}
 	wantUnchanged(t, home, before)
 
@@ -430,5 +431,118 @@ func TestIDTeamFetchCertForceReplacesARenewedCertificate(t *testing.T) {
 	status, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), 50)
 	if err != nil || status.Workspace.Alias != "seat" {
 		t.Fatalf("status under the renewed certificate: %+v, %v", status, err)
+	}
+}
+
+// An install interrupted while the certificate was still in the atomic
+// writer's staging file is completed by the same command: the staging file
+// is not another team's certificate.
+func TestIDTeamInstallCertCompletesAnInstallInterruptedWhileStaging(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newTeamWorld(t, ctx)
+	key := newKey(t)
+	cert := world.admit(t, ctx, "seat", key)
+	file := filepath.Join(canonicalDir(t), "seat.pem")
+	if err := awid.SaveTeamCertificate(file, cert); err != nil {
+		t.Fatal(err)
+	}
+	home := pinnedSeat(t, world.stack.RegistryURL, key)
+	saveAdmittedCertificate = func(path string, cert *awid.TeamCertificate) error {
+		encoded, err := awid.EncodeTeamCertificateFile(cert)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(filepath.Dir(path), ".tmp.4242"), encoded, 0o600); err != nil {
+			return err
+		}
+		return errors.New("interrupted while staging")
+	}
+	_, err := executeTeamInstallCert(ctx, resolvedHome(t, home), file, world.stack.TXTResolver())
+	saveAdmittedCertificate = awid.SaveTeamCertificate
+	if err == nil {
+		t.Fatal("the interrupted install reported success")
+	}
+	if state, err := awconfig.ReadCredentialState(home); err != nil || state.Marker == nil || state.Committed() {
+		t.Fatalf("after the interruption, credential state %+v, %v; want an update in progress", state, err)
+	}
+
+	out, err := executeTeamInstallCert(ctx, resolvedHome(t, home), file, world.stack.TXTResolver())
+	if err != nil || out.Status != "installed" {
+		t.Fatalf("the same install again: %+v, %v", out, err)
+	}
+	state, err := awconfig.LoadTeamStateFromIdentityHome(home)
+	if err != nil || state.Membership(world.teamID) == nil {
+		t.Fatalf("membership after completion: %+v, %v", state, err)
+	}
+	if credentials, err := awconfig.ReadCredentialState(home); err != nil || (credentials.Marker != nil && !credentials.Committed()) {
+		t.Fatalf("after completion, credential state %+v, %v", credentials, err)
+	}
+}
+
+// A membership's recorded cert_path is where its certificate is: an exact
+// rerun of that certificate, kept at a path other than the one install
+// would choose, is already_installed and changes nothing, for a local and a
+// global identity.
+func TestIDTeamInstallCertRerunUsesTheRecordedPath(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newTeamWorld(t, ctx)
+	for _, global := range []bool{false, true} {
+		key := newKey(t)
+		fields := awid.TeamCertificateFields{Team: world.teamID, MemberDIDKey: didOf(key), Alias: "local", IdentityScope: awid.IdentityModeLocal}
+		identity := awconfig.WorktreeIdentity{DID: didOf(key), RegistryURL: world.stack.RegistryURL}
+		if global {
+			fields.Alias, fields.IdentityScope = "global", awid.IdentityModeGlobal
+			fields.MemberDIDAW = awid.ComputeStableID(key.Public().(ed25519.PublicKey))
+			identity.StableID = fields.MemberDIDAW
+		}
+		cert, err := awid.SignTeamCertificate(world.teamKey, fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := world.registry.RegisterCertificate(ctx, world.stack.RegistryURL, world.domain, world.team, cert, world.teamKey); err != nil {
+			t.Fatal(err)
+		}
+		home := pinnedSeat(t, world.stack.RegistryURL, key)
+		writeIdentity(t, home, identity)
+		recorded := "team-certs/kept.pem"
+		if err := os.MkdirAll(filepath.Join(home, "team-certs"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := awid.SaveTeamCertificate(filepath.Join(home, recorded), cert); err != nil {
+			t.Fatal(err)
+		}
+		pin, err := awid.CanonicalRegistryServerOrigin(world.stack.RegistryURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := awconfig.SaveTeamStateToIdentityHome(home, &awconfig.TeamState{ActiveTeam: world.teamID, Memberships: []awconfig.TeamMembership{{
+			TeamID: world.teamID, Alias: fields.Alias, CertPath: recorded, RegistryURL: pin, JoinedAt: "2026-11-30T00:00:00Z",
+		}}}); err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(canonicalDir(t), "given.pem")
+		if err := awid.SaveTeamCertificate(file, cert); err != nil {
+			t.Fatal(err)
+		}
+		// The home was written by hand, so aw's credential locks are taken
+		// for the first time here, which creates their files (§3.1 entries);
+		// every record must be unchanged.
+		for _, lock := range []string{"credential-update.lock", "credential-reader.lock"} {
+			if err := os.WriteFile(filepath.Join(home, lock), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := homeFiles(t, home)
+
+		out, err := executeTeamInstallCert(ctx, resolvedHome(t, home), file, world.stack.TXTResolver())
+		if err != nil || out.Status != "already_installed" {
+			t.Fatalf("global=%v: rerun at the recorded path: %+v, %v", global, out, err)
+		}
+		wantUnchanged(t, home, before)
 	}
 }
