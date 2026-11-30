@@ -5,15 +5,17 @@ import unittest
 from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from hermes_output import HermesTestCase, prepare_hermes_home
 from test_content_boundary import GatewayRunner, MemoryTransport, adapter_module, t
 
 
-class HomeNoticeTests(unittest.IsolatedAsyncioTestCase):
+class HomeNoticeTests(HermesTestCase):
     async def asyncSetUp(self):
         import tempfile
 
         self.home = tempfile.TemporaryDirectory(prefix="aweb-home-unit-")
         self.addCleanup(self.home.cleanup)
+        prepare_hermes_home(self.home.name)
         env = patch.dict(
             os.environ, {"HERMES_HOME": self.home.name, "AWEB_HOME_CHANNEL": ""}
         )
