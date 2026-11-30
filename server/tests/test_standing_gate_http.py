@@ -952,3 +952,97 @@ async def test_install_admin_acts_keep_their_live_lane_without_a_statement(
     assert marker in response.text, response.text
     ordinary = await _roster(env)
     assert ordinary.json()["detail"]["code"] == "standing_required"
+
+
+async def _mail_send_while_the_recipient_is_held(
+    env, monkeypatch, *, deny: bool, continuation: bool = False
+):
+    import asyncio
+    import json as jsonlib
+
+    from test_mail_retry_after_lost_completion import RetryPath, signed_mail
+
+    registry_view, follower, handle, statement = await _standing_setup(env, monkeypatch)
+    bob = env.actors["bob"]
+
+    async def send(body):
+        return await env.client.post(
+            "/v1/messages",
+            content=body,
+            headers={
+                **_actor_v2_headers(
+                    env,
+                    env.actors["alice"],
+                    method="POST",
+                    path="/v1/messages",
+                    body=body,
+                    standing=[statement],
+                ),
+                "Content-Type": "application/json",
+            },
+        )
+
+    payload = signed_mail(
+        env, path=RetryPath.NAMED_RECIPIENT, recipient_stable_id=bob.stable_id
+    )
+    if continuation:
+        opened = await send(jsonlib.dumps(payload).encode())
+        assert opened.status_code == 200, opened.text
+        payload = signed_mail(
+            env,
+            path=RetryPath.STORED_CONVERSATION,
+            recipient_stable_id=bob.stable_id,
+            conversation_id=opened.json()["conversation_id"],
+        )
+    body = jsonlib.dumps(payload).encode()
+
+    async with env.db.transaction() as holder:
+        # A new thread reads the recipient FOR SHARE; a continuation updates
+        # its stored conversation row.
+        if continuation:
+            await holder.fetch_one(
+                "SELECT 1 FROM {{tables.conversations}} "
+                "WHERE conversation_id=$1::uuid FOR UPDATE",
+                payload["conversation_id"],
+            )
+        else:
+            await holder.fetch_one(
+                "SELECT 1 FROM {{tables.agents}} WHERE agent_id=$1 FOR UPDATE", bob.id
+            )
+        waiting = asyncio.create_task(send(body))
+        await _wait_until_blocked_on_a_lock(env)
+        if deny:
+            registry_view.invalidate(handle)
+            moment = _now().replace(microsecond=0)
+            follower.view.apply(registry_view.range(0, observed=moment), now=_now())
+    response = await waiting
+    stored = await env.db.fetch_val(
+        "SELECT count(*) FROM {{tables.messages}} WHERE message_id=$1::uuid",
+        payload["message_id"],
+    )
+    return response, stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("continuation", [False, True], ids=["new", "continuation"])
+async def test_a_deny_applied_while_a_mail_send_waits_refuses_with_no_message(
+    registered_privacy_app, monkeypatch, continuation
+):
+    response, stored = await _mail_send_while_the_recipient_is_held(
+        registered_privacy_app, monkeypatch, deny=True, continuation=continuation
+    )
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"]["code"] == "standing_denied"
+    assert stored == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("continuation", [False, True], ids=["new", "continuation"])
+async def test_a_mail_send_that_waited_with_standing_unchanged_commits(
+    registered_privacy_app, monkeypatch, continuation
+):
+    response, stored = await _mail_send_while_the_recipient_is_held(
+        registered_privacy_app, monkeypatch, deny=False, continuation=continuation
+    )
+    assert response.status_code == 200, response.text
+    assert stored == 1
