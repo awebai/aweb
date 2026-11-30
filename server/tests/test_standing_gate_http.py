@@ -17,7 +17,7 @@ from test_dashboard_privacy import TEAM, privacy_app, registered_privacy_app  # 
 from test_member_standing import Registry
 from test_request_auth_v2_http import v2_headers
 
-from aweb.member_standing import FeedFollower
+from awid.member_standing import FeedFollower
 from aweb.standing_admission import StandingFeeds
 
 __all__ = ["privacy_app", "registered_privacy_app"]

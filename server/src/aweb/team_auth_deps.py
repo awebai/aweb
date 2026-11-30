@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from types import MappingProxyType
 import logging
+from uuid import UUID
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -1075,6 +1076,99 @@ async def resolve_team_identity_with_grant_scope(
 
 # Existing embedding callers and the public API share one implementation.
 _get_team_identity_with_grant_scope = resolve_team_identity_with_grant_scope
+
+
+# The request state key that marks an identity admitted only to retry its own
+# workspace's committed delete.
+OWN_DELETED_WORKSPACE_RETRY = "own_deleted_workspace_retry"
+
+
+async def _own_deleted_workspace_identity(
+    request: Request, db, workspace_id: str
+) -> TeamIdentity | None:
+    """The identity a member's own committed delete is retried with.
+
+    A member's DELETE of its own workspace commits, deleting the workspace and
+    the member row, and its response can be lost. The route's deleted-workspace
+    branch returns that committed result again, but ordinary admission (the
+    member check, or at the standing cutover the live-connect row) refuses the
+    deleted member. This admits exactly that retry: a DELETE whose certificate
+    is verified live here (signature, team key, registry revocation; the
+    verifier every authority-creating request uses), naming a soft-deleted
+    workspace of the certificate's team that was bound to a deleted member with
+    this certificate's did:key and certificate ID. Nothing else is admitted,
+    and the identity is marked so the route serves it only from its deleted
+    branch.
+    """
+    if request.method != "DELETE":
+        return None
+    try:
+        workspace = UUID(workspace_id)
+    except ValueError:
+        return None
+    cert_info = await verify_request_certificate(request, db, ordinary_member=False)
+    team_id, did_key, certificate_id, verified_team_did_key = _snapshot_credential(
+        cert_info
+    )
+    if not certificate_id:
+        return None
+    row = await _aweb_db(db).fetch_one(
+        """
+        SELECT a.agent_id, a.alias, a.did_aw, a.address, a.identity_scope
+        FROM {{tables.workspaces}} w
+        JOIN {{tables.agents}} a
+          ON a.agent_id = w.agent_id
+         AND a.team_id = w.team_id
+        WHERE w.workspace_id = $1
+          AND w.team_id = $2
+          AND w.deleted_at IS NOT NULL
+          AND a.deleted_at IS NOT NULL
+          AND a.did_key = $3
+          AND a.certificate_id = $4
+        """,
+        workspace,
+        team_id,
+        did_key,
+        certificate_id,
+    )
+    if row is None:
+        return None
+    request.scope.setdefault("state", {})[OWN_DELETED_WORKSPACE_RETRY] = str(workspace)
+    return TeamIdentity(
+        team_id=team_id,
+        alias=row["alias"],
+        did_key=did_key,
+        did_aw=row["did_aw"] or "",
+        address=row["address"] or "",
+        agent_id=str(row["agent_id"]),
+        identity_scope=normalize_identity_scope(row["identity_scope"]),
+        certificate_id=certificate_id,
+        verified_team_did_key=verified_team_did_key or None,
+        certificate_verified=True,
+    )
+
+
+async def get_workspace_delete_identity(
+    request: Request, workspace_id: str, db=Depends(get_db)
+) -> TeamIdentity:
+    """FastAPI dependency for DELETE /v1/workspaces/{workspace_id} only.
+
+    Admission is get_team_identity's, unchanged, standing path included. Only
+    when it refuses with 403 is a member's own committed delete considered for
+    retry (_own_deleted_workspace_identity); if that does not hold, the
+    original refusal stands. Grants are never considered.
+    """
+    try:
+        return await get_team_identity(request, db)
+    except HTTPException as refused:
+        if refused.status_code != 403 or (
+            request.headers.get("Authorization") or ""
+        ).lstrip().startswith("AWEB-Grant "):
+            raise
+        retry = await _own_deleted_workspace_identity(request, db, workspace_id)
+        if retry is None:
+            raise
+        return retry
 
 
 async def get_team_identity(request: Request, db=Depends(get_db)) -> TeamIdentity:

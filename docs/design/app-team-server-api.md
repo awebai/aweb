@@ -15,8 +15,7 @@ purpose using a key declared in the installed manifest.
   "Certificates").
 - **Authority over an installation**, meaning its digest, scopes, keys and
   state, is the team server's installation row (`team_app_installs`, with the
-  identity columns of
-  `server/src/aweb/migrations/aweb/035_team_app_installation_identity.sql`).
+  identity columns in `server/src/aweb/migrations/aweb/001_initial.sql`).
   Only the team's current install admin writes it: install, update and
   uninstall require `require_install_admin`
   (`server/src/aweb/install_authority.py`, `server/src/aweb/install_admins.py`).
@@ -38,7 +37,7 @@ purpose using a key declared in the installed manifest.
 | --- | --- |
 | Team record, team certificate, certificate status | None carries a server field (`docs/awid-sot.md`, "Identity operations" and "Teams"). |
 | `_awid.<domain>` TXT | Binds the domain to its controller key and, optionally, its registry, not to a coordination server (`awid/src/awid/dns_verify.py`, module docstring). |
-| Namespace `default_delivery_origin` | Per namespace, not per team, and defined as messaging-only (`awid/src/awid_service/migrations/002_namespace_delivery_origin.sql`). AWID verifies the controller signature at write but stores only the origin, not the signature (`awid/src/awid_service/routes/dns_namespaces.py`), so a reader cannot check it. |
+| Namespace `default_delivery_origin` | Per namespace, not per team, and defined as messaging-only (`awid/src/awid_service/migrations/001_registry.sql`). AWID verifies the controller signature at write but stores only the origin, not the signature (`awid/src/awid_service/routes/dns_namespaces.py`), so a reader cannot check it. |
 | Invite `server_url`, hosted sibling `server_url`, `workspace.yaml` `aweb_url` | Unsigned client configuration (`docs/invite-inspection.md`; `docs/byot-onboarding-contract.md`). |
 | `aw`'s fallback | `aw init` falls back to `DefaultAwebURL` (`https://app.aweb.ai`, `cli/go/cmd/aw/helpers.go`) when no aweb URL is given (`awebURLOrDefault` in `cli/go/cmd/aw/init.go`). That is precisely the implicit hosted default this contract must not inherit. |
 
@@ -235,8 +234,7 @@ of its own. Every registration is a row of the installing team
   and no `app_keys` field, and unknown fields are refused (`AppInstallRequest`
   in `server/src/aweb/routes/apps.py`). The server fetches the exact bytes
   from the declared HTTPS origin through shared egress, requires them to hash
-  to `digest`, and stores them on the installation (`manifest_bytes`,
-  migration 035). Installer-uploaded bytes and separately supplied keys are
+  to `digest`, and stores them on the installation (`manifest_bytes`). Installer-uploaded bytes and separately supplied keys are
   not installation authority (`docs/app-registry.md`, "Install, update and management reads").
 - **The server reads the bytes** with the one manifest reader,
   `aweb_naapp.manifest.load_manifest`: the bytes must parse
@@ -246,7 +244,7 @@ of its own. Every registration is a row of the installing team
   manifest's `event_emitters` as `app-event` keys.
 - **Rows are the installing team's.**
   `team_app_keys (team_id, app_id, origin, digest, key_id, did_key, purposes
-  TEXT[], created_at, revoked_at)` (migration 027). As for emit keys, a key id
+  TEXT[], created_at, revoked_at)`. As for emit keys, a key id
   keeps its first `did_key` within the team and app, a conflicting install
   gets `409`, and a revoked key stays revoked, across digests and manifest
   versions (`docs/app-registry.md`). The operator command
@@ -260,7 +258,7 @@ of its own. Every registration is a row of the installing team
   installation whose bytes the server has not fetched from the origin stays
   `pending_origin_verification`, and confers no ordinary authority: the
   `active` state requires `origin_verified` and stored bytes (constraint
-  `team_app_installs_active_verified`, migration 035), and every key lookup
+  `team_app_installs_active_verified`), and every key lookup
   for ordinary authority requires an active, origin-verified installation
   (`server/src/aweb/app_registry.py`). Bytes the installer made therefore never
   sign events, requests or hook reads. What the fetch proves is only what the
@@ -304,7 +302,7 @@ parameter, so an app can read only its own grant
 ```
 
 - **`installation_id` and `generation`** are always present: every
-  installation row carries both (migration 035). A reinstall creates a new
+  installation row carries both. A reinstall creates a new
   `installation_id`. `generation` strictly increases per `(team, app)` across
   installation ids, allocated from a counter row that is never deleted, so it
   survives a full uninstall and is never reset. Consumers order
@@ -408,7 +406,7 @@ GET /v1/apps/self/hooks/{catalog_id}/{catalog_version}/{hook}/productions
 - **Client.** The client keeps a cache of at most 60 s and fails closed on
   expiry plus refresh failure, as grant status does.
 - **Dependency.** Bindings are child rows of the installation (the hooks
-  lane's `app_hook_bindings`, migration 032, keyed by `installation_id`).
+  lane's `app_hook_bindings`, keyed by `installation_id`).
   This API reads them. It does not define binding state or activation.
 
 ## 5. Client in `aweb_naapp.runtime`

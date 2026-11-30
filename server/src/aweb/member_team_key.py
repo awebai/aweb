@@ -359,8 +359,7 @@ def current_member(
 ) -> bool:
     """An active live member admitted under the team's current key.
 
-    Migration 052:1-4 and docs/design/team-room-v1.md:16-21 require current
-    membership; the identity's independent residence is not this question.
+    docs/design/team-room-v1.md:16-21 requires current membership; the identity's independent residence is not this question.
     """
     return member_row_active(row) and member_key_current(row, checked_key=checked_key)
 

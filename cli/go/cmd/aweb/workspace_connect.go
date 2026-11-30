@@ -55,7 +55,7 @@ type connectOutput struct {
 
 func newWorkspaceCommand() *cobra.Command {
 	workspace := &cobra.Command{Use: "workspace", Short: "The selected home's service workspace"}
-	workspace.AddCommand(newWorkspaceConnectCmd(), newWorkspaceStatusCmd())
+	workspace.AddCommand(newWorkspaceConnectCmd(), newWorkspaceStatusCmd(), newWorkspaceDeleteCmd())
 	return workspace
 }
 
