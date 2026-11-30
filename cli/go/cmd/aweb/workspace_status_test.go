@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -57,5 +59,49 @@ func TestWorkspaceStatusBoundsTheRoster(t *testing.T) {
 	}
 	if !out.TeamHasMore || len(out.Team) > 1 || out.TeamLimit != 1 {
 		t.Fatalf("status with --limit 1: roster %+v, has_more %v, limit %d", out.Team, out.TeamHasMore, out.TeamLimit)
+	}
+}
+
+// The two entry points its consumers use, through the built binary: Hermes
+// reads a nonempty selected_team from --json, and Pi checks the plain
+// command's exit. A home with no service binding exits nonzero.
+func TestWorkspaceStatusThroughTheBinary(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newServiceTeam(t, ctx)
+	home := world.connected(t, ctx, "seat")
+	world.connected(t, ctx, "peer")
+	bin := buildAweb(t, ctx)
+	dir := canonicalDir(t)
+
+	run := runAweb(t, ctx, bin, dir, world.stack.ServerURL, nil, "--identity-home", home, "workspace", "status", "--json")
+	if run.exit != 0 {
+		t.Fatalf("status --json exit %d\nstdout: %s\nstderr: %s", run.exit, run.stdout, run.stderr)
+	}
+	var answer struct {
+		SelectedTeam string `json:"selected_team"`
+		Team         []struct {
+			Alias  string `json:"alias"`
+			Status string `json:"status"`
+		} `json:"team"`
+		TeamHasMore bool           `json:"team_has_more"`
+		Workspace   map[string]any `json:"workspace"`
+	}
+	if err := json.Unmarshal(run.stdout, &answer); err != nil {
+		t.Fatalf("decode %q: %v", run.stdout, err)
+	}
+	if answer.SelectedTeam != world.teamID || len(answer.Team) != 1 || answer.Team[0].Alias != "peer" || answer.Workspace["alias"] != "seat" {
+		t.Fatalf("status --json %+v", answer)
+	}
+
+	plain := runAweb(t, ctx, bin, dir, world.stack.ServerURL, nil, "--identity-home", home, "workspace", "status")
+	if plain.exit != 0 || !strings.Contains(string(plain.stdout), "## Team") || !strings.Contains(string(plain.stdout), "peer") {
+		t.Fatalf("plain status exit %d\nstdout: %s\nstderr: %s", plain.exit, plain.stdout, plain.stderr)
+	}
+
+	unbound, _ := world.seat(t, ctx, "unbound")
+	refused := runAweb(t, ctx, bin, dir, world.stack.ServerURL, nil, "--identity-home", unbound, "workspace", "status")
+	if refused.exit == 0 {
+		t.Fatalf("status of a home with no binding exited 0\nstdout: %s", refused.stdout)
 	}
 }
