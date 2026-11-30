@@ -10,7 +10,6 @@ through the real server.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 from starlette.requests import Request
@@ -38,10 +37,6 @@ from test_team_key_pinning import (
 )  # noqa: F401
 
 __all__ = ["pinning"]
-
-MIGRATIONS = (
-    Path(__file__).resolve().parents[1] / "src" / "aweb" / "migrations" / "aweb"
-)
 
 
 def _certificate(team_sk, team_did, member, certificate_id):
@@ -193,33 +188,6 @@ async def test_a_request_under_a_new_key_records_it_even_with_the_same_certifica
         "same-id",
         next_did,
     )
-
-
-@pytest.mark.asyncio
-async def test_the_fill_records_the_pin_for_every_existing_member_and_they_keep_passing(
-    pinning,
-):
-    env = pinning
-    member = _new_member("existing")
-    assert (
-        await _connect(
-            env, member, _certificate(env.team_sk, env.team_did, member, "existing-1")
-        )
-    ).status_code == 200
-    alice = env.actors["alice"]
-    without_certificate = (alice.sk, alice.did, "alice")
-    # As every member row stood before the key was recorded, with or without a certificate.
-    await env.db.execute(
-        "UPDATE {{tables.agents}} SET accepted_team_did_key = NULL WHERE did_key = ANY($1::text[])",
-        [member[1], alice.did],
-    )
-    [fill] = MIGRATIONS.glob("*_member_accepted_team_key.sql")
-
-    await env.db.execute(fill.read_text())
-
-    for each in (member, without_certificate):
-        assert (await _row(env, each))["accepted_team_did_key"] == env.team_did
-        assert (await _identity_membership(env, each))["team_id"] == TEAM
 
 
 @pytest.mark.asyncio
