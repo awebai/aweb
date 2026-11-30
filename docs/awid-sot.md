@@ -1838,6 +1838,10 @@ the namespace controller's `rotate_team_key` acts, kept exactly as signed; and
 a per-team tenure counter for the certificate registration transaction, which a
 real key change advances under the team lock.
 
+`002_public_addresses_name_key.sql` adds each address's `name_key` and its
+active per-namespace index (see **Address occupancy**). The column is NOT NULL
+with no default, so a registry that already holds addresses refuses it.
+
 The following inventory is exhaustive for current **AWID application tables
 declared by** that migration chain. It intentionally excludes pgdbm's
 manager-created `schema_migrations` metadata table.
