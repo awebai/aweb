@@ -207,6 +207,71 @@ member connects. Hosted or self-hosted operators may orchestrate the same
 public AWID and connect primitives, but the aweb server does not receive a
 namespace/team controller private key or gain certificate-signing authority.
 
+#### Local membership evidence for standing
+
+A standing consumer keeps positive rows for the teams it serves. A new member
+establishes a row through the existing live `/v1/connect` check. A replacement
+credential goes through that same check. The row binds the selected registry,
+team and verified team key to the exact checked credential. A public record
+change does not notify the service or trigger a reload. There is no timer over
+teams or members.
+
+The [revocation feed](awid-sot.md#registry-revocation-feed) carries opaque
+handles. When a verified statement matches an existing positive row, the
+consumer can associate the statement's handle with it. Applying a matching
+deny retires that credential's local eligibility. Retain the deny even when its
+row or statement has never been seen. A later positive row cannot override a
+retained deny. The replacement has its own credential and handle.
+
+After a gap, retain the verified applied prefix and the denies that can still
+defeat a live statement. Replay the signed missing ranges through a fresh
+complete head before accepting new ordinary effects. The work for one observed
+head is at most its position minus the retained prefix position in handles,
+read in bounded pages.
+
+Without a verified prefix and deny state, establish an admission floor. Use
+the cut of an independently verified fresh complete head observation if one
+is available. The range read pages from a supplied position and has no
+separate head lookup. Otherwise, a verified unexpired statement from the
+selected issuer supplies a starting cut. Fetch and apply the complete signed
+suffix after that cut through a fresh head in the background. Refuse while
+the floor or suffix is unverified. Keep the floor with the applied cut and
+deny state. A statement below the floor refuses and the member can renew it.
+Do not move a verified applied position backward or clear an applicable deny.
+
+Issuance attests a credential live at its cut. Any later termination
+advances the feed strictly past that cut, so the verified suffix covers
+every deny for a statement at or above the floor. A complete head at the
+floor needs no history. Starting from a statement reads at most the
+invalidations since its observation, bounded in age by its 30-minute
+lifetime when selected. If the required range is unavailable, refuse.
+Recovery reads no positive rosters.
+
+On the next ordinary request, verify the retained positive row locally against
+each required statement and its recovered feed. A missing or unusable row
+refuses. The member can establish it through live connect. Applying a deny
+preserves message history and the ownership of runtime projections.
+
+Qualify [cross-issuer standing](team-auth-envelope-v2.md#ordinary-member-standing)
+with two registries. Admit the identity to a team under the other issuer and
+complete an ordinary request. Revoke the identity's parent at its own issuer.
+Once that feed range is applied, the next ordinary request refuses without a
+reconnect or a registry read, and a live reconnect refuses on the revoked
+chain. Loss of freshness at the identity issuer leaves a member whose
+required feeds are fresh able to act. For a binding change that leaves the ID
+certificate in place, the new handle refuses against the old row and is
+accepted after live reconnect. If the binding changes between the signed
+connect request and the live read, an applied deny refuses the old handle.
+An ID statement with a wrong digest or signature also fails to set the
+handle. A same-issuer connect sets no identity handle.
+
+Also admit a local seat whose nearest registered identity is its machine
+at the other registry. The seat signs with its own key, and connect checks
+the carried chain from the machine to the seat. Revoke the machine at its
+own registry and apply its deny. The seat's next ordinary request refuses.
+A same-issuer ordinary request carries the team statement in a one-element
+array.
+
 ### Alias vs Address
 
 An **alias** is the routing name for a local identity:
@@ -659,6 +724,30 @@ migration manager after the writer completes or the build can meet its bound.
 The index changes query plans without rewriting messages or changing the
 conversation API.
 
+**Migration 061 (`061_leave_path_indexes.sql`).** The ordinary transactional
+build adds three indexes:
+- `idx_workspaces_agent` on `workspaces (agent_id)`;
+- `idx_chat_sessions_wait_started_by` on `chat_sessions (wait_started_by)`,
+  for open waits only;
+- `idx_identity_grant_liveness_workspace` on
+  `identity_grant_liveness (workspace_id)`.
+
+They serve an agent's leave (its workspaces and the chat waits it started), the
+roster's grant liveness and the workspace activity read, which otherwise read
+each table whole. Writes to the three tables can wait while the indexes build.
+The migration limits lock acquisition to two seconds and the whole statement to
+five, as 057 does. The indexes change query plans and nothing else.
+
+**Migration 062 (`062_messages_recipient_index.sql`).** The ordinary
+transactional build adds `idx_messages_recipient` on
+`messages (to_did, created_at)` for every message. `idx_messages_inbox` covers
+only unread mail, so this is the index that reads a reader's whole mailbox by
+recipient. It uses the same two-second lock and five-second statement bounds as
+migration 057, with the same rollback and retry. Because it covers the whole
+table, a deployment with a large existing messages table should expect the
+build to need its own window. The index changes query plans without rewriting
+messages or changing the mail API.
+
 ### Current table inventory
 
 The following list is exhaustive for current **aweb application tables declared
@@ -740,6 +829,7 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `local_human_successions`
 - `conversation_participant_successions`
 - `maintenance_leases`
+- `alias_prefix_backfill`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
 Migration `060_maintenance_leases` adds `maintenance_leases`: one row per periodic

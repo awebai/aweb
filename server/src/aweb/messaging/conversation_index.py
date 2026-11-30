@@ -1,6 +1,6 @@
 """Read one participant's ordered conversation page before enriching it."""
 
-from aweb.messaging.mail_attribution import incoming_mail_sql
+from aweb.messaging.mail_attribution import exact_incoming_mail_sql
 
 
 def _chat_participants(session_id: str) -> str:
@@ -89,12 +89,12 @@ LEFT JOIN LATERAL (
     -- subject and 100-character preview separately through message IDs.
     WITH history AS MATERIALIZED (
         SELECT m.message_id, m.created_at, m.from_alias, m.from_did, m.to_alias, m.to_did,
-               m.read_at, {incoming_mail_sql("$1")} AS incoming
+               m.read_at, {exact_incoming_mail_sql("$1")} AS incoming
         FROM {{{{tables.messages}}}} m
         WHERE p.kind = 'mail' AND m.conversation_id = p.row_id
         UNION ALL
         SELECT m.message_id, m.created_at, m.from_alias, m.from_did, m.to_alias, m.to_did,
-               m.read_at, {incoming_mail_sql("$1")} AS incoming
+               m.read_at, {exact_incoming_mail_sql("$1")} AS incoming
         FROM {{{{tables.messages}}}} m
         WHERE p.kind = 'legacy' AND m.message_id = p.row_id
     )

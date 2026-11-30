@@ -83,5 +83,6 @@ async def post(
             payload,
             id_chain=getattr(request.state, "id_chain", None),
             on_mutation=mutation_callback(request),
+            request=request,
         )
     return await present_room(db, request, output)

@@ -94,14 +94,34 @@ and refuses before the effect if it is absent or unusable. The cutover is one
 server-wide transition for that traffic. Teams and routes do not retain separate
 switches or a fallback to the old standing check.
 
-`standing` is the complete [registry-signed statement](awid-sot.md#member-standing-statements).
-The member's signature over the whole v2 payload covers it. The headers and the
-audience, method, external raw target, body, team and timestamp checks above
-continue to apply. The team certificate remains in `X-AWID-Team-Certificate`.
-The verifier checks both signatures, matches the statement to the exact checked
-certificate, signer and independently selected registry, and uses its fresh,
-complete applied feed and positive local rows. Expiry or an applied matching
-invalidation defeats the statement. Ordinary admission makes no registry call.
+`standing` is always an array of complete
+[registry-signed statements](awid-sot.md#member-standing-statements).
+For ordinary requests it contains the team certificate statement first.
+It contains exactly one statement when that issuer covers admission, or
+exactly two when the member's nearest registered identity in its verified
+chain selects a different registry. In that case the ID statement for
+that registered identity is second.
+The member's signature over the whole v2 payload covers the complete value.
+The headers and the audience, method, external raw target, body, team and
+timestamp checks above continue to apply. The team certificate remains in
+`X-AWID-Team-Certificate`.
+
+The verifier checks the request signature and each required statement's
+signature. It matches the team statement to the exact checked team
+certificate, the request signer and the independently selected team
+registry. It matches the ID statement to the certificate and key of the
+member's nearest registered identity verified at live connect, and to the
+independently selected registry for that identity. A local member still
+signs the request with its own key. The ID statement's handle must equal
+the identity handle verified at live connect and stored on the row. A
+different handle refuses until a live reconnect records it. Each statement
+must be unexpired and usable at its registry's fresh, complete applied feed.
+An applied matching deny defeats the statement. Each feed uses the same
+exclusive 30-second freshness, gap recovery and admission-floor rules.
+A verified unexpired ID statement can anchor its
+registry's cold floor. The server follows one feed per distinct registry
+represented by its rows, and stale or incomplete evidence affects only
+requests that rely on that registry. Ordinary admission makes no registry call.
 
 This covers existing ordinary coordination and team-scoped routes when they
 use team-certificate auth, such as heartbeat and event-stream requests. It
@@ -111,7 +131,23 @@ AWID controller requests keep their own checks and carry no statement. An act
 that creates authority, including connect, grant mint, app installation or
 approval, uses its existing request contract and a live check with the owners
 of the facts it relies on at each decision. It carries no standing statement
-for that check, even when its request is signed with team-auth v2.
+for that check, even when its request is signed with team-auth v2. When the
+member's nearest registered identity selects a different registry, connect
+carries that identity's statement only as the source of the handle it
+records; the live check remains connect's authority.
+
+In that cross-issuer connect request, `standing` is a one-element array
+containing the ID statement. Connect reads live identity evidence after
+receiving the signed request, so the statement's cut precedes that evidence
+and, if the binding changed in between, its feed deny retires the row
+carrying the old handle. Connect verifies the carried chain through the
+member, including any links below the nearest registered identity. Before
+recording the handle, it verifies the statement under that identity
+registry's independently trusted key, matches the digest and key to the
+nearest registered identity's exact certificate and verified key, and
+checks that no applied deny matches the handle at or after the statement's
+cut. A same-issuer connect records no new handle. Ordinary requests cannot
+initialize the handle on the row.
 
 ## Compatibility: compact v1
 
