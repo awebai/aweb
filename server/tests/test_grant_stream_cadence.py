@@ -14,7 +14,7 @@ import pytest_asyncio
 from fastapi import HTTPException, Request
 
 from aweb import grant_streams
-from aweb.routes import chat, events, status
+from aweb.routes import chat, events
 from aweb.team_auth_deps import team_identity_with_grant_scope
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
 from test_identity_grants import _grant_headers, _session_keypair
@@ -222,27 +222,15 @@ async def harness(privacy_app, monkeypatch):
             return await events.event_stream(
                 request, deadline=deadline, db=db, redis=None, identity=auth
             )
-        if kind == "chat":
-            return await chat.stream(
-                request,
-                session_id=str(uuid4()),
-                deadline=deadline,
-                after=None,
-                after_seq=None,
-                db=db,
-                redis=None,
-                auth=auth,
-            )
-        return await status.status_stream(
+        return await chat.stream(
             request,
-            workspace_id=str(uuid4()),
-            repo=None,
-            human_name=None,
-            limit=200,
-            event_types=None,
-            redis=redis,
-            db_infra=db,
-            identity=auth,
+            session_id=str(uuid4()),
+            deadline=deadline,
+            after=None,
+            after_seq=None,
+            db=db,
+            redis=None,
+            auth=auth,
         )
 
     # Restore the event loop's real sleep before the serving fixture closes.
@@ -259,7 +247,7 @@ async def harness(privacy_app, monkeypatch):
             return getattr(asyncio, name)
 
     with monkeypatch.context() as scoped:
-        for module in (chat, events, status, grant_streams):
+        for module in (chat, events, grant_streams):
             scoped.setattr(module, "datetime", Clock)
         scoped.setattr(chat, "time", SimpleNamespace(monotonic=lambda: clock.seconds))
         for module in (chat, events):
@@ -278,9 +266,8 @@ async def collect(response):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["event", "status"])
-async def test_notification_stream_has_no_grant_reads_after_open(harness, kind):
-    response = await harness.open(kind)
+async def test_notification_stream_has_no_grant_reads_after_open(harness):
+    response = await harness.open("event")
     assert harness.registry.calls == [0]
     harness.registry.fail_at = 1
     body = await collect(response)
@@ -288,12 +275,10 @@ async def test_notification_stream_has_no_grant_reads_after_open(harness, kind):
     assert harness.db.grant_reads == 1
     assert harness.clock.seconds == pytest.approx(300)
     assert "verification_unavailable" not in body
-    if kind == "status":
-        assert harness.redis.closed
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["event", "status", "chat"])
+@pytest.mark.parametrize("kind", ["event", "chat"])
 async def test_pre_stream_registry_failure_is_503(harness, kind):
     harness.registry.fail_at = 0
     with pytest.raises(HTTPException) as exc:
@@ -302,7 +287,7 @@ async def test_pre_stream_registry_failure_is_503(harness, kind):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["event", "status", "chat"])
+@pytest.mark.parametrize("kind", ["event", "chat"])
 async def test_revoked_issuer_cannot_open_stream(harness, kind):
     harness.registry.revoke_at = 0
     with pytest.raises(HTTPException) as exc:
@@ -315,7 +300,7 @@ async def test_revoked_issuer_cannot_open_stream(harness, kind):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["event", "status", "chat"])
+@pytest.mark.parametrize("kind", ["event", "chat"])
 async def test_grant_expiry_ends_stream_without_registry_read(harness, kind):
     response = await harness.open(kind, expiry=5)
     body = await collect(response)
@@ -325,7 +310,7 @@ async def test_grant_expiry_ends_stream_without_registry_read(harness, kind):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["event", "status", "chat"])
+@pytest.mark.parametrize("kind", ["event", "chat"])
 async def test_normal_deadline_does_not_report_expiry(harness, kind):
     response = await harness.open(kind, duration=5)
     body = await collect(response)

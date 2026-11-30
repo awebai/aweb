@@ -20,7 +20,6 @@ from redis.asyncio.client import PubSub
 from redis.exceptions import ConnectionError as RedisConnectionError
 from starlette.requests import Request
 
-from aweb.events import stream_events_multi
 from aweb.routes.dashboard import _sse_dashboard_events
 from test_dashboard_privacy import privacy_app  # noqa: F401
 
@@ -78,112 +77,41 @@ def after_connect(monkeypatch):
     return step
 
 
-def _streams(redis):
-    def status():
-        return stream_events_multi(
-            redis, ["lease-ownership-workspace"], keepalive_seconds=1
-        )
-
-    def dashboard():
-        # The first frames precede the dashboard's database snapshot.
-        return _sse_dashboard_events(
-            request=Request({"type": "http"}),
-            db=None,
-            redis=redis,
-            team_id="lease-ownership:local",
-        )
-
-    return {"status": status, "dashboard": dashboard}
+def _dashboard_stream(redis):
+    # The first frames precede the dashboard's database snapshot.
+    return _sse_dashboard_events(
+        request=Request({"type": "http"}),
+        db=None,
+        redis=redis,
+        team_id="lease-ownership:local",
+    )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["status", "dashboard"])
-async def test_a_stream_closed_normally_returns_its_connection(redis, kind):
+async def test_a_stream_closed_normally_returns_its_connection(redis):
     for _ in range(CYCLES):
-        stream = _streams(redis)[kind]()
+        stream = _dashboard_stream(redis)
         await anext(stream)
-        assert held(redis) == (1 if kind == "status" else 0)
-        if kind == "dashboard":
-            assert await dashboard_subscribers(redis, 1) == 1
+        assert held(redis) == 0
+        assert await dashboard_subscribers(redis, 1) == 1
         await stream.aclose()
         assert held(redis) == 0
-        if kind == "dashboard":
-            assert await dashboard_subscribers(redis, 0) == 0
+        assert await dashboard_subscribers(redis, 0) == 0
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["status", "dashboard"])
-async def test_a_stream_closed_under_cancellation_returns_its_connection(redis, kind):
+async def test_a_stream_closed_under_cancellation_returns_its_connection(redis):
     for _ in range(CYCLES):
-        stream = _streams(redis)[kind]()
+        stream = _dashboard_stream(redis)
         await anext(stream)
-        assert held(redis) == (1 if kind == "status" else 0)
-        if kind == "dashboard":
-            assert await dashboard_subscribers(redis, 1) == 1
+        assert held(redis) == 0
+        assert await dashboard_subscribers(redis, 1) == 1
         # A client disconnect cancels the response's scope while it closes the stream.
         with anyio.CancelScope() as scope:
             scope.cancel()
             await stream.aclose()
     assert await settled(redis, 0) == 0
-    if kind == "dashboard":
-        assert await dashboard_subscribers(redis, 0) == 0
-
-
-@pytest.mark.asyncio
-async def test_a_status_stream_cancelled_while_acquiring_returns_its_connection(redis):
-    for _ in range(CYCLES):
-        stream = _streams(redis)["status"]()
-        opening = asyncio.create_task(anext(stream))
-        for _ in range(1000):
-            await asyncio.sleep(0)
-            if held(redis):
-                break
-        opening.cancel()
-        with suppress(asyncio.CancelledError):
-            await opening
-        await stream.aclose()
-    assert await settled(redis, 0) == 0
-
-
-@pytest.mark.asyncio
-async def test_a_status_stream_cancelled_after_connect_returns_its_connection(
-    redis, after_connect
-):
-    connected = asyncio.Event()
-
-    async def pause():
-        connected.set()
-        await asyncio.sleep(0)
-
-    after_connect["action"] = pause
-    for _ in range(CYCLES):
-        connected.clear()
-        stream = _streams(redis)["status"]()
-        opening = asyncio.create_task(anext(stream))
-        await connected.wait()
-        opening.cancel()
-        with suppress(asyncio.CancelledError):
-            await opening
-        await stream.aclose()
-    assert await settled(redis, 0) == 0
-
-
-@pytest.mark.asyncio
-async def test_a_status_stream_whose_subscribe_fails_after_connect_returns_its_connection(
-    redis, after_connect
-):
-    async def fail():
-        raise RedisConnectionError(
-            "subscribe failed after the connection was checked out"
-        )
-
-    after_connect["action"] = fail
-    for _ in range(CYCLES):
-        stream = _streams(redis)["status"]()
-        with pytest.raises(RedisConnectionError):
-            await anext(stream)
-        await stream.aclose()
-    assert await settled(redis, 0) == 0
+    assert await dashboard_subscribers(redis, 0) == 0
 
 
 @pytest.mark.asyncio

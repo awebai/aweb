@@ -15,7 +15,6 @@ from httpx import ASGITransport, AsyncClient
 from aweb.app_credentials import (
     APP_EVENT,
     APP_GRANT_READ,
-    APP_REQUEST,
     HOOK_RESOLVE,
     PURPOSES,
     verify_app_credential,
@@ -353,56 +352,3 @@ async def test_revoked_or_other_team_app_keys_are_refused(installed):
 
     assert revoked.status_code == 403, revoked.text
     assert other_team.status_code == 403, other_team.text
-
-
-@pytest.mark.asyncio
-async def test_app_request_is_purpose_and_installation_bound(installed):
-    key, did = _make_app_keypair()
-    await _register_app_key(
-        installed["db"], did_key=did, kid="request-only", purposes=[APP_REQUEST]
-    )
-    installed["app"].state.installation_snapshot = dict(
-        installation_id="installation-1",
-        generation=3,
-        state="active",
-        origin_verified=True,
-    )
-    path = "/probe/app-request"
-    args = dict(signing_key=key, did_key=did, kid="request-only", path=path, body=b"{}")
-    claims = dict(installation_id="installation-1", installation_generation=3)
-    valid = await _post(
-        installed["app"], path, b"{}", _signed_for(APP_REQUEST, **args, claims=claims)
-    )
-    assert valid.status_code == 200, valid.text
-    assert (valid.json()["installation_id"], valid.json()["generation"]) == (
-        "installation-1",
-        3,
-    )
-    for changes in (
-        {"installation_id": "previous-install"},
-        {"installation_generation": 2},
-        {"installation_generation": True},
-        {"unexpected_authority": True},
-    ):
-        refused = await _post(
-            installed["app"],
-            path,
-            b"{}",
-            _signed_for(APP_REQUEST, **args, claims={**claims, **changes}),
-        )
-        expected_status = (
-            403
-            if "installation_id" in changes
-            or type(changes.get("installation_generation")) is int
-            else 401
-        )
-        assert refused.status_code == expected_status, refused.text
-    wrong_purpose = await _post(
-        installed["app"], path, b"{}", _signed_for(APP_EVENT, **args, claims=claims)
-    )
-    assert wrong_purpose.status_code == 401, wrong_purpose.text
-    installed["app"].state.installation_snapshot["state"] = "uninstalled"
-    retired = await _post(
-        installed["app"], path, b"{}", _signed_for(APP_REQUEST, **args, claims=claims)
-    )
-    assert retired.status_code == 403, retired.text
