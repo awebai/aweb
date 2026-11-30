@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 type standingReceipt struct {
@@ -147,6 +149,17 @@ func TestStandingTeamClientReusesVerifiedRegistryEvidence(t *testing.T) {
 		if err := client.Do(ctx, http.MethodGet, "/v1/workspaces/team", nil, nil); err != nil {
 			t.Fatalf("request %d: %v", i+1, err)
 		}
+		if i == 1 {
+			stream, err := client.EventStream(ctx, time.Now().Add(5*time.Second))
+			if err != nil {
+				t.Fatalf("enforced SSE open: %v", err)
+			}
+			event, err := stream.Next(ctx)
+			_ = stream.Close()
+			if err != nil || event.Type != awid.AgentEventConnected {
+				t.Fatalf("enforced SSE preamble: %+v %v", event, err)
+			}
+		}
 	}
 	var fetches, accepted int
 	for _, receipt := range readStandingReceipts(t, receipts) {
@@ -157,7 +170,73 @@ func TestStandingTeamClientReusesVerifiedRegistryEvidence(t *testing.T) {
 			accepted++
 		}
 	}
-	if fetches != 1 || accepted != 2 {
-		t.Fatalf("fetches=%d admitted=%d, want 1/2", fetches, accepted)
+	if fetches != 1 || accepted != 3 {
+		t.Fatalf("fetches=%d admitted=%d, want 1/3 including SSE", fetches, accepted)
 	}
+
+	selected, err := standinghome.LoadSignedService(home, world.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("another registry key is not reusable evidence", func(t *testing.T) {
+		poisoned := *selected.Membership.Standing
+		poisoned.RegistryKey = didOf(newKey(t))
+		source := &teamStandingSource{home: home, signed: selected, cached: &poisoned, registry: world.registry}
+		statements, err := source.Statements(ctx)
+		if err != nil || len(statements) != 1 {
+			t.Fatalf("renew rejected cache: %v", err)
+		}
+		fingerprint, err := awid.TeamCertificateFingerprint(cert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := awid.VerifyMemberStanding(statements[0], world.stack.RegistryURL, source.cached.RegistryKey, fingerprint, cert.MemberDIDKey, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if source.cached.RegistryKey == poisoned.RegistryKey {
+			t.Fatal("reused another issuer key")
+		}
+	})
+	t.Run("publication rechecks the exact certificate", func(t *testing.T) {
+		replacement, err := awid.SignTeamCertificate(world.teamKey, awid.TeamCertificateFields{Team: world.teamID, MemberDIDKey: didOf(key), Alias: "seat", IdentityScope: awid.IdentityModeLocal})
+		if err != nil {
+			t.Fatal(err)
+		}
+		state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path, err := awconfig.IdentityHomeStoredPath(awconfig.IdentityHome{Root: home.Root}, state.Membership(world.teamID).CertPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := awid.SaveTeamCertificate(path, replacement); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := awid.SaveTeamCertificate(path, cert); err != nil {
+				t.Error(err)
+			}
+		}()
+		if err := standinghome.StoreMemberStanding(home, selected, selected.Membership.Standing); err == nil {
+			t.Fatal("published old evidence over a replaced credential")
+		}
+	})
+	t.Run("an unusable statement is a visible stream refusal", func(t *testing.T) {
+		if err := world.registry.RevokeCertificate(ctx, world.stack.RegistryURL, world.domain, world.team, cert.CertificateID, world.teamKey); err != nil {
+			t.Fatal(err)
+		}
+		client, selected, err := signedTeamClient(ctx, home, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.SetMemberStandingSource(&teamStandingSource{home: home, signed: selected, registry: world.registry})
+		stream, err := client.EventStream(ctx, time.Now().Add(time.Second))
+		if stream != nil {
+			_ = stream.Close()
+		}
+		if err == nil || !isFatalStreamOpenError(err) {
+			t.Fatalf("unusable standing would be hidden by the stream reconnect loop: %v", err)
+		}
+	})
 }
