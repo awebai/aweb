@@ -48,6 +48,7 @@ from test_messages_http import (
     _signed_team_headers,
     _signed_identity_headers,
 )
+from member_rows import member_name_prefix
 
 __all__ = ["privacy_app"]
 
@@ -214,9 +215,9 @@ async def same_origin(privacy_app, monkeypatch, same_origin_registry_socket):
             await db.execute(
                 "INSERT INTO {{tables.agents}} "
                 "(agent_id, team_id, alias, did_key, did_aw, did_aw_verified_key, "
-                "address, identity_scope, inbound_mode, agent_type, deleted_at) "
+                "address, identity_scope, inbound_mode, agent_type, deleted_at, name_prefix) "
                 "VALUES ($1,$2,'recipient',$3,$4,$3,$5,'global',$8,$6, "
-                "CASE WHEN $7 THEN clock_timestamp() ELSE NULL END)",
+                "CASE WHEN $7 THEN clock_timestamp() ELSE NULL END, $9)",
                 target.id,
                 target_team,
                 target.did,
@@ -225,6 +226,7 @@ async def same_origin(privacy_app, monkeypatch, same_origin_registry_socket):
                 "human" if human else "agent",
                 False if human else deleted,
                 inbound_mode,
+                member_name_prefix("recipient"),
             )
             if human:
                 await verify_human(target, stable, db)

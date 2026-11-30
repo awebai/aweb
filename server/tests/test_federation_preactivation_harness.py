@@ -44,6 +44,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from aweb.migrations import apply_native_migrations
+from member_rows import member_name_prefix
 
 _ROOT = Path(__file__).resolve().parents[2]
 _MANIFEST = _ROOT / "test-vectors" / "federation" / "preactivation-harness-v1.json"
@@ -832,13 +833,14 @@ async def test_http_ingress_uses_production_dns_authority_not_receiver_home_regi
         """
         INSERT INTO {{tables.agents}} (
             team_id, did_key, did_aw, address, alias, inbound_mode, identity_scope,
-            did_aw_verified_key
+            did_aw_verified_key, name_prefix
         ) VALUES (
-            'receiver:beta.test', $1, $2, 'beta.test/Bob', 'Bob', 'open', 'global', $1
+            'receiver:beta.test', $1, $2, 'beta.test/Bob', 'Bob', 'open', 'global', $1, $3
         )
         """,
         target_did_key,
         target_did_aw,
+        member_name_prefix("Bob"),
     )
 
     async with (
@@ -1101,14 +1103,15 @@ async def test_mcp_cross_registry_uses_production_strict_authority_not_home_regi
         """
         INSERT INTO {{tables.agents}} (
             agent_id, team_id, did_key, did_aw, address, alias,
-            inbound_mode, identity_scope
+            inbound_mode, identity_scope, name_prefix
         ) VALUES (
             $1, 'mcp:beta.test', $2, 'did:aw:mcp-sender',
-            'beta.test/Sender', 'Sender', 'open', 'global'
+            'beta.test/Sender', 'Sender', 'open', 'global', $3
         )
         """,
         sender_agent_id,
         sender_did_key,
+        member_name_prefix("Sender"),
     )
 
     async with (

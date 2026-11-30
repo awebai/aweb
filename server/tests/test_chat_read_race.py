@@ -14,6 +14,7 @@ from aweb.messaging.chat import (
     send_in_session,
 )
 from aweb.service_errors import ValidationError
+from member_rows import member_name_prefix
 
 
 class _DbShim:
@@ -38,13 +39,14 @@ async def _setup_team_and_agents(aweb_db):
         did_key = did_from_public_key(bytes(signing_key.verify_key))
         row = await aweb_db.fetch_one(
             """
-            INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, alias, identity_scope, inbound_mode)
-            VALUES ('backend:read-race.example', $1, $2, $3, 'global', 'open')
+            INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, alias, identity_scope, inbound_mode, name_prefix)
+            VALUES ('backend:read-race.example', $1, $2, $3, 'global', 'open', $4)
             RETURNING agent_id
             """,
             did_key,
             f"did:aw:{alias}",
             alias,
+            member_name_prefix(alias),
         )
         agents.append(
             {

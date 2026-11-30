@@ -130,7 +130,7 @@ CREATE TABLE {{tables.agents}} (
     did_aw_verified_key text,
     human_verified_key text,
     accepted_team_did_key text,
-    name_prefix text COLLATE pg_catalog."C",
+    name_prefix text COLLATE pg_catalog."C" NOT NULL,
     standing_certificate_sha256 text,
     standing_issuer text,
     standing_did_aw text,
@@ -144,11 +144,6 @@ CREATE TABLE {{tables.agents}} (
     CONSTRAINT agents_standing_credential_complete CHECK (((standing_certificate_sha256 IS NULL) = (standing_issuer IS NULL))),
     CONSTRAINT agents_standing_identity_bound CHECK (((standing_certificate_sha256 IS NOT NULL) OR ((standing_did_aw IS NULL) AND (standing_address IS NULL) AND (standing_identity_issuer IS NULL) AND (standing_id_chain IS NULL) AND (standing_id_chain_result IS NULL)))),
     CONSTRAINT agents_status_check CHECK ((status = ANY (ARRAY['active'::text, 'retired'::text, 'archived'::text, 'deleted'::text])))
-);
-CREATE TABLE {{tables.alias_prefix_backfill}} (
-    id smallint NOT NULL,
-    completed_at timestamp with time zone NOT NULL,
-    CONSTRAINT alias_prefix_backfill_id_check CHECK ((id = 1))
 );
 CREATE TABLE {{tables.app_event_subscriptions}} (
     subscription_id uuid DEFAULT gen_random_uuid() NOT NULL,
@@ -898,15 +893,13 @@ CREATE TABLE {{tables.workspaces}} (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone,
     deleted_at timestamp with time zone,
-    name_prefix text COLLATE pg_catalog."C"
+    name_prefix text COLLATE pg_catalog."C" NOT NULL
 );
 ALTER TABLE ONLY {{tables.room_messages}} ALTER COLUMN sequence SET DEFAULT nextval('{{tables.room_messages_sequence_seq}}'::regclass);
 ALTER TABLE ONLY {{tables.agent_encryption_keys}}
     ADD CONSTRAINT agent_encryption_keys_pkey PRIMARY KEY (agent_id, encryption_key_id);
 ALTER TABLE ONLY {{tables.agents}}
     ADD CONSTRAINT agents_pkey PRIMARY KEY (agent_id);
-ALTER TABLE ONLY {{tables.alias_prefix_backfill}}
-    ADD CONSTRAINT alias_prefix_backfill_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY {{tables.app_event_subscriptions}}
     ADD CONSTRAINT app_event_subscriptions_pkey PRIMARY KEY (subscription_id);
 ALTER TABLE ONLY {{tables.app_events}}
@@ -1054,8 +1047,6 @@ CREATE UNIQUE INDEX idx_agents_active_did_key ON {{tables.agents}} USING btree (
 CREATE INDEX idx_agents_active_name_prefix ON {{tables.agents}} USING btree (team_id, name_prefix) WHERE (deleted_at IS NULL);
 CREATE INDEX idx_agents_did_aw ON {{tables.agents}} USING btree (did_aw) WHERE ((did_aw IS NOT NULL) AND (deleted_at IS NULL));
 CREATE INDEX idx_agents_member_projection_key ON {{tables.agents}} USING btree (did_key, team_id, ((deleted_at IS NOT NULL)), created_at DESC);
-CREATE INDEX idx_agents_unkeyed_name_prefix ON {{tables.agents}} USING btree (team_id) WHERE ((name_prefix IS NULL) AND (deleted_at IS NULL));
-CREATE INDEX idx_agents_unkeyed_name_prefix_rows ON {{tables.agents}} USING btree (agent_id) WHERE (name_prefix IS NULL);
 CREATE INDEX idx_app_event_subscriptions_agent ON {{tables.app_event_subscriptions}} USING btree (team_id, agent_id, event_type);
 CREATE UNIQUE INDEX idx_app_event_subscriptions_unique ON {{tables.app_event_subscriptions}} USING btree (team_id, agent_id, event_type, COALESCE(resource_ref, ''::text));
 CREATE INDEX idx_app_events_created ON {{tables.app_events}} USING btree (created_at);
@@ -1117,8 +1108,6 @@ CREATE INDEX idx_team_app_keys_key_id ON {{tables.team_app_keys}} USING btree (t
 CREATE UNIQUE INDEX idx_workspaces_active_alias ON {{tables.workspaces}} USING btree (team_id, alias) WHERE (deleted_at IS NULL);
 CREATE INDEX idx_workspaces_active_name_prefix ON {{tables.workspaces}} USING btree (team_id, name_prefix) WHERE (deleted_at IS NULL);
 CREATE INDEX idx_workspaces_agent ON {{tables.workspaces}} USING btree (agent_id);
-CREATE INDEX idx_workspaces_unkeyed_name_prefix ON {{tables.workspaces}} USING btree (team_id) WHERE ((name_prefix IS NULL) AND (deleted_at IS NULL));
-CREATE INDEX idx_workspaces_unkeyed_name_prefix_rows ON {{tables.workspaces}} USING btree (workspace_id) WHERE (name_prefix IS NULL);
 CREATE INDEX room_messages_room_sequence ON {{tables.room_messages}} USING btree (room_id, sequence);
 CREATE INDEX room_post_notices_recipient ON {{tables.room_post_notices}} USING btree (recipient_agent_id);
 CREATE TRIGGER cleanup_removed_member_room_notices AFTER UPDATE OF status, deleted_at, team_id ON {{tables.agents}} FOR EACH ROW EXECUTE FUNCTION {{tables.cleanup_removed_member_room_notices}}();

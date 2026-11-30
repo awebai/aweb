@@ -16,6 +16,7 @@ from test_addressless_sender_cli import _registry_http
 from test_cli_human_reply import _cli, _pem
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
 from test_messages_http import _make_certificate, _signed_identity_headers
+from member_rows import member_name_prefix
 
 __all__ = ["privacy_app"]
 
@@ -57,12 +58,13 @@ async def addressed_human(privacy_app, tmp_path):
     )
     # A later membership of the SAME verified global human, as in the real walk.
     await env.db.execute(
-        """INSERT INTO {{tables.agents}} (agent_id,team_id,alias,did_key,did_aw,did_aw_verified_key,address,identity_scope,agent_type,inbound_mode,created_at)
-        VALUES ($1,$2,'alice',$3,$4,$3,'partner.test/alice','global','human','open',NOW()+INTERVAL '1 second')""",
+        """INSERT INTO {{tables.agents}} (agent_id,team_id,alias,did_key,did_aw,did_aw_verified_key,address,identity_scope,agent_type,inbound_mode,created_at, name_prefix)
+        VALUES ($1,$2,'alice',$3,$4,$3,'partner.test/alice','global','human','open',NOW()+INTERVAL '1 second', $5)""",
         partner_actor,
         partner_team,
         env.actors["alice"].did,
         stable["alice"],
+        member_name_prefix("alice"),
     )
     actor = env.actors["bob"]
     home = tmp_path / ".aw"
@@ -141,11 +143,12 @@ async def test_cli_new_and_continued_message_keep_identity_and_address(
             env.team_did,
         )
         await env.db.execute(
-            """INSERT INTO {{tables.agents}} (team_id,alias,did_key,did_aw,did_aw_verified_key,address,identity_scope,agent_type,inbound_mode)
-            VALUES ($1,'alice',$2,$3,$2,'example.test/alice','global','human','open')""",
+            """INSERT INTO {{tables.agents}} (team_id,alias,did_key,did_aw,did_aw_verified_key,address,identity_scope,agent_type,inbound_mode, name_prefix)
+            VALUES ($1,'alice',$2,$3,$2,'example.test/alice','global','human','open', $4)""",
             team,
             env.actors["alice"].did,
             env.stable["alice"],
+            member_name_prefix("alice"),
         )
     if kind == "chat":
         # Membership multiplicity must not change agent chat; humans use mail.
