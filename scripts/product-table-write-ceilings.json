@@ -152,8 +152,7 @@
   },
   "marked_files": {
     "awid/tests/test_standing_feed_migration.py": 3,
-    "key-holder/tests/attestation_inventory_migration.py": 2,
-    "server/tests/test_alias_name_prefix_migration.py": 2
+    "key-holder/tests/attestation_inventory_migration.py": 2
   },
   "nonliteral_files": {
     "awid/tests/test_id_enrollment_resolution.py": 1,
@@ -190,7 +189,6 @@
   "marked_nonliteral_files": {
     "awid/tests/test_did_address_query_plan.py": 3,
     "scripts/vm-gate/tests/test_servers_root.py": 2,
-    "server/tests/test_agents_suggest_alias_http.py": 2,
     "server/tests/test_app_manifest_fetch.py": 1,
     "server/tests/test_leave_path_query_plans.py": 2,
     "server/tests/test_mail_inbox_query_plan.py": 3,

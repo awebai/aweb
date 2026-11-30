@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 
 from aweb.gc import DEAD_ROW_RULES, delete_dead_rows
+from member_rows import member_name_prefix
 
 QUIET = "quiet:acme.com"
 BUSY = "busy:acme.com"
@@ -49,13 +50,14 @@ async def _seed(db) -> dict[str, set]:
         )
         await db.execute(
             """
-            INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, created_at, inbound_mode)
-            VALUES ($1, $2, $3, 'alice', $4, 'open')
+            INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, created_at, inbound_mode, name_prefix)
+            VALUES ($1, $2, $3, 'alice', $4, 'open', $5)
             """,
             agent_id,
             team_id,
             f"did:key:agent-{slug}",
             _ago(60),
+            member_name_prefix("alice"),
         )
 
         for days, is_dead in ((31, True), (29, False)):

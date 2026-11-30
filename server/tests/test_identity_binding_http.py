@@ -30,6 +30,7 @@ from test_messages_http import (
     _signed_identity_headers,
     _signed_team_headers,
 )
+from member_rows import member_name_prefix
 
 __all__ = ["privacy_app"]
 
@@ -301,12 +302,13 @@ async def test_old_projections_require_verification_before_stable_resolution(
             env.team_did,
         )
         await env.db.execute(
-            "INSERT INTO {{tables.agents}} (team_id,did_key,did_aw,address,alias,identity_scope,inbound_mode) "
-            "VALUES ($1,$2,$3,$4,'other','global','open')",
+            "INSERT INTO {{tables.agents}} (team_id,did_key,did_aw,address,alias,identity_scope,inbound_mode, name_prefix) "
+            "VALUES ($1,$2,$3,$4,'other','global','open', $5)",
             other_team,
             other_key,
             stable,
             address,
+            member_name_prefix("other"),
         )
         assert await resolve_agent_by_did(env.infra, stable) is None
         assert await resolve_chat(env.infra, stable) is None
@@ -507,11 +509,12 @@ async def test_cached_prior_key_cannot_change_routing_markers(privacy_app):
         new_sk, _, new_key = _make_keypair()
         await registry.rotate_key(stable, new_key, bob.sk, new_sk)
         new_row = await env.db.fetch_one(
-            "INSERT INTO {{tables.agents}} (team_id,did_key,did_aw,alias,identity_scope, inbound_mode) "
-            "VALUES ($1,$2,$3,'new-bob','global', 'open') RETURNING agent_id",
+            "INSERT INTO {{tables.agents}} (team_id,did_key,did_aw,alias,identity_scope, inbound_mode, name_prefix) "
+            "VALUES ($1,$2,$3,'new-bob','global', 'open', $4) RETURNING agent_id",
             TEAM,
             new_key,
             stable,
+            member_name_prefix("new-bob"),
         )
         other_worker = Request(
             {
@@ -568,10 +571,11 @@ async def test_operator_verification_restores_only_bound_projections(privacy_app
             )
         _, _, claimless_key = _make_keypair()
         await env.db.execute(
-            "INSERT INTO {{tables.agents}} (team_id,did_key,alias,identity_scope, inbound_mode) "
-            "VALUES ($1,$2,'claimless','global', 'open')",
+            "INSERT INTO {{tables.agents}} (team_id,did_key,alias,identity_scope, inbound_mode, name_prefix) "
+            "VALUES ($1,$2,'claimless','global', 'open', $3)",
             TEAM,
             claimless_key,
+            member_name_prefix("claimless"),
         )
         db_name = await env.db.fetch_value("SELECT current_database()")
         child_env = dict(os.environ)

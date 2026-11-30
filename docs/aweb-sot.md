@@ -707,7 +707,6 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 <!-- BEGIN SOURCE INVENTORY: aweb-tables -->
 - `agent_encryption_keys`
 - `agents`
-- `alias_prefix_backfill`
 - `app_event_subscriptions`
 - `app_events`
 - `app_hook_bindings`

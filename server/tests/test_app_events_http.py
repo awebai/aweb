@@ -30,6 +30,7 @@ from aweb.routes.events import router as events_router
 from aweb.service_errors import ConflictError
 from aweb.team_auth_deps import TeamIdentity
 from tests.installation_fixtures import install_fixture_app as install_app
+from member_rows import member_name_prefix
 
 TEAM_ID = "backend:acme.com"
 AGENT_ID = UUID("00000000-0000-0000-0000-000000000123")
@@ -113,13 +114,14 @@ async def _seed_team_and_agent(aweb_db, *, team_id: str = TEAM_ID) -> None:
     await aweb_db.execute(
         """
         INSERT INTO {{tables.agents}} (
-            agent_id, team_id, did_key, alias, human_name, status, identity_scope, inbound_mode
+            agent_id, team_id, did_key, alias, human_name, status, identity_scope, inbound_mode, name_prefix
         )
-        VALUES ($1, $2, 'did:key:z6Mkalice', 'alice', 'Alice', 'active', 'global', 'open')
+        VALUES ($1, $2, 'did:key:z6Mkalice', 'alice', 'Alice', 'active', 'global', 'open', $3)
         ON CONFLICT DO NOTHING
         """,
         AGENT_ID,
         team_id,
+        member_name_prefix("alice"),
     )
 
 
