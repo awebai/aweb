@@ -114,7 +114,7 @@ async def test_awid_rotation_replaces_oss_controller_authority(
     ) as registry_http:
         rotated = await registry_http.post(
             f"/v1/namespaces/example.test/teams/{TEAM_NAME}/rotate",
-            json={"new_team_did_key": next_did},
+            json={"expected_team_did_key": env.team_did, "new_team_did_key": next_did},
             headers=_headers(
                 namespace_sk,
                 namespace_did,
@@ -122,6 +122,7 @@ async def test_awid_rotation_replaces_oss_controller_authority(
                     "domain": "example.test",
                     "operation": "rotate_team_key",
                     "name": TEAM_NAME,
+                    "expected_team_did_key": env.team_did,
                     "new_team_did_key": next_did,
                 },
             ),

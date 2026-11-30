@@ -535,13 +535,14 @@ class MemberCertificateChange(BaseModel):
 class TeamRotateKeyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    expected_team_did_key: str = Field(..., min_length=1, max_length=256)
     new_team_did_key: str = Field(..., min_length=1, max_length=256)
     resigned_records: ResignedRecords | None = None
     member_certificates: list[MemberCertificateChange] = Field(default_factory=list)
 
-    @field_validator("new_team_did_key")
+    @field_validator("expected_team_did_key", "new_team_did_key")
     @classmethod
-    def validate_new_team_did_key(cls, value: str) -> str:
+    def validate_team_did_key(cls, value: str) -> str:
         return _validate_did_key(value)
 
 
@@ -715,6 +716,24 @@ class TeamRotateResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+async def _record_team_key_act(
+    tx, request: Request, team_uuid: UUID, team_did_key: str
+) -> None:
+    proof = verified_controller_proof(request)
+    await tx.execute(
+        """
+        INSERT INTO {{tables.team_key_acts}}
+            (team_uuid, team_did_key, signer_did_key, signed_payload, signature)
+        VALUES ($1, $2, $3, $4, $5)
+        """,
+        team_uuid,
+        team_did_key,
+        proof.signer_did_key,
+        base64.urlsafe_b64encode(proof.signed_payload).rstrip(b"=").decode("ascii"),
+        proof.signature,
+    )
+
+
 @router.post(
     "",
     response_model=TeamResponse,
@@ -733,15 +752,17 @@ async def create_team(
         domain=domain,
         operation="create_team",
         name=body.name,
+        team_did_key=body.team_did_key,
     )
 
     now = datetime.now(timezone.utc)
-    try:
-        row = await db.fetch_one(
+    async with db.transaction() as tx:
+        row = await tx.fetch_one(
             """
             INSERT INTO {{tables.teams}}
                 (domain, name, display_name, team_did_key, visibility, created_by, created_at)
             VALUES ($1, $2, $3, $4, $5, $6, $7)
+            ON CONFLICT (domain, name) WHERE deleted_at IS NULL DO NOTHING
             RETURNING team_uuid, domain, name, display_name, team_did_key, visibility, created_at
             """,
             domain,
@@ -752,10 +773,9 @@ async def create_team(
             caller_did,
             now,
         )
-    except QueryError as exc:
-        if not isinstance(exc.__cause__, asyncpg.UniqueViolationError):
-            raise
-        raise HTTPException(status_code=409, detail="Team already exists")
+        if row is None:
+            raise HTTPException(status_code=409, detail="Team already exists")
+        await _record_team_key_act(tx, request, row["team_uuid"], body.team_did_key)
 
     return _team_response(row)
 
@@ -1179,6 +1199,7 @@ async def rotate_team_key(
         domain=domain,
         operation="rotate_team_key",
         name=name,
+        expected_team_did_key=body.expected_team_did_key,
         new_team_did_key=body.new_team_did_key,
     )
 
@@ -1194,6 +1215,11 @@ async def rotate_team_key(
         )
         if old_row is None:
             raise HTTPException(status_code=404, detail="Team not found")
+        if old_row["team_did_key"] != body.expected_team_did_key:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "team_key_not_current", "message": "Team key changed"},
+            )
 
         key_changed = old_row["team_did_key"] != body.new_team_did_key
         await apply_resigned_records(
@@ -1241,18 +1267,8 @@ async def rotate_team_key(
                 changes=body.member_certificates,
             )
         )
-        proof = verified_controller_proof(request)
-        await tx.execute(
-            """
-            INSERT INTO {{tables.team_key_acts}}
-                (team_uuid, team_did_key, signer_did_key, signed_payload, signature)
-            VALUES ($1, $2, $3, $4, $5)
-            """,
-            old_row["team_uuid"],
-            body.new_team_did_key,
-            proof.signer_did_key,
-            base64.urlsafe_b64encode(proof.signed_payload).rstrip(b"=").decode("ascii"),
-            proof.signature,
+        await _record_team_key_act(
+            tx, request, old_row["team_uuid"], body.new_team_did_key
         )
         # Take the feed head only after all certificate and record locks.
         try:

@@ -339,6 +339,7 @@ def main() -> None:
             "candidate-suite.sh",
             "candidate-cleanup.sh",
             "candidate-record.sh",
+            "candidate_timing.py",
             "candidate-host-pressure.py",
             "candidate-network.py",
             "fetch_released_aw.py",

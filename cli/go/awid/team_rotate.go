@@ -116,18 +116,18 @@ type TeamRotateResponse struct {
 // authority. With resigned non-nil the records swap atomically with the key.
 func (c *RegistryClient) RotateTeamKey(
 	ctx context.Context,
-	registryURL, domain, name, newTeamDIDKey string,
+	registryURL, domain, name, expectedTeamDIDKey, newTeamDIDKey string,
 	resigned *ResignedRecords,
 	controllerKey ed25519.PrivateKey,
 ) (*TeamRotateResponse, error) {
-	return c.RotateTeamKeyWithMembers(ctx, registryURL, domain, name, newTeamDIDKey, resigned, nil, controllerKey)
+	return c.RotateTeamKeyWithMembers(ctx, registryURL, domain, name, expectedTeamDIDKey, newTeamDIDKey, resigned, nil, controllerKey)
 }
 
 // RotateTeamKeyWithMembers is RotateTeamKey that also replaces members'
 // certificates in the same transaction.
 func (c *RegistryClient) RotateTeamKeyWithMembers(
 	ctx context.Context,
-	registryURL, domain, name, newTeamDIDKey string,
+	registryURL, domain, name, expectedTeamDIDKey, newTeamDIDKey string,
 	resigned *ResignedRecords,
 	members []MemberCertificateChange,
 	controllerKey ed25519.PrivateKey,
@@ -140,6 +140,14 @@ func (c *RegistryClient) RotateTeamKeyWithMembers(
 	// resigned_records is null when the rotation re-signs no records, as the
 	// Python client sends it.
 	body := map[string]any{"new_team_did_key": newTeamDIDKey, "resigned_records": nil}
+	claims := map[string]any{"name": name, "new_team_did_key": newTeamDIDKey}
+	if !c.FrozenTeamClaims {
+		if expectedTeamDIDKey == "" {
+			return nil, fmt.Errorf("expected team key is required")
+		}
+		body["expected_team_did_key"] = expectedTeamDIDKey
+		claims["expected_team_did_key"] = expectedTeamDIDKey
+	}
 	if resigned != nil {
 		body["resigned_records"] = resigned.wire()
 	}
@@ -147,7 +155,6 @@ func (c *RegistryClient) RotateTeamKeyWithMembers(
 		body["member_certificates"] = members
 	}
 	path := "/v1/namespaces/" + urlPathEscape(domain) + "/teams/" + urlPathEscape(name) + "/rotate"
-	claims := map[string]any{"name": name, "new_team_did_key": newTeamDIDKey}
 	var out TeamRotateResponse
 	if err := c.controllerWrite(ctx, http.MethodPost, registryURL, path, domain, "rotate_team_key", claims, body, KeySigner(controllerKey), nil, &out); err != nil {
 		return nil, err
