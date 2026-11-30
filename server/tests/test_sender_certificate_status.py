@@ -11,6 +11,9 @@ import json
 
 import httpx
 import pytest
+from aweb.application_state import application_registry_client
+from aweb.messaging.sender_membership import sender_memberships
+from starlette.requests import Request
 from test_dashboard_privacy import TEAM, registered_privacy_app  # noqa: F401
 from test_messages_http import _signed_team_headers
 from test_standing_gate_http import _revoke_current_certificate, _standing_setup
@@ -109,16 +112,13 @@ async def test_inbox_sender_membership_is_unknown_when_its_status_is_unavailable
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("registration_required", "expected"),
-    [("false", "active"), ("true", "inactive")],
-)
-async def test_an_unregistered_sender_certificate_follows_the_registration_mode(
-    registered_privacy_app, monkeypatch, registration_required, expected
+@pytest.mark.parametrize("registration_required", ["false", "true"])
+async def test_a_missing_sender_certificate_status_is_never_active(
+    registered_privacy_app, monkeypatch, registration_required
 ):
-    # The registry answers a certificate it never registered with 404
-    # "Certificate not found". Without required registration that passes, as
-    # the list path has always treated it; with it, the sender is inactive.
+    # The exact status read's 404 "Certificate not found" never gives positive
+    # membership, whatever the reason and whatever the old registration flag
+    # (Antares f0aab75b). The sender is shown not current.
     env = registered_privacy_app
     await _mail_alice(env, "bob", "from bob")
     bob_certificate = await env.db.fetch_val(
@@ -143,5 +143,39 @@ async def test_an_unregistered_sender_certificate_follows_the_registration_mode(
     finally:
         transport.fault = None
 
-    assert states == {"from bob": expected}
+    assert states == {"from bob": "inactive"}
+    assert _list_reads(list(transport.calls)) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registration_required", ["false", "true"])
+async def test_a_revoked_sender_stays_inactive_after_its_team_is_deleted(
+    registered_privacy_app, monkeypatch, registration_required
+):
+    # Revocation is one-way and outlives the team (docs/awid-sot.md,
+    # revocations). Once the team is deleted the exact status read answers the
+    # same 404 as for a certificate it never had; that must not resurrect the
+    # revoked sender.
+    env = registered_privacy_app
+    await _mail_alice(env, "bob", "from bob")
+    for alias in ("alice", "bob", "carol"):
+        await _revoke_current_certificate(env, alias)
+    name, domain = TEAM.split(":", 1)
+    await application_registry_client(env.app.state).delete_team(
+        domain, name, env.namespace_sk
+    )
+    monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
+    monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", registration_required)
+
+    transport = env.registry.transport
+    transport.calls.clear()
+    bob = env.actors["bob"]
+    projected = await sender_memberships(
+        Request({"type": "http", "app": env.app}),
+        env.infra,
+        [{"team_id": TEAM, "from_agent_id": bob.id}],
+    )
+
+    assert projected[(TEAM, str(bob.id))].state == "inactive"
+    assert _status_reads(list(transport.calls))
     assert _list_reads(list(transport.calls)) == []
