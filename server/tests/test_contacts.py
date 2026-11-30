@@ -16,6 +16,7 @@ from aweb.messaging.contacts import (
     resolve_handle_contact_agent,
 )
 from aweb.service_errors import ConflictError, ValidationError
+from member_rows import member_name_prefix
 
 
 class _DbShim:
@@ -271,9 +272,9 @@ async def _handle_agent(db, alias, created_at, last_seen_at=None):
     row = await db.fetch_one(
         """
         INSERT INTO {{tables.agents}} (
-            team_id, did_key, did_aw, address, alias, identity_scope, created_at, inbound_mode
+            team_id, did_key, did_aw, address, alias, identity_scope, created_at, inbound_mode, name_prefix
         )
-        VALUES ('default:acme.com', $1, $2, $3, $4, 'global', $5, 'open')
+        VALUES ('default:acme.com', $1, $2, $3, $4, 'global', $5, 'open', $6)
         RETURNING agent_id
         """,
         f"did:key:{alias}",
@@ -281,6 +282,7 @@ async def _handle_agent(db, alias, created_at, last_seen_at=None):
         f"acme.com/{alias}",
         alias,
         created_at,
+        member_name_prefix(alias),
     )
     await db.execute(
         "UPDATE {{tables.agents}} SET did_aw_verified_key=did_key WHERE agent_id=$1",
@@ -288,11 +290,12 @@ async def _handle_agent(db, alias, created_at, last_seen_at=None):
     )
     if last_seen_at is not None:
         await db.execute(
-            "INSERT INTO {{tables.workspaces}} (team_id, agent_id, alias, last_seen_at) "
-            "VALUES ('default:acme.com', $1, $2, $3)",
+            "INSERT INTO {{tables.workspaces}} (team_id, agent_id, alias, last_seen_at, name_prefix) "
+            "VALUES ('default:acme.com', $1, $2, $3, $4)",
             row["agent_id"],
             alias,
             last_seen_at,
+            member_name_prefix(alias),
         )
 
 

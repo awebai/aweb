@@ -37,6 +37,7 @@ from test_messages_http import (
     _signed_team_headers,
     _insert_agent_encryption_assertion,
 )
+from member_rows import member_name_prefix
 
 
 def _socket():
@@ -208,8 +209,8 @@ async def _actor(node, alias, *, global_identity):
     agent_id, workspace_id = uuid4(), uuid4()
     await node.db.execute(
         "INSERT INTO {{tables.agents}} "
-        "(agent_id, team_id, alias, did_key, did_aw, did_aw_verified_key, address, identity_scope, inbound_mode) "
-        "VALUES ($1,$2,$3,$4,NULLIF($5,''),CASE WHEN $5='' THEN NULL ELSE $4 END,NULLIF($6,''),$7,'open')",
+        "(agent_id, team_id, alias, did_key, did_aw, did_aw_verified_key, address, identity_scope, inbound_mode, name_prefix) "
+        "VALUES ($1,$2,$3,$4,NULLIF($5,''),CASE WHEN $5='' THEN NULL ELSE $4 END,NULLIF($6,''),$7,'open', $8)",
         agent_id,
         node.team_id,
         alias,
@@ -217,13 +218,15 @@ async def _actor(node, alias, *, global_identity):
         stable,
         address,
         "global" if stable else "local",
+        member_name_prefix(alias),
     )
     await node.db.execute(
-        "INSERT INTO {{tables.workspaces}} (workspace_id, team_id, agent_id, alias) VALUES ($1,$2,$3,$4)",
+        "INSERT INTO {{tables.workspaces}} (workspace_id, team_id, agent_id, alias, name_prefix) VALUES ($1,$2,$3,$4, $5)",
         workspace_id,
         node.team_id,
         agent_id,
         alias,
+        member_name_prefix(alias),
     )
     certificate = _make_certificate(
         node.team_sk,

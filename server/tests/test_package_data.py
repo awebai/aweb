@@ -16,6 +16,7 @@ import pytest
 from pgdbm.errors import QueryError
 from packaging.requirements import Requirement
 from packaging.version import Version
+from member_rows import member_name_prefix
 
 
 AWEB_MIGRATIONS = files("aweb") / "migrations" / "aweb"
@@ -157,9 +158,10 @@ async def test_agents_table_accepts_only_the_known_inbound_modes(aweb_cloud_db):
     )
     await aweb_cloud_db.aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode)
-        VALUES ('backend:acme.com', 'did:key:alice', 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'team_and_contacts')
-        """
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode, name_prefix)
+        VALUES ('backend:acme.com', 'did:key:alice', 'did:aw:alice', 'acme.com/alice', 'alice', 'global', 'team_and_contacts', $1)
+        """,
+        member_name_prefix("alice"),
     )
 
     await aweb_cloud_db.aweb_db.execute(

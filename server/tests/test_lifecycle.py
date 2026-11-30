@@ -17,6 +17,7 @@ from aweb.lifecycle import (
     LifecycleCascadeRequest,
     apply_lifecycle_cascade,
 )
+from member_rows import member_name_prefix
 
 
 async def _seed_workspace(aweb_db, *, identity_scope: str = "local"):
@@ -32,25 +33,27 @@ async def _seed_workspace(aweb_db, *, identity_scope: str = "local"):
     )
     await aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, identity_scope, inbound_mode)
-        VALUES ($1, $2, 'did:key:z6Mkalice', 'alice', $3, 'open')
+        INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, identity_scope, inbound_mode, name_prefix)
+        VALUES ($1, $2, 'did:key:z6Mkalice', 'alice', $3, 'open', $4)
         """,
         agent_id,
         team_id,
         identity_scope,
+        member_name_prefix("alice"),
     )
     await aweb_db.execute(
         """
         INSERT INTO {{tables.workspaces}} (
             workspace_id, team_id, agent_id, alias, human_name,
-            workspace_type, last_seen_at
+            workspace_type, last_seen_at, name_prefix
         )
-        VALUES ($1, $2, $3, 'alice', 'Alice', 'manual', $4)
+        VALUES ($1, $2, $3, 'alice', 'Alice', 'manual', $4, $5)
         """,
         workspace_id,
         team_id,
         agent_id,
         datetime.now(timezone.utc) - timedelta(hours=1),
+        member_name_prefix("alice"),
     )
     return team_id, agent_id, workspace_id
 
@@ -578,14 +581,15 @@ async def test_lifecycle_archive_global_agent_cleans_chat_and_workspaces(
         """
         INSERT INTO {{tables.workspaces}} (
             workspace_id, team_id, agent_id, alias, human_name,
-            workspace_type, last_seen_at
+            workspace_type, last_seen_at, name_prefix
         )
-        VALUES ($1, $2, $3, 'alice-laptop', 'Alice', 'manual', $4)
+        VALUES ($1, $2, $3, 'alice-laptop', 'Alice', 'manual', $4, $5)
         """,
         second_workspace_id,
         team_id,
         agent_id,
         datetime.now(timezone.utc) - timedelta(hours=2),
+        member_name_prefix("alice-laptop"),
     )
     await aweb_cloud_db.aweb_db.execute(
         """
@@ -691,11 +695,12 @@ async def test_lifecycle_archive_global_agent_without_workspace_archives_agent(
     )
     await aweb_cloud_db.aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, identity_scope, inbound_mode)
-        VALUES ($1, $2, 'did:key:z6Mkalice', 'alice', 'global', 'open')
+        INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, identity_scope, inbound_mode, name_prefix)
+        VALUES ($1, $2, 'did:key:z6Mkalice', 'alice', 'global', 'open', $3)
         """,
         agent_id,
         team_id,
+        member_name_prefix("alice"),
     )
 
     result = await apply_lifecycle_cascade(

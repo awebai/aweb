@@ -5,6 +5,7 @@ from uuid import UUID
 import asyncpg
 import pytest
 from pgdbm.errors import QueryError
+from member_rows import member_name_prefix
 
 
 async def _insert_team(aweb_db, team_id: str = "backend:acme.com"):
@@ -25,8 +26,8 @@ async def _insert_agent(
 ):
     row = await aweb_db.fetch_one(
         """
-        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode)
-        VALUES ($1, $2, $3, $4, $5, 'global', 'open')
+        INSERT INTO {{tables.agents}} (team_id, did_key, did_aw, address, alias, identity_scope, inbound_mode, name_prefix)
+        VALUES ($1, $2, $3, $4, $5, 'global', 'open', $6)
         RETURNING agent_id
         """,
         team_id,
@@ -34,6 +35,7 @@ async def _insert_agent(
         did_aw,
         address,
         alias,
+        member_name_prefix(alias),
     )
     return row["agent_id"]
 

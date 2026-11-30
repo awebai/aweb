@@ -16,6 +16,7 @@ from aweb.internal_auth import ProxyVerificationConfig
 from aweb.internal_auth import build_internal_auth_header_value
 from aweb.routes.app_hooks import router as hooks_router
 from aweb.routes.apps import router
+from member_rows import member_name_prefix
 
 origin = store_fixture.origin
 db = store_fixture.db
@@ -292,13 +293,14 @@ async def forwarded_agent(db, *, status="active", removed=False, team=TEAM):
         team.split(":", 1)[0],
     )
     await db.execute(
-        "INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, identity_scope, status, deleted_at, inbound_mode) "
+        "INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, identity_scope, status, deleted_at, inbound_mode, name_prefix) "
         "VALUES ($1, $2, 'did:key:z6MkggGwZHMkBygNAy7tZGtCZxrkWBHQ5fpEm6fSAxfkuvqE' /* z6MkAlice */, 'alice', 'local', $3, "
-        "CASE WHEN $4 THEN NOW() END, 'open')",
+        "CASE WHEN $4 THEN NOW() END, 'open', $5)",
         ACTOR,
         team,
         status,
         removed,
+        member_name_prefix("alice"),
     )
 
 

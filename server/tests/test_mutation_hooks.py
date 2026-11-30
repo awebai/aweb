@@ -10,6 +10,7 @@ from aweb.events import (
     ChatMessageEvent,
     MessageDeliveredEvent,
 )
+from member_rows import member_name_prefix
 
 
 mutation_server = mutation_fixtures.server
@@ -37,10 +38,11 @@ async def test_mutation_handler_backfills_from_did_aw_from_agent_id(
     )
     await aweb_cloud_db.aweb_db.execute(
         """
-        INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, did_aw, alias, identity_scope, inbound_mode)
-        VALUES ($1, 'backend:acme.com', 'did:key:z6Mkalice', 'did:aw:alice', 'alice', 'global', 'open')
+        INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, did_aw, alias, identity_scope, inbound_mode, name_prefix)
+        VALUES ($1, 'backend:acme.com', 'did:key:z6Mkalice', 'did:aw:alice', 'alice', 'global', 'open', $2)
         """,
         agent_id,
+        member_name_prefix("alice"),
     )
 
     await aweb_cloud_db.aweb_db.execute(

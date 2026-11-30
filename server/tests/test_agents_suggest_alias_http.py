@@ -2,10 +2,8 @@
 
 import asyncio
 import json
-import re
 import time
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -13,11 +11,9 @@ import httpx
 import pytest
 import pytest_asyncio
 
-import aweb
 from nacl.public import PrivateKey
 
 from aweb.alias_allocator import candidate_name_prefixes
-from aweb.alias_prefix_backfill import backfill_alias_prefixes, unkeyed_batch_sql
 from aweb.embedding import OutboxRecoveryOwnership
 from aweb.routes.agents import _FREE_TEAM_NAME_PREFIXES
 from awid.e2ee_keys import (
@@ -36,8 +32,6 @@ async def privacy_app(shared_test_pool, monkeypatch):
     async with privacy_stack(
         shared_test_pool, monkeypatch, outbox_recovery=OutboxRecoveryOwnership.HOST
     ) as env:
-        # The stack seeds its members in SQL; key them with the one Python owner.
-        await backfill_alias_prefixes(env.db, apply=True)
         yield env
 
 
@@ -414,6 +408,26 @@ async def test_suggest_alias_prefix_keeps_the_admitted_alias_normalization(
 
 
 @pytest.mark.asyncio
+async def test_every_alias_row_stores_its_name_prefix(privacy_app):
+    env = privacy_app
+    # Writers store extract_name_prefix(alias) with the alias. The schema
+    # refuses a row without it, so no team can hold an alias of unknown prefix
+    # and suggestion has no unknown state to report.
+    nullable = await env.db.fetch_all(
+        "SELECT table_name FROM information_schema.columns"
+        " WHERE table_schema = $1 AND column_name = 'name_prefix'"
+        " AND table_name IN ('agents', 'workspaces') AND is_nullable = 'YES'",
+        env.db.schema,
+    )
+    backfill_state = await env.db.fetch_value(
+        "SELECT to_regclass($1) IS NOT NULL", f"{env.db.schema}.alias_prefix_backfill"
+    )
+
+    assert [row["table_name"] for row in nullable] == []
+    assert backfill_state is False
+
+
+@pytest.mark.asyncio
 async def test_suggest_alias_prefix_visits_a_fixed_number_of_rows_past_numbered_aliases(
     privacy_app,
 ):
@@ -484,14 +498,10 @@ async def _held_prefix_plan_rows(conn, rows):
         await conn.execute(f"DROP TABLE IF EXISTS {table}")
         await conn.execute(
             f"CREATE TEMP TABLE {table} (team_id TEXT NOT NULL,"
-            ' name_prefix TEXT COLLATE "C", deleted_at TIMESTAMPTZ)'
+            ' name_prefix TEXT COLLATE "C" NOT NULL, deleted_at TIMESTAMPTZ)'
         )
         await conn.execute(
             f"CREATE INDEX ON {table} (team_id, name_prefix) WHERE deleted_at IS NULL"
-        )
-        await conn.execute(
-            f"CREATE INDEX ON {table} (team_id)"
-            " WHERE name_prefix IS NULL AND deleted_at IS NULL"
         )
     await conn.execute(
         "INSERT INTO ctl_agents (team_id, name_prefix)"
@@ -540,97 +550,6 @@ async def test_suggestion_plan_stops_at_the_first_match_of_a_held_prefix(
     # count 2 and 100, custom and generic: bounded and not growing.
     assert all(big <= little for big, little in zip(large, small)), (small, large)
     assert max(small + large) < 1_000, (small, large)
-
-
-def _unkeyed_index_sql(table, key):
-    """The agents name-prefix indexes, built on a disposable table."""
-    del key  # The indexes name their own columns.
-    migration = Path(aweb.__file__).parent / "migrations" / "aweb" / "001_initial.sql"
-    statements = re.findall(
-        r"CREATE INDEX idx_agents_(?:active|unkeyed)_name_prefix(?:_rows)?\s+ON \{\{tables\.agents\}\}[^;]+;",
-        migration.read_text(),
-    )
-    assert len(statements) == 3, statements
-    return [
-        re.sub(
-            r"CREATE INDEX \w+\s+ON \{\{tables\.agents\}\}",
-            f"CREATE INDEX ON {table}",
-            s,
-        )
-        for s in statements
-    ]
-
-
-def _plan_buffers(plan):
-    """Buffer pages the whole plan touched, shared and local, hit or read."""
-    top = plan[0]["Plan"]
-    return sum(
-        top.get(field, 0)
-        for field in (
-            "Shared Hit Blocks",
-            "Shared Read Blocks",
-            "Local Hit Blocks",
-            "Local Read Blocks",
-        )
-    )
-
-
-async def _late_batch_buffers(conn, processed, *, unkeyed=5):
-    """Buffer work of the backfill's next batch read after `processed` rows.
-
-    A disposable relation shaped like agents with its name-prefix indexes.
-    Every row starts unkeyed, as rows written before 063 do; the first
-    `processed` are then keyed and committed, as earlier batches leave them,
-    with no vacuum. Their old entries stay in the unkeyed index until vacuum,
-    so a read that starts from the beginning of it touches every one.
-    """
-    await conn.execute("DROP TABLE IF EXISTS ctl_backfill")
-    await conn.execute(
-        "CREATE TEMP TABLE ctl_backfill (agent_id UUID PRIMARY KEY,"
-        ' team_id TEXT NOT NULL, alias TEXT NOT NULL, name_prefix TEXT COLLATE "C",'
-        " deleted_at TIMESTAMPTZ)"
-    )
-    for statement in _unkeyed_index_sql("ctl_backfill", "agent_id"):
-        await conn.execute(statement)  # nonliteral-call: migration DDL, temp table
-    await conn.execute(
-        "INSERT INTO ctl_backfill (agent_id, team_id, alias, deleted_at)"
-        " SELECT ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,"
-        " 't', 'm-' || n, CASE WHEN n % 7 = 0 THEN NOW() END"
-        " FROM generate_series(1, $1::int) n",
-        processed + unkeyed,
-    )
-    await conn.execute(
-        "UPDATE ctl_backfill SET name_prefix = 'm' WHERE agent_id <="
-        " ('00000000-0000-4000-8000-' || lpad($1::int::text, 12, '0'))::uuid",
-        processed,
-    )
-    await conn.execute("ANALYZE ctl_backfill")
-    last_processed = f"00000000-0000-4000-8000-{processed:012d}"
-    query = (
-        unkeyed_batch_sql("agents", "agent_id", after=True)
-        .replace("{{tables.agents}}", "ctl_backfill")
-        .replace("$1", "500")
-        .replace("$2", f"'{last_processed}'::uuid")
-    )
-    explain = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query
-    plan = await conn.fetchval(explain)  # nonliteral-call: batch read, temp table
-    parsed = json.loads(plan) if isinstance(plan, str) else plan
-    return parsed[0]["Plan"]["Actual Rows"], _plan_buffers(parsed)
-
-
-@pytest.mark.asyncio
-async def test_alias_prefix_backfill_late_batch_work_does_not_grow_before_vacuum(
-    privacy_app,
-):
-    env = privacy_app
-    async with env.db.acquire() as conn:
-        small = await _late_batch_buffers(conn, 2_000)
-        large = await _late_batch_buffers(conn, 20_000)
-    # The batch after 2,000 or 20,000 processed rows returns the five still
-    # unkeyed, deleted ones included, and touches a few pages either way.
-    assert small[0] == large[0] == 5, (small, large)
-    assert large[1] <= small[1] + 2, (small, large)
-    assert large[1] < 20, (small, large)
 
 
 @pytest.mark.asyncio
