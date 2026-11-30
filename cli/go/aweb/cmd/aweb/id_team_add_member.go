@@ -1,0 +1,341 @@
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/spf13/cobra"
+)
+
+// id team add-member is aw's (cli/go/cmd/aw/id_team.go:2328-2470,
+// team_membership_issuer.go and validateMemberAddressForCertificate,
+// id_team.go:4037-4085, at 8a93651be7) on the standing home: the home holding
+// the team key signs a member's team certificate and registers it at the
+// team's pinned registry. It writes nothing to the home. The team key is the
+// home's own (team-keys/, docs/design/aweb-cli.md §3.1); the team's registry is
+// chosen by the home's records or --registry and checked against the team
+// namespace's _awid record, and a member address is read from the registry
+// its own namespace's record names, never from an inherited locator (§1.2).
+// The certificate is issued once: a lost response is not retried. aw's
+// deprecated --lifetime selector is not carried.
+
+type teamAddMemberRequest struct {
+	Team, Namespace string
+	// Member is an address whose registered key and stable identity the
+	// certificate names; DID with Name names the member directly.
+	Member, DID, Name string
+	DIDAW, Address    string
+	Global, Local     bool
+	Registry          string
+}
+
+type teamAddMemberOutput struct {
+	Status        string `json:"status"`
+	Member        string `json:"member"`
+	TeamID        string `json:"team_id"`
+	MemberAddress string `json:"member_address,omitempty"`
+	CertificateID string `json:"certificate_id"`
+	FetchCommand  string `json:"fetch_command,omitempty"`
+}
+
+func newTeamAddMemberCmd() *cobra.Command {
+	var request teamAddMemberRequest
+	cmd := &cobra.Command{
+		Use:   "add-member",
+		Short: "Add a member by signing and registering its team certificate",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			home, err := selectedHome(cmd)
+			if err != nil {
+				return err
+			}
+			out, err := executeTeamAddMember(cmd.Context(), home, request, &awid.NetTXTResolver{})
+			if err != nil {
+				return err
+			}
+			return printOutput(cmd, out, formatTeamAddMember)
+		},
+	}
+	cmd.Flags().StringVar(&request.Team, "team", "", "Team name")
+	cmd.Flags().StringVar(&request.Namespace, "namespace", "", "Namespace domain")
+	cmd.Flags().StringVar(&request.Member, "member", "", "Member address (e.g. acme.com/alice)")
+	cmd.Flags().StringVar(&request.DID, "did", "", "Member did:key for direct certificate issuance")
+	cmd.Flags().StringVar(&request.Name, "name", "", "Member name to use with --did")
+	cmd.Flags().BoolVar(&request.Local, "local", false, "Issue a local workspace member certificate for --did (default)")
+	cmd.Flags().BoolVar(&request.Global, "global", false, "Issue a global member certificate for --did")
+	cmd.Flags().StringVar(&request.DIDAW, "did-aw", "", "Optional stable did:aw when using --did")
+	cmd.Flags().StringVar(&request.Address, "address", "", "Optional member address when using --did --global")
+	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")
+	return cmd
+}
+
+// executeTeamAddMember signs and registers the certificate request names.
+func executeTeamAddMember(ctx context.Context, home standinghome.Home, request teamAddMemberRequest, resolver awid.TXTResolver) (teamAddMemberOutput, error) {
+	team := strings.ToLower(strings.TrimSpace(request.Team))
+	domain := awconfig.NormalizeDomain(request.Namespace)
+	member := strings.TrimSpace(request.Member)
+	memberDID := strings.TrimSpace(request.DID)
+	memberAlias := strings.TrimSpace(request.Name)
+	memberDIDAW := strings.TrimSpace(request.DIDAW)
+	memberAddress := strings.TrimSpace(request.Address)
+	if request.Global && request.Local {
+		return teamAddMemberOutput{}, fmt.Errorf("--global and --local cannot be used together")
+	}
+	identityScope := awid.IdentityModeLocal
+	if request.Global {
+		identityScope = awid.IdentityModeGlobal
+	}
+	if team == "" {
+		return teamAddMemberOutput{}, fmt.Errorf("--team is required")
+	}
+	if domain == "" {
+		return teamAddMemberOutput{}, fmt.Errorf("--namespace is required")
+	}
+	if member == "" && memberDID == "" {
+		return teamAddMemberOutput{}, fmt.Errorf("one of --member or --did is required")
+	}
+	if member != "" && memberDID != "" {
+		return teamAddMemberOutput{}, fmt.Errorf("--member and --did are mutually exclusive")
+	}
+	if memberDID != "" {
+		if memberAlias == "" {
+			return teamAddMemberOutput{}, fmt.Errorf("--name is required when using --did")
+		}
+		if memberAddress != "" {
+			if identityScope != awid.IdentityModeGlobal {
+				return teamAddMemberOutput{}, fmt.Errorf("--address requires --global when using --did")
+			}
+			if memberDIDAW == "" {
+				return teamAddMemberOutput{}, fmt.Errorf("--did-aw is required when --address is set")
+			}
+		}
+	}
+	teamID := awid.BuildTeamID(domain, team)
+
+	teamKey, err := standinghome.LoadTeamKey(home.Root, domain, team)
+	if err != nil {
+		return teamAddMemberOutput{}, fmt.Errorf("the team controller key for %s was not found: %w (add-member is for teams whose controller key this home holds at team-keys/<namespace>/<team>.key)", teamID, err)
+	}
+	state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return teamAddMemberOutput{}, fmt.Errorf("load team state: %w", err)
+	}
+	pin, err := teamRegistry(home, state, teamID, domain, request.Registry)
+	if err != nil {
+		return teamAddMemberOutput{}, err
+	}
+	if _, err := registrysel.CheckPin(ctx, resolver, domain, pin); err != nil {
+		return teamAddMemberOutput{}, err
+	}
+	registry := awid.NewAWIDRegistryClient(nil, resolver)
+	if err := registry.Resolver.TrustRegistryOrigin(pin); err != nil {
+		return teamAddMemberOutput{}, err
+	}
+	// aw signs address reads with the home's key when it has one.
+	var lookupKey ed25519.PrivateKey
+	if key, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key")); err == nil {
+		lookupKey = key
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return teamAddMemberOutput{}, fmt.Errorf("load signing key: %w", err)
+	}
+
+	if member != "" {
+		memberDomain, memberName, err := parseAddress(member)
+		if err != nil {
+			return teamAddMemberOutput{}, err
+		}
+		memberRegistry, err := addressRegistry(ctx, registry, resolver, memberDomain, pin)
+		if err != nil {
+			return teamAddMemberOutput{}, err
+		}
+		address, err := namespaceAddress(ctx, registry, memberRegistry, memberDomain, memberName, lookupKey)
+		if err != nil {
+			return teamAddMemberOutput{}, fmt.Errorf("resolve member address %s: %w", member, err)
+		}
+		memberDID = address.CurrentDIDKey
+		memberDIDAW = address.DIDAW
+		memberAddress = member
+		memberAlias = memberName
+		// Local/global flags only apply to the direct --did path; address-backed members are always global.
+		identityScope = awid.IdentityModeGlobal
+	}
+
+	if member == "" && memberDID != "" && memberAddress != "" {
+		addressDomain, _, err := parseAddress(memberAddress)
+		if err != nil {
+			return teamAddMemberOutput{}, err
+		}
+		addressRegistryURL, err := addressRegistry(ctx, registry, resolver, addressDomain, pin)
+		if err != nil {
+			return teamAddMemberOutput{}, err
+		}
+		if err := validateMemberAddressForCertificate(ctx, registry, addressRegistryURL, memberAddress, memberDIDAW, memberDID, lookupKey); err != nil {
+			return teamAddMemberOutput{}, err
+		}
+	}
+
+	issuer := teamMembershipIssuer{TeamID: teamID, Key: teamKey, Registry: registry, RegistryURL: pin}
+	cert, err := issuer.issue(ctx, awid.TeamCertificateFields{
+		MemberDIDKey:  memberDID,
+		MemberDIDAW:   memberDIDAW,
+		MemberAddress: memberAddress,
+		Alias:         memberAlias,
+		IdentityScope: identityScope,
+	})
+	if err != nil {
+		return teamAddMemberOutput{}, err
+	}
+	return teamAddMemberOutput{
+		Status:        "added",
+		Member:        firstNonEmpty(memberAddress, memberDID),
+		TeamID:        teamID,
+		MemberAddress: memberAddress,
+		CertificateID: cert.CertificateID,
+		FetchCommand:  teamFetchCertificateCommand(domain, team, cert.CertificateID),
+	}, nil
+}
+
+// addressRegistry is the registry an address in domain is read from: the one
+// domain's own _awid record names, chosen apart from the team's pin, as aw's
+// domain route chooses it (id_team.go:2397-2440), and trusted for this read.
+func addressRegistry(ctx context.Context, registry *awid.RegistryClient, resolver awid.TXTResolver, domain, pin string) (string, error) {
+	registryURL, err := registrysel.DomainRegistry(ctx, resolver, domain, pin)
+	if err != nil {
+		return "", fmt.Errorf("resolve the registry for member namespace %s: %w", domain, err)
+	}
+	if err := registry.Resolver.TrustRegistryOrigin(registryURL); err != nil {
+		return "", err
+	}
+	return registryURL, nil
+}
+
+// namespaceAddress reads domain/name's registered address, signed with key
+// when there is one, as aw reads it.
+func namespaceAddress(ctx context.Context, registry *awid.RegistryClient, registryURL, domain, name string, key ed25519.PrivateKey) (*awid.RegistryAddress, error) {
+	if key != nil {
+		address, _, err := registry.GetNamespaceAddressAtSigned(ctx, registryURL, domain, name, key)
+		return address, err
+	}
+	address, _, err := registry.GetNamespaceAddressAt(ctx, registryURL, domain, name)
+	return address, err
+}
+
+// validateMemberAddressForCertificate is aw's: an address a certificate names
+// must be registered to the member's stable identity and current key.
+func validateMemberAddressForCertificate(ctx context.Context, registry *awid.RegistryClient, registryURL, memberAddress, memberDIDAW, memberDIDKey string, signingKey ed25519.PrivateKey) error {
+	memberAddress = strings.TrimSpace(memberAddress)
+	if memberAddress == "" {
+		return nil
+	}
+	memberDIDAW = strings.TrimSpace(memberDIDAW)
+	memberDIDKey = strings.TrimSpace(memberDIDKey)
+	if memberDIDAW == "" {
+		return fmt.Errorf("member address %q requires member_did_aw", memberAddress)
+	}
+	if memberDIDKey == "" {
+		return fmt.Errorf("member address %q requires member_did_key", memberAddress)
+	}
+	domain, name, err := parseAddress(memberAddress)
+	if err != nil {
+		return err
+	}
+	address, err := namespaceAddress(ctx, registry, registryURL, domain, name, signingKey)
+	if err != nil {
+		return fmt.Errorf("validate member address %s: %w", memberAddress, err)
+	}
+	resolvedDIDAW := strings.TrimSpace(address.DIDAW)
+	if resolvedDIDAW != memberDIDAW {
+		return fmt.Errorf("member address %s belongs to %s, not %s", memberAddress, resolvedDIDAW, memberDIDAW)
+	}
+	resolvedDIDKey := strings.TrimSpace(address.CurrentDIDKey)
+	if resolvedDIDKey == "" {
+		return fmt.Errorf("member address %s registry record is missing current_did_key", memberAddress)
+	}
+	if resolvedDIDKey != memberDIDKey {
+		return fmt.Errorf("member address %s resolves to did:key %s, not %s", memberAddress, resolvedDIDKey, memberDIDKey)
+	}
+	return nil
+}
+
+// teamMembershipIssuer is aw's (team_membership_issuer.go): signing and
+// registration bound to the same controller key and team.
+type teamMembershipIssuer struct {
+	TeamID      string
+	Key         ed25519.PrivateKey
+	Registry    *awid.RegistryClient
+	RegistryURL string
+}
+
+func (issuer teamMembershipIssuer) sign(member awid.TeamCertificateFields) (*awid.TeamCertificate, error) {
+	if len(issuer.Key) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("team signing key is required and must be valid")
+	}
+	member.Team = issuer.TeamID
+	return awid.SignTeamCertificate(issuer.Key, member)
+}
+
+func (issuer teamMembershipIssuer) register(ctx context.Context, cert *awid.TeamCertificate) error {
+	domain, team, err := awid.ParseTeamID(issuer.TeamID)
+	if err != nil {
+		return err
+	}
+	if len(issuer.Key) != ed25519.PrivateKeySize || cert == nil || cert.Team != issuer.TeamID ||
+		cert.TeamDIDKey != awid.ComputeDIDKey(issuer.Key.Public().(ed25519.PublicKey)) {
+		return fmt.Errorf("certificate does not match the signing authority for %s", issuer.TeamID)
+	}
+	return issuer.Registry.RegisterCertificate(ctx, issuer.RegistryURL, domain, team, cert, issuer.Key)
+}
+
+func (issuer teamMembershipIssuer) issue(ctx context.Context, member awid.TeamCertificateFields) (*awid.TeamCertificate, error) {
+	cert, err := issuer.sign(member)
+	if err != nil {
+		return nil, err
+	}
+	if err := issuer.register(ctx, cert); err != nil {
+		return nil, fmt.Errorf("register certificate: %w", err)
+	}
+	return cert, nil
+}
+
+// parseAddress is aw's: domain/name, with the domain normalized and the name
+// lowercased.
+func parseAddress(address string) (domain, name string, err error) {
+	parts := strings.SplitN(strings.TrimSpace(address), "/", 2)
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return "", "", fmt.Errorf("invalid address %q (expected domain/name)", address)
+	}
+	return awconfig.NormalizeDomain(parts[0]), strings.ToLower(strings.TrimSpace(parts[1])), nil
+}
+
+// teamFetchCertificateCommand is aw's, naming aweb's fetch-cert.
+func teamFetchCertificateCommand(domain, team, certificateID string) string {
+	return strings.Join([]string{
+		"aweb", "id", "team", "fetch-cert",
+		"--namespace", awconfig.NormalizeDomain(domain),
+		"--team", strings.ToLower(strings.TrimSpace(team)),
+		"--cert-id", strings.TrimSpace(certificateID),
+	}, " ")
+}
+
+// formatTeamAddMember is aw's (id_team_format.go:65-76).
+func formatTeamAddMember(v any) string {
+	out := v.(teamAddMemberOutput)
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("Status:      %s\n", out.Status))
+	sb.WriteString(fmt.Sprintf("Team:        %s\n", out.TeamID))
+	sb.WriteString(fmt.Sprintf("Member:      %s\n", firstNonEmpty(out.Member, out.MemberAddress)))
+	sb.WriteString(fmt.Sprintf("Certificate: %s\n", out.CertificateID))
+	if strings.TrimSpace(out.FetchCommand) != "" {
+		sb.WriteString(fmt.Sprintf("Fetch:       %s\n", out.FetchCommand))
+	}
+	return sb.String()
+}

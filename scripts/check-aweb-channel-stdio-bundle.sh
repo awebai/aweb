@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# aweb embeds cli/go/internal/channelstdio/channel_stdio_bundle.mjs (go:embed),
+# aweb embeds cli/go/aweb/internal/channelstdio/channel_stdio_bundle.mjs (go:embed),
 # a build of channel-core's channel loop on stdio. Copied from the wake bundle
 # check (scripts/check-wake-channel-core-bundle.sh on main). Fail when it
 # differs from a fresh build of the current entry and channel-core source.
@@ -30,7 +30,7 @@ STALE_MESSAGE="aweb channel stdio bundle is stale; rebuild with scripts/check-aw
 
 build_bundle() {
   local out="$1"
-  "$ESBUILD" cli/go/internal/channelstdio/channel_stdio_entry.ts \
+  "$ESBUILD" cli/go/aweb/internal/channelstdio/channel_stdio_entry.ts \
     --bundle --platform=node --format=esm --log-level=warning \
     --banner:js="import { createRequire as __awebCreateRequire } from 'node:module'; const require = __awebCreateRequire(import.meta.url);" \
     --outfile="$out" >/dev/null
@@ -52,13 +52,13 @@ self_test() {
   local tmp out status
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/aweb-channel-stdio-bundle.XXXXXX")"
   trap 'rm -rf "$tmp"' RETURN
-  mkdir -p "$tmp/cli/go/internal/channelstdio" "$tmp/packages/channel-core" "$tmp/packages/channel/node_modules"
-  cp "$ROOT/cli/go/internal/channelstdio/channel_stdio_entry.ts" "$tmp/cli/go/internal/channelstdio/"
+  mkdir -p "$tmp/cli/go/aweb/internal/channelstdio" "$tmp/packages/channel-core" "$tmp/packages/channel/node_modules"
+  cp "$ROOT/cli/go/aweb/internal/channelstdio/channel_stdio_entry.ts" "$tmp/cli/go/aweb/internal/channelstdio/"
   cp -R "$ROOT/packages/channel-core/src" "$tmp/packages/channel-core/src"
   ln -s "$ROOT/packages/channel-core/node_modules" "$tmp/packages/channel-core/node_modules"
   ln -s "$ROOT/packages/channel/node_modules/.bin" "$tmp/packages/channel/node_modules/.bin"
-  (cd "$tmp" && ESBUILD="$ESBUILD" bash -c "$(declare -f build_bundle); build_bundle cli/go/internal/channelstdio/channel_stdio_bundle.mjs")
-  if ! out="$(cd "$tmp" && ESBUILD="$ESBUILD" STALE_MESSAGE="$STALE_MESSAGE" bash -c "$(declare -f build_bundle check_bundle); check_bundle cli/go/internal/channelstdio/channel_stdio_bundle.mjs" 2>&1)"; then
+  (cd "$tmp" && ESBUILD="$ESBUILD" bash -c "$(declare -f build_bundle); build_bundle cli/go/aweb/internal/channelstdio/channel_stdio_bundle.mjs")
+  if ! out="$(cd "$tmp" && ESBUILD="$ESBUILD" STALE_MESSAGE="$STALE_MESSAGE" bash -c "$(declare -f build_bundle check_bundle); check_bundle cli/go/aweb/internal/channelstdio/channel_stdio_bundle.mjs" 2>&1)"; then
     printf 'SELF-TEST FAIL: a freshly built bundle was refused:\n%s\n' "$out" >&2
     return 1
   fi
@@ -71,7 +71,7 @@ self_test() {
     return 1
   fi
   set +e
-  out="$(cd "$tmp" && ESBUILD="$ESBUILD" STALE_MESSAGE="$STALE_MESSAGE" bash -c "$(declare -f build_bundle check_bundle); check_bundle cli/go/internal/channelstdio/channel_stdio_bundle.mjs" 2>&1)"
+  out="$(cd "$tmp" && ESBUILD="$ESBUILD" STALE_MESSAGE="$STALE_MESSAGE" bash -c "$(declare -f build_bundle check_bundle); check_bundle cli/go/aweb/internal/channelstdio/channel_stdio_bundle.mjs" 2>&1)"
   status=$?
   set -e
   if [[ "$status" -eq 0 ]]; then
@@ -90,12 +90,12 @@ case "${1:-}" in
     self_test
     ;;
   --write)
-    "$TSC" --noEmit --strict --skipLibCheck --moduleResolution bundler --module ESNext --target ESNext --lib ESNext --types node --typeRoots "$ROOT/packages/channel-core/node_modules/@types" cli/go/internal/channelstdio/channel_stdio_entry.ts
-    build_bundle cli/go/internal/channelstdio/channel_stdio_bundle.mjs
+    "$TSC" --noEmit --strict --skipLibCheck --moduleResolution bundler --module ESNext --target ESNext --lib ESNext --types node --typeRoots "$ROOT/packages/channel-core/node_modules/@types" cli/go/aweb/internal/channelstdio/channel_stdio_entry.ts
+    build_bundle cli/go/aweb/internal/channelstdio/channel_stdio_bundle.mjs
     ;;
   "")
-    "$TSC" --noEmit --strict --skipLibCheck --moduleResolution bundler --module ESNext --target ESNext --lib ESNext --types node --typeRoots "$ROOT/packages/channel-core/node_modules/@types" cli/go/internal/channelstdio/channel_stdio_entry.ts
-    check_bundle cli/go/internal/channelstdio/channel_stdio_bundle.mjs
+    "$TSC" --noEmit --strict --skipLibCheck --moduleResolution bundler --module ESNext --target ESNext --lib ESNext --types node --typeRoots "$ROOT/packages/channel-core/node_modules/@types" cli/go/aweb/internal/channelstdio/channel_stdio_entry.ts
+    check_bundle cli/go/aweb/internal/channelstdio/channel_stdio_bundle.mjs
     ;;
   *)
     echo "usage: $0 [--write|--self-test]" >&2
