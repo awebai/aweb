@@ -4,6 +4,7 @@ import logging
 from enum import StrEnum
 from uuid import UUID
 
+from awid.registry import TeamCertificateStanding
 from fastapi import HTTPException, Request
 from pydantic import BaseModel
 
@@ -11,6 +12,7 @@ from aweb.application_state import (
     RegistryClientUnavailable,
     application_registry_client,
 )
+from aweb.config import require_member_standing
 from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
 from aweb.member_team_key import (
     CertificateStandingState,
@@ -19,6 +21,7 @@ from aweb.member_team_key import (
     read_certificate_standings,
 )
 from aweb.service_errors import AuthenticationError
+from aweb.team_registry import certificate_status_standings
 
 
 logger = logging.getLogger(__name__)
@@ -83,6 +86,9 @@ async def sender_memberships(
         certificate_id = str(member.get("certificate_id") or "").strip()
         if certificate_id:
             pending.setdefault(key[0], []).append((certificate_id, projection))
+    if require_member_standing():
+        await _project_certificate_statuses(request, pending)
+        return result
     for team, projections in pending.items():
         try:
             standing = await read_certificate_standings(
@@ -104,3 +110,34 @@ async def sender_memberships(
             elif state is not CertificateStandingState.UNAVAILABLE:
                 projection.state = SenderMembershipState.INACTIVE
     return result
+
+
+async def _project_certificate_statuses(
+    request: Request, pending: dict[str, list[tuple[str, SenderMembership]]]
+) -> None:
+    """Under member standing, each sender's exact certificate status.
+
+    A question about specific sender certificates, answered one bounded
+    status read per distinct certificate (aweb-adyx.10.4), never the team's
+    revocation or certificate list. An unavailable status leaves the sender
+    unknown.
+    """
+    for team, projections in pending.items():
+        try:
+            standings = await certificate_status_standings(
+                application_registry_client(request.app.state),
+                team,
+                {certificate_id for certificate_id, _ in projections},
+            )
+        except AuthenticationError:
+            logger.warning("Sender membership has invalid team scope", exc_info=True)
+            continue
+        except RegistryClientUnavailable:
+            logger.warning("Sender certificate status unavailable", exc_info=True)
+            continue
+        for certificate_id, projection in projections:
+            standing = standings[certificate_id]
+            if standing is TeamCertificateStanding.ACTIVE:
+                projection.state = SenderMembershipState.ACTIVE
+            elif standing is not None:
+                projection.state = SenderMembershipState.INACTIVE
