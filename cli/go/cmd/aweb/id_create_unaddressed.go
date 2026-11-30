@@ -34,6 +34,11 @@ type unaddressedCreationState struct {
 	RegistryURL string `json:"registry_url"`
 }
 
+// afterUnaddressedRegistration runs once the did:aw is registered and read
+// back, before the identity is written; a test sets it to change the home in
+// that window.
+var afterUnaddressedRegistration func() error
+
 // unaddressedCreate is one creation at RegistryURL, or, with no Registry, of
 // a local identity.
 type unaddressedCreate struct {
@@ -102,12 +107,29 @@ func executeUnaddressedCreate(ctx context.Context, home standinghome.Home, c una
 		if err := registerUnaddressedIdentity(ctx, c, key, didKey, stableID); err != nil {
 			return nil, err
 		}
+		if afterUnaddressedRegistration != nil {
+			if err := afterUnaddressedRegistration(); err != nil {
+				return nil, err
+			}
+		}
 		identity.StableID, identity.IdentityScope = stableID, awid.IdentityModeGlobal
 		identity.RegistryURL, identity.RegistryStatus = c.RegistryURL, "registered"
 		result["did_aw"], result["registry_url"] = stableID, c.RegistryURL
 	}
-	// The operator named this registry, so it is the identity's pin.
-	if err := standinghome.SaveIdentity(home, identity, c.RegistryURL); err != nil {
+	// No lock on the home's records was held across the registry request, so
+	// the facts the identity relies on are rechecked under the standing-home
+	// lock it is written with. The operator named this registry, so it is the
+	// identity's pin.
+	if err := withHomeLock(home, func() error {
+		if _, err := os.Lstat(filepath.Join(root, "identity.yaml")); err == nil {
+			return fmt.Errorf("%s already holds an identity; it is used as it is", root)
+		}
+		current, err := awid.LoadSigningKey(filepath.Join(root, "signing.key"))
+		if err != nil || !current.Equal(key) {
+			return fmt.Errorf("%s's signing.key is no longer the key this creation registered; keep the home for inspection", root)
+		}
+		return standinghome.WriteIdentity(home, identity, c.RegistryURL)
+	}); err != nil {
 		return nil, err
 	}
 	if err := os.Remove(statePath); err != nil {

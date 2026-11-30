@@ -205,3 +205,50 @@ func TestIDCreateUnaddressedFlagRefusals(t *testing.T) {
 		t.Fatalf("%d requests reached the server", got)
 	}
 }
+
+// The registration is a network step, so no lock on the home's records is
+// held across it. Before identity.yaml is written, the creation takes the
+// standing-home lock and rechecks that no identity appeared and that the key
+// is still the one it registered; otherwise it writes nothing.
+func TestIDCreateNoAddressRechecksTheHomeAfterRegistering(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	stack := startRealStack(t, ctx, freshDomain(t), didOf(newKey(t)), "")
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, root string)
+		want   string
+	}{
+		{"an identity appeared", func(t *testing.T, root string) {
+			writeIdentity(t, root, awconfig.WorktreeIdentity{DID: didOf(newKey(t))})
+		}, "already holds an identity"},
+		{"the key changed", func(t *testing.T, root string) {
+			if err := os.Remove(filepath.Join(root, "signing.key")); err != nil {
+				t.Fatal(err)
+			}
+			if err := awid.SaveSigningKeyExclusive(filepath.Join(root, "signing.key"), newKey(t)); err != nil {
+				t.Fatal(err)
+			}
+		}, "no longer the key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			create := noAddressCreate(t, stack)
+			home := freshHome(t)
+			var foreign []byte
+			afterUnaddressedRegistration = func() error {
+				tc.change(t, home.Root)
+				foreign, _ = os.ReadFile(filepath.Join(home.Root, "identity.yaml"))
+				return nil
+			}
+			t.Cleanup(func() { afterUnaddressedRegistration = nil })
+			_, err := executeUnaddressedCreate(ctx, home, create)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want a refusal containing %q, got %v", tc.want, err)
+			}
+			after, _ := os.ReadFile(filepath.Join(home.Root, "identity.yaml"))
+			if string(after) != string(foreign) {
+				t.Fatal("a refused creation must not write identity.yaml")
+			}
+		})
+	}
+}
