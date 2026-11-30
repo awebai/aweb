@@ -40,6 +40,15 @@ func LoadService(home Home, team string) (Service, error) {
 	if home.State != StateStanding {
 		return Service{}, fmt.Errorf("no standing identity at %s", filepath.ToSlash(home.Root))
 	}
+	// An update of the binding that has not completed is never read as a
+	// binding: the connect that began it completes it (awconfig.UpdateCredentials).
+	credentials, err := awconfig.ReadCredentialState(home.Root)
+	if err != nil {
+		return Service{}, fmt.Errorf("read the credential state of %s: %w", filepath.ToSlash(home.Root), err)
+	}
+	if credentials.Marker != nil && !credentials.Committed() {
+		return Service{}, fmt.Errorf("the service binding of %s is mid-update: an interrupted update has not completed; run the same command again to complete it", filepath.ToSlash(home.Root))
+	}
 	workspacePath := filepath.Join(home.Root, "workspace.yaml")
 	workspace, err := awconfig.LoadWorktreeWorkspaceFrom(workspacePath)
 	if err != nil {
@@ -79,9 +88,41 @@ func LoadService(home Home, team string) (Service, error) {
 		return Service{}, fmt.Errorf("the service binding of %s: team %s records another service than workspace.yaml, or none", filepath.ToSlash(home.Root), team)
 	}
 
+	registry, err := TeamRegistry(home, team)
+	if err != nil {
+		return Service{}, err
+	}
+	return Service{Base: base, Audience: audience, Registry: registry}, nil
+}
+
+// TeamRegistry is the registry a standing home's requests for team (the
+// active team when empty) are checked against: identity.yaml's registry_url
+// when set, else the team's teams.yaml membership's. Each value must be a
+// canonical registry origin, the two must agree when both are set, and the
+// result is neither the frozen registry nor none. Refusals name the field,
+// never a value that may carry credentials. The service binding's reader
+// (LoadService) and the command that writes it (workspace connect) both use
+// this one rule.
+func TeamRegistry(home Home, team string) (string, error) {
+	teams, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+	if err != nil {
+		return "", fmt.Errorf("read the teams of %s: %w", filepath.ToSlash(home.Root), err)
+	}
+	if team = strings.TrimSpace(team); team == "" {
+		team = strings.TrimSpace(teams.ActiveTeam)
+	}
+	var selected *awconfig.TeamMembership
+	for i := range teams.Memberships {
+		if teams.Memberships[i].TeamID == team {
+			selected = &teams.Memberships[i]
+		}
+	}
+	if team == "" || selected == nil {
+		return "", fmt.Errorf("%s is not a member of team %q", filepath.ToSlash(home.Root), team)
+	}
 	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
 	if err != nil {
-		return Service{}, fmt.Errorf("read the identity of %s: %w", filepath.ToSlash(home.Root), err)
+		return "", fmt.Errorf("read the identity of %s: %w", filepath.ToSlash(home.Root), err)
 	}
 	registry := ""
 	for _, raw := range []string{identity.RegistryURL, selected.RegistryURL} {
@@ -92,21 +133,21 @@ func LoadService(home Home, team string) (Service, error) {
 		if err != nil {
 			// The registry parser's own error names no credentials, path or
 			// query.
-			return Service{}, fmt.Errorf("the registry of %s is not a registry origin: %w", filepath.ToSlash(home.Root), err)
+			return "", fmt.Errorf("the registry of %s is not a registry origin: %w", filepath.ToSlash(home.Root), err)
 		}
 		if registry == "" {
 			registry = origin
 		} else if !awid.SameRegistryOrigin(registry, origin) {
-			return Service{}, fmt.Errorf("the registry of %s is crossed: team %s names %s, not %s", filepath.ToSlash(home.Root), team, origin, registry)
+			return "", fmt.Errorf("the registry of %s is crossed: team %s names %s, not %s", filepath.ToSlash(home.Root), team, origin, registry)
 		}
 	}
 	if registry == "" {
-		return Service{}, fmt.Errorf("%s records no registry for its identity or team %s", filepath.ToSlash(home.Root), team)
+		return "", fmt.Errorf("%s records no registry for its identity or team %s", filepath.ToSlash(home.Root), team)
 	}
 	if registrysel.Frozen(registry) {
-		return Service{}, fmt.Errorf("%s is pinned to the frozen registry %s, which a standing identity never uses", filepath.ToSlash(home.Root), registry)
+		return "", fmt.Errorf("%s is pinned to the frozen registry %s, which a standing identity never uses", filepath.ToSlash(home.Root), registry)
 	}
-	return Service{Base: base, Audience: audience, Registry: registry}, nil
+	return registry, nil
 }
 
 // storedAwebURL reads workspace.yaml's aweb_url scalar as stored, through the

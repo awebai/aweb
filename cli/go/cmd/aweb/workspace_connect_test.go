@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -212,4 +213,117 @@ func TestWorkspaceConnectRefusesAHomeBoundToAnotherService(t *testing.T) {
 	if err != nil || string(after) != string(before) {
 		t.Fatalf("the refused connect changed workspace.yaml: %v", err)
 	}
+}
+
+// An update interrupted between its two writes is never read as a binding,
+// and the same connect completes it.
+func TestWorkspaceConnectCompletesAnInterruptedUpdate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newServiceTeam(t, ctx)
+	home, _ := world.seat(t, ctx, "seat")
+	interrupted := errors.New("interrupted before workspace.yaml")
+	saveConnectedWorkspace = func(string, *awconfig.WorktreeWorkspace) error { return interrupted }
+	t.Cleanup(func() { saveConnectedWorkspace = awconfig.SaveWorktreeWorkspaceTo })
+
+	if _, err := executeWorkspaceConnect(ctx, resolvedHome(t, home), world.stack.ServerURL, world.teamID, world.stack.TXTResolver()); !errors.Is(err, interrupted) {
+		t.Fatalf("interrupted connect: %v", err)
+	}
+	if _, err := standinghome.LoadService(resolvedHome(t, home), world.teamID); err == nil || !strings.Contains(err.Error(), "mid-update") {
+		t.Fatalf("the partial binding was read: %v", err)
+	}
+
+	saveConnectedWorkspace = awconfig.SaveWorktreeWorkspaceTo
+	if _, err := executeWorkspaceConnect(ctx, resolvedHome(t, home), world.stack.ServerURL, world.teamID, world.stack.TXTResolver()); err != nil {
+		t.Fatalf("the same connect again: %v", err)
+	}
+	if _, err := standinghome.LoadService(resolvedHome(t, home), world.teamID); err != nil {
+		t.Fatalf("the completed binding: %v", err)
+	}
+}
+
+// wantNothingWritten checks a refused connect left no binding and no
+// credential update behind.
+func wantNothingWritten(t *testing.T, home string) {
+	t.Helper()
+	for _, name := range []string{"workspace.yaml", "credential-update.json", "credential-generation.json"} {
+		if _, err := os.Stat(filepath.Join(home, name)); !os.IsNotExist(err) {
+			t.Fatalf("a refused connect wrote %s: %v", name, err)
+		}
+	}
+}
+
+// An identity and a membership that pin different registries are refused
+// before anything is sent or written, by the binding reader's own rule.
+func TestWorkspaceConnectRefusesCrossedRegistryPins(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newServiceTeam(t, ctx)
+	home, key := world.seat(t, ctx, "seat")
+	writeIdentity(t, home, awconfig.WorktreeIdentity{DID: didOf(key), RegistryURL: "https://registry.elsewhere.example"})
+
+	_, err := executeWorkspaceConnect(ctx, resolvedHome(t, home), world.stack.ServerURL, world.teamID, world.stack.TXTResolver())
+	if err == nil || !strings.Contains(err.Error(), "crossed") {
+		t.Fatalf("crossed pins: %v, want the reader's crossed-registry refusal", err)
+	}
+	wantNothingWritten(t, home)
+}
+
+// A membership that already records another service is refused before any
+// request, and is left as it was.
+func TestWorkspaceConnectRefusesAMembershipBoundToAnotherService(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newServiceTeam(t, ctx)
+	candidate, requests := candidateService(t)
+	home, _ := world.seat(t, ctx, "seat")
+	state, err := awconfig.LoadTeamStateFromIdentityHome(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Membership(world.teamID).AwebURL = candidate + "/api"
+	if err := awconfig.SaveTeamStateToIdentityHome(home, state); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = executeWorkspaceConnect(ctx, resolvedHome(t, home), world.stack.ServerURL, world.teamID, world.stack.TXTResolver())
+	if err == nil || !strings.Contains(err.Error(), "already records another service") {
+		t.Fatalf("connect: %v, want the membership's recorded service to refuse it", err)
+	}
+	if n := requests(); n != 0 {
+		t.Fatalf("the recorded service received %d requests", n)
+	}
+	after, err := awconfig.LoadTeamStateFromIdentityHome(home)
+	if err != nil || after.Membership(world.teamID).AwebURL != candidate+"/api" {
+		t.Fatalf("the refused connect changed the membership: %v", err)
+	}
+	wantNothingWritten(t, home)
+}
+
+// The certificate stored where the membership names must be for that team;
+// another team's certificate there is refused before anything is signed.
+func TestWorkspaceConnectRefusesAnotherTeamsCertificate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newServiceTeam(t, ctx)
+	home, key := world.seat(t, ctx, "seat")
+	other, err := awid.SignTeamCertificate(world.teamKey, awid.TeamCertificateFields{
+		Team: awid.BuildTeamID(world.domain, "other"), MemberDIDKey: didOf(key), Alias: "seat", IdentityScope: awid.IdentityModeLocal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPath, err := awconfig.TeamCertificatePathFromIdentityHome(home, world.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := awid.SaveTeamCertificate(certPath, other); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = executeWorkspaceConnect(ctx, resolvedHome(t, home), world.stack.ServerURL, world.teamID, world.stack.TXTResolver())
+	if err == nil || !strings.Contains(err.Error(), "is for team") {
+		t.Fatalf("connect: %v, want the certificate's team to refuse it", err)
+	}
+	wantNothingWritten(t, home)
 }
