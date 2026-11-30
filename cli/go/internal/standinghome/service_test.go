@@ -56,7 +56,8 @@ func boundHome(t *testing.T, base, identityRegistry, teamService, teamRegistry s
 }
 
 // The reader returns workspace.yaml's exact base, mount included, its origin
-// as the v2 audience, and the home's pinned registry.
+// as the v2 audience, the home's pinned registry, and the home's alias in the
+// team as its membership records it.
 func TestLoadServiceReturnsTheBoundBaseAndRegistry(t *testing.T) {
 	home := boundHome(t, pilotBase, pilotRegistry, pilotBase, pilotRegistry)
 	service, err := LoadService(home, pilotTeam)
@@ -64,7 +65,7 @@ func TestLoadServiceReturnsTheBoundBaseAndRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Service{Base: pilotBase, Audience: "https://pilot.example", Registry: pilotRegistry,
-		Team: pilotTeam, RecordedIdentityRegistry: pilotRegistry, RecordedTeamRegistry: pilotRegistry}
+		Team: pilotTeam, RecordedIdentityRegistry: pilotRegistry, RecordedTeamRegistry: pilotRegistry, Alias: "seat"}
 	if service != want {
 		t.Fatalf("service %+v, want %+v", service, want)
 	}
