@@ -27,6 +27,7 @@ from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import TEAM, TEAM_NAME, privacy_app  # noqa: F401
 from test_messages_http import _make_certificate, _make_keypair
 from test_team_key_pinning import pinning, register_namespace_controller  # noqa: F401
+from test_dashboard_privacy import legacy_privacy_app as legacy_privacy_app  # noqa: F401
 
 __all__ = ["pinning"]
 

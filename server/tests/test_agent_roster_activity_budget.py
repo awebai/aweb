@@ -41,6 +41,7 @@ async def roster_stack(shared_test_pool, monkeypatch, request):
         monkeypatch,
         outbox_recovery=OutboxRecoveryOwnership.HOST,
         workspace_counts=getattr(request, "param", None),
+        admit_members=True,
     ) as env:
         yield env
 

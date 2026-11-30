@@ -33,7 +33,10 @@ from awid.identity_observation import IdentityKind
 @pytest_asyncio.fixture
 async def privacy_app(shared_test_pool, monkeypatch):
     async with privacy_stack(
-        shared_test_pool, monkeypatch, outbox_recovery=OutboxRecoveryOwnership.HOST
+        shared_test_pool,
+        monkeypatch,
+        outbox_recovery=OutboxRecoveryOwnership.HOST,
+        admit_members=True,
     ) as env:
         # The stack seeds its members in SQL; key them with the one Python owner.
         await backfill_alias_prefixes(env.db, apply=True)

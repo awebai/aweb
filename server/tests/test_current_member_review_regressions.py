@@ -27,6 +27,7 @@ from test_current_member_selector_surfaces import (
 )
 from test_dashboard_privacy import TEAM, _next_event
 from test_dashboard_privacy import privacy_app as privacy_app
+from test_dashboard_privacy import legacy_privacy_app as legacy_privacy_app
 from test_member_team_key import _change_key
 from test_messages_http import _signed_identity_headers, _signed_team_headers
 from test_service_registration_team_key import SERVICE, _register

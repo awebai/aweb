@@ -17,19 +17,33 @@ from aweb.internal_auth import application_proxy_verification
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app
 from test_messages_http import _signed_team_headers
+from awid.id_certificates import encode_id_chain_header
+from messaging_actor_support import carried_agent_chain
 
 __all__ = ["privacy_app"]
 
 
-async def request_as(env, *, alias, method, path, payload=None):
+async def request_as(env, *, alias, method, path, payload=None, creator_chain=False):
+    """An ordinary member request carries no chain; creator_chain carries the
+    member's root-issued chain where the request is its first acceptance."""
     actor = env.actors[alias]
     body = json.dumps(payload).encode() if payload is not None else b""
+    chain = (
+        {
+            "X-AWID-ID-Chain": encode_id_chain_header(
+                await carried_agent_chain(env, actor.did)
+            )
+        }
+        if creator_chain
+        else {}
+    )
     return await env.client.request(
         method,
         path,
         content=body,
         headers={
             **_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate, body),
+            **chain,
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
         },

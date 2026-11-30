@@ -38,7 +38,9 @@ async def privacy_app(shared_test_pool, monkeypatch, origin):
     # aweb listens on the origin's address with its certificate, so one CA
     # file lets the CLI trust both, and the server's public origin is https.
     tls = (local_address(), origin.tls.certificates)
-    async with services.privacy_stack(shared_test_pool, monkeypatch, tls) as env:
+    async with services.privacy_stack(
+        shared_test_pool, monkeypatch, tls, admit_members=True
+    ) as env:
         yield env
 
 

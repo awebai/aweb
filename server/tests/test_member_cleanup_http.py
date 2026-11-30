@@ -272,7 +272,9 @@ async def test_empty_prefix_emergency_revoke_keeps_another_teams_reservations(
         visibility="public",
         namespace_controller_signing_key=env.namespace_sk,
     )
-    await _connect_registered_member(env, alias="other", team_id=other_team)
+    await _connect_registered_member(
+        env, alias="other", team_id=other_team, creator_chain=True
+    )
     await _acquire_lock(
         env, alias="other", resource_key="all/other", team_id=other_team
     )

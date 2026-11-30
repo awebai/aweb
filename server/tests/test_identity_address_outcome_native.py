@@ -34,7 +34,9 @@ from awid.identity_observation import IdentityKind
 
 @pytest_asyncio.fixture
 async def address_world(shared_test_pool, monkeypatch):
-    async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
+    async with privacy_stack(
+        shared_test_pool, monkeypatch, aliases=(), admit_members=False
+    ) as env:
         yield env
 
 

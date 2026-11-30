@@ -22,6 +22,12 @@ from awid.signing import canonical_json_bytes, sign_message
 from awid_service.testing import TXTAnswers
 from test_dashboard_privacy import TEAM, TEAM_NAME
 from test_dashboard_privacy import privacy_app as privacy_app
+from test_dashboard_privacy import legacy_privacy_app as legacy_privacy_app
+from awid.id_certificates import encode_id_chain_header
+from messaging_actor_support import (
+    answer_namespace_authority_from,
+    carried_agent_chain,
+)
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
@@ -29,7 +35,7 @@ from test_messages_http import (
     _signed_team_headers,
 )
 
-__all__ = ["privacy_app"]
+__all__ = ["legacy_privacy_app", "privacy_app"]
 
 
 def _controller_headers(sk, did, payload):
@@ -95,7 +101,9 @@ def _member(team_sk, team_did, alias):
     return sk, did, certificate
 
 
-async def _connect(env, member):
+async def _connect(env, member, *, creator_chain):
+    """Connect as the member; creator_chain carries a root-issued agent chain
+    for its key, and False connects with none."""
     agent_sk, agent_did, certificate = member
     body = json.dumps(
         {
@@ -109,6 +117,10 @@ async def _connect(env, member):
     ).encode()
     headers = _signed_team_headers(agent_sk, agent_did, TEAM, certificate, body)
     headers["Content-Type"] = "application/json"
+    if creator_chain:
+        headers["X-AWID-ID-Chain"] = encode_id_chain_header(
+            await carried_agent_chain(env, agent_did)
+        )
     return await env.client.post("/v1/connect", content=body, headers=headers)
 
 
@@ -136,6 +148,16 @@ def pinning(privacy_app, monkeypatch):
     return env
 
 
+@pytest.fixture
+def legacy_pinning(legacy_privacy_app, monkeypatch):
+    """Pinning over member rows with no certificate on file."""
+    monkeypatch.setenv("AWEB_ENFORCE_TEAM_KEY_PINS", "true")
+    env = legacy_privacy_app
+    env.dns = TXTAnswers({"_awid.example.test": env.namespace_did})
+    env.app.state.awid_txt_resolver = env.dns
+    return env
+
+
 @pytest.mark.asyncio
 async def test_substituted_registry_team_key_does_not_admit_a_forged_member(pinning):
     env = pinning
@@ -151,7 +173,7 @@ async def test_substituted_registry_team_key_does_not_admit_a_forged_member(pinn
     forger = _member(forger_team_sk, forger_team_did, "mallory")
     await _substitute_registry_team_key(env, forger_team_did)
 
-    connected = await _connect(env, forger)
+    connected = await _connect(env, forger, creator_chain=True)
     roster = await _roster(env, forger)
 
     assert (connected.status_code, roster.status_code) == (401, 401), (
@@ -185,7 +207,7 @@ async def test_rotation_signed_by_the_dns_controller_moves_the_pin(pinning):
     await rotate_team_key(env, env.namespace_sk, env.namespace_did, next_did)
 
     rotated_member = _member(next_sk, next_did, "dave")
-    connected = await _connect(env, rotated_member)
+    connected = await _connect(env, rotated_member, creator_chain=True)
 
     assert connected.status_code == 200, connected.text
     assert (await _roster(env, rotated_member)).status_code == 200
@@ -213,7 +235,9 @@ async def test_rotation_by_a_controller_dns_does_not_name_is_refused(pinning):
     next_sk, _, next_did = _make_keypair()
     await rotate_team_key(env, registry_sk, registry_did, next_did)
 
-    response = await _connect(env, _member(next_sk, next_did, "mallory"))
+    response = await _connect(
+        env, _member(next_sk, next_did, "mallory"), creator_chain=True
+    )
 
     assert response.status_code == 401, response.text
     assert (
@@ -230,7 +254,7 @@ async def test_an_older_act_cannot_roll_the_pin_back(pinning):
     first_sk, _, first_did = _make_keypair()
     await rotate_team_key(env, env.namespace_sk, env.namespace_did, first_did)
     assert (
-        await _connect(env, _member(first_sk, first_did, "erin"))
+        await _connect(env, _member(first_sk, first_did, "erin"), creator_chain=True)
     ).status_code == 200
     first_act = await env.registry_db.fetch_one(
         "SELECT * FROM {{tables.team_key_acts}} WHERE team_did_key = $1",
@@ -239,7 +263,7 @@ async def test_an_older_act_cannot_roll_the_pin_back(pinning):
     second_sk, _, second_did = _make_keypair()
     await rotate_team_key(env, env.namespace_sk, env.namespace_did, second_did)
     assert (
-        await _connect(env, _member(second_sk, second_did, "frank"))
+        await _connect(env, _member(second_sk, second_did, "frank"), creator_chain=True)
     ).status_code == 200
 
     # The registry serves the first key again, with its genuine but older act.
@@ -247,7 +271,9 @@ async def test_an_older_act_cannot_roll_the_pin_back(pinning):
         "DELETE FROM {{tables.team_key_acts}} WHERE act_id <> $1", first_act["act_id"]
     )
     await _substitute_registry_team_key(env, first_did)
-    response = await _connect(env, _member(first_sk, first_did, "grace"))
+    response = await _connect(
+        env, _member(first_sk, first_did, "grace"), creator_chain=True
+    )
 
     assert response.status_code == 401, response.text
     assert (
@@ -270,7 +296,9 @@ async def test_before_enforcement_a_mismatch_is_logged_and_moves_the_pin(
     with caplog.at_level(logging.WARNING, logger="awid.team_key_acts"):
         # The staged measuring mode serves the registry's key, as before pinning.
         response = await _connect(
-            env, _member(substituted_sk, substituted_did, "measured")
+            env,
+            _member(substituted_sk, substituted_did, "measured"),
+            creator_chain=True,
         )
 
     assert response.status_code == 200, response.text
@@ -298,7 +326,7 @@ async def test_a_served_key_the_act_does_not_name_keeps_the_pin_with_one_act_rea
     current_sk, _, current_did = _make_keypair()
     await rotate_team_key(env, env.namespace_sk, env.namespace_did, current_did)
     member = _member(current_sk, current_did, "steady")
-    assert (await _connect(env, member)).status_code == 200
+    assert (await _connect(env, member, creator_chain=True)).status_code == 200
     # The registry serves another key beside its genuine latest act, whose
     # signed bytes name the pinned key.
     substituted = _make_keypair()[2]
@@ -354,8 +382,11 @@ async def test_a_warm_old_key_request_refuses_after_another_worker_moves_the_pin
             transport=env.registry.transport,
         )
     ) as cached_registry:
+        answer_namespace_authority_from(
+            cached_registry, (env.registry, "https://pinning-cache.test")
+        )
         monkeypatch.setattr(env.app.state, "awid_registry_client", cached_registry)
-        assert (await _connect(env, member)).status_code == 200
+        assert (await _connect(env, member, creator_chain=True)).status_code == 200
         assert (await _roster(env, member)).status_code == 200
         await register_namespace_controller(env, env.namespace_did)
         next_sk, _, next_did = _make_keypair()
@@ -374,7 +405,9 @@ async def test_a_warm_old_key_request_refuses_after_another_worker_moves_the_pin
             base_url=env.client.base_url,
         ) as worker:
             moved = await _connect(
-                SimpleNamespace(client=worker), _member(next_sk, next_did, "moved")
+                SimpleNamespace(client=worker),
+                _member(next_sk, next_did, "moved"),
+                creator_chain=True,
             )
             assert moved.status_code == 200, moved.text
         assert (await _pin(env))["team_did_key"] == next_did

@@ -47,7 +47,9 @@ from awid_service.main import create_app as create_registry_app
 from awid_service.testing import Registry, ServiceTransport
 from dashboard_test_support import _JWT_SECRET, _make_jwt
 from messaging_actor_support import (
+    admit_fixture_member,
     privacy_actor,
+    root_namespace,
     register_creator_chain,
     register_messaging_actors,
 )
@@ -72,17 +74,29 @@ _TEAM_SIGNING_KEY, _, _TEAM_DID_KEY = _make_keypair()
 
 @pytest_asyncio.fixture
 async def privacy_app(shared_test_pool, monkeypatch, request):
+    """Ordinary members, admitted through real connect with their chains."""
     async with privacy_stack(
         shared_test_pool,
         monkeypatch,
+        admit_members=True,
         proxy_verification=getattr(request, "param", None),
     ) as env:
         yield env
 
 
 @pytest_asyncio.fixture
+async def legacy_privacy_app(shared_test_pool, monkeypatch):
+    """Member rows with no certificate on file, for tests that own the first
+    acceptance: initial admission, certificate absence or pinning."""
+    async with privacy_stack(shared_test_pool, monkeypatch, admit_members=False) as env:
+        yield env
+
+
+@pytest_asyncio.fixture
 async def registered_privacy_app(shared_test_pool, monkeypatch):
-    async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
+    async with privacy_stack(
+        shared_test_pool, monkeypatch, aliases=(), admit_members=False
+    ) as env:
         actors = await register_messaging_actors(
             env,
             team_id=TEAM,
@@ -101,7 +115,10 @@ async def pre_chat_coverage_privacy_app(
     shared_test_pool, monkeypatch, chat_coverage_upgrade
 ):
     async with privacy_stack(
-        shared_test_pool, monkeypatch, database=chat_coverage_upgrade.infra
+        shared_test_pool,
+        monkeypatch,
+        database=chat_coverage_upgrade.infra,
+        admit_members=False,
     ) as env:
         yield env
 
@@ -121,9 +138,14 @@ async def privacy_stack(
     registry_rate_limiter=None,
     run_migrations=True,
     member_admission=None,
+    admit_members: bool,
 ):
     """The real apps behind one HTTP server; tls is (host, Certificates covering
-    host) to serve over TLS, so the server's public origin is https."""
+    host) to serve over TLS, so the server's public origin is https.
+
+    admit_members admits each seeded member through real /v1/connect under its
+    own certificate, carrying a root-issued chain from the stack's one
+    root-controlled namespace; False leaves the rows with no certificate on file."""
     monkeypatch.setenv("AWID_DATABASE_URL", "postgresql://unused/test")
     service_token = "privacy-tests-disposable-service-token"
     monkeypatch.setenv("AWID_SERVICE_TOKEN", service_token)
@@ -280,7 +302,7 @@ async def privacy_stack(
                     if certificates
                     else True,
                 ) as client:
-                    yield SimpleNamespace(
+                    env = SimpleNamespace(
                         client=client,
                         db=manager,
                         redis=redis,
@@ -295,7 +317,13 @@ async def privacy_stack(
                         namespace_did=did_key_from_signing_key(namespace_key),
                         team_sk=team_sk,
                         team_did=team_did,
+                        chain_namespace=None,
                     )
+                    if admit_members and actors:
+                        env.chain_namespace = await root_namespace(env)
+                        for actor in actors.values():
+                            await admit_fixture_member(env, actor, team_id=TEAM)
+                    yield env
             finally:
                 server.should_exit = True
                 await asyncio.wait_for(serving, 5)

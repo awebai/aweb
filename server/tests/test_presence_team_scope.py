@@ -116,7 +116,9 @@ async def test_route_heartbeat_and_online_list_keep_the_team_boundary(privacy_ap
         visibility="public",
         namespace_controller_signing_key=env.namespace_sk,
     )
-    await _connect_registered_member(env, alias="outsider", team_id=foreign_team)
+    await _connect_registered_member(
+        env, alias="outsider", team_id=foreign_team, creator_chain=True
+    )
     foreign_heartbeat = await _send_member_request(
         env,
         alias="outsider",

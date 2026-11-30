@@ -120,7 +120,9 @@ async def test_self_delete_reports_actual_released_claims_and_events(
 @pytest.mark.asyncio
 async def test_peer_delete_preserves_a_global_identity_and_its_claim(privacy_app):
     env = privacy_app
-    alice = await _connect_registered_member(env, alias="global-member", scope="global")
+    alice = await _connect_registered_member(
+        env, alias="global-member", scope="global", creator_chain=True
+    )
     await _claim_tasks(env, count=1, alias="global-member")
     response = await _send_member_request(
         env, alias="bob", method="DELETE", path=f"/v1/workspaces/{alice.workspace}"
@@ -161,7 +163,9 @@ async def test_cross_team_workspace_delete_does_not_touch_foreign_bindings(priva
         visibility="public",
         namespace_controller_signing_key=env.namespace_sk,
     )
-    member = await _connect_registered_member(env, alias="foreign", team_id=team)
+    member = await _connect_registered_member(
+        env, alias="foreign", team_id=team, creator_chain=True
+    )
     agent, workspace = member.id, member.workspace
     await _claim_tasks(env, count=1, alias="foreign", team_id=team)
     response = await _send_member_request(

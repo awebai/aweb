@@ -26,8 +26,16 @@ from aweb.presence import clear_workspace_presence
 from aweb.routes.connect import WorkspaceContact, connect_agent
 from aweb.workspace_activity import workspace_stale_cutoff
 from test_dashboard_privacy import TEAM
-from test_dashboard_privacy import privacy_app
+from test_dashboard_privacy import legacy_privacy_app, privacy_app
 from test_identity_grants import _grant_headers, _session_keypair
+from awid.id_certificates import encode_id_chain_header
+from awid.identity_observation import (
+    IdentityBinding,
+    IdentityKind,
+    observe_identity_kind,
+)
+from messaging_actor_support import carried_agent_chain, register_creator_chain
+from nacl.signing import SigningKey
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
@@ -35,7 +43,7 @@ from test_messages_http import (
     _signed_team_headers,
 )
 
-__all__ = ["privacy_app"]
+__all__ = ["legacy_privacy_app", "privacy_app"]
 
 
 class Activity(StrEnum):
@@ -64,12 +72,19 @@ async def _send_member_request(
     path: str,
     body: dict | None = None,
     team_id: str = TEAM,
+    creator_chain: bool = False,
 ):
+    """An ordinary member request carries no chain; creator_chain carries the
+    member's root-issued chain where the request is its first acceptance."""
     actor = env.actors[alias]
     content = json.dumps(body).encode() if body is not None else b""
     headers = _signed_team_headers(
         actor.sk, actor.did, team_id, actor.certificate, content
     )
+    if creator_chain:
+        headers["X-AWID-ID-Chain"] = encode_id_chain_header(
+            await carried_agent_chain(env, actor.did)
+        )
     return await env.client.request(
         method,
         path,
@@ -85,13 +100,24 @@ async def _connect_registered_member(
     team_id: str = TEAM,
     scope: str = "local",
     reserve: bool = False,
+    creator_chain: bool,
 ):
+    """Register and admit a new member; creator_chain gives it a root-issued
+    chain (registered for a global identity, carried for a local key), and
+    False admits it with none."""
     registry = env.app.state.awid_registry_client
     namespace, team_name = parse_team_id(team_id)
     sk, _, did = _make_keypair()
     did_aw = (
         (await registry.register_did(did, sk)).did_aw if scope == "global" else None
     )
+    carried = None
+    if creator_chain and did_aw is not None:
+        await register_creator_chain(
+            env, kind=IdentityKind.AGENT, stable_id=did_aw, key=SigningKey(sk)
+        )
+    elif creator_chain:
+        carried = await carried_agent_chain(env, did)
     certificate_id = f"workspace-test-{uuid4()}"
     certificate_fields = {} if did_aw is None else {"member_did_aw": did_aw}
     claims = _make_certificate(
@@ -123,10 +149,20 @@ async def _connect_registered_member(
         "repo_origin": "",
     }
     if reserve:
+        member_chain = (
+            await observe_identity_kind(
+                registry,
+                IdentityBinding(did_key=did, did_aw=did_aw or ""),
+                bundle=carried,
+            )
+            if creator_chain
+            else None
+        )
         connected = await connect_agent(
             db=env.db,
             cert_info={**claims, "did_key": did},
             team_did_key=env.team_did,
+            member_chain=member_chain,
             contact=WorkspaceContact.NONE,
             role="",
             human_name="",
@@ -140,6 +176,11 @@ async def _connect_registered_member(
             content=body,
             headers={
                 **_signed_team_headers(sk, did, team_id, certificate, body),
+                **(
+                    {"X-AWID-ID-Chain": encode_id_chain_header(carried)}
+                    if carried is not None
+                    else {}
+                ),
                 "Content-Type": "application/json",
             },
         )
@@ -232,6 +273,22 @@ async def _send_grant_heartbeat(
     return UUID(grant["grant_id"])
 
 
+async def _admit_without_contact(env, alias):
+    """Admit a member whose row holds no certificate with an ordinary request
+    carrying its chain; unlike connect, it records no workspace contact."""
+    response = await _send_member_request(
+        env, alias=alias, method="GET", path="/v1/team", creator_chain=True
+    )
+    assert response.status_code == 200, response.text
+    assert (
+        await env.db.fetch_value(
+            "SELECT last_seen_at FROM {{tables.workspaces}} WHERE workspace_id=$1",
+            env.actors[alias].workspace,
+        )
+        is None
+    )
+
+
 async def _root_last_seen(env):
     return await env.db.fetch_value(
         "SELECT last_seen_at FROM {{tables.workspaces}} WHERE workspace_id=$1",
@@ -255,7 +312,9 @@ async def test_reserved_workspace_ages_for_peer_cleanup_and_planning_without_app
 ):
     env = privacy_app
     monkeypatch.setenv("AWEB_PRESENCE_TTL_SECONDS", "1800")
-    actor = await _connect_registered_member(env, alias="reserved-peer", reserve=True)
+    actor = await _connect_registered_member(
+        env, alias="reserved-peer", reserve=True, creator_chain=True
+    )
     row = await env.db.fetch_one(
         "SELECT created_at, last_seen_at FROM {{tables.workspaces}} WHERE workspace_id=$1",
         actor.workspace,
@@ -317,7 +376,9 @@ async def test_reserved_workspace_ages_for_peer_cleanup_and_planning_without_app
 @pytest.mark.asyncio
 async def test_owner_can_delete_fresh_reserved_workspace(privacy_app):
     env = privacy_app
-    actor = await _connect_registered_member(env, alias="reserved-self", reserve=True)
+    actor = await _connect_registered_member(
+        env, alias="reserved-self", reserve=True, creator_chain=True
+    )
     assert (
         await env.db.fetch_value(
             "SELECT last_seen_at FROM {{tables.workspaces}} WHERE workspace_id=$1",
@@ -338,13 +399,17 @@ async def test_owner_can_delete_fresh_reserved_workspace(privacy_app):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("activity", list(Activity))
 async def test_live_activity_protects_workspace_from_teammate_delete(
-    privacy_app, activity: Activity
+    legacy_privacy_app, activity: Activity
 ):
-    env = privacy_app
+    """Owns workspace contact state: alice is admitted by an ordinary request
+    that carries her chain, so her workspace has never been seen."""
+    env = legacy_privacy_app
+    for alias in ("alice", "bob"):
+        await _admit_without_contact(env, alias)
     alias = "alice"
     if activity == Activity.FIRST_CONNECT:
         alias = "first-connect"
-        actor = await _connect_registered_member(env, alias=alias)
+        actor = await _connect_registered_member(env, alias=alias, creator_chain=True)
     else:
         actor = env.actors[alias]
         assert await _root_last_seen(env) is None
@@ -417,9 +482,12 @@ async def test_live_activity_protects_workspace_from_teammate_delete(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("grant_state", list(InvalidGrantActivity))
 async def test_invalid_grant_liveness_does_not_prevent_stale_workspace_cleanup(
-    privacy_app, monkeypatch, grant_state: InvalidGrantActivity
+    legacy_privacy_app, monkeypatch, grant_state: InvalidGrantActivity
 ):
-    env = privacy_app
+    """Owns workspace contact state: alice is admitted without a connect."""
+    env = legacy_privacy_app
+    for alias in ("alice", "bob"):
+        await _admit_without_contact(env, alias)
     actor = env.actors["alice"]
     assert await _root_last_seen(env) is None
     if grant_state == InvalidGrantActivity.STALE:

@@ -15,6 +15,7 @@ from messaging_actor_support import (
 from test_current_member_selector_surfaces import _admit, _http
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app as privacy_app
+from test_dashboard_privacy import legacy_privacy_app as legacy_privacy_app
 from test_team_key_pinning import pinning as pinning
 from awid.identity_observation import IdentityKind
 

@@ -56,6 +56,7 @@ async def privacy_app(presence_database_template, monkeypatch):
             monkeypatch,
             outbox_recovery=OutboxRecoveryOwnership.HOST,
             run_migrations=False,
+            admit_members=True,
         ) as env:
             yield env
 

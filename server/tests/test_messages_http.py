@@ -4484,7 +4484,7 @@ async def registered_mail_actors(shared_test_pool, monkeypatch):
     from messaging_actor_support import admit_messaging_actor, register_messaging_team
     from test_dashboard_privacy import privacy_stack
 
-    async with privacy_stack(shared_test_pool, monkeypatch) as env:
+    async with privacy_stack(shared_test_pool, monkeypatch, admit_members=True) as env:
         await register_messaging_team(env, team_id="ops:acme.com")
         actors = {}
         for alias in ("alice", "bob", "carol"):
@@ -6858,7 +6858,7 @@ async def registered_selector_pair(shared_test_pool, monkeypatch):
     from messaging_actor_support import admit_messaging_actor, register_messaging_team
     from test_dashboard_privacy import privacy_stack
 
-    async with privacy_stack(shared_test_pool, monkeypatch) as env:
+    async with privacy_stack(shared_test_pool, monkeypatch, admit_members=True) as env:
         domain = f"selector-{uuid4().hex}.test"
         primary, secondary = f"ops:{domain}", f"stable:{domain}"
         for team in (primary, secondary):
@@ -7786,7 +7786,7 @@ async def test_messages_inbox_and_ack_accept_persistent_cert_auth(
     from identity_binding_support import register_global_identity
     from test_dashboard_privacy import TEAM, privacy_stack
 
-    async with privacy_stack(shared_test_pool, monkeypatch) as env:
+    async with privacy_stack(shared_test_pool, monkeypatch, admit_members=True) as env:
         alice, bob = env.actors["alice"], env.actors["bob"]
         stable = await register_global_identity(
             env, alice, "example.test/alice", kind=IdentityKind.AGENT

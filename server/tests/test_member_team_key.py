@@ -25,6 +25,7 @@ from awid.id_certificates import encode_id_chain_header
 from messaging_actor_support import carried_agent_chain
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app as privacy_app
+from test_dashboard_privacy import legacy_privacy_app as legacy_privacy_app
 from test_identity_grants import _grant_headers, _session_keypair
 from test_messages_http import (
     _encode_certificate,
@@ -34,12 +35,13 @@ from test_messages_http import (
 )
 from test_team_key_pinning import (
     _substitute_registry_team_key,
+    legacy_pinning as legacy_pinning,
     pinning as pinning,
     register_namespace_controller,
     rotate_team_key,
 )  # noqa: F401
 
-__all__ = ["pinning"]
+__all__ = ["legacy_pinning", "pinning"]
 
 MIGRATIONS = (
     Path(__file__).resolve().parents[1] / "src" / "aweb" / "migrations" / "aweb"
@@ -90,11 +92,16 @@ async def _connect(env, member, certificate, *, creator_chain):
     return response
 
 
-async def _roster(env, member, certificate):
+async def _roster(env, member, certificate, *, creator_chain=False):
+    """Read the roster as the member; an ordinary request carries no chain,
+    and creator_chain carries one where the request accepts a new certificate."""
     sk, did, _ = member
-    return await env.client.get(
-        "/v1/agents", headers=_signed_team_headers(sk, did, TEAM, certificate)
-    )
+    headers = _signed_team_headers(sk, did, TEAM, certificate)
+    if creator_chain:
+        headers["X-AWID-ID-Chain"] = encode_id_chain_header(
+            await carried_agent_chain(env, did)
+        )
+    return await env.client.get("/v1/agents", headers=headers)
 
 
 async def _row(env, member):
@@ -200,7 +207,10 @@ async def test_a_request_under_a_new_key_records_it_even_with_the_same_certifica
     next_sk, next_did = await _change_key(env)
 
     roster = await _roster(
-        env, member, _certificate(next_sk, next_did, member, "same-id")
+        env,
+        member,
+        _certificate(next_sk, next_did, member, "same-id"),
+        creator_chain=True,
     )
 
     assert roster.status_code == 200, roster.text
@@ -486,9 +496,9 @@ async def test_a_member_row_written_with_a_certificate_but_no_key_is_not_a_membe
 
 @pytest.mark.asyncio
 async def test_a_member_without_a_certificate_on_file_is_a_member_until_the_key_changes(
-    pinning,
+    legacy_pinning,
 ):
-    env = pinning
+    env = legacy_pinning
     alice = env.actors["alice"]
     member = (alice.sk, alice.did, "alice")
     assert (await _row(env, member))["certificate_id"] is None

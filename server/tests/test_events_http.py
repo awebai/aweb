@@ -33,6 +33,7 @@ async def privacy_app(shared_test_pool, monkeypatch):
         shared_test_pool,
         monkeypatch,
         outbox_recovery=OutboxRecoveryOwnership.HOST,
+        admit_members=True,
     ) as env:
         monkeypatch.setattr(events_module, "EVENTS_RECONCILE_INTERVAL", 0.01)
         monkeypatch.setattr(events_module, "EVENTS_HEARTBEAT_INTERVAL", 0.05)

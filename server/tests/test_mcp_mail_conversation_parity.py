@@ -87,7 +87,9 @@ async def mail_server(shared_test_pool, monkeypatch):
 
     monkeypatch.setenv("AWEB_TRUST_PROXY_HEADERS", "1")
     monkeypatch.setenv("AWEB_INTERNAL_AUTH_SECRET", "mail-parity-test-secret")
-    async with privacy_stack(shared_test_pool, monkeypatch) as stack:
+    async with privacy_stack(
+        shared_test_pool, monkeypatch, admit_members=True
+    ) as stack:
         team = "ops:acme.com"
         await register_messaging_team(stack, team_id=team)
         pilot_actor = await admit_messaging_actor(

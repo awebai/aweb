@@ -31,6 +31,7 @@ from messaging_actor_support import admit_messaging_actor
 from test_dashboard import _JWT_SECRET, _make_jwt
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app as privacy_app
+from test_dashboard_privacy import legacy_privacy_app as legacy_privacy_app
 from test_member_team_key import _change_key, _connect
 from test_messages_http import (
     _encode_certificate,

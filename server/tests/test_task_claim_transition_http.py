@@ -21,7 +21,10 @@ from test_dashboard_privacy import TEAM, privacy_stack
 @pytest_asyncio.fixture
 async def privacy_app(shared_test_pool, monkeypatch):
     async with privacy_stack(
-        shared_test_pool, monkeypatch, outbox_recovery=OutboxRecoveryOwnership.HOST
+        shared_test_pool,
+        monkeypatch,
+        outbox_recovery=OutboxRecoveryOwnership.HOST,
+        admit_members=True,
     ) as env:
         yield env
 

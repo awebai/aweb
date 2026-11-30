@@ -29,6 +29,7 @@ async def scale_app(shared_test_pool, monkeypatch):
         monkeypatch,
         outbox_recovery=OutboxRecoveryOwnership.HOST,
         registry_rate_limiter=NoOpRateLimiter(),
+        admit_members=True,
     ) as env:
         yield env
 

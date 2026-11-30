@@ -36,7 +36,9 @@ from tests.test_messages_http import _make_keypair, _signed_identity_headers
 
 @pytest_asyncio.fixture
 async def alias_world(shared_test_pool, monkeypatch):
-    async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
+    async with privacy_stack(
+        shared_test_pool, monkeypatch, aliases=(), admit_members=False
+    ) as env:
         yield env
 
 

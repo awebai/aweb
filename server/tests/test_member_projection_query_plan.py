@@ -28,7 +28,9 @@ def _agent_scans(plan):
 async def test_member_projection_uses_key_and_team_in_both_plans(
     shared_test_pool, monkeypatch
 ):
-    async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
+    async with privacy_stack(
+        shared_test_pool, monkeypatch, aliases=(), admit_members=False
+    ) as env:
         target = await admit_messaging_actor(
             env, alias="target", team_id=TEAM, kind=IdentityKind.AGENT
         )

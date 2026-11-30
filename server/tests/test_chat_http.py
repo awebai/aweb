@@ -2251,7 +2251,7 @@ async def test_create_chat_session_accepts_identity_auth_and_to_did(
     from identity_binding_support import register_global_identity
     from test_dashboard_privacy import TEAM, privacy_stack
 
-    async with privacy_stack(shared_test_pool, monkeypatch) as env:
+    async with privacy_stack(shared_test_pool, monkeypatch, admit_members=True) as env:
         registry = application_registry_client(env.app.state)
         alice, bob = env.actors["alice"], env.actors["bob"]
         alice_stable = await register_global_identity(
@@ -2724,7 +2724,7 @@ async def test_create_chat_session_accepts_cross_team_to_address(
     )
     from test_dashboard_privacy import privacy_stack
 
-    async with privacy_stack(shared_test_pool, monkeypatch) as env:
+    async with privacy_stack(shared_test_pool, monkeypatch, admit_members=True) as env:
         await register_messaging_team(env, team_id="backend:acme.com")
         await register_messaging_team(env, team_id="ops:otherco.com")
         alice = await admit_messaging_actor(
@@ -2789,7 +2789,7 @@ async def test_cross_team_same_registry_chat_creates_bound_contact_from_resolved
     )
     from test_dashboard_privacy import privacy_stack
 
-    async with privacy_stack(shared_test_pool, monkeypatch) as env:
+    async with privacy_stack(shared_test_pool, monkeypatch, admit_members=True) as env:
         await register_messaging_team(env, team_id="backend:acme.com")
         await register_messaging_team(env, team_id="ops:otherco.com")
         alice = await admit_messaging_actor(
@@ -2888,7 +2888,7 @@ async def test_create_chat_session_external_address_without_delivery_origin_fail
     from messaging_actor_support import admit_messaging_actor, register_messaging_team
     from test_dashboard_privacy import privacy_stack
 
-    async with privacy_stack(shared_test_pool, monkeypatch) as env:
+    async with privacy_stack(shared_test_pool, monkeypatch, admit_members=True) as env:
         await register_messaging_team(env, team_id="backend:acme.com")
         alice = await admit_messaging_actor(
             env,
@@ -2947,7 +2947,7 @@ async def test_create_chat_session_hosted_handle_without_delivery_origin_fails_c
     )
     from test_dashboard_privacy import privacy_stack
 
-    async with privacy_stack(shared_test_pool, monkeypatch) as env:
+    async with privacy_stack(shared_test_pool, monkeypatch, admit_members=True) as env:
         await register_messaging_team(env, team_id="backend:acme.com")
         alice = await admit_messaging_actor(
             env,
@@ -3105,7 +3105,7 @@ async def test_create_chat_session_rejects_to_address_self_chat(
     from messaging_actor_support import admit_messaging_actor, register_messaging_team
     from test_dashboard_privacy import privacy_stack
 
-    async with privacy_stack(shared_test_pool, monkeypatch) as env:
+    async with privacy_stack(shared_test_pool, monkeypatch, admit_members=True) as env:
         await register_messaging_team(env, team_id="backend:acme.com")
         alice = await admit_messaging_actor(
             env,
@@ -3145,7 +3145,7 @@ async def test_create_chat_session_to_external_did_first_contact_fails_closed(
     from messaging_actor_support import admit_messaging_actor, register_messaging_team
     from test_dashboard_privacy import privacy_stack
 
-    async with privacy_stack(shared_test_pool, monkeypatch) as env:
+    async with privacy_stack(shared_test_pool, monkeypatch, admit_members=True) as env:
         await register_messaging_team(env, team_id="backend:acme.com")
         alice = await admit_messaging_actor(
             env,

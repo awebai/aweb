@@ -118,7 +118,7 @@ def root_agent_chain(domain: str, identity: str) -> dict:
     }
 
 
-async def _root_namespace(env: MessagingFixture) -> str:
+async def root_namespace(env: MessagingFixture) -> str:
     """A namespace whose controller is the vector root, so the root issues chains.
 
     A fixture with real routing DNS (env.routing_dns) also publishes the namespace's
@@ -139,8 +139,12 @@ async def _root_namespace(env: MessagingFixture) -> str:
 
 
 async def carried_agent_chain(env: MessagingFixture, did_key: str) -> dict:
-    """A root-issued agent chain for a local key, carried at connect: no_human."""
-    return root_agent_chain(await _root_namespace(env), did_key)
+    """A root-issued agent chain for a local key, carried at connect: no_human.
+
+    It is issued in the stack's shared root namespace (env.chain_namespace)
+    when the fixture keeps one, else in a new one."""
+    domain = getattr(env, "chain_namespace", None) or await root_namespace(env)
+    return root_agent_chain(domain, did_key)
 
 
 async def admit_fixture_member(env: MessagingFixture, actor, *, team_id: str) -> None:
@@ -177,7 +181,7 @@ async def register_creator_chain(
     default a new one is registered."""
     from test_id_chain_request_auth import _signed_fixture_certificate
 
-    domain = namespace or await _root_namespace(env)
+    domain = namespace or await root_namespace(env)
     if kind is IdentityKind.HUMAN:
         certificate = _signed_fixture_certificate(
             "alice",

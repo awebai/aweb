@@ -53,6 +53,7 @@ async def hosted_app(shared_test_pool, monkeypatch):
         shared_test_pool,
         monkeypatch,
         member_admission=MemberAdmission.CREATOR_CHAIN,
+        admit_members=False,
     ) as env:
         yield env
 

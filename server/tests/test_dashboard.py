@@ -21,11 +21,11 @@ from aweb.lifecycle import (
 )
 from dashboard_test_support import _JWT_SECRET as _JWT_SECRET, _make_jwt as _make_jwt
 from test_dashboard_privacy import TEAM, TEAM_NAME, _request, privacy_stack
-from test_dashboard_privacy import privacy_app
+from test_dashboard_privacy import legacy_privacy_app, privacy_app
 from test_team_room import admit_room_member
 from test_workspace_liveness_http import _send_member_request
 
-__all__ = ["privacy_app"]
+__all__ = ["legacy_privacy_app", "privacy_app"]
 
 
 @pytest_asyncio.fixture
@@ -36,6 +36,7 @@ async def dashboard_stack(shared_test_pool, monkeypatch):
         team_visibility="private",
         aliases=("alice", "bob"),
         outbox_recovery=OutboxRecoveryOwnership.HOST,
+        admit_members=True,
     ) as env:
         yield env
 
@@ -590,10 +591,13 @@ async def test_expired_jwt_returns_401(dashboard_stack):
 
 
 @pytest.mark.asyncio
-async def test_list_agents_and_detail_keep_workspace_and_identity_fields(privacy_app):
+async def test_list_agents_and_detail_keep_workspace_and_identity_fields(
+    legacy_privacy_app,
+):
+    """Owns first-contact workspace state: members are not admitted beforehand."""
     from test_agents_suggest_alias_http import _global_actor
 
-    env = privacy_app
+    env = legacy_privacy_app
     alice = env.actors["alice"]
     await _global_actor(env, "alice", address="example.test/alice")
     connected = await _send_member_request(
@@ -692,12 +696,17 @@ async def test_list_agents_prefers_live_workspace_over_newer_deleted_workspace(
 
 
 @pytest.mark.asyncio
-async def test_status_endpoint_uses_shared_activity(privacy_app):
+async def test_status_endpoint_uses_shared_activity(legacy_privacy_app):
+    """Owns first-contact workspace state: members are not admitted beforehand."""
     from test_coordination_state_http import request_as
 
-    env = privacy_app
+    env = legacy_privacy_app
     heartbeat = await request_as(
-        env, alias="alice", method="POST", path="/v1/agents/heartbeat"
+        env,
+        alias="alice",
+        method="POST",
+        path="/v1/agents/heartbeat",
+        creator_chain=True,
     )
     assert heartbeat.status_code == 200, heartbeat.text
     await env.redis.delete(f"presence:{env.actors['alice'].workspace}")

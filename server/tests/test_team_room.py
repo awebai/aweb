@@ -18,6 +18,8 @@ from test_messages_http import (
     _encode_certificate,
 )
 from awid.identity_observation import IdentityKind
+from awid.id_certificates import encode_id_chain_header
+from messaging_actor_support import carried_agent_chain
 
 __all__ = ["privacy_app"]
 
@@ -126,7 +128,16 @@ async def test_room_is_shared_and_history_includes_posts_before_join(privacy_app
         )
     )
     newcomer = SimpleNamespace(sk=sk, did=did, certificate=certificate)
-    read = await env.client.get("/v1/room/messages", headers=headers(newcomer))
+    # The raw row holds no certificate: this first read admits dave, with a chain.
+    read = await env.client.get(
+        "/v1/room/messages",
+        headers={
+            **headers(newcomer),
+            "X-AWID-ID-Chain": encode_id_chain_header(
+                await carried_agent_chain(env, did)
+            ),
+        },
+    )
     assert read.status_code == 200, read.text
     assert [m["message_id"] for m in read.json()["messages"]] == [item["message_id"]]
     assert read.json()["messages"][0]["body"] == "Team announcement"
@@ -432,7 +443,18 @@ async def test_room_cross_team_ids_and_cursors_do_not_authorize(privacy_app):
             "Content-Type": "application/json",
         }
 
-    second_room = (await env.client.get("/v1/room", headers=other_headers())).json()
+    # Alice's row in the other team holds no certificate: this read admits her.
+    second_room = (
+        await env.client.get(
+            "/v1/room",
+            headers={
+                **other_headers(),
+                "X-AWID-ID-Chain": encode_id_chain_header(
+                    await carried_agent_chain(env, actor.did)
+                ),
+            },
+        )
+    ).json()
     assert room["room_id"] != second_room["room_id"]
     exact = await env.client.get(
         "/v1/room/messages/" + first.json()["message_id"], headers=other_headers()

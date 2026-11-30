@@ -815,7 +815,9 @@ async def assert_policy_admissions(env, *actors):
 
 @pytest_asyncio.fixture
 async def recipient_policy_world(shared_test_pool, monkeypatch):
-    async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
+    async with privacy_stack(
+        shared_test_pool, monkeypatch, aliases=(), admit_members=False
+    ) as env:
         outside = "outside:example.test"
         await register_messaging_team(env, team_id=outside)
         for alias, team in (("alice", outside), ("bob", TEAM), ("carol", TEAM)):

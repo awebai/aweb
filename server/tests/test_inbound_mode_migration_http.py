@@ -35,7 +35,10 @@ async def test_migrated_global_recipient_keeps_noncontacts_refused(
     ) as upgrade:
         await apply_owner_act_migrations(upgrade.infra.get_manager())
         async with privacy_stack(
-            shared_test_pool, monkeypatch, database=upgrade.infra
+            shared_test_pool,
+            monkeypatch,
+            database=upgrade.infra,
+            admit_members=False,
         ) as env:
             senders = await register_messaging_actors(
                 env,

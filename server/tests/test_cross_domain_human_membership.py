@@ -162,7 +162,9 @@ async def _send_mail(env, *, key, sender, receiver):
 async def test_two_human_ids_from_other_domains_can_act_in_one_team(
     shared_test_pool, monkeypatch
 ):
-    async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
+    async with privacy_stack(
+        shared_test_pool, monkeypatch, aliases=(), admit_members=False
+    ) as env:
         registry = env.app.state.awid_registry_client
         receiver = await admit_messaging_actor(
             env,
