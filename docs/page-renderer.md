@@ -1,6 +1,6 @@
 # Shared page renderer (R1)
 
-The renderer lives in `naapp-lib`, in `aweb_naapp.pages`. The Python hosting
+The renderer lives in `naapp-lib` ([awebai/naapp](https://github.com/awebai/naapp)), in `aweb_naapp.pages`. The Python hosting
 helpers and packaged ES module are used unchanged by member and link hosts.
 The frozen input contract is [aweb.page/1](page-format.md). This document
 specifies the renderer adapter, not a new capability or authorization protocol.
@@ -175,7 +175,7 @@ page JSON and clear it together with the renderer on authority changes.
 
 ## Local fixture gallery and browser tests
 
-From the repository's `naapp-lib` directory:
+From the `naapp-lib` directory of an awebai/naapp checkout:
 
 ```sh
 uv sync --extra pages
@@ -237,7 +237,8 @@ and a loopback HTTP host. It loads the packaged renderer, types an unsaved form
 draft, commits an unrelated record through `PageStore.mutate`, and refreshes the
 validated snapshot and per-widget projections. It asserts that the new record is
 visible while the draft, focus, selection and scroll position survive. After
-installing the browser dependencies above, run from the repository root:
+installing the browser dependencies above, run from the root of an awebai/naapp
+checkout:
 
 ```sh
 AWEB_PAGE_STORE_BROWSER=1 uv run --project naapp-lib --extra page-store pytest -q naapp-lib/tests/page_store/test_renderer_browser.py

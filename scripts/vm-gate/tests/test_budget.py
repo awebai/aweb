@@ -77,22 +77,19 @@ class Plan(unittest.TestCase):
         )
 
     def test_unit_workers_keep_their_share_busy(self):
-        # (gate CPUs) -> (server, naapp-lib, serial pool): a suite's workers
-        # are max(1, round(share x workers per busy CPU)); the pool's slots
+        # (gate CPUs) -> (server, serial pool): a suite's workers are
+        # max(1, round(share x workers per busy CPU)); the pool's slots
         # round up, from measured-work.json.
         expected = {
-            4: (2, 1, 2),
-            4.83: (3, 1, 2),
-            12: (6, 1, 4),
-            # test-key-holder's measured 44 CPU-s in the serial pool moves
-            # the server's share at 48 CPUs from 26 workers to 25.
-            48: (25, 5, 15),
+            4: (3, 1),
+            4.83: (3, 1),
+            12: (8, 3),
+            48: (34, 9),
         }
-        for cpus, (server, naapp, pool) in expected.items():
+        for cpus, (server, pool) in expected.items():
             with self.subTest(cpus=cpus):
                 unit = self.plan(cpus, 1_000_000)["unit"]
                 self.assertEqual(unit["workers"]["test-server"], server)
-                self.assertEqual(unit["workers"]["test-naapp-lib"], naapp)
                 self.assertEqual(unit["serial_slots"], pool)
 
     def test_the_plan_sets_no_cpu_weight(self):
@@ -131,6 +128,9 @@ class Plan(unittest.TestCase):
                         )
                         continue
                     if workers > 1 and unit["memory_bound"].get(part):
+                        continue
+                    if workers == 64:
+                        # max_workers, the plan's cap on one suite's workers.
                         continue
                     self.assertLessEqual(workers, max(1, share * ratio + 0.5) + 0.01)
                     if workers > 1:

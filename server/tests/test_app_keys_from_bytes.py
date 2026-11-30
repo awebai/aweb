@@ -51,6 +51,7 @@ from tests.test_app_install_bytes import _install as _install_over_http
 from tests.test_app_registry_http import _build_apps_app, _fake_team_identity
 
 ROOT = Path(__file__).resolve().parents[2]
+LIVE_APP_MANIFESTS = Path(__file__).parent / "fixtures" / "live-app-manifests"
 VECTOR = json.loads(
     (ROOT / "test-vectors" / "app-manifests" / "app-manifest-v2-v1.json").read_text(
         encoding="utf-8"
@@ -696,9 +697,9 @@ def test_install_reads_bytes_exactly_as_the_shared_reader_does(name, data, expec
 async def test_every_live_apps_committed_manifest_installs_through_the_reader(
     db, app_id, origin
 ):
-    template = json.loads(
-        (ROOT / "naapp" / app_id / "src" / app_id / "aweb-app.json").read_bytes()
-    )
+    # The released app's committed manifest (awebai/naapp): folio-v0.1.0 at
+    # ee3666aa and library-v0.1.0 at 681ad969, the bytes their images serve.
+    template = json.loads((LIVE_APP_MANIFESTS / f"{app_id}.json").read_bytes())
     manifest = fill_manifest(
         template,
         app_id=app_id,

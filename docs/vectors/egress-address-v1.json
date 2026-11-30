@@ -1,6 +1,6 @@
 {
   "name": "egress-address-v1",
-  "status": "frozen by its reviewed landing (aweb-acgh.18.2, S1); derived from secrets.md section 7.3 and the S1 review; a change needs a new version",
+  "status": "frozen by its reviewed landing (aweb-acgh.18.2, S1); derived from https://github.com/awebai/naapp/blob/main/docs/design/secrets.md section 7.3 and the S1 review; a change needs a new version",
   "scheme": {
     "check": "every address a name resolves to is checked; one refused address refuses the name; no address at all is refused",
     "floor": "addresses no destination may reach, internal or not: the floor ranges below, and any IPv6 address whose embedded IPv4 address (NAT64, 6to4, Teredo server or client) is in the floor",

@@ -14,8 +14,10 @@ import test_server_local as local
 
 
 class LocalControls(unittest.TestCase):
-    def test_naapp_packages_run_through_the_selected_local_environment(self):
-        for label, package in (("naapp-lib", "naapp-lib"), ("logs", "naapp/logs")):
+    def test_a_selected_suite_runs_through_the_selected_local_environment(self):
+        for label, command in (
+            ("registry", ["make", "test-awid", "SERVER_TEST_WORKERS=0"]),
+        ):
             with self.subTest(suite=label):
                 commands = []
 
@@ -39,10 +41,8 @@ class LocalControls(unittest.TestCase):
                         )
                     self.assertEqual(status, 0)
                     self.assertEqual(len(commands), 1)
-                    command, selected, log = commands[0]
-                    self.assertEqual(
-                        command, ["make", "test-naapp", f"NAAPP_PACKAGES={package}"]
-                    )
+                    ran, selected, log = commands[0]
+                    self.assertEqual(ran, command)
                     self.assertEqual(selected["AWEB_TEST_SERVICES"], "1")
                     self.assertEqual(selected["TEST_DB_PORT"], "15432")
                     self.assertEqual(log, report / label / "pytest.log")

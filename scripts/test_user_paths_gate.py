@@ -304,15 +304,9 @@ class FrozenGateInput(unittest.TestCase):
                 )
                 (repo / "candidate-gate").mkdir(exist_ok=True)
                 (repo / "candidate-gate/Dockerfile").write_text("FROM scratch\n")
-                (repo / "naapp/library/test-vectors/blueprints/team").mkdir(
-                    parents=True
-                )
-                (repo / "naapp/library/test-vectors/blueprints/team/proof").touch()
                 (repo / "Makefile").write_text(
                     """ .DEFAULT:
 \t@true
-naapp-e2e-packages:
-\t@echo proof/one
 e2e-user-paths:
 \t@python3 -c 'import os,pathlib,hashlib,json; p=pathlib.Path(os.environ["USER_PATHS_LATEST_METADATA"]); b=p.read_bytes(); pathlib.Path(os.environ["SNAPSHOT_RECEIPT"]).write_text(json.dumps(dict(body=b.decode(),digest=hashlib.sha256(b).hexdigest(),declared=os.environ.get("USER_PATHS_LATEST_SHA256"))))'
 \t@python3 scripts/coverage_fixture.py
@@ -336,15 +330,6 @@ test-federation-e2e:
                 git("commit", "-qm", "gate entrypoint fixture")
                 git("remote", "add", "origin", str(repo))
                 git("fetch", "--quiet", "origin", "main")
-                blueprints = repo / "naapp/library/test-vectors/blueprints/team"
-                self.assertEqual(
-                    subprocess.check_output(
-                        ["git", "-C", str(blueprints), "rev-parse", "--show-toplevel"],
-                        text=True,
-                        env=fixture_env(),
-                    ).strip(),
-                    str(repo.resolve()),
-                )
                 # Redirect only the registry transport to owned HTTP; run the real
                 # freeze implementation. Every other Python command is unchanged.
                 (commands / "python3").write_text(f"""#!{sys.executable}
@@ -400,7 +385,7 @@ if args[:2] in [['network','create'],['volume','create']]: print('owned');sys.ex
                     k: v
                     for k, v in os.environ.items()
                     if not k.startswith(
-                        ("AWEB_", "CANDIDATE_", "GATE_", "LIBRARY_E2E_", "USER_PATHS_")
+                        ("AWEB_", "CANDIDATE_", "GATE_", "CLI_E2E_", "USER_PATHS_")
                     )
                 }
                 (root / "home").mkdir()

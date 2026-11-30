@@ -165,7 +165,7 @@ Each emits `post-governance-hook` with `authority: owner_act`.
 
 **What the credential audit retains.** Each act is one B3 audit event and one
 receipt, recorded under the consumed owner act, as for the contact acts
-([secrets design, B3 stages](../secrets.md)):
+([secrets design, B3 stages](https://github.com/awebai/naapp/blob/main/docs/design/secrets.md)):
 
 - **Pairing.** `APPROVER_DESIGNATED` pairs only with `human-role.designate`,
   `APPROVER_REDESIGNATED` only with `human-credential.replace`, and an

@@ -860,10 +860,14 @@ add installation identity and management. They use these tables:
   including explicit forced removals.
 
 The server also applies the hooks kit's own migration module, `aweb_naapp_hooks`
-(`naapp-lib/src/aweb_naapp/hooks/migrations/*.sql`), to the same `aweb` schema,
-after its own chain, at startup and so on every upgrade. It is one
-implementation shared with the naapps that verify owner acts, not a copy in
-core's chain, and pgdbm records it under its own module name. Its tables:
+(`aweb_naapp/hooks/migrations/*.sql` in the aweb-naapp release that
+`server/uv.lock` pins, from
+[awebai/naapp](https://github.com/awebai/naapp/tree/main/naapp-lib/src/aweb_naapp/hooks/migrations)),
+to the same `aweb` schema, after its own chain, at startup and so on every
+upgrade. It is one implementation shared with the naapps that verify owner
+acts, not a copy in core's chain, and pgdbm records it under its own module
+name. `server/tests/test_sot_kit_tables.py` checks this list against the
+installed migrations. Its tables:
 
 <!-- BEGIN SOURCE INVENTORY: aweb-kit-tables -->
 - `owner_act_nonces`
@@ -2176,7 +2180,7 @@ compose files' healthchecks, which order start-up, probe `/ready`.
 
 The naapp runtime serves the same three routes with the same status codes and
 the same `status` and `checks` fields, for the dependencies each app checks;
-see [Health](../naapp-lib/README.md#health).
+see [Health](https://github.com/awebai/naapp/blob/main/naapp-lib/README.md#health).
 
 A host that mounts the app under a prefix serves the three routes under that
 prefix. The CLI's request-compression discovery reads `GET /health` and treats

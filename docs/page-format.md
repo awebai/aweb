@@ -11,7 +11,7 @@ such an extension; use `text` when serving consumers without it.
 
 | Artifact | Location |
 | --- | --- |
-| JSON Schema (Draft 2020-12) | [`naapp-lib/src/aweb_naapp/pages/page-format-v1.schema.json`](../naapp-lib/src/aweb_naapp/pages/page-format-v1.schema.json) |
+| JSON Schema (Draft 2020-12) | [`naapp-lib/src/aweb_naapp/pages/page-format-v1.schema.json`](https://github.com/awebai/naapp/blob/main/naapp-lib/src/aweb_naapp/pages/page-format-v1.schema.json) |
 | Conformance vectors | [`docs/vectors/page-format-v1.json`](vectors/page-format-v1.json) |
 | Reference validator | `aweb_naapp.pages` (`validate_page`, `validate_page_bytes`, `bundle_sha256`), installed with the `pages` extra |
 
