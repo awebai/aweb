@@ -1,5 +1,6 @@
 """Lock-driven package preparation controls; no Docker or dependency downloads."""
 
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -21,6 +22,23 @@ def load(name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@contextlib.contextmanager
+def inherited_stderr():
+    """What child processes write to the stderr they inherit, in ``written[0]`` after the block."""
+    written = [""]
+    with tempfile.TemporaryFile(mode="w+") as captured:
+        sys.stderr.flush()
+        saved = os.dup(2)
+        os.dup2(captured.fileno(), 2)
+        try:
+            yield written
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+            captured.seek(0)
+            written[0] = captured.read()
 
 
 preparation = load("prepare_projects")
@@ -207,13 +225,23 @@ class GoBuildCache(unittest.TestCase):
         other = self.root / "default-cache"
         other.mkdir()
         (other / "module.zip").write_bytes(b"wrong cache")
-        with self.assertRaisesRegex(
-            preparation.SetupFailure,
-            "PACKAGE_GO_OFFLINE_CACHE_MISSING.*Prepare the selected frozen source.*offline phase\\.",
-        ):
-            preparation.go_build_cache(
-                root=self.root, mode=preparation.PreparationMode.VERIFY, env=self.env
-            )
+        with inherited_stderr() as stderr:
+            with self.assertRaisesRegex(
+                preparation.SetupFailure,
+                "PACKAGE_GO_OFFLINE_CACHE_MISSING.*Prepare the selected frozen source.*offline phase\\.",
+            ):
+                preparation.go_build_cache(
+                    root=self.root,
+                    mode=preparation.PreparationMode.VERIFY,
+                    env=self.env,
+                )
+        # The download's own error reaches the operator's terminal unchanged.
+        # Under another make, make names its nesting level ("make[1]:"). Make 4 names the
+        # recipe's file, whose path may hold spaces, and line inside the brackets; Make 3.81 does not.
+        self.assertRegex(
+            stderr[0],
+            r"\Amake(?:\[\d+\])?: \*\*\* \[(?:[^\r\n]+:\d+: )?package-go-download\] Error 12\n\Z",
+        )
 
     def test_download_cannot_change_go_manifests(self):
         with self.assertRaisesRegex(

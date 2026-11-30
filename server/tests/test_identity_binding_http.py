@@ -11,6 +11,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 
+from awid.address_names import address_name_key
 from awid.did import stable_id_from_did_key
 from awid.registry import CachedRegistryClient
 from awid.signing import canonical_json_bytes, sign_message
@@ -79,9 +80,10 @@ async def register(env, registry, actor, name="bob"):
         env.team_did,
     )
     await env.registry_db.execute(
-        "INSERT INTO {{tables.public_addresses}} (namespace_id, name, did_aw) VALUES ($1, $2, $3)",
+        "INSERT INTO {{tables.public_addresses}} (namespace_id, name, name_key, did_aw) VALUES ($1, $2, $3, $4)",
         namespace["namespace_id"],
         name,
+        address_name_key(name),
         identity.did_aw,
     )
     return identity.did_aw, f"identity.test/{name}"

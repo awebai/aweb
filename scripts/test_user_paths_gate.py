@@ -2,6 +2,8 @@
 
 import json
 import os
+import signal
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -274,13 +276,14 @@ class UserPathsAdmission(unittest.TestCase):
             self.assertIn("user-paths\tFAILED", summary)
             self.assertIn("unit\tPASSED", summary)
 
-    def test_passing_stage_summary_states_the_lane_covers_no_new_track_paths(self):
+    def test_passing_stage_summary_carries_the_stage_coverage_statement(self):
+        covered = result_model.coverage_summary(["aweb/workspace/connect-and-status"])
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             make = root / "make"
             make.write_text(
                 '#!/bin/bash\nmkdir -p "$CANDIDATE_LOG_DIR/user-paths"\n'
-                f'printf "%s\\n" "{result_model.COVERAGE_SUMMARY}" > "$CANDIDATE_LOG_DIR/user-paths/coverage-summary.txt"\n'
+                f'printf "%s\\n" "{covered}" > "$CANDIDATE_LOG_DIR/user-paths/coverage-summary.txt"\n'
             )
             make.chmod(0o755)
             result = run_fixture(
@@ -296,7 +299,126 @@ class UserPathsAdmission(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             row = (root / "summary.tsv").read_text().splitlines()[-1].split("\t")
             self.assertEqual(row[:2], ["user-paths", "PASSED"])
-            self.assertEqual(row[-1], result_model.COVERAGE_SUMMARY)
+            self.assertEqual(row[-1], covered)
+            # The line a reused pass replays (see the ledger-reuse test).
+            self.assertIn(f"user-paths coverage: {covered}\n", result.stdout)
+
+    def test_a_reused_user_paths_pass_replays_its_coverage_statement(self):
+        covered = result_model.coverage_summary(["aweb/workspace/connect-and-status"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stage_log = root / "user-paths.log"
+            stage_log.write_text(
+                "".join(
+                    f"pending through aweb: {path}\n"
+                    for path in result_model.PENDING_THROUGH_AWEB
+                )
+                + result_model.COVERAGE_SUMMARY
+                + "\n"
+                + f"user-paths PASSED; {covered}\n"
+            )
+            ledger = root / "ledger.tsv"
+            ledger.write_text(
+                "\t".join(
+                    ["tree-inputs", "user-paths", "passed", "-", "-", str(stage_log)]
+                )
+                + "\n"
+            )
+            gate = (ROOT / "scripts/candidate-docker-gate.sh").read_text()
+            lookup = gate[gate.index("recorded() {") : gate.index("run_candidate() {")]
+            result = subprocess.run(
+                ["bash", "-ec", lookup + "\nexit 99"],
+                env=dict(
+                    os.environ,
+                    TREE="b" * 40,
+                    KEY="tree-inputs",
+                    LEDGER=str(ledger),
+                    CANDIDATE_STAGES="static checks user-paths unit artifacts integration",
+                    REQUESTED="user-paths unit",
+                ),
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(result.returncode, 99, result.stderr)
+        self.assertIn("already passed user-paths", result.stdout)
+        # The reused proof states what it covered, in the line a fresh run
+        # prints, and what is pending; never the start-of-run line.
+        self.assertIn(f"user-paths coverage: {covered}\n", result.stdout)
+        for path in result_model.PENDING_THROUGH_AWEB:
+            self.assertIn(f"pending through aweb: {path}\n", result.stdout)
+        self.assertNotIn(result_model.COVERAGE_SUMMARY + "\n", result.stdout)
+
+    def test_a_runner_interrupted_after_writing_results_credits_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = Path(directory) / "evidence"
+            os.environ["USER_PATHS_RUNTIME_IMAGE"] = "runtime-ref"
+            try:
+                stack = self.stack_module(directory, evidence)
+            finally:
+                os.environ.pop("USER_PATHS_RUNTIME_IMAGE")
+            labels = {
+                "aweb.user-paths-ready": "1",
+                "aweb.user-paths-source-tree": "tree",
+            }
+
+            def run(*args, capture=False, timeout=None):
+                if args[:3] == ("docker", "image", "inspect"):
+                    out = json.dumps([dict(Id="id", Config=dict(Labels=labels))])
+                elif args[:2] == ("git", "rev-parse"):
+                    out = "tree" if args[2] == "HEAD^{tree}" else "sha"
+                elif args[:2] == ("docker", "compose") and "exec" in args:
+                    # The runner finishes and records every case as passing,
+                    # then the invocation is interrupted before it returns.
+                    results = stack.WORK / "aweb/results.json"
+                    results.parent.mkdir(parents=True, exist_ok=True)
+                    results.write_text(
+                        json.dumps(
+                            dict(
+                                outcomes=[
+                                    dict(case=name, status="PASSED")
+                                    for name in result_model.REQUIRED_CASES
+                                ]
+                            )
+                        )
+                    )
+                    raise InterruptedError("user-paths interrupted by signal 15")
+                else:
+                    out = ""
+                return subprocess.CompletedProcess(args, 0, out, "")
+
+            stack.run = run
+            stack.start_stack = lambda: None
+            stack.prepare_container_inputs = lambda: None
+            handlers = {
+                number: signal.getsignal(number)
+                for number in (signal.SIGTERM, signal.SIGINT)
+            }
+            try:
+                with self.assertRaises(InterruptedError):
+                    stack.main()
+            finally:
+                for number, handler in handlers.items():
+                    signal.signal(number, handler)
+            report = json.loads((evidence / "qualification.json").read_text())
+            self.assertEqual(report["status"], "FAILED")
+            self.assertTrue(report["invocation_failed"])
+            self.assertEqual(report["covered_user_paths"], [])
+            self.assertEqual(
+                (evidence / "coverage-summary.txt").read_text(),
+                result_model.COVERAGE_SUMMARY + "\n",
+            )
+
+    def test_the_case_runner_runs_exactly_the_declared_cases(self):
+        saved = os.environ.get("AWEB_BIN")
+        os.environ["AWEB_BIN"] = "/unused"
+        try:
+            runner = load("user_paths_aweb")
+        finally:
+            if saved is None:
+                os.environ.pop("AWEB_BIN")
+            else:
+                os.environ["AWEB_BIN"] = saved
+        self.assertEqual(list(runner.CASES), result_model.REQUIRED_CASES)
 
 
 if __name__ == "__main__":

@@ -418,7 +418,7 @@ async def decline_installation_request_route(
     db_infra: DatabaseInfra = Depends(get_db_infra),
 ):
     try:
-        authorized, identity = await _caller(request, db_infra, team_id)
+        authorized, identity = await _caller(request, db_infra, team_id, live=True)
         async with db_infra.get_manager("aweb").transaction() as tx:
             row = await get_installation_request_on(
                 tx, team_id=authorized, request_id=request_id, for_update=True
@@ -455,7 +455,7 @@ async def reverify_installation_route(
 ):
     payload = await _payload(request, ExpectedGeneration)
     try:
-        authorized, identity = await _caller(request, db_infra, team_id)
+        authorized, identity = await _caller(request, db_infra, team_id, live=True)
         app_id = normalize_app_id(app_id)
         request.state.operator_audit_target = "app:" + app_id
         async with db_infra.get_manager("aweb").transaction() as tx:
@@ -548,7 +548,7 @@ async def uninstall_installation_route(
 ):
     payload = await _payload(request, ExpectedGeneration)
     try:
-        authorized, identity = await _caller(request, db_infra, team_id)
+        authorized, identity = await _caller(request, db_infra, team_id, live=True)
         app_id = normalize_app_id(app_id)
         request.state.operator_audit_target = "app:" + app_id
         async with db_infra.get_manager("aweb").transaction() as tx:

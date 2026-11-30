@@ -7,6 +7,8 @@ import asyncpg
 import pytest
 from pgdbm.errors import QueryError
 
+from awid.address_names import address_name_key
+
 
 @pytest.mark.asyncio
 async def test_dns_namespaces_scope_id_has_no_foreign_key(awid_db_infra):
@@ -110,12 +112,13 @@ async def test_public_addresses_resolve_key_by_fk_only(awid_db_infra):
         await db.execute(
             """
             INSERT INTO {{tables.public_addresses}}
-                (address_id, namespace_id, name, did_aw, created_at)
-            VALUES ($1, $2, $3, $4, $5)
+                (address_id, namespace_id, name, name_key, did_aw, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6)
             """,
             uuid4(),
             namespace_id,
             "missing",
+            address_name_key("missing"),
             "did:aw:missing",
             now,
         )
