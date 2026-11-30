@@ -437,6 +437,46 @@ class UserPathsAdmission(unittest.TestCase):
                 os.environ["AWEB_BIN"] = saved
         self.assertEqual(list(runner.CASES), result_model.REQUIRED_CASES)
 
+    def test_the_case_runner_defines_each_helper_once(self):
+        # Cases from different heads share one module: a second definition of a
+        # name silently replaces the first for every caller.
+        import ast
+
+        tree = ast.parse((ROOT / "scripts/e2e/user_paths_aweb.py").read_text())
+        names = [
+            node.name
+            for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ]
+        self.assertEqual(sorted({name for name in names if names.count(name) > 1}), [])
+
+    def test_the_home_snapshots_read_a_real_home(self):
+        saved = os.environ.get("AWEB_BIN")
+        os.environ["AWEB_BIN"] = "/unused"
+        try:
+            runner = load("user_paths_aweb")
+        finally:
+            if saved is None:
+                os.environ.pop("AWEB_BIN")
+            else:
+                os.environ["AWEB_BIN"] = saved
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            (home / "controllers").mkdir()
+            (home / "controllers/example.test.key").write_bytes(b"key")
+            (home / "identity.yaml").write_text("did: x\n")
+            # The identity-create cases compare a home's exact bytes by path.
+            self.assertEqual(
+                runner.home_bytes(str(home)),
+                {"controllers/example.test.key": b"key", "identity.yaml": b"did: x\n"},
+            )
+            # The encryption-key cases compare a member's files by size and time.
+            files = runner.home_files({"home": str(home)})
+            self.assertEqual(
+                sorted(files), ["controllers/example.test.key", "identity.yaml"]
+            )
+            self.assertEqual(files["controllers/example.test.key"][0], 3)
+
 
 if __name__ == "__main__":
     unittest.main()
