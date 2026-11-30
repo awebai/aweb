@@ -24,13 +24,16 @@ type teamWorld struct {
 	domain, team string
 	teamID       string
 	teamKey      ed25519.PrivateKey
+	// serverRecords counts the team server records published, so each is
+	// issued a second after the last.
+	serverRecords int
 }
 
-func newTeamWorld(t *testing.T, ctx context.Context) *teamWorld {
+func newTeamWorld(t *testing.T, ctx context.Context, env ...string) *teamWorld {
 	t.Helper()
 	domain := freshDomain(t)
 	namespaceKey := newKey(t)
-	stack := startRealStack(t, ctx, domain, didOf(namespaceKey), "")
+	stack := startRealStack(t, ctx, domain, didOf(namespaceKey), "", env...)
 	registry := awid.NewAWIDRegistryClient(nil, stack.TXTResolver())
 	if err := registry.Resolver.TrustRegistryOrigin(stack.RegistryURL); err != nil {
 		t.Fatal(err)
