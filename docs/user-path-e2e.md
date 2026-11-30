@@ -42,8 +42,9 @@ It returns its evidence, or raises.
   home with `aweb workspace connect`, checks `aweb workspace status`, and reads
   the workspace back from the server's database.
 - `aweb/id-grant/mint` connects a member and mints a grant with
-  `aweb id grant mint`. It reads the seat back independently (its three files,
-  grant.yaml's verified service and team key, the session key's did:key) and
+  `aweb id grant mint`. It reads the seat back independently (its four files,
+  grant.yaml's verified service and team key, the resident's registry pin, the
+  session key's did:key) and
   the grant's row from the server's database, held for that session key.
 - `aweb/id-grant/list-show-revoke` connects a member, mints a grant, and checks
   `aweb id grant list`, `show` and `revoke --expect-subject` against the

@@ -67,13 +67,14 @@ var entries = map[string]bool{
 	"retirements":                true,
 }
 
-// seatEntries are the files a grant seat holds: its grant and the session
-// key the grant names. A grant never carries its resident's key or records
+// seatEntries are the files a grant seat holds: its grant, the session key
+// the grant names, and its registry pin. A grant never carries its resident's key or records
 // (docs/design/aweb-cli.md section 1.3, Grants and custody).
 var seatEntries = map[string]bool{
 	MarkerFile:          true,
 	GrantFile:           true,
 	GrantSigningKeyFile: true,
+	GrantRegistryFile:   true,
 }
 
 // stagingName is the shared atomic writer's same-directory temporary file

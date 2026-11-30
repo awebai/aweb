@@ -209,10 +209,20 @@ def id_grant_mint():
     ) or (minted["apps"], minted["skipped_apps"]) != ([], []):
         raise AssertionError(f"mint answered {minted}")
     names = sorted(os.listdir(out))
-    if names != ["grant-signing.key", "grant.yaml", "standing-home.json"]:
+    if names != [
+        "grant-registry.json",
+        "grant-signing.key",
+        "grant.yaml",
+        "standing-home.json",
+    ]:
         raise AssertionError(f"the grant seat holds {names}")
     files = seat_files(out)
     grant = files["grant"]
+    pin = json.loads((out / "grant-registry.json").read_text())
+    if pin != {"registry_url": REGISTRY}:
+        raise AssertionError(
+            f"the seat pins {pin}, not the resident's registry {REGISTRY}"
+        )
     team = server_row(
         "SELECT team_did_key FROM aweb.teams WHERE team_id = $1", member["team_id"]
     )
