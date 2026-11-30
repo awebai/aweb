@@ -12,7 +12,7 @@ from aweb.application_state import (
     RegistryClientUnavailable,
     application_registry_client,
 )
-from aweb.config import require_member_standing
+from aweb.config import require_member_standing, require_registered_certificates
 from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
 from aweb.member_team_key import (
     CertificateStandingState,
@@ -128,6 +128,7 @@ async def _project_certificate_statuses(
                 application_registry_client(request.app.state),
                 team,
                 {certificate_id for certificate_id, _ in projections},
+                registration_required=require_registered_certificates(),
             )
         except AuthenticationError:
             logger.warning("Sender membership has invalid team scope", exc_info=True)
