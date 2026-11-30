@@ -245,8 +245,13 @@ async def _readmit(env, actor, team_key):
         identity_scope=fields["identity_scope"],
         certificate=certificate,
     )
+    # A local key carries its chain; a global identity's registered chain
+    # already stands behind its certificate.
     response = await _connect(
-        env, (actor.sk, actor.did, actor.alias), certificate, creator_chain=True
+        env,
+        (actor.sk, actor.did, actor.alias),
+        certificate,
+        creator_chain=not actor.stable,
     )
     assert response.status_code == 200, response.text
     assert response.json()["agent_id"] == str(actor.id)
