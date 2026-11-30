@@ -24,6 +24,11 @@ func selectedHome(cmd *cobra.Command) (standinghome.Home, error) {
 	if err != nil {
 		return standinghome.Home{}, err
 	}
+	if home.State == standinghome.StateGrantSeat {
+		// A grant seat holds no resident authority, as aw refuses a grant
+		// home's root commands (cli/go/cmd/aw/id_grant.go:99-158).
+		return standinghome.Home{}, usage("this is a grant seat; run from the resident's own standing home")
+	}
 	if home.State != standinghome.StateStanding {
 		return standinghome.Home{}, fmt.Errorf("no standing identity at %s", home.Root)
 	}

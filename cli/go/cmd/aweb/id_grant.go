@@ -1,26 +1,34 @@
 package main
 
 import (
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
+	"runtime"
 	"strings"
+	"time"
 
 	aweb "github.com/awebai/aw"
+	"github.com/awebai/aw/awconfig"
 	"github.com/awebai/aw/awid"
+	"github.com/awebai/aw/internal/custodypath"
 	"github.com/awebai/aw/internal/standinghome"
 	"github.com/awebai/aw/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
-// The resident's scoped grants, read and revoked under its team certificate
-// (docs/aweb-sot.md:393-409): aw's id grant list, show and revoke
-// (cli/go/cmd/aw/id_grant.go:495-622), with the typed release receipt of
-// d89f2c5e0e (cli/go/cmd/aw/release_receipt.go). What differs from aw is the
-// client: the standing team client of the selected home and team, so the
-// request goes to the home's checked binding.
+// The resident's scoped grants, minted, read and revoked under its team
+// certificate (docs/aweb-sot.md:393-409): aw's id grant mint, list, show and
+// revoke (cli/go/cmd/aw/id_grant.go:241-622), with the typed release receipt
+// of d89f2c5e0e (cli/go/cmd/aw/release_receipt.go). What differs from aw is
+// the client: the standing team client of the selected home and team, so the
+// request goes to the home's checked binding. Mint carries no apps: the
+// standing contract has no app approvals, so its apps and skipped_apps are
+// always empty, and --app-tool and --bundle are not carried.
 
 const (
 	codeGrantNotFound   = "grant_not_found"
@@ -104,7 +112,7 @@ func newIDGrantCommand() *cobra.Command {
 		},
 	}
 	revoke.Flags().StringVar(&expectSubject, "expect-subject", "", "Refuse before sending unless the selected identity has this alias")
-	grant.AddCommand(list, show, revoke)
+	grant.AddCommand(newIDGrantMintCommand(), list, show, revoke)
 	return grant
 }
 
@@ -367,4 +375,258 @@ func formatIdentityGrants(v any) string {
 		sb.WriteString(line + "\n")
 	}
 	return sb.String()
+}
+
+// Grant durations, as aw bounds them (cli/go/cmd/aw/id_grant.go:36-74).
+const (
+	grantNeverTTL time.Duration = -1
+	grantMinTTL                 = 60 * time.Second
+	grantMaxTTL                 = 2592000 * time.Second
+)
+
+// grantTTL is --ttl: never (revocation-only, the default) or a duration from
+// 60s to 720h.
+type grantTTL struct{ d time.Duration }
+
+func (t *grantTTL) Set(value string) error {
+	if value == "never" {
+		t.d = grantNeverTTL
+		return nil
+	}
+	d, err := time.ParseDuration(value)
+	if err != nil {
+		return err
+	}
+	if d < grantMinTTL || d > grantMaxTTL {
+		return fmt.Errorf("grant duration must be 60s to 720h or never")
+	}
+	t.d = d
+	return nil
+}
+
+func (t *grantTTL) String() string {
+	if t.d == grantNeverTTL {
+		return "never"
+	}
+	return t.d.String()
+}
+
+func (t *grantTTL) Type() string { return "string" }
+
+// grantMintOutput is aw's mint answer (cli/go/cmd/aw/id_grant.go:104-114).
+type grantMintOutput struct {
+	SkippedApps       []struct{} `json:"skipped_apps"`
+	Apps              []struct{} `json:"apps"`
+	GrantID           string     `json:"grant_id"`
+	ExpiresAt         string     `json:"expires_at"`
+	TeamID            string     `json:"team_id"`
+	Alias             string     `json:"alias,omitempty"`
+	Address           string     `json:"address,omitempty"`
+	Out               string     `json:"out"`
+	CustodySocketPath string     `json:"custody_socket_path,omitempty"`
+}
+
+func newIDGrantMintCommand() *cobra.Command {
+	var scopes []string
+	var label, out, custodySocket string
+	ttl := grantTTL{d: grantNeverTTL}
+	cmd := &cobra.Command{
+		Use:   "mint",
+		Short: "Mint a session grant and write its grant seat",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runGrantMint(cmd, scopes, ttl.d, label, out, custodySocket)
+		},
+	}
+	cmd.Flags().StringArrayVar(&scopes, "scope", nil, "Grant scope, repeatable or comma-separated (mail.read, mail.send, chat.read, chat.send, events.read, coord.read, coord.write, presence.write, contacts.read, contacts.write)")
+	cmd.Flags().Var(&ttl, "ttl", "Grant duration: never (revocation-only) or a duration from 60s to 720h")
+	cmd.Flags().StringVar(&label, "label", "", "Optional label for the grant")
+	cmd.Flags().StringVar(&out, "out", "", "Directory to write the grant seat (created fresh; a non-empty directory is refused)")
+	cmd.Flags().StringVar(&custodySocket, "custody-socket", "", "Resident custody Unix socket path to write into grant.yaml")
+	return cmd
+}
+
+// runGrantMint is aw's runGrantMint (cli/go/cmd/aw/id_grant.go:341-493)
+// without apps. Every usage check runs before any request or write. The seat
+// is written only after the server minted the grant: the marker, then the
+// session key, then grant.yaml, so a directory is a grant seat only once its
+// credential is on disk.
+func runGrantMint(cmd *cobra.Command, rawScopes []string, ttl time.Duration, label, rawOut, rawSocket string) error {
+	scopes := parseGrantScopes(rawScopes)
+	if len(scopes) == 0 {
+		return usage("--scope is required (e.g. --scope mail.read,mail.send)")
+	}
+	out, err := freshGrantSeat(rawOut)
+	if err != nil {
+		return err
+	}
+	socket, err := grantCustodySocket(rawSocket)
+	if err != nil {
+		return err
+	}
+	home, err := selectedHome(cmd)
+	if err != nil {
+		return err
+	}
+	client, signed, err := signedTeamClient(cmd.Context(), home, selectedTeam(cmd), nil)
+	if err != nil {
+		return err
+	}
+	if socket != "" {
+		if err := custodypath.Prepare(socket); err != nil {
+			return usage("--custody-socket %s: %v", socket, err)
+		}
+	}
+
+	pub, sessionKey, err := awid.GenerateKeypair()
+	if err != nil {
+		return err
+	}
+	view, err := client.MintIdentityGrant(cmd.Context(), &aweb.IdentityGrantMintRequest{
+		GrantDIDKey:  awid.ComputeDIDKey(pub),
+		Scopes:       scopes,
+		TTLSeconds:   int(ttl / time.Second),
+		NeverExpires: ttl == grantNeverTTL,
+		Label:        strings.TrimSpace(label),
+	})
+	if err != nil {
+		return err
+	}
+
+	cert := signed.Certificate
+	grantedScopes := view.Scopes
+	if len(grantedScopes) == 0 {
+		grantedScopes = scopes
+	}
+	// A local member name is not a namespace-authorized identity address.
+	address := ""
+	if cert.IdentityScope != awid.IdentityModeLocal {
+		address = firstNonEmpty(strings.TrimSpace(signed.Identity.Address), strings.TrimSpace(cert.MemberAddress))
+	}
+	teamID := firstNonEmpty(strings.TrimSpace(view.TeamID), strings.TrimSpace(signed.Team))
+	state := &awconfig.GrantHome{
+		Version: awconfig.GrantHomeSchemaVersion,
+		GrantID: strings.TrimSpace(view.GrantID),
+		TeamID:  teamID,
+		Subject: awconfig.GrantSubject{
+			DIDAW:   firstNonEmpty(strings.TrimSpace(view.SubjectDIDAW), strings.TrimSpace(signed.Identity.StableID)),
+			DIDKey:  strings.TrimSpace(cert.MemberDIDKey),
+			Address: address,
+			Alias:   firstNonEmpty(strings.TrimSpace(view.SubjectAlias), strings.TrimSpace(cert.Alias)),
+		},
+		Scopes:    grantedScopes,
+		ExpiresAt: strings.TrimSpace(view.ExpiresAt),
+		// The verified service the grant was minted at.
+		AwebURL:  signed.Base,
+		MintedAt: firstNonEmpty(strings.TrimSpace(view.IssuedAt), time.Now().UTC().Format(time.RFC3339)),
+	}
+	state.Custody.SocketPath = socket
+	// The seat holds no team certificate, so it records the team key the
+	// resident's certificate names, for the team's own record.
+	if teamID == signed.Team {
+		state.TeamDIDKey = strings.TrimSpace(cert.TeamDIDKey)
+	}
+	if err := writeGrantSeat(out, sessionKey, state); err != nil {
+		return fmt.Errorf("write the grant seat for grant %s: %w; revoke it with `%s` and mint again", state.GrantID, err, grantRevokeRetry(home.Root, state.GrantID, teamID, ""))
+	}
+
+	answer := grantMintOutput{
+		Apps: []struct{}{}, SkippedApps: []struct{}{},
+		GrantID: state.GrantID, ExpiresAt: state.ExpiresAt, TeamID: state.TeamID,
+		Alias: state.Subject.Alias, Address: state.Subject.Address,
+		Out: out, CustodySocketPath: socket,
+	}
+	return printOutput(cmd, answer, func(any) string {
+		text := fmt.Sprintf("Minted grant %s for %s (team %s), expires %s.\nGrant seat: %s\n",
+			answer.GrantID, firstNonEmpty(answer.Address, answer.Alias), answer.TeamID, answer.ExpiresAt, answer.Out)
+		if answer.CustodySocketPath != "" {
+			text += fmt.Sprintf("Custody socket: %s\n", answer.CustodySocketPath)
+		}
+		return text
+	})
+}
+
+// parseGrantScopes is aw's parseGrantScopesWithBundles without bundles:
+// repeatable or comma-separated, trimmed, first occurrence kept.
+func parseGrantScopes(values []string) []string {
+	scopes := []string{}
+	seen := map[string]bool{}
+	for _, value := range values {
+		for _, scope := range strings.Split(value, ",") {
+			scope = strings.TrimSpace(scope)
+			if scope == "" || seen[scope] {
+				continue
+			}
+			seen[scope] = true
+			scopes = append(scopes, scope)
+		}
+	}
+	return scopes
+}
+
+// freshGrantSeat is aw's prepareGrantHomeDir as a check only: --out made
+// absolute and clean, resolved as a standing selection is, and refused unless
+// it is absent or empty. Nothing is created here.
+func freshGrantSeat(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", usage("--out is required")
+	}
+	abs, err := filepath.Abs(raw)
+	if err != nil {
+		return "", err
+	}
+	abs = filepath.Clean(abs)
+	home, err := standinghome.Resolve("", &abs)
+	if err != nil {
+		return "", usage("--out %s is not empty; grant seats must be created fresh (%v)", abs, err)
+	}
+	if home.State != standinghome.StateFresh {
+		return "", usage("--out %s is not empty; grant seats must be created fresh", abs)
+	}
+	return abs, nil
+}
+
+// grantCustodySocket checks --custody-socket: an absolute path, within the
+// platform's socket path limit. Its directory is prepared only once the
+// selection is checked.
+func grantCustodySocket(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	if !filepath.IsAbs(raw) {
+		return "", usage("--custody-socket must be an absolute Unix socket path")
+	}
+	path := filepath.Clean(raw)
+	// aw's validateCustodySocketPathLength (cli/go/cmd/aw/custody.go:1013-1030).
+	if limit := custodySocketPathLimit(); limit > 0 && len(path) >= limit {
+		return "", usage("custody_socket_path_too_long: custody socket path is %d bytes, platform limit is %d; use a shorter path", len(path), limit-1)
+	}
+	return path, nil
+}
+
+// custodySocketPathLimit is aw's (cli/go/cmd/aw/custody.go:1021-1030): the
+// platform's Unix socket path size, including its terminator.
+func custodySocketPathLimit() int {
+	switch runtime.GOOS {
+	case "darwin":
+		return 104
+	case "linux", "freebsd", "openbsd", "netbsd":
+		return 108
+	default:
+		return 0
+	}
+}
+
+// writeGrantSeat writes the seat in order: the marker, the session key, then
+// grant.yaml.
+func writeGrantSeat(out string, sessionKey ed25519.PrivateKey, state *awconfig.GrantHome) error {
+	if err := standinghome.WriteMarker(out); err != nil {
+		return err
+	}
+	if err := awid.SaveSigningKeyExclusive(filepath.Join(out, standinghome.GrantSigningKeyFile), sessionKey); err != nil {
+		return err
+	}
+	return awconfig.SaveGrantHomeTo(filepath.Join(out, standinghome.GrantFile), state)
 }

@@ -581,3 +581,51 @@ func TestResolveRefusesAnOversizedMarker(t *testing.T) {
 		t.Fatal("WriteMarker must refuse an oversized existing marker")
 	}
 }
+
+// A marked home holding grant.yaml is a grant seat: the grant and its session
+// key, in aw's file names, and nothing of the resident's.
+func TestResolveRecognizesAGrantSeat(t *testing.T) {
+	isolate(t)
+	work := canonicalTempDir(t)
+	seat := makeStandingHome(t, filepath.Join(work, "seat"))
+	writeFile(t, filepath.Join(seat, GrantFile), "version: 1\n")
+	writeFile(t, filepath.Join(seat, GrantSigningKeyFile), "session key")
+
+	got, err := Resolve(work, &seat)
+	if err != nil || got.Root != seat || got.State != StateGrantSeat {
+		t.Fatalf("grant seat: got %+v, %v", got, err)
+	}
+}
+
+// A grant never carries its resident's key or records: a seat that also
+// holds one is mixed, and so is a resident home holding a session key.
+func TestResolveRefusesAGrantSeatMixedWithResidentFiles(t *testing.T) {
+	isolate(t)
+	work := canonicalTempDir(t)
+	var refusal *NotStandingError
+	for _, name := range []string{"signing.key", "identity.yaml", "workspace.yaml", "teams.yaml", "team-certs", "encryption.yaml"} {
+		seat := makeStandingHome(t, filepath.Join(canonicalTempDir(t), "seat"))
+		writeFile(t, filepath.Join(seat, GrantFile), "version: 1\n")
+		writeFile(t, filepath.Join(seat, GrantSigningKeyFile), "session key")
+		writeFile(t, filepath.Join(seat, name), "resident")
+		if _, err := Resolve(work, &seat); !errors.As(err, &refusal) || refusal.Reason != ReasonMixed {
+			t.Fatalf("a seat holding %s: want mixed refusal, got %v", name, err)
+		}
+	}
+	resident := makeStandingHome(t, filepath.Join(work, "resident"))
+	writeSharedLayout(t, resident)
+	writeFile(t, filepath.Join(resident, GrantSigningKeyFile), "session key")
+	if _, err := Resolve(work, &resident); !errors.As(err, &refusal) || refusal.Reason != ReasonMixed {
+		t.Fatalf("a resident home holding a session key: want mixed refusal, got %v", err)
+	}
+}
+
+// A seat's files carry aw's names, so a seat is aw's grant home in its
+// formats.
+func TestGrantSeatFilesAreAwsGrantHomeFiles(t *testing.T) {
+	root := canonicalTempDir(t)
+	if filepath.Base(awconfig.GrantHomeStatePath(root)) != GrantFile || filepath.Base(awconfig.GrantHomeSigningKeyPath(root)) != GrantSigningKeyFile {
+		t.Fatalf("seat files %s and %s are not aw's %s and %s", GrantFile, GrantSigningKeyFile,
+			awconfig.GrantHomeStatePath(root), awconfig.GrantHomeSigningKeyPath(root))
+	}
+}

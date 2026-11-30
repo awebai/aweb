@@ -28,6 +28,12 @@ const (
 	MarkerFile = "standing-home.json"
 	// CreateAttemptFile is aw's resumable unaddressed identity record.
 	CreateAttemptFile = "unaddressed-identity-create.json"
+	// GrantFile is aw's grant.yaml (awconfig.GrantHomeStatePath): its
+	// presence makes a marked home a grant seat.
+	GrantFile = "grant.yaml"
+	// GrantSigningKeyFile is aw's grant session key
+	// (awconfig.GrantHomeSigningKeyPath).
+	GrantSigningKeyFile = "grant-signing.key"
 
 	markerType     = "aweb-standing-home"
 	markerVersion  = 1
@@ -59,6 +65,15 @@ var entries = map[string]bool{
 	"invitations":                true,
 	"id-issuance":                true,
 	"retirements":                true,
+}
+
+// seatEntries are the files a grant seat holds: its grant and the session
+// key the grant names. A grant never carries its resident's key or records
+// (docs/design/aweb-cli.md section 1.3, Grants and custody).
+var seatEntries = map[string]bool{
+	MarkerFile:          true,
+	GrantFile:           true,
+	GrantSigningKeyFile: true,
 }
 
 // stagingName is the shared atomic writer's same-directory temporary file
@@ -96,6 +111,9 @@ const (
 	StateFresh State = "fresh"
 	// StateStanding is a home this client wrote, possibly mid-create.
 	StateStanding State = "standing"
+	// StateGrantSeat is a home this client minted as a resident's grant: its
+	// grant and session key only.
+	StateGrantSeat State = "grant_seat"
 )
 
 type Home struct {
@@ -228,8 +246,14 @@ func classify(root string) (State, error) {
 		}
 		return "", &NotStandingError{Root: root, Reason: ReasonUnrecognized, Detail: "it has no valid standing marker"}
 	}
+	allowed, state := entries, StateStanding
 	for _, name := range names {
-		if entries[name] {
+		if name == GrantFile {
+			allowed, state = seatEntries, StateGrantSeat
+		}
+	}
+	for _, name := range names {
+		if allowed[name] {
 			continue
 		}
 		staging, err := IsStagingFile(filepath.Join(root, name))
@@ -241,7 +265,7 @@ func classify(root string) (State, error) {
 		}
 		return "", &NotStandingError{Root: root, Reason: ReasonMixed, Detail: "it also holds " + name}
 	}
-	return StateStanding, nil
+	return state, nil
 }
 
 // WriteMarker identifies root as a standing home. A create writes it before
