@@ -60,6 +60,8 @@ var entries = map[string]bool{
 	"id-issuance":                true,
 	"retirements":                true,
 	"controllers":                true,
+	"id-create.json":             true,
+	"id-create.lock":             true,
 }
 
 // stagingName is the shared atomic writer's same-directory temporary file
