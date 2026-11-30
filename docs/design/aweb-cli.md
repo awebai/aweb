@@ -548,9 +548,9 @@ and protocol coordination (d9d5d856).
     disjoint custom paths;
   - receive bindings are confirmed from the home's verified facts, both
     before they are stored and when they are loaded. A claim those facts
-    don't back is refused with `wake_binding_unverified`. Until a standing
-    layout entry records a verified membership, that includes every claimed
-    `team_id`. A stored binding whose claim stops holding is not streamed.
+    don't back is refused with `wake_binding_unverified`. A binding's team is
+    confirmed with `aw`'s own team-certificate check, from `teams.yaml` and
+    `team-certs/`. A stored binding whose claim stops holding is not streamed.
     Status reports it as readiness `registration_mismatch`, with
     `ready: false` and a `wake_binding_unverified: …` detail;
   - one identity is never delivered by both brokers on a host. The standing
