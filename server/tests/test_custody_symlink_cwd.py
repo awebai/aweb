@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from awid.signing import canonical_json_bytes, sign_message
 
+from messaging_actor_support import install_carried_chain
 from test_cli_human_reply import _cli, _pem
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
 from test_messages_http import _make_keypair, _make_certificate
@@ -66,6 +67,9 @@ async def test_local_custody_from_symlink_cwd(privacy_app, tmp_path):
         )
     )
     _pem(home / "signing.key", "ED25519 PRIVATE KEY", actor.sk)
+    # The local certificate is new to the server: the installed chain, which
+    # aw's custody carries on its team requests, is the evidence that admits it.
+    await install_carried_chain(env, home, actor.did)
     assert not (home / "identity.yaml").exists()
 
     binary = Path(os.environ["AW_TEST_CLI_BINARY"])
