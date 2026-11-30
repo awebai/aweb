@@ -1915,7 +1915,7 @@ async def revoke_certificate(
     db_infra=Depends(get_db),
 ) -> CertificateRevokeResponse:
     db = db_infra.get_manager("aweb")
-    _, team_row = await _require_team_controller(
+    caller_did, team_row = await _require_team_controller(
         request,
         db,
         domain=domain,
@@ -1926,6 +1926,26 @@ async def revoke_certificate(
 
     try:
         async with db.transaction() as tx:
+            # The signer must still be the team's key when the revocation is
+            # written. FOR SHARE waits for a rotation's or delete's FOR UPDATE
+            # on the same team row and lets revocations proceed together.
+            # Lock order, as rotation and delete: the team row, then the
+            # certificate row, then the standing feed head.
+            locked = await tx.fetch_one(
+                """
+                SELECT team_did_key FROM {{tables.teams}}
+                WHERE team_uuid = $1 AND deleted_at IS NULL
+                FOR SHARE
+                """,
+                team_row["team_uuid"],
+            )
+            if locked is None:
+                raise HTTPException(status_code=404, detail="Team not found")
+            if locked["team_did_key"] != caller_did:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Only the team controller can perform this action",
+                )
             row = await tx.fetch_one(
                 """
                 UPDATE {{tables.team_certificates}}
@@ -2021,9 +2041,14 @@ async def list_revocations(
     # A revocation is one-way: the list covers every team ever created under
     # this domain and name, so deleting a team or its namespace and creating
     # the team again does not revive a revoked certificate (docs/awid-sot.md,
-    # revocations).
+    # revocations). Every revoked row carries its team's domain and name
+    # (set_team_certificate_revocation_scope; no route changes a team's
+    # domain or name), so those two columns select exactly the revocations
+    # of every such team, and idx_team_certificates_revocation_page
+    # serves each page in order.
     where_clauses = [
-        "team_uuid IN (SELECT team_uuid FROM {{tables.teams}} WHERE domain = $1 AND name = $2)",
+        "revoked_domain = $1",
+        "revoked_team_name = $2",
         "revoked_at IS NOT NULL",
     ]
     params: list[object] = [domain, name]

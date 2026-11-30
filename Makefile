@@ -115,13 +115,8 @@ test: test-egress-controls check-aw-commit-repo-stamp check-cli-go-tidy test-ide
 # Discover the host/script controls together, including generators that import
 # the server's MCP registration. Use the locked server environment rather than
 # whichever Python happens to be installed on the host.
-.PHONY: test-scripts prepare-released-kernel-test
-prepare-released-kernel-test:
-	@if [ ! -f /opt/user-paths/released-oats/node_modules/@awebai/oats/bin/oats.mjs ]; then \
-		npm ci --ignore-scripts --no-audit --no-fund --prefix candidate-gate/released-oats; \
-	fi
-
-test-scripts: prepare-released-kernel-test
+.PHONY: test-scripts
+test-scripts:
 	PYTHONPYCACHEPREFIX=/tmp/pycache uv run --frozen --project server python -m unittest discover -s scripts -p 'test_*.py' -v
 	PYTHONPYCACHEPREFIX=/tmp/pycache uv run --frozen --project server python -m unittest discover -s scripts/test-egress -p 'test_*.py' -v
 
@@ -318,10 +313,6 @@ production-awid-sync:
 .PHONY: test-server-local
 test-server-local:
 	python3 scripts/test_server_local.py
-
-.PHONY: test-user-paths-local
-test-user-paths-local:
-	python3 scripts/test_user_paths_local.py
 
 # The trust-web cases the code decides differently from the model (filed
 # disagreements, held out of the gate). Fails while any of them disagrees. It

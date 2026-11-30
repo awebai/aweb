@@ -744,6 +744,10 @@ ROOT_CONSUMERS = {
         "federation-authority-state-v1.json",
         'VECTOR = ROOT / "docs/vectors/federation-authority-state-v1.json"',
     ),
+    PurePosixPath("cli/go/cmd/aweb/id_grant_test.go"): _consumer(
+        "standing-integration-codes-v1.json",
+        'filepath.Join("..", "..", "..", "..", "docs", "vectors", "standing-integration-codes-v1.json")',
+    ),
 }
 PACKAGE_GUARDS = {
     PurePosixPath("Makefile"): (

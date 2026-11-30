@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -57,31 +58,11 @@ func signedTeamClient(ctx context.Context, home standinghome.Home, team string, 
 	if afterBindingRead != nil {
 		afterBindingRead()
 	}
-	service, identity, cert, signingKey := signed.Service, signed.Identity, signed.Certificate, signed.SigningKey
+	service, cert, signingKey := signed.Service, signed.Certificate, signed.SigningKey
 	membership := signed.Membership
-	signingDID := awid.ComputeDIDKey(signingKey.Public().(ed25519.PublicKey))
-	// Every local credential and trust-store check runs before the network:
-	// the chain through the standing record reader, so a link, a special or
-	// an oversized file refuses rather than reads as no chain, and the pin
-	// store failing closed, as aw's does, rather than reopen first-contact
-	// trust.
-	chain := signed.Chain
-	userHome, err := os.UserHomeDir()
+	pins, pinPath, err := checkLocalTrust(signed, checks)
 	if err != nil {
 		return nil, standinghome.SignedService{}, err
-	}
-	pinPath, err := defaultKnownAgentsPathUnder(userHome)
-	if err != nil {
-		return nil, standinghome.SignedService{}, err
-	}
-	pins, err := awid.LoadPinStore(pinPath)
-	if err != nil {
-		return nil, standinghome.SignedService{}, fmt.Errorf("%w; refusing to continue without the trust database", err)
-	}
-	for _, check := range checks {
-		if err := check(signingDID, strings.TrimSpace(identity.StableID)); err != nil {
-			return nil, standinghome.SignedService{}, err
-		}
 	}
 	// The one network check before the client is returned.
 	if err := recheckTeamKey(ctx, home, &membership, service.Registry, cert); err != nil {
@@ -92,45 +73,9 @@ func signedTeamClient(ctx context.Context, home standinghome.Home, team string, 
 	if err != nil {
 		return nil, standinghome.SignedService{}, err
 	}
-	global := strings.TrimSpace(identity.IdentityScope) == awid.IdentityModeGlobal
-	c.SetAddress(strings.TrimSpace(identity.Address))
-	if global {
-		c.SetE2EESenderAddress(strings.TrimSpace(identity.Address))
-	} else {
-		c.SetE2EESenderAddress("")
-	}
-	if stableID := strings.TrimSpace(identity.StableID); stableID != "" {
-		c.SetStableID(stableID)
-	}
-	c.SetRequireRecipientBindingForDirectAddresses(global || strings.TrimSpace(identity.StableID) != "")
-	// The chain belongs to the identity, never the team.
-	if chain != nil {
-		if err := c.SetIDChain(chain); err != nil {
-			return nil, standinghome.SignedService{}, err
-		}
-	}
-
-	c.SetPinStore(pins, pinPath)
-	c.SetPinStorePersister(compareAndSetPinStore)
-
-	registry, err := pinnedRegistryResolver(c, service.Registry, identity.Address)
-	if err != nil {
+	if err := configureStandingClient(c, signed, pins, pinPath); err != nil {
 		return nil, standinghome.SignedService{}, err
 	}
-	registry.TeamReadSigningKey = c.SigningKey()
-	// Received addressless identities are verified at the selected team's
-	// registry, which for a standing home is the same pinned registry.
-	teamRegistry, err := pinnedRegistryResolver(c, service.Registry, "")
-	if err != nil {
-		return nil, standinghome.SignedService{}, err
-	}
-	c.SetResolver(&awid.ChainResolver{
-		DeliveryTeamRegistry: teamRegistry,
-		DIDKey:               &awid.DIDKeyResolver{},
-		Registry:             registry,
-		Pin:                  &awid.PinResolver{Store: pins},
-		Team:                 &awid.TeamRosterResolver{Client: c.Client, TeamID: service.Team},
-	})
 	return c, signed, nil
 }
 
@@ -202,3 +147,129 @@ func recheckUnconfirmedTeamKey(ctx context.Context, home standinghome.Home, memb
 // afterBindingRead runs once the home's locked reading has returned; a test
 // sets it to change the home there.
 var afterBindingRead func()
+
+// checkLocalTrust runs every local credential and trust-store check before
+// the network: the pin store failing closed, as aw's does, rather than reopen
+// first-contact trust, and the callers' local checks against the identity the
+// reading names. The chain was read through the standing record reader in the
+// reading itself.
+func checkLocalTrust(signed standinghome.SignedService, checks []localCheck) (*awid.PinStore, string, error) {
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		return nil, "", err
+	}
+	pinPath, err := defaultKnownAgentsPathUnder(userHome)
+	if err != nil {
+		return nil, "", err
+	}
+	pins, err := awid.LoadPinStore(pinPath)
+	if err != nil {
+		return nil, "", fmt.Errorf("%w; refusing to continue without the trust database", err)
+	}
+	signingDID := awid.ComputeDIDKey(signed.SigningKey.Public().(ed25519.PublicKey))
+	for _, check := range checks {
+		if err := check(signingDID, strings.TrimSpace(signed.Identity.StableID)); err != nil {
+			return nil, "", err
+		}
+	}
+	return pins, pinPath, nil
+}
+
+// configureStandingClient gives a client built from the reading the
+// identity's address, stable ID and chain, the trust pins and aw's resolvers,
+// with every registry the home's pinned one.
+func configureStandingClient(c *aweb.Client, signed standinghome.SignedService, pins *awid.PinStore, pinPath string) error {
+	service, identity := signed.Service, signed.Identity
+	global := strings.TrimSpace(identity.IdentityScope) == awid.IdentityModeGlobal
+	c.SetAddress(strings.TrimSpace(identity.Address))
+	if global {
+		c.SetE2EESenderAddress(strings.TrimSpace(identity.Address))
+	} else {
+		c.SetE2EESenderAddress("")
+	}
+	if stableID := strings.TrimSpace(identity.StableID); stableID != "" {
+		c.SetStableID(stableID)
+	}
+	c.SetRequireRecipientBindingForDirectAddresses(global || strings.TrimSpace(identity.StableID) != "")
+	// The chain belongs to the identity, never the team.
+	if signed.Chain != nil {
+		if err := c.SetIDChain(signed.Chain); err != nil {
+			return err
+		}
+	}
+
+	c.SetPinStore(pins, pinPath)
+	c.SetPinStorePersister(compareAndSetPinStore)
+
+	registry, err := pinnedRegistryResolver(c, service.Registry, identity.Address)
+	if err != nil {
+		return err
+	}
+	registry.TeamReadSigningKey = c.SigningKey()
+	// Received addressless identities are verified at the selected team's
+	// registry, which for a standing home is the same pinned registry.
+	teamRegistry, err := pinnedRegistryResolver(c, service.Registry, "")
+	if err != nil {
+		return err
+	}
+	c.SetResolver(&awid.ChainResolver{
+		DeliveryTeamRegistry: teamRegistry,
+		DIDKey:               &awid.DIDKeyResolver{},
+		Registry:             registry,
+		Pin:                  &awid.PinResolver{Store: pins},
+		Team:                 &awid.TeamRosterResolver{Client: c.Client, TeamID: service.Team},
+	})
+	return nil
+}
+
+// continuationTeamClient is the client a conversation is continued with: the
+// team client, or, as aw's continuation does
+// (cli/go/cmd/aw/mail_sender_selection.go:60-87), when the team certificate
+// names another key than the home's because a global identity's key rotated,
+// a client signed by that identity's current key alone. This grants no team
+// authority: the service verifies the did:aw and the stored participant
+// route again, and nothing is sent to the registry first. The fallback is
+// aw's and no wider: no explicit team selection, a self-custodied global
+// identity with a did:aw, the certificate's own did:aw, and the identity's
+// current key the home's signing key. Otherwise the certificate is refused
+// with aw's recovery.
+func continuationTeamClient(ctx context.Context, home standinghome.Home, team string, checks ...localCheck) (*aweb.Client, standinghome.Service, error) {
+	c, service, err := newTeamClient(ctx, home, team, checks...)
+	var mismatch *awid.TeamCertificateKeyMismatchError
+	if !errors.As(err, &mismatch) {
+		return c, service, err
+	}
+	recovery := fmt.Errorf("%w; ask the team controller to reissue a certificate for the current signing key", err)
+	if strings.TrimSpace(team) != "" {
+		return nil, standinghome.Service{}, recovery
+	}
+	signed, err := standinghome.LoadSignedService(home, team)
+	if !errors.As(err, &mismatch) {
+		if err == nil {
+			err = errors.New("the certificate was reissued while it was read; run the command again")
+		}
+		return nil, standinghome.Service{}, err
+	}
+	identity := signed.Identity
+	stableID := strings.TrimSpace(identity.StableID)
+	if strings.TrimSpace(identity.IdentityScope) != awid.IdentityModeGlobal || strings.TrimSpace(identity.Custody) != awid.CustodySelf ||
+		!strings.HasPrefix(stableID, "did:aw:") || stableID != mismatch.MemberDIDAW || strings.TrimSpace(identity.DID) != mismatch.SigningDIDKey {
+		return nil, standinghome.Service{}, recovery
+	}
+	pins, pinPath, err := checkLocalTrust(signed, checks)
+	if err != nil {
+		return nil, standinghome.Service{}, err
+	}
+	raw, err := awid.NewWithIdentity(signed.Service.Base, signed.SigningKey, mismatch.SigningDIDKey)
+	if err != nil {
+		return nil, standinghome.Service{}, err
+	}
+	c = &aweb.Client{Client: raw}
+	if err := configureStandingClient(c, signed, pins, pinPath); err != nil {
+		return nil, standinghome.Service{}, err
+	}
+	if c.StableID() != stableID || c.DID() != mismatch.SigningDIDKey {
+		return nil, standinghome.Service{}, recovery
+	}
+	return c, signed.Service, nil
+}
