@@ -2,7 +2,7 @@
  "model":
  {"path": "docs/spec/trust-model",
   "emitter": "lake exe trust-web-cases",
-  "commit": "0000000000000000000000000000000000000000"},
+  "commit": "14d04402a55ba7a2ca9776c726cfd3cb28cdc72e"},
  "localNamespace": "o9",
  "format": "aweb.trust-web-cases/3",
  "description":
