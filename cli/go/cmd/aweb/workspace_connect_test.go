@@ -327,3 +327,40 @@ func TestWorkspaceConnectRefusesAnotherTeamsCertificate(t *testing.T) {
 	}
 	wantNothingWritten(t, home)
 }
+
+// A certificate replaced at the same path after the request was signed is
+// not recorded as the binding: the selection checked before the request must
+// still be the home's when the binding is written.
+func TestWorkspaceConnectRefusesACertificateReplacedWhileConnecting(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newServiceTeam(t, ctx)
+	home, key := world.seat(t, ctx, "seat")
+	afterConnectSent = func() {
+		replaced, err := awid.SignTeamCertificate(world.teamKey, awid.TeamCertificateFields{
+			Team: world.teamID, MemberDIDKey: didOf(key), Alias: "seat", IdentityScope: awid.IdentityModeLocal,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		certPath, err := awconfig.TeamCertificatePathFromIdentityHome(home, world.teamID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := awid.SaveTeamCertificate(certPath, replaced); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterConnectSent = nil })
+
+	_, err := executeWorkspaceConnect(ctx, resolvedHome(t, home), world.stack.ServerURL, world.teamID, world.stack.TXTResolver())
+	if err == nil || !strings.Contains(err.Error(), "changed while connecting") {
+		t.Fatalf("connect: %v, want the replaced certificate refused", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "workspace.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("a binding was recorded for the replaced certificate: %v", err)
+	}
+	if _, err := standinghome.LoadService(resolvedHome(t, home), world.teamID); err == nil {
+		t.Fatal("the home reads a binding after the refused connect")
+	}
+}

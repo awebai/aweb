@@ -1,9 +1,12 @@
 package standinghome
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/awebai/aw/awconfig"
 	"github.com/awebai/aw/awid"
@@ -20,6 +23,18 @@ type Service struct {
 	Base     string
 	Audience string
 	Registry string
+	// Team is the team the binding was checked for. RecordedIdentityRegistry
+	// and RecordedTeamRegistry are identity.yaml's and that team membership's
+	// registry_url as recorded ("" when none is): spellings that passed
+	// canonicalization, so they carry no credentials, but they may differ
+	// from Registry by case or a trailing dot. Equivalence is
+	// awid.SameRegistryOrigin; a caller that hands the binding on passes
+	// these exact values, so a change to the files can be detected, rather
+	// than reading the files again. The stored aweb_url and the membership's
+	// service are Base exactly.
+	Team                     string
+	RecordedIdentityRegistry string
+	RecordedTeamRegistry     string
 }
 
 // LoadService reads, for a request of team (the active team when empty), a
@@ -40,14 +55,23 @@ func LoadService(home Home, team string) (Service, error) {
 	if home.State != StateStanding {
 		return Service{}, fmt.Errorf("no standing identity at %s", filepath.ToSlash(home.Root))
 	}
-	// An update of the binding that has not completed is never read as a
-	// binding: the connect that began it completes it (awconfig.UpdateCredentials).
-	credentials, err := awconfig.ReadCredentialState(home.Root)
+	// The binding is read as aw's credential reader reads a home
+	// (cli/go/cmd/aw/custody.go:413-433 at 8a93651be7): under the shared side
+	// of a lock that every writer of the binding holds exclusively, here the
+	// standing home's own lock on standing-home.json (docs/design/aweb-cli.md
+	// §3.1), which a reader takes without creating any file. One capture of
+	// the credential inputs is taken before the files are loaded and one
+	// after, and they must agree: an update that has not completed is never
+	// read as a binding, the command that began it completes it, and a home
+	// changed while it was read is refused.
+	lock, err := lockHomeShared(home)
 	if err != nil {
-		return Service{}, fmt.Errorf("read the credential state of %s: %w", filepath.ToSlash(home.Root), err)
+		return Service{}, err
 	}
-	if credentials.Marker != nil && !credentials.Committed() {
-		return Service{}, fmt.Errorf("the service binding of %s is mid-update: an interrupted update has not completed; run the same command again to complete it", filepath.ToSlash(home.Root))
+	defer lock.Close()
+	before, err := publishedCredentials(home)
+	if err != nil {
+		return Service{}, err
 	}
 	workspacePath := filepath.Join(home.Root, "workspace.yaml")
 	workspace, err := awconfig.LoadWorktreeWorkspaceFrom(workspacePath)
@@ -75,12 +99,7 @@ func LoadService(home Home, team string) (Service, error) {
 	if team = strings.TrimSpace(team); team == "" {
 		team = strings.TrimSpace(teams.ActiveTeam)
 	}
-	var selected *awconfig.TeamMembership
-	for i := range teams.Memberships {
-		if teams.Memberships[i].TeamID == team {
-			selected = &teams.Memberships[i]
-		}
-	}
+	selected := selectedMembership(teams, team)
 	if team == "" || selected == nil {
 		return Service{}, fmt.Errorf("%s is not a member of team %q", filepath.ToSlash(home.Root), team)
 	}
@@ -92,8 +111,75 @@ func LoadService(home Home, team string) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
-	return Service{Base: base, Audience: audience, Registry: registry}, nil
+	// The registry spellings as recorded, read in this same locked reading.
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
+	if err != nil {
+		return Service{}, fmt.Errorf("read the identity of %s: %w", filepath.ToSlash(home.Root), err)
+	}
+	if afterServiceRead != nil {
+		afterServiceRead()
+	}
+	after, err := publishedCredentials(home)
+	if err != nil {
+		return Service{}, err
+	}
+	if after.State.Current != before.State.Current {
+		return Service{}, fmt.Errorf("the service binding of %s changed while it was read; run the command again", filepath.ToSlash(home.Root))
+	}
+	return Service{Base: base, Audience: audience, Registry: registry,
+		Team: team, RecordedIdentityRegistry: identity.RegistryURL, RecordedTeamRegistry: selected.RegistryURL}, nil
 }
+
+// credentialCaptureWait is aw's custodyCaptureWait: how long a reader waits
+// for an update to release the credential lock.
+const credentialCaptureWait = 2 * time.Second
+
+// lockHomeShared takes the shared side of the standing home's lock on its
+// marker, waiting at most credentialCaptureWait for a writer to finish, as
+// aw's reader waits for its credential lock. It opens the existing marker
+// only, so a read never creates a file, and a home moved or removed after it
+// was resolved is refused, not recreated.
+func lockHomeShared(home Home) (io.Closer, error) {
+	deadline := time.Now().Add(credentialCaptureWait)
+	for {
+		lock, err := tryLockExistingShared(filepath.Join(home.Root, MarkerFile))
+		if err == nil {
+			return lock, nil
+		}
+		if !errors.Is(err, awconfig.ErrLockUnavailable) || time.Now().After(deadline) {
+			return nil, fmt.Errorf("the credentials of %s are being updated: %w", filepath.ToSlash(home.Root), err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// publishedCredentials captures the home's credential inputs and refuses an
+// update that has not completed.
+func publishedCredentials(home Home) (*awconfig.CredentialCapture, error) {
+	capture, err := awconfig.CaptureCredentials(home.Root)
+	if err != nil {
+		return nil, fmt.Errorf("read the credentials of %s: %w", filepath.ToSlash(home.Root), err)
+	}
+	if capture.State.Marker != nil && !capture.State.Committed() {
+		return nil, fmt.Errorf("the service binding of %s is mid-update: an interrupted update has not completed; run the same command again to complete it", filepath.ToSlash(home.Root))
+	}
+	return capture, nil
+}
+
+// selectedMembership is the membership in team, or nil.
+func selectedMembership(teams *awconfig.TeamState, team string) *awconfig.TeamMembership {
+	var selected *awconfig.TeamMembership
+	for i := range teams.Memberships {
+		if teams.Memberships[i].TeamID == team {
+			selected = &teams.Memberships[i]
+		}
+	}
+	return selected
+}
+
+// afterServiceRead runs between LoadService's reads and its final check; a
+// test sets it to change the home there.
+var afterServiceRead func()
 
 // TeamRegistry is the registry a standing home's requests for team (the
 // active team when empty) are checked against: identity.yaml's registry_url
@@ -111,12 +197,7 @@ func TeamRegistry(home Home, team string) (string, error) {
 	if team = strings.TrimSpace(team); team == "" {
 		team = strings.TrimSpace(teams.ActiveTeam)
 	}
-	var selected *awconfig.TeamMembership
-	for i := range teams.Memberships {
-		if teams.Memberships[i].TeamID == team {
-			selected = &teams.Memberships[i]
-		}
-	}
+	selected := selectedMembership(teams, team)
 	if team == "" || selected == nil {
 		return "", fmt.Errorf("%s is not a member of team %q", filepath.ToSlash(home.Root), team)
 	}

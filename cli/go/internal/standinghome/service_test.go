@@ -61,9 +61,24 @@ func TestLoadServiceReturnsTheBoundBaseAndRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Service{Base: pilotBase, Audience: "https://pilot.example", Registry: pilotRegistry}
+	want := Service{Base: pilotBase, Audience: "https://pilot.example", Registry: pilotRegistry,
+		Team: pilotTeam, RecordedIdentityRegistry: pilotRegistry, RecordedTeamRegistry: pilotRegistry}
 	if service != want {
 		t.Fatalf("service %+v, want %+v", service, want)
+	}
+}
+
+// The checked values are returned as recorded, so a caller passes on what
+// passed the check, not what it reads again: an identity spelling the
+// registry differently, and an active team selected by an empty request.
+func TestLoadServiceReturnsTheCheckedValuesAsRecorded(t *testing.T) {
+	home := boundHome(t, pilotBase, "HTTPS://API.AWDID.ORG", pilotBase, pilotRegistry)
+	service, err := LoadService(home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if service.Team != pilotTeam || service.RecordedIdentityRegistry != "HTTPS://API.AWDID.ORG" || service.RecordedTeamRegistry != pilotRegistry {
+		t.Fatalf("checked values %+v", service)
 	}
 }
 
@@ -237,5 +252,87 @@ func TestLoadServiceComparesRegistriesAsOrigins(t *testing.T) {
 	crossed := boundHome(t, pilotBase, pilotRegistry, pilotBase, "https://other-registry.example")
 	if _, err := LoadService(crossed, pilotTeam); err == nil || !strings.Contains(err.Error(), "crossed") {
 		t.Fatalf("a different registry: %v", err)
+	}
+}
+
+// The binding is read as one reading: a teams.yaml changed while LoadService
+// reads the home is refused, never returned beside the files read before it.
+func TestLoadServiceRefusesAHomeChangedWhileRead(t *testing.T) {
+	home := boundHome(t, pilotBase, pilotRegistry, pilotBase, pilotRegistry)
+	afterServiceRead = func() {
+		state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.Memberships[0].AwebURL = "https://elsewhere.example/api"
+		if err := awconfig.SaveTeamStateToIdentityHome(home.Root, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterServiceRead = nil })
+	if service, err := LoadService(home, pilotTeam); err == nil || !strings.Contains(err.Error(), "changed while") {
+		t.Fatalf("LoadService = %+v, %v; want a refusal of the changed home", service, err)
+	}
+}
+
+// While a writer holds the home's lock, the binding is not read: the reader
+// waits for it, and refuses once the wait runs out.
+func TestLoadServiceDoesNotReadDuringAnUpdate(t *testing.T) {
+	home := boundHome(t, pilotBase, pilotRegistry, pilotBase, pilotRegistry)
+	update, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, MarkerFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if service, err := LoadService(home, pilotTeam); err == nil || !strings.Contains(err.Error(), "being updated") {
+		t.Fatalf("LoadService during an update = %+v, %v; want a refusal", service, err)
+	}
+	if err := update.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadService(home, pilotTeam); err != nil {
+		t.Fatalf("LoadService once the writer released its lock: %v", err)
+	}
+}
+
+// Reading a binding writes nothing: a home that has never published a
+// credential generation reads, and holds the same files afterwards.
+func TestLoadServiceLeavesTheHomeUnchanged(t *testing.T) {
+	home := boundHome(t, pilotBase, pilotRegistry, pilotBase, pilotRegistry)
+	before, err := os.ReadDir(home.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadService(home, pilotTeam); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadDir(home.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := func(entries []os.DirEntry) string {
+		var out []string
+		for _, entry := range entries {
+			out = append(out, entry.Name())
+		}
+		return strings.Join(out, ",")
+	}
+	if names(before) != names(after) {
+		t.Fatalf("reading the binding changed the home: %s -> %s", names(before), names(after))
+	}
+}
+
+// A home moved after it was resolved is not recreated by reading it: the read
+// refuses, and the old path stays absent.
+func TestLoadServiceDoesNotRecreateAMovedHome(t *testing.T) {
+	home := boundHome(t, pilotBase, pilotRegistry, pilotBase, pilotRegistry)
+	moved := home.Root + "-moved"
+	if err := os.Rename(home.Root, moved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadService(home, pilotTeam); err == nil {
+		t.Fatal("a moved home was read")
+	}
+	if _, err := os.Lstat(home.Root); !os.IsNotExist(err) {
+		t.Fatalf("reading the moved home recreated %s: %v", home.Root, err)
 	}
 }
