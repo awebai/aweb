@@ -1,15 +1,7 @@
 # Team room v1
 
-Status: **approved contract; released in aw-v1.36.53 and server-v1.27.45**. Task: `aweb-acpi`. This advances goal 1,
-“Make aweb.ai a significant business”, by allowing a team announcement without
-manual recipient fan-out. Identity/auth review accepted the original contract
-at `960c13f371397d3af9229cf4644b51a62715ecb9` (Athena, mail
-`62c65bc5-090b-438e-a425-b4bbb886ae2c`). Juan approved full history on
-2026-10-30 (coordinator relay `351408ad-b317-4af3-ab13-696e856892f9`).
-This feature ships separately from the current identity-tree release candidate.
-Juan subsequently approved one light notice per post to other current members
-(coordinator `4cb2354b-6dbb-4695-8d50-01fe262238f8`); Athena ACKed the event
-semantics before implementation (`b1f595db-1c9d-45b6-87fc-2dfc22dd770b`).
+
+The team room stays as it is until the product spec defines threads.
 
 ## Model and authority
 
@@ -17,9 +9,8 @@ There is one append-only room per team at the selected messaging service. It is
 server-readable. Every current member may read retained history and post.
 **Posts are visible to current and future team members and to the service
 operator.** Joining exposes existing room history. Removal or certificate
-revocation ends subsequent service access within the existing team-auth cache
-bound; it cannot erase a copy previously fetched. Juan approved this history
-policy on 2026-10-30.
+revocation ends subsequent service access within the team-auth cache bound.
+A copy already fetched remains with its reader.
 
 Custody and controller authority remain separate. Fully Hosted teams use their
 existing hosted controller; BYOT teams use their existing customer controller.
@@ -179,14 +170,13 @@ needs no mail scope and IDs that also occur in mail remain unambiguous.
 
 ## CLI, channel/Pi and hosted MCP
 
-Expose `aw room read` and `aw room post --subject ... --body-file ...`, with
-normal identity-home/team selection and JSON output. In room and post help, disclose:
-“Team room posts are readable by the service operator and all current and
-future team members.” Put the same disclosure in the new MCP `room_post`
-tool description and result metadata; `room_read` returns the same signed
-records and history policy. The CLI does not repeat the disclosure on reads
-or posts and keeps no first-use marker (coordinator preview decision
-`b1d8fe45-00a4-41a1-9f61-7ad0a2addb34`). JSON stdout remains a single document.
+`aw room read` and `aw room post --subject ... --body-file ...` use normal
+identity-home and team selection. The room and post help and the MCP
+`room_post` description and result metadata disclose that posts are readable
+by the service operator and all current and future team members.
+`room_read` returns the signed records under the same history policy.
+CLI reads and posts omit the disclosure and keep no first-use marker.
+JSON stdout contains one document.
 Direct self-custodial MCP callers supply `signed_post` in
 the same HTTP post shape; the service never signs on their behalf.
 
@@ -269,16 +259,12 @@ returned as unavailable, so the nudge omits the room part instead of displaying
 zero. A successful empty count is zero. OSS MCP still admits only its existing
 DIDKey/proxy actors; this adds no MCP session-grant admission lane.
 
-Bounded presentation exception (coordinator decision
-`5b9ced81-3ca1-48c4-8fd4-68b1c50a7bec`): the room count may join only the ONE
+The room count may join only the one
 existing trailing hosted nudge block. Every original MCP result block remains
 byte-identical; no block is appended when all counts are zero, and no other
 result envelope changes. Text remains the fixed integer-only template, once.
-The base mail/chat nudge lands unchanged. Room nudge composition is a separate
-follow-on head after rooms land on main, using this Athena-reviewed count
-helper; its owner supplies its own review and whole-flow preview.
 
-## Compatibility and validation
+## Retention and team deletion
 
 Use a new ordered migration for room metadata and posts. No existing migration
 or mail/chat storage schema changes. Keep room posts out of existing inboxes,
@@ -292,16 +278,3 @@ Room posts count as activity under the existing operator-controlled inactive
 team cleanup. Existing hard deletion of a team also removes its room and posts;
 the new tables must not block that operation. This introduces no individual
 room-post expiration or deletion API.
-
-Implementation starts with behavioral tests, including real production
-authorization paths: local/global/self-custodial/hosted members, BYOT/hosted
-certificate authority, grant subject and scope, revocation/removal and
-unavailable evidence, nonmember versus valid externally addressed member,
-cross-team IDs/cursors, signed content/target tampering, idempotent versus
-conflicting retries, timestamp skew, exact reads and page boundaries,
-carrier verification, mixed actor room exchange and unchanged old mail/chat
-and original MCP result blocks, plus the bounded single-nudge exception above. Run checks and complete affected test packages on each
-implementation head; record what the harness establishes. The implementation
-reviewer reads the protocol/server change. Identity/auth review accepts this
-contract first; any actual change to an identity path needs Juan's explicit
-approval through the coordinator and recorded in its commit.

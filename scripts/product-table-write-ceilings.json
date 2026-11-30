@@ -168,7 +168,6 @@
     "server/tests/chat_pair_support.py": 4,
     "server/tests/federation_activation_support.py": 2,
     "server/tests/installation_fixtures.py": 4,
-    "server/tests/real_stack.py": 1,
     "server/tests/test_addressed_sender_cli.py": 4,
     "server/tests/test_addressless_sender_cli.py": 14,
     "server/tests/test_agent_wake_recovery.py": 5,
@@ -303,7 +302,7 @@
     "server/tests/test_workspaces_delete_http.py": 3
   },
   "marked_files": {
-    "awid/tests/test_standing_feed_migration.py": 2,
+    "awid/tests/test_standing_feed_migration.py": 3,
     "key-holder/tests/attestation_inventory_migration.py": 2,
     "naapp/folio/tests/test_present_link_verifier_migration.py": 1,
     "server/tests/test_alias_name_prefix_migration.py": 2,

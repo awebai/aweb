@@ -332,6 +332,98 @@ registration signed by the child and the new parent; see
 [id-certificates.md](id-certificates.md#namespace-continuity-and-replacement).
 This does not revoke team credentials or every stored-controller registry write.
 
+### Public organisation record
+
+The selected registry publishes the organisation's signed, applied record for
+its DNS-backed namespace. Anyone can read and verify it without access to the
+definition repository. The record carries identifiers, never display names or
+addresses. For a short name mapped to a `did:aw` in `aweb-humans.yaml`, it
+publishes only the `did:aw`. The record lists the teams in the applied
+definition, with the people placed in each team and its declared machines and
+permanent agents. A team's members in the record are its people and declared
+permanent agents. Started agents stay out of the definition and record even
+when they hold a team certificate. Record size follows definition size. An
+admitted identity can come from any issuer. Team keys and team-signed
+certificates still govern exact membership.
+
+The namespace controller signs the organisation record under the current
+namespace authority. Hosted and self-hosted organisations use the same record
+and verification rule. The verifier selects the registry through existing
+issuer selection, obtains the current record over its authenticated channel,
+and checks the namespace, issuer and controller signature. A cached signed
+copy alone does not establish that it is still the current applied record.
+
+`aw org create` establishes the initial public state. `aw org apply`, run by
+an admin or an automation authorised by the admin team, applies the reviewed
+definition with the existing controller and team authorities. The registry
+reports a commit as matching only once its authorised changes are applied,
+and makes the signed record and the matching commit visible together. A merged
+file, incomplete apply or unauthorised request cannot advance that commit.
+Readers that use the record for membership also verify the matching certificates
+and current invalidation evidence under the applicable membership contract.
+
+#### Organisation record wire
+
+The existing public `GET /v1/namespaces/{domain}` includes
+`organisation_record` when a record is published. Its value is exactly
+`{"record": {...}, "signature": "..."}`. Absence of the member means no
+record is published. Reject duplicate JSON member names and unknown fields
+in either object or its nested objects.
+
+| Record field | Value |
+|---|---|
+| `v` | Integer `1` |
+| `domain` | Exact canonical DNS namespace |
+| `issuer` | Canonical origin of the selected registry |
+| `definition_commit` | Full lowercase Git object ID (40 or 64 hex digits), or `null` before a commit is applied |
+| `every_agent_answers_to_a_person` | Boolean giving the applied configuration. The definition defaults to `true`. Registry validation does not depend on its value. |
+| `admin_team_id` | Canonical `name:domain` ID of a team in `teams` |
+| `admitted_people` | Array of admitted `did:aw` IDs |
+| `teams` | Array of objects containing exactly `team_id`, `people`, `machine_ids`, `permanent_agents` and `operations` |
+
+Each `team_id` is canonical and in the record's namespace. The `people`
+array contains IDs in `admitted_people`. Machine IDs are opaque declaration
+identifiers matching `[a-z0-9][a-z0-9_-]{0,127}`. Include only machine
+IDs declared for that team in the applied definition. Each permanent agent is an
+object containing its `did_aw` and, when declared, its `owner_did_aw`. An
+`owner_did_aw` names an ID in `admitted_people` or a permanent agent declared
+in any team in the record. Each array has unique IDs, using `team_id` for
+teams and `did_aw` for permanent agents. Array order is retained in the
+signed bytes.
+
+The admin team has at least one person or declared permanent agent. An
+agent-headed organisation declares its first admin in the admin team's
+`permanent_agents` array. `aw org check`, `plan` and `apply` enforce the
+configured rule from the definition, and the service's creation lanes enforce
+the applied rule.
+
+`operations` contains the operation names assigned to that team in the
+applied definition. The array is empty when the team has no explicit
+assignments. Names have lowercase ASCII segments separated by dots, each
+matching `[a-z][a-z0-9_]*`. An operation can appear once across all teams.
+An operation absent from every array belongs to the admin team.
+
+The controller uses strict Ed25519 over the ASCII string
+`aweb.organisation-record/1`, one LF and the UTF-8 canonical JSON of
+`record` (sorted keys, compact separators). The 64-byte signature uses
+canonical unpadded base64url. Verify it under independently established
+current namespace controller authority. The response must come from the
+selected origin and name that origin in `issuer`. The namespace response
+must agree with that controller.
+
+Publish via the existing `PATCH /v1/namespaces/{domain}` with
+`organisation_record` set to that exact signed value. The current controller
+also signs the existing covering v2 `update_namespace` request with its
+existing authorization-header encoding. Its body
+digest covers the entire update, including the signed record. The registry
+checks both signatures and current authority for the write and publishes
+the record in the namespace update transaction. Record-bearing writes
+require the covering proof. Leaving `organisation_record` out preserves the
+record. Leaving `default_delivery_origin` out preserves the origin. When
+present, `default_delivery_origin` has its existing body and signed-claim
+rules, including `null` to clear it. Origin-only writes keep their existing
+format.
+
 ## Addresses
 
 Identity handles within namespaces. `acme.com/alice`.
@@ -1207,9 +1299,24 @@ The registry reads the live certificate binding, handle and cut together from
 committed state. Removal committed before the observation prevents positive
 issuance. An aborted write leaves committed state and the feed unchanged.
 Queued signing retains the original cut and expiry. Issuance makes no change
-to the certificate, membership, identity, address, or grants. The statement
-attests membership only. Authority-creating acts still get a live decision
-from their respective owners.
+to the certificate, membership, identity, address, or grants. A team
+certificate's statement attests membership only. Authority-creating acts
+still get a live decision from their respective owners.
+
+The ID statement attests the member's nearest registered identity in the
+verified chain. This is the member itself when registered, or its nearest
+registered ancestor, such as the machine identity of a local seat. This
+identity selects the registry compared with the team certificate's registry.
+When the two differ, the identity registry attests that ID certificate's
+standing with the same six claims and signing bytes. For
+`certificate_sha256`, hash the canonical JSON of the complete checked signed
+ID certificate, including its signature. `member_did_key` is the verified
+signing key of that registered identity. The identity registry owns the
+handle for the exact identity binding, including its key, address evidence
+and chain standing. Renewal of an unchanged binding keeps its handle. The
+registry retires that handle in the commit that ends the binding. Any new
+live binding gets a fresh handle. A change to the binding alone leaves the
+ID certificate in place.
 
 #### Acquiring the statement
 
@@ -1231,6 +1338,19 @@ nears expiry or a server refuses it. This read does not run per request.
 At steady state the registry's renewal load is approximately the number
 of active members divided by the statement lifetime. Issuing on this read
 costs one bounded, indexed lookup and one signature regardless of team size.
+
+For cross-issuer standing, the holder of the nearest registered identity
+obtains the ID statement from the existing holder-authenticated
+`GET /v1/did/{did_aw}/full` at that identity's independently selected
+registry. The registry checks the request signer against the current DID
+key and reads the exact live ID binding, handle and cut from the same
+committed snapshot. A successful mapping read returns optional `standing`
+for the exact current registered ID certificate when the binding is
+eligible and issuance is available. A response carrying it uses
+`Cache-Control: no-store`. The holder checks the statement against its
+signed ID certificate and renews near expiry or on refusal. The local
+member presents that statement with its own team certificate proof.
+The public ID certificate status read retains its existing response.
 
 ### Registry revocation feed
 
@@ -1255,11 +1375,26 @@ inclusive `cut` and ordered `handles`. Each handle advances one position, so
 there are exactly `cut - after` handles. The range also carries `issuer` and
 `observed_at`. These fields and `signature` are the whole response object.
 
+For the commit rule, a credential's standing ends when any fact it relies
+on ends. This includes its membership and the identity evidence bound to it
+at live connect. Revoking the identity or any ancestor in its verified chain,
+replacing the identity's bound key, or reassigning its bound address ends the
+affected credentials' standing. The registry uses indexed bindings from the
+subject identity and its affected descendants to find those credentials.
+A change reads the affected bindings and appends their handles, without
+scanning unrelated team rosters or members.
+
+A server can reuse the key, address, chain and nearest human verified at
+live connect for ordinary admission while that exact credential has
+standing, provided the selected registry commits changes to those
+dependencies with the corresponding invalidations. An independently
+committed dependency requires separate evidence of current authority.
+
 The registry uses one Ed25519 key for member standing and its feed. The
 verifier reads the current public key from the registry origin selected for
-the team certificate's domain, over the authenticated channel it trusts for
-registry answers. A configured key pin for the origin takes precedence. Neither a
-request, a statement nor a feed response can supply the verification key.
+the corresponding certificate's domain, over the authenticated channel it
+trusts for registry answers. A configured key pin for the origin takes
+precedence. Requests, statements and feed responses supply no verification key.
 An unpinned verifier re-reads the key after a signature failure at a bounded
 rate outside request verification. Once it learns a change, it refuses
 statements under the old key and members fetch a new statement.

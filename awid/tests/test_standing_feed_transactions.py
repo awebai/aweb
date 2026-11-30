@@ -291,6 +291,14 @@ async def test_replacement_revokes_the_exact_handle_and_allocates_its_successor(
     assert rotated.status_code == 200, rotated.text
     assert await _is_revoked(env.db, old_id) is True
     assert await _is_revoked(env.db, successor) is False
+    recorded_at = await env.db.fetch_value(
+        "SELECT revoked_at FROM {{tables.team_certificates}} WHERE certificate_id = $1",
+        old_id,
+    )
+    status = await env.client.get(f"{BASE}/certificates/{old_id}/status")
+    assert status.status_code == 200, status.text
+    assert status.json()["status"] == "revoked"
+    assert status.json()["revoked_at"] == recorded_at.isoformat()
     next_position = initial[-1][0] + 1 if initial else 1
     assert await _entries(env.db) == [*initial, (next_position, old_handle)]
     assert await _standing_handle(env.db, successor) != old_handle

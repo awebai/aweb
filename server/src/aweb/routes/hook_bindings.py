@@ -31,7 +31,7 @@ from aweb.hook_bindings import (
 from aweb.hook_times import format_hook_time
 from aweb.routes.apps import _caller
 from aweb.service_errors import ServiceError
-from aweb.team_auth_deps import get_team_identity
+from aweb.team_auth_deps import get_live_team_identity
 from aweb.team_key_pins import (
     TeamKeyUnverified,
     team_key_unverified_exception,
@@ -150,7 +150,7 @@ async def _owner_act_route(
 ):
     signing = _signing(payload.act)
     try:
-        identity = await get_team_identity(request, db_infra)
+        identity = await get_live_team_identity(request, db_infra)
         registry_client = application_registry_client(request.app.state)
         state = native_application_state(request.app.state)
         db = db_infra.get_manager("aweb")
