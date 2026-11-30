@@ -17,6 +17,7 @@ from aweb.db import TransactionInfra
 
 from aweb.messaging.handle_addresses import normalize_hosted_handle_reference
 from aweb.service_errors import ConflictError, ValidationError
+from aweb.team_auth_deps import recheck_request_standing
 
 CONTACT_ADDRESS_PATTERN = re.compile(r"^[a-zA-Z0-9/_.-]+$")
 HANDLE_NAMESPACE_PATTERN = re.compile(r"^[a-zA-Z0-9_.-]+$")
@@ -504,7 +505,14 @@ async def bind_contact_identity(
     contact_did_aw: str,
     controller_did: str,
     replacement_accepted: bool,
+    request=None,
+    owner_agent_id: str | None = None,
 ) -> dict:
+    """Bind a contact to a verified identity, by compare-and-set.
+
+    ``request`` carries an ordinary owner's standing receipt: standing is
+    re-decided after the contact lock and the CAS, before commit.
+    """
     owner_keys = normalize_owner_dids(owner_dids=owner_dids)
     try:
         contact_uuid = UUID(str(contact_id).strip())
@@ -568,6 +576,8 @@ async def bind_contact_identity(
         )
         if row is None:
             raise ConflictError("Contact identity binding changed")
+        if owner_agent_id:
+            await recheck_request_standing(request, tx, agent_id=UUID(owner_agent_id))
     return _contact_row_to_dict(row)
 
 
