@@ -236,10 +236,11 @@ class GoBuildCache(unittest.TestCase):
                     env=self.env,
                 )
         # The download's own error reaches the operator's terminal unchanged.
-        # Make 4 names the recipe's file and line inside the brackets; Make 3.81 does not.
+        # Under another make, make names its nesting level ("make[1]:"). Make 4 names the
+        # recipe's file, whose path may hold spaces, and line inside the brackets; Make 3.81 does not.
         self.assertRegex(
             stderr[0],
-            r"\Amake: \*\*\* \[(?:\S+:\d+: )?package-go-download\] Error 12\n\Z",
+            r"\Amake(?:\[\d+\])?: \*\*\* \[(?:[^\r\n]+:\d+: )?package-go-download\] Error 12\n\Z",
         )
 
     def test_download_cannot_change_go_manifests(self):
