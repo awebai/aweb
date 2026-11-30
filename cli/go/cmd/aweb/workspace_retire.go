@@ -171,6 +171,11 @@ func executeWorkspaceRetire(ctx context.Context, home standinghome.Home, workspa
 		release: retireRelease{Effect: "retire_member", Target: retireTarget{WorkspaceID: workspaceID, CertificateID: expect}},
 		retry:   retryCommand(home.Root, workspaceID, expect),
 	}
+	// A refusal reports the subject the home's reading names wherever that
+	// reading can be made, locally: no request and no write.
+	if local, err := standinghome.LoadSignedService(home, ""); err == nil {
+		r.noteSubject(local)
+	}
 	if !workspaceIDPattern.MatchString(workspaceID) {
 		return workspaceRetireOutput{}, r.refused("not_own_workspace", "%q is not a workspace ID; name this home's own workspace ID", workspaceID)
 	}
@@ -218,9 +223,14 @@ func (r *retirement) unconfirmed(code, format string, args ...any) error {
 // allows the binding's pin. It runs before any registry request or key
 // evidence update. With needKey it also requires the team key that issued the
 // certificate, which it returns.
-func (r *retirement) checkSelection(s standinghome.SignedService, needKey bool) (domain, team string, key ed25519.PrivateKey, err error) {
+// noteSubject records the team and subject s names in the release.
+func (r *retirement) noteSubject(s standinghome.SignedService) {
 	r.release.TeamID = s.Team
 	r.release.Subject = retireSubject{Alias: s.Certificate.Alias, DID: s.Certificate.MemberDIDKey, StableID: strings.TrimSpace(s.Identity.StableID)}
+}
+
+func (r *retirement) checkSelection(s standinghome.SignedService, needKey bool) (domain, team string, key ed25519.PrivateKey, err error) {
+	r.noteSubject(s)
 	if domain, team, err = awid.ParseTeamID(s.Team); err != nil {
 		return "", "", nil, r.refused("certificate_binding_unavailable", "the selected team %q: %v", s.Team, err)
 	}

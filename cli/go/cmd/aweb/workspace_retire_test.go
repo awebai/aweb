@@ -592,6 +592,10 @@ func TestWorkspaceRetireEchoesItsInvocation(t *testing.T) {
 	if !errors.As(err, &typed) || typed.code != "not_own_workspace" || typed.release.Target.WorkspaceID != padded {
 		t.Fatalf("a padded target: %#v", err)
 	}
+	// The refusal still reports the subject the home's reading names.
+	if typed.release.TeamID != world.teamID || typed.release.Subject.Alias != "echo" || typed.release.Subject.DID != cert.MemberDIDKey || typed.release.Subject.StableID != "" {
+		t.Fatalf("a padded target's release %+v, want the checked team and subject", typed.release)
+	}
 
 	afterRetireCleanup = func() { _ = os.RemoveAll(filepath.Join(home, "team-keys")) }
 	if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver()); retainedExit(err) != 1 {
