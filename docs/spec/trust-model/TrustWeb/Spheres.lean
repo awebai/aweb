@@ -41,9 +41,10 @@ inductive WStep (ask : AskRule) (Talk : Sphere → Sphere → Prop)
 policy, the placement `init`, and no secret got from an act. -/
 inductive WReachable (ask : AskRule) (Talk : Sphere → Sphere → Prop)
     (Persuadable : Sphere → Prop) (init : Sphere → Secret → Prop) : World → Prop where
-  | start (policy : List Rule) :
+  | start (policy : List Rule) (admission : Admission) (localNs : Org) :
       WReachable ask Talk Persuadable init
-        ⟨⟨[], [], [], [], [], policy, [], [], [], []⟩, init, fun _ _ => False⟩
+        ⟨⟨[], [], [], [], [], policy, [], [], [], [], [], admission, localNs⟩, init,
+          fun _ _ => False⟩
   | step {w w' : World} :
       WReachable ask Talk Persuadable init w → WStep ask Talk Persuadable w w' →
       WReachable ask Talk Persuadable init w'
@@ -81,7 +82,7 @@ theorem WReachable.record_reachable {ask : AskRule} {Talk : Sphere → Sphere �
     {P : Sphere → Prop} {init : Sphere → Secret → Prop} {w : World}
     (hr : WReachable ask Talk P init w) : Reachable ask w.record := by
   induction hr with
-  | start policy => exact .start policy
+  | start policy a l => exact .start policy a l
   | step _ hstep ih =>
       cases hstep with
       | act _ hs => exact .step ih hs.toStep
@@ -105,7 +106,7 @@ theorem WReachable.given_givable {ask : AskRule} {Talk : Sphere → Sphere → P
     (hr : WReachable ask Talk P init w) {z : Sphere} {x : Secret} (hm : w.received z x) :
     x.Givable := by
   induction hr generalizing z x with
-  | start _ => exact hm.elim
+  | start _ _ _ => exact hm.elim
   | step _ hstep ih =>
       cases hstep with
       | act _ hs =>
@@ -121,7 +122,7 @@ theorem held_secret_flowed {ask : AskRule} {Talk : Sphere → Sphere → Prop}
     (hr : WReachable ask Talk P init w) {z : Sphere} {x : Secret} (hz : w.holds z x) :
     ∃ z0, (init z0 x ∨ w.received z0 x) ∧ Flows Talk P z0 z := by
   induction hr generalizing z x with
-  | start _ => exact ⟨z, .inl hz, .refl z⟩
+  | start _ _ _ => exact ⟨z, .inl hz, .refl z⟩
   | step _ hstep ih =>
       cases hstep with
       | act _ _ =>
@@ -217,9 +218,9 @@ theorem persuaded_key_lets_another_sphere_send (ask : AskRule) {P : Sphere → P
         (fun z x => z = 1 ∧ x = .idKey 5) w ∧
       w.holds 0 (.idKey 5) ∧ (⟨5⟩ : Message) ∈ w.record.sent := by
   let init : Sphere → Secret → Prop := fun z x => z = 1 ∧ x = .idKey 5
-  let s0 : State := ⟨[], [], [], [], [], [], [], [], [], []⟩
+  let s0 : State := ⟨[], [], [], [], [], [], [], [], [], [], [], .creatorChain, 0⟩
   have r0 : WReachable ask (fun a b => a = 1 ∧ b = 0) P init ⟨s0, init, fun _ _ => False⟩ :=
-    .start []
+    .start [] .creatorChain 0
   have r1 := WReachable.step r0
     (WStep.leak (z := 1) (z' := 0) (x := .idKey 5) ⟨rfl, rfl⟩ h1 ⟨rfl, rfl⟩)
   have hcan : CanAct s0 5 := .inl (fun ⟨c, hc, _⟩ => by simp [s0] at hc)

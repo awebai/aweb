@@ -4,7 +4,7 @@ import TrustWeb.Emit
 /-!
 # The committed case file is the generator's output
 
-The build's check that the cases in `docs/vectors/trust-web-cases-model-v2.json`
+The build's check that the cases in `docs/vectors/trust-web-cases-model-v3.json`
 are exactly the cases `lake exe trust-web-cases` emits now, with the same
 format and emitter. The model commit the file names is not compared: it is the
 commit the file was generated at.
@@ -30,6 +30,6 @@ elab "#cases_file_current " f:str : command => do
   unless (committed.getObjValD "model").getObjValD "emitter" == (fresh.getObjValD "model").getObjValD "emitter" do
     throwError m!"{f.getString}: its emitter is not the generator's"
 
-#cases_file_current "../../../docs/vectors/trust-web-cases-model-v2.json"
+#cases_file_current "../../../docs/vectors/trust-web-cases-model-v3.json"
 
 end TrustWeb.CasesCheck

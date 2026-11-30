@@ -349,4 +349,13 @@ instance GrantLive.decidable (s : State) (g : Grant) : Decidable (GrantLive s g)
   unfold GrantLive
   infer_instance
 
+instance MemberChain.decidable (s : State) (m : Membership) :
+    (ev : Evidence) → Decidable (MemberChain s m ev)
+  | .none => by unfold MemberChain; infer_instance
+  | .registered =>
+      decidable_of_iff (Registered s m.member ∧ ∃ c, c ∈ s.certs ∧
+          (c.subject = m.member ∧ (Valid s c.org m.member .person ∨ Valid s c.org m.member .agent)))
+        (by unfold MemberChain; rw [valid_somewhere_iff])
+  | .carried c => by unfold MemberChain; infer_instance
+
 end TrustWeb

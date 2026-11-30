@@ -103,8 +103,9 @@ theorem new_person_is_vouched_for {ask : AskRule} {s s' : State} {who : Party} {
   | leave _ _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | invite _ _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | redeem _ _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
-  | mintGrant _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
+  | mintGrant _ _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | revokeGrant _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
+  | accept _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | release _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | rekeyTeam _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | replaceRoot _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
@@ -193,8 +194,9 @@ theorem new_admin_needs_controller_or_asker {ask : AskRule} {s s' : State} {who 
   | revokeChild _ _ _ => exact absurd hnew hold
   | revokeByOrg _ _ => exact absurd hnew hold
   | invite _ _ _ => exact absurd hnew hold
-  | mintGrant _ _ => exact absurd hnew hold
+  | mintGrant _ _ _ => exact absurd hnew hold
   | revokeGrant _ => exact absurd hnew hold
+  | accept _ _ => exact absurd hnew hold
   | release _ _ => exact absurd hnew hold
   | rekeyTeam _ _ => exact absurd (List.mem_filter.mp hnew).1 hold
   | replaceRoot _ => exact absurd hnew hold
@@ -361,12 +363,12 @@ theorem key_holder_keeps_an_admin {ask : AskRule} {s s' : State} {who : Party} {
     (hheld' : OrgKey.team o .admin ∈ s'.held)
     (hb : HasTeamCert s o .admin b) (hgone : ¬ HasTeamCert s' o .admin b) :
     ∃ k, k ≠ b ∧ Admin s' o k := by
-  have stay : ∀ (m0 : Membership) (gs : List Grant), KeepsAnAdmin s m0 →
+  have stay : ∀ (m0 : Membership) (as : List Membership) (gs : List Grant), KeepsAnAdmin s m0 →
       ¬ HasTeamCert { s with members := s.members.filter (fun x => decide (x ≠ m0)),
-                             grants := gs } o .admin b →
+                             accepted := as, grants := gs } o .admin b →
       ∃ k, k ≠ b ∧ Admin { s with members := s.members.filter (fun x => decide (x ≠ m0)),
-                                  grants := gs } o k := by
-    intro m0 gs hkeep hg
+                                  accepted := as, grants := gs } o k := by
+    intro m0 as gs hkeep hg
     have hm : m0 = ⟨o, .admin, b⟩ := by
       apply Decidable.byContradiction
       intro hne
@@ -381,9 +383,9 @@ theorem key_holder_keeps_an_admin {ask : AskRule} {s s' : State} {who : Party} {
       rename_i m0 approvals
       by_cases hm : m0 = ⟨o, .admin, b⟩
       · subst hm
-        exact stay _ _ (hkeep hheld) hgone
+        exact stay _ _ _ (hkeep hheld) hgone
       · exact absurd (List.mem_filter.mpr ⟨hb, by simpa using fun h => hm h.symm⟩) hgone
-  | leave _ hh hkeep => exact stay _ _ hkeep hgone
+  | leave _ hh hkeep => exact stay _ _ _ hkeep hgone
   | replaceRoot _ => exact absurd hb hgone
   | admit _ _ _ => exact absurd (List.mem_cons_of_mem _ hb) hgone
   | admitAdmin _ _ _ => exact absurd (List.mem_cons_of_mem _ hb) hgone
@@ -406,8 +408,9 @@ theorem key_holder_keeps_an_admin {ask : AskRule} {s s' : State} {who : Party} {
   | readmitByRoot _ _ _ _ => exact absurd hb hgone
   | readmitByParent _ _ _ _ => exact absurd hb hgone
   | invite _ _ _ => exact absurd hb hgone
-  | mintGrant _ _ => exact absurd hb hgone
+  | mintGrant _ _ _ => exact absurd hb hgone
   | revokeGrant _ => exact absurd hb hgone
+  | accept _ _ => exact absurd hb hgone
   | sendOwn _ => exact absurd hb hgone
   | sendGrant _ _ => exact absurd hb hgone
 
@@ -460,8 +463,9 @@ theorem grant_ends_with_its_certificate {ask : AskRule} {s s' : State} {who : Pa
   | readmitByRoot _ _ _ _ => exact absurd hb hgone
   | readmitByParent _ _ _ _ => exact absurd hb hgone
   | invite _ _ _ => exact absurd hb hgone
-  | mintGrant _ _ => exact absurd hb hgone
+  | mintGrant _ _ _ => exact absurd hb hgone
   | revokeGrant _ => exact absurd hb hgone
+  | accept _ _ => exact absurd hb hgone
   | sendOwn _ => exact absurd hb hgone
   | sendGrant _ _ => exact absurd hb hgone
 
@@ -521,8 +525,9 @@ theorem built_person_needs_a_person {s s' : State} {who : Party} {o : Org} {k : 
   | leave _ _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | invite _ _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | redeem _ _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
-  | mintGrant _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
+  | mintGrant _ _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | revokeGrant _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
+  | accept _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | release _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | rekeyTeam _ _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
   | replaceRoot _ => exact absurd (hnew.of_certs_eq (t := s) rfl) hold
@@ -566,18 +571,18 @@ theorem design_agent_admin_can_ask_for_person :
     ∃ (s s' : State) (a k : Key), Reachable adminRule s ∧
       Valid s 0 a .agent ∧ Step adminRule s (.id a) s' ∧ Person s' 0 k ∧ ¬ Person s 0 k := by
   let agentCert : Cert := ⟨0, 1, .agent, .root⟩
-  let s : State := ⟨[0], [agentCert], [], [], [⟨0, .admin, 1⟩], [], [.root 0], [], [], []⟩
+  let s : State := ⟨[0], [agentCert], [], [], [⟨0, .admin, 1⟩], [], [.root 0], [], [], [], [], .creatorChain, 0⟩
   let c : Cert := ⟨0, 2, .person, .root⟩
   have hvalid : Valid s 0 1 .agent :=
     .agentOfRoot (c := agentCert) (List.mem_cons_self) rfl rfl rfl rfl (by simp [s])
   have hadmin : Admin s 0 1 := ⟨List.mem_cons_self, .agent, hvalid⟩
   have hreach : Reachable adminRule s := by
-    let e : State := ⟨[], [], [], [], [], [], [], [], [], []⟩
+    let e : State := ⟨[], [], [], [], [], [], [], [], [], [], [], .creatorChain, 0⟩
     let ma : Membership := ⟨0, .admin, 1⟩
     let s1 : State := { e with orgs := [0] }
     let s2 : State := { s1 with certs := [agentCert] }
     let s3 : State := { s2 with members := [ma] }
-    have r1 : Reachable adminRule s1 := .step (.start []) (Step.createOrg (o := 0) (by simp))
+    have r1 : Reachable adminRule s1 := .step (.start [] .creatorChain 0) (Step.createOrg (o := 0) (by simp))
     have r2 : Reachable adminRule s2 :=
       .step r1 (Step.registerByRoot (c := agentCert) (who := .controller (.root 0)) (approvals := [])
         rfl (by simp [s1, agentCert]) (by intro d hd; simp [s1, e] at hd)
@@ -692,8 +697,9 @@ theorem message_from_owner_or_live_grant {ask : AskRule} {s s' : State} {who : P
   | leave _ _ _ => exact absurd rfl hchg
   | invite _ _ _ => exact absurd rfl hchg
   | redeem _ _ _ => exact absurd rfl hchg
-  | mintGrant _ _ => exact absurd rfl hchg
+  | mintGrant _ _ _ => exact absurd rfl hchg
   | revokeGrant _ => exact absurd rfl hchg
+  | accept _ _ => exact absurd rfl hchg
   | release _ _ => exact absurd rfl hchg
   | rekeyTeam _ _ => exact absurd rfl hchg
   | replaceRoot _ => exact absurd rfl hchg
@@ -733,7 +739,8 @@ theorem new_grant_by_subject {ask : AskRule} {s s' : State} {who : Party} {g : G
   | sendOwn _ => exact absurd hnew hold
   | sendGrant _ _ => exact absurd hnew hold
   | revokeGrant _ => exact absurd (List.mem_filter.mp hnew).1 hold
-  | mintGrant _ _ =>
+  | accept _ _ => exact absurd hnew hold
+  | mintGrant _ _ _ =>
       rcases List.mem_cons.mp hnew with rfl | h
       · rfl
       · exact absurd h hold
@@ -792,8 +799,9 @@ theorem revocation_is_permanent {ask : AskRule} {s s' : State} {who : Party} {k 
   | leave _ _ _ => exact ⟨hk, hc⟩
   | invite _ _ _ => exact ⟨hk, hc⟩
   | redeem _ _ _ => exact ⟨hk, hc⟩
-  | mintGrant _ _ => exact ⟨hk, hc⟩
+  | mintGrant _ _ _ => exact ⟨hk, hc⟩
   | revokeGrant _ => exact ⟨hk, hc⟩
+  | accept _ _ => exact ⟨hk, hc⟩
   | sendOwn _ => exact ⟨hk, hc⟩
   | sendGrant _ _ => exact ⟨hk, hc⟩
 
@@ -815,8 +823,9 @@ theorem certificate_is_permanent {ask : AskRule} {s s' : State} {who : Party} {c
   | leave _ _ _ => exact hc
   | invite _ _ _ => exact hc
   | redeem _ _ _ => exact hc
-  | mintGrant _ _ => exact hc
+  | mintGrant _ _ _ => exact hc
   | revokeGrant _ => exact hc
+  | accept _ _ => exact hc
   | release _ _ => exact hc
   | rekeyTeam _ _ => exact hc
   | replaceRoot _ => exact hc
@@ -843,8 +852,9 @@ theorem registering_gives_no_team {ask : AskRule} {s s' : State} {who : Party}
   | leave _ _ _ => exact absurd rfl hreg
   | invite _ _ _ => exact absurd rfl hreg
   | redeem _ _ _ => exact absurd rfl hreg
-  | mintGrant _ _ => exact absurd rfl hreg
+  | mintGrant _ _ _ => exact absurd rfl hreg
   | revokeGrant _ => exact absurd rfl hreg
+  | accept _ _ => exact absurd rfl hreg
   | release _ _ => exact absurd rfl hreg
   | rekeyTeam _ _ => exact absurd rfl hreg
   | replaceRoot _ => exact absurd rfl hreg
@@ -1016,8 +1026,9 @@ theorem key_leaves_holder_only_three_ways {ask : AskRule} {s s' : State} {who : 
   | leave _ _ _ => exact absurd hin hout
   | invite _ _ _ => exact absurd hin hout
   | redeem _ _ _ => exact absurd hin hout
-  | mintGrant _ _ => exact absurd hin hout
+  | mintGrant _ _ _ => exact absurd hin hout
   | revokeGrant _ => exact absurd hin hout
+  | accept _ _ => exact absurd hin hout
   | readmitByRoot _ _ _ _ => exact absurd hin hout
   | readmitByParent _ _ _ _ => exact absurd hin hout
   | sendOwn _ => exact absurd hin hout
@@ -1162,8 +1173,9 @@ theorem Step.oneCertEach {ask : AskRule} {s s' : State} {who : Party}
   | leave _ _ _ => exact h1
   | invite _ _ _ => exact h1
   | redeem _ _ _ => exact h1
-  | mintGrant _ _ => exact h1
+  | mintGrant _ _ _ => exact h1
   | revokeGrant _ => exact h1
+  | accept _ _ => exact h1
   | release _ _ => exact h1
   | rekeyTeam _ _ => exact h1
   | replaceRoot _ => exact h1
@@ -1200,8 +1212,9 @@ theorem Step.revokedAreRegistered {ask : AskRule} {s s' : State} {who : Party}
   | leave _ _ _ => exact h
   | invite _ _ _ => exact h
   | redeem _ _ _ => exact h
-  | mintGrant _ _ => exact h
+  | mintGrant _ _ _ => exact h
   | revokeGrant _ => exact h
+  | accept _ _ => exact h
   | release _ _ => exact h
   | rekeyTeam _ _ => exact h
   | replaceRoot _ =>
@@ -1260,8 +1273,9 @@ theorem Step.localInOneTeam {ask : AskRule} {s s' : State} {who : Party}
   | readmitByRoot _ _ _ _ => exact h
   | readmitByParent _ _ _ _ => exact h
   | invite _ _ _ => exact h
-  | mintGrant _ _ => exact h
+  | mintGrant _ _ _ => exact h
   | revokeGrant _ => exact h
+  | accept _ _ => exact h
   | sendOwn _ => exact h
   | sendGrant _ _ => exact h
 
@@ -1321,8 +1335,9 @@ theorem Reachable.cutOffAreRevoked {ask : AskRule} {s : State} (hr : Reachable a
       | leave _ _ _ => exact ih
       | invite _ _ _ => exact ih
       | redeem _ _ _ => exact ih
-      | mintGrant _ _ => exact ih
+      | mintGrant _ _ _ => exact ih
       | revokeGrant _ => exact ih
+      | accept _ _ => exact ih
       | release _ _ => exact ih
       | rekeyTeam _ _ => exact ih
       | sendOwn _ => exact ih
@@ -1357,8 +1372,9 @@ theorem only_entrust_puts_a_key_with_a_holder {ask : AskRule} {s s' : State} {wh
   | leave _ _ _ => exact absurd hin hout
   | invite _ _ _ => exact absurd hin hout
   | redeem _ _ _ => exact absurd hin hout
-  | mintGrant _ _ => exact absurd hin hout
+  | mintGrant _ _ _ => exact absurd hin hout
   | revokeGrant _ => exact absurd hin hout
+  | accept _ _ => exact absurd hin hout
   | sendOwn _ => exact absurd hin hout
   | sendGrant _ _ => exact absurd hin hout
 

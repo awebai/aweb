@@ -24,7 +24,7 @@ theorem runs_without_key_holder (ask : AskRule) :
   let c3 : Cert := ⟨0, 3, .agent, .member 2⟩
   let c9 : Cert := ⟨1, 9, .agent, .root⟩
   let m : Membership := ⟨0, .named 7, 9⟩
-  let s0 : State := ⟨[], [], [], [], [], [], [], [], [], []⟩
+  let s0 : State := ⟨[], [], [], [], [], [], [], [], [], [], [], .creatorChain, 0⟩
   let s1 : State := { s0 with orgs := [0] }
   let s2 : State := { s1 with certs := [c1] }
   let s3 : State := { s2 with certs := [c2, c1] }
@@ -32,7 +32,7 @@ theorem runs_without_key_holder (ask : AskRule) :
   let s5 : State := { s4 with orgs := [1, 0] }
   let s6 : State := { s5 with certs := [c9, c3, c2, c1] }
   let s7 : State := { s6 with members := [m] }
-  have r0 : Reachable ask s0 := .start []
+  have r0 : Reachable ask s0 := .start [] .creatorChain 0
   have r1 : Reachable ask s1 := .step r0 (Step.createOrg (o := 0) (by simp [s0]))
   have r2 : Reachable ask s2 :=
     .step r1 (Step.registerByRoot (c := c1) (who := .controller (.root 0)) (approvals := [])
@@ -136,8 +136,9 @@ theorem no_admin_no_new_admin_certificate {s s' : State} {who : Party} {o : Org}
   | revokeChild _ _ _ => exact absurd hnew hold
   | revokeByOrg _ _ => exact absurd hnew hold
   | invite _ _ _ => exact absurd hnew hold
-  | mintGrant _ _ => exact absurd hnew hold
+  | mintGrant _ _ _ => exact absurd hnew hold
   | revokeGrant _ => exact absurd hnew hold
+  | accept _ _ => exact absurd hnew hold
   | release _ _ => exact absurd hnew hold
   | rekeyTeam _ _ => exact absurd (List.mem_filter.mp hnew).1 hold
   | replaceRoot _ => exact absurd hnew hold
@@ -179,7 +180,7 @@ theorem no_admin_organisation_gains_admin_certificate :
       Step adminRule R1 (.controller (.root 0)) R2 ∧
       Step adminRule R2 (.id 1) R3 ∧
       (⟨0, .admin, 2⟩ : Membership) ∈ R3.members ∧ (⟨0, .admin, 2⟩ : Membership) ∉ L.members := by
-  let e : State := ⟨[], [], [], [], [], [], [], [], [], []⟩
+  let e : State := ⟨[], [], [], [], [], [], [], [], [], [], [], .creatorChain, 0⟩
   let c1 : Cert := ⟨0, 1, .agent, .root⟩
   let c2 : Cert := ⟨0, 2, .agent, .root⟩
   let ma : Membership := ⟨0, .admin, 1⟩
@@ -202,7 +203,7 @@ theorem no_admin_organisation_gains_admin_certificate :
     { R1 with revoked := R1.revoked.filter (fun k => decide (k ≠ c2.subject)),
               cutOff := R1.cutOff.filter (fun k => decide (k ≠ c2.subject)) }
   let m2 : Membership := ⟨0, .admin, 2⟩
-  have r1 : Reachable adminRule s1 := .step (.start []) (Step.createOrg (o := 0) (by simp))
+  have r1 : Reachable adminRule s1 := .step (.start [] .creatorChain 0) (Step.createOrg (o := 0) (by simp))
   have r2 : Reachable adminRule s2 :=
     .step r1 (Step.registerByRoot (c := c1) (who := .controller (.root 0)) (approvals := [])
       rfl (by simp [s1, c1]) (by intro d hd; simp [s1, e] at hd) (.inl ⟨by simp [s1, e], rfl⟩))
@@ -255,12 +256,12 @@ theorem agent_only_org_runs :
   let c : Cert := ⟨0, 1, .agent, .root⟩
   let ma : Membership := ⟨0, .admin, 1⟩
   let tk : OrgKey := .team 0 (.named 7)
-  let s0 : State := ⟨[], [], [], [], [], [], [], [], [], []⟩
+  let s0 : State := ⟨[], [], [], [], [], [], [], [], [], [], [], .creatorChain, 0⟩
   let s1 : State := { s0 with orgs := [0] }
   let s2 : State := { s1 with certs := [c] }
   let s3 : State := { s2 with members := [ma] }
   let s4 : State := { s3 with held := [tk] }
-  have r0 : Reachable adminRule s0 := .start []
+  have r0 : Reachable adminRule s0 := .start [] .creatorChain 0
   have r1 : Reachable adminRule s1 :=
     .step r0 (Step.createOrg (o := 0) (by simp [s0]))
   have r2 : Reachable adminRule s2 :=
@@ -362,8 +363,9 @@ theorem locked_admin_team_opens_only_by_root {s s' : State} {who : Party} {o : O
       rcases List.mem_cons.mp hx with rfl | hx
       · exact hne
       · exact hnone x hx hxo
-  | mintGrant _ _ => exact ⟨hheld, hnone⟩
+  | mintGrant _ _ _ => exact ⟨hheld, hnone⟩
   | revokeGrant _ => exact ⟨hheld, hnone⟩
+  | accept _ _ => exact ⟨hheld, hnone⟩
   | sendOwn _ => exact ⟨hheld, hnone⟩
   | sendGrant _ _ => exact ⟨hheld, hnone⟩
 
@@ -376,7 +378,7 @@ theorem takeover_leaves_outsiders_acting (ask : AskRule) :
     ∃ (s s' : State) (g : Grant), Reachable ask s ∧ Step ask s (.dns 0) s' ∧
       OrgKey.root 0 ∉ s'.held ∧ (∀ k kind, ¬ Valid s' 0 k kind) ∧
       InTeam s' 0 (.named 7) 9 ∧ g.subject = 9 ∧ GrantLive s' g := by
-  let e : State := ⟨[], [], [], [], [], [], [], [], [], []⟩
+  let e : State := ⟨[], [], [], [], [], [], [], [], [], [], [], .creatorChain, 0⟩
   let c9 : Cert := ⟨1, 9, .agent, .root⟩
   let m : Membership := ⟨0, .named 7, 9⟩
   let g : Grant := ⟨5, 9, 0, .named 7, true⟩
@@ -384,8 +386,9 @@ theorem takeover_leaves_outsiders_acting (ask : AskRule) :
   let s2 : State := { s1 with orgs := [1, 0] }
   let s3 : State := { s2 with certs := [c9] }
   let s4 : State := { s3 with members := [m] }
-  let s5 : State := { s4 with grants := [g] }
-  have r1 : Reachable ask s1 := .step (.start []) (Step.createOrg (o := 0) (by simp))
+  let s4a : State := { s4 with accepted := [m] }
+  let s5 : State := { s4a with grants := [g] }
+  have r1 : Reachable ask s1 := .step (.start [] .creatorChain 0) (Step.createOrg (o := 0) (by simp))
   have r2 : Reachable ask s2 := .step r1 (Step.createOrg (o := 1) (by simp [s1]))
   have r3 : Reachable ask s3 :=
     .step r2 (Step.registerByRoot (c := c9) (who := .controller (.root 1)) (approvals := [])
@@ -397,30 +400,38 @@ theorem takeover_leaves_outsiders_acting (ask : AskRule) :
       (by simp [m]) (.inl ⟨by simp [s3, s2, s1, e], rfl⟩) (.inl ⟨c9, by simp [s3], rfl⟩))
   have v4 : Valid s4 1 9 .agent :=
     .agentOfRoot (c := c9) (by simp [s4, s3]) rfl rfl rfl rfl (by simp [s4, s3, s2, s1, e])
+  -- The service accepts 9 on its registered chain, issued in organisation 1.
+  have r4a : Reachable ask s4a :=
+    .step r4 (Step.accept (m := m) (ev := .registered) (by simp [s4])
+      ⟨⟨c9, by simp [s4, s3], rfl⟩, 1, .agent, v4⟩)
+  have v4a : Valid s4a 1 9 .agent :=
+    .agentOfRoot (c := c9) (by simp [s4a, s4, s3]) rfl rfl rfl rfl
+      (by simp [s4a, s4, s3, s2, s1, e])
   have r5 : Reachable ask s5 :=
-    .step r4 (Step.mintGrant (g := g) ⟨by simp [HasTeamCert, s4, m, g], .inr ⟨1, .agent, v4⟩⟩
-      (by intro g' hg'; simp [s4, s3, s2, s1, e] at hg'))
-  have hstep : Step ask s5 (.dns 0) _ := Step.replaceRoot (o := 0) (by simp [s5, s4, s3, s2])
+    .step r4a (Step.mintGrant (g := g) (by simp [s4a, m, g])
+      ⟨by simp [HasTeamCert, s4a, s4, m, g], .inr ⟨1, .agent, v4a⟩⟩
+      (by intro g' hg'; simp [s4a, s4, s3, s2, s1, e] at hg'))
+  have hstep : Step ask s5 (.dns 0) _ := Step.replaceRoot (o := 0) (by simp [s5, s4a, s4, s3, s2])
   have v' : Valid { s5 with
       revoked := ((s5.certs.filter (fun c => decide (c.org = 0 ∧ c.subject ∉ s5.revoked))).map
         (·.subject)) ++ s5.revoked,
       cutOff := ((s5.certs.filter (fun c => decide (c.org = 0 ∧ c.subject ∉ s5.revoked))).map
         (·.subject)) ++ s5.cutOff,
       held := s5.held.filter (fun k => decide (k ≠ .root 0)) } 1 9 .agent :=
-    .agentOfRoot (c := c9) (by simp [s5, s4, s3]) rfl rfl rfl rfl
-      (by simp [s5, s4, s3, s2, s1, e, c9])
+    .agentOfRoot (c := c9) (by simp [s5, s4a, s4, s3]) rfl rfl rfl rfl
+      (by simp [s5, s4a, s4, s3, s2, s1, e, c9])
   have hin : InTeam { s5 with
       revoked := ((s5.certs.filter (fun c => decide (c.org = 0 ∧ c.subject ∉ s5.revoked))).map
         (·.subject)) ++ s5.revoked,
       cutOff := ((s5.certs.filter (fun c => decide (c.org = 0 ∧ c.subject ∉ s5.revoked))).map
         (·.subject)) ++ s5.cutOff,
       held := s5.held.filter (fun k => decide (k ≠ .root 0)) } 0 (.named 7) 9 :=
-    ⟨by simp [HasTeamCert, s5, s4, m], .inr ⟨1, .agent, v'⟩⟩
-  refine ⟨s5, _, g, r5, hstep, by simp [s5, s4, s3, s2, s1, e], ?_, hin, rfl,
+    ⟨by simp [HasTeamCert, s5, s4a, s4, m], .inr ⟨1, .agent, v'⟩⟩
+  refine ⟨s5, _, g, r5, hstep, by simp [s5, s4a, s4, s3, s2, s1, e], ?_, hin, rfl,
     ⟨by simp [s5], hin⟩⟩
   intro k kind hv
   obtain ⟨c, hc, _, _, hco⟩ := hv.cert
-  simp [s5, s4, s3] at hc
+  simp [s5, s4a, s4, s3] at hc
   subst hc
   simp [c9] at hco
 
@@ -431,14 +442,14 @@ revoking itself. -/
 theorem revocation_can_leave_no_admin (ask : AskRule) :
     ∃ s s', Reachable ask s ∧ OrgKey.team 0 .admin ∈ s.held ∧ Admin s 0 1 ∧
       Step ask s (.id 1) s' ∧ ∀ k, ¬ Admin s' 0 k := by
-  let e : State := ⟨[], [], [], [], [], [], [], [], [], []⟩
+  let e : State := ⟨[], [], [], [], [], [], [], [], [], [], [], .creatorChain, 0⟩
   let c : Cert := ⟨0, 1, .agent, .root⟩
   let ma : Membership := ⟨0, .admin, 1⟩
   let s1 : State := { e with orgs := [0] }
   let s2 : State := { s1 with certs := [c] }
   let s3 : State := { s2 with members := [ma] }
   let s4 : State := { s3 with held := [.team 0 .admin] }
-  have r1 : Reachable ask s1 := .step (.start []) (Step.createOrg (o := 0) (by simp))
+  have r1 : Reachable ask s1 := .step (.start [] .creatorChain 0) (Step.createOrg (o := 0) (by simp))
   have r2 : Reachable ask s2 :=
     .step r1 (Step.registerByRoot (c := c) (who := .controller (.root 0)) (approvals := [])
       rfl (by simp [s1, c]) (by intro d hd; simp [s1, e] at hd) (.inl ⟨by simp [s1, e], rfl⟩))
@@ -504,6 +515,7 @@ theorem domain_owner_recovers_an_admin {ask : AskRule} {s : State} {o : Org} {k 
     { s1 with held := s1.held.filter (fun x => decide (x ≠ .team o .admin)),
               members := s1.members.filter
                 (fun m => decide (¬ (m.org = o ∧ m.team = .admin) ∨ m.member ∈ ([] : List Key))),
+              accepted := s1.accepted.filter (fun m => decide (¬ (m.org = o ∧ m.team = .admin))),
               grants := s1.grants.filter (fun g => decide (¬ (g.org = o ∧ g.team = .admin))) }
   let c : Cert := ⟨o, k, .person, .root⟩
   let s3 : State := { s2 with certs := c :: s2.certs }
@@ -558,13 +570,14 @@ theorem root_controller_ends_access_in_another_organisation (ask : AskRule) :
   let c9 : Cert := ⟨1, 9, .agent, .root⟩
   let m : Membership := ⟨0, .named 7, 9⟩
   let g : Grant := ⟨5, 9, 0, .named 7, true⟩
-  let s1 : State := ⟨[0], [], [], [], [], [], [], [], [], []⟩
-  let s2 : State := ⟨[1, 0], [], [], [], [], [], [], [], [], []⟩
-  let s3 : State := ⟨[1, 0], [c9], [], [], [], [], [], [], [], []⟩
-  let s4 : State := ⟨[1, 0], [c9], [], [], [m], [], [], [], [], []⟩
-  let s5 : State := ⟨[1, 0], [c9], [], [], [m], [], [], [g], [], []⟩
-  let s6 : State := ⟨[1, 0], [c9], [9], [], [m], [], [], [g], [], []⟩
-  have r1 : Reachable ask s1 := .step (.start []) (Step.createOrg (o := 0) (by simp))
+  let s1 : State := ⟨[0], [], [], [], [], [], [], [], [], [], [], .creatorChain, 0⟩
+  let s2 : State := ⟨[1, 0], [], [], [], [], [], [], [], [], [], [], .creatorChain, 0⟩
+  let s3 : State := ⟨[1, 0], [c9], [], [], [], [], [], [], [], [], [], .creatorChain, 0⟩
+  let s4 : State := ⟨[1, 0], [c9], [], [], [m], [], [], [], [], [], [], .creatorChain, 0⟩
+  let s4a : State := ⟨[1, 0], [c9], [], [], [m], [], [], [], [], [], [m], .creatorChain, 0⟩
+  let s5 : State := ⟨[1, 0], [c9], [], [], [m], [], [], [g], [], [], [m], .creatorChain, 0⟩
+  let s6 : State := ⟨[1, 0], [c9], [9], [], [m], [], [], [g], [], [], [m], .creatorChain, 0⟩
+  have r1 : Reachable ask s1 := .step (.start [] .creatorChain 0) (Step.createOrg (o := 0) (by simp))
   have r2 : Reachable ask s2 := .step r1 (Step.createOrg (o := 1) (by simp [s1]))
   have r3 : Reachable ask s3 :=
     .step r2 (Step.registerByRoot (c := c9) (who := .controller (.root 1)) (approvals := [])
@@ -574,9 +587,17 @@ theorem root_controller_ends_access_in_another_organisation (ask : AskRule) :
       (by simp [m]) (.inl ⟨by simp [s3], rfl⟩) (.inl ⟨c9, by simp [s3], rfl⟩))
   have v4 : Valid s4 1 9 .agent :=
     .agentOfRoot (c := c9) (by simp [s4]) rfl rfl rfl rfl (by simp [s4])
+  -- The service accepts 9 on its registered chain; revoking it later leaves
+  -- that acceptance in place and ends its live authority.
+  have r4a : Reachable ask s4a :=
+    .step r4 (Step.accept (m := m) (ev := .registered) (by simp [s4])
+      ⟨⟨c9, by simp [s4], rfl⟩, 1, .agent, v4⟩)
+  have v4a : Valid s4a 1 9 .agent :=
+    .agentOfRoot (c := c9) (by simp [s4a]) rfl rfl rfl rfl (by simp [s4a])
   have r5 : Reachable ask s5 :=
-    .step r4 (Step.mintGrant (g := g) ⟨by simp [HasTeamCert, s4, m, g], .inr ⟨1, .agent, v4⟩⟩
-      (by intro g' hg'; simp [s4] at hg'))
+    .step r4a (Step.mintGrant (g := g) (by simp [s4a, m, g])
+      ⟨by simp [HasTeamCert, s4a, m, g], .inr ⟨1, .agent, v4a⟩⟩
+      (by intro g' hg'; simp [s4a] at hg'))
   have v5 : Valid s5 1 9 .agent :=
     .agentOfRoot (c := c9) (by simp [s5]) rfl rfl rfl rfl (by simp [s5])
   have hin : InTeam s5 0 (.named 7) 9 := ⟨by simp [HasTeamCert, s5, m], .inr ⟨1, .agent, v5⟩⟩
@@ -600,13 +621,13 @@ theorem issuer_revocation_can_leave_no_admin (ask : AskRule) :
   let c1 : Cert := ⟨0, 1, .person, .root⟩
   let c2 : Cert := ⟨0, 2, .agent, .member 1⟩
   let ma : Membership := ⟨0, .admin, 2⟩
-  let s1 : State := ⟨[0], [], [], [], [], [], [], [], [], []⟩
-  let s2 : State := ⟨[0], [c1], [], [], [], [], [], [], [], []⟩
-  let s3 : State := ⟨[0], [c2, c1], [], [], [], [], [], [], [], []⟩
-  let s4 : State := ⟨[0], [c2, c1], [], [], [ma], [], [], [], [], []⟩
-  let s5 : State := ⟨[0], [c2, c1], [], [], [ma], [], [.team 0 .admin], [], [], []⟩
-  let s6 : State := ⟨[0], [c2, c1], [1], [], [ma], [], [.team 0 .admin], [], [], []⟩
-  have r1 : Reachable ask s1 := .step (.start []) (Step.createOrg (o := 0) (by simp))
+  let s1 : State := ⟨[0], [], [], [], [], [], [], [], [], [], [], .creatorChain, 0⟩
+  let s2 : State := ⟨[0], [c1], [], [], [], [], [], [], [], [], [], .creatorChain, 0⟩
+  let s3 : State := ⟨[0], [c2, c1], [], [], [], [], [], [], [], [], [], .creatorChain, 0⟩
+  let s4 : State := ⟨[0], [c2, c1], [], [], [ma], [], [], [], [], [], [], .creatorChain, 0⟩
+  let s5 : State := ⟨[0], [c2, c1], [], [], [ma], [], [.team 0 .admin], [], [], [], [], .creatorChain, 0⟩
+  let s6 : State := ⟨[0], [c2, c1], [1], [], [ma], [], [.team 0 .admin], [], [], [], [], .creatorChain, 0⟩
+  have r1 : Reachable ask s1 := .step (.start [] .creatorChain 0) (Step.createOrg (o := 0) (by simp))
   have r2 : Reachable ask s2 :=
     .step r1 (Step.registerByRoot (c := c1) (who := .controller (.root 0)) (approvals := [])
       rfl (by simp [s1, c1]) (by intro d hd; simp [s1] at hd) (.inl ⟨by simp [s1], rfl⟩))
@@ -658,8 +679,9 @@ theorem new_admin_certificate_needs_valid_member {ask : AskRule} {s s' : State}
   | revokeChild _ _ _ => exact absurd hnew hold
   | revokeByOrg _ _ => exact absurd hnew hold
   | invite _ _ _ => exact absurd hnew hold
-  | mintGrant _ _ => exact absurd hnew hold
+  | mintGrant _ _ _ => exact absurd hnew hold
   | revokeGrant _ => exact absurd hnew hold
+  | accept _ _ => exact absurd hnew hold
   | release _ _ => exact absurd hnew hold
   | rekeyTeam _ _ => exact absurd (List.mem_filter.mp hnew).1 hold
   | replaceRoot _ => exact absurd hnew hold
@@ -782,8 +804,9 @@ theorem root_cert_org_exists {ask : AskRule} {s : State} (hr : Reachable ask s) 
       | leave _ _ _ => exact keep
       | invite _ _ _ => exact keep
       | redeem _ _ _ => exact keep
-      | mintGrant _ _ => exact keep
+      | mintGrant _ _ _ => exact keep
       | revokeGrant _ => exact keep
+      | accept _ _ => exact keep
       | sendOwn _ => exact keep
       | sendGrant _ _ => exact keep
 
@@ -820,14 +843,15 @@ theorem grant_revives_with_readmission (ask : AskRule) :
     ∃ (s s' : State) (g : Grant), Reachable ask s ∧ g ∈ s.grants ∧ g.subject ∈ s.revoked ∧
       ¬ GrantLive s g ∧ Step ask s (.controller (.root 0)) s' ∧ s'.grants = s.grants ∧
       GrantLive s' g ∧ g.maySend = true := by
-  let e : State := ⟨[], [], [], [], [], [], [], [], [], []⟩
+  let e : State := ⟨[], [], [], [], [], [], [], [], [], [], [], .creatorChain, 0⟩
   let c : Cert := ⟨0, 1, .agent, .root⟩
   let m : Membership := ⟨0, .named 7, 1⟩
   let g : Grant := ⟨5, 1, 0, .named 7, true⟩
   let s1 : State := { e with orgs := [0] }
   let s2 : State := { s1 with certs := [c] }
   let s3 : State := { s2 with members := [m] }
-  let s4 : State := { s3 with grants := [g] }
+  let s3a : State := { s3 with accepted := [m] }
+  let s4 : State := { s3a with grants := [g] }
   let s5 : State := { s4 with
       revoked := ((s4.certs.filter (fun c => decide (c.org = 0 ∧ c.subject ∉ s4.revoked))).map
         (·.subject)) ++ s4.revoked,
@@ -836,7 +860,7 @@ theorem grant_revives_with_readmission (ask : AskRule) :
       held := s4.held.filter (fun k => decide (k ≠ .root 0)) }
   let s6 : State := { s5 with revoked := s5.revoked.filter (fun k => decide (k ≠ c.subject)),
                               cutOff := s5.cutOff.filter (fun k => decide (k ≠ c.subject)) }
-  have r1 : Reachable ask s1 := .step (.start []) (Step.createOrg (o := 0) (by simp))
+  have r1 : Reachable ask s1 := .step (.start [] .creatorChain 0) (Step.createOrg (o := 0) (by simp))
   have r2 : Reachable ask s2 :=
     .step r1 (Step.registerByRoot (c := c) (who := .controller (.root 0)) (approvals := [])
       rfl (by simp [s1, c]) (by intro d hd; simp [s1, e] at hd) (.inl ⟨by simp [s1, e], rfl⟩))
@@ -847,19 +871,25 @@ theorem grant_revives_with_readmission (ask : AskRule) :
       (by simp [m]) (.inl ⟨by simp [s2, s1, e], rfl⟩) (.inl ⟨c, by simp [s2], rfl⟩))
   have v3 : Valid s3 0 1 .agent :=
     .agentOfRoot (c := c) (by simp [s3, s2]) rfl rfl rfl rfl (by simp [s3, s2, s1, e])
+  have r3a : Reachable ask s3a :=
+    .step r3 (Step.accept (m := m) (ev := .registered) (by simp [s3])
+      ⟨⟨c, by simp [s3, s2], rfl⟩, 0, .agent, v3⟩)
+  have v3a : Valid s3a 0 1 .agent :=
+    .agentOfRoot (c := c) (by simp [s3a, s3, s2]) rfl rfl rfl rfl (by simp [s3a, s3, s2, s1, e])
   have r4 : Reachable ask s4 :=
-    .step r3 (Step.mintGrant (g := g) ⟨by simp [HasTeamCert, s3, m, g], .inr ⟨0, .agent, v3⟩⟩
-      (by intro g' hg'; simp [s3, s2, s1, e] at hg'))
-  have r5 : Reachable ask s5 := .step r4 (Step.replaceRoot (o := 0) (by simp [s4, s3, s2, s1]))
-  have hrev : g.subject ∈ s5.revoked := by simp [s5, s4, s3, s2, s1, e, c, g]
+    .step r3a (Step.mintGrant (g := g) (by simp [s3a, m, g])
+      ⟨by simp [HasTeamCert, s3a, s3, m, g], .inr ⟨0, .agent, v3a⟩⟩
+      (by intro g' hg'; simp [s3a, s3, s2, s1, e] at hg'))
+  have r5 : Reachable ask s5 := .step r4 (Step.replaceRoot (o := 0) (by simp [s4, s3a, s3, s2, s1]))
+  have hrev : g.subject ∈ s5.revoked := by simp [s5, s4, s3a, s3, s2, s1, e, c, g]
   have hstep : Step ask s5 (.controller (.root 0)) s6 :=
-    Step.readmitByRoot (c := c) (approvals := []) (by simp [s5, s4, s3, s2])
-      rfl (by simp [s5, s4, s3, s2, s1, e, c]) (.inl ⟨by simp [s5, c], rfl⟩)
+    Step.readmitByRoot (c := c) (approvals := []) (by simp [s5, s4, s3a, s3, s2])
+      rfl (by simp [s5, s4, s3a, s3, s2, s1, e, c]) (.inl ⟨by simp [s5, c], rfl⟩)
   have v6 : Valid s6 0 1 .agent :=
-    .agentOfRoot (c := c) (by simp [s6, s5, s4, s3, s2]) rfl rfl rfl rfl
-      (by simp [s6, s5, s4, s3, s2, s1, e, c])
+    .agentOfRoot (c := c) (by simp [s6, s5, s4, s3a, s3, s2]) rfl rfl rfl rfl
+      (by simp [s6, s5, s4, s3a, s3, s2, s1, e, c])
   refine ⟨s5, s6, g, r5, by simp [s5, s4], hrev, ?_, hstep, rfl,
-    ⟨by simp [s6, s5, s4], by simp [HasTeamCert, s6, s5, s4, s3, m, g], .inr ⟨0, .agent, v6⟩⟩, rfl⟩
+    ⟨by simp [s6, s5, s4], by simp [HasTeamCert, s6, s5, s4, s3a, s3, m, g], .inr ⟨0, .agent, v6⟩⟩, rfl⟩
   exact grant_ends_with_subject r5.revokedAreRegistered (.inl hrev)
 
 /-- The planned root replacement (aweb-adzf.9): the record `replaceRoot` gives,

@@ -34,11 +34,13 @@ inductive CoreStep (ask : AskRule) : State → Party → State → Prop where
       (.team m.org m.team ∈ s.held → KeepsAnAdmin s m) →
       CoreStep ask s who
         { s with members := s.members.filter (fun x => decide (x ≠ m)),
+                 accepted := s.accepted.filter (fun x => decide (x ≠ m)),
                  grants := s.grants.filter (fun g => decide (¬ (g.org = m.org ∧ g.team = m.team ∧ g.subject = m.member))) }
 
 /-- The records the core can reach. -/
 inductive CoreReachable (ask : AskRule) : State → Prop where
-  | start (policy : List Rule) : CoreReachable ask ⟨[], [], [], [], [], policy, [], [], [], []⟩
+  | start (policy : List Rule) (admission : Admission) (localNs : Org) :
+      CoreReachable ask ⟨[], [], [], [], [], policy, [], [], [], [], [], admission, localNs⟩
   | step {s s' : State} {who : Party} :
       CoreReachable ask s → CoreStep ask s who s' → CoreReachable ask s'
 
@@ -57,7 +59,7 @@ theorem CoreStep.toStep {ask : AskRule} {s s' : State} {who : Party}
 theorem CoreReachable.toReachable {ask : AskRule} {s : State}
     (h : CoreReachable ask s) : Reachable ask s := by
   induction h with
-  | start p => exact .start p
+  | start p a l => exact .start p a l
   | step _ hstep ih => exact .step ih hstep.toStep
 
 /-- In every record the core reaches, every identity certificate is issued by

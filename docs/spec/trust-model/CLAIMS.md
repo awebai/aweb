@@ -255,6 +255,12 @@ Each item pairs a sentence about the model with one about the real system.
 | every definition, field and `Step` constructor doc | A near-literal reading of its body: for a constructor, its asker, premises and effect | definition, act | Each body |
 | `builtRule` | "As built" | source | The source readings: the self-hosted key holder |
 | `adminRule` | "Planned" | source | The design documents among the source readings |
+| `Admission`, `State.admission` | The hosted (library-mode) service always requires the chain; a standalone service defaults to the implicit-local lane and can be built to require it | source | `server/src/aweb/api.py`, the member-admission construction (library mode refuses implicit-local), and `server/src/aweb/member_admission.py` |
+| `Evidence`, `MemberChain` | No evidence admits only under implicit-local in the reserved namespace; a registered identity valid in some organisation as a person or an agent; one carried agent leaf for the exact unregistered key, not added to the registry; either may be of another organisation | definition, source | Their bodies; `server/src/aweb/member_admission.py`, which checks identity_valid and the kind (agent or person) and not the chain's domain; docs/id-certificates.md on carried local chains and the agent-only local leaf |
+| `MemberChain` | A real carried chain can hold local intermediates; the model carries one leaf | definition | `Evidence.carried` holds one certificate |
+| `State.accepted`, `Step.accept`, `Step.remove`, `Step.leave`, `Step.rekeyTeam` | The service's accepted-credential projection: added by `accept` only, retired with the certificate by remove, leave and a re-key that drops the member; a registry revocation leaves it | definition | Their bodies; `revokeSelf`, `revokeChild` and `revokeByOrg` do not change `accepted` |
+| `Step.mintGrant` | Minting needs the acceptance as well as `InTeam` | definition, source | Its premises; the server mints only for a member row it accepted |
+| `Reachable.start` | A trace starts with a policy, an admission policy and a reserved namespace | definition | Its arguments |
 
 ## TrustWeb/Properties.lean
 
@@ -420,6 +426,19 @@ Each item pairs a sentence about the model with one about the real system.
 | README | The cases are not proved to cover every premise; the code passing them shows agreement on these cases only | definition | No theorem is about coverage |
 | README | Running them against the code is the runner's | source | The runner in the aweb server's tests |
 | `Emit.keyName`, `Emit.orgName` and the other renderers | The runner's names and forms | source | The runner's seed cases |
+| README | The file is format 3, `docs/vectors/trust-web-cases-model-v3.json`; the format 2 file is kept unchanged with the commit it names and is no longer regenerated | process | `Emit.document`; the lakefile's modelCases input and `CasesCheck.lean` name the format 3 file |
+| README | Each case states its service's policy and the file names the reserved namespace, which the runner serves as the literal namespace local; a neighbour on the other policy is a change of setup | definition, source | `Emit.Case`, `Emit.localOrg`, `Emit.admissionName`, `Emit.changes`; the runner's construction of a standalone service for the implicit-local cases |
+| README | The accept cases and the mint-after-acceptance cases | definition | `Emit.cases`, `Emit.withAccepted`, `Emit.withBot1Accepted`, `Emit.withForeignAgent`, `Emit.localTeam`, `Emit.carolLeaf` |
+
+## TrustWeb/Acceptance.lean and the README's acceptance section
+
+| Where | Sentence | Kind | What makes it true |
+|---|---|---|---|
+| README, module doc | The registry's certificate and the service's acceptance are separate facts and acts | definition | `HasTeamCert` reads `State.members`; `Step.accept` writes only `State.accepted` |
+| README, rows 94–100 | The acceptance rules | result | The theorems named in each row |
+| README, row 100 | The construction | construction | The proof |
+| README | Rows 95 and 97 speak about the evidence at the accepting act only; nothing says a historical acceptance of a local key implies a chain valid now, or that its issuer's revocation ends its `CanAct` | definition | Their statements are about one `Step`; `CanAct` holds for an unregistered key |
+| README | The cases' verdicts follow from rows 92 and 93 for the new act too | result | `Step.accepted` and `Act.Accepted.step` cover `accept` and the new `mintGrant` check |
 
 ## TrustWeb/DocNames.lean
 

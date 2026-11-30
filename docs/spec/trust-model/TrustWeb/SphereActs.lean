@@ -92,6 +92,8 @@ inductive StepVia (ask : AskRule) : State → Party → List Key → List Secret
         { s with held := s.held.filter (fun k => decide (k ≠ .team o t)),
                  members := s.members.filter
                    (fun m => decide (¬ (m.org = o ∧ m.team = t) ∨ m.member ∈ keep)),
+                 accepted := s.accepted.filter
+                   (fun m => decide (¬ (m.org = o ∧ m.team = t))),
                  grants := s.grants.filter (fun g => decide (¬ (g.org = o ∧ g.team = t))) }
   | entrust {s : State} {key : OrgKey} :
       key ∉ s.held →
@@ -131,11 +133,13 @@ inductive StepVia (ask : AskRule) : State → Party → List Key → List Secret
       (.team m.org m.team ∈ s.held → KeepsAnAdmin s m) →
       StepVia ask s who approvals []
         { s with members := s.members.filter (fun x => decide (x ≠ m)),
+                 accepted := s.accepted.filter (fun x => decide (x ≠ m)),
                  grants := s.grants.filter (fun g => decide (¬ (g.org = m.org ∧ g.team = m.team ∧ g.subject = m.member))) }
   | leave {s : State} {m : Membership} :
       m ∈ s.members → .team m.org m.team ∈ s.held → KeepsAnAdmin s m →
       StepVia ask s (.id m.member) [] []
         { s with members := s.members.filter (fun x => decide (x ≠ m)),
+                 accepted := s.accepted.filter (fun x => decide (x ≠ m)),
                  grants := s.grants.filter (fun g => decide (¬ (g.org = m.org ∧ g.team = m.team ∧ g.subject = m.member))) }
   | invite {s : State} {i : Invite} {who : Party} {approvals : List Key} :
       i.team ≠ .admin → Authorised ask s (.team i.org i.team) .admit who approvals →
@@ -146,7 +150,11 @@ inductive StepVia (ask : AskRule) : State → Party → List Key → List Secret
       StepVia ask s (.bearer i.token) [] []
         { s with members := ⟨i.org, i.team, k⟩ :: s.members,
                  invites := s.invites.filter (fun x => decide (x ≠ i)) }
+  | accept {s : State} {m : Membership} {ev : Evidence} :
+      m ∈ s.members → MemberChain s m ev →
+      StepVia ask s (.id m.member) [] [] { s with accepted := m :: s.accepted }
   | mintGrant {s : State} {g : Grant} :
+      ⟨g.org, g.team, g.subject⟩ ∈ s.accepted →
       InTeam s g.org g.team g.subject → (∀ g', g' ∈ s.grants → g'.session ≠ g.session) →
       StepVia ask s (.id g.subject) [] [.session g.session] { s with grants := g :: s.grants }
   | revokeGrant {s : State} {g : Grant} :
@@ -181,7 +189,8 @@ theorem StepVia.toStep {ask : AskRule} {s s' : State} {who : Party} {approvals :
   | leave h0 h1 h2 => exact .leave h0 h1 h2
   | invite h0 h1 h2 => exact .invite h0 h1 h2
   | redeem h0 h1 h2 => exact .redeem h0 h1 h2
-  | mintGrant h0 h1 => exact .mintGrant h0 h1
+  | accept h0 h1 => exact .accept h0 h1
+  | mintGrant h0 h1 h2 => exact .mintGrant h0 h1 h2
   | revokeGrant h0 => exact .revokeGrant h0
   | sendOwn h0 => exact .sendOwn h0
   | sendGrant h0 h1 => exact .sendGrant h0 h1
@@ -209,7 +218,8 @@ theorem Step.toVia {ask : AskRule} {s s' : State} {who : Party}
   | leave h0 h1 h2 => exact ⟨_, _, .leave h0 h1 h2⟩
   | invite h0 h1 h2 => exact ⟨_, _, .invite h0 h1 h2⟩
   | redeem h0 h1 h2 => exact ⟨_, _, .redeem h0 h1 h2⟩
-  | mintGrant h0 h1 => exact ⟨_, _, .mintGrant h0 h1⟩
+  | accept h0 h1 => exact ⟨_, _, .accept h0 h1⟩
+  | mintGrant h0 h1 h2 => exact ⟨_, _, .mintGrant h0 h1 h2⟩
   | revokeGrant h0 => exact ⟨_, _, .revokeGrant h0⟩
   | sendOwn h0 => exact ⟨_, _, .sendOwn h0⟩
   | sendGrant h0 h1 => exact ⟨_, _, .sendGrant h0 h1⟩
