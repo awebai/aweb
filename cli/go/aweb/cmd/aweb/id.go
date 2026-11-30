@@ -12,5 +12,7 @@ func newIDCommand() *cobra.Command {
 	id.AddCommand(newIDCreateCmd())
 	id.AddCommand(newIDEncryptionKeyCommand())
 	id.AddCommand(newIDGrantCommand())
+	id.AddCommand(newIDChildCommand())
+	id.AddCommand(newIDParentCommand())
 	return id
 }
