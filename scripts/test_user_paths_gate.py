@@ -82,6 +82,17 @@ class UserPathsAdmission(unittest.TestCase):
 
     def test_the_lane_passes_only_a_started_cleaned_timely_complete_run(self):
         model = result_model
+        self.assertEqual(
+            model.REQUIRED_CASES,
+            [
+                *model.HARNESS_CASES,
+                "aweb/workspace/connect-and-status",
+                "aweb/init/unsupported-zero-effects",
+                "aweb/encryption-key/setup",
+                "aweb/encryption-key/rotate",
+                "aweb/encryption-key/show",
+            ],
+        )
         build = dict(case="aweb/version/head-build", status="PASSED")
         paths = [
             dict(case=name, status="PASSED")

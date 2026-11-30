@@ -8,5 +8,7 @@ func newIDCommand() *cobra.Command {
 	id := &cobra.Command{Use: "id", Short: "Identity operations on the standing home"}
 	id.AddCommand(newPinStoreCommand())
 	id.AddCommand(newIDTeamCommand())
+	id.AddCommand(newIDEncryptionKeyCommand())
+	id.AddCommand(newIDGrantCommand())
 	return id
 }

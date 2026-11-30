@@ -2,6 +2,7 @@ package standinghome
 
 import (
 	"crypto/ed25519"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -465,6 +466,44 @@ func TestLoadSignedServiceRefusesAnotherMembersCertificate(t *testing.T) {
 	}
 	if _, err := LoadSignedService(home, ""); err == nil || !strings.Contains(err.Error(), "another key") {
 		t.Fatalf("LoadSignedService: %v, want the member key to refuse it", err)
+	}
+}
+
+// After a key rotation, the signing key and identity record name the new key
+// while the certificate still names the old one: the reading refuses it as
+// aw's TeamCertificateKeyMismatchError, with the complete reading, so a
+// continuation can act on what was read under the lock.
+func TestLoadSignedServiceReportsARotatedKeyWithTheReading(t *testing.T) {
+	home, _ := signedHome(t, pilotTeam)
+	_, next, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := awid.SaveSigningKey(filepath.Join(home.Root, "signing.key"), next); err != nil {
+		t.Fatal(err)
+	}
+	identityPath := filepath.Join(home.Root, "identity.yaml")
+	identity, err := awconfig.LoadWorktreeIdentityFrom(identityPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextDID := awid.ComputeDIDKey(next.Public().(ed25519.PublicKey))
+	identity.DID = nextDID
+	if err := awconfig.SaveWorktreeIdentityTo(identityPath, identity); err != nil {
+		t.Fatal(err)
+	}
+
+	read, err := LoadSignedService(home, "")
+	var mismatch *awid.TeamCertificateKeyMismatchError
+	if !errors.As(err, &mismatch) || mismatch.SigningDIDKey != nextDID || mismatch.MemberDIDKey == nextDID {
+		t.Fatalf("LoadSignedService: %v, want aw's key mismatch for the rotated key", err)
+	}
+	if !strings.Contains(err.Error(), "another key") {
+		t.Fatalf("the refusal no longer says what it refuses: %v", err)
+	}
+	if read.Service.Base == "" || read.Identity == nil || read.Identity.DID != nextDID || read.Certificate == nil ||
+		read.Certificate.MemberDIDKey != mismatch.MemberDIDKey || !read.SigningKey.Equal(next) {
+		t.Fatalf("the reading returned with the mismatch is incomplete: %+v", read)
 	}
 }
 
