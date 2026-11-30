@@ -685,6 +685,26 @@ cancelled backlog, uninstall, and the order for switching targets. A model of
 the scheme in the naapp-lib tests replays every case, and the core binding
 registry consumes the same cases.
 
+## Frozen aw fixtures
+
+The frozen `aw` (`cli/go/cmd/aw`, origin/main's) still signs these documents
+for the frozen service. This server serves neither route; the vectors stay for
+aw's own tests. Changing them needs a new version.
+
+### `agent-status-v1.json`
+
+The signed agent status document `aw status publish` sends
+(`PUT /v1/agents/{alias}/status` on the frozen service): canonical bytes, the
+base64url `signed_payload` and the Ed25519 signature for a fixed test key, with
+positive and negative cases. Read by `cli/go/cmd/aw/agent_status_test.go`.
+
+### `agent-activity-v1.json`
+
+The signed agent activity event `aw activity hook` publishes
+(`POST /v1/agents/me/activity` on the frozen service): canonical bytes, the
+base64url `signed_payload` and the Ed25519 signature for fixed test keys, with
+positive and negative cases. Read by `cli/go/cmd/aw/activity_hook_test.go`.
+
 ## Shared naapp library fixtures
 
 ### `egress-address-v1.json`
