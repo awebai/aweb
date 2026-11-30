@@ -1020,12 +1020,8 @@ async def resolve_team_identity_with_grant_scope(
     grant_scope: str | None,
     membership_refusal_detail: str | None = None,
     ordinary_member: bool = True,
-    own_deleted_workspace_id: str | None = None,
 ) -> TeamIdentity:
     """Resolve native certificate/grant authority under a declared grant scope.
-
-    ``own_deleted_workspace_id`` is passed only by DELETE /v1/workspaces/{id}
-    (get_workspace_delete_identity): see _own_deleted_workspace_identity.
 
     ``ordinary_member=False`` keeps an authority-creating act on its live
     path: it carries no standing statement even at the standing cutover
@@ -1070,12 +1066,6 @@ async def resolve_team_identity_with_grant_scope(
     try:
         return await resolve_team_identity(aweb_db, cert_info, request=request)
     except CurrentMembershipRequired as e:
-        if own_deleted_workspace_id is not None:
-            retry = await _own_deleted_workspace_identity(
-                aweb_db, cert_info, request, own_deleted_workspace_id
-            )
-            if retry is not None:
-                return retry
         logger.warning("Native membership refusal: %s", e)
         if membership_refusal_detail is not None:
             raise CurrentMembershipRefusal(membership_refusal_detail) from e
@@ -1094,19 +1084,21 @@ OWN_DELETED_WORKSPACE_RETRY = "own_deleted_workspace_retry"
 
 
 async def _own_deleted_workspace_identity(
-    db: AsyncDatabaseManager, cert_info: dict, request: Request, workspace_id: str
+    request: Request, db, workspace_id: str
 ) -> TeamIdentity | None:
     """The identity a member's own committed delete is retried with.
 
     A member's DELETE of its own workspace commits, deleting the workspace and
     the member row, and its response can be lost. The route's deleted-workspace
-    branch returns that committed result again, but the member check in front
-    of it refuses the deleted member. This admits exactly that retry: a DELETE
-    whose certificate the verifier has already checked (signature, team key,
-    registry revocation, as for every request), naming a soft-deleted workspace
-    of the certificate's team that was bound to a deleted member with this
-    certificate's did:key and certificate ID. Nothing else is admitted, and the
-    identity is marked so the route serves it only from its deleted branch.
+    branch returns that committed result again, but ordinary admission (the
+    member check, or at the standing cutover the live-connect row) refuses the
+    deleted member. This admits exactly that retry: a DELETE whose certificate
+    is verified live here (signature, team key, registry revocation; the
+    verifier every authority-creating request uses), naming a soft-deleted
+    workspace of the certificate's team that was bound to a deleted member with
+    this certificate's did:key and certificate ID. Nothing else is admitted,
+    and the identity is marked so the route serves it only from its deleted
+    branch.
     """
     if request.method != "DELETE":
         return None
@@ -1114,12 +1106,13 @@ async def _own_deleted_workspace_identity(
         workspace = UUID(workspace_id)
     except ValueError:
         return None
+    cert_info = await verify_request_certificate(request, db, ordinary_member=False)
     team_id, did_key, certificate_id, verified_team_did_key = _snapshot_credential(
         cert_info
     )
     if not certificate_id:
         return None
-    row = await db.fetch_one(
+    row = await _aweb_db(db).fetch_one(
         """
         SELECT a.agent_id, a.alias, a.did_aw, a.address, a.identity_scope
         FROM {{tables.workspaces}} w
@@ -1160,12 +1153,22 @@ async def get_workspace_delete_identity(
 ) -> TeamIdentity:
     """FastAPI dependency for DELETE /v1/workspaces/{workspace_id} only.
 
-    It is get_team_identity, except that a member whose own committed delete
-    lost its response is admitted to retry it (_own_deleted_workspace_identity).
+    Admission is get_team_identity's, unchanged, standing path included. Only
+    when it refuses with 403 is a member's own committed delete considered for
+    retry (_own_deleted_workspace_identity); if that does not hold, the
+    original refusal stands. Grants are never considered.
     """
-    return await resolve_team_identity_with_grant_scope(
-        request, db, grant_scope=None, own_deleted_workspace_id=workspace_id
-    )
+    try:
+        return await get_team_identity(request, db)
+    except HTTPException as refused:
+        if refused.status_code != 403 or (
+            request.headers.get("Authorization") or ""
+        ).lstrip().startswith("AWEB-Grant "):
+            raise
+        retry = await _own_deleted_workspace_identity(request, db, workspace_id)
+        if retry is None:
+            raise
+        return retry
 
 
 async def get_team_identity(request: Request, db=Depends(get_db)) -> TeamIdentity:

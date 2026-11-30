@@ -2,7 +2,7 @@
 
 import os
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from urllib.parse import quote, urlsplit, urlunsplit
 from uuid import uuid4
 
@@ -275,3 +275,67 @@ async def test_own_delete_retry_admits_nothing_else(privacy_app):
     )
     assert response.status_code == 401, response.text
     assert response.json()["detail"]["code"] == "certificate_revoked"
+
+
+@pytest.mark.asyncio
+async def test_own_delete_retry_is_admitted_at_the_standing_cutover(
+    privacy_app, monkeypatch
+):
+    """At the standing cutover ordinary admission needs a live-connect row,
+    which a deleted member no longer has. Its own committed delete is still
+    retried, verified live; a live member's ordinary DELETE without standing
+    and another deleted member's retry are still refused."""
+    from aweb.standing_admission import StandingFeeds
+
+    env = privacy_app
+    retiree = await _connect_registered_member(env, alias="retiree")
+    neighbor = await _connect_registered_member(env, alias="neighbor")
+    live = await _connect_registered_member(env, alias="still-live")
+    committed = {}
+    for member in (retiree, neighbor):
+        response = await _send_member_request(
+            env,
+            alias=member.alias,
+            method="DELETE",
+            path=f"/v1/workspaces/{member.workspace}",
+        )
+        assert response.status_code == 200, response.text
+        committed[member.alias] = response.json()
+
+    monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
+    env.app.state.standing_feeds = StandingFeeds(clock=lambda: datetime.now(UTC))
+
+    retried = await _send_member_request(
+        env,
+        alias="retiree",
+        method="DELETE",
+        path=f"/v1/workspaces/{retiree.workspace}",
+    )
+    assert retried.status_code == 200, retried.text
+    assert retried.json() == committed["retiree"]
+
+    # A live member's own DELETE, with no standing statement: ordinary
+    # admission refuses it as before, and it never takes the retry's live path.
+    refused = await _send_member_request(
+        env,
+        alias="still-live",
+        method="DELETE",
+        path=f"/v1/workspaces/{live.workspace}",
+    )
+    assert refused.status_code == 401, refused.text
+    assert refused.json()["detail"]["code"] == "standing_required"
+    assert (
+        await env.db.fetch_value(
+            "SELECT deleted_at FROM {{tables.workspaces}} WHERE workspace_id=$1",
+            live.workspace,
+        )
+        is None
+    )
+    # Another deleted member's certificate, on this member's deleted workspace.
+    refused = await _send_member_request(
+        env,
+        alias="neighbor",
+        method="DELETE",
+        path=f"/v1/workspaces/{retiree.workspace}",
+    )
+    assert refused.status_code == 403, refused.text
