@@ -278,3 +278,62 @@ func TestIDGrantMintRefusesAnUnverifiedBinding(t *testing.T) {
 		t.Fatalf("grants after refused mints: exit %d %s", run.exit, run.stdout)
 	}
 }
+
+// The seat's local write phase holds the marker's exclusive lock and
+// rechecks the output under it: a busy lock refuses and writes nothing, and
+// an output another writer occupied during the mint request refuses and
+// keeps that writer's files.
+func TestGrantSeatWriterRefusesABusyOrOccupiedOutput(t *testing.T) {
+	state := &awconfig.GrantHome{Version: awconfig.GrantHomeSchemaVersion, GrantID: testGrantID, TeamID: "crew:example.test",
+		AwebURL: "https://service.example.test", ExpiresAt: "never"}
+	key := newKey(t)
+
+	t.Run("fresh", func(t *testing.T) {
+		out := seatPath(t)
+		if err := writeGrantSeat(out, key, state); err != nil {
+			t.Fatalf("write a fresh seat: %v", err)
+		}
+		resolvedSeat(t, out)
+	})
+
+	t.Run("busy", func(t *testing.T) {
+		out := seatPath(t)
+		if err := standinghome.WriteMarker(out); err != nil {
+			t.Fatal(err)
+		}
+		lock, err := awconfig.TryLockExistingExclusive(filepath.Join(out, standinghome.MarkerFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Close()
+		if err := writeGrantSeat(out, key, state); err == nil {
+			t.Fatal("wrote a seat whose home lock another writer holds")
+		}
+		if entries, _ := os.ReadDir(out); len(entries) != 1 {
+			t.Fatalf("a refused write left %v", entries)
+		}
+	})
+
+	t.Run("occupied", func(t *testing.T) {
+		out := seatPath(t)
+		if err := standinghome.WriteMarker(out); err != nil {
+			t.Fatal(err)
+		}
+		foreign := filepath.Join(out, "identity.yaml")
+		if err := os.WriteFile(foreign, []byte("did: did:key:z6Mkother\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := writeGrantSeat(out, key, state)
+		if err == nil || !strings.Contains(err.Error(), "identity.yaml") {
+			t.Fatalf("write into an occupied output: %v", err)
+		}
+		if data, readErr := os.ReadFile(foreign); readErr != nil || string(data) != "did: did:key:z6Mkother\n" {
+			t.Fatalf("the other writer's file: %q %v", data, readErr)
+		}
+		for _, name := range []string{standinghome.GrantFile, standinghome.GrantSigningKeyFile} {
+			if _, statErr := os.Stat(filepath.Join(out, name)); !os.IsNotExist(statErr) {
+				t.Fatalf("a refused write left %s: %v", name, statErr)
+			}
+		}
+	})
+}

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -655,11 +656,29 @@ func custodySocketPathLimit() int {
 	}
 }
 
-// writeGrantSeat writes the seat in order: the marker, the session key, then
-// grant.yaml.
+// writeGrantSeat writes the seat in its local write phase, after the mint
+// request: it creates the marker, takes the marker's exclusive lock (a busy
+// lock refuses), and under it rechecks that the output still holds nothing
+// but the marker before writing the session key, then grant.yaml
+// (docs/design/aweb-cli.md section 3.1, one writer at a time). A refused
+// output keeps whatever another writer put there.
 func writeGrantSeat(out string, sessionKey ed25519.PrivateKey, state *awconfig.GrantHome) error {
 	if err := standinghome.WriteMarker(out); err != nil {
 		return err
+	}
+	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(out, standinghome.MarkerFile))
+	if err != nil {
+		return fmt.Errorf("lock %s: %w", filepath.ToSlash(out), err)
+	}
+	defer lock.Close()
+	entries, err := os.ReadDir(out)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() != standinghome.MarkerFile {
+			return fmt.Errorf("%s now holds %s; grant seats must be created fresh", filepath.ToSlash(out), entry.Name())
+		}
 	}
 	if err := awid.SaveSigningKeyExclusive(filepath.Join(out, standinghome.GrantSigningKeyFile), sessionKey); err != nil {
 		return err
