@@ -84,32 +84,44 @@ class UserPathsAdmission(unittest.TestCase):
         model = result_model
         build = dict(case="aweb/version/head-build", status="PASSED")
         connect = dict(case="aweb/workspace/connect-and-status", status="PASSED")
-        self.assertEqual(
-            model.REQUIRED_CASES,
-            ["aweb/version/head-build", "aweb/workspace/connect-and-status"],
+        paths = [
+            "aweb/workspace/connect-and-status",
+            "aweb/mail/show-conversation",
+            "aweb/mail/threads",
+            "aweb/mail/unread-count",
+        ]
+        self.assertEqual(model.REQUIRED_CASES, ["aweb/version/head-build", *paths])
+        reads = [dict(case=path, status="PASSED") for path in paths[1:]]
+        passed = model.qualification(
+            [build, connect, *reads], 100, [], stack_started=True
         )
-        passed = model.qualification([build, connect], 100, [], stack_started=True)
         self.assertEqual(passed["status"], "PASSED")
-        # The head-build check is the lane's own; only the user path is coverage.
-        self.assertEqual(
-            passed["covered_user_paths"], ["aweb/workspace/connect-and-status"]
-        )
+        # The head-build check is the lane's own; only the user paths are coverage.
+        self.assertEqual(passed["covered_user_paths"], paths)
         self.assertTrue(
             passed["coverage_summary"].startswith(
-                "covers 1 one-organisation user paths"
+                f"covers {len(paths)} one-organisation user paths"
             )
         )
         self.assertEqual(passed["pending_through_aweb"], model.PENDING_THROUGH_AWEB)
         for failing in (
-            model.qualification([build, connect], 100, [], stack_started=False),
-            model.qualification([build], 100, [], stack_started=True),
+            model.qualification([build, connect, *reads], 100, [], stack_started=False),
+            model.qualification([build, connect], 100, [], stack_started=True),
             model.qualification(
-                [build, dict(connect, status="FAILED")], 100, [], stack_started=True
+                [build, dict(connect, status="FAILED"), *reads],
+                100,
+                [],
+                stack_started=True,
             ),
-            model.qualification([build, connect, connect], 100, [], stack_started=True),
-            model.qualification([build, connect], 600, [], stack_started=True),
             model.qualification(
-                [build, connect], 100, ["owned resource remains"], stack_started=True
+                [build, connect, connect, *reads], 100, [], stack_started=True
+            ),
+            model.qualification([build, connect, *reads], 600, [], stack_started=True),
+            model.qualification(
+                [build, connect, *reads],
+                100,
+                ["owned resource remains"],
+                stack_started=True,
             ),
         ):
             self.assertEqual(failing["status"], "FAILED")

@@ -45,6 +45,15 @@ type seat struct {
 	DID      string `json:"did"`
 	Service  string `json:"service"`
 	Registry string `json:"registry"`
+	// Teammates are further members admitted to the same team, each with
+	// its own standing home, for cases between members of one team.
+	Teammates []teammate `json:"teammates,omitempty"`
+}
+
+type teammate struct {
+	Home  string `json:"home"`
+	Alias string `json:"alias"`
+	DID   string `json:"did"`
 }
 
 func main() {
@@ -53,10 +62,17 @@ func main() {
 	registry := flag.String("registry", "", "The stack's AWID origin")
 	service := flag.String("service", "", "The stack's aweb server origin")
 	alias := flag.String("alias", "seat", "The member's alias")
+	teammates := flag.String("teammates", "", "Comma-separated aliases of further members of the same team, each given a home at <home>-<alias>")
 	flag.Parse()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	result, err := prepare(ctx, *home, *zone, *registry, *service, *alias)
+	var others []string
+	for _, other := range strings.Split(*teammates, ",") {
+		if other = strings.TrimSpace(other); other != "" {
+			others = append(others, other)
+		}
+	}
+	result, err := prepare(ctx, *home, *zone, *registry, *service, *alias, others)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "user-paths-seat:", err)
 		os.Exit(1)
@@ -66,7 +82,7 @@ func main() {
 	}
 }
 
-func prepare(ctx context.Context, home, zone, registryURL, serviceURL, alias string) (seat, error) {
+func prepare(ctx context.Context, home, zone, registryURL, serviceURL, alias string, teammates []string) (seat, error) {
 	if home == "" || zone == "" || registryURL == "" || serviceURL == "" {
 		return seat{}, fmt.Errorf("--home, --zone, --registry and --service are required")
 	}
@@ -118,7 +134,28 @@ func prepare(ctx context.Context, home, zone, registryURL, serviceURL, alias str
 	if err := writeHome(home, teamID, alias, registryURL, memberKey, cert); err != nil {
 		return seat{}, err
 	}
-	return seat{Home: home, Domain: domain, TeamID: teamID, Alias: alias, DID: didOf(memberKey), Service: serviceURL, Registry: registryURL}, nil
+	result := seat{Home: home, Domain: domain, TeamID: teamID, Alias: alias, DID: didOf(memberKey), Service: serviceURL, Registry: registryURL}
+	for _, other := range teammates {
+		_, key, err := awid.GenerateKeypair()
+		if err != nil {
+			return seat{}, err
+		}
+		cert, err := awid.SignTeamCertificate(teamKey, awid.TeamCertificateFields{
+			Team: teamID, MemberDIDKey: didOf(key), Alias: other, IdentityScope: awid.IdentityModeLocal,
+		})
+		if err != nil {
+			return seat{}, err
+		}
+		if err := client.RegisterCertificate(ctx, registryURL, domain, team, cert, teamKey); err != nil {
+			return seat{}, fmt.Errorf("register %s's certificate: %w", other, err)
+		}
+		otherHome := home + "-" + other
+		if err := writeHome(otherHome, teamID, other, registryURL, key, cert); err != nil {
+			return seat{}, err
+		}
+		result.Teammates = append(result.Teammates, teammate{Home: otherHome, Alias: other, DID: didOf(key)})
+	}
+	return result, nil
 }
 
 func keys() (ed25519.PrivateKey, ed25519.PrivateKey, ed25519.PrivateKey, error) {
