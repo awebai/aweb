@@ -11,6 +11,7 @@ import pytest
 from redis.asyncio import Redis
 
 from aweb.api import create_app
+from awid.team_ids import parse_team_id
 from aweb.config import get_presence_ttl_seconds
 from aweb.lifecycle import replay_lifecycle_side_effects
 from aweb.outbox_recovery import stop_outbox_recovery
@@ -178,3 +179,99 @@ async def test_post_commit_redis_permission_failure_is_retried_against_real_serv
             )
             == 0
         )
+
+
+async def _revoke_member_certificate(env, member):
+    namespace, team_name = parse_team_id(TEAM)
+    certificate_id = await env.db.fetch_value(
+        "SELECT certificate_id FROM {{tables.agents}} WHERE agent_id=$1", member.id
+    )
+    await env.app.state.awid_registry_client.revoke_team_certificate(
+        namespace,
+        team_name,
+        team_controller_signing_key=env.team_sk,
+        certificate_id=certificate_id,
+    )
+
+
+@pytest.mark.asyncio
+async def test_own_delete_retry_after_a_lost_response_returns_the_committed_result(
+    privacy_app,
+):
+    """A member's own delete commits and its response is lost: the retry with
+    the same certificate reaches the route's idempotent branch and gets the
+    committed result, instead of the member check's 403."""
+    env = privacy_app
+    member = await _connect_registered_member(env, alias="retiree")
+    path = f"/v1/workspaces/{member.workspace}"
+    committed = await _send_member_request(
+        env, alias="retiree", method="DELETE", path=path
+    )
+    assert committed.status_code == 200, committed.text
+    assert committed.json()["identity_deleted"] is True
+
+    retried = await _send_member_request(
+        env, alias="retiree", method="DELETE", path=path
+    )
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["workspace_id"] == str(member.workspace)
+    assert retried.json()["alias"] == "retiree"
+    assert retried.json()["deleted_at"] == committed.json()["deleted_at"]
+    assert retried.json()["identity_deleted"] is True
+
+
+@pytest.mark.asyncio
+async def test_own_delete_retry_admits_nothing_else(privacy_app):
+    """Only the deleted member's own DELETE of its own soft-deleted workspace is
+    admitted: another deleted member, a live workspace and any other request
+    each still get 403, a revoked certificate is still refused by the verifier,
+    and nothing changes."""
+    env = privacy_app
+    retiree = await _connect_registered_member(env, alias="retiree")
+    other = await _connect_registered_member(env, alias="other-retiree")
+    live = await _connect_registered_member(env, alias="still-live")
+    for member in (retiree, other):
+        response = await _send_member_request(
+            env,
+            alias=member.alias,
+            method="DELETE",
+            path=f"/v1/workspaces/{member.workspace}",
+        )
+        assert response.status_code == 200, response.text
+
+    # Another deleted member's certificate, on this member's deleted workspace.
+    response = await _send_member_request(
+        env,
+        alias="other-retiree",
+        method="DELETE",
+        path=f"/v1/workspaces/{retiree.workspace}",
+    )
+    assert response.status_code == 403, response.text
+    # A deleted member, on a workspace that is not deleted.
+    response = await _send_member_request(
+        env, alias="retiree", method="DELETE", path=f"/v1/workspaces/{live.workspace}"
+    )
+    assert response.status_code == 403, response.text
+    assert (
+        await env.db.fetch_value(
+            "SELECT deleted_at FROM {{tables.workspaces}} WHERE workspace_id=$1",
+            live.workspace,
+        )
+        is None
+    )
+    # Any request other than that DELETE.
+    response = await _send_member_request(
+        env, alias="retiree", method="GET", path="/v1/workspaces/team"
+    )
+    assert response.status_code == 403, response.text
+    # A revoked certificate, on its own deleted workspace: the certificate
+    # verifier, which every request passes first, refuses it as it does today.
+    await _revoke_member_certificate(env, retiree)
+    response = await _send_member_request(
+        env,
+        alias="retiree",
+        method="DELETE",
+        path=f"/v1/workspaces/{retiree.workspace}",
+    )
+    assert response.status_code == 401, response.text
+    assert response.json()["detail"]["code"] == "certificate_revoked"
