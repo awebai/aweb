@@ -350,6 +350,12 @@ func signedHome(t *testing.T, certTeam string) (Home, ed25519.PrivateKey) {
 	if err := awid.SaveSigningKey(filepath.Join(home.Root, "signing.key"), key); err != nil {
 		t.Fatal(err)
 	}
+	if err := awconfig.SaveWorktreeIdentityTo(filepath.Join(home.Root, "identity.yaml"), &awconfig.WorktreeIdentity{
+		DID: awid.ComputeDIDKey(key.Public().(ed25519.PublicKey)), Custody: awid.CustodySelf, IdentityScope: string(awid.IdentityModeLocal),
+		RegistryURL: pilotRegistry, CreatedAt: "2026-11-30T12:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	_, teamKey, err := awid.GenerateKeypair()
 	if err != nil {
 		t.Fatal(err)
@@ -381,13 +387,68 @@ func TestLoadSignedServiceSelectsTheCheckedTeamsCertificate(t *testing.T) {
 	if signed.Workspace == nil || signed.Workspace.Membership(pilotTeam) == nil {
 		t.Fatalf("workspace record %+v", signed.Workspace)
 	}
+	if signed.Identity == nil || signed.Identity.DID != awid.ComputeDIDKey(key.Public().(ed25519.PublicKey)) ||
+		signed.Membership.TeamID != pilotTeam || signed.Membership.CertPath != awconfig.TeamCertificateRelativePath(pilotTeam) || signed.Chain != nil {
+		t.Fatalf("identity %+v, membership %+v, chain %v", signed.Identity, signed.Membership, signed.Chain)
+	}
+}
+
+// The identity record must be the signing key's: one for another key is
+// refused in the reading.
+func TestLoadSignedServiceRefusesAnIdentityRecordForAnotherKey(t *testing.T) {
+	home, _ := signedHome(t, pilotTeam)
+	if err := awconfig.SaveWorktreeIdentityTo(filepath.Join(home.Root, "identity.yaml"), &awconfig.WorktreeIdentity{
+		DID: "did:key:z6MkexampleKey", Custody: awid.CustodySelf, IdentityScope: string(awid.IdentityModeLocal),
+		RegistryURL: pilotRegistry, CreatedAt: "2026-11-30T12:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSignedService(home, ""); err == nil || !strings.Contains(err.Error(), "identity recorded") {
+		t.Fatalf("LoadSignedService: %v, want the identity record refused", err)
+	}
+}
+
+// Nothing a signed request uses can be swapped during the reading: a writer
+// that takes the home's lock is kept out until it ends, and a certificate
+// replaced without the lock changes the credential capture, so the reading
+// is refused rather than returning either certificate.
+func TestLoadSignedServiceIsNotChangedDuringTheReading(t *testing.T) {
+	home, _ := signedHome(t, pilotTeam)
+	certPath := filepath.Join(home.Root, awconfig.TeamCertificateRelativePath(pilotTeam))
+	original, err := awid.LoadTeamCertificate(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterServiceRead = func() {
+		if lock, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, MarkerFile)); err == nil {
+			lock.Close()
+			t.Error("a writer took the home's lock during the reading")
+		}
+		_, teamKey, err := awid.GenerateKeypair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		swapped, err := awid.SignTeamCertificate(teamKey, awid.TeamCertificateFields{
+			Team: pilotTeam, MemberDIDKey: original.MemberDIDKey, Alias: "swapped", IdentityScope: awid.IdentityModeLocal,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := awid.SaveTeamCertificate(certPath, swapped); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterServiceRead = nil })
+	if signed, err := LoadSignedService(home, ""); err == nil || !strings.Contains(err.Error(), "changed while it was read") {
+		t.Fatalf("LoadSignedService with its certificate swapped during the reading: %+v, %v; want it refused", signed.Certificate, err)
+	}
 }
 
 // A certificate for another team where the membership names is refused, as
 // connect refuses it, so nothing is signed under it.
 func TestLoadSignedServiceRefusesAnotherTeamsCertificate(t *testing.T) {
 	home, _ := signedHome(t, "other:awebai.org")
-	if _, err := LoadSignedService(home, ""); err == nil || !strings.Contains(err.Error(), "is for team") {
+	if _, err := LoadSignedService(home, ""); err == nil || !strings.Contains(err.Error(), "for team") {
 		t.Fatalf("LoadSignedService: %v, want the certificate's team to refuse it", err)
 	}
 }
@@ -402,7 +463,7 @@ func TestLoadSignedServiceRefusesAnotherMembersCertificate(t *testing.T) {
 	if err := awid.SaveSigningKey(filepath.Join(home.Root, "signing.key"), other); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadSignedService(home, ""); err == nil || !strings.Contains(err.Error(), "does not match certificate") {
+	if _, err := LoadSignedService(home, ""); err == nil || !strings.Contains(err.Error(), "another key") {
 		t.Fatalf("LoadSignedService: %v, want the member key to refuse it", err)
 	}
 }
