@@ -891,6 +891,58 @@ def _id_chain(
     }
 
 
+@dataclass(frozen=True)
+class RegisteredIdentity:
+    """The nearest registered identity in a member's verified chain.
+
+    docs/awid-sot.md, "Member standing statements": the ID statement attests
+    this identity's exact certificate and key. ``certificate_sha256`` is the
+    lowercase SHA-256 hex of the complete signed ID certificate's canonical
+    JSON, including its signature; ``did_key`` is its current verified key.
+    """
+
+    id: str
+    certificate_sha256: str
+    did_key: str
+
+
+def nearest_registered_identity(
+    bundle: dict[str, Any] | None,
+    *,
+    subject: dict[str, Any],
+    evidence: IDChainEvidence | None,
+    domain: str | None = None,
+) -> RegisteredIdentity | None:
+    """The member itself when registered, else its nearest registered ancestor.
+
+    Pass exactly the inputs verify_id_chain verified: the certificate and key
+    come from that evidence. A local seat's nearest registered identity is
+    its machine. None when the chain has no registered identity or the
+    evidence cannot name it.
+    """
+    try:
+        plan = status_request(bundle, subject, domain=domain)
+        if plan is None or evidence is None:
+            return None
+        status = _IDStatus(evidence, plan["domain"])
+        ids = (
+            [signed["certificate"]["id"] for signed in bundle["certificates"]]
+            if bundle is not None
+            else [subject["id"]]
+        )
+        for identity in reversed(ids):
+            if identity.startswith("did:aw:"):
+                signed = status.revision(identity, status.now)["signed"]
+                return RegisteredIdentity(
+                    id=identity,
+                    certificate_sha256=hashlib.sha256(_canonical(signed)).hexdigest(),
+                    did_key=status.current_key(identity),
+                )
+    except IDCertificateError:
+        return None
+    return None
+
+
 def verify_id_chain(
     bundle: dict[str, Any] | None,
     *,

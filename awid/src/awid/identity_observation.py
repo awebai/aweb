@@ -15,7 +15,13 @@ from types import MappingProxyType
 from typing import Any, Literal
 
 from awid.did import stable_id_from_did_key
-from awid.id_certificates import IDCertificateError, status_request, verify_id_chain
+from awid.id_certificates import (
+    IDCertificateError,
+    RegisteredIdentity,
+    nearest_registered_identity,
+    status_request,
+    verify_id_chain,
+)
 from awid.registry_types import (
     DIDKeyNotFoundError,
     IDTreeEnrollment,
@@ -143,6 +149,10 @@ class IdentityKindObservation:
     # Original producer age, for consumers carrying evidence across authority
     # waits. This in-process metadata changes neither classification nor equality.
     evidence_age_seconds: float | None = field(default=None, compare=False)
+    # The nearest registered identity named by the same verified evidence,
+    # which an ID standing statement attests. It changes neither
+    # classification nor equality.
+    registered: RegisteredIdentity | None = field(default=None, compare=False)
 
     @property
     def kind(self) -> IdentityKind:
@@ -185,6 +195,7 @@ async def observe_identity_kind(
     """
     subject = {"id": binding.did_aw or binding.did_key, "did_key": binding.did_key}
     evidence_age_seconds = None
+    registered = None
     try:
         enrollment = binding.id_tree
         if binding.did_aw and enrollment is None:
@@ -218,8 +229,16 @@ async def observe_identity_kind(
             result = verify_id_chain(
                 bundle, subject=subject, evidence=evidence, domain=domain
             )
+            if result["identity_valid"] is True:
+                registered = nearest_registered_identity(
+                    bundle, subject=subject, evidence=evidence, domain=domain
+                )
     except IDCertificateError as exc:
         result = unverified_kind(exc.code)
     return IdentityKindObservation(
-        binding.did_key, binding.did_aw, MappingProxyType(result), evidence_age_seconds
+        binding.did_key,
+        binding.did_aw,
+        MappingProxyType(result),
+        evidence_age_seconds,
+        registered,
     )
