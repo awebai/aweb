@@ -974,7 +974,11 @@ POST   /v1/namespaces/{domain}/teams/{name}/certificates/revoke
        Auth: team controller DIDKey signature.
        Body: { "certificate_id": "uuid" }
        Response: { "revoked": true }
-       Sets revoked_at on the certificate row.
+       Sets revoked_at on the certificate row. The signer must still be the
+       team's key when the row is written: the check repeats on the team row
+       locked FOR SHARE in the writing transaction, so a revocation signed by
+       a key a concurrent rotation replaces is refused 403, and one reaching a
+       team a concurrent delete removed is 404.
 
 GET    /v1/namespaces/{domain}/teams/{name}/revocations
        List revoked certificates only. The list covers every team ever
