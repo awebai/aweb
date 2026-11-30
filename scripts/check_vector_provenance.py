@@ -226,14 +226,6 @@ ROOT_CONSUMERS = {
         ("awid-controller-request-v2.json", "id-certificates-v1.json"),
         'filepath.Join("..", "..", "..", "docs", "vectors", "awid-controller-request-v2.json")',
     ),
-    PurePosixPath("server/tests/test_c2_vectors.py"): _consumer(
-        (
-            "app-task-authorization-v1.json",
-            "app-request-credential-v1.json",
-            "task-answer-v1.json",
-        ),
-        'Path(__file__).resolve().parents[2] / "docs" / "vectors"',
-    ),
     PurePosixPath("server/tests/test_human_channels_participants.py"): _consumer(
         "human-channels-participants-v1.json",
         "ROOT / 'docs/vectors/human-channels-participants-v1.json'",

@@ -518,24 +518,7 @@ digests, domain-prefixed signing bytes and base64url signatures under fixed
 test keys, verification cases at a pinned clock with the bindings each is
 checked against and its expected refusal code, strict-JSON refusals, and task
 body bounds. The reference consumers are `aweb_naapp.runtime.task_requests` in
-[`naapp-lib/tests/runtime/`](https://github.com/awebai/naapp/tree/main/naapp-lib/tests/runtime) and `aw`'s signer in `cli/go/awid/`. See [app task requests](../app-task-requests.md).
-
-### `app-request-credential-v1.json`
-
-The `app-request` purpose of the app credential family (aweb-acgg.8): one
-request's signed payload, canonical bytes, signature and headers, plus
-request-level refusals for the task service's verifier. The reference consumer
-is `aweb_naapp.runtime.task_requests`. See
-[app task requests](../app-task-requests.md) §2.
-
-### `task-answer-v1.json`
-
-Conditional task answers (aweb-acgg.8): answer text digests, the app's stage
-receipt with its refusals, and ordered steps for a decision task (eligible
-answerers, stage-gate refusals, replay, reopen and conflicts) and a plain
-task, with the expected result of each. The answer digests are checked by `aweb_naapp.runtime.task_requests`; the
-sequence is for the task service. See
-[app task requests](../app-task-requests.md) §4.
+[`naapp-lib/tests/runtime/`](https://github.com/awebai/naapp/tree/main/naapp-lib/tests/runtime) and `aw`'s signer in `cli/go/awid/`.
 
 ### `page-action-prepare-v1.json`
 
@@ -1017,9 +1000,7 @@ reference duplication are mutation-tested failures.
 
 | Public fixture | Actual source consumers |
 |---|---|
-| `app-task-authorization-v1.json` | awebai/naapp naapp-lib `test_task_request_vectors.py`; Go AWID `app_task_authorization_test.go`; Python aweb `test_c2_vectors.py` |
-| `app-request-credential-v1.json` | awebai/naapp naapp-lib `test_task_request_vectors.py`, `test_app_credential_signer.py`; Python aweb `test_c2_vectors.py` |
-| `task-answer-v1.json` | awebai/naapp naapp-lib `test_task_request_vectors.py`; Python aweb `test_c2_vectors.py`, including the ordered signed HTTP sequence |
+| `app-task-authorization-v1.json` | awebai/naapp naapp-lib `test_task_request_vectors.py`; Go AWID `app_task_authorization_test.go` |
 | `a2a-awid-publication-v1.json` | Python AWID `test_a2a_publication_route.py`; Go AWID `a2a_publication_test.go`; Go shared `conformance_test.go` |
 | `a2a-bridge-envelope-v0.json` | Go gateway `envelope_vector_test.go` |
 | `a2a-v1.json` | Go A2A `card_test.go`; Go gateway `gateway_rpc_test.go`; Go shared `conformance_test.go` |
