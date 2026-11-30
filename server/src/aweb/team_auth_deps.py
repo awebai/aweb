@@ -17,7 +17,6 @@ from typing import Any, NamedTuple
 
 from awid.dns_auth import enforce_timestamp_skew, parse_didkey_auth, require_timestamp
 from awid.id_certificates import IDCertificateError, verify_id_chain
-from awid.identity_observation import IdentityKindObservation
 from awid.signing import verify_did_key_signature
 from awid.team_certificate import (
     TeamCertificateError,
@@ -666,21 +665,21 @@ async def resolve_team_membership(
                 assert row is not None  # The UPDATE lock still holds the row.
                 snapshot = replace(snapshot, member=row)
 
-    if binding_refusal is not None and changed:
-        # Fallback evidence never accepts a changed certificate or team key.
-        require_member_chain(
-            admission,
-            unavailable_observation(did_key, binding_did_aw),
-            team_id=team_id,
-            did_key=did_key,
-            did_aw=binding_did_aw,
-        )
     did_aw, address = binding.did_aw, binding.address
     address_resolution = AddressResolution()
     if binding_refusal is not None:
         stored = row.verified_identity()
         if not stored["did_aw"] or stored["did_aw"] != binding_did_aw.strip():
             raise binding_refusal
+        if changed:
+            # Fallback evidence never accepts a changed certificate or team key.
+            require_member_chain(
+                admission,
+                unavailable_observation(did_key, binding_did_aw),
+                team_id=team_id,
+                did_key=did_key,
+                did_aw=binding_did_aw,
+            )
         did_aw = stored["did_aw"]
         if binding_refusal.address_missing:
             address_resolution = AddressResolution(

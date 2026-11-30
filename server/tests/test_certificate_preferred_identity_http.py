@@ -122,6 +122,8 @@ async def registered_chain(env, registry, actor, *, domain, change=None):
         parent={"kind": "namespace", "id": domain},
         issuer="root",
     )
+    # The certificate the actor was admitted under, in this same namespace.
+    admitted = cert
     parents = []
     issuer = root
     if change is not None:
@@ -153,10 +155,14 @@ async def registered_chain(env, registry, actor, *, domain, change=None):
     chain = identity_chain(*parents, cert)
     key = SigningKey(actor.signing_key)
     if actor.stable_id:
+        # The admitted certificate is the head: registering it again is a
+        # replay, and a changed chain is its revision.
         await registry.register_id_certificate(
             chain,
             signer=signer_for(key),
-            expected_head=None,
+            expected_head=None
+            if change is None
+            else id_certificate_id(admitted["certificate"]),
             invitation_id=None,
         )
     if change == "superseded-own":
@@ -290,12 +296,17 @@ async def test_preferred_live_certificate_sender_preserves_authority_and_deliver
     # The address namespace is not the sender's team namespace, so the owner
     # can withdraw its address without touching the valid team certificate.
     domain = f"sender-address-{uuid4().hex[:8]}.test"
+    issuer_domain = f"issuer-{uuid4().hex[:8]}.test"
+    await env.registry.ensure_namespace(
+        domain=issuer_domain, controller=bytes.fromhex(ROOT["seed_hex"])
+    )
     sender = await admit_messaging_actor(
         env,
         alias="global-sender",
         team_id=TEAM,
         address=f"{domain}/sender",
         kind=IdentityKind.AGENT,
+        chain_namespace=issuer_domain,
     )
     receiver = await admit_messaging_actor(
         env,
@@ -308,7 +319,6 @@ async def test_preferred_live_certificate_sender_preserves_authority_and_deliver
         await set_messaging_inbound_mode(env, receiver, "contacts_only")
         await add_messaging_contact(env, receiver, address=sender.address)
     superseded = scenario in ("superseded-own", "superseded-parent")
-    issuer_domain = f"issuer-{uuid4().hex[:8]}.test"
     chain = await registered_chain(
         env,
         registry,
@@ -318,7 +328,11 @@ async def test_preferred_live_certificate_sender_preserves_authority_and_deliver
     )
     if scenario == "chain-hung-wrong-subject":
         other = await admit_messaging_actor(
-            env, alias="other-sender", team_id=TEAM, kind=IdentityKind.AGENT
+            env,
+            alias="other-sender",
+            team_id=TEAM,
+            kind=IdentityKind.AGENT,
+            chain_namespace=issuer_domain,
         )
         chain = await registered_chain(env, registry, other, domain=issuer_domain)
     controller = await env.registry.ensure_namespace(domain=domain)
@@ -742,12 +756,17 @@ async def test_preferred_live_preserves_stale_issuer_disposition(
 ):
     env = privacy_app
     registry = application_registry_client(env.app.state)
+    issuer_domain = f"issuer-{uuid4().hex[:8]}.test"
+    await env.registry.ensure_namespace(
+        domain=issuer_domain, controller=bytes.fromhex(ROOT["seed_hex"])
+    )
     sender = await admit_messaging_actor(
         env,
         alias="stale-issuer",
         team_id=TEAM,
         local=local,
         kind=IdentityKind.AGENT,
+        chain_namespace=issuer_domain,
     )
     receiver = await admit_messaging_actor(
         env,
@@ -760,7 +779,7 @@ async def test_preferred_live_preserves_stale_issuer_disposition(
         env,
         registry,
         sender,
-        domain=f"issuer-{uuid4().hex[:8]}.test",
+        domain=issuer_domain,
         change="rotate-parent",
     )
     if not local:

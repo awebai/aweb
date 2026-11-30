@@ -255,6 +255,7 @@ async def admit_messaging_actor(
     signing_key: bytes | None = None,
     local: bool = False,
     existing_identity: RegisteredMessagingActor | None = None,
+    chain_namespace: str | None = None,
 ) -> RegisteredMessagingActor:
     """Register identity facts, then verify a certificate at native connect.
 
@@ -264,6 +265,8 @@ async def admit_messaging_actor(
     (no_human), HUMAN a root-issued person, and UNKNOWN no chain, which only a
     standalone service's reserved local namespace admits. A global identity
     registers its chain with the registry; a local agent carries it at connect.
+    chain_namespace names an existing root-controlled namespace to issue the
+    chain in; by default the stack's shared one.
     """
     if not isinstance(kind, IdentityKind):
         raise TypeError("Pass a named IdentityKind before admitting a messaging actor.")
@@ -295,9 +298,15 @@ async def admit_messaging_actor(
         )
     carried_chain = None
     if local and kind is IdentityKind.AGENT:
-        carried_chain = await carried_agent_chain(env, did_key)
+        carried_chain = (
+            root_agent_chain(chain_namespace, did_key)
+            if chain_namespace
+            else await carried_agent_chain(env, did_key)
+        )
     elif kind is not IdentityKind.UNKNOWN:
-        await register_creator_chain(env, kind=kind, stable_id=stable_id, key=key)
+        await register_creator_chain(
+            env, kind=kind, stable_id=stable_id, key=key, namespace=chain_namespace
+        )
     certificate_fields, certificate = issue_team_certificate(
         team_id=team_id,
         team_signing_key=env.team_sk,
