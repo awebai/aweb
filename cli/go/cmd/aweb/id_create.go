@@ -116,6 +116,7 @@ var afterIDCreateClaim func() error
 
 func newIDCreateCmd() *cobra.Command {
 	var name, domain, registry string
+	var local, noAddress bool
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a global identity by claiming an address in a namespace this home controls",
@@ -127,6 +128,11 @@ func newIDCreateCmd() *cobra.Command {
 			"home and parameters after an interruption.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			// aw's dispatch (cmd/aw/id_create.go:135-138): an unaddressed
+			// creation is the --local or --no-address path.
+			if local || noAddress {
+				return runUnaddressedCreate(cmd, local, registry)
+			}
 			if flag := cmd.Flag("identity-home"); flag == nil || !flag.Changed {
 				return usage("identity creation requires an explicit --identity-home: the home that holds the namespace controller")
 			}
@@ -146,7 +152,9 @@ func newIDCreateCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&name, "name", "", "Global identity name (address name under --domain)")
 	cmd.Flags().StringVar(&domain, "domain", "", "Namespace domain whose controller this home holds")
-	cmd.Flags().StringVar(&registry, "registry", "", "The controller's pinned registry origin, when you name it")
+	cmd.Flags().StringVar(&registry, "registry", "", "The controller's pinned registry origin, when you name it; with --no-address, the registry its did:aw is registered at")
+	cmd.Flags().BoolVar(&local, "local", false, "Create a key-only local identity (a did:key registered nowhere) in an explicit fresh --identity-home; resumable, and a rerun returns it")
+	cmd.Flags().BoolVar(&noAddress, "no-address", false, "Create a registered identity with no address in an explicit fresh --identity-home, registering its own did:aw at --registry; resumable")
 	return cmd
 }
 
