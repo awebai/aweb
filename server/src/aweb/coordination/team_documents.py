@@ -1,4 +1,4 @@
-"""What a team's instructions and its roles share: a size limit and activation."""
+"""A team document's size limit and activation, used by the team's roles."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from fastapi import HTTPException
 from aweb.service_errors import RESOURCE_NOT_FOUND_DETAIL
 
 
-# Every member's agent reads the team's instructions and its role into its
-# context, and any member may write them.
+# Every member's agent reads its role into its context, and any member may
+# write the roles.
 MAX_TEAM_DOCUMENT_BYTES = 256 * 1024
 
 

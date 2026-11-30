@@ -84,8 +84,13 @@ rename of the command tree, and no legacy alias.
   selection, update checks or network access, and emits one JSON object.
   `version`, `commit`, `commit_repo` and `built` are strings, empty for an
   unstamped field. A stamped `built` is RFC 3339, and `commit_repo` names the
-  repository where the commit resolves. The binary reports the integer
-  `integration_contract: 1` only after it keeps every v1 promise. The
+  repository where the commit resolves. The marker depends on the phase.
+  Before the cut, the clean client (`aweb`) reports the integer
+  `integration_contract: 1`, and only after it keeps every v1 promise. Its
+  pair for qualification is the provider release built for the standing
+  edition: that release accepts exactly 1 and is bound to this executable by
+  the binding record. From the cut the clean client reports 2 (section 1.7).
+  The
   framework rejects an absent, malformed, older or newer value before any
   effect, and after an upgrade re-probes or keeps the checked executable.
   The marker says which contract a binary keeps, not which binary it is.
@@ -94,15 +99,24 @@ rename of the command tree, and no legacy alias.
   edition, the home, and the service and issuer. Both editions may report the
   integer 1 and both may have the basename `aw`, so neither identifies the
   selected binary. Proof: a crossed executable that reports the same marker is
-  refused before use.
+  refused before use. That holds only under one condition: no caller built for
+  the frozen edition is ever bound to the standing executable. The standing
+  edition's tests pin its own list and code-list digests, never the frozen
+  edition's. At the cut the marker changes (section 1.7).
   (contract:21–48, 65–106, 529–540.)
 - Identity selection: an explicit absolute `--identity-home`, then
   `AWEB_STANDING_IDENTITY_HOME`, then `./.aweb-standing`, all through one
   resolver. Keep v1's precedence, its rule that an explicit home is absolute,
   and creation into an explicitly selected fresh recipient. Two cases are kept
   apart and each is tested. An inherited `AWEB_IDENTITY_HOME`, or a `./.aw`,
-  is never read as a selector: it is ignored, and selection goes on down the
-  standing order. A home that one of the three standing selectors chose, but
+  is never read as a selector. Its presence is not silent, though. When either
+  is present and neither the flag nor `AWEB_STANDING_IDENTITY_HOME` selects a
+  home, every command that selects a home is refused: exit 2, `error.code`
+  `identity_home_not_standing`, a message that names the ignored selector,
+  and no HTTP request. That includes a create into `./.aweb-standing`. A
+  frozen caller then gets a refusal it can diagnose, never another identity
+  or a new one. `version` selects no home and still answers. A home that one
+  of the three standing selectors chose, but
   that holds `aw` credentials or is linked, mixed or partial with an `aw` home,
   is refused: exit 2, `error.code` `identity_home_not_standing`, no HTTP
   request. Prove the home actually resolved in each case. The clean client
@@ -216,7 +230,7 @@ The 1M harness is used only to answer a measured question.
 
 Protocol coordination settled the selector, the dispositions and the
 separately versioned service lifecycle (4e9b93bf). What remains before the
-clean client advertises `integration_contract: 1`:
+clean client advertises its marker (1 before the cut, 2 from the cut):
 
 - the consumer's approval of this standing edition: oats-integration-coordinator
   takes the exact executable and these vectors to Pepe's OATS consumer;
@@ -235,6 +249,37 @@ Open inputs from Pepe's side, recorded at approval:
   spec owner decides whether the clean client supplies it.
 - The framework release made for the clean client drops the health publisher, so that
   frozen health advice is not given against the new client.
+
+### 1.7 The cut
+
+At the cut, the clean client takes the name `aw`. A released OATS provider
+(v1.49.2 and older) calls `aw` with `AWEB_IDENTITY_HOME` and `./.aw`, so the
+cut has three rules:
+
+1. **Which hosts.** A host gets the clean client under the name `aw` only once
+   its OATS provider has been converted to the standing edition. A host
+   running a released provider keeps the released `aw` until then.
+2. **The selectors stay.** After the cut, the clean client still selects
+   through `--identity-home`, `AWEB_STANDING_IDENTITY_HOME` and
+   `./.aweb-standing`. `AWEB_IDENTITY_HOME` and `./.aw` are never reused as
+   selectors. A frozen caller that reaches the clean client gets section 1.2's
+   typed refusal, before any request.
+3. **How `aw` is replaced.** The released `aw`'s update check never offers the
+   clean client. The clean client is published in its own release line, and
+   the operator installs it as `aw` explicitly, as a step of the provider's
+   conversion. Nothing replaces `aw` under a frozen caller.
+
+**The marker at the cut.** When only the standing edition is left, the clean
+client reports `integration_contract: 2`, and the provider release built for
+it accepts exactly 2. At a probe of the clean `aw`:
+
+- a converted provider gets 2 and proceeds;
+- a released provider gets the same 2, accepts only 1, and refuses before any
+  effect.
+
+The provider's reviewed binding of the exact absolute executable still decides
+which binary is probed. This change of marker is part of the standing edition's
+approval by both sides.
 
 ## 2. What the cohort needs beyond v1
 
@@ -393,7 +438,8 @@ cut.
 | --- | --- | --- | --- |
 | Executable | `aw` | `aweb` during the build; `aw` after the cut | decided (aweb 152f0afe) |
 | The 42 approved v1 scenarios (43 entries in the standing list, with the hosted-retirement refusal) | as approved at `ab3e3052c6` | the same subcommands and flags | decided: no rename and no alias |
-| Identity selector | `--identity-home`, `AWEB_IDENTITY_HOME`, `./.aw` | `--identity-home`, `AWEB_STANDING_IDENTITY_HOME`, `./.aweb-standing` | reviewed (4e9b93bf) |
+| Identity selector | `--identity-home`, `AWEB_IDENTITY_HOME`, `./.aw` | `--identity-home`, `AWEB_STANDING_IDENTITY_HOME`, `./.aweb-standing`; an ignored frozen selector is refused with `identity_home_not_standing` | reviewed (4e9b93bf); refusal proposed (section 1.2) |
+| Agent instruction files | `init` and `workspace connect` may write `AGENTS.md` and `CLAUDE.md`; `--do-not-touch-agents-md` turns that off | write neither file; the flag is not carried; the framework writes agent instructions | accepted (release-maintainer 8fd7b582) |
 | Global resident by setup key, hosted new account | `init --global`, `init --new-account` | typed refusal `standing_owner_unavailable` | reviewed; code proposed |
 | Foreground wake service | `aw wake run` | `wake run`, with `--max-streams` and `--oats-bin`; `--coalesce` and `--rate-limit` dropped | proposed with E6.2's unit surface (section 2.7) |
 | Wake pause, resume, register flags, guarded deregister, store selection | `aw wake pause\|resume`, register's flag form, `deregister --require-managed-stop --expect-registration`, `AW_WAKE_STATE_DIR` | the same spellings; `AWEB_STANDING_WAKE_STATE_DIR`, default `~/.config/aweb-standing/wake` | proposed (section 2.7) |
@@ -473,7 +519,8 @@ and protocol coordination (d9d5d856).
   - Times are RFC 3339 UTC. The zero instant means "not yet".
   - `stream_error_detail.reason` is a member of the `stream_refusal` set,
     whose one fixed member so far is `unknown`. The set is enumerated from the
-    qualified server consumer before the edition is advertised.
+    qualified server consumer. Both sides approve the enumerated list as a
+    contract change before the edition is advertised.
   - Prose is never parsed for a code.
 - **Standing rules:**
   - every identity-home field goes through the section 1.2 resolver, on its
@@ -496,10 +543,19 @@ and protocol coordination (d9d5d856).
     before they are stored and when they are loaded. A claim those facts
     don't back is refused with `wake_binding_unverified`. Until a standing
     layout entry records a verified membership, that includes every claimed
-    `team_id`;
+    `team_id`. A stored binding whose claim stops holding is not streamed,
+    and status reports it with `wake_binding_unverified`;
+  - one identity is never delivered by both brokers on a host. The standing
+    broker refuses an `aw` home. The frozen `aw` broker has no `aw`
+    credentials for a standing home, so it can't open its stream. The provider
+    registers a standing home only with the standing broker. The proof runs a
+    real frozen `aw` broker beside the standing one, each with a valid seat of
+    its own. A message to each seat is delivered exactly once, through its own
+    broker. With the crossed registrations added, nothing is delivered
+    through the crossed broker;
   - presence bindings are not admitted. The released provider declares none.
-    A document that carries `presence_identities` is refused before anything
-    is stored. Admitting them later is a separate, reviewed input delta;
+    A document that carries `presence_identities` is refused with
+    `wake_registration_unsupported` before anything is stored. Admitting them later is a separate, reviewed input delta;
   - an exit-only command refuses with exit 2 and one error envelope on stdout.
 - **The delivered event** is the existing
   `test-vectors/message-presentation-v1.json`, with each adapter's decision kept
@@ -587,6 +643,9 @@ existing `awconfig` and `awid` record types are reused where they fit.
 | `requests/` | One `awconfig.IDOutgoingRequest` per request this home sent | parent request and import |
 | `invitations/` | One `awid.IDInvitation` per invitation this home issued, holding its one bound request and response | child invite, receive, approve, refuse |
 | `id-issuance/` | The issuance log | approve (`awconfig.IDIssuanceFileStore`) |
+| `service.json` | The bound aweb service: the exact canonical API base, mount included (its origin is the v2 audience), and the `did_key` and `registry` it was bound for. Written once; another base is refused before any request | workspace connect (.11.1), through `standinghome.BindService` |
+| `e2ee-keyring.json` | The X25519 keyring: the active key ID and the archived ones, each with its signed assertion, as `awconfig.EncryptionKeyState` | create, then key rotation, through one keyring writer in `internal/standinghome` |
+| `e2ee-keys/` | One private X25519 key per key ID (mode 0600, durable before publication) and its signed assertion. References never leave this directory, and reads use the wrap's exact key ID | the same keyring writer |
 
 - **The home type is known before any network use.** The resolver accepts a
   home only when its marker is valid and every entry is in this table. Any

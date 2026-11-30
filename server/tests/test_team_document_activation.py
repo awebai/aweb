@@ -1,4 +1,5 @@
-"""Activating a version of a team's instructions or roles against real PostgreSQL."""
+"""Activating a version of a team's roles against real PostgreSQL, and the
+migration that allows one active version of each team document."""
 
 from __future__ import annotations
 
@@ -12,10 +13,6 @@ import pytest
 from pgdbm import AsyncDatabaseManager, AsyncMigrationManager
 
 import aweb
-from aweb.coordination.routes.team_instructions import (
-    activate_team_instructions,
-    create_team_instructions_version,
-)
 from aweb.coordination.routes.team_roles import (
     activate_team_roles,
     create_team_roles_version,
@@ -34,17 +31,6 @@ class TeamDocument:
     activate: Callable[[Any, str], Awaitable[Any]]
 
 
-async def _create_instructions(db, number: int) -> str:
-    version = await create_team_instructions_version(
-        db,
-        team_id=TEAM_ID,
-        base_instructions_id=None,
-        document={"body_md": f"version {number}", "format": "markdown"},
-        created_by_alias=None,
-    )
-    return version.id
-
-
 async def _create_roles(db, number: int) -> str:
     version = await create_team_roles_version(
         db,
@@ -59,14 +45,6 @@ async def _create_roles(db, number: int) -> str:
     return version.id
 
 
-INSTRUCTIONS = TeamDocument(
-    name="instructions",
-    table="team_instructions",
-    create=_create_instructions,
-    activate=lambda db, version_id: activate_team_instructions(
-        db, team_id=TEAM_ID, instructions_id=version_id
-    ),
-)
 ROLES = TeamDocument(
     name="roles",
     table="team_roles",
@@ -76,8 +54,10 @@ ROLES = TeamDocument(
     ),
 )
 DOCUMENTS = pytest.mark.parametrize(
-    "document", [INSTRUCTIONS, ROLES], ids=lambda document: document.name
+    "document", [ROLES], ids=lambda document: document.name
 )
+# Upgrades still run 050 on team_instructions before 065 drops it.
+UPGRADED_TABLES = pytest.mark.parametrize("table", ["team_instructions", "team_roles"])
 
 
 async def _create_versions(db, document: TeamDocument, count: int) -> list[str]:
@@ -171,11 +151,9 @@ async def test_failed_activation_leaves_previous_version_active(
     assert await _active_ids(db, document) == [first]
 
 
-async def _insert_active(
-    db, document: TeamDocument, team_id: str, version: int
-) -> None:
+async def _insert_active(db, table: str, team_id: str, version: int) -> None:
     await db.execute(
-        f"INSERT INTO {{{{tables.{document.table}}}}} (team_id, version, is_active) VALUES ($1, $2, true)",
+        f"INSERT INTO {{{{tables.{table}}}}} (team_id, version, is_active) VALUES ($1, $2, true)",
         team_id,
         version,
     )
@@ -187,19 +165,19 @@ async def test_a_second_active_version_cannot_be_stored_by_any_writer(
     aweb_cloud_db, document
 ):
     db = aweb_cloud_db.aweb_db
-    await _insert_active(db, document, TEAM_ID, 1)
-    await _insert_active(db, document, "other:acme.com", 1)
+    await _insert_active(db, document.table, TEAM_ID, 1)
+    await _insert_active(db, document.table, "other:acme.com", 1)
 
     with pytest.raises(Exception, match=f"{document.table}_one_active"):
-        await _insert_active(db, document, TEAM_ID, 2)
+        await _insert_active(db, document.table, TEAM_ID, 2)
 
 
-@DOCUMENTS
+@UPGRADED_TABLES
 @pytest.mark.asyncio
 async def test_migration_refuses_teams_with_two_active_versions_and_changes_nothing(
     shared_test_pool,
     tmp_path,
-    document,
+    table,
 ):
     await AsyncDatabaseManager(pool=shared_test_pool, schema=None).execute(
         "CREATE SCHEMA aweb"
@@ -219,24 +197,24 @@ async def test_migration_refuses_teams_with_two_active_versions_and_changes_noth
     await manager.apply_pending_migrations()
 
     for team_id in ("first:acme.com", "second:acme.com"):
-        await _insert_active(db, document, team_id, 1)
-        await _insert_active(db, document, team_id, 2)
-    await _insert_active(db, document, "sound:acme.com", 1)
+        await _insert_active(db, table, team_id, 1)
+        await _insert_active(db, table, team_id, 2)
+    await _insert_active(db, table, "sound:acme.com", 1)
 
     shutil.copy(MIGRATIONS / ONE_ACTIVE_MIGRATION, staged / ONE_ACTIVE_MIGRATION)
     with pytest.raises(
-        Exception, match=f"2 teams have more than one active row in {document.table}"
+        Exception, match=f"2 teams have more than one active row in {table}"
     ):
         await manager.apply_pending_migrations()
 
     active = await db.fetch_value(
-        f"SELECT COUNT(*) FROM {{{{tables.{document.table}}}}} WHERE is_active"
+        f"SELECT COUNT(*) FROM {{{{tables.{table}}}}} WHERE is_active"
     )
     assert active == 5
 
     await db.execute(
-        f"UPDATE {{{{tables.{document.table}}}}} SET is_active = false WHERE version = 1 AND team_id <> 'sound:acme.com'"
+        f"UPDATE {{{{tables.{table}}}}} SET is_active = false WHERE version = 1 AND team_id <> 'sound:acme.com'"
     )
     await manager.apply_pending_migrations()
-    with pytest.raises(Exception, match=f"{document.table}_one_active"):
-        await _insert_active(db, document, "sound:acme.com", 2)
+    with pytest.raises(Exception, match=f"{table}_one_active"):
+        await _insert_active(db, table, "sound:acme.com", 2)
