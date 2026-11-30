@@ -142,8 +142,9 @@ exact method, raw path, body bytes and signing headers of the covering-v2
 request. Keys come from fixed seeds and the timestamp is fixed.
 `scripts/generate_controller_write_vectors.py` writes the file from the Python
 client and checks it with `--check`; the Python client is the reference because
-the deployed registry is shown to accept its bytes. aw's Go client must send the
-same bytes for the same call.
+the deployed registry is shown to accept its bytes. aw is frozen with the
+released registry: its Go client sends the released client's bytes, which
+`cli/go/awid/testdata/awid-controller-writes-v1.json` keeps as main has them.
 
 ## Current protocol fixtures
 

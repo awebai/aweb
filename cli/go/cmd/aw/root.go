@@ -108,9 +108,11 @@ func init() {
 
 	workCmd.GroupID = groupCoordination
 	taskCmd.GroupID = groupCoordination
+	runCmd.GroupID = groupCoordination
 	lockCmd.GroupID = groupCoordination
 	notifyCmd.GroupID = groupCoordination
 	instructionsCmd.GroupID = groupCoordination
+	rolesCmd.GroupID = groupCoordination
 	custodyCmd.GroupID = groupIdentity
 
 	versionCmd.GroupID = groupUtility
@@ -132,9 +134,12 @@ func init() {
 	bindTeamSelector(taskCmd)
 	bindTeamSelector(workspaceCmd)
 	bindTeamSelector(checkCmd)
+	bindTeamSelector(runCmd)
 	bindTeamSelector(lockCmd)
 	bindTeamSelector(notifyCmd)
 	bindTeamSelector(instructionsCmd)
+	bindTeamSelector(rolesCmd)
+	bindTeamSelector(roleNameCmd)
 	bindTeamSelector(heartbeatCmd)
 	bindTeamSelector(eventsCmd)
 	bindTeamSelector(controlCmd)
@@ -212,6 +217,7 @@ func Execute() {
 	restorePluginIdentityHome, err := activateIdentityHomeForPluginDispatch(os.Args[1:])
 	if err != nil {
 		finishHTTPDiagnostics(err)
+		err = normalizeStatusCommandError(os.Args[1:], err)
 		os.Exit(exitCode(reportCLIError(err, err.Error(), argsContainJSONFlag(os.Args[1:]))))
 	}
 	defer restorePluginIdentityHome()
@@ -231,6 +237,7 @@ func Execute() {
 	checkVersionFromHeader()
 	finishHTTPDiagnostics(err)
 	if err != nil {
+		err = normalizeStatusCommandError(os.Args[1:], err)
 		msg := err.Error()
 		if hint := checkVerificationRequired(err); hint != "" {
 			msg = hint
@@ -295,15 +302,13 @@ func activateIdentityHomeForPluginDispatch(args []string) (func(), error) {
 // A plugin name is not a built-in, so scanning continues past it and a
 // plugin's trailing --identity-home keeps the behaviour it has always had.
 //
-// The built-in set is builtinRootCommandNames(), the live command tree that
-// plugin dispatch's reserved set and the reserved-app-ids artifact are built
-// on. Sharing it is deliberate: two textual argv scanners over one flag set
-// would otherwise be free to disagree about what counts as a command, and only
-// one of them would get updated. The names reserved only because released aw
-// binaries carry them are not commands here, so to a plugin they are ordinary
-// arguments and do not end the scan.
+// The built-in set is reservedRootCommandNames() — the same set plugin dispatch
+// refuses to let a plugin shadow, and the same set the reserved-app-ids
+// artifact publishes. Sharing it is deliberate: two textual argv scanners over
+// one flag set would otherwise be free to disagree about what counts as a
+// command, and only one of them would get updated.
 func identityHomeForPluginDispatch(args []string) string {
-	builtins := builtinRootCommandNames()
+	builtins := reservedRootCommandNames()
 	explicit := ""
 	for i := 0; i < len(args); i++ {
 		arg := strings.TrimSpace(args[i])

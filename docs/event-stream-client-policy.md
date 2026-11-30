@@ -1,19 +1,20 @@
 # Event stream client policy
 
-Status: **accepted policy** (aweb-acxc.23), implemented by both clients
+Status: **accepted policy** (aweb-acxc.23), implemented by all three clients
 (see "Implementations"). The terminal-status rules are a protocol decision and
 change only by review.
 
 A client of `GET /v1/events/stream` is a process that must hear about mail,
 chat and control signals for as long as it runs. This page states one policy
-for how such a client connects, reconnects and reports its state. Two
+for how such a client connects, reconnects and reports its state. Three
 clients implement the stream:
 
 - `packages/channel-core/src/api/events.ts` (the Claude Code plugin and the Pi
   extension);
 - `cli/go/internal/wake/stream.go` (the `aw wake` broker, one stream per identity; the
   channel-core child it runs for each instance does not open the stream, it
-  is fed the broker's events).
+  is fed the broker's events);
+- `cli/go/run/eventbus.go` (`aw run`).
 
 ## Policy
 
@@ -75,12 +76,12 @@ So a refused stream is **quarantined**:
   same jitter as section 3.
 - Before each retry it reads its credentials again from where they are kept,
   so a renewed certificate or grant is used without a restart.
-- The wake broker also looks, before each retry, for the mount of
+- `aw run` and the wake broker also look, before each retry, for the mount of
   the stored server URL that answers as the API (the stored URL itself, or the
-  same origin with or without `/api`), and signs the retry for that mount. See
+  same origin with or without `/api`), and sign the retry for that mount. See
   [Server URL and API mount](configuration.md#server-url-and-api-mount).
 - An explicit request for the stream (a registration with the wake broker, a
-  restart of the channel) retries at once and, if
+  new `aw run` session, a restart of the channel) retries at once and, if
   refused again, continues from the 1-minute delay.
 - The first successful, confirmed stream ends the quarantine: the client's
   state is no longer `refused` (section 8 says who is told).
@@ -151,15 +152,16 @@ once per retry. Who is told what depends on the client:
   event, or the planned close of an open stream. A server that accepts the
   open and refuses again therefore does not produce a notice per cycle. The
   model gets no notice on leaving; the next real event shows the recovery.
+- `aw run` logs the same two transitions.
 
 A retry that is refused again changes the time of the next attempt and says
 nothing.
 
 ## Implementations
 
-The wake broker implements sections 2 to 6 in
-`cli/go/internal/eventstream/policy.go`. The TypeScript client has its own
-(`packages/channel-core/src/api/events.ts`) and is tested against the same table of
+The two Go clients (the wake broker and `aw run`) share one implementation of
+sections 2 to 6 (`cli/go/run/streampolicy.go`). The TypeScript client has its
+own (`packages/channel-core/src/api/events.ts`) and is tested against the same table of
 cases.
 
 ## Decisions recorded at review
@@ -169,3 +171,5 @@ cases.
    refusal.
 3. The quarantine delays (1 to 15 minutes) and the `Retry-After` cap
    (5 minutes) are as written.
+4. `aw run`'s planned close moves from a local deadline of 10 minutes to
+   between 3 minutes 30 seconds and 4 minutes.

@@ -55,8 +55,7 @@ func TestControllerWriteWithoutRegistryURLUsesTheDefaultRegistry(t *testing.T) {
 		reached = true
 		coveringPayloadFor(t, r, map[string]string{
 			"domain": "acme.com", "operation": "create_team", "name": "backend",
-			"team_did_key": "did:key:z6MkteamKey",
-			"timestamp":    r.Header.Get("X-AWEB-Timestamp"),
+			"timestamp": r.Header.Get("X-AWEB-Timestamp"),
 		})
 		_ = json.NewEncoder(w).Encode(map[string]any{"team_id": "backend:acme.com", "domain": "acme.com", "name": "backend"})
 	}))

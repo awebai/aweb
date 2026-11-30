@@ -27,7 +27,7 @@ var (
 )
 
 // Local participants retain their literal did:key; replacement grants no
-// predecessor participation (docs/identity-messaging-contract.md:128-133).
+// predecessor participation (docs/identity-messaging-contract.md:96-100).
 const replacementConversationNotice = "The new key will not have the old key's mail or chat conversations."
 
 var teamHumanReplaceKeyCmd = &cobra.Command{
@@ -88,7 +88,7 @@ func init() {
 	teamHumanReplaceKeyCmd.Flags().BoolVar(&teamHumanReplaceKeyGenerateNewKey, "generate-new-key", false, "Generate a replacement signing key in --home when signing.key is absent (cannot be combined with --new-did-key)")
 	teamHumanReplaceKeyCmd.Flags().StringVar(&teamHumanReplaceKeyAwebURL, "aweb-url", "", "Aweb service URL override")
 	teamHumanReplaceKeyCmd.Flags().StringVar(&teamHumanReplaceKeyRegistryURL, "registry", "", "AWID registry URL override")
-	addTeamAdminCommand(teamHumanReplaceKeyCmd, teamAdminGroupOperations)
+	registerTeamAdminCommand(teamHumanReplaceKeyCmd, teamAdminGroupOperations)
 }
 
 func runTeamHumanReplaceKey(cmd *cobra.Command, args []string) (runErr error) {
