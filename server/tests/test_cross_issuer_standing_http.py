@@ -225,3 +225,48 @@ async def test_a_same_issuer_member_carries_one_statement_and_records_no_handle(
     refused = await stack.get_team(local, [team, team])
     assert refused.status_code == 401, refused.text
     assert _code(refused) == "standing_invalid"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expire", [False, True], ids=["fresh", "expires-in-the-wait"])
+async def test_an_id_statement_cannot_age_out_before_its_handle_is_recorded(
+    stack, expire
+):
+    """Connect re-decides the carried ID statement after the member-row wait."""
+    import asyncio
+    from uuid import UUID
+
+    member = await stack.global_member("late")
+    assert (await stack.connect(member)).status_code == 200
+    assert (await stack.row(member))["standing_id_handle"] is None
+    identity = await stack.id_statement(member)
+    stack.clock.advance(timedelta(minutes=29, seconds=57))
+    await stack.follow(ID_ORIGIN, identity)
+    async with asyncio.TaskGroup() as tasks:
+        async with stack.db.transaction() as holder:
+            await holder.execute(
+                "SELECT agent_id FROM {{tables.agents}} WHERE agent_id=$1 FOR UPDATE",
+                UUID(member.agent_id),
+            )
+            pending = tasks.create_task(stack.connect(member, standing=[identity]))
+            async with asyncio.timeout(5):
+                while not await stack.db.fetch_val(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE datname=current_database() AND wait_event_type='Lock' "
+                    "AND query LIKE '%agents%' AND query LIKE '%FOR UPDATE%'"
+                ):
+                    assert not pending.done(), "connect never waited for the member row"
+                    await asyncio.sleep(0.01)
+            if expire:
+                stack.clock.advance(timedelta(seconds=4))
+        response = await pending
+    row = await stack.row(member)
+    assert response.status_code == (401 if expire else 200), (
+        response.text,
+        row["standing_id_handle"],
+    )
+    if expire:
+        assert _code(response) == "standing_invalid"
+        assert row["standing_id_handle"] is None
+    else:
+        assert row["standing_id_handle"] == identity["handle"]
