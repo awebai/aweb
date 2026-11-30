@@ -446,12 +446,14 @@ async def test_self_derived_binding_does_not_establish_human_kind(
             agent_id = uuid4()
             await env.db.execute(
                 "INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, did_aw, "
-                "did_aw_verified_key, alias, identity_scope, inbound_mode, agent_type) "
-                "VALUES ($1, $2, $3, $4, $3, 'unenrolled', 'global', 'open', 'human')",
+                "did_aw_verified_key, alias, identity_scope, inbound_mode, agent_type, "
+                "name_prefix) "
+                "VALUES ($1, $2, $3, $4, $3, 'unenrolled', 'global', 'open', 'human', $5)",
                 agent_id,
                 TEAM,
                 ALICE["did_key"],
                 ALICE["did_aw"],
+                member_name_prefix("unenrolled"),
             )
             report = await revalidate_human_kind(env.db, cached, apply=True)
             assert report["outcomes"]["active"]["unregistered"] == 1
