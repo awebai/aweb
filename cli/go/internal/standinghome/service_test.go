@@ -62,7 +62,7 @@ func TestLoadServiceReturnsTheBoundBaseAndRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Service{Base: pilotBase, Audience: "https://pilot.example", Registry: pilotRegistry,
-		Team: pilotTeam, IdentityRegistry: pilotRegistry, TeamRegistry: pilotRegistry}
+		Team: pilotTeam, RecordedIdentityRegistry: pilotRegistry, RecordedTeamRegistry: pilotRegistry}
 	if service != want {
 		t.Fatalf("service %+v, want %+v", service, want)
 	}
@@ -77,7 +77,7 @@ func TestLoadServiceReturnsTheCheckedValuesAsRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if service.Team != pilotTeam || service.IdentityRegistry != "HTTPS://API.AWDID.ORG" || service.TeamRegistry != pilotRegistry {
+	if service.Team != pilotTeam || service.RecordedIdentityRegistry != "HTTPS://API.AWDID.ORG" || service.RecordedTeamRegistry != pilotRegistry {
 		t.Fatalf("checked values %+v", service)
 	}
 }

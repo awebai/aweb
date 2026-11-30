@@ -20,15 +20,18 @@ type Service struct {
 	Base     string
 	Audience string
 	Registry string
-	// Team is the team the binding was checked for, and IdentityRegistry and
-	// TeamRegistry are identity.yaml's and that team membership's
-	// registry_url as recorded ("" when none is). The stored aweb_url and the
-	// membership's service are Base exactly. A caller that hands the binding
-	// on passes these, the values that passed the check, rather than reading
-	// the files again.
-	Team             string
-	IdentityRegistry string
-	TeamRegistry     string
+	// Team is the team the binding was checked for. RecordedIdentityRegistry
+	// and RecordedTeamRegistry are identity.yaml's and that team membership's
+	// registry_url as recorded ("" when none is): spellings that passed
+	// canonicalization, so they carry no credentials, but they may differ
+	// from Registry by case or a trailing dot. Equivalence is
+	// awid.SameRegistryOrigin; a caller that hands the binding on passes
+	// these exact values, so a change to the files can be detected, rather
+	// than reading the files again. The stored aweb_url and the membership's
+	// service are Base exactly.
+	Team                     string
+	RecordedIdentityRegistry string
+	RecordedTeamRegistry     string
 }
 
 // LoadService reads, for a request of team (the active team when empty), a
@@ -116,7 +119,7 @@ func LoadService(home Home, team string) (Service, error) {
 		return Service{}, fmt.Errorf("%s is pinned to the frozen registry %s, which a standing identity never uses", filepath.ToSlash(home.Root), registry)
 	}
 	return Service{Base: base, Audience: audience, Registry: registry,
-		Team: team, IdentityRegistry: identity.RegistryURL, TeamRegistry: selected.RegistryURL}, nil
+		Team: team, RecordedIdentityRegistry: identity.RegistryURL, RecordedTeamRegistry: selected.RegistryURL}, nil
 }
 
 // storedAwebURL reads workspace.yaml's aweb_url scalar as stored, through the

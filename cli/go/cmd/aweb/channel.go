@@ -50,7 +50,7 @@ func newChannelCommand() *cobra.Command {
 				return err
 			}
 			init.Team, init.ServiceBase, init.Registry = service.Team, service.Base, service.Registry
-			init.IdentityRegistry, init.TeamRegistry = service.IdentityRegistry, service.TeamRegistry
+			init.IdentityRegistry, init.TeamRegistry = service.RecordedIdentityRegistry, service.RecordedTeamRegistry
 			// An interrupt or termination stops node with the channel.
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
