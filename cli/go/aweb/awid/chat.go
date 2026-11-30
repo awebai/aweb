@@ -1074,7 +1074,8 @@ func (c *Client) openChatStream(ctx context.Context, path string) (*SSEStream, e
 // refused for a team certificate under a superseded key is opened once more
 // with the certificate now recorded for the member.
 func (c *Client) openStream(ctx context.Context, path string) (*http.Response, error) {
-	for refreshed := false; ; refreshed = true {
+	certificateRefreshed, standingRenewed := false, false
+	for {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
 		if err != nil {
 			return nil, err
@@ -1096,13 +1097,26 @@ func (c *Client) openStream(ctx context.Context, path string) (*http.Response, e
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			return resp, nil
 		}
-		if !refreshed {
+		if !certificateRefreshed {
 			retry, err := c.refreshSupersededTeamCertificate(ctx, resp)
 			if err != nil {
 				_ = resp.Body.Close()
 				return nil, err
 			}
 			if retry {
+				certificateRefreshed = true
+				_ = resp.Body.Close()
+				continue
+			}
+		}
+		if !standingRenewed {
+			retry, err := c.refreshMemberStanding(resp)
+			if err != nil {
+				_ = resp.Body.Close()
+				return nil, err
+			}
+			if retry {
+				standingRenewed = true
 				_ = resp.Body.Close()
 				continue
 			}

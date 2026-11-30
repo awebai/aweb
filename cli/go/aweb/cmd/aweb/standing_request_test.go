@@ -124,3 +124,40 @@ func TestStandingServiceRefusesMissingStatement(t *testing.T) {
 		t.Fatalf("missing statement: status=%d code=%q", response.StatusCode, refusal.Detail.Code)
 	}
 }
+
+// The same production source and server are exercised locally with the test
+// registry's explicit TLS trust. The built-binary case above also qualifies
+// process startup and the operating system's CA selection.
+func TestStandingTeamClientReusesVerifiedRegistryEvidence(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	receipts := filepath.Join(t.TempDir(), "requests.jsonl")
+	world := newTeamWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_STANDING=true", "AW_COMMAND_HTTP_RECEIPTS="+receipts)
+	key := newKey(t)
+	cert := world.admit(t, ctx, "seat", key)
+	connectMember(t, ctx, world.stack.ServerURL, key, cert)
+	home := boundMember(t, world, "seat", key, cert, world.stack.ServerURL)
+	for i := 0; i < 2; i++ {
+		client, selected, err := signedTeamClient(ctx, home, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.SetMemberStandingSource(&teamStandingSource{home: home, signed: selected, cached: selected.Membership.Standing, registry: world.registry})
+		if err := client.Do(ctx, http.MethodGet, "/v1/workspaces/team", nil, nil); err != nil {
+			t.Fatalf("request %d: %v", i+1, err)
+		}
+	}
+	var fetches, accepted int
+	for _, receipt := range readStandingReceipts(t, receipts) {
+		if receipt.Service == "registry" && receipt.Method == http.MethodGet && strings.HasSuffix(receipt.Path, "/certificates/"+cert.CertificateID) {
+			fetches++
+		}
+		if receipt.Service == "server" && receipt.Status == http.StatusOK && receipt.Count == 1 {
+			accepted++
+		}
+	}
+	if fetches != 1 || accepted != 2 {
+		t.Fatalf("fetches=%d admitted=%d, want 1/2", fetches, accepted)
+	}
+}

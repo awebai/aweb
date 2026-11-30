@@ -13,13 +13,14 @@ import (
 )
 
 type TeamMembership struct {
-	TeamKey     *awid.TeamKeyEvidence `yaml:"team_key,omitempty"`
-	TeamID      string                `yaml:"team_id"`
-	Alias       string                `yaml:"alias,omitempty"`
-	CertPath    string                `yaml:"cert_path"`
-	JoinedAt    string                `yaml:"joined_at,omitempty"`
-	RegistryURL string                `yaml:"registry_url,omitempty"`
-	AwebURL     string                `yaml:"aweb_url,omitempty"`
+	Standing    *awid.CachedMemberStanding `yaml:"standing,omitempty"`
+	TeamKey     *awid.TeamKeyEvidence      `yaml:"team_key,omitempty"`
+	TeamID      string                     `yaml:"team_id"`
+	Alias       string                     `yaml:"alias,omitempty"`
+	CertPath    string                     `yaml:"cert_path"`
+	JoinedAt    string                     `yaml:"joined_at,omitempty"`
+	RegistryURL string                     `yaml:"registry_url,omitempty"`
+	AwebURL     string                     `yaml:"aweb_url,omitempty"`
 
 	RegistryOperatorOrigin string `yaml:"registry_operator_origin"`
 	LegacyRegistryOrigin   bool   `yaml:"-"`
@@ -36,13 +37,14 @@ type teamStateYAML struct {
 }
 
 type teamMembershipYAML struct {
-	TeamKey     *awid.TeamKeyEvidence `yaml:"team_key,omitempty"`
-	TeamID      string                `yaml:"team_id"`
-	Alias       string                `yaml:"alias,omitempty"`
-	CertPath    string                `yaml:"cert_path"`
-	JoinedAt    string                `yaml:"joined_at,omitempty"`
-	RegistryURL string                `yaml:"registry_url,omitempty"`
-	AwebURL     string                `yaml:"aweb_url,omitempty"`
+	Standing    *awid.CachedMemberStanding `yaml:"standing,omitempty"`
+	TeamKey     *awid.TeamKeyEvidence      `yaml:"team_key,omitempty"`
+	TeamID      string                     `yaml:"team_id"`
+	Alias       string                     `yaml:"alias,omitempty"`
+	CertPath    string                     `yaml:"cert_path"`
+	JoinedAt    string                     `yaml:"joined_at,omitempty"`
+	RegistryURL string                     `yaml:"registry_url,omitempty"`
+	AwebURL     string                     `yaml:"aweb_url,omitempty"`
 
 	RegistryOperatorOrigin *string `yaml:"registry_operator_origin"`
 }
@@ -240,6 +242,7 @@ func (raw teamStateYAML) normalizedTeamState() TeamState {
 		memberships = append(memberships, TeamMembership{
 			TeamID:                 membership.TeamID,
 			TeamKey:                membership.TeamKey,
+			Standing:               membership.Standing,
 			Alias:                  membership.Alias,
 			CertPath:               membership.CertPath,
 			JoinedAt:               membership.JoinedAt,
@@ -267,6 +270,7 @@ func (s TeamState) MarshalYAML() (any, error) {
 		memberships = append(memberships, teamMembershipYAML{
 			TeamID:                 membership.TeamID,
 			TeamKey:                membership.TeamKey,
+			Standing:               membership.Standing,
 			Alias:                  membership.Alias,
 			CertPath:               membership.CertPath,
 			JoinedAt:               membership.JoinedAt,

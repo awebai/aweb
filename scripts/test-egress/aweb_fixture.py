@@ -308,7 +308,7 @@ async def main() -> None:
             # from the real registry before publishing fixture readiness.
             follower.view.apply(await reader.read_range(0), now=clock())
             feeds.add(follower)
-            feed_task = asyncio.create_task(follower.run(poll_interval=0.1))
+            feed_task = asyncio.create_task(follower.run(poll_interval=1.0))
 
             async def stop_feed():
                 feed_task.cancel()
