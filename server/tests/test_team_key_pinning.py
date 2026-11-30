@@ -404,8 +404,13 @@ async def test_a_warm_old_key_request_refuses_after_another_worker_moves_the_pin
             transport=httpx.ASGITransport(app=worker_app),
             base_url=env.client.base_url,
         ) as worker:
+            # The other worker's member chains come from the same stack.
             moved = await _connect(
-                SimpleNamespace(client=worker),
+                SimpleNamespace(
+                    client=worker,
+                    registry=env.registry,
+                    chain_namespace=env.chain_namespace,
+                ),
                 _member(next_sk, next_did, "moved"),
                 creator_chain=True,
             )
