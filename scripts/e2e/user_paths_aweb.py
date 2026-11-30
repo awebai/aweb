@@ -205,52 +205,73 @@ def init_unsupported_zero_effects():
     evidence = []
     for name, args, message in forms:
         for explicit in (False, True):
-            with tempfile.TemporaryDirectory(
-                prefix="init-refusal-", dir=WORK / "aweb"
-            ) as directory:
-                root = Path(directory)
-                (root / "keep.txt").write_text("user content\n")
-                env = dict(
-                    HOME=str(root / "user"),
-                    XDG_CONFIG_HOME=str(root / "config"),
-                    XDG_STATE_HOME=str(root / "state"),
-                    AWEB_STANDING_IDENTITY_HOME="",
-                    AWEB_IDENTITY_HOME="",
-                    AWID_REGISTRY_URL=REGISTRY,
-                    AWEB_URL=SERVICE,
-                )
-                before_files, before_store = files(root), stored()
-                selector = (
-                    ["--identity-home", str(root / "fresh home")] if explicit else []
-                )
-                result = aweb(*selector, *args, cwd=root, env=env)
-                expected = {
-                    "error": {"code": "standing_owner_unavailable", "message": message}
-                }
-                if result.returncode != 2 or result.stderr.strip():
-                    raise AssertionError(
-                        f"{name} exit={result.returncode}, stderr={result.stderr!r}"
+            for json_output in (True, False):
+                with tempfile.TemporaryDirectory(
+                    prefix="init-refusal-", dir=WORK / "aweb"
+                ) as directory:
+                    root = Path(directory)
+                    (root / "keep.txt").write_text("user content\n")
+                    env = dict(
+                        HOME=str(root / "user"),
+                        XDG_CONFIG_HOME=str(root / "config"),
+                        XDG_STATE_HOME=str(root / "state"),
+                        AWEB_STANDING_IDENTITY_HOME="",
+                        AWEB_IDENTITY_HOME="",
+                        AWID_REGISTRY_URL=REGISTRY,
+                        AWEB_URL=SERVICE,
                     )
-                reported = json.loads(result.stdout)
-                if reported != expected:
-                    raise AssertionError(
-                        f"{name} answered {reported}, expected {expected}"
+                    before_files, before_store = files(root), stored()
+                    selector = (
+                        ["--identity-home", str(root / "fresh home")]
+                        if explicit
+                        else []
                     )
-                if files(root) != before_files:
-                    raise AssertionError(f"{name} changed local files")
-                after_store = stored()
-                if after_store != before_store:
-                    raise AssertionError(f"{name} changed server or registry state")
-                evidence.append(
-                    dict(
-                        scenario=name,
-                        selector="explicit" if explicit else "default",
-                        exit=result.returncode,
-                        answer=reported,
-                        files_unchanged=True,
-                        stores_unchanged=True,
+                    run_args = args if json_output else args[:-1]
+                    result = aweb(*selector, *run_args, cwd=root, env=env)
+                    expected = {
+                        "error": {
+                            "code": "standing_owner_unavailable",
+                            "message": message,
+                        }
+                    }
+                    if result.returncode != 2:
+                        raise AssertionError(
+                            f"{name} exit={result.returncode}, stderr={result.stderr!r}"
+                        )
+                    reported = None
+                    if json_output:
+                        if result.stderr.strip():
+                            raise AssertionError(
+                                f"{name} JSON refusal wrote stderr: {result.stderr!r}"
+                            )
+                        reported = json.loads(result.stdout)
+                        if reported != expected:
+                            raise AssertionError(
+                                f"{name} answered {reported}, expected {expected}"
+                            )
+                    elif result.stdout or result.stderr != message + "\n":
+                        raise AssertionError(
+                            f"{name} did not print a readable refusal: {result}"
+                        )
+                    if files(root) != before_files:
+                        raise AssertionError(f"{name} changed local files")
+                    after_store = stored()
+                    if after_store != before_store:
+                        raise AssertionError(f"{name} changed server or registry state")
+                    evidence.append(
+                        dict(
+                            scenario=name,
+                            mode="json" if json_output else "human",
+                            selector="explicit" if explicit else "default",
+                            exit=result.returncode,
+                            answer=reported,
+                            human_message=result.stderr.strip()
+                            if not json_output
+                            else None,
+                            files_unchanged=True,
+                            stores_unchanged=True,
+                        )
                     )
-                )
     return dict(controls=evidence, checked_tables=tables)
 
 

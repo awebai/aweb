@@ -35,8 +35,8 @@ const (
 	wakeRestartCommand = "aweb wake run"
 )
 
-// refusal is a typed failure. Exit-only commands print it as one error
-// envelope on stdout, with or without --json.
+// refusal is a typed failure. Under --json it is one error envelope on
+// stdout; human calls print its actionable message on stderr.
 type refusal struct {
 	code    string
 	message string

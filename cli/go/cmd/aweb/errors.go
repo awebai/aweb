@@ -59,6 +59,16 @@ func reportCLIError(stdout *trackedWriter, stderr io.Writer, err error, asJSON b
 	return nil
 }
 
+// reportRefusal keeps the exact machine envelope under --json. Human calls
+// get the actionable message on stderr, as the ordinary error owner does.
+func reportRefusal(stdout, stderr io.Writer, r *refusal, asJSON bool) error {
+	if asJSON {
+		return writeRefusal(stdout, r)
+	}
+	_, err := fmt.Fprintln(stderr, termtext.Body(r.message))
+	return err
+}
+
 // trackedWriter is the stdout every command writes through, so the error
 // report knows whether the command already printed its own output.
 type trackedWriter struct {
