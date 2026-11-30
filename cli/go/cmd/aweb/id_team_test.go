@@ -13,6 +13,7 @@ import (
 	"github.com/awebai/aw/awconfig"
 	"github.com/awebai/aw/awid"
 	"github.com/awebai/aw/internal/standinghome"
+	"github.com/awebai/aw/internal/standingregistry"
 )
 
 // teamWorld is a real AWID with one registered namespace and one private
@@ -38,7 +39,7 @@ func newTeamWorld(t *testing.T, ctx context.Context) *teamWorld {
 		t.Fatalf("register the namespace: %v", err)
 	}
 	teamKey := newKey(t)
-	if _, err := registry.CreateTeam(ctx, stack.RegistryURL, domain, "crew", "Crew", didOf(teamKey), namespaceKey); err != nil {
+	if _, err := standingregistry.CreateTeam(ctx, stack.RegistryURL, domain, "crew", "Crew", didOf(teamKey), namespaceKey); err != nil {
 		t.Fatalf("create the team: %v", err)
 	}
 	return &teamWorld{stack: stack, registry: registry, domain: domain, team: "crew", teamID: awid.BuildTeamID(domain, "crew"), teamKey: teamKey}
