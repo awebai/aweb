@@ -342,7 +342,6 @@ async def status(
             w.agent_id,
             w.alias,
             w.human_name,
-            w.role,
             w.hostname,
             w.workspace_path,
             w.focus_task_ref,
@@ -483,13 +482,10 @@ async def status(
             continue
         activity = activity_by_id.get(ws_id)
         presence = (activity.presence or {}) if activity else {}
-        agent_role = presence.get("role") or row["role"] or None
         agent = {
             "workspace_id": ws_id,
             "alias": presence.get("alias") or row["alias"],
             "human_name": presence.get("human_name") or row["human_name"] or None,
-            "role": agent_role,
-            "role_name": agent_role,
             "status": activity.display_status(now=now) if activity else "offline",
             "canonical_origin": presence.get("canonical_origin") or row["repo"] or None,
             "hostname": row["hostname"] or None,

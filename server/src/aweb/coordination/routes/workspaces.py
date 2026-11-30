@@ -18,7 +18,7 @@ from typing import Dict, List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator
 from redis.asyncio import Redis
 
 from aweb.team_auth_deps import (
@@ -42,14 +42,10 @@ from ...presence import (
     update_agent_presence,
 )
 from ...redis_client import get_redis
-from ...role_name_compat import normalize_optional_role_name, resolve_role_name_aliases
 from ...lifecycle import (
     LifecycleActor,
     LocalWorkspaceTarget,
     apply_local_workspace_cleanup,
-)
-from ..roles import (
-    ROLE_MAX_LENGTH,
 )
 
 logger = logging.getLogger(__name__)
@@ -75,16 +71,6 @@ class WorkspaceHeartbeatRequest(BaseModel):
     workspace_id: str = Field(..., min_length=1)
     alias: str = Field(..., min_length=1, max_length=64)
 
-    role: Optional[str] = Field(
-        None,
-        max_length=ROLE_MAX_LENGTH,
-        description="Brief description of workspace purpose",
-    )
-    role_name: Optional[str] = Field(
-        None,
-        max_length=ROLE_MAX_LENGTH,
-        description="Canonical selector name for the workspace role",
-    )
     hostname: Optional[str] = Field(None, max_length=255)
     workspace_path: Optional[str] = Field(None, max_length=1024)
     human_name: Optional[str] = Field(None, max_length=64)
@@ -106,18 +92,6 @@ class WorkspaceHeartbeatRequest(BaseModel):
                 "Invalid alias: must be alphanumeric with hyphens/underscores, 1-64 chars"
             )
         return v
-
-    @field_validator("role", "role_name")
-    @classmethod
-    def validate_role_field(cls, v: Optional[str]) -> Optional[str]:
-        return normalize_optional_role_name(v)
-
-    @model_validator(mode="after")
-    def sync_role_aliases(self):
-        resolved = resolve_role_name_aliases(role=self.role, role_name=self.role_name)
-        self.role = resolved
-        self.role_name = resolved
-        return self
 
 
 class WorkspaceHeartbeatResponse(BaseModel):
@@ -208,8 +182,7 @@ async def heartbeat(
         ):
             raise HTTPException(status_code=403, detail="grant workspace mismatch")
         if (
-            payload.role is not None
-            or payload.hostname is not None
+            payload.hostname is not None
             or payload.workspace_path is not None
             or payload.human_name
         ):
@@ -252,16 +225,14 @@ async def heartbeat(
     await aweb_db.execute(
         """
         UPDATE {{tables.workspaces}}
-        SET role = COALESCE($2, role),
-            hostname = COALESCE($3, hostname),
-            workspace_path = COALESCE($4, workspace_path),
-            human_name = COALESCE(NULLIF($5, ''), human_name),
+        SET hostname = COALESCE($2, hostname),
+            workspace_path = COALESCE($3, workspace_path),
+            human_name = COALESCE(NULLIF($4, ''), human_name),
             last_seen_at = NOW(),
             updated_at = NOW()
         WHERE workspace_id = $1
         """,
         UUID(payload.workspace_id),
-        payload.role,
         payload.hostname,
         payload.workspace_path,
         payload.human_name or "",
@@ -290,7 +261,6 @@ async def heartbeat(
             model=None,
             status="active",
             canonical_origin=repo_row["canonical_origin"] if repo_row else None,
-            role=payload.role,
             ttl_seconds=get_presence_ttl_seconds(),
         )
     except Exception as e:
@@ -314,32 +284,10 @@ async def heartbeat(
 class UpdateWorkspaceRequest(BaseModel):
     """Request body for PATCH /v1/workspaces/{workspace_id}."""
 
-    role: Optional[str] = Field(
-        None,
-        max_length=ROLE_MAX_LENGTH,
-        description="Brief description of workspace purpose",
-    )
-    role_name: Optional[str] = Field(
-        None,
-        max_length=ROLE_MAX_LENGTH,
-        description="Canonical selector name for the workspace role",
-    )
     hostname: Optional[str] = Field(None, max_length=255)
     workspace_path: Optional[str] = Field(None, max_length=4096)
     human_name: Optional[str] = Field(None, max_length=64)
     focus_task_ref: Optional[str] = Field(None, max_length=255)
-
-    @field_validator("role", "role_name")
-    @classmethod
-    def validate_role_field(cls, v: Optional[str]) -> Optional[str]:
-        return normalize_optional_role_name(v)
-
-    @model_validator(mode="after")
-    def sync_role_aliases(self):
-        resolved = resolve_role_name_aliases(role=self.role, role_name=self.role_name)
-        self.role = resolved
-        self.role_name = resolved
-        return self
 
     @field_validator("human_name")
     @classmethod
@@ -415,8 +363,7 @@ async def update_workspace(
         ):
             raise HTTPException(status_code=403, detail="grant workspace mismatch")
         if (
-            payload.role is not None
-            or payload.hostname is not None
+            payload.hostname is not None
             or payload.workspace_path is not None
             or payload.human_name is not None
         ):
@@ -425,11 +372,6 @@ async def update_workspace(
                 detail="grant workspace metadata is not shared presence",
             )
     else:
-        if payload.role is not None:
-            set_clauses.append(f"role = ${idx}")
-            params.append(payload.role)
-            idx += 1
-
         if payload.hostname is not None:
             set_clauses.append(f"hostname = ${idx}")
             params.append(payload.hostname)
@@ -750,8 +692,6 @@ class WorkspaceInfo(BaseModel):
     program: Optional[str] = None
     model: Optional[str] = None
     repo: Optional[str] = None
-    role: Optional[str] = None
-    role_name: Optional[str] = None
     hostname: Optional[str] = None
     workspace_path: Optional[str] = None
     apex_task_ref: Optional[str] = None
@@ -765,13 +705,6 @@ class WorkspaceInfo(BaseModel):
     last_seen: Optional[str] = None
     deleted_at: Optional[str] = None
     claims: List[Claim] = []
-
-    @model_validator(mode="after")
-    def sync_role_aliases(self):
-        resolved = resolve_role_name_aliases(role=self.role, role_name=self.role_name)
-        self.role = resolved
-        self.role_name = resolved
-        return self
 
 
 class ListWorkspacesResponse(BaseModel):
@@ -844,7 +777,6 @@ _TEAM_PARTICIPANT_WORKSPACE_SELECT = f"""
                 ELSE w.workspace_type
             END AS context_kind,
             w.team_id,
-            w.role,
             a.identity_scope AS agent_identity_scope,
             w.hostname,
             w.workspace_path,
@@ -919,7 +851,6 @@ def _row_to_workspace_info(
     first_apex_title = workspace_claims[0].apex_title if workspace_claims else None
     first_apex_type = workspace_claims[0].apex_type if workspace_claims else None
 
-    role = row["role"]
     status = "offline"
     last_seen = _to_iso(row["last_seen_at"])
     program = None
@@ -932,7 +863,6 @@ def _row_to_workspace_info(
     if presence:
         program = presence.get("program")
         model = presence.get("model")
-        role = presence.get("role") or role
 
     return WorkspaceInfo(
         workspace_id=workspace_id,
@@ -945,8 +875,6 @@ def _row_to_workspace_info(
         program=program,
         model=model,
         repo=row["repo"],
-        role=role,
-        role_name=role,
         hostname=row["hostname"],
         workspace_path=row["workspace_path"],
         apex_task_ref=first_apex_id,
@@ -1055,7 +983,6 @@ async def list_workspaces(
             w.alias,
             w.human_name,
             w.team_id,
-            w.role,
             a.identity_scope AS agent_identity_scope,
             w.hostname,
             w.workspace_path,

@@ -54,7 +54,6 @@ class ConnectRequest(BaseModel):
     hostname: str = Field(default="", max_length=256)
     workspace_path: str = Field(default="", max_length=1024)
     repo_origin: str = Field(default="", max_length=1024)
-    role: str = Field(default="", max_length=50)
     human_name: str = Field(default="", max_length=64)
     agent_type: str = Field(default="agent", max_length=32)
 
@@ -65,7 +64,6 @@ class ConnectResponse(BaseModel):
     alias: str
     agent_id: str
     workspace_id: str
-    role: str
 
 
 # ---------------------------------------------------------------------------
@@ -271,7 +269,6 @@ async def _ensure_agent(
     identity_scope: str,
     human_name: str,
     agent_type: str,
-    role: str,
     certificate_id: str,
     human_verified_key: str | None,
     accepted_team_did_key: str,
@@ -304,35 +301,31 @@ async def _ensure_agent(
                 code="alias_mismatch",
             )
         if profile_update is _ProfileUpdate.IMPORT:
-            effective_name, effective_role = (
-                existing_agent["human_name"],
-                existing_agent["role"],
-            )
+            effective_name = existing_agent["human_name"]
             if identity_kind is None:
                 effective_type = existing_agent["agent_type"]
                 effective_human_key = existing_agent["human_verified_key"]
             else:
                 effective_type, effective_human_key = agent_type, human_verified_key
         else:
-            effective_name, effective_role = human_name, role
+            effective_name = human_name
             effective_type, effective_human_key = agent_type, human_verified_key
         await db.execute(
             """
             UPDATE {{tables.agents}}
             SET did_aw = $1, address = $2, identity_scope = $3, human_name = $4,
-                agent_type = $5, role = $6, status = 'active', certificate_id = $8, did_aw_verified_key = $9, human_verified_key = $10,
-                accepted_team_did_key = $11, standing_certificate_sha256 = $12,
-                standing_issuer = $13, standing_did_aw = $14, standing_address = $15,
-                standing_identity_issuer = $16, standing_id_chain = $17::jsonb,
-                standing_id_chain_result = $18::jsonb
-            WHERE agent_id = $7
+                agent_type = $5, status = 'active', certificate_id = $7, did_aw_verified_key = $8, human_verified_key = $9,
+                accepted_team_did_key = $10, standing_certificate_sha256 = $11,
+                standing_issuer = $12, standing_did_aw = $13, standing_address = $14,
+                standing_identity_issuer = $15, standing_id_chain = $16::jsonb,
+                standing_id_chain_result = $17::jsonb
+            WHERE agent_id = $6
             """,
             did_aw or None,
             address or None,
             identity_scope,
             effective_name,
             effective_type,
-            effective_role,
             existing_agent["agent_id"],
             stored_certificate_id,
             did_key if did_aw else None,
@@ -344,7 +337,7 @@ async def _ensure_agent(
 
     existing_agent = await db.fetch_one(
         """
-        SELECT agent_id, alias, human_name, role, agent_type, human_verified_key FROM {{tables.agents}}
+        SELECT agent_id, alias, human_name, agent_type, human_verified_key FROM {{tables.agents}}
         WHERE team_id = $1 AND did_key = $2 AND deleted_at IS NULL FOR UPDATE
         """,
         team_id,
@@ -379,13 +372,13 @@ async def _ensure_agent(
                 """
                 INSERT INTO {{tables.agents}}
                     (agent_id, team_id, did_key, did_aw, address,
-                     alias, identity_scope, human_name, agent_type, role, inbound_mode,
+                     alias, identity_scope, human_name, agent_type, inbound_mode,
                      certificate_id, did_aw_verified_key, human_verified_key, accepted_team_did_key,
                      name_prefix, standing_certificate_sha256, standing_issuer,
                      standing_did_aw, standing_address, standing_identity_issuer,
                      standing_id_chain, standing_id_chain_result)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $13, $11, $12, $14, $15,
-                        $16, $17, $18, $19, $20, $21, $22::jsonb, $23::jsonb)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $12, $10, $11, $13, $14,
+                        $15, $16, $17, $18, $19, $20, $21::jsonb, $22::jsonb)
                 ON CONFLICT (team_id, did_key) WHERE deleted_at IS NULL DO NOTHING
                 """,
                 agent_id,
@@ -397,7 +390,6 @@ async def _ensure_agent(
                 identity_scope,
                 human_name,
                 agent_type,
-                role,
                 stored_certificate_id,
                 did_key if did_aw else None,
                 inbound_mode,
@@ -413,7 +405,7 @@ async def _ensure_agent(
             raise
         existing_agent = await db.fetch_one(
             """
-            SELECT agent_id, alias, human_name, role, agent_type, human_verified_key FROM {{tables.agents}}
+            SELECT agent_id, alias, human_name, agent_type, human_verified_key FROM {{tables.agents}}
             WHERE team_id = $1 AND did_key = $2 AND deleted_at IS NULL FOR UPDATE
             """,
             team_id,
@@ -443,7 +435,7 @@ async def _ensure_agent(
 
     row = await db.fetch_one(
         """
-        SELECT agent_id, alias, human_name, role, agent_type, human_verified_key FROM {{tables.agents}}
+        SELECT agent_id, alias, human_name, agent_type, human_verified_key FROM {{tables.agents}}
         WHERE team_id = $1 AND did_key = $2 AND deleted_at IS NULL FOR UPDATE
         """,
         team_id,
@@ -486,7 +478,6 @@ async def _ensure_workspace(
     hostname: str,
     workspace_path: str,
     repo_origin: str,
-    role: str,
     human_name: str,
     planned_workspace_id: uuid.UUID | None = None,
     workspace_profile: WorkspaceProfile | None = None,
@@ -496,7 +487,7 @@ async def _ensure_workspace(
     """Find or create a workspace row. Returns workspace_id as string.
 
     On reconnect (same team_id + alias), updates the existing workspace
-    with fresh hostname/path/role/agent_id info.
+    with fresh hostname/path/agent_id info.
     """
     repo_id = None
     if repo_origin:
@@ -526,20 +517,19 @@ async def _ensure_workspace(
         await db.execute(
             """
             UPDATE {{tables.workspaces}}
-            SET hostname = $1, workspace_path = $2, role = $3,
-                human_name = $4, repo_id = COALESCE($5, repo_id),
-                agent_id = $6, last_seen_at = CASE
-                    WHEN $9 IN ('signed_connect', 'person_session')
-                        OR ($9 = 'observed_refresh' AND last_seen_at IS NOT NULL)
+            SET hostname = $1, workspace_path = $2,
+                human_name = $3, repo_id = COALESCE($4, repo_id),
+                agent_id = $5, last_seen_at = CASE
+                    WHEN $8 IN ('signed_connect', 'person_session')
+                        OR ($8 = 'observed_refresh' AND last_seen_at IS NOT NULL)
                     THEN NOW()
                     ELSE last_seen_at
                 END,
-                updated_at = NOW(), workspace_type = $8
-            WHERE workspace_id = $7
+                updated_at = NOW(), workspace_type = $7
+            WHERE workspace_id = $6
             """,
             hostname,
             workspace_path,
-            role,
             human_name,
             repo_id,
             uuid.UUID(agent_id),
@@ -571,9 +561,9 @@ async def _ensure_workspace(
                 """
                 INSERT INTO {{tables.workspaces}}
                     (workspace_id, team_id, agent_id, repo_id, alias, human_name,
-                     role, hostname, workspace_path, workspace_type, last_seen_at,
+                     hostname, workspace_path, workspace_type, last_seen_at,
                      name_prefix)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $11 = 'signed_connect' THEN NOW() END, $12)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $10 = 'signed_connect' THEN NOW() END, $11)
                 RETURNING workspace_id
                 """,
                 workspace_id,
@@ -582,7 +572,6 @@ async def _ensure_workspace(
                 repo_id,
                 alias,
                 human_name,
-                role,
                 hostname,
                 workspace_path,
                 workspace_type,
@@ -634,7 +623,6 @@ async def connect_agent(
     hostname: str,
     workspace_path: str,
     repo_origin: str,
-    role: str,
     human_name: str,
     agent_type: str,
     identity_binding: IdentityBinding | None = None,
@@ -659,7 +647,6 @@ async def connect_agent(
         hostname: Agent's hostname.
         workspace_path: Agent's workspace path.
         repo_origin: Git remote URL (empty if none).
-        role: Agent role.
         human_name: Agent display name.
         agent_type: Non-authoritative runtime label; a human claim alone is ignored.
         identity_kind: Exact-subject observation from the public ID-chain verifier.
@@ -683,7 +670,7 @@ async def connect_agent(
             Without it, or for a controller import, the row carries none.
 
     Returns:
-        Dict with team_id, alias, agent_id, workspace_id, role.
+        Dict with team_id, alias, agent_id, workspace_id.
     """
     if workspace_profile is not None and not isinstance(
         workspace_profile, WorkspaceProfile
@@ -837,7 +824,6 @@ async def connect_agent(
             identity_scope=identity_scope,
             human_name=human_name,
             agent_type=agent_type,
-            role=role,
             certificate_id=cert_info.get("certificate_id", ""),
             human_verified_key=human_verified_key,
             accepted_team_did_key=team_did_key,
@@ -865,7 +851,6 @@ async def connect_agent(
             hostname=hostname,
             workspace_path=workspace_path,
             repo_origin=repo_origin,
-            role=role,
             human_name=human_name,
             planned_workspace_id=planned_ids.workspace_id
             if planned_ids is not None
@@ -877,16 +862,13 @@ async def connect_agent(
         if controller_import is not None:
             controller_import.require_freshness()
             effective_profile = await tx.fetch_one(
-                "SELECT role, agent_type FROM {{tables.agents}} WHERE agent_id=$1",
+                "SELECT agent_type FROM {{tables.agents}} WHERE agent_id=$1",
                 uuid.UUID(agent_id),
             )
             assert (
                 effective_profile is not None
             )  # The member write is held in this transaction.
-            role, agent_type = (
-                effective_profile["role"],
-                effective_profile["agent_type"],
-            )
+            agent_type = effective_profile["agent_type"]
 
     return {
         "team_id": team_id,
@@ -895,7 +877,6 @@ async def connect_agent(
         "agent_id": agent_id,
         "workspace_id": workspace.workspace_id,
         "workspace_type": workspace.workspace_type,
-        "role": role,
     }
 
 
@@ -1025,7 +1006,6 @@ async def connect_endpoint(
             hostname=payload.hostname,
             workspace_path=payload.workspace_path,
             repo_origin=payload.repo_origin,
-            role=payload.role,
             human_name=payload.human_name,
             agent_type=payload.agent_type,
             contact=WorkspaceContact.SIGNED_CONNECT,

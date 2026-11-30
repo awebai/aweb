@@ -156,7 +156,6 @@ class AgentSummary(BaseModel):
     human_name: str
     address: Optional[str]
     agent_type: str
-    role: str
     status: str
     identity_scope: str
     last_seen: Optional[str]
@@ -170,7 +169,6 @@ class AgentDetail(BaseModel):
     did_key: str
     did_aw: Optional[str]
     address: Optional[str]
-    role: str
     status: str
     identity_scope: str
     human_name: str
@@ -343,7 +341,7 @@ async def list_team_agents(request: Request, team_id: str, db=Depends(get_db)) -
     rows = await aweb_db.fetch_all(
         f"""
         SELECT a.agent_id, a.alias, a.did_key, a.human_name, {verified_identity_field_sql(IdentityProjectionField.ADDRESS, agent="a")} AS address, a.agent_type, a.human_verified_key,
-               a.role, a.status, a.identity_scope, a.created_at
+               a.status, a.identity_scope, a.created_at
         FROM {{{{tables.agents}}}} a
         WHERE a.team_id = $1 AND {current_member_sql("a")}
           AND {agent_listing_predicate_sql("a")}
@@ -376,7 +374,6 @@ async def list_team_agents(request: Request, team_id: str, db=Depends(get_db)) -
                 human_name=r["human_name"],
                 address=r.get("address"),
                 agent_type=effective_agent_type(r),
-                role=r["role"],
                 status=r["status"],
                 identity_scope=r["identity_scope"],
                 last_seen=(
@@ -427,7 +424,7 @@ async def get_team_agent(
 
     row = await aweb_db.fetch_one(
         f"""
-        SELECT agent_id, alias, did_key, {verified_identity_field_sql(IdentityProjectionField.STABLE_DID)} AS did_aw, {verified_identity_field_sql(IdentityProjectionField.ADDRESS)} AS address, role, status, identity_scope,
+        SELECT agent_id, alias, did_key, {verified_identity_field_sql(IdentityProjectionField.STABLE_DID)} AS did_aw, {verified_identity_field_sql(IdentityProjectionField.ADDRESS)} AS address, status, identity_scope,
                human_name, agent_type, human_verified_key, created_at
         FROM {{{{tables.agents}}}} a
         WHERE a.team_id = $1 AND a.alias = $2 AND {current_member_sql("a")}
@@ -445,7 +442,6 @@ async def get_team_agent(
         did_key=row["did_key"],
         did_aw=row.get("did_aw"),
         address=row.get("address"),
-        role=row["role"],
         status=row["status"],
         identity_scope=row["identity_scope"],
         human_name=row["human_name"],
@@ -564,35 +560,6 @@ async def stream_team_events(
             "X-Accel-Buffering": "no",
         },
     )
-
-
-@router.get("/v1/teams/{team_id:path}/roles/active")
-async def get_active_roles(request: Request, team_id: str, db=Depends(get_db)) -> dict:
-    await _require_dashboard_auth(request, team_id)
-    aweb_db = db.get_manager("aweb")
-
-    row = await aweb_db.fetch_one(
-        """
-        SELECT id, version, bundle_json, updated_at
-        FROM {{tables.team_roles}}
-        WHERE team_id = $1 AND is_active = true
-        """,
-        team_id,
-    )
-
-    if not row:
-        return {"roles": None}
-
-    return {
-        "roles": {
-            "id": str(row["id"]),
-            "version": row["version"],
-            "bundle": row["bundle_json"],
-            "updated_at": row["updated_at"].isoformat()
-            if row.get("updated_at")
-            else None,
-        }
-    }
 
 
 @router.get("/v1/teams/{team_id:path}/status")

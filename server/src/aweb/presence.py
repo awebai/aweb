@@ -8,8 +8,6 @@ from typing import Dict, List, Optional, cast
 
 from redis.asyncio import Redis
 
-from .coordination.roles import ROLE_MAX_LENGTH, is_valid_role, normalize_role
-
 DEFAULT_PRESENCE_TTL_SECONDS = 1800  # 30 minutes
 _PRESENCE_PROJECTION_FIELDS = frozenset(
     {
@@ -20,7 +18,6 @@ _PRESENCE_PROJECTION_FIELDS = frozenset(
         "member_email",
         "status",
         "current_branch",
-        "role",
         "canonical_origin",
         "timezone",
     }
@@ -64,7 +61,6 @@ async def update_agent_presence(
     member_email: Optional[str] = None,
     status: Optional[str] = None,
     current_branch: Optional[str] = None,
-    role: Optional[str] = None,
     canonical_origin: Optional[str] = None,
     timezone: Optional[str] = None,
     ttl_seconds: int = DEFAULT_PRESENCE_TTL_SECONDS,
@@ -80,7 +76,6 @@ async def update_agent_presence(
         repo_id: UUID of the repo (for secondary index).
         status: Preserved when omitted. A new record defaults to active.
         current_branch: Optional branch name.
-        role: Brief description of workspace purpose (max 50 chars).
         canonical_origin: Normalized repo origin (e.g. "github.com/org/repo").
         timezone: IANA timezone (e.g. "Europe/Madrid"). Preserved when None.
         ttl_seconds: How long until presence expires if not refreshed. Defaults to the configured heartbeat window at each serving caller.
@@ -112,8 +107,6 @@ async def update_agent_presence(
             fields[name] = value
     if canonical_origin is not None:
         fields["canonical_origin"] = canonical_origin
-    if role is not None and len(role) <= ROLE_MAX_LENGTH and is_valid_role(role):
-        fields["role"] = normalize_role(role)
     if timezone is not None:
         fields["timezone"] = timezone
 
@@ -145,9 +138,6 @@ async def refresh_agent_presence(
         for name, value in supplied.items()
         if value is not None and value != ""
     }
-    if role := fields.pop("role", None):
-        if len(role) <= ROLE_MAX_LENGTH and is_valid_role(role):
-            fields["role"] = normalize_role(role)
     fields.update(
         workspace_id=workspace_id,
         team_id=team_id,
