@@ -22,6 +22,7 @@ from aweb.e2ee_messages import (
     encrypt_e2ee_chat,
     generate_x25519_keypair,
 )
+from messaging_actor_support import install_carried_chain
 from test_cli_human_reply import _cli, _pem, _reply_context
 from test_messages_http import _make_keypair, _make_certificate, _signed_team_headers
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
@@ -264,6 +265,10 @@ async def test_addressless_global_sender_verified(
         )
     )
     _pem(identity_home / "signing.key", "ED25519 PRIVATE KEY", agent["signing_key"])
+    if not global_resident:
+        # The local certificate is new to the server: aw's installed chain is
+        # the evidence that admits it.
+        await install_carried_chain(env, identity_home, agent["did"])
     _pem(identity_home / "encryption.key", "X25519 PRIVATE KEY", agent["private_key"])
     assertion = agent["encryption_key"]
     (identity_home / "assertion.json").write_text(json.dumps(assertion))

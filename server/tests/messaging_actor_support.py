@@ -4,6 +4,7 @@ import base64
 from dataclasses import dataclass, field, replace
 from contextlib import contextmanager
 import json
+from pathlib import Path
 from time import monotonic
 from typing import Protocol
 from types import MappingProxyType, SimpleNamespace
@@ -205,6 +206,19 @@ def verified_member_chain(cert_info: dict) -> IdentityKindObservation:
 async def carried_chain_header(env: MessagingFixture, did_key: str) -> str:
     """The X-AWID-ID-Chain value for a local key's root-issued agent chain."""
     return encode_id_chain_header(await carried_agent_chain(env, did_key))
+
+
+async def install_carried_chain(
+    env: MessagingFixture, identity_home, did_key: str
+) -> None:
+    """Install a local key's root-issued agent chain as the identity home's
+    id-chain.json, in the bytes aw installs (the chain header's canonical
+    JSON). aw carries it on its team requests (cli/go/cmd/aw/helpers.go:794-806),
+    so it is the evidence that admits the home's certificate."""
+    header = await carried_chain_header(env, did_key)
+    path = Path(identity_home) / "id-chain.json"
+    path.write_bytes(base64.urlsafe_b64decode(header + "=" * (-len(header) % 4)))
+    path.chmod(0o600)
 
 
 async def register_creator_chain(
