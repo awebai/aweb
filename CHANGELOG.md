@@ -218,6 +218,35 @@
   Claude Code channel already said this; it now takes the wording from
   channel-core, and a script check compares every copy with the `aw` help.
 
+- `aw` reads encrypted mail and chat sealed to an encryption key it has since
+  rotated away from. It uses the archived private key that the message's wrap
+  names, and never tries other keys. Before this, every message sent before an
+  `aw id encryption-key rotate` failed with "not a recipient". Released
+  clients keep failing on such messages until they upgrade. No server or wire
+  change is involved.
+
+- `aw id encryption-key rotate` creates its new assertion in a later second
+  than the key it replaces. A rotation within the same second as its
+  predecessor tied in the newest-key projections, and senders could keep
+  encrypting to the replaced key. When the clock cannot pass the
+  predecessor's second within 3 seconds, rotate refuses and creates no key.
+  Keys that released clients have already published with a tied time are
+  handled by a separate server and AWID release.
+
+- `aw mail inbox`, `aw mail show --conversation-id`, `aw chat history` and
+  `aw chat pending` no longer fail as a whole when one message cannot be
+  decrypted. The row stays in place with empty content,
+  `verification_status: "failed"` and a new optional `decrypt_error`
+  (`last_decrypt_error` for a pending preview): `encryption_key_missing` or
+  `decrypt_failed`. Text output shows `[undecryptable: <code>]`. Such a row is
+  not acknowledged automatically. Exact reads of one message, replies and
+  follow-ups still fail with the typed error. Under an identity grant, the
+  custody host's refusals for one message become such rows too, while a
+  revoked or otherwise refused grant still fails the listing. The Go `awid`
+  client opts in with `KeepUndecryptable` on `InboxParams` and
+  `ChatHistoryParams`, or through `MailConversationWithParams` and
+  `ChatPendingWithParams`. Existing calls keep their behaviour.
+
 - The Go packages `wake` (with `wake/session`), `hookevent`, `a2a`, `a2agw`,
   `strictjson`, `canonicaljson`, `logschain` and `signaturewire` were never part
   of the documented Go library and are now internal to the `aw` module, under
@@ -1886,6 +1915,72 @@
 
 
 ## Release preparations
+
+### Release preparation: aw 1.36.60
+
+CLI changes are since `aw-v1.36.59`. No server or wire change is needed:
+aw 1.36.60 works against the servers 1.36.59 works against. It publishes on
+npm `next` first and moves to `latest` after a real browser sign-in passes on
+the `next` assets.
+
+- Browser sign-in no longer shows a connection error after a successful
+  handoff. While `aw` waits for a browser handoff, its loopback listener now
+  sends the whole "Done" page before it passes the code on, and is closed by
+  the time `aw` continues. Before, the listener closed on its own schedule,
+  and the browser could fail to load the page even though the sign-in had
+  worked.
+- When `aw` reads with the identity's own local keys, it reads an encrypted
+  message whose only wrap for this identity is sealed to an encryption key it
+  has since rotated away from. It uses a wrap for the active key when there is
+  one, and otherwise the archived private key a matching wrap names, never
+  other keys. Before, a direct local-key read tried only the active key, so
+  such a copy sealed before an `aw id encryption-key rotate` could fail with
+  "not a recipient". Plaintext mail, copies with another readable wrap, and
+  reads through a custody host, which already opened archived wraps, were
+  unaffected.
+- `aw id encryption-key rotate` gives its new assertion a later second than
+  the key it replaces. A rotation in the same second as its predecessor tied
+  in the newest-key projections, and senders could keep encrypting to the
+  replaced key. If the clock cannot pass the predecessor's second within 3
+  seconds, rotate refuses and creates no key. This prevents new ties only.
+  Keys that released clients have already published with a tied time are
+  handled by a separate server and AWID release.
+- `aw mail inbox`, `aw mail show --conversation-id`, `aw chat history` and
+  `aw chat pending` no longer fail as a whole when one message cannot be
+  decrypted:
+  - Mail and chat history rows keep their place with empty content,
+    `verification_status: "failed"` and a `decrypt_error` of
+    `encryption_key_missing` or `decrypt_failed`.
+  - A chat pending preview keeps its conversation, with an empty
+    `last_message` and a `last_decrypt_error` carrying the same codes.
+    It has no `verification_status`.
+
+  Text output shows `[undecryptable: <code>]`. Such a row is not
+  acknowledged automatically. Exact reads of one message, replies and
+  follow-ups still fail with the typed error. Under an identity grant, the
+  custody host's refusal for one message becomes such a row too.
+- Go library: the `awid` client gains `SetE2EEArchivedKeyLoader` for reading
+  with archived keys, and listings opt in to keeping undecryptable rows:
+  `KeepUndecryptable` on `InboxParams` and `ChatHistoryParams`, and the new
+  `MailConversationWithParams` and `ChatPendingWithParams`; in `chat`,
+  `PendingWithParams`. Existing listing calls stay strict by default.
+- `aw mail send` accepts `--new-conversation` again, as a hidden flag that
+  changes nothing. Released OATS aweb providers v1.25.0 to v1.42.1 send it in
+  their delivery probe, which has failed with an unknown flag since aw 1.36.53.
+  Combining it with `--conversation-id` is refused.
+- Mail wakes, `aw mail` help, the skills and the mail guide teach one reply
+  rule, with the body in a file: reply in the conversation with
+  `aw mail reply <message_id> --body-file <file>`, and start a new thread only
+  for a new topic.
+- Go module: `wake` (with `wake/session`), `hookevent`, `a2a`, `a2agw`,
+  `strictjson`, `canonicaljson`, `logschain` and `signaturewire` are now
+  internal to the `aw` module, under `cli/go/internal/`. They were never part
+  of the documented library (`aw`, `awid`, `awconfig`, `chat` and `run`); the
+  move leaves the documented packages' import paths and existing API as they
+  were. An outside importer of a moved package must vendor the code it needs.
+
+The other CLI commits since 1.36.59 change only tests, internal structure and
+dead code, with no change in behaviour.
 
 ### Release preparation: aw 1.36.49
 

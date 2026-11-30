@@ -5,7 +5,29 @@ from dataclasses import dataclass
 
 from pgdbm import DatabaseConfig
 
+from awid.external_authority import canonical_protocol_domain
+from awid.federation_errors import FederationAuthorityError
 from awid.ratelimit import normalize_service_token
+
+
+def served_namespaces_from_env() -> frozenset[str] | None:
+    raw = os.getenv("AWID_SERVED_NAMESPACES")
+    if raw is None:
+        return None
+
+    namespaces = frozenset(entry.strip() for entry in raw.split(","))
+    message = (
+        "AWID_SERVED_NAMESPACES must list canonical namespaces separated by commas"
+    )
+    try:
+        canonical = frozenset(
+            canonical_protocol_domain(domain) for domain in namespaces
+        )
+    except FederationAuthorityError as exc:
+        raise ValueError(message) from exc
+    if canonical != namespaces:
+        raise ValueError(message)
+    return namespaces
 
 
 def _env_bool(name: str, *, default: bool = False) -> bool:

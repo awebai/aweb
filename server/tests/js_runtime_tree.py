@@ -16,7 +16,7 @@ xdist_worker_index = runpy.run_path(
     str(Path(__file__).with_name("worker_services.py"))
 )["xdist_worker_index"]
 
-PACKAGES = ("channel-core", "channel", "pi-extension")
+PACKAGES = ("packages/channel-core", "packages/channel", "packages/pi-extension")
 FILES = (
     "scripts/check-node-build-provenance.mjs",
     "cli/go/internal/wake/channel_core_runner_bundle.mjs",
@@ -91,7 +91,7 @@ def prepare_runtime_tree(source: Path, root: Path) -> None:
         for directory, _, _ in os.walk(root):
             Path(directory).chmod(0o700)
         # Both prebuilds rebuild core. Complete both before any consumer starts.
-        for package in ("channel", "pi-extension"):
+        for package in ("packages/channel", "packages/pi-extension"):
             result = subprocess.run(
                 ["npm", "run", "build"],
                 cwd=root / package,

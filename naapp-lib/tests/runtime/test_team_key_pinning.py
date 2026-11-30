@@ -65,13 +65,19 @@ def team_cache(request, registry, pins_db, namespace_key):
     return make
 
 
-async def _rotate(registry, controller: SigningKey, new_team_did_key: str) -> None:
+async def _rotate(
+    registry, controller: SigningKey, expected_team_did_key: str, new_team_did_key: str
+) -> None:
     timestamp = datetime.now(UTC).isoformat()
+    body = {
+        "expected_team_did_key": expected_team_did_key,
+        "new_team_did_key": new_team_did_key,
+    }
     claims = {
         "domain": "example.com",
         "operation": "rotate_team_key",
         "name": "backend",
-        "new_team_did_key": new_team_did_key,
+        **body,
     }
     signature = sign_message(
         bytes(controller), canonical_json_bytes({**claims, "timestamp": timestamp})
@@ -79,7 +85,7 @@ async def _rotate(registry, controller: SigningKey, new_team_did_key: str) -> No
     async with httpx.AsyncClient(transport=registry.transport, base_url=REGISTRY_URL) as client:
         response = await client.post(
             "/v1/namespaces/example.com/teams/backend/rotate",
-            json={"new_team_did_key": new_team_did_key},
+            json=body,
             headers={
                 "Authorization": f"DIDKey {did_key(controller)} {signature}",
                 "X-AWEB-Timestamp": timestamp,
@@ -131,7 +137,7 @@ async def test_rotation_signed_by_the_dns_controller_moves_the_pin(
     member = await _admitted(registry, team_cache)
     await registry.ensure_namespace(domain="example.com", controller=bytes(namespace_key))
     rotated = Member(team_id=TEAM_ID, alias="dave", certificate_id="rotated-dave")
-    await _rotate(registry, namespace_key, rotated.team_did_key)
+    await _rotate(registry, namespace_key, member.team_did_key, rotated.team_did_key)
     await registry.add_certificate(rotated.certificate(), team_key=rotated.team_key)
 
     cache = team_cache()
@@ -156,7 +162,7 @@ async def test_rotation_by_a_controller_dns_does_not_name_is_refused(registry, t
         did_key(registry_controller),
     )
     forger = Member(team_id=TEAM_ID, alias="mallory", certificate_id="forged-mallory")
-    await _rotate(registry, registry_controller, forger.team_did_key)
+    await _rotate(registry, registry_controller, member.team_did_key, forger.team_did_key)
     await registry.add_certificate(forger.certificate(), team_key=forger.team_key)
 
     forged = await _get(registry, team_cache(), forger)
@@ -228,7 +234,7 @@ async def test_a_served_key_the_act_does_not_name_keeps_the_pin_with_one_act_rea
         txt_resolver=dns_naming("example.com", namespace_key),
         enforce_team_key_pins=True,
     )
-    await _rotate(registry, namespace_key, current.team_did_key)
+    await _rotate(registry, namespace_key, first.team_did_key, current.team_did_key)
     await registry.add_certificate(current.certificate(), team_key=current.team_key)
     assert (await _get(registry, cache, current)).status_code == 200
     # The registry serves another key beside its genuine latest act, whose

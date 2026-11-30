@@ -1,0 +1,2699 @@
+{
+  "contract": "aw-framework",
+  "edition": "standing",
+  "version": 1,
+  "status": "requirements: the clean client advertises integration_contract 1 only when every entry holds and the consumer approves this edition",
+  "owner": "docs/design/aweb-cli.md",
+  "executable": "CLIENT is the exact executable path the version probe checked. The clean client is built under the working name aweb and becomes aw at the cut; the framework binds to the name aw.",
+  "binding": "the trusted edition and executable are bound by the provider's reviewed binding record (exact absolute path, edition, home, service and issuer), established independently of integration_contract: both editions may report the integer 1 and the basename aw, so neither identifies the selected binary",
+  "binding_controls": [
+    "a crossed executable reporting the same integer marker is used",
+    "selection by basename or marker alone"
+  ],
+  "derived_from": {
+    "commit": "ab3e3052c6ae592595deeff33d0c9bae9e12efa7",
+    "file": "docs/vectors/cli-integration-contract-v1.json",
+    "sha256": "00c59845dfb860f688a57cc986442e76b4d2d67c677fcf7c52e283a41d557682",
+    "change": "executable aw becomes CLIENT; the standing identity selector; typed unsupported dispositions for two frozen-authority scenarios; a separate hosted-retirement refusal; two proposed codes; the released-aw appendix is not carried"
+  },
+  "code_list": {
+    "file": "docs/vectors/standing-integration-codes-v1.json",
+    "sha256": "b58e2796d16a089b0bda483ea8c70c56e6e75aa4ad889363abede8dc370574aa"
+  },
+  "type_notation": "string | bool | int | null | object | array; {enum}; {nullable: T}; {object: {required, optional}}; {array: T}; forbidden: keys that must be absent; relations: checks between the answer and the request or between fields; controls: failing cases each check must be shown to catch",
+  "version_probe": {
+    "argv": [
+      "CLIENT",
+      "version",
+      "--json"
+    ],
+    "identity": "none",
+    "network": false,
+    "answer": {
+      "object": {
+        "required": {
+          "version": "string",
+          "commit": "string",
+          "commit_repo": "string",
+          "built": "string",
+          "integration_contract": "int"
+        },
+        "optional": {}
+      }
+    },
+    "acceptance": "exact; checked at start on the exact CLIENT executable before any effect; refuse when missing, malformed or not the accepted number"
+  },
+  "rules": {
+    "invocation": "argument array, never a shell; --json on every listed command except output exit-only; secrets on stdin; --flag value and --flag=value are the same",
+    "selector": {
+      "order": [
+        "--identity-home ABSOLUTE_PATH before the subcommand",
+        "AWEB_STANDING_IDENTITY_HOME",
+        "./.aweb-standing"
+      ],
+      "resolver": "one resolver for every command; an unloadable selection fails without fallback",
+      "inherited_aw_selector": "AWEB_IDENTITY_HOME and ./.aw are never read as selectors: an inherited AWEB_IDENTITY_HOME is ignored",
+      "aw_home_selected": "a home selected by any of the three that holds aw credentials, or is linked, mixed or partial with an aw home, is refused: exit 2, error.code identity_home_not_standing, no HTTP request",
+      "controls": [
+        "an inherited AWEB_IDENTITY_HOME changes the selected home",
+        "an explicit aw home is used",
+        "an HTTP request before the refusal",
+        "a fallback to another home"
+      ]
+    },
+    "stdout": "json commands: exactly one JSON document on success; key order, whitespace and the name key are not promised; unlisted keys are ignored",
+    "stderr": "not part of the contract",
+    "exits": {
+      "0": "success",
+      "1": "failure",
+      "2": "usage error or refusal"
+    },
+    "exit_and_effect": "an exit status alone never says whether something changed; commands that write state the recorded facts to read after a nonzero exit",
+    "retry": "next_step and commands in messages are operator text; the framework retries only by a command's recovery rule: same argv, executable, --identity-home and routing inputs (AWEB_URL, AWID_REGISTRY_URL, --server-name)",
+    "error_envelope": {
+      "object": {
+        "required": {
+          "error": {
+            "object": {
+              "required": {
+                "code": "string",
+                "message": "string"
+              },
+              "optional": {
+                "http_status": "int",
+                "detail": "string",
+                "reason": "string",
+                "classification": "string"
+              }
+            }
+          }
+        },
+        "optional": {
+          "invite": "object",
+          "release": "object"
+        }
+      }
+    },
+    "code_sources": {
+      "generic": [
+        "error",
+        "http_error",
+        "alias_conflict",
+        "outcome_unknown"
+      ],
+      "cli_codes": "standing-integration-codes-v1.json, version 1 standing edition, pinned by digest in code_list",
+      "command_specific": "listed with their command and owned by its document",
+      "service": "CLIENT id team register copies the service's open code into error.code and error.reason"
+    },
+    "distinguish": [
+      "CLIENT could not start",
+      "the caller's timeout",
+      "empty, truncated or invalid stdout",
+      "the error envelope",
+      "a retained result printed with a nonzero exit, where listed"
+    ]
+  },
+  "commands": [
+    {
+      "id": "id_status",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "H",
+        "id",
+        "status",
+        "--team",
+        "T",
+        "--json"
+      ],
+      "selector": "H",
+      "authority": "none: recorded",
+      "network": false,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "team_id": "string",
+            "signing_key_present": "bool",
+            "identity_present": "bool",
+            "identity_registered": "bool",
+            "registry_status": {
+              "enum": [
+                "registered",
+                "pending",
+                "unknown",
+                "not_applicable"
+              ]
+            },
+            "did": "string",
+            "stable_id": "string",
+            "address": "string",
+            "alias": "string",
+            "certificate_present": "bool",
+            "certificate_id": "string",
+            "workspace_bound": "bool",
+            "workspace_id": "string",
+            "service": "string",
+            "partial_init": {
+              "object": {
+                "required": {
+                  "present": "bool",
+                  "stage": {
+                    "enum": [
+                      "absent",
+                      "identity_prepared",
+                      "response_received"
+                    ]
+                  }
+                },
+                "optional": {}
+              }
+            },
+            "pending_hosted_accept": "bool",
+            "mint_complete": "bool"
+          },
+          "optional": {}
+        }
+      },
+      "exits": {
+        "1": "corrupt or inconsistent recorded state, with a repair instruction"
+      }
+    },
+    {
+      "id": "id_team_list",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "H",
+        "id",
+        "team",
+        "list",
+        "--json"
+      ],
+      "selector": "H",
+      "authority": "none: recorded",
+      "network": false,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "active_team": "string",
+            "memberships": {
+              "array": {
+                "object": {
+                  "required": {
+                    "team_id": "string",
+                    "alias": "string",
+                    "active": "bool",
+                    "registry_url": "string",
+                    "aweb_url": "string",
+                    "certificate_id": "string",
+                    "workspace_id": "string"
+                  },
+                  "optional": {
+                    "identity_scope": "string",
+                    "issued_at": "string"
+                  }
+                }
+              }
+            }
+          },
+          "optional": {}
+        }
+      }
+    },
+    {
+      "id": "whoami",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "H",
+        "whoami",
+        "--json"
+      ],
+      "selector": "H",
+      "authority": "H",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {},
+          "optional": {
+            "alias": "string",
+            "address": "string",
+            "domain": "string",
+            "did": "string",
+            "stable_id": "string",
+            "custody": "string",
+            "identity_scope": "string",
+            "grant_id": "string",
+            "grant_status": "string",
+            "grant_scopes": {
+              "array": "string"
+            },
+            "grant_expires_at": "string",
+            "inbound_mode": "string",
+            "inbound_mode_error": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "doctor_identity",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "H",
+        "doctor",
+        "identity",
+        "--offline",
+        "--json"
+      ],
+      "selector": "H",
+      "authority": "none",
+      "network": false,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "version": {
+              "enum": [
+                "doctor.v1"
+              ]
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "info",
+                "warn",
+                "fail",
+                "unknown",
+                "blocked"
+              ]
+            },
+            "mode": {
+              "enum": [
+                "offline",
+                "online"
+              ]
+            },
+            "subject": {
+              "object": {
+                "required": {},
+                "optional": {
+                  "team_id": "string",
+                  "workspace_id": "string",
+                  "alias": "string",
+                  "identity_scope": "string"
+                }
+              }
+            },
+            "checks": {
+              "array": {
+                "object": {
+                  "required": {
+                    "id": "string",
+                    "status": "string",
+                    "message": "string"
+                  },
+                  "optional": {
+                    "detail": "object",
+                    "next_step": "string"
+                  }
+                }
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "exits": {
+        "0": "always, whatever the status"
+      },
+      "notes": "check detail keys are not promised"
+    },
+    {
+      "id": "doctor_registry",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "H",
+        "doctor",
+        "registry",
+        "--online",
+        "--json"
+      ],
+      "selector": "H",
+      "authority": "none",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "version": {
+              "enum": [
+                "doctor.v1"
+              ]
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "info",
+                "warn",
+                "fail",
+                "unknown",
+                "blocked"
+              ]
+            },
+            "mode": {
+              "enum": [
+                "offline",
+                "online"
+              ]
+            },
+            "subject": {
+              "object": {
+                "required": {},
+                "optional": {
+                  "team_id": "string",
+                  "workspace_id": "string",
+                  "alias": "string",
+                  "identity_scope": "string"
+                }
+              }
+            },
+            "checks": {
+              "array": {
+                "object": {
+                  "required": {
+                    "id": "string",
+                    "status": "string",
+                    "message": "string"
+                  },
+                  "optional": {
+                    "detail": "object",
+                    "next_step": "string"
+                  }
+                }
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "exits": {
+        "0": "always, whatever the status"
+      }
+    },
+    {
+      "id": "check_online",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "H",
+        "check",
+        "--online",
+        "--json"
+      ],
+      "selector": "H",
+      "authority": "none",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "version": {
+              "enum": [
+                "doctor.v1"
+              ]
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "info",
+                "warn",
+                "fail",
+                "unknown",
+                "blocked"
+              ]
+            },
+            "mode": {
+              "enum": [
+                "offline",
+                "online"
+              ]
+            },
+            "subject": {
+              "object": {
+                "required": {},
+                "optional": {
+                  "team_id": "string",
+                  "workspace_id": "string",
+                  "alias": "string",
+                  "identity_scope": "string"
+                }
+              }
+            },
+            "checks": {
+              "array": {
+                "object": {
+                  "required": {
+                    "id": "string",
+                    "status": "string",
+                    "message": "string"
+                  },
+                  "optional": {
+                    "detail": "object",
+                    "next_step": "string"
+                  }
+                }
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "exits": {
+        "0": "the report's status is not fail",
+        "1": "the report's status is fail: the report is printed, then exit 1; no error envelope"
+      }
+    },
+    {
+      "id": "invite_mint",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "ISSUER",
+        "id",
+        "team",
+        "invite",
+        "--team-id",
+        "T",
+        "--json"
+      ],
+      "selector": "ISSUER",
+      "authority": "hosted team: the issuer's hosted membership; controller team: the team controller key",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "status": {
+              "enum": [
+                "created"
+              ]
+            },
+            "invite_id": "string",
+            "token": "string",
+            "for_human": {
+              "nullable": "string"
+            }
+          },
+          "optional": {
+            "expires_at": "string"
+          }
+        }
+      },
+      "notes": "token is a secret; no service URL in the answer"
+    },
+    {
+      "id": "invite_inspect_hosted_active",
+      "argv": [
+        "CLIENT",
+        "team",
+        "invite",
+        "inspect",
+        "--json"
+      ],
+      "selector": "shared selector; creates nothing",
+      "authority": "none",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "kind": {
+              "enum": [
+                "hosted"
+              ]
+            },
+            "canonical_team_id": "string",
+            "identity_scope": {
+              "enum": [
+                "local",
+                "global",
+                "unknown"
+              ]
+            },
+            "server_url": "string",
+            "status": {
+              "enum": [
+                "active"
+              ]
+            },
+            "expires_at": {
+              "nullable": "string"
+            }
+          },
+          "optional": {}
+        }
+      },
+      "stdin": "the token, one line",
+      "controls": [
+        "one valid response from each lane: hosted active, controller, inactive preview, refused",
+        "a wrong status in each lane fails",
+        "a missing or present-when-forbidden invite fails"
+      ],
+      "notes": "unsigned: canonical_team_id and server_url are claims to check against independently verified coordinates"
+    },
+    {
+      "id": "invite_inspect_controller",
+      "argv": [
+        "CLIENT",
+        "team",
+        "invite",
+        "inspect",
+        "--json"
+      ],
+      "selector": "shared selector; creates nothing",
+      "authority": "none",
+      "network": false,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "kind": {
+              "enum": [
+                "controller"
+              ]
+            },
+            "canonical_team_id": "string",
+            "server_url": "string",
+            "identity_scope": {
+              "enum": [
+                "unknown"
+              ]
+            },
+            "status": {
+              "enum": [
+                "unverified"
+              ]
+            }
+          },
+          "optional": {}
+        }
+      },
+      "stdin": "the token, one line",
+      "notes": "decoded locally; no expires_at"
+    },
+    {
+      "id": "invite_inspect_inactive_preview",
+      "argv": [
+        "CLIENT",
+        "team",
+        "invite",
+        "inspect",
+        "--json"
+      ],
+      "selector": "shared selector; creates nothing",
+      "authority": "none",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "error": {
+              "object": {
+                "required": {
+                  "code": {
+                    "enum": [
+                      "expired",
+                      "exhausted",
+                      "revoked"
+                    ]
+                  },
+                  "message": "string"
+                },
+                "optional": {}
+              }
+            },
+            "invite": {
+              "object": {
+                "required": {
+                  "kind": {
+                    "enum": [
+                      "hosted"
+                    ]
+                  },
+                  "canonical_team_id": "string",
+                  "identity_scope": {
+                    "enum": [
+                      "local",
+                      "global",
+                      "unknown"
+                    ]
+                  },
+                  "server_url": "string",
+                  "status": {
+                    "enum": [
+                      "expired",
+                      "exhausted",
+                      "revoked"
+                    ]
+                  },
+                  "expires_at": {
+                    "nullable": "string"
+                  }
+                },
+                "optional": {}
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "stdin": "the token, one line",
+      "exits": {
+        "1": "a known inactive hosted invitation (HTTP 200 with safe metadata)"
+      },
+      "relations": [
+        "invite.status == error.code"
+      ],
+      "notes": "codes owned by docs/invite-inspection.md"
+    },
+    {
+      "id": "invite_inspect_refused",
+      "argv": [
+        "CLIENT",
+        "team",
+        "invite",
+        "inspect",
+        "--json"
+      ],
+      "selector": "shared selector; creates nothing",
+      "authority": "none",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "error": {
+              "object": {
+                "required": {
+                  "code": {
+                    "enum": [
+                      "exhausted",
+                      "expired_or_revoked",
+                      "malformed_token",
+                      "unsupported_version",
+                      "unknown_or_invalid",
+                      "server_unreachable",
+                      "server_mismatch"
+                    ]
+                  },
+                  "message": "string"
+                },
+                "optional": {}
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "stdin": "the token, one line",
+      "exits": {
+        "1": "inspection failed: exhausted (HTTP 409) or expired_or_revoked (HTTP 410) carry no metadata",
+        "2": "usage: absent, multiline or oversized stdin; code malformed_token"
+      },
+      "forbidden": [
+        "invite"
+      ],
+      "notes": "codes owned by docs/invite-inspection.md"
+    },
+    {
+      "id": "invite_accept",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "FRESH",
+        "id",
+        "team",
+        "accept-invite",
+        "--token-stdin",
+        "--name",
+        "A",
+        "--local",
+        "--json"
+      ],
+      "selector": "FRESH",
+      "authority": "the token; a controller token also needs this machine's invite record and the team controller authority",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "status": {
+              "enum": [
+                "accepted"
+              ]
+            },
+            "team_id": "string",
+            "alias": "string",
+            "cert_path": "string"
+          },
+          "optional": {
+            "connected": "bool",
+            "aweb_url": "string",
+            "connect_command": "string",
+            "id_registration": "string",
+            "team_key": "object",
+            "responsibility": "object"
+          }
+        }
+      },
+      "stdin": "the token, one line",
+      "codes": [
+        "native_agent_signature_pending"
+      ],
+      "recovery": "after any nonzero exit, read id status --team T for the exact recipient home; reconnect with workspace connect to the verified service for this join, without reusing the token, only when team_id is T, alias is the requested name, certificate_present and signing_key_present are true and workspace_bound is false; certificate_present false -> keep the home, the service side is unresolved; anything else, including an unrelated or ambiguous binding -> keep the home and stop; a native_agent_signature_pending retry keeps the same token, name, home and --parent",
+      "notes": "optional --parent PARENT, the selected standing parent home under the selector rule; a controller token needs this machine's invite record and controller authority"
+    },
+    {
+      "id": "init_join_from",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "FRESH",
+        "init",
+        "--join-from",
+        "SOURCE",
+        "--join-team",
+        "T",
+        "--name",
+        "N",
+        "--json"
+      ],
+      "selector": "FRESH",
+      "authority": "SOURCE's hosted membership or this machine's team controller key",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "status": {
+              "enum": [
+                "connected"
+              ]
+            },
+            "team_id": "string",
+            "alias": "string",
+            "aweb_url": "string"
+          },
+          "optional": {
+            "workspace_id": "string",
+            "stable_id": "string",
+            "address": "string",
+            "identity_scope": {
+              "enum": [
+                "local",
+                "global"
+              ]
+            },
+            "id_registration": "string",
+            "team_key": "object",
+            "responsibility": "object",
+            "next_steps": {
+              "array": {
+                "object": {
+                  "required": {
+                    "command": "string",
+                    "why": "string"
+                  },
+                  "optional": {}
+                }
+              }
+            },
+            "guide": "string"
+          }
+        }
+      },
+      "codes": [
+        "invite_not_created",
+        "alias_conflict",
+        "native_agent_signature_pending"
+      ],
+      "recovery": "after any nonzero exit, read id status --team T for the exact recipient home; reconnect with workspace connect to the verified service for this join, without reusing the token, only when team_id is T, alias is the requested name, certificate_present and signing_key_present are true and workspace_bound is false; certificate_present false -> keep the home, the service side is unresolved; anything else, including an unrelated or ambiguous binding -> keep the home and stop; after native_agent_signature_pending, rerun the exact original argv, keeping SOURCE, team, FRESH, name and scope; the CLI keeps the token, child key and source selection, and the framework never sees the token"
+    },
+    {
+      "id": "workspace_connect",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "H",
+        "workspace",
+        "connect",
+        "--service",
+        "URL",
+        "--team",
+        "T",
+        "--json"
+      ],
+      "selector": "H",
+      "authority": "H's certificate",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "status": {
+              "enum": [
+                "connected"
+              ]
+            },
+            "team_id": "string",
+            "alias": "string",
+            "aweb_url": "string"
+          },
+          "optional": {
+            "workspace_id": "string",
+            "stable_id": "string",
+            "address": "string",
+            "identity_scope": {
+              "enum": [
+                "local",
+                "global"
+              ]
+            },
+            "id_registration": "string",
+            "team_key": "object",
+            "responsibility": "object"
+          }
+        }
+      }
+    },
+    {
+      "id": "init_global_resident",
+      "argv": [
+        "CLIENT",
+        "init",
+        "--global",
+        "--name",
+        "N",
+        "--json"
+      ],
+      "selector": "the resident's directory",
+      "authority": "a setup key",
+      "network": false,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "error": {
+              "object": {
+                "required": {
+                  "code": {
+                    "enum": [
+                      "standing_owner_unavailable"
+                    ]
+                  },
+                  "message": "string"
+                },
+                "optional": {
+                  "http_status": "int",
+                  "detail": "string",
+                  "reason": "string",
+                  "classification": "string"
+                }
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "exits": {
+        "2": "refused before any network request or file write"
+      },
+      "codes": [
+        "standing_owner_unavailable"
+      ],
+      "disposition": {
+        "kind": "unsupported",
+        "condition": "the frozen setup-key authority has no reviewed standing owner",
+        "preflight": "before any network request or file write",
+        "exit": 2,
+        "code": "standing_owner_unavailable",
+        "success": false
+      },
+      "relations": [
+        "stdout is the error envelope alone",
+        "no file is written under the selected directory"
+      ],
+      "controls": [
+        "a success answer",
+        "an exit other than 2",
+        "any HTTP request",
+        "a file written before the refusal"
+      ],
+      "when_supported": {
+        "answer": {
+          "object": {
+            "required": {
+              "status": {
+                "enum": [
+                  "connected"
+                ]
+              },
+              "team_id": "string",
+              "alias": "string",
+              "aweb_url": "string",
+              "identity_scope": {
+                "enum": [
+                  "global"
+                ]
+              },
+              "stable_id": "string",
+              "address": "string"
+            },
+            "optional": {
+              "workspace_id": "string",
+              "stable_id": "string",
+              "address": "string",
+              "identity_scope": {
+                "enum": [
+                  "local",
+                  "global"
+                ]
+              },
+              "id_registration": "string",
+              "team_key": "object",
+              "responsibility": "object",
+              "next_steps": {
+                "array": {
+                  "object": {
+                    "required": {
+                      "command": "string",
+                      "why": "string"
+                    },
+                    "optional": {}
+                  }
+                }
+              },
+              "guide": "string"
+            }
+          }
+        },
+        "environment": [
+          "AWEB_URL",
+          "AWEB_API_KEY"
+        ],
+        "requires": "a reviewed standing owner for this authority and an approved edition delta"
+      }
+    },
+    {
+      "id": "id_create_addressed",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "FRESH",
+        "id",
+        "create",
+        "--name",
+        "N",
+        "--domain",
+        "D",
+        "--json"
+      ],
+      "selector": "FRESH",
+      "authority": "namespace D's controller, already set up on this machine",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "status": {
+              "enum": [
+                "created",
+                "chain_installed"
+              ]
+            },
+            "address": "string",
+            "did_aw": "string",
+            "did_key": "string",
+            "registry_status": {
+              "enum": [
+                "registered"
+              ]
+            },
+            "identity_path": "string",
+            "signing_key_path": "string"
+          },
+          "optional": {
+            "controller_did": "string",
+            "registry_url": "string",
+            "registry_error": "string",
+            "encryption_key_id": "string"
+          }
+        }
+      },
+      "notes": "no automatic DNS setup: a new controller's DNS prompt refuses without a terminal"
+    },
+    {
+      "id": "init_new_account",
+      "argv": [
+        "CLIENT",
+        "init",
+        "--new-account",
+        "--username",
+        "U",
+        "--name",
+        "N",
+        "--json"
+      ],
+      "selector": "the new directory",
+      "authority": "the hosted service",
+      "network": false,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "error": {
+              "object": {
+                "required": {
+                  "code": {
+                    "enum": [
+                      "standing_owner_unavailable"
+                    ]
+                  },
+                  "message": "string"
+                },
+                "optional": {
+                  "http_status": "int",
+                  "detail": "string",
+                  "reason": "string",
+                  "classification": "string"
+                }
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "exits": {
+        "2": "refused before any network request or file write"
+      },
+      "codes": [
+        "standing_owner_unavailable"
+      ],
+      "disposition": {
+        "kind": "unsupported",
+        "condition": "the frozen hosted account service has no reviewed standing owner",
+        "preflight": "before any network request or file write",
+        "exit": 2,
+        "code": "standing_owner_unavailable",
+        "success": false
+      },
+      "relations": [
+        "stdout is the error envelope alone",
+        "no file is written under the selected directory"
+      ],
+      "controls": [
+        "a success answer",
+        "an exit other than 2",
+        "any HTTP request",
+        "a file written before the refusal"
+      ],
+      "when_supported": {
+        "answer": {
+          "object": {
+            "required": {
+              "status": {
+                "enum": [
+                  "connected"
+                ]
+              },
+              "team_id": "string",
+              "alias": "string",
+              "aweb_url": "string"
+            },
+            "optional": {
+              "workspace_id": "string",
+              "stable_id": "string",
+              "address": "string",
+              "identity_scope": {
+                "enum": [
+                  "local",
+                  "global"
+                ]
+              },
+              "id_registration": "string",
+              "team_key": "object",
+              "responsibility": "object",
+              "next_steps": {
+                "array": {
+                  "object": {
+                    "required": {
+                      "command": "string",
+                      "why": "string"
+                    },
+                    "optional": {}
+                  }
+                }
+              },
+              "guide": "string"
+            }
+          }
+        },
+        "exits": {
+          "2": "username_unavailable"
+        },
+        "codes": [
+          "username_unavailable"
+        ],
+        "environment": [
+          "AWEB_URL"
+        ],
+        "requires": "a reviewed standing owner for this authority and an approved edition delta"
+      }
+    },
+    {
+      "id": "team_create",
+      "argv": [
+        "CLIENT",
+        "id",
+        "team",
+        "create",
+        "--name",
+        "N",
+        "--namespace",
+        "D",
+        "--json"
+      ],
+      "selector": "the namespace controller's home",
+      "authority": "the namespace's controller key on this machine",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "status": {
+              "enum": [
+                "created"
+              ]
+            },
+            "team_id": "string",
+            "team_did_key": "string",
+            "team_key_path": "string"
+          },
+          "optional": {
+            "registry_url": "string"
+          }
+        }
+      },
+      "codes": [
+        "controller_key_missing"
+      ],
+      "notes": "classifications team_name_taken, team_name_unconfirmed"
+    },
+    {
+      "id": "team_show_server",
+      "argv": [
+        "CLIENT",
+        "id",
+        "team",
+        "show-server",
+        "--team",
+        "N",
+        "--namespace",
+        "D",
+        "--json"
+      ],
+      "selector": "none",
+      "authority": "none",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "status": {
+              "enum": [
+                "verified"
+              ]
+            },
+            "team_id": "string",
+            "server_url": "string",
+            "audience": "string",
+            "issued_at": "string",
+            "team_did_key": "string",
+            "registry_url": "string"
+          },
+          "optional": {}
+        }
+      },
+      "notes": "classification team_server_record_missing"
+    },
+    {
+      "id": "team_set_server",
+      "argv": [
+        "CLIENT",
+        "id",
+        "team",
+        "set-server",
+        "--team",
+        "N",
+        "--namespace",
+        "D",
+        "--url",
+        "URL",
+        "--json"
+      ],
+      "selector": "the team controller's home",
+      "authority": "the team controller key",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "status": {
+              "enum": [
+                "published"
+              ]
+            },
+            "team_id": "string",
+            "server_url": "string",
+            "audience": "string",
+            "issued_at": "string",
+            "team_did_key": "string",
+            "registry_url": "string"
+          },
+          "optional": {}
+        }
+      }
+    },
+    {
+      "id": "team_register",
+      "argv": [
+        "CLIENT",
+        "id",
+        "team",
+        "register",
+        "--service",
+        "URL",
+        "--team",
+        "T",
+        "--json"
+      ],
+      "selector": "the team controller's home",
+      "authority": "the team controller key",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "status": "string",
+            "awid_team_id": "string",
+            "service_url": "string",
+            "dry_run": "bool",
+            "timestamp": "string",
+            "controller_did": "string"
+          },
+          "optional": {
+            "next_steps": "array"
+          }
+        }
+      },
+      "notes": "the service's own refusal code is kept in error.code and error.reason"
+    },
+    {
+      "id": "team_invite_byot",
+      "argv": [
+        "CLIENT",
+        "id",
+        "team",
+        "invite",
+        "--team",
+        "N",
+        "--namespace",
+        "D",
+        "--json"
+      ],
+      "selector": "the team controller's home",
+      "authority": "the team controller key",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "status": {
+              "enum": [
+                "created"
+              ]
+            },
+            "invite_id": "string",
+            "token": "string",
+            "for_human": {
+              "nullable": "string"
+            }
+          },
+          "optional": {
+            "expires_at": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "grant_mint",
+      "argv": [
+        "CLIENT",
+        "id",
+        "grant",
+        "mint",
+        "--team",
+        "T",
+        "--scope",
+        "S",
+        "--ttl",
+        "D",
+        "--label",
+        "L",
+        "--out",
+        "GRANTHOME",
+        "--custody-socket",
+        "SOCK",
+        "--json"
+      ],
+      "selector": "the resident's directory",
+      "authority": "the resident",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "grant_id": "string",
+            "team_id": "string",
+            "expires_at": "string",
+            "out": "string",
+            "apps": {
+              "array": {
+                "object": {
+                  "required": {
+                    "app_id": "string",
+                    "origin": "string",
+                    "manifest_sha256": "string",
+                    "tools": {
+                      "array": "string"
+                    }
+                  },
+                  "optional": {}
+                }
+              }
+            },
+            "skipped_apps": {
+              "array": {
+                "object": {
+                  "required": {
+                    "app_id": "string",
+                    "code": "string"
+                  },
+                  "optional": {
+                    "origin": "string",
+                    "recovery_command": "string"
+                  }
+                }
+              }
+            }
+          },
+          "optional": {
+            "alias": "string",
+            "address": "string",
+            "custody_socket_path": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "grant_show",
+      "argv": [
+        "CLIENT",
+        "id",
+        "grant",
+        "show",
+        "ID",
+        "--team",
+        "T",
+        "--json"
+      ],
+      "selector": "the resident's directory",
+      "authority": "the resident",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "grant_id": "string",
+            "team_id": "string",
+            "subject_alias": "string",
+            "subject_did_aw": "string",
+            "grant_did_key": "string",
+            "scopes": {
+              "array": "string"
+            },
+            "issued_at": "string",
+            "expires_at": "string"
+          },
+          "optional": {
+            "label": "string",
+            "status": {
+              "enum": [
+                "active",
+                "expired",
+                "revoked"
+              ]
+            },
+            "revoked_at": "string"
+          }
+        }
+      },
+      "codes": [
+        "grant_not_found"
+      ]
+    },
+    {
+      "id": "grant_list",
+      "argv": [
+        "CLIENT",
+        "id",
+        "grant",
+        "list",
+        "--team",
+        "T",
+        "--json"
+      ],
+      "selector": "the resident's directory",
+      "authority": "the resident",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "grants": {
+              "array": {
+                "object": {
+                  "required": {
+                    "grant_id": "string",
+                    "team_id": "string",
+                    "subject_alias": "string",
+                    "subject_did_aw": "string",
+                    "grant_did_key": "string",
+                    "scopes": {
+                      "array": "string"
+                    },
+                    "issued_at": "string",
+                    "expires_at": "string"
+                  },
+                  "optional": {
+                    "label": "string",
+                    "status": {
+                      "enum": [
+                        "active",
+                        "expired",
+                        "revoked"
+                      ]
+                    },
+                    "revoked_at": "string"
+                  }
+                }
+              }
+            }
+          },
+          "optional": {}
+        }
+      }
+    },
+    {
+      "id": "grant_revoke",
+      "argv": [
+        "CLIENT",
+        "id",
+        "grant",
+        "revoke",
+        "ID",
+        "--team",
+        "T",
+        "--json"
+      ],
+      "selector": "the resident's directory",
+      "authority": "the resident",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "status": {
+              "enum": [
+                "revoked"
+              ]
+            },
+            "grant_id": "string",
+            "revoked_at": "string",
+            "release": {
+              "object": {
+                "required": {
+                  "effect": {
+                    "enum": [
+                      "revoke_grant"
+                    ]
+                  },
+                  "team_id": "string",
+                  "subject": {
+                    "object": {
+                      "required": {
+                        "alias": "string",
+                        "did": "string",
+                        "stable_id": "string"
+                      },
+                      "optional": {}
+                    }
+                  },
+                  "target": {
+                    "object": {
+                      "required": {
+                        "grant_id": "string"
+                      },
+                      "optional": {}
+                    }
+                  },
+                  "outcome": {
+                    "enum": [
+                      "confirmed"
+                    ]
+                  },
+                  "code": "string",
+                  "next_step": "string"
+                },
+                "optional": {}
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "relations": [
+        "grant_id == argv ID, compared as UUIDs",
+        "release.target.grant_id == argv ID, compared as UUIDs",
+        "release.team_id == argv T",
+        "revoked_at is an RFC 3339 timestamp",
+        "release.code == ''",
+        "release.next_step == ''",
+        "release.subject.alias == argv --expect-subject when given",
+        "release.subject.stable_id is empty exactly when the selected identity is local"
+      ],
+      "controls": [
+        "wrong effect fails",
+        "wrong target fails",
+        "missing target fails",
+        "invalid revoked_at fails"
+      ],
+      "recovery": "unknown: retry the same argv with the same executable, --identity-home, routing inputs, --team, grant id and --expect-subject",
+      "notes": "optional --expect-subject ALIAS"
+    },
+    {
+      "id": "grant_revoke_failed",
+      "argv": [
+        "CLIENT",
+        "id",
+        "grant",
+        "revoke",
+        "ID",
+        "--team",
+        "T",
+        "--json"
+      ],
+      "selector": "the resident's directory",
+      "authority": "the resident",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "error": {
+              "object": {
+                "required": {
+                  "code": "string",
+                  "message": "string"
+                },
+                "optional": {
+                  "http_status": "int",
+                  "detail": "string",
+                  "reason": "string"
+                }
+              }
+            },
+            "release": {
+              "object": {
+                "required": {
+                  "effect": {
+                    "enum": [
+                      "revoke_grant"
+                    ]
+                  },
+                  "team_id": "string",
+                  "subject": {
+                    "object": {
+                      "required": {
+                        "alias": "string",
+                        "did": "string",
+                        "stable_id": "string"
+                      },
+                      "optional": {}
+                    }
+                  },
+                  "target": {
+                    "object": {
+                      "required": {
+                        "grant_id": "string"
+                      },
+                      "optional": {}
+                    }
+                  },
+                  "outcome": {
+                    "enum": [
+                      "unknown",
+                      "refused"
+                    ]
+                  },
+                  "code": "string",
+                  "next_step": "string"
+                },
+                "optional": {}
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "exits": {
+        "1": "unknown, or a definitive refusal",
+        "2": "subject_mismatch, refused before sending"
+      },
+      "codes": [
+        "grant_not_found",
+        "subject_mismatch",
+        "outcome_unknown"
+      ],
+      "relations": [
+        "release.target.grant_id == argv ID, compared as UUIDs",
+        "release.team_id == argv T",
+        "release.outcome == unknown exactly when error.code == outcome_unknown",
+        "release.code == error.code",
+        "release.subject.stable_id is empty exactly when the selected identity is local",
+        "any other empty release.team_id or release.subject field only where the selected identity's evidence could not be read"
+      ],
+      "controls": [
+        "wrong effect fails",
+        "wrong or missing target fails",
+        "outcome confirmed or pending fails"
+      ]
+    },
+    {
+      "id": "custody_status",
+      "argv": [
+        "CLIENT",
+        "custody",
+        "status",
+        "--json"
+      ],
+      "selector": "the resident's directory",
+      "authority": "none",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "status": {
+              "enum": [
+                "running",
+                "not_running"
+              ]
+            },
+            "socket_path": "string",
+            "resident": "object",
+            "teams": {
+              "nullable": {
+                "array": {
+                  "object": {
+                    "required": {
+                      "team_id": "string",
+                      "ready": "bool",
+                      "certificate_present": "bool"
+                    },
+                    "optional": {
+                      "grant_status_endpoint_ready": "bool"
+                    }
+                  }
+                }
+              }
+            },
+            "keys": {
+              "nullable": {
+                "object": {
+                  "required": {
+                    "signing_ready": "bool",
+                    "encryption_ready": "bool"
+                  },
+                  "optional": {}
+                }
+              }
+            },
+            "ops": {
+              "nullable": {
+                "array": "string"
+              }
+            }
+          },
+          "optional": {
+            "errors": {
+              "array": "string"
+            }
+          }
+        }
+      },
+      "exits": {
+        "0": "also when custody is unreachable: status not_running, errors [custody_unavailable]"
+      },
+      "diagnostic": [
+        "service_id",
+        "freshness",
+        "client"
+      ]
+    },
+    {
+      "id": "team_members",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "H",
+        "id",
+        "team",
+        "members",
+        "--team-id",
+        "T",
+        "--json"
+      ],
+      "selector": "H",
+      "authority": "H's membership",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "team_id": "string",
+            "members": {
+              "array": {
+                "object": {
+                  "required": {
+                    "certificate_id": "string",
+                    "team_id": "string",
+                    "alias": "string",
+                    "member_did_key": "string",
+                    "identity_scope": "string",
+                    "issued_at": "string"
+                  },
+                  "optional": {
+                    "member_address": "string",
+                    "member_did_aw": "string",
+                    "revoked_at": "string"
+                  }
+                }
+              }
+            }
+          },
+          "optional": {
+            "source": {
+              "enum": [
+                "service-roster"
+              ]
+            },
+            "limitations": {
+              "array": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "workspace_status_roster",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "H",
+        "workspace",
+        "status",
+        "--json"
+      ],
+      "selector": "H",
+      "authority": "H's membership",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "selected_team": "string",
+            "team": {
+              "array": {
+                "object": {
+                  "required": {
+                    "alias": "string",
+                    "status": "string"
+                  },
+                  "optional": {
+                    "last_seen": "string",
+                    "hostname": "string",
+                    "role": "string",
+                    "workspace_path": "string"
+                  }
+                }
+              }
+            },
+            "team_has_more": "bool",
+            "workspace": "object"
+          },
+          "optional": {}
+        }
+      },
+      "diagnostic": [
+        "memberships",
+        "context_kind",
+        "locks",
+        "team_locks",
+        "escalations_pending",
+        "conflict_count"
+      ],
+      "notes": "operator display only; a projection of the service, not authority"
+    },
+    {
+      "id": "who",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "H",
+        "who",
+        "--json"
+      ],
+      "selector": "H",
+      "authority": "none",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "id": "string",
+            "domain": "string",
+            "outcome": "string",
+            "human_id": {
+              "nullable": "string"
+            },
+            "identity_valid": {
+              "nullable": "bool"
+            },
+            "kind": {
+              "nullable": "string"
+            },
+            "reason": "string"
+          },
+          "optional": {
+            "chain": {
+              "array": {
+                "object": {
+                  "required": {
+                    "id": "string",
+                    "kind": "string"
+                  },
+                  "optional": {}
+                }
+              }
+            }
+          }
+        }
+      },
+      "exits": {
+        "0": "whatever the outcome"
+      },
+      "diagnostic": [
+        "evidence"
+      ],
+      "notes": "optional --registry ORIGIN; outcome nearest_human, no_human or unavailable; any other value means unknown"
+    },
+    {
+      "id": "mail_send",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "H",
+        "--team",
+        "T",
+        "mail",
+        "send",
+        "--to",
+        "ALIAS",
+        "--subject",
+        "S",
+        "--body-file",
+        "F",
+        "--json"
+      ],
+      "selector": "H",
+      "authority": "H",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "message_id": "string",
+            "conversation_id": "string",
+            "status": "string",
+            "delivered_at": "string"
+          },
+          "optional": {}
+        }
+      },
+      "notes": "--team is always passed, so a bare alias is never looked up across the home's other teams; ALIAS is a member of T; a team the home does not hold refuses, and a grant home refuses a team other than its own; each send to a recipient starts a new conversation, whose id the answer always carries"
+    },
+    {
+      "id": "mail_show_message",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "H",
+        "mail",
+        "show",
+        "--message-id",
+        "ID",
+        "--json"
+      ],
+      "selector": "H",
+      "authority": "H",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "messages": {
+              "array": {
+                "object": {
+                  "required": {
+                    "message_id": "string",
+                    "subject": "string",
+                    "body": "string",
+                    "priority": {
+                      "enum": [
+                        "low",
+                        "normal",
+                        "high",
+                        "urgent"
+                      ]
+                    },
+                    "created_at": "string",
+                    "read_at": {
+                      "nullable": "string"
+                    },
+                    "from_alias": "string"
+                  },
+                  "optional": {
+                    "conversation_id": "string",
+                    "from_address": "string",
+                    "to_address": "string",
+                    "from_did": "string",
+                    "to_did": "string",
+                    "from_stable_id": "string",
+                    "to_stable_id": "string",
+                    "content_mode": "string",
+                    "message_version": "int",
+                    "encrypted_envelope": "string",
+                    "signed_payload": "string",
+                    "verification_status": {
+                      "enum": [
+                        "verified",
+                        "verified_legacy",
+                        "verified_custodial",
+                        "unverified",
+                        "failed",
+                        "identity_mismatch"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "has_more": "bool"
+          },
+          "optional": {
+            "next_cursor": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "mail_show_conversation",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "H",
+        "mail",
+        "show",
+        "--conversation-id",
+        "ID",
+        "--limit",
+        "N",
+        "--json"
+      ],
+      "selector": "H",
+      "authority": "H",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "messages": {
+              "array": {
+                "object": {
+                  "required": {
+                    "message_id": "string",
+                    "subject": "string",
+                    "body": "string",
+                    "priority": {
+                      "enum": [
+                        "low",
+                        "normal",
+                        "high",
+                        "urgent"
+                      ]
+                    },
+                    "created_at": "string",
+                    "read_at": {
+                      "nullable": "string"
+                    },
+                    "from_alias": "string"
+                  },
+                  "optional": {
+                    "conversation_id": "string",
+                    "from_address": "string",
+                    "to_address": "string",
+                    "from_did": "string",
+                    "to_did": "string",
+                    "from_stable_id": "string",
+                    "to_stable_id": "string",
+                    "content_mode": "string",
+                    "message_version": "int",
+                    "encrypted_envelope": "string",
+                    "signed_payload": "string",
+                    "verification_status": {
+                      "enum": [
+                        "verified",
+                        "verified_legacy",
+                        "verified_custodial",
+                        "unverified",
+                        "failed",
+                        "identity_mismatch"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "has_more": "bool"
+          },
+          "optional": {
+            "next_cursor": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "mail_threads",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "H",
+        "mail",
+        "threads",
+        "--limit",
+        "N",
+        "--json"
+      ],
+      "selector": "H",
+      "authority": "H",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "conversations": {
+              "array": {
+                "object": {
+                  "required": {
+                    "conversation_type": "string"
+                  },
+                  "optional": {
+                    "conversation_id": "string",
+                    "subject": "string",
+                    "title": "string",
+                    "last_message_at": "string",
+                    "unread_count": "int"
+                  }
+                }
+              }
+            }
+          },
+          "optional": {
+            "next_cursor": "string"
+          }
+        }
+      },
+      "notes": "optional --cursor C"
+    },
+    {
+      "id": "mail_unread_count",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "H",
+        "mail",
+        "inbox",
+        "--count-only",
+        "--json"
+      ],
+      "selector": "H",
+      "authority": "H",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "unread_count": "int"
+          },
+          "optional": {}
+        }
+      },
+      "notes": "never marks mail read"
+    },
+    {
+      "id": "wake_status",
+      "argv": [
+        "CLIENT",
+        "wake",
+        "status",
+        "--json"
+      ],
+      "selector": "none",
+      "authority": "none",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "updated_at": "string",
+            "daemon_running": "bool",
+            "readiness": {
+              "array": {
+                "object": {
+                  "required": {
+                    "home": "string",
+                    "ready": "bool",
+                    "code": "string",
+                    "reason": "string",
+                    "daemon_version": "string",
+                    "updated_at": "string",
+                    "last_inspect_at": "string",
+                    "advisories": {
+                      "array": "string"
+                    }
+                  },
+                  "optional": {
+                    "detail": "string"
+                  }
+                }
+              }
+            }
+          },
+          "optional": {
+            "daemon_version": "string",
+            "daemon_version_state": "string",
+            "daemon_pid": "int",
+            "control_error": "string"
+          }
+        }
+      },
+      "exits": {
+        "0": "also when not ready"
+      },
+      "diagnostic": [
+        "instances",
+        "streams",
+        "state_dir",
+        "max_streams",
+        "registration_faults",
+        "daemon_commit"
+      ]
+    },
+    {
+      "id": "wake_status_home",
+      "argv": [
+        "CLIENT",
+        "wake",
+        "status",
+        "--home",
+        "H",
+        "--min-daemon-version",
+        "V",
+        "--json"
+      ],
+      "selector": "none",
+      "authority": "none",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "updated_at": "string",
+            "daemon_running": "bool",
+            "readiness": {
+              "object": {
+                "required": {
+                  "home": "string",
+                  "ready": "bool",
+                  "code": "string",
+                  "reason": "string",
+                  "daemon_version": "string",
+                  "updated_at": "string",
+                  "last_inspect_at": "string",
+                  "advisories": {
+                    "array": "string"
+                  }
+                },
+                "optional": {
+                  "detail": "string"
+                }
+              }
+            }
+          },
+          "optional": {
+            "daemon_version": "string",
+            "daemon_version_state": "string",
+            "daemon_pid": "int",
+            "control_error": "string"
+          }
+        }
+      },
+      "exits": {
+        "0": "also when not ready"
+      },
+      "diagnostic": [
+        "instances",
+        "streams",
+        "state_dir",
+        "max_streams",
+        "registration_faults",
+        "daemon_commit"
+      ]
+    },
+    {
+      "id": "wake_register",
+      "argv": [
+        "CLIENT",
+        "wake",
+        "register",
+        "--registration-json",
+        "-"
+      ],
+      "selector": "none",
+      "authority": "none",
+      "network": true,
+      "output": "exit-only",
+      "stdin": {
+        "object": {
+          "required": {
+            "home": "string",
+            "identity_home": "string",
+            "delivery": "string"
+          },
+          "optional": {
+            "runtime_delivery": "string",
+            "primary_identity_home": "string",
+            "backend": "string",
+            "receive_identities": {
+              "array": {
+                "object": {
+                  "required": {
+                    "identity_home": "string"
+                  },
+                  "optional": {
+                    "team_id": "string",
+                    "label": "string",
+                    "delivery_owner": "string",
+                    "event_classes": {
+                      "array": "string"
+                    },
+                    "controls": {
+                      "array": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "exits": {
+        "0": "saved; registering the same binding again is idempotent"
+      },
+      "notes": "also --home H --identity-home I --delivery session [--backend tmux]"
+    },
+    {
+      "id": "wake_deregister",
+      "argv": [
+        "CLIENT",
+        "wake",
+        "deregister",
+        "--home",
+        "H"
+      ],
+      "selector": "none",
+      "authority": "none",
+      "network": true,
+      "output": "exit-only",
+      "exits": {
+        "0": "no longer registered, including when it never was"
+      }
+    },
+    {
+      "id": "retire_member",
+      "argv": [
+        "CLIENT",
+        "workspace",
+        "delete",
+        "WORKSPACE_ID",
+        "--retire-member",
+        "--expect-certificate",
+        "CERT",
+        "--json"
+      ],
+      "selector": "the member's own home",
+      "authority": "the member's credential and the team controller key",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "workspace_id": "string",
+            "alias": "string",
+            "identity_deleted": "bool",
+            "alias_released": "bool",
+            "release": {
+              "object": {
+                "required": {
+                  "effect": {
+                    "enum": [
+                      "retire_member"
+                    ]
+                  },
+                  "team_id": "string",
+                  "subject": {
+                    "object": {
+                      "required": {
+                        "alias": "string",
+                        "did": "string",
+                        "stable_id": "string"
+                      },
+                      "optional": {}
+                    }
+                  },
+                  "target": {
+                    "object": {
+                      "required": {
+                        "workspace_id": "string",
+                        "certificate_id": "string"
+                      },
+                      "optional": {}
+                    }
+                  },
+                  "outcome": {
+                    "enum": [
+                      "confirmed",
+                      "pending",
+                      "unknown"
+                    ]
+                  },
+                  "code": "string",
+                  "next_step": "string"
+                },
+                "optional": {}
+              }
+            }
+          },
+          "optional": {
+            "retirement_code": {
+              "enum": [
+                "retired_and_revoked",
+                "retired_revocation_pending",
+                "retired_key_holder_required"
+              ]
+            },
+            "alias_released_reason": "string",
+            "receipt_path": "string",
+            "next_step": "string",
+            "deleted_at": "string"
+          }
+        }
+      },
+      "exits": {
+        "0": "confirmed: retired_and_revoked",
+        "1": "a retained result is printed, then exit 1: retired_key_holder_required (pending) or retired_revocation_pending (unknown)"
+      },
+      "codes": [
+        "retired_revocation_pending",
+        "retired_key_holder_required"
+      ],
+      "relations": [
+        "workspace_id == argv WORKSPACE_ID",
+        "release.target.workspace_id == argv WORKSPACE_ID",
+        "release.target.certificate_id == argv CERT",
+        "release.outcome == confirmed exactly when retirement_code == retired_and_revoked and alias_released",
+        "release.outcome == pending exactly when retirement_code == retired_key_holder_required",
+        "release.subject.stable_id is empty exactly when the selected identity is local"
+      ],
+      "controls": [
+        "wrong effect fails",
+        "wrong or missing target fails",
+        "outcome refused on a retained result fails"
+      ],
+      "recovery": "unknown: keep the home and retry the same argv in the same way; pending: keep the home and its receipt and hand off to the key holder",
+      "precondition": "the selected membership's team is not hosted: this machine holds its controller key"
+    },
+    {
+      "id": "retire_member_refused",
+      "argv": [
+        "CLIENT",
+        "workspace",
+        "delete",
+        "WORKSPACE_ID",
+        "--retire-member",
+        "--expect-certificate",
+        "CERT",
+        "--json"
+      ],
+      "selector": "the member's own home",
+      "authority": "none: refused, or the cleanup not confirmed",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "error": {
+              "object": {
+                "required": {
+                  "code": "string",
+                  "message": "string"
+                },
+                "optional": {}
+              }
+            },
+            "release": {
+              "object": {
+                "required": {
+                  "effect": {
+                    "enum": [
+                      "retire_member"
+                    ]
+                  },
+                  "team_id": "string",
+                  "subject": {
+                    "object": {
+                      "required": {
+                        "alias": "string",
+                        "did": "string",
+                        "stable_id": "string"
+                      },
+                      "optional": {}
+                    }
+                  },
+                  "target": {
+                    "object": {
+                      "required": {
+                        "workspace_id": "string",
+                        "certificate_id": "string"
+                      },
+                      "optional": {}
+                    }
+                  },
+                  "outcome": {
+                    "enum": [
+                      "refused",
+                      "unknown"
+                    ]
+                  },
+                  "code": "string",
+                  "next_step": "string"
+                },
+                "optional": {}
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "exits": {
+        "2": "refused before sending",
+        "1": "the cleanup was not confirmed: unknown"
+      },
+      "codes": [
+        "not_own_workspace",
+        "global_identity",
+        "subject_mismatch",
+        "controller_key_missing",
+        "certificate_binding_unavailable",
+        "retirement_receipt_unavailable",
+        "workspace_cleanup_incomplete"
+      ],
+      "relations": [
+        "release.target.workspace_id == argv WORKSPACE_ID",
+        "release.target.certificate_id == argv CERT",
+        "release.code == error.code",
+        "release.subject.stable_id is empty exactly when the selected identity is local",
+        "any other empty release.team_id or release.subject field only where the selected member's evidence could not be read"
+      ]
+    },
+    {
+      "id": "retire_member_hosted_refused",
+      "argv": [
+        "CLIENT",
+        "workspace",
+        "delete",
+        "WORKSPACE_ID",
+        "--retire-member",
+        "--expect-certificate",
+        "CERT",
+        "--json"
+      ],
+      "selector": "the member's own home",
+      "authority": "none: refused before any effect",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "error": {
+              "object": {
+                "required": {
+                  "code": {
+                    "enum": [
+                      "certificate_binding_unavailable"
+                    ]
+                  },
+                  "message": "string"
+                },
+                "optional": {
+                  "http_status": "int",
+                  "detail": "string",
+                  "reason": "string",
+                  "classification": "string"
+                }
+              }
+            },
+            "release": {
+              "object": {
+                "required": {
+                  "effect": {
+                    "enum": [
+                      "retire_member"
+                    ]
+                  },
+                  "team_id": "string",
+                  "subject": {
+                    "object": {
+                      "required": {
+                        "alias": "string",
+                        "did": "string",
+                        "stable_id": "string"
+                      },
+                      "optional": {}
+                    }
+                  },
+                  "target": {
+                    "object": {
+                      "required": {
+                        "workspace_id": "string",
+                        "certificate_id": "string"
+                      },
+                      "optional": {}
+                    }
+                  },
+                  "outcome": {
+                    "enum": [
+                      "refused"
+                    ]
+                  },
+                  "code": "string",
+                  "next_step": "string"
+                },
+                "optional": {}
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "exits": {
+        "2": "refused before any effect: the exact target and receipt are not yet proved for hosted teams"
+      },
+      "codes": [
+        "certificate_binding_unavailable"
+      ],
+      "relations": [
+        "release.target.workspace_id == argv WORKSPACE_ID",
+        "release.target.certificate_id == argv CERT",
+        "release.code == error.code",
+        "no write request to the service or registry: read-only network work only",
+        "no membership, certificate or alias changes"
+      ],
+      "precondition": "the selected membership's team is hosted",
+      "controls": [
+        "exit 0 or 1",
+        "outcome confirmed, pending or unknown",
+        "any write to the service or registry",
+        "a code other than certificate_binding_unavailable"
+      ]
+    }
+  ],
+  "not_in_contract": [
+    "the client's files (a bounded recorded read is planned outside version 1)",
+    "text output, stderr and help text",
+    "fallback key names",
+    "installing the wake and custody services",
+    "the workspace roster as authority",
+    "--preflight on invitation minting"
+  ],
+  "advertisement": "integration_contract 1 only after every entry holds and the consumer (Pepe's side) approves this edition",
+  "pending_requirements": [
+    "wake and custody service install, remove and status (E6.2): a separately versioned surface with its own probe and vectors"
+  ]
+}

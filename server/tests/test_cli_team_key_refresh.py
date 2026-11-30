@@ -61,6 +61,7 @@ def _controller_headers(sk, did, payload):
 
 async def _change_key_with_member(registry_origin, env, old_id, new_cert, new_did):
     body = {
+        "expected_team_did_key": env.team_did,
         "new_team_did_key": new_did,
         "member_certificates": [
             {"old_certificate_id": old_id, "certificate": _encoded(new_cert)}
@@ -77,6 +78,7 @@ async def _change_key_with_member(registry_origin, env, old_id, new_cert, new_di
                     "domain": "example.test",
                     "operation": "rotate_team_key",
                     "name": TEAM_NAME,
+                    "expected_team_did_key": env.team_did,
                     "new_team_did_key": new_did,
                 },
             ),

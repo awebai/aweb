@@ -62,6 +62,7 @@ async def _rotate_with(env, new, custodian, custody, person, members):
         "member_person": [_signed(new[0], _resign(person, new))],
     }
     body = {
+        "expected_team_did_key": env.team[1],
         "new_team_did_key": new[1],
         "resigned_records": resigned,
         "member_certificates": members,
@@ -70,6 +71,7 @@ async def _rotate_with(env, new, custodian, custody, person, members):
         "domain": "local",
         "operation": "rotate_team_key",
         "name": "base",
+        "expected_team_did_key": env.team[1],
         "new_team_did_key": new[1],
     }
     return await send(env, "POST", f"{BASE}/rotate", claims, body)
