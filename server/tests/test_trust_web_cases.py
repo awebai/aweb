@@ -1,7 +1,7 @@
 """The trust-web model's cases, run against the real AWID registry and aweb server.
 
-The gate runs the cases the model emits (docs/vectors/trust-web-cases-model-v3.json,
-format ``aweb.trust-web-cases/3``): setup is replayed as model acts through
+The gate runs the cases the model emits, the corpus trust_web_cases.CORPUS_PATH
+loads (format ``aweb.trust-web-cases/3``): setup is replayed as model acts through
 signed public routes, the act is sent, and the decision and the committed
 evidence read back before and after are compared with the case. Every emitted
 case is gated, filed as a disagreement (run by trust_web_disagreements.py), or
