@@ -185,16 +185,14 @@ async def certificate_status_standings(
     registry_client,
     team_id: str,
     certificate_ids: set[str],
-    *,
-    registration_required: bool,
 ) -> dict[str, TeamCertificateStanding | None]:
     """Each selected certificate's standing from its exact status read.
 
     One bounded lookup per certificate (docs/awid-sot.md, certificate status),
     never the team's revocation or certificate list. None marks a
-    certificate whose status is unavailable: unknown, never active. Without
-    required registration a certificate the registry never registered stands
-    as active, as the list path has always treated it.
+    certificate whose status is unavailable: unknown, never active. A
+    missing status (UNREGISTERED: never registered, another team's, or a
+    deleted team's) is never active either (Antares f0aab75b).
     """
     if registry_client is None:
         raise RegistryClientUnavailable()
@@ -202,15 +200,9 @@ async def certificate_status_standings(
     result: dict[str, TeamCertificateStanding | None] = {}
     for certificate_id in sorted(certificate_ids):
         try:
-            standing = await registry_client.team_certificate_standing(
+            result[certificate_id] = await registry_client.team_certificate_standing(
                 domain, team_name, certificate_id
             )
-            if (
-                standing is TeamCertificateStanding.UNREGISTERED
-                and not registration_required
-            ):
-                standing = TeamCertificateStanding.ACTIVE
-            result[certificate_id] = standing
         except AWID_DEPENDENCY_ERRORS:
             logger.warning(
                 "AWID certificate status unavailable for %s", team_id, exc_info=True
