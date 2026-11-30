@@ -82,47 +82,52 @@ class UserPathsAdmission(unittest.TestCase):
 
     def test_the_lane_passes_only_a_started_cleaned_timely_complete_run(self):
         model = result_model
-        build = dict(case="aweb/version/head-build", status="PASSED")
-        connect = dict(case="aweb/workspace/connect-and-status", status="PASSED")
-        create = dict(case="aweb/id-create/in-a-prepared-namespace", status="PASSED")
-        refused = dict(case="aweb/id-create/refused-before-the-record", status="PASSED")
         self.assertEqual(
             model.REQUIRED_CASES,
             [
-                "aweb/version/head-build",
+                *model.HARNESS_CASES,
                 "aweb/workspace/connect-and-status",
                 "aweb/id-create/in-a-prepared-namespace",
                 "aweb/id-create/refused-before-the-record",
+                "aweb/init/unsupported-zero-effects",
+                "aweb/encryption-key/setup",
+                "aweb/encryption-key/rotate",
+                "aweb/encryption-key/show",
             ],
         )
-        complete = [build, connect, create, refused]
+        build = dict(case="aweb/version/head-build", status="PASSED")
+        paths = [
+            dict(case=name, status="PASSED")
+            for name in model.REQUIRED_CASES
+            if name not in model.HARNESS_CASES
+        ]
+        complete = [build, *paths]
         passed = model.qualification(complete, 100, [], stack_started=True)
         self.assertEqual(passed["status"], "PASSED")
-        # The head-build check is the lane's own; only the user paths are coverage.
-        self.assertEqual(
-            passed["covered_user_paths"],
-            [
-                "aweb/workspace/connect-and-status",
-                "aweb/id-create/in-a-prepared-namespace",
-                "aweb/id-create/refused-before-the-record",
-            ],
-        )
+        # Build checks are the lane's own; only actual command paths are coverage.
+        self.assertEqual(passed["covered_user_paths"], [row["case"] for row in paths])
         self.assertTrue(
             passed["coverage_summary"].startswith(
-                "covers 3 one-organisation user paths"
+                f"covers {len(paths)} one-organisation user paths"
             )
         )
         self.assertEqual(passed["pending_through_aweb"], model.PENDING_THROUGH_AWEB)
+        for name in model.REQUIRED_CASES:
+            missing = [row for row in complete if row["case"] != name]
+            self.assertEqual(
+                model.qualification(missing, 100, [], stack_started=True)["status"],
+                "FAILED",
+                name,
+            )
         for failing in (
             model.qualification(complete, 100, [], stack_started=False),
-            model.qualification([build, create, refused], 100, [], stack_started=True),
             model.qualification(
-                [build, dict(connect, status="FAILED"), create, refused],
+                [build, *[dict(row, status="FAILED") for row in paths]],
                 100,
                 [],
                 stack_started=True,
             ),
-            model.qualification([*complete, connect], 100, [], stack_started=True),
+            model.qualification([*complete, paths[0]], 100, [], stack_started=True),
             model.qualification(complete, 600, [], stack_started=True),
             model.qualification(
                 complete, 100, ["owned resource remains"], stack_started=True
@@ -137,6 +142,10 @@ class UserPathsAdmission(unittest.TestCase):
     def test_only_a_declared_case_from_a_clean_invocation_counts(self):
         model = result_model
         complete = [dict(case=name, status="PASSED") for name in model.REQUIRED_CASES]
+        self.assertEqual(
+            model.qualification(complete, 100, [], stack_started=True)["status"],
+            "PASSED",
+        )
         stray = dict(case="aweb/undeclared/case", status="PASSED")
         # The complete required set passes, so each failure below is its own.
         baseline = model.qualification(complete, 100, [], stack_started=True)
