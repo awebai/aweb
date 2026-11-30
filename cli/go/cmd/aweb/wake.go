@@ -41,9 +41,11 @@ type refusal struct {
 	code    string
 	message string
 	exit    int
-	// release, when set, is the release a refused or unconfirmed retirement
-	// reports beside its error (the standing contract's retire_member_refused).
-	release *retireRelease
+	// release, when set, is the release a refused or unconfirmed release
+	// command reports beside its error (the standing contract's
+	// retire_member_refused and grant_revoke_failed): a *retireRelease or a
+	// *grantRelease.
+	release any
 }
 
 func (r *refusal) Error() string { return r.message }

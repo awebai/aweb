@@ -3442,6 +3442,11 @@ class CachedRegistryClient(RegistryClient):
                     await self._remember_team_read_origin(domain, name, origin)
                     return project(cached["value"])
 
+        # The scan pages by (revoked_at, id), and revoked_at is the writing
+        # transaction's start: a revocation committing between pages can sort
+        # behind the cursor. Everything committed before the scan starts is
+        # visible to every page, so the set is current as of that moment.
+        scan_started = _cache_now()
         try:
             if lookup_error is not None:
                 raise lookup_error
@@ -3470,15 +3475,16 @@ class CachedRegistryClient(RegistryClient):
             # before the grace existed — the enforcement path sees the failure.
             raise
         # Reached only when the refresh completed: a scan is all-or-nothing, so
-        # fetched_at is stamped here only for data that is genuinely current as
-        # of now. A refresh that failed part-way raised above and left the
-        # entry — and therefore its age — untouched.
+        # fetched_at is stamped only for data that is genuinely current as of
+        # the scan's start. A refresh that failed part-way raised above and
+        # left the entry — and therefore its age — untouched.
         await self._write_cache_entry(
             cache_key,
             value=fresh_value,
             ttl_seconds=ttl_seconds,
             encode=encode_revocations,
             retention_seconds=retention_seconds,
+            fetched_at=scan_started,
         )
         await self._remember_team_read_origin(domain, name, origin)
         return project(set(fresh_value))
@@ -4376,8 +4382,15 @@ class CachedRegistryClient(RegistryClient):
         retention_seconds: int | None = None,
         extra_from_value: Callable[[Any], dict[str, Any]] | None = None,
         require_write: bool = False,
+        fetched_at: int | None = None,
     ) -> None:
-        now = _cache_now()
+        """Store value as current as of fetched_at, by default now.
+
+        A caller whose read spans several requests passes the time taken
+        before the first: a write that commits during the read may be missed,
+        so the value is current only as of the read's start.
+        """
+        now = _cache_now() if fetched_at is None else fetched_at
         entry: dict[str, Any] = {}
         if extra_from_value is not None:
             entry.update(extra_from_value(value) or {})
@@ -4460,6 +4473,8 @@ class CachedRegistryClient(RegistryClient):
         on_failure: Callable[[BaseException], None] | None = None,
         extra_from_value: Callable[[Any], dict[str, Any]] | None = None,
     ) -> None:
+        # A value is current as of the moment its read began.
+        started = _cache_now()
         try:
             fresh_value = await fetcher()
             await self._write_cache_entry(
@@ -4469,6 +4484,7 @@ class CachedRegistryClient(RegistryClient):
                 encode=encode,
                 retention_seconds=retention_seconds,
                 extra_from_value=extra_from_value,
+                fetched_at=started,
             )
         except Exception as exc:
             if isinstance(exc, RegistryError) and exc.status_code in (401, 403):

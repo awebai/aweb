@@ -992,7 +992,11 @@ POST   /v1/namespaces/{domain}/teams/{name}/certificates/revoke
        Auth: team controller DIDKey signature.
        Body: { "certificate_id": "uuid" }
        Response: { "revoked": true }
-       Sets revoked_at on the certificate row.
+       Sets revoked_at on the certificate row. The signer must still be the
+       team's key when the row is written: the check repeats on the team row
+       locked FOR SHARE in the writing transaction, so a revocation signed by
+       a key a concurrent rotation replaces is refused 403, and one reaching a
+       team a concurrent delete removed is 404.
 
 GET    /v1/namespaces/{domain}/teams/{name}/revocations
        List revoked certificates only. The list covers every team ever
@@ -1838,9 +1842,12 @@ the namespace controller's `rotate_team_key` acts, kept exactly as signed; and
 a per-team tenure counter for the certificate registration transaction, which a
 real key change advances under the team lock.
 
-`002_public_addresses_name_key.sql` adds each address's `name_key` and its
-active per-namespace index (see **Address occupancy**). The column is NOT NULL
-with no default, so a registry that already holds addresses refuses it.
+It also holds each address's `name_key`, NOT NULL with no default, and its
+active per-namespace index (see **Address occupancy**). It indexes revoked
+certificates by `(revoked_domain, revoked_team_name, revoked_at, id)`: the
+revocations list selects a name's whole history by those two columns, which
+every revoked row carries for its team and which no route changes, so each page
+is one ordered index range.
 
 The following inventory is exhaustive for current **AWID application tables
 declared by** that migration chain. It intentionally excludes pgdbm's

@@ -208,7 +208,7 @@ func TestWorkspaceRetireKeepsAnUnconfirmedCleanup(t *testing.T) {
 
 	_, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver())
 	var typed *refusal
-	if !errors.As(err, &typed) || typed.code != "workspace_cleanup_incomplete" || typed.exit != 1 || typed.release == nil || typed.release.Outcome != "unknown" {
+	if !errors.As(err, &typed) || typed.code != "workspace_cleanup_incomplete" || typed.exit != 1 || retireReleaseOf(typed) == nil || retireReleaseOf(typed).Outcome != "unknown" {
 		t.Fatalf("an unconfirmed cleanup: %#v", err)
 	}
 	receipt, err := os.ReadFile(filepath.Join(home, "retirements", strings.ToLower(workspaceID)+".json"))
@@ -233,9 +233,9 @@ func TestWorkspaceRetireRefusesBeforeSending(t *testing.T) {
 		before := homeFiles(t, home)
 		_, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, certificateID, world.stack.TXTResolver())
 		var typed *refusal
-		if !errors.As(err, &typed) || typed.code != code || typed.exit != 2 || typed.release == nil ||
-			typed.release.Outcome != "refused" || typed.release.Code != code ||
-			typed.release.Target.WorkspaceID != workspaceID || typed.release.Target.CertificateID != certificateID {
+		if !errors.As(err, &typed) || typed.code != code || typed.exit != 2 || retireReleaseOf(typed) == nil ||
+			retireReleaseOf(typed).Outcome != "refused" || retireReleaseOf(typed).Code != code ||
+			retireReleaseOf(typed).Target.WorkspaceID != workspaceID || retireReleaseOf(typed).Target.CertificateID != certificateID {
 			t.Fatalf("retire: %#v, want %s refused", err, code)
 		}
 		wantUnchanged(t, home, before)
@@ -589,12 +589,12 @@ func TestWorkspaceRetireEchoesItsInvocation(t *testing.T) {
 	padded := " " + workspaceID
 	_, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), padded, cert.CertificateID, world.stack.TXTResolver())
 	var typed *refusal
-	if !errors.As(err, &typed) || typed.code != "not_own_workspace" || typed.release.Target.WorkspaceID != padded {
+	if !errors.As(err, &typed) || typed.code != "not_own_workspace" || retireReleaseOf(typed).Target.WorkspaceID != padded {
 		t.Fatalf("a padded target: %#v", err)
 	}
 	// The refusal still reports the subject the home's reading names.
-	if typed.release.TeamID != world.teamID || typed.release.Subject.Alias != "echo" || typed.release.Subject.DID != cert.MemberDIDKey || typed.release.Subject.StableID != "" {
-		t.Fatalf("a padded target's release %+v, want the checked team and subject", typed.release)
+	if retireReleaseOf(typed).TeamID != world.teamID || retireReleaseOf(typed).Subject.Alias != "echo" || retireReleaseOf(typed).Subject.DID != cert.MemberDIDKey || retireReleaseOf(typed).Subject.StableID != "" {
+		t.Fatalf("a padded target's release %+v, want the checked team and subject", retireReleaseOf(typed))
 	}
 
 	afterRetireCleanup = func() { _ = os.RemoveAll(filepath.Join(home, "team-keys")) }
@@ -639,7 +639,7 @@ func TestWorkspaceRetireRecoversALostDeleteResponse(t *testing.T) {
 
 	_, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver())
 	var typed *refusal
-	if !errors.As(err, &typed) || typed.code != "workspace_cleanup_incomplete" || typed.exit != 1 || typed.release.Outcome != "unknown" {
+	if !errors.As(err, &typed) || typed.code != "workspace_cleanup_incomplete" || typed.exit != 1 || retireReleaseOf(typed).Outcome != "unknown" {
 		t.Fatalf("the lost response: %#v", err)
 	}
 	if got := certificateStatus(t, ctx, world, cert.CertificateID); got != "active" {
@@ -660,4 +660,10 @@ func TestWorkspaceRetireRecoversALostDeleteResponse(t *testing.T) {
 	if got := sent.Load(); got != 2 {
 		t.Fatalf("%d deletes sent, want the original and one retry", got)
 	}
+}
+
+// retireReleaseOf is the retirement release a refusal carries, or nil.
+func retireReleaseOf(r *refusal) *retireRelease {
+	release, _ := r.release.(*retireRelease)
+	return release
 }

@@ -51,7 +51,9 @@ type workspaceDeleteRecord struct {
 	NextStep            string `json:"next_step,omitempty"`
 }
 
-type retireSubject struct {
+// releaseSubject is the selected resident or member a release names, from
+// the home's own evidence; a value that cannot be read is empty.
+type releaseSubject struct {
 	Alias    string `json:"alias"`
 	DID      string `json:"did"`
 	StableID string `json:"stable_id"`
@@ -63,13 +65,13 @@ type retireTarget struct {
 }
 
 type retireRelease struct {
-	Effect   string        `json:"effect"`
-	TeamID   string        `json:"team_id"`
-	Subject  retireSubject `json:"subject"`
-	Target   retireTarget  `json:"target"`
-	Outcome  string        `json:"outcome"`
-	Code     string        `json:"code"`
-	NextStep string        `json:"next_step"`
+	Effect   string         `json:"effect"`
+	TeamID   string         `json:"team_id"`
+	Subject  releaseSubject `json:"subject"`
+	Target   retireTarget   `json:"target"`
+	Outcome  string         `json:"outcome"`
+	Code     string         `json:"code"`
+	NextStep string         `json:"next_step"`
 }
 
 type workspaceRetireOutput struct {
@@ -226,7 +228,7 @@ func (r *retirement) unconfirmed(code, format string, args ...any) error {
 // noteSubject records the team and subject s names in the release.
 func (r *retirement) noteSubject(s standinghome.SignedService) {
 	r.release.TeamID = s.Team
-	r.release.Subject = retireSubject{Alias: s.Certificate.Alias, DID: s.Certificate.MemberDIDKey, StableID: strings.TrimSpace(s.Identity.StableID)}
+	r.release.Subject = releaseSubject{Alias: s.Certificate.Alias, DID: s.Certificate.MemberDIDKey, StableID: strings.TrimSpace(s.Identity.StableID)}
 }
 
 func (r *retirement) checkSelection(s standinghome.SignedService, needKey bool) (domain, team string, key ed25519.PrivateKey, err error) {
@@ -425,11 +427,14 @@ func (r *retirement) cleanup(client *aweb.Client, receipt retirementReceipt) (re
 	return receipt, nil
 }
 
-// retryCommand is this invocation as one shell command, each argument quoted
-// as aw's formatShellCommand quotes it (cli/go/cmd/aw/run.go:433-449 at
-// 8a93651be7).
+// retryCommand is this invocation as one shell command.
 func retryCommand(homeRoot, workspaceID, expect string) string {
-	argv := []string{"aweb", "--identity-home", homeRoot, "workspace", "delete", workspaceID, "--retire-member", "--expect-certificate", expect, "--json"}
+	return shellCommand("aweb", "--identity-home", homeRoot, "workspace", "delete", workspaceID, "--retire-member", "--expect-certificate", expect, "--json")
+}
+
+// shellCommand is argv as one shell command, each argument quoted as aw's
+// formatShellCommand quotes it (cli/go/cmd/aw/run.go:433-449 at 8a93651be7).
+func shellCommand(argv ...string) string {
 	parts := make([]string, 0, len(argv))
 	for _, arg := range argv {
 		parts = append(parts, shellQuote(arg))
