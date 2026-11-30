@@ -41,14 +41,16 @@ type serviceRecord struct {
 	Registry string `json:"registry,omitempty"`
 }
 
-// BindService records base as the home's service. The caller has already
-// verified base: onboarding against the team's signed server record, or a
-// fixture against the service it started. base must be canonical and is kept
-// exactly. The record is written once, under the home lock, after the identity
-// is read again: binding the same base again answers from the record, and any
-// other base is refused with the record unchanged. No network work happens
-// here.
-func BindService(root, base string) (ServiceBinding, error) {
+// BindService records base as the home's service for checked, the identity
+// and issuer the caller verified before its network work. The caller has
+// already verified base: onboarding against the team's signed server record,
+// or a fixture against the service it started. base must be canonical and is
+// kept exactly. Under the home lock the identity is read again, and a home
+// whose identity or issuer is no longer checked's is refused with nothing
+// written. The record is written once: binding the same base again answers
+// from the record, and any other base is refused with the record unchanged.
+// No network work happens here.
+func BindService(root, base string, checked Identity) (ServiceBinding, error) {
 	service, err := canonicalService(base)
 	if err != nil {
 		return ServiceBinding{}, fmt.Errorf("bind a service to %s: %w", filepath.ToSlash(root), err)
@@ -61,6 +63,9 @@ func BindService(root, base string) (ServiceBinding, error) {
 	identity, err := LoadIdentity(root)
 	if err != nil {
 		return ServiceBinding{}, fmt.Errorf("bind a service: %w", err)
+	}
+	if identity.DIDKey != checked.DIDKey || identity.Registry != checked.Registry {
+		return ServiceBinding{}, fmt.Errorf("bind a service to %s: its identity or issuer changed since it was checked", filepath.ToSlash(root))
 	}
 	data, err := json.Marshal(serviceRecord{Service: service.Base, DIDKey: identity.DIDKey, Registry: identity.Registry})
 	if err != nil {
