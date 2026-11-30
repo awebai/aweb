@@ -14,34 +14,35 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import time
+from uuid import uuid4
 
 import httpx
 import pytest
+from awid import registry as registry_module
 from awid.did import did_from_public_key
 from awid.pagination import MAX_LIMIT
-from awid.registry import CachedRegistryClient
+from awid.registry import CachedRegistryClient, RegistryClient
 from awid.signing import canonical_json_bytes, sign_message
 from awid_service.testing import REGISTRY_URL, running_registry
 from nacl.signing import SigningKey
 from redis.asyncio import Redis
 from rotation_race_harness import _blocked_backend
 
-DOMAIN = "late.example"
 NAME = "ops"
-TEAM_ID = f"{NAME}:{DOMAIN}"
 LATE = "late-commit"
+# Every wait on the interleaving is bounded: a missed step fails, never hangs.
+STEP_SECONDS = 30
 
 
 def _did_key(key: SigningKey) -> str:
     return did_from_public_key(bytes(key.verify_key))
 
 
-def _certificate(team_key: SigningKey, certificate_id: str) -> dict:
+def _certificate(team_id: str, team_key: SigningKey, certificate_id: str) -> dict:
     cert = {
         "version": 1,
         "certificate_id": certificate_id,
-        "team_id": TEAM_ID,
+        "team_id": team_id,
         "team_did_key": _did_key(team_key),
         "member_did_key": _did_key(SigningKey.generate()),
         "alias": certificate_id,
@@ -73,88 +74,132 @@ class PausingTransport(httpx.AsyncBaseTransport):
         return response
 
 
-async def _second_boundary():
-    # fetched_at counts whole seconds; start the next step in a later one.
-    await asyncio.sleep(1.1 - (time.time() % 1.0))
-
-
 @pytest.mark.asyncio
 async def test_a_revocation_committed_mid_scan_is_not_claimed_as_seen(
-    test_db_factory,
+    test_db_factory, monkeypatch
 ):
+    # The cache's evidence clock, advanced by the test at each step, so the
+    # order of scan start, late commit and scan end is exact without sleeping
+    # while the late revocation waits (the registry's lock_timeout is 5 s).
+    clock = [1_000_000]
+    monkeypatch.setattr(registry_module, "_cache_now", lambda: clock[0])
+    # A domain of its own, so no earlier or concurrent run's cache entry can
+    # answer this read without its scan.
+    domain = f"late-{uuid4().hex}.example"
+    team_id = f"{NAME}:{domain}"
+    key_pattern = f"awid:registry_cache:v3:team_revocations:*{domain}/{NAME}*"
     database = await test_db_factory.create_db(suffix="revocation_late_commit")
     async with (
-        Redis.from_url(os.environ["REDIS_URL"], decode_responses=True) as redis,
+        Redis.from_url(
+            os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
+            decode_responses=True,
+        ) as redis,
         running_registry(database.config.get_dsn(), redis=redis) as registry,
     ):
-        team_key = SigningKey.generate()
-        await registry.add_team(TEAM_ID, _did_key(team_key))
-        early = [f"early-{n:03d}" for n in range(MAX_LIMIT + 1)]
-        for certificate_id in [LATE, *early]:
-            await registry.add_certificate(
-                _certificate(team_key, certificate_id), team_key=team_key
-            )
-
-        release = asyncio.Event()
-
-        async def hold_late_row():
-            # A row lock only, as any concurrent writer of that row holds it.
-            async with registry.db.transaction() as hold:
-                await hold.execute(
-                    "SELECT 1 FROM {{tables.team_certificates}}"
-                    " WHERE certificate_id = $1 FOR UPDATE",
-                    LATE,
+        try:
+            team_key = SigningKey.generate()
+            await registry.add_team(team_id, _did_key(team_key))
+            early = [f"early-{n:03d}" for n in range(MAX_LIMIT + 1)]
+            for certificate_id in [LATE, *early]:
+                await registry.add_certificate(
+                    _certificate(team_id, team_key, certificate_id),
+                    team_key=team_key,
                 )
-                pid = await hold.fetch_value("SELECT pg_backend_pid()")
-                holder_pid.set_result(pid)
-                await release.wait()
 
-        holder_pid = asyncio.get_running_loop().create_future()
-        async with asyncio.TaskGroup() as tasks:
-            holder = tasks.create_task(hold_late_row())
-            blocker = await holder_pid
-            # The late revocation's transaction begins now, so its revoked_at
-            # is earlier than every revocation below; its write waits.
-            late = tasks.create_task(registry.revoke(LATE))
-            await _blocked_backend(registry.db, blocked_by=blocker, request=late)
-            await _second_boundary()
-            for certificate_id in early:
-                await registry.revoke(certificate_id)
+            release = asyncio.Event()
+            holder_pid = asyncio.get_running_loop().create_future()
+
+            async def hold_late_row():
+                # A row lock only, as any concurrent writer of that row holds it.
+                async with registry.db.transaction() as hold:
+                    await hold.execute(
+                        "SELECT 1 FROM {{tables.team_certificates}}"
+                        " WHERE certificate_id = $1 FOR UPDATE",
+                        LATE,
+                    )
+                    holder_pid.set_result(
+                        await hold.fetch_value("SELECT pg_backend_pid()")
+                    )
+                    async with asyncio.timeout(STEP_SECONDS):
+                        await release.wait()
 
             committed_at: list[int] = []
 
-            async def between_pages():
-                await _second_boundary()
-                release.set()
-                await late
-                committed_at.append(int(time.time()))
-                await _second_boundary()
+            async with asyncio.TaskGroup() as tasks:
+                holder = tasks.create_task(hold_late_row())
+                try:
+                    async with asyncio.timeout(STEP_SECONDS):
+                        blocker = await holder_pid
+                    # The late revocation's transaction begins now, so its
+                    # revoked_at is earlier than every revocation below; its
+                    # write waits on the held row. Its client waits as long
+                    # as the interleaving's own bound, not the SDK's 5 s.
+                    late_client = RegistryClient(
+                        registry_url=REGISTRY_URL,
+                        transport=registry.transport,
+                        timeout_seconds=STEP_SECONDS,
+                    )
+                    late = tasks.create_task(
+                        late_client.revoke_team_certificate(
+                            domain,
+                            NAME,
+                            team_controller_signing_key=bytes(team_key),
+                            certificate_id=LATE,
+                        )
+                    )
+                    await _blocked_backend(
+                        registry.db, blocked_by=blocker, request=late
+                    )
+                    # Three at a time: the pool's other connections hold the
+                    # row, wait on it, and watch the wait.
+                    gate = asyncio.Semaphore(3)
 
-            client = CachedRegistryClient(
-                REGISTRY_URL,
-                redis,
-                transport=PausingTransport(registry.transport, between_pages),
-                domain_registry_resolver=lambda domain: _registry_url(),
-            )
-            try:
-                revocations = await client.get_team_revocations(DOMAIN, NAME)
-            finally:
-                await client.aclose()
-            await holder
+                    async def revoke(certificate_id):
+                        async with gate:
+                            await registry.revoke(certificate_id)
 
-        keys = [
-            key
-            async for key in redis.scan_iter(
-                match=f"awid:registry_cache:v3:team_revocations:*{DOMAIN}/{NAME}*"
-            )
-            if not key.endswith((":membership", ":membership-meta"))
-        ]
-        assert len(keys) == 1, keys
-        entry = json.loads(await redis.get(keys[0]))
-        await redis.delete(*keys, f"{keys[0]}:membership", f"{keys[0]}:membership-meta")
+                    await asyncio.gather(*(revoke(c) for c in early))
 
+                    async def between_pages():
+                        clock[0] += 1
+                        release.set()
+                        async with asyncio.timeout(STEP_SECONDS):
+                            await late
+                        committed_at.append(clock[0])
+                        clock[0] += 1
+
+                    client = CachedRegistryClient(
+                        REGISTRY_URL,
+                        redis,
+                        transport=PausingTransport(registry.transport, between_pages),
+                        domain_registry_resolver=lambda _domain: _registry_url(),
+                    )
+                    try:
+                        async with asyncio.timeout(STEP_SECONDS):
+                            revocations = await client.get_team_revocations(
+                                domain, NAME
+                            )
+                    finally:
+                        await client.aclose()
+                finally:
+                    release.set()
+                await holder
+            await late_client.aclose()
+
+            keys = [
+                key
+                async for key in redis.scan_iter(match=key_pattern)
+                if not key.endswith((":membership", ":membership-meta"))
+            ]
+            assert len(keys) == 1, keys
+            entry = json.loads(await redis.get(keys[0]))
+        finally:
+            own = [key async for key in redis.scan_iter(match=key_pattern)]
+            if own:
+                await redis.delete(*own)
+
+    assert committed_at, "the scan never paused between its pages"
     assert set(early) <= revocations
-    assert committed_at, "the late revocation never committed"
     # The scenario: the late row sorted behind the cursor, so this scan missed
     # it. That is allowed; claiming to have seen past its commit is not.
     assert LATE not in revocations
