@@ -643,6 +643,9 @@ existing `awconfig` and `awid` record types are reused where they fit.
 | `requests/` | One `awconfig.IDOutgoingRequest` per request this home sent | parent request and import |
 | `invitations/` | One `awid.IDInvitation` per invitation this home issued, holding its one bound request and response | child invite, receive, approve, refuse |
 | `id-issuance/` | The issuance log | approve (`awconfig.IDIssuanceFileStore`) |
+| `service.json` | The bound aweb service: the exact canonical API base, mount included (its origin is the v2 audience), and the `did_key` and `registry` it was bound for. Written once; another base is refused before any request | workspace connect (.11.1), through `standinghome.BindService` |
+| `e2ee-keyring.json` | The X25519 keyring: the active key ID and the archived ones, each with its signed assertion, as `awconfig.EncryptionKeyState` | create, then key rotation, through one keyring writer in `internal/standinghome` |
+| `e2ee-keys/` | One private X25519 key per key ID (mode 0600, durable before publication) and its signed assertion. References never leave this directory, and reads use the wrap's exact key ID | the same keyring writer |
 
 - **The home type is known before any network use.** The resolver accepts a
   home only when its marker is valid and every entry is in this table. Any
