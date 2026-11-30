@@ -24,7 +24,8 @@ AWEB = os.environ["AWEB_BIN"]
 SEAT = "/opt/user-paths/user-paths-seat"
 SERVER_PYTHON = "/opt/candidate-browser/server/.venv/bin/python"
 REGISTRY = "http://awid:8010"
-SERVICE = "http://server:8000"
+# The server's public origin: a team server record may name it (see the stack).
+SERVICE = "http://server.localhost:8000"
 WORK = Path("/work")
 
 
