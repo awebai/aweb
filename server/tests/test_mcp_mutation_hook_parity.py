@@ -30,6 +30,9 @@ from aweb.internal_auth import build_internal_auth_header_value
 from aweb.mcp.server import create_mcp_app
 from aweb.mcp.signing import HostedMessageSigningResult, canonical_signed_payload
 from aweb.mutation_hooks import create_mutation_handler
+from awid.identity_observation import IdentityKind
+from messaging_actor_support import register_creator_chain
+from nacl.signing import SigningKey
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
@@ -119,6 +122,8 @@ async def server(real_stack, shared_test_database, monkeypatch):
             redis=redis,
             public_origin="http://test",
             awid_transport=real_stack.awid,
+            # Namespace authority answers from the stack's own AWID.
+            domain_verifier=real_stack.awid_registry.namespace_authority,
             host_runs_outbox_recovery=True,
         )
         await cleanup.enter_async_context(app.router.lifespan_context(app))
@@ -141,6 +146,13 @@ async def server(real_stack, shared_test_database, monkeypatch):
                 keys[alias] = (sk, did)
                 mapping = await registry.register_did(did, sk)
                 dids[alias] = mapping.did_aw
+                # Each member is a root-issued agent with a registered chain.
+                await register_creator_chain(
+                    SimpleNamespace(registry=real_stack.awid_registry, app=app),
+                    kind=IdentityKind.AGENT,
+                    stable_id=mapping.did_aw,
+                    key=SigningKey(sk),
+                )
                 await registry.register_address(
                     "local", alias, mapping.did_aw, namespace_key, current_did_key=did
                 )

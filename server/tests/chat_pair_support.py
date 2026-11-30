@@ -27,7 +27,13 @@ from aweb.testing import running_server
 from aweb_naapp_testing.network import DnsServer
 from awid.e2ee_keys import build_encryption_key_assertion
 from awid.registry import RegistryClient
-from messaging_actor_support import answer_namespace_authority_from
+from awid.id_certificates import encode_id_chain_header
+from awid.identity_observation import IdentityKind
+from messaging_actor_support import (
+    answer_namespace_authority_from,
+    carried_agent_chain,
+    register_creator_chain,
+)
 from awid.signing import canonical_json_bytes, sign_message
 from awid_service.testing import running_registry
 from test_messages_http import (
@@ -195,7 +201,43 @@ async def route_pair(test_db_factory, monkeypatch):
                 node.server.app.state.awid_registry_client,
                 *((each.registry, each.registry_origin) for each in nodes),
             )
+        # Each node's members are admitted once with their creator chains.
+        for node in nodes:
+            await _admit(node, node.local, dns_server, carried=True)
+            await _admit(node, node.global_actor, dns_server, carried=False)
         yield SimpleNamespace(source=nodes[0], target=nodes[1], dns=dns_server)
+
+
+async def _admit(node, actor, dns_server, *, carried):
+    """Admit a member row through real connect under its own certificate: a
+    local key carries its root-issued chain; a global identity registers its
+    chain, published on the routing DNS as its routing domain is."""
+    env = SimpleNamespace(
+        registry=node.registry,
+        app=node.server.app,
+        routing_dns=dns_server,
+        registry_origin=node.registry_origin,
+    )
+    raw = json.dumps({"agent_type": "agent"}).encode()
+    headers = {
+        **_signed_team_headers(
+            actor.sk, actor.did, node.team_id, actor.encoded_certificate, raw
+        ),
+        "Content-Type": "application/json",
+    }
+    if carried:
+        headers["X-AWID-ID-Chain"] = encode_id_chain_header(
+            await carried_agent_chain(env, actor.did)
+        )
+    else:
+        await register_creator_chain(
+            env,
+            kind=IdentityKind.AGENT,
+            stable_id=actor.stable,
+            key=SigningKey(actor.sk),
+        )
+    response = await node.client.post("/v1/connect", content=raw, headers=headers)
+    assert response.status_code == 200, response.text
 
 
 async def _actor(node, alias, *, global_identity):
