@@ -22,7 +22,6 @@ AuthMode = Literal[
 ]
 AuditOutcome = Literal["success", "denied"]
 _ACTIONS = {
-    "delete_repo": "repos.delete",
     "install_app_route": "apps.install",
     "approve_installation_request_route": "apps.requests.approve",
     "decline_installation_request_route": "apps.requests.decline",
@@ -108,12 +107,6 @@ def set_verified_audit_actor(request: Request, actor: AuditActor) -> None:
 
 def _target(request: Request, action: str, actor: AuditActor) -> str:
     document, _, _ = action.partition(".")
-    if action == "repos.delete":
-        value = request.path_params["repo_id"]
-        try:
-            return f"repo:{UUID(str(value))}"
-        except ValueError:
-            return "repo:invalid"
     if action.startswith("apps."):
         return getattr(request.state, "operator_audit_target", None) or "app:invalid"
     return f"{document}:{actor.team_id}"

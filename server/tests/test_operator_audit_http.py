@@ -9,18 +9,18 @@ from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 import pytest
+import pytest_asyncio
+import test_app_manifest_fetch as manifest_fixture
 
 from awid.signing import canonical_json_bytes, sign_message
-from aweb.presence import (
-    clear_workspace_presence,
-    get_agent_presence,
-    update_agent_presence,
-)
+from aweb.app_registry import get_installation_on
+from aweb.installations import install_verified_manifest_on
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
 from test_identity_grants import _grant_headers
 from test_messages_http import _make_keypair, _signed_team_headers
 
-__all__ = ["privacy_app"]
+origin = manifest_fixture.origin
+__all__ = ["origin", "privacy_app"]
 
 
 async def _request(env, method, path, body=None, *, version=1):
@@ -53,76 +53,69 @@ async def _request(env, method, path, body=None, *, version=1):
 
 async def _audit_rows(env):
     return await env.db.fetch_all(
-        "SELECT * FROM {{tables.audit_log}} WHERE event_type IN "
-        "('repos.delete','reservations.revoke') ORDER BY created_at, id"
+        "SELECT * FROM {{tables.audit_log}} WHERE event_type LIKE 'apps.%' "
+        "ORDER BY created_at, id"
     )
 
 
-async def _repo(env):
-    repo_id = uuid4()
-    await env.db.execute(
-        "INSERT INTO {{tables.repos}} (id,team_id,origin_url,canonical_origin) VALUES ($1,$2,$3,$3)",
-        repo_id,
-        TEAM,
-        f"example.test/{repo_id}",
-    )
-    workspace = env.actors["alice"].workspace
-    await env.db.execute(
-        "UPDATE {{tables.workspaces}} SET repo_id=$1 WHERE workspace_id=$2",
-        repo_id,
-        workspace,
-    )
-    await env.db.execute(
-        "INSERT INTO {{tables.task_claims}} (team_id,workspace_id,alias,task_ref) VALUES ($1,$2,'alice','audit-task')",
-        TEAM,
-        workspace,
-    )
-    await update_agent_presence(
-        env.redis, str(workspace), "alice", team_id=TEAM, repo_id=str(repo_id)
-    )
-    return repo_id
+async def _allow_every_install_admin(tx, subject, *, action, app_id, **_context):
+    return True
+
+
+@pytest_asyncio.fixture
+async def installed(privacy_app, origin):
+    """A real installation of the fixture app, uninstallable by an allowed admin."""
+    env = privacy_app
+    env.app.state.install_admin_policy = _allow_every_install_admin
+    origin.publish(origin.manifest())
+    evidence = await origin.fetcher.fetch(origin.url)
+    async with env.db.transaction() as tx:
+        row = await install_verified_manifest_on(
+            tx, team_id=TEAM, fetched=evidence, granted_scopes=["fixture:read"]
+        )
+    return row["generation"]
+
+
+async def _installation_state(env):
+    async with env.db.transaction() as tx:
+        row = await get_installation_on(tx, team_id=TEAM, app_id="fixture")
+    return row["state"]
+
+
+UNINSTALL = "/v1/apps/fixture/uninstall"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("version", [1, 2])
 async def test_sensitive_success_writes_one_attributed_row_per_operation(
-    privacy_app, version
+    privacy_app, installed, version
 ):
     env = privacy_app
     env.app.state.public_origin = str(env.client.base_url).rstrip("/")
-    repo_id = await _repo(env)
-    workspace = str(env.actors["alice"].workspace)
-    try:
-        deleted = await _request(env, "DELETE", f"/v1/repos/{repo_id}", version=version)
-        assert deleted.status_code == 200, deleted.text
+    uninstalled = await _request(
+        env, "POST", UNINSTALL, {"expected_generation": installed}, version=version
+    )
+    assert uninstalled.status_code == 200, uninstalled.text
+    assert uninstalled.json()["state"] == "uninstalled"
+    rows = await _audit_rows(env)
+    assert [r["event_type"] for r in rows] == ["apps.uninstall"]
+    assert [r["resource"] for r in rows] == ["app:fixture"]
+    assert rows[0]["request_id"] is not None
+    for row in rows:
+        assert row["team_id"] == TEAM
+        assert row["actor_did_key"] == env.actors["alice"].did
+        assert row["actor_user_id"] is None and row["actor_grant_id"] is None
         assert (
-            deleted.json()["claims_deleted"]
-            == deleted.json()["workspaces_deleted"]
-            == 1
+            row["principal_type"] == "c" and row["auth_mode"] == f"team_auth_v{version}"
         )
-        assert await get_agent_presence(env.redis, workspace) is None
-        rows = await _audit_rows(env)
-        assert [r["event_type"] for r in rows] == ["repos.delete"]
-        assert [r["resource"] for r in rows] == [f"repo:{repo_id}"]
-        assert rows[0]["request_id"] is not None
-        for row in rows:
-            assert row["team_id"] == TEAM
-            assert row["actor_did_key"] == env.actors["alice"].did
-            assert row["actor_user_id"] is None and row["actor_grant_id"] is None
-            assert (
-                row["principal_type"] == "c"
-                and row["auth_mode"] == f"team_auth_v{version}"
-            )
-            assert row["outcome"] == "success" and row["created_at"] <= datetime.now(
-                timezone.utc
-            )
-            assert row["details"] is None
-    finally:
-        await clear_workspace_presence(env.redis, [workspace])
+        assert row["outcome"] == "success" and row["created_at"] <= datetime.now(
+            timezone.utc
+        )
+        assert row["details"] is None
 
 
 OPERATIONS = [
-    ("DELETE", "/v1/repos/{id}", None, "repos.delete"),
+    ("POST", UNINSTALL, {"expected_generation": 1}, "apps.uninstall"),
 ]
 
 
@@ -136,7 +129,7 @@ async def test_verified_but_unconnected_refusal_has_one_denied_row(
         "UPDATE {{tables.agents}} SET deleted_at=NOW() WHERE agent_id=$1",
         env.actors["alice"].id,
     )
-    response = await _request(env, method, path.format(id=uuid4()), body)
+    response = await _request(env, method, path, body)
     assert response.status_code == 403, response.text
     rows = await _audit_rows(env)
     assert len(rows) == 1
@@ -151,8 +144,9 @@ async def test_verified_but_unconnected_refusal_has_one_denied_row(
 @pytest.mark.asyncio
 async def test_hidden_and_unverified_refusals(privacy_app):
     env = privacy_app
-    hidden = await _request(env, "DELETE", f"/v1/repos/{uuid4()}")
-    assert hidden.status_code == 404
+    env.app.state.install_admin_policy = _allow_every_install_admin
+    hidden = await _request(env, "POST", UNINSTALL, {"expected_generation": 1})
+    assert hidden.status_code == 404, hidden.text
     rows = await _audit_rows(env)
     assert [r["outcome"] for r in rows] == ["denied"]
     # Neither a forged certificate/signature nor claimed actor headers establish attribution.
@@ -163,53 +157,33 @@ async def test_hidden_and_unverified_refusals(privacy_app):
             "X-AWEB-User-ID": str(uuid4()),
         },
     ):
-        response = await env.client.delete(f"/v1/repos/{uuid4()}", headers=headers)
-        assert response.status_code == 401
+        response = await env.client.post(
+            UNINSTALL,
+            content=json.dumps({"expected_generation": 1}).encode(),
+            headers={**headers, "Content-Type": "application/json"},
+        )
+        assert response.status_code == 401, response.text
     assert len(await _audit_rows(env)) == len(rows)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("method,path,body,action", OPERATIONS)
-async def test_audit_failure_rolls_back_mutation_and_preserves_presence(
-    privacy_app, method, path, body, action
-):
+async def test_audit_failure_rolls_back_the_mutation(privacy_app, installed):
     env = privacy_app
-    repo_id = await _repo(env)
-    workspace = str(env.actors["alice"].workspace)
     await env.db.execute(
         "ALTER TABLE {{tables.audit_log}} ADD CONSTRAINT audit_test_failure "
-        "CHECK (event_type <> 'repos.delete') NOT VALID"
+        "CHECK (event_type <> 'apps.uninstall') NOT VALID"
     )
     try:
-        response = await _request(env, method, path.format(id=repo_id), body)
+        response = await _request(
+            env, "POST", UNINSTALL, {"expected_generation": installed}
+        )
         assert response.status_code == 500, response.text
-        assert (
-            await env.db.fetch_value(
-                "SELECT deleted_at FROM {{tables.repos}} WHERE id=$1", repo_id
-            )
-            is None
-        )
-        assert (
-            await env.db.fetch_value(
-                "SELECT deleted_at FROM {{tables.workspaces}} WHERE workspace_id=$1",
-                env.actors["alice"].workspace,
-            )
-            is None
-        )
-        assert (
-            await env.db.fetch_value(
-                "SELECT count(*) FROM {{tables.task_claims}} WHERE workspace_id=$1",
-                env.actors["alice"].workspace,
-            )
-            == 1
-        )
-        assert await get_agent_presence(env.redis, workspace) is not None
+        assert await _installation_state(env) == "active"
         assert len(await _audit_rows(env)) == 0
     finally:
         await env.db.execute(
             "ALTER TABLE {{tables.audit_log}} DROP CONSTRAINT audit_test_failure"
         )
-        await clear_workspace_presence(env.redis, [workspace])
 
 
 @pytest.mark.asyncio
@@ -228,7 +202,6 @@ async def test_valid_grant_denial_attributes_subject_and_grant_not_session_key(
     assert minted.status_code == 200, minted.text
     grant_id = minted.json()["grant_id"]
     for method, path, body, action in OPERATIONS:
-        path = path.format(id=uuid4())
         content = json.dumps(body).encode() if body is not None else b""
         headers = _grant_headers(
             signing_key=sk,
@@ -281,8 +254,8 @@ async def test_embedding_helper_is_insert_only_and_obeys_callers_transaction(
             await record_coordination_audit(
                 tx,
                 actor=actor,
-                action="reservations.revoke",
-                target=f"reservations:{TEAM}",
+                action="apps.uninstall",
+                target="app:fixture",
                 outcome="denied",
                 request_id=str(uuid4()),
             )
@@ -300,8 +273,8 @@ async def test_embedding_helper_is_insert_only_and_obeys_callers_transaction(
             await record_coordination_audit(
                 tx,
                 actor=actor,
-                action="repos.delete",
-                target=f"repo:{uuid4()}",
+                action="apps.install",
+                target="app:fixture",
                 outcome="success",
                 request_id=str(uuid4()),
             )
