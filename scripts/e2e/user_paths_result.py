@@ -9,10 +9,14 @@ aweb. Until a case is listed here, the path is pending, and the lane says so.
 # Checks of the lane itself, required but not user paths.
 HARNESS_CASES = ["aweb/version/head-build"]
 # Each aweb head that adds a provisioning or messaging command adds its case.
-REQUIRED_CASES = [*HARNESS_CASES, "aweb/workspace/connect-and-status"]
+REQUIRED_CASES = [
+    *HARNESS_CASES,
+    "aweb/workspace/connect-and-status",
+    "aweb/id-create/in-a-prepared-namespace",
+    "aweb/id-create/refused-before-the-record",
+]
 PENDING_THROUGH_AWEB = [
-    "identity creation: aweb id create, global and team-member identities",
-    "namespace controller: aweb id namespace prepare-controller",
+    "identity creation: aweb id create --local and --no-address (team-member identities)",
     "team creation and membership: aweb id team create, add-member, fetch-cert, install-cert",
     "workspace: aweb who, id team list and members",
     "encryption keys: aweb id encryption-key setup, rotate, show",

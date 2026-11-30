@@ -14,8 +14,13 @@ and its name to REQUIRED_CASES in user_paths_result.py.
 import json
 import os
 from pathlib import Path
+import re
+import secrets
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 
 AWEB = os.environ["AWEB_BIN"]
 # Prepares a member's standing home on this stack until aweb can do it itself.
@@ -27,8 +32,13 @@ WORK = Path("/work")
 
 
 def aweb(*args, timeout=60):
+    # No command reads the runner's input: a prompt sees no terminal.
     return subprocess.run(
-        [AWEB, *args], capture_output=True, text=True, timeout=timeout
+        [AWEB, *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        stdin=subprocess.DEVNULL,
     )
 
 
@@ -84,6 +94,48 @@ def server_row(sql, *args):
     return answer(result, "server read-back")
 
 
+def refusal(result, command):
+    """A refused command's documented --json error, exit 2."""
+    if result.returncode != 2:
+        raise AssertionError(
+            f"{command} exited {result.returncode}, not a refusal: {result.stdout}"
+        )
+    return json.loads(result.stdout)["error"]
+
+
+def registry_get(path):
+    """One record read from the stack's AWID, or None when it has none."""
+    try:
+        with urllib.request.urlopen(REGISTRY + path, timeout=30) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return None
+        raise
+
+
+def home_files(home):
+    """The files of a home, with their bytes, to compare before and after."""
+    root = Path(home)
+    return {
+        str(path.relative_to(root)): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def publish_txt(name, value):
+    """Publish a TXT record in the stack's zone, as the seat tool does: the
+    SOA serial advances and the record is appended; CoreDNS reloads it."""
+    zone = WORK / "dns/test.zone"
+    text = re.sub(
+        r"\((\d+) 1 1 1 1\)",
+        lambda match: f"({int(match.group(1)) + 1} 1 1 1 1)",
+        zone.read_text(),
+    )
+    zone.write_text(text + f"{name}. 1 IN TXT {json.dumps(value)}\n")
+
+
 def head_build():
     """The binary under test is the head's own build, not an installed client."""
     reported = answer(aweb("version", "--json"), "aweb version")
@@ -136,9 +188,99 @@ def workspace_connect_and_status():
     return dict(seat=member, connect=connected, status=status, stored=stored)
 
 
+def id_create_in_a_prepared_namespace():
+    """An operator prepares a namespace controller in a fresh home, publishes
+    the record it prints, and creates an addressed identity: the registry then
+    holds the namespace under that controller and the address for that key."""
+    domain = f"create-{secrets.token_hex(6)}.test"
+    home = str(WORK / "aweb" / "creator")
+    flags = ["--json", "--identity-home", home]
+    prepared = answer(
+        aweb(
+            *flags,
+            "id",
+            "namespace",
+            "prepare-controller",
+            "--domain",
+            domain,
+            "--registry",
+            REGISTRY,
+        ),
+        "aweb id namespace prepare-controller",
+    )
+    if prepared["status"] != "prepared" or prepared["registry_url"] != REGISTRY:
+        raise AssertionError(f"prepare-controller answered {prepared}")
+    publish_txt(prepared["dns_name"], prepared["dns_value"])
+    # CoreDNS reloads the zone within a second; until then create refuses,
+    # writing nothing, and the same command is simply run again.
+    deadline = time.monotonic() + 30
+    while True:
+        result = aweb(*flags, "id", "create", "--name", "alice", "--domain", domain)
+        if result.returncode == 0 or time.monotonic() > deadline:
+            break
+        time.sleep(0.5)
+    created = answer(result, "aweb id create")
+    if (
+        created["status"] != "created"
+        or created["address"] != f"{domain}/alice"
+        or created["controller_did"] != prepared["controller_did"]
+        or created["registry_url"] != REGISTRY
+    ):
+        raise AssertionError(f"id create answered {created}")
+    namespace = registry_get(f"/v1/namespaces/{domain}")
+    if namespace is None or namespace["controller_did"] != prepared["controller_did"]:
+        raise AssertionError(f"the registry holds the namespace as {namespace}")
+    address = registry_get(f"/v1/namespaces/{domain}/addresses/alice")
+    if address is None or (address["did_aw"], address["current_did_key"]) != (
+        created["did_aw"],
+        created["did_key"],
+    ):
+        raise AssertionError(f"the registry holds the address as {address}")
+    return dict(
+        prepared=prepared, created=created, namespace=namespace, address=address
+    )
+
+
+def id_create_refused_before_the_record():
+    """Before the namespace's record names the controller, create refuses with
+    the record to publish, and nothing changes: no file in the home and no
+    namespace at the registry."""
+    domain = f"unpublished-{secrets.token_hex(6)}.test"
+    home = str(WORK / "aweb" / "unpublished")
+    flags = ["--json", "--identity-home", home]
+    prepared = answer(
+        aweb(
+            *flags,
+            "id",
+            "namespace",
+            "prepare-controller",
+            "--domain",
+            domain,
+            "--registry",
+            REGISTRY,
+        ),
+        "aweb id namespace prepare-controller",
+    )
+    before = home_files(home)
+    refused = refusal(
+        aweb(*flags, "id", "create", "--name", "alice", "--domain", domain),
+        "aweb id create",
+    )
+    if prepared["dns_value"] not in refused["message"]:
+        raise AssertionError(f"the refusal does not give the record: {refused}")
+    if home_files(home) != before:
+        raise AssertionError("a refused create changed the home")
+    namespace = registry_get(f"/v1/namespaces/{domain}")
+    if namespace is not None:
+        raise AssertionError(f"a refused create registered the namespace: {namespace}")
+    return dict(prepared=prepared, refused=refused)
+
+
 CASES = {
     "aweb/version/head-build": head_build,
     "aweb/workspace/connect-and-status": workspace_connect_and_status,
+    "aweb/id-create/in-a-prepared-namespace": id_create_in_a_prepared_namespace,
+    "aweb/id-create/refused-before-the-record": id_create_refused_before_the_record,
 }
 
 
