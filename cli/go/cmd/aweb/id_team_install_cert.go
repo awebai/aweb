@@ -34,9 +34,11 @@ import (
 //     taken.
 //   - The encryption key is not set up or published here: that belongs to the
 //     home's key owner.
-//   - fetch-cert installs through install-cert's checks, with no --force: a
-//     different certificate already installed is certificate_conflict.
-//   - Only replacement-refusing installs are carried.
+//   - fetch-cert installs through install-cert's checks. A different
+//     certificate already installed for the team is certificate_conflict
+//     unless --force is given, as aw's fetch-cert refuses to overwrite by
+//     default (docs/awid-sot.md:1240-1243); the replacement passes the same
+//     checks and is written under the same lock.
 //
 // A new membership records no service; workspace connect fills it in. A
 // rerun of the same certificate keeps the membership as it is.
@@ -114,6 +116,7 @@ func newTeamInstallCertCmd() *cobra.Command {
 
 func newTeamFetchCertCmd() *cobra.Command {
 	var namespace, team, certificateID string
+	var force bool
 	cmd := &cobra.Command{
 		Use:   "fetch-cert",
 		Short: "Fetch and install this home's team certificate from its pinned registry",
@@ -123,7 +126,7 @@ func newTeamFetchCertCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			out, err := executeTeamFetchCert(cmd.Context(), home, namespace, team, certificateID, &awid.NetTXTResolver{})
+			out, err := executeTeamFetchCert(cmd.Context(), home, namespace, team, certificateID, force, &awid.NetTXTResolver{})
 			if err != nil {
 				return err
 			}
@@ -133,6 +136,7 @@ func newTeamFetchCertCmd() *cobra.Command {
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Namespace domain")
 	cmd.Flags().StringVar(&team, "team", "", "Team name")
 	cmd.Flags().StringVar(&certificateID, "cert-id", "", "Certificate ID to fetch")
+	cmd.Flags().BoolVar(&force, "force", false, "Overwrite an existing local certificate for the team")
 	return cmd
 }
 
@@ -142,12 +146,14 @@ func executeTeamInstallCert(ctx context.Context, home standinghome.Home, path st
 	if err != nil {
 		return teamInstallCertOutput{}, refuse("certificate_invalid", "%s is not a team certificate: %v", path, err)
 	}
-	return installTeamCertificate(ctx, home, cert, "install-cert", resolver)
+	return installTeamCertificate(ctx, home, cert, "install-cert", refuseReplacement, resolver)
 }
 
 // executeTeamFetchCert fetches certificate certificateID of domain/team from
-// the home's pinned registry, signed with the home's key, and installs it.
-func executeTeamFetchCert(ctx context.Context, home standinghome.Home, domain, team, certificateID string, resolver awid.TXTResolver) (teamFetchCertOutput, error) {
+// the home's pinned registry, signed with the home's key, and installs it;
+// with force, in place of a different certificate the home holds for the
+// team.
+func executeTeamFetchCert(ctx context.Context, home standinghome.Home, domain, team, certificateID string, force bool, resolver awid.TXTResolver) (teamFetchCertOutput, error) {
 	team = strings.ToLower(strings.TrimSpace(team))
 	domain = awconfig.NormalizeDomain(domain)
 	certificateID = strings.TrimSpace(certificateID)
@@ -176,7 +182,11 @@ func executeTeamFetchCert(ctx context.Context, home standinghome.Home, domain, t
 	if strings.TrimSpace(cert.Team) != teamID || strings.TrimSpace(cert.CertificateID) != certificateID {
 		return teamFetchCertOutput{}, fmt.Errorf("the registry returned certificate %s of %s, not %s of %s", cert.CertificateID, cert.Team, certificateID, teamID)
 	}
-	installed, err := installTeamCertificate(ctx, home, cert, "fetch-cert", resolver)
+	replacement := refuseReplacement
+	if force {
+		replacement = allowReplacement
+	}
+	installed, err := installTeamCertificate(ctx, home, cert, "fetch-cert", replacement, resolver)
 	if err != nil {
 		return teamFetchCertOutput{}, err
 	}
@@ -218,7 +228,7 @@ func admissionRegistry(ctx context.Context, home standinghome.Home, teamID strin
 // decision is made read-only first, so a refused home is left exactly as it
 // was, then again under the home's lock, with the member and the pin, so no
 // other writer can slip in between the decision and the write.
-func installTeamCertificate(ctx context.Context, home standinghome.Home, cert *awid.TeamCertificate, command string, resolver awid.TXTResolver) (teamInstallCertOutput, error) {
+func installTeamCertificate(ctx context.Context, home standinghome.Home, cert *awid.TeamCertificate, command string, replacement certificateReplacement, resolver awid.TXTResolver) (teamInstallCertOutput, error) {
 	member, err := checkCertificateMember(home, cert)
 	if err != nil {
 		return teamInstallCertOutput{}, err
@@ -227,7 +237,7 @@ func installTeamCertificate(ctx context.Context, home standinghome.Home, cert *a
 	if err != nil {
 		return teamInstallCertOutput{}, err
 	}
-	if _, err := homeInstallStatus(home.Root, cert); err != nil {
+	if _, err := homeInstallStatus(home.Root, cert, replacement); err != nil {
 		return teamInstallCertOutput{}, err
 	}
 	if err := registry.CheckCurrentTeamCertificate(ctx, awid.CurrentTeamCertificateCheck{RegistryURL: pin, Certificate: cert}); err != nil {
@@ -237,7 +247,7 @@ func installTeamCertificate(ctx context.Context, home standinghome.Home, cert *a
 		}
 		return teamInstallCertOutput{}, err
 	}
-	status, err := commitTeamCertificate(home, cert, command, member, pin)
+	status, err := commitTeamCertificate(home, cert, command, replacement, member, pin)
 	if err != nil {
 		return teamInstallCertOutput{}, err
 	}
@@ -281,7 +291,7 @@ var saveAdmittedTeamState = awconfig.SaveTeamStateToIdentityHome
 // home's lock. Under the lock the member, the pin and the install decision
 // are read again and must be those that were checked, before the update
 // begins.
-func commitTeamCertificate(home standinghome.Home, cert *awid.TeamCertificate, command string, member certificateMember, pin string) (certificateInstallStatus, error) {
+func commitTeamCertificate(home standinghome.Home, cert *awid.TeamCertificate, command string, replacement certificateReplacement, member certificateMember, pin string) (certificateInstallStatus, error) {
 	encoded, err := awid.EncodeTeamCertificateFile(cert)
 	if err != nil {
 		return "", err
@@ -310,7 +320,7 @@ func commitTeamCertificate(home standinghome.Home, cert *awid.TeamCertificate, c
 		if recheck != pin {
 			return fmt.Errorf("the registry of %s changed while installing; install again", filepath.ToSlash(home.Root))
 		}
-		if status, err = homeInstallStatus(home.Root, cert); err != nil {
+		if status, err = homeInstallStatus(home.Root, cert, replacement); err != nil {
 			return err
 		}
 		return recordTeamCertificate(home.Root, cert, pin, status, begin)
@@ -330,11 +340,22 @@ func credentialUpdateError(err error) error {
 	return err
 }
 
-// homeInstallStatus is aw's, refusing replacement: installed when home holds
-// no certificate for cert's team, already_installed when it holds exactly
-// cert, and certificate_conflict when it holds another certificate for the
-// team, or, for a local identity, any trace of another team.
-func homeInstallStatus(home string, cert *awid.TeamCertificate) (certificateInstallStatus, error) {
+// certificateReplacement says whether an install may overwrite a different
+// certificate the home holds for the team.
+type certificateReplacement uint8
+
+const (
+	refuseReplacement certificateReplacement = iota
+	// allowReplacement is aw's fetch-cert --force.
+	allowReplacement
+)
+
+// homeInstallStatus is aw's: installed when home holds no certificate for
+// cert's team, already_installed when it holds exactly cert, and
+// certificate_conflict when it holds another certificate for the team,
+// unless replacement allows overwriting it, as aw's fetch-cert --force
+// does, or, for a local identity, any trace of another team.
+func homeInstallStatus(home string, cert *awid.TeamCertificate, replacement certificateReplacement) (certificateInstallStatus, error) {
 	if cert.IdentityScope == awid.IdentityModeLocal {
 		if err := localHomeOfOtherTeam(home, cert.Team); err != nil {
 			return "", err
@@ -344,6 +365,8 @@ func homeInstallStatus(home string, cert *awid.TeamCertificate) (certificateInst
 	switch {
 	case os.IsNotExist(err):
 		return certificateInstalled, nil
+	case err != nil && replacement == allowReplacement:
+		return certificateInstalled, nil
 	case err != nil:
 		return "", refuse("certificate_conflict", "%s holds a certificate for %s that cannot be read: %v", home, cert.Team, err)
 	}
@@ -352,7 +375,10 @@ func homeInstallStatus(home string, cert *awid.TeamCertificate) (certificateInst
 		return "", err
 	}
 	if !same {
-		return "", refuse("certificate_conflict", "%s already holds certificate %s for %s", home, existing.CertificateID, cert.Team)
+		if replacement == allowReplacement {
+			return certificateInstalled, nil
+		}
+		return "", refuse("certificate_conflict", "%s already holds certificate %s for %s; use --force to overwrite it", home, existing.CertificateID, cert.Team)
 	}
 	return certificateAlreadyInstalled, nil
 }

@@ -100,7 +100,7 @@ func TestIDTeamFetchCertAdmitsAFreshSeat(t *testing.T) {
 	certID := world.addSeat(t, ctx, "seat", key)
 	home := pinnedSeat(t, world.stack.RegistryURL, key)
 
-	out, err := executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, certID, world.stack.TXTResolver())
+	out, err := executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, certID, false, world.stack.TXTResolver())
 	if err != nil {
 		t.Fatalf("fetch-cert: %v", err)
 	}
@@ -144,7 +144,7 @@ func TestIDTeamFetchCertAgainKeepsTheBinding(t *testing.T) {
 	key := newKey(t)
 	certID := world.addSeat(t, ctx, "seat", key)
 	home := pinnedSeat(t, world.stack.RegistryURL, key)
-	if _, err := executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, certID, world.stack.TXTResolver()); err != nil {
+	if _, err := executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, certID, false, world.stack.TXTResolver()); err != nil {
 		t.Fatalf("fetch-cert: %v", err)
 	}
 	if _, err := executeWorkspaceConnect(ctx, resolvedHome(t, home), world.stack.ServerURL, world.teamID, world.stack.TXTResolver()); err != nil {
@@ -152,7 +152,7 @@ func TestIDTeamFetchCertAgainKeepsTheBinding(t *testing.T) {
 	}
 	before := homeFiles(t, home)
 
-	out, err := executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, certID, world.stack.TXTResolver())
+	out, err := executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, certID, false, world.stack.TXTResolver())
 	if err != nil || out.Status != "already_installed" {
 		t.Fatalf("fetch-cert again: %+v, %v", out, err)
 	}
@@ -377,4 +377,58 @@ func TestIDTeamInstallCertThroughTheBinary(t *testing.T) {
 		t.Fatalf("install-cert of another member's certificate: exit %d\nstdout: %s\nstderr: %s", mismatch.exit, mismatch.stdout, mismatch.stderr)
 	}
 	wantUnchanged(t, home, before)
+}
+
+// A seat whose certificate was renewed fetches the new one with --force, as
+// with aw (awid-sot.md:1240-1243): without it the different certificate is
+// certificate_conflict and nothing changes; with it the replacement passes
+// the same checks and is written under the same lock, keeping the seat's
+// service. --force does not take a certificate the checks refuse.
+func TestIDTeamFetchCertForceReplacesARenewedCertificate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newServiceTeam(t, ctx)
+	key := newKey(t)
+	first := world.addSeat(t, ctx, "seat", key)
+	home := pinnedSeat(t, world.stack.RegistryURL, key)
+	if _, err := executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, first, false, world.stack.TXTResolver()); err != nil {
+		t.Fatalf("fetch-cert: %v", err)
+	}
+	if _, err := executeWorkspaceConnect(ctx, resolvedHome(t, home), world.stack.ServerURL, world.teamID, world.stack.TXTResolver()); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	// The controller renews the seat: the first certificate is revoked and
+	// another issued for the same key and alias.
+	if err := world.registry.RevokeCertificate(ctx, world.stack.RegistryURL, world.domain, world.team, first, world.teamKey); err != nil {
+		t.Fatal(err)
+	}
+	renewed := world.addSeat(t, ctx, "seat", key)
+
+	before := homeFiles(t, home)
+	_, err := executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, renewed, false, world.stack.TXTResolver())
+	if refusalCode(err) != "certificate_conflict" {
+		t.Fatalf("fetch of the renewed certificate without --force: %v, want certificate_conflict", err)
+	}
+	wantUnchanged(t, home, before)
+
+	if _, err := executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, first, true, world.stack.TXTResolver()); err == nil {
+		t.Fatal("--force accepted a revoked certificate")
+	}
+	wantUnchanged(t, home, before)
+
+	out, err := executeTeamFetchCert(ctx, resolvedHome(t, home), world.domain, world.team, renewed, true, world.stack.TXTResolver())
+	if err != nil || out.Status != "installed" || out.CertificateID != renewed {
+		t.Fatalf("fetch --force of the renewed certificate: %+v, %v", out, err)
+	}
+	installed, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(home, world.teamID)
+	if err != nil || installed.CertificateID != renewed {
+		t.Fatalf("installed certificate %+v, %v, want %s", installed, err, renewed)
+	}
+	if _, err := standinghome.LoadSignedService(resolvedHome(t, home), world.teamID); err != nil {
+		t.Fatalf("the binding after the replacement: %v", err)
+	}
+	status, err := executeWorkspaceStatus(ctx, resolvedHome(t, home), 50)
+	if err != nil || status.Workspace.Alias != "seat" {
+		t.Fatalf("status under the renewed certificate: %+v, %v", status, err)
+	}
 }
