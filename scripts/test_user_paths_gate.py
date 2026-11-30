@@ -86,6 +86,8 @@ class UserPathsAdmission(unittest.TestCase):
         connect = dict(case="aweb/workspace/connect-and-status", status="PASSED")
         create = dict(case="aweb/id-create/in-a-prepared-namespace", status="PASSED")
         refused = dict(case="aweb/id-create/refused-before-the-record", status="PASSED")
+        local = dict(case="aweb/id-create/local", status="PASSED")
+        no_address = dict(case="aweb/id-create/no-address", status="PASSED")
         self.assertEqual(
             model.REQUIRED_CASES,
             [
@@ -93,9 +95,11 @@ class UserPathsAdmission(unittest.TestCase):
                 "aweb/workspace/connect-and-status",
                 "aweb/id-create/in-a-prepared-namespace",
                 "aweb/id-create/refused-before-the-record",
+                "aweb/id-create/local",
+                "aweb/id-create/no-address",
             ],
         )
-        complete = [build, connect, create, refused]
+        complete = [build, connect, create, refused, local, no_address]
         passed = model.qualification(complete, 100, [], stack_started=True)
         self.assertEqual(passed["status"], "PASSED")
         # The head-build check is the lane's own; only the user paths are coverage.
@@ -105,11 +109,13 @@ class UserPathsAdmission(unittest.TestCase):
                 "aweb/workspace/connect-and-status",
                 "aweb/id-create/in-a-prepared-namespace",
                 "aweb/id-create/refused-before-the-record",
+                "aweb/id-create/local",
+                "aweb/id-create/no-address",
             ],
         )
         self.assertTrue(
             passed["coverage_summary"].startswith(
-                "covers 3 one-organisation user paths"
+                "covers 5 one-organisation user paths"
             )
         )
         self.assertEqual(passed["pending_through_aweb"], model.PENDING_THROUGH_AWEB)

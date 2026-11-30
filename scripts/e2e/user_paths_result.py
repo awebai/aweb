@@ -14,9 +14,10 @@ REQUIRED_CASES = [
     "aweb/workspace/connect-and-status",
     "aweb/id-create/in-a-prepared-namespace",
     "aweb/id-create/refused-before-the-record",
+    "aweb/id-create/local",
+    "aweb/id-create/no-address",
 ]
 PENDING_THROUGH_AWEB = [
-    "identity creation: aweb id create --local and --no-address (team-member identities)",
     "team creation and membership: aweb id team create, add-member, fetch-cert, install-cert",
     "workspace: aweb who, id team list and members",
     "encryption keys: aweb id encryption-key setup, rotate, show",

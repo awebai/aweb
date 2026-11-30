@@ -279,11 +279,66 @@ def id_create_refused_before_the_record():
     return dict(prepared=prepared, refused=refused)
 
 
+def id_create_local():
+    """A seat's key-only identity: aweb id create --local writes aw's
+    identity.yaml and signing.key under the standing marker, registers
+    nothing, and a rerun returns the same identity."""
+    home = str(WORK / "aweb" / "local-seat")
+    flags = ["--json", "--identity-home", home]
+    created = answer(aweb(*flags, "id", "create", "--local"), "aweb id create --local")
+    if created["status"] != "created" or not created["did_key"].startswith("did:key:"):
+        raise AssertionError(f"id create --local answered {created}")
+    files = home_files(home)
+    for name in ("standing-home.json", "identity.yaml", "signing.key"):
+        if name not in files:
+            raise AssertionError(f"the home lacks {name}: {sorted(files)}")
+    if created["did_key"].encode() not in files["identity.yaml"]:
+        raise AssertionError("identity.yaml does not name the created key")
+    again = answer(
+        aweb(*flags, "id", "create", "--local"), "aweb id create --local again"
+    )
+    if again["status"] != "already_exists" or again["did_key"] != created["did_key"]:
+        raise AssertionError(f"the rerun answered {again}")
+    return dict(created=created, again=again)
+
+
+def id_create_no_address():
+    """A machine's registered identity: aweb id create --no-address registers
+    its own did:aw at the named registry, which then resolves it to the created
+    key; a second create in the same home refuses with identity_exists, exit 1,
+    and changes nothing."""
+    home = str(WORK / "aweb" / "machine")
+    flags = ["--json", "--identity-home", home]
+    created = answer(
+        aweb(*flags, "id", "create", "--no-address", "--registry", REGISTRY),
+        "aweb id create --no-address",
+    )
+    if created["status"] != "created" or created["registry_url"] != REGISTRY:
+        raise AssertionError(f"id create --no-address answered {created}")
+    key = registry_get(f"/v1/did/{created['did_aw']}/key")
+    if key is None or key.get("current_did_key") != created["did_key"]:
+        raise AssertionError(f"the registry resolves {created['did_aw']} as {key}")
+    before = home_files(home)
+    result = aweb(*flags, "id", "create", "--no-address", "--registry", REGISTRY)
+    if (
+        result.returncode != 1
+        or json.loads(result.stdout)["error"]["code"] != "identity_exists"
+    ):
+        raise AssertionError(
+            f"a second create exited {result.returncode}: {result.stdout}"
+        )
+    if home_files(home) != before:
+        raise AssertionError("a refused create changed the home")
+    return dict(created=created, key=key)
+
+
 CASES = {
     "aweb/version/head-build": head_build,
     "aweb/workspace/connect-and-status": workspace_connect_and_status,
     "aweb/id-create/in-a-prepared-namespace": id_create_in_a_prepared_namespace,
     "aweb/id-create/refused-before-the-record": id_create_refused_before_the_record,
+    "aweb/id-create/local": id_create_local,
+    "aweb/id-create/no-address": id_create_no_address,
 }
 
 
