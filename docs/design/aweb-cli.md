@@ -543,8 +543,9 @@ and protocol coordination (d9d5d856).
     before they are stored and when they are loaded. A claim those facts
     don't back is refused with `wake_binding_unverified`. Until a standing
     layout entry records a verified membership, that includes every claimed
-    `team_id`. A stored binding whose claim stops holding is not streamed,
-    and status reports it with `wake_binding_unverified`;
+    `team_id`. A stored binding whose claim stops holding is not streamed.
+    Status reports it as readiness `registration_mismatch`, with
+    `ready: false` and a `wake_binding_unverified: …` detail;
   - one identity is never delivered by both brokers on a host. The standing
     broker refuses an `aw` home. The frozen `aw` broker has no `aw`
     credentials for a standing home, so it can't open its stream. The provider
