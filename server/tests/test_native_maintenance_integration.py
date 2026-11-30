@@ -9,9 +9,9 @@ import pytest
 from aweb.events import team_events_channel_name
 from aweb.outbox_recovery import stop_outbox_recovery
 from test_coordination_state_http import request_as
-from test_dashboard_privacy import TEAM, privacy_app
+from test_dashboard_privacy import TEAM, legacy_privacy_app
 
-__all__ = ["privacy_app"]
+__all__ = ["legacy_privacy_app"]
 
 
 async def _read_event(stream):
@@ -24,9 +24,11 @@ async def _read_event(stream):
 
 @pytest.mark.asyncio
 async def test_serving_timer_reconciles_presence_without_viewers(
-    privacy_app, monkeypatch
+    legacy_privacy_app, monkeypatch
 ):
-    env = privacy_app
+    # Raw member rows: alice first comes online at the heartbeat below, which
+    # is her first acceptance and carries her chain.
+    env = legacy_privacy_app
     monkeypatch.setattr("aweb.outbox_recovery.OUTBOX_RECOVERY_INTERVAL_SECONDS", 0.05)
     snapshot = "presence-transitions:" + hashlib.sha256(TEAM.encode()).hexdigest()
     await env.redis.delete(snapshot)
@@ -37,7 +39,11 @@ async def test_serving_timer_reconciles_presence_without_viewers(
             assert subscribed is not None and subscribed["type"] == "subscribe"
             # The mounted app starts recovery on this first ordinary request.
             response = await request_as(
-                env, alias="alice", method="POST", path="/v1/agents/heartbeat"
+                env,
+                alias="alice",
+                method="POST",
+                path="/v1/agents/heartbeat",
+                creator_chain=True,
             )
             assert response.status_code == 200, response.text
             online = await _read_event(stream)
