@@ -84,48 +84,49 @@ class UserPathsAdmission(unittest.TestCase):
         model = result_model
         build = dict(case="aweb/version/head-build", status="PASSED")
         connect = dict(case="aweb/workspace/connect-and-status", status="PASSED")
-        mint = dict(case="aweb/id-grant/mint", status="PASSED")
-        revoke = dict(case="aweb/id-grant/list-show-revoke", status="PASSED")
-        self.assertEqual(
-            model.REQUIRED_CASES,
-            [
-                "aweb/version/head-build",
-                "aweb/workspace/connect-and-status",
-                "aweb/id-grant/mint",
-                "aweb/id-grant/list-show-revoke",
-            ],
-        )
+        paths = [
+            "aweb/workspace/connect-and-status",
+            "aweb/encryption-key/setup",
+            "aweb/encryption-key/rotate",
+            "aweb/encryption-key/show",
+            "aweb/id-grant/mint",
+            "aweb/id-grant/list-show-revoke",
+        ]
+        self.assertEqual(model.REQUIRED_CASES, ["aweb/version/head-build", *paths])
+        keys = [dict(case=path, status="PASSED") for path in paths[1:]]
         passed = model.qualification(
-            [build, connect, mint, revoke], 100, [], stack_started=True
+            [build, connect, *keys], 100, [], stack_started=True
         )
         self.assertEqual(passed["status"], "PASSED")
         # The head-build check is the lane's own; only the user paths are coverage.
-        self.assertEqual(
-            sorted(passed["covered_user_paths"]),
-            [
-                "aweb/id-grant/list-show-revoke",
-                "aweb/id-grant/mint",
-                "aweb/workspace/connect-and-status",
-            ],
-        )
+        self.assertEqual(passed["covered_user_paths"], paths)
         self.assertTrue(
             passed["coverage_summary"].startswith(
-                "covers 3 one-organisation user paths"
+                f"covers {len(paths)} one-organisation user paths"
             )
         )
         self.assertEqual(passed["pending_through_aweb"], model.PENDING_THROUGH_AWEB)
         for failing in (
-            model.qualification([build, connect], 100, [], stack_started=False),
-            model.qualification([build], 100, [], stack_started=True),
+            model.qualification([build, connect, *keys], 100, [], stack_started=False),
             model.qualification([build, connect], 100, [], stack_started=True),
-            model.qualification([build, connect, mint], 100, [], stack_started=True),
             model.qualification(
-                [build, dict(connect, status="FAILED")], 100, [], stack_started=True
+                [build, connect, *keys[:-1]], 100, [], stack_started=True
             ),
-            model.qualification([build, connect, connect], 100, [], stack_started=True),
-            model.qualification([build, connect], 600, [], stack_started=True),
             model.qualification(
-                [build, connect], 100, ["owned resource remains"], stack_started=True
+                [build, dict(connect, status="FAILED"), *keys],
+                100,
+                [],
+                stack_started=True,
+            ),
+            model.qualification(
+                [build, connect, connect, *keys], 100, [], stack_started=True
+            ),
+            model.qualification([build, connect, *keys], 600, [], stack_started=True),
+            model.qualification(
+                [build, connect, *keys],
+                100,
+                ["owned resource remains"],
+                stack_started=True,
             ),
         ):
             self.assertEqual(failing["status"], "FAILED")

@@ -12,6 +12,9 @@ HARNESS_CASES = ["aweb/version/head-build"]
 REQUIRED_CASES = [
     *HARNESS_CASES,
     "aweb/workspace/connect-and-status",
+    "aweb/encryption-key/setup",
+    "aweb/encryption-key/rotate",
+    "aweb/encryption-key/show",
     "aweb/id-grant/mint",
     "aweb/id-grant/list-show-revoke",
 ]
@@ -20,7 +23,6 @@ PENDING_THROUGH_AWEB = [
     "namespace controller: aweb id namespace prepare-controller",
     "team creation and membership: aweb id team create, add-member, fetch-cert, install-cert",
     "workspace: aweb who, id team list and members",
-    "encryption keys: aweb id encryption-key setup, rotate, show",
     "mail: aweb mail send, reply, show, inbox; plain and encrypted; same team, global, cross-server",
     "chat: aweb chat send, send-and-wait, send-and-leave, history; plain and encrypted; waiting chat",
     "delivery policy: same-team, contacts-only and nonresident controls",
