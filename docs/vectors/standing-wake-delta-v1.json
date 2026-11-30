@@ -8,7 +8,7 @@
   "proposal": "aweb-expert-wake-fixes, adyx25-step0-wake-contract.md revision 4 (8b4961e2)",
   "base": {
     "file": "docs/vectors/standing-integration-contract-v1.json",
-    "sha256": "0744d2c1f3b80bd1c6e54a2015b02f9c76cebdb70d4eca39b5572c309de4d021",
+    "sha256": "2bd9e77f4551c56df66fd0161e65e3dbc6f0b287f967201c4f5b6634559d20df",
     "codes": "docs/vectors/standing-integration-codes-v1.json",
     "codes_sha256": "b58e2796d16a089b0bda483ea8c70c56e6e75aa4ad889363abede8dc370574aa"
   },
@@ -86,12 +86,16 @@
       ]
     },
     "receive_bindings": {
-      "rule": "home, team and issuer are confirmed from the selected standing home's verified binding and certificate before the binding is stored and again when it is loaded; team_id, delivery_owner and controls in the document are claims checked against those facts; one delivery owner per receive binding, as in aw. A claim the facts do not back refuses with wake_binding_unverified, exit 2, nothing stored and no request. Until a standing layout entry records a verified membership binding, every claimed team_id refuses this way; the released provider claims none (oats-aweb 1c5c972382 lib/wake-receive.mjs:206). A controls claim is backed by the released structural rules (cli/go/internal/wake/store.go:240-246, 309-333): when runtime_delivery is native-channel or native-pi, every receive binding has controls false, a disjoint broker-owned one included; in external-session mode at most one receive identity has controls true; the legacy external-session primary gets controls true",
-      "presence": "not admitted in this delta: the released provider declares no presence_identities (oats-aweb 1c5c972382), and v1's wake_register input has none. A document carrying presence_identities is refused, exit 2, before anything is stored or any request is made, and status and the guarded receipt never carry it. Admitting presence later is its own input delta, with a heartbeat for the exact verified standing home, service, issuer and its own team only, the released no-overlap and no-duplicate rules, a recheck on load, and two-side review",
+      "rule": "home, team and issuer are confirmed from the selected standing home's verified binding and certificate before the binding is stored and again when it is loaded; team_id, delivery_owner and controls in the document are claims checked against those facts; one delivery owner per receive binding, as in aw. A claim the facts do not back refuses with wake_binding_unverified, exit 2, nothing stored and no request. Until a standing layout entry records a verified membership binding, every claimed team_id refuses this way; the released provider claims none (oats-aweb 1c5c972382 lib/wake-receive.mjs:206). A controls claim is backed by the released structural rules (cli/go/internal/wake/store.go:240-246, 309-333): when runtime_delivery is native-channel or native-pi, every receive binding has controls false, a disjoint broker-owned one included; in external-session mode at most one receive identity has controls true; the legacy external-session primary gets controls true. A stored binding whose claim no longer holds when it is loaded is not streamed, and status reports it with wake_binding_unverified",
+      "two_brokers": "on a host where the frozen aw broker and the standing broker both run, one identity is never delivered by both: each broker delivers only identities whose home is its own client's. The standing broker refuses an aw home (identity_home_not_standing); the frozen broker holds no aw credentials for a standing home, so it cannot open that home's stream even if a registration names it; the provider registers a standing home only with the standing broker. The two stores are disjoint (rules.store)",
+      "presence": "not admitted in this delta: the released provider declares no presence_identities (oats-aweb 1c5c972382), and v1's wake_register input has none. A document carrying presence_identities is refused, exit 2, error.code wake_registration_unsupported, before anything is stored or any request is made, and status and the guarded receipt never carry it. Admitting presence later is its own input delta, with a heartbeat for the exact verified standing home, service, issuer and its own team only, the released no-overlap and no-duplicate rules, a recheck on load, and two-side review",
       "service": "never from an inherited AWID_REGISTRY_URL or AWEB_URL, or from a locator in a response",
       "controls": [
         "a team, issuer or controls claim the home's facts do not back is stored",
-        "a document carrying presence_identities is stored, or produces a heartbeat",
+        "a document carrying presence_identities is stored, or produces a heartbeat, or refuses with any code other than wake_registration_unsupported",
+        "with a real frozen aw broker and the standing broker both live on one host, each with a valid seat of its own, a message to either seat is not delivered exactly once through its own broker",
+        "with the crossed registrations added, anything is delivered through the crossed broker",
+        "a stored binding whose claim stopped holding is streamed, or reported without wake_binding_unverified",
         "a verified external-session primary with no team claim is refused (it must be accepted)",
         "the same binding with an unverified team_id claim is stored (it must refuse with wake_binding_unverified)",
         "a native runtime with controls true on a disjoint receive binding is stored",
@@ -100,7 +104,7 @@
       ]
     },
     "exit_only_refusals": "an exit-only command refuses with exit 2 and one error envelope on stdout",
-    "register_codes": "both registration forms, v1's wake_register document form and wake_register_flags, refuse with identity_home_not_standing, wake_binding_unverified, wake_store_not_standing, or wake_store_init_unsupported on a fresh store; no other command initializes a store, so no other command produces wake_store_init_unsupported"
+    "register_codes": "both registration forms, v1's wake_register document form and wake_register_flags, refuse with identity_home_not_standing, wake_binding_unverified, wake_registration_unsupported, wake_store_not_standing, or wake_store_init_unsupported on a fresh store; no other command initializes a store, so no other command produces wake_store_init_unsupported"
   },
   "commands": [
     {
@@ -241,7 +245,8 @@
         "identity_home_not_standing",
         "wake_store_not_standing",
         "wake_store_init_unsupported",
-        "wake_binding_unverified"
+        "wake_binding_unverified",
+        "wake_registration_unsupported"
       ],
       "relations": [
         "DELIVERY is session, native-channel or native-pi",
@@ -608,7 +613,8 @@
     "proposed": {
       "wake_store_not_standing": "the selected wake store is not a standing store, or names the frozen store; refused before it is read, written or its socket touched",
       "wake_store_init_unsupported": "this platform or filesystem has no no-replace rename, so a fresh store cannot be published safely; refused with nothing published",
-      "wake_binding_unverified": "a receive binding's team, issuer or controls claim is not backed by the standing home's verified facts; refused with nothing stored and no request"
+      "wake_binding_unverified": "a receive binding's team, issuer or controls claim is not backed by the standing home's verified facts; refused with nothing stored and no request",
+      "wake_registration_unsupported": "the registration document carries a member this edition does not admit (presence_identities); refused with nothing stored and no request"
     },
     "guarded_deregister": [
       "E_WAKE_RECEIVER_MISMATCH",
@@ -621,7 +627,7 @@
       "members": [
         "unknown"
       ],
-      "rule": "the refusals of the ordinary event stream (GET /v1/events/stream) under team-auth v2 with standing; enumerated from the qualified server consumer (aweb-aeal.5.4) before the edition is advertised; unknown is a fixed member"
+      "rule": "the refusals of the ordinary event stream (GET /v1/events/stream) under team-auth v2 with standing; enumerated from the qualified server consumer (aweb-aeal.5.4) before the edition is advertised; the enumerated list is a contract change that both sides approve before the edition is advertised; unknown is a fixed member"
     }
   },
   "delivered_event": {
