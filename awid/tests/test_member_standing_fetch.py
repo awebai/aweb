@@ -13,6 +13,7 @@ from rotation_race_harness import _blocked_backend
 from test_attestation_record_routes import BASE, register_certificate
 from test_controller_request_v2_http import certificate_body
 from test_namespaces import _register_certificate, _revoke_certificate
+from test_standing_feed_migration import leave_pre_feed_certificate_handle_unset
 from test_standing_feed_ranges import _ISSUER, _OBSERVATION
 from test_standing_feed_ranges import feed_signing_config as feed_signing_config
 from test_standing_feed_transactions import (
@@ -265,7 +266,7 @@ async def test_precommit_statement_keeps_its_visible_cut(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("unavailable", ["signer", "handle", "head", "deadline"])
+@pytest.mark.parametrize("unavailable", ["signer", "handle", "deadline"])
 async def test_unavailable_standing_keeps_successful_certificate_fetch(
     feed_signing_config, controller_app, unavailable
 ):
@@ -275,13 +276,7 @@ async def test_unavailable_standing_keeps_successful_certificate_fetch(
     if unavailable == "signer":
         env.app.state.standing_signer = None
     elif unavailable == "handle":
-        await env.db.execute(
-            "UPDATE {{tables.team_certificates}} SET standing_handle = NULL "
-            "WHERE certificate_id = $1",
-            cert["certificate_id"],
-        )
-    elif unavailable == "head":
-        await env.db.execute("DELETE FROM {{tables.standing_feed_head}}")
+        await leave_pre_feed_certificate_handle_unset(env.db, cert["certificate_id"])
     else:
         deadline = _OBSERVATION.replace(microsecond=0) + timedelta(minutes=30)
         readings = iter([_OBSERVATION, deadline])

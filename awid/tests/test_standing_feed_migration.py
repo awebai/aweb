@@ -10,13 +10,19 @@ from pgdbm.migrations import AsyncMigrationManager
 from awid_service.main import create_app
 from awid_service.standing_feed import StandingFeedUnavailableError, read_signed_range
 from awid_service.testing_templates import AWID_MIGRATION_DIRECTORY
-from conftest import CONTROLLER_ORIGIN, _awid_db_infra, controller_keypair
-from test_attestation_record_routes import register_certificate
+from conftest import (
+    CONTROLLER_ORIGIN,
+    _awid_db_infra,
+    controller_keypair,
+    send_controller_request,
+)
+from test_attestation_record_routes import BASE, register_certificate
 from test_namespaces import (
     _register_certificate,
     _register_namespace,
     _revoke_certificate,
 )
+from test_standing_feed_ranges import feed_signing_config as feed_signing_config
 from test_standing_feed_transactions import _entries, _revoke, _standing_handle
 from test_team_recreation_revocations import (
     _certificate_status,
@@ -38,6 +44,17 @@ async def _certificate_row(db, certificate_id):
     )
     assert row is not None
     return dict(row)
+
+
+async def leave_pre_feed_certificate_handle_unset(db, certificate_id):
+    # unreachable-state: current registration creates a handle; pre-feed rows entered migration 020 without one.
+    await db.execute(
+        """
+        UPDATE {{tables.team_certificates}} SET standing_handle = NULL
+        WHERE certificate_id = $1
+        """,
+        certificate_id,
+    )
 
 
 @pytest.mark.asyncio
@@ -93,14 +110,7 @@ async def test_signed_revoke_of_a_pre_migration_certificate_needs_no_append(
 ):
     env = controller_app
     certificate_id = (await register_certificate(env))["certificate_id"]
-    # unreachable-state: reproduce a previously registered row left null by the standing feed migration
-    await env.db.execute(
-        """
-        UPDATE {{tables.team_certificates}} SET standing_handle = NULL
-        WHERE certificate_id = $1
-        """,
-        certificate_id,
-    )
+    await leave_pre_feed_certificate_handle_unset(env.db, certificate_id)
     prior = await _certificate_row(env.db, certificate_id)
     entries = await _entries(env.db)
     head = await env.db.fetch_value(
@@ -126,6 +136,48 @@ async def test_signed_revoke_of_a_pre_migration_certificate_needs_no_append(
         == head
     )
     assert await _entries(env.db) == entries
+
+
+@pytest.mark.asyncio
+async def test_missing_feed_head_keeps_successful_certificate_fetch(
+    feed_signing_config, controller_app
+):
+    env = controller_app
+    member = controller_keypair()
+    team_key, team_did = env.team
+    certificate_id = str(uuid4())
+    await _register_certificate(
+        env.client,
+        team_key,
+        team_did,
+        "local",
+        "base",
+        certificate_id,
+        member_did_key=member[1],
+        lifetime="local",
+    )
+    persisted = await _certificate_row(env.db, certificate_id)
+    assert persisted["standing_handle"] is not None
+
+    async def fetch():
+        return await send_controller_request(
+            env,
+            "GET",
+            f"{BASE}/certificates/{certificate_id}",
+            {"domain": "local", "operation": "read_team", "name": "base"},
+            signer=member,
+        )
+
+    before = await fetch()
+    assert before.status_code == 200, before.text
+    assert before.json()["standing"]["cut"] == "0"
+    # unreachable-state: migration creates the singleton and product routes never remove it.
+    await env.db.execute("DELETE FROM {{tables.standing_feed_head}}")
+
+    response = await fetch()
+    assert response.status_code == 200, response.text
+    assert response.json()["certificate"] == persisted["certificate"]
+    assert "standing" not in response.json()
 
 
 @pytest.mark.asyncio
