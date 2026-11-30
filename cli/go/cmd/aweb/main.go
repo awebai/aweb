@@ -66,6 +66,7 @@ func run() int {
 	root.AddCommand(newWhoCmd())
 	root.AddCommand(newIDCommand())
 	root.AddCommand(newWakeCommand())
+	root.AddCommand(newWorkspaceCommand())
 
 	if err := root.Execute(); err != nil {
 		var typed *refusal

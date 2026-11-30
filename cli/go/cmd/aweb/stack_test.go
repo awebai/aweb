@@ -77,10 +77,11 @@ func privateRedis(t *testing.T, ctx context.Context) string {
 }
 
 // startRealStack runs the fixture for domain, whose _awid record names
-// controller and, when dnsRegistry is set, that explicit registry. It returns
-// the readiness line. It needs PGHOST for the host PostgreSQL, where it
-// creates and drops its own database.
-func startRealStack(t *testing.T, ctx context.Context, domain, controller, dnsRegistry string) realStack {
+// controller and, when dnsRegistry is set, that explicit registry. env adds
+// fixture settings, such as AW_COMMAND_SERVER_HOST and AW_COMMAND_SERVER_MOUNT.
+// It returns the readiness line. It needs PGHOST for the host PostgreSQL,
+// where it creates and drops its own database.
+func startRealStack(t *testing.T, ctx context.Context, domain, controller, dnsRegistry string, env ...string) realStack {
 	t.Helper()
 	if os.Getenv("PGHOST") == "" {
 		t.Fatal("PGHOST must name the host PostgreSQL for the real AWID stack")
@@ -102,6 +103,7 @@ func startRealStack(t *testing.T, ctx context.Context, domain, controller, dnsRe
 		"AW_COMMAND_CONTROLLER="+controller,
 		"AW_COMMAND_DNS_REGISTRY="+dnsRegistry,
 	)
+	command.Env = append(command.Env, env...)
 	command.Stderr = os.Stderr
 	input, err := command.StdinPipe()
 	if err != nil {
