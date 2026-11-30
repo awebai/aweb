@@ -238,8 +238,14 @@ async def _send_mcp_heartbeat(env):
 
 
 async def _send_grant_heartbeat(
-    env, *, path: GrantHeartbeatRoute, ttl_seconds: int = 600
+    env,
+    *,
+    path: GrantHeartbeatRoute,
+    ttl_seconds: int = 600,
+    creator_chain: bool = False,
 ) -> UUID:
+    """creator_chain carries alice's chain on the mint, where the mint is her
+    first acceptance (a raw-row fixture)."""
     session_key, session_did = _session_keypair()
     minted = await _send_member_request(
         env,
@@ -251,6 +257,7 @@ async def _send_grant_heartbeat(
             "scopes": ["presence.write"],
             "ttl_seconds": ttl_seconds,
         },
+        creator_chain=creator_chain,
     )
     assert minted.status_code == 200, minted.text
     grant = minted.json()
@@ -552,13 +559,17 @@ async def test_live_owner_can_still_delete_own_workspace(privacy_app):
 
 @pytest.mark.asyncio
 async def test_unknown_registry_liveness_cannot_authorize_stale_workspace_deletion(
-    privacy_app,
+    legacy_privacy_app,
 ):
     """A real registry connection failure is uncertainty, not proof of inactivity."""
-    env = privacy_app
+    # Alice's root workspace is a raw, never-seen reservation; her grant mint
+    # is her first acceptance and carries her chain.
+    env = legacy_privacy_app
     actor = env.actors["alice"]
     assert await _root_last_seen(env) is None
-    grant_id = await _send_grant_heartbeat(env, path=GrantHeartbeatRoute.AGENT)
+    grant_id = await _send_grant_heartbeat(
+        env, path=GrantHeartbeatRoute.AGENT, creator_chain=True
+    )
     request = LifecycleCascadeRequest(
         operation="delete_local_workspace",
         actor=LifecycleActor(
