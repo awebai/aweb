@@ -320,7 +320,8 @@ async def test_mcp_new_conversation_does_not_bypass_recipient_policy(mail_server
         alias="human",
         team_id="ops:otherco.com",
         signing_key=server.human_key,
-        kind=IdentityKind.AGENT,
+        # The same person's identity: its registered person chain stands.
+        kind=IdentityKind.HUMAN,
     )
     from aweb.member_team_key import MemberStatus
 
@@ -537,7 +538,8 @@ async def test_mcp_address_mail_keeps_the_selected_membership(mail_server):
         team_id="partner:partner.test",
         address="partner.test/human",
         signing_key=server.human_key,
-        kind=IdentityKind.AGENT,
+        # The same person's identity: its registered person chain stands.
+        kind=IdentityKind.HUMAN,
     )
     await server.db.execute(
         "UPDATE {{tables.agents}} SET created_at=NOW()+INTERVAL '1 second' WHERE agent_id=$1",
