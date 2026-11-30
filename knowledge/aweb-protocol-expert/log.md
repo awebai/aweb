@@ -1,5 +1,9 @@
 # Knowledge log
 
+## 2026-11-30
+* **Harvest**: OKF proposal from seat aweb-protocol-expert-aw-tests-1 with one backing note. The fix commit was verified on aweb one-organisation; the review ACK is source-reported and message identifiers are omitted. The proposal's FastAPI ordering explanation is corrected to the route's own order, as read in the handler.
+* **Creation**: lesson [a lane witness gets past request validation](/aweb-protocol-expert/lessons/a-lane-witness-gets-past-validation.md).
+
 ## 2026-11-06
 * **Fix**: review of the db-access proposal on npm gitHead, PubSub release and stream checkouts: hosted specifics in [stream bodies leave the request connection scope](/aweb-protocol-expert/lessons/stream-bodies-leave-the-request-connection-scope.md) and [an npm tarball publish records no gitHead](/aweb-protocol-expert/lessons/npm-tarball-publish-records-no-githead.md) are stated generically or dropped, as the OSS and Cloud boundary requires.
 * **Update**: [SSE cleanup is cancelled on client disconnect](/aweb-protocol-expert/lessons/sse-cleanup-is-cancelled-on-disconnect.md) and [a PubSub release survives any cancellation](/aweb-protocol-expert/decisions/pubsub-release-survives-any-cancellation.md) link each other: the AnyIO shield covers Starlette's disconnect, not native task cancellation.
