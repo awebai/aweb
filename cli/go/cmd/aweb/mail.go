@@ -37,27 +37,11 @@ func newMailShowCmd() *cobra.Command {
 			if messageID == "" {
 				return errors.New("missing required flag: --message-id")
 			}
-			home, err := selectedHome(cmd)
+			ctx := commandContext(cmd)
+			c, err := newReadingClient(ctx, cmd)
 			if err != nil {
 				return err
 			}
-			ctx := cmd.Context()
-			if ctx == nil {
-				ctx = context.Background()
-			}
-			// The home's keys are read before the client, so every local
-			// credential check runs before the team-key reconfirmation.
-			keys, err := loadReadKeys(cmd, home)
-			if err != nil {
-				return err
-			}
-			c, _, err := newTeamClient(ctx, home, selectedTeam(cmd), func(signingDID, stableID string) error {
-				return verifyReadKey(cmd, keys, signingDID, stableID)
-			})
-			if err != nil {
-				return err
-			}
-			configureE2EEForRead(c, home, keys)
 			resp, err := c.Message(ctx, messageID)
 			if err != nil {
 				return fmt.Errorf("show message %s: %w", messageID, err)
@@ -75,6 +59,36 @@ func selectedTeam(cmd *cobra.Command) string {
 		return strings.TrimSpace(flag.Value.String())
 	}
 	return ""
+}
+
+func commandContext(cmd *cobra.Command) context.Context {
+	if ctx := cmd.Context(); ctx != nil {
+		return ctx
+	}
+	return context.Background()
+}
+
+// newReadingClient is the team client for the selected home and team, with
+// the home's own keys set to open what it reads. The keys are read before the
+// client and their assertion is checked among the client's local checks, so
+// every local credential check runs before the team-key reconfirmation.
+func newReadingClient(ctx context.Context, cmd *cobra.Command) (*aweb.Client, error) {
+	home, err := selectedHome(cmd)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := loadReadKeys(cmd, home)
+	if err != nil {
+		return nil, err
+	}
+	c, _, err := newTeamClient(ctx, home, selectedTeam(cmd), func(signingDID, stableID string) error {
+		return verifyReadKey(cmd, keys, signingDID, stableID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	configureE2EEForRead(c, home, keys)
+	return c, nil
 }
 
 // loadReadKeys reads the home's active encryption key, or nil when the home

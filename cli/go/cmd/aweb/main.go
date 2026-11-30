@@ -70,6 +70,7 @@ func run() int {
 	root.AddCommand(newWakeCommand())
 	root.AddCommand(newWorkspaceCommand())
 	root.AddCommand(newMailCommand())
+	root.AddCommand(newChatCommand())
 
 	if err := root.Execute(); err != nil {
 		var typed *refusal

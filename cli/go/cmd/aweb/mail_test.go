@@ -116,9 +116,7 @@ func TestMailShowUsesTheHomesOwnKeys(t *testing.T) {
 	w := newTeamWorld(t, ctx)
 
 	alice, aliceKey, messageID := sentTo(t, ctx, w, "alice", "bob")
-	if _, err := standinghome.AddEncryptionKey(ctx, alice.Root, aliceKey, standinghome.Bound{DIDKey: didOf(aliceKey)}, time.Now); err != nil {
-		t.Fatal(err)
-	}
+	addKey(t, ctx, alice, aliceKey)
 	show := runAweb(t, ctx, bin, canonicalDir(t), w.stack.ServerURL, nil,
 		"--identity-home", alice.Root, "--team", w.teamID, "mail", "show", "--message-id", messageID, "--json")
 	if show.exit != 0 {
@@ -127,9 +125,7 @@ func TestMailShowUsesTheHomesOwnKeys(t *testing.T) {
 
 	other, _, otherMessage := sentTo(t, ctx, w, "carol", "dave")
 	stranger := newKey(t)
-	if _, err := standinghome.AddEncryptionKey(ctx, other.Root, stranger, standinghome.Bound{DIDKey: didOf(stranger)}, time.Now); err != nil {
-		t.Fatal(err)
-	}
+	addKey(t, ctx, other, stranger)
 	refused := runAweb(t, ctx, bin, canonicalDir(t), w.stack.ServerURL, nil,
 		"--identity-home", other.Root, "--team", w.teamID, "mail", "show", "--message-id", otherMessage, "--json")
 	if refused.exit != 2 || !strings.Contains(string(refused.stdout), "encryption key") {
@@ -223,9 +219,7 @@ func TestMailShowRefusesAKeyringMissingItsKeyFile(t *testing.T) {
 	bin := buildAweb(t, ctx)
 	w := newTeamWorld(t, ctx)
 	alice, aliceKey, messageID := sentTo(t, ctx, w, "alice", "bob")
-	if _, err := standinghome.AddEncryptionKey(ctx, alice.Root, aliceKey, standinghome.Bound{DIDKey: didOf(aliceKey)}, time.Now); err != nil {
-		t.Fatal(err)
-	}
+	addKey(t, ctx, alice, aliceKey)
 	if err := os.Remove(activeKeyPath(t, alice)); err != nil {
 		t.Fatal(err)
 	}
@@ -254,9 +248,7 @@ func TestMailShowRefusesALinkedKeyBeforeReconfirmation(t *testing.T) {
 	bin := buildAweb(t, ctx)
 	w := newTeamWorld(t, ctx)
 	home, key, requests := unconfirmedHome(t, ctx, w)
-	if _, err := standinghome.AddEncryptionKey(ctx, home.Root, key, standinghome.Bound{DIDKey: didOf(key)}, time.Now); err != nil {
-		t.Fatal(err)
-	}
+	addKey(t, ctx, home, key)
 	keyPath := activeKeyPath(t, home)
 	if err := os.Rename(keyPath, keyPath+".real"); err != nil {
 		t.Fatal(err)
@@ -307,9 +299,7 @@ func TestMailShowRefusesAWrongAssertionBeforeReconfirmation(t *testing.T) {
 
 	home, _, requests := unconfirmedHome(t, ctx, w)
 	stranger := newKey(t)
-	if _, err := standinghome.AddEncryptionKey(ctx, home.Root, stranger, standinghome.Bound{DIDKey: didOf(stranger)}, time.Now); err != nil {
-		t.Fatal(err)
-	}
+	addKey(t, ctx, home, stranger)
 	show := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
 		"--identity-home", home.Root, "--team", w.teamID, "mail", "show", "--message-id", "m-1", "--json")
 	if show.exit != 2 || requests() != 0 {
@@ -326,9 +316,7 @@ func TestMailShowRefusesABadAssertionSignatureBeforeReconfirmation(t *testing.T)
 	w := newTeamWorld(t, ctx)
 
 	home, key, requests := unconfirmedHome(t, ctx, w)
-	if _, err := standinghome.AddEncryptionKey(ctx, home.Root, key, standinghome.Bound{DIDKey: didOf(key)}, time.Now); err != nil {
-		t.Fatal(err)
-	}
+	addKey(t, ctx, home, key)
 	state, err := awconfig.LoadEncryptionKeyStateFrom(filepath.Join(home.Root, standinghome.KeyringFile))
 	if err != nil {
 		t.Fatal(err)
@@ -354,5 +342,13 @@ func TestMailShowRefusesABadAssertionSignatureBeforeReconfirmation(t *testing.T)
 		"--identity-home", home.Root, "--team", w.teamID, "mail", "show", "--message-id", "m-1", "--json")
 	if show.exit != 2 || requests() != 0 {
 		t.Fatalf("a bad assertion signature: exit %d, %d requests; stdout=%s", show.exit, requests(), show.stdout)
+	}
+}
+
+// addKey adds key's encryption key to the home's keyring, as aw's writer does.
+func addKey(t *testing.T, ctx context.Context, home standinghome.Home, key ed25519.PrivateKey) {
+	t.Helper()
+	if _, err := standinghome.AddEncryptionKey(ctx, home.Root, key, standinghome.Bound{DIDKey: didOf(key)}, time.Now); err != nil {
+		t.Fatal(err)
 	}
 }
