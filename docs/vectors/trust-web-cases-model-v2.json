@@ -1,13 +1,2563 @@
 {"status": "experimental",
+ "ordinary_standing":
+ [{"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 7,
+     "identityHandle": null,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [],
+     "complete": true,
+     "applied": 1},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}}]},
+   "id": "ordinary-one-issuer",
+   "admitted": true},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 8,
+     "identityHandle": 66,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [],
+     "complete": true,
+     "applied": 1},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}},
+     {"identity":
+      {"statement":
+       {"signatureValid": true,
+        "key": 20,
+        "issuer": 8,
+        "handle": 66,
+        "expiry": 2000,
+        "cut": 1,
+        "certificate": 200}}}]},
+   "id": "ordinary-two-issuers",
+   "admitted": true},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 7,
+     "identityHandle": null,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [],
+     "complete": true,
+     "applied": 1},
+    "evidence": []},
+   "id": "missing-team",
+   "admitted": false},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 8,
+     "identityHandle": 66,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [],
+     "complete": true,
+     "applied": 1},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}}]},
+   "id": "missing-identity",
+   "admitted": false},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 8,
+     "identityHandle": 66,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [],
+     "complete": true,
+     "applied": 1},
+    "evidence":
+    [{"identity":
+      {"statement":
+       {"signatureValid": true,
+        "key": 20,
+        "issuer": 8,
+        "handle": 66,
+        "expiry": 2000,
+        "cut": 1,
+        "certificate": 200}}},
+     {"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}}]},
+   "id": "reversed",
+   "admitted": false},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 8,
+     "identityHandle": 66,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [],
+     "complete": true,
+     "applied": 1},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}},
+     {"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}}]},
+   "id": "duplicate-team",
+   "admitted": false},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 7,
+     "identityHandle": null,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [],
+     "complete": true,
+     "applied": 1},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}},
+     {"identity":
+      {"statement":
+       {"signatureValid": true,
+        "key": 20,
+        "issuer": 8,
+        "handle": 66,
+        "expiry": 2000,
+        "cut": 1,
+        "certificate": 200}}}]},
+   "id": "extra-identity",
+   "admitted": false},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 8,
+     "identityHandle": 66,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [],
+     "complete": true,
+     "applied": 1},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}},
+     {"identity":
+      {"statement":
+       {"signatureValid": true,
+        "key": 20,
+        "issuer": 8,
+        "handle": 66,
+        "expiry": 2000,
+        "cut": 1,
+        "certificate": 200}}},
+     {"identity":
+      {"statement":
+       {"signatureValid": true,
+        "key": 20,
+        "issuer": 8,
+        "handle": 66,
+        "expiry": 2000,
+        "cut": 1,
+        "certificate": 200}}}]},
+   "id": "extra-third",
+   "admitted": false},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 8,
+     "identityHandle": null,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [],
+     "complete": true,
+     "applied": 1},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}},
+     {"identity":
+      {"statement":
+       {"signatureValid": true,
+        "key": 20,
+        "issuer": 8,
+        "handle": 66,
+        "expiry": 2000,
+        "cut": 1,
+        "certificate": 200}}}]},
+   "id": "missing-handle",
+   "admitted": false},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 8,
+     "identityHandle": 77,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [],
+     "complete": true,
+     "applied": 1},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}},
+     {"identity":
+      {"statement":
+       {"signatureValid": true,
+        "key": 20,
+        "issuer": 8,
+        "handle": 66,
+        "expiry": 2000,
+        "cut": 1,
+        "certificate": 200}}}]},
+   "id": "replaced-handle",
+   "admitted": false},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 10,
+     "identityIssuer": 8,
+     "identityHandle": 66,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [],
+     "complete": true,
+     "applied": 1},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}},
+     {"identity":
+      {"statement":
+       {"signatureValid": true,
+        "key": 20,
+        "issuer": 8,
+        "handle": 66,
+        "expiry": 2000,
+        "cut": 1,
+        "certificate": 200}}}]},
+   "id": "wrong-identity-key",
+   "admitted": false},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 8,
+     "identityHandle": 66,
+     "identityCertificate": 201},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [],
+     "complete": true,
+     "applied": 1},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}},
+     {"identity":
+      {"statement":
+       {"signatureValid": true,
+        "key": 20,
+        "issuer": 8,
+        "handle": 66,
+        "expiry": 2000,
+        "cut": 1,
+        "certificate": 200}}}]},
+   "id": "wrong-identity-cert",
+   "admitted": false},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 8,
+     "identityHandle": 66,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [],
+     "complete": true,
+     "applied": 1},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}},
+     {"identity":
+      {"statement":
+       {"signatureValid": true,
+        "key": 20,
+        "issuer": 7,
+        "handle": 66,
+        "expiry": 2000,
+        "cut": 1,
+        "certificate": 200}}}]},
+   "id": "wrong-identity-issuer",
+   "admitted": false},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 8,
+     "identityHandle": 66,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}},
+     {"identity":
+      {"statement":
+       {"signatureValid": true,
+        "key": 20,
+        "issuer": 8,
+        "handle": 66,
+        "expiry": 2000,
+        "cut": 1,
+        "certificate": 200}}}]},
+   "id": "wrong-identity-view",
+   "admitted": false},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 8,
+     "identityHandle": 66,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [],
+     "complete": true,
+     "applied": 1},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}},
+     {"identity":
+      {"statement":
+       {"signatureValid": false,
+        "key": 20,
+        "issuer": 8,
+        "handle": 66,
+        "expiry": 2000,
+        "cut": 1,
+        "certificate": 200}}}]},
+   "id": "bad-identity-signature",
+   "admitted": false},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 8,
+     "identityHandle": 66,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": false,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [],
+     "complete": true,
+     "applied": 1},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}},
+     {"identity":
+      {"statement":
+       {"signatureValid": true,
+        "key": 20,
+        "issuer": 8,
+        "handle": 66,
+        "expiry": 2000,
+        "cut": 1,
+        "certificate": 200}}}]},
+   "id": "bad-request-signature",
+   "admitted": false},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 8,
+     "identityHandle": 66,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [],
+     "complete": true,
+     "applied": 1},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}},
+     {"identity":
+      {"statement":
+       {"signatureValid": true,
+        "key": 20,
+        "issuer": 8,
+        "handle": 66,
+        "expiry": 320,
+        "cut": 1,
+        "certificate": 200}}}]},
+   "id": "identity-expired",
+   "admitted": false},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 8,
+     "identityHandle": 66,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 340,
+     "issuer": 8,
+     "denied": [],
+     "complete": true,
+     "applied": 1},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}},
+     {"identity":
+      {"statement":
+       {"signatureValid": true,
+        "key": 20,
+        "issuer": 8,
+        "handle": 66,
+        "expiry": 2000,
+        "cut": 1,
+        "certificate": 200}}}]},
+   "id": "identity-stale",
+   "admitted": false},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 8,
+     "identityHandle": 66,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [],
+     "complete": false,
+     "applied": 1},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}},
+     {"identity":
+      {"statement":
+       {"signatureValid": true,
+        "key": 20,
+        "issuer": 8,
+        "handle": 66,
+        "expiry": 2000,
+        "cut": 1,
+        "certificate": 200}}}]},
+   "id": "identity-gap",
+   "admitted": false},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 8,
+     "identityHandle": 66,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [],
+     "complete": true,
+     "applied": 0},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}},
+     {"identity":
+      {"statement":
+       {"signatureValid": true,
+        "key": 20,
+        "issuer": 8,
+        "handle": 66,
+        "expiry": 2000,
+        "cut": 1,
+        "certificate": 200}}}]},
+   "id": "identity-cut-ahead",
+   "admitted": false},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [55],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 8,
+     "identityHandle": 66,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [],
+     "complete": true,
+     "applied": 1},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}},
+     {"identity":
+      {"statement":
+       {"signatureValid": true,
+        "key": 20,
+        "issuer": 8,
+        "handle": 66,
+        "expiry": 2000,
+        "cut": 1,
+        "certificate": 200}}}]},
+   "id": "team-denied",
+   "admitted": false},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 8,
+     "identityHandle": 66,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": false,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [66],
+     "complete": true,
+     "applied": 1},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}},
+     {"identity":
+      {"statement":
+       {"signatureValid": true,
+        "key": 20,
+        "issuer": 8,
+        "handle": 66,
+        "expiry": 2000,
+        "cut": 1,
+        "certificate": 200}}}]},
+   "id": "identity-denied",
+   "admitted": false},
+  {"inputs":
+   {"teamView":
+    {"rows":
+     [{"team": {"named": {"n": 1}},
+       "organisation": 1,
+       "member": 10,
+       "credential": 100}],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 7,
+     "denied": [],
+     "complete": true,
+     "applied": 3},
+    "row":
+    {"teamIssuer": 7,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "identityKey": 20,
+     "identityIssuer": 8,
+     "identityHandle": 66,
+     "identityCertificate": 200},
+    "request":
+    {"signer": 10,
+     "signatureValid": true,
+     "memberCredential":
+     {"team": {"named": {"n": 1}},
+      "organisation": 1,
+      "member": 10,
+      "credential": 100},
+     "createsAuthority": true,
+     "binding": 1},
+    "identityView":
+    {"rows": [],
+     "observedAt": 310,
+     "now": 320,
+     "issuer": 8,
+     "denied": [],
+     "complete": true,
+     "applied": 1},
+    "evidence":
+    [{"team":
+      {"statement":
+       {"signatureValid": true,
+        "memberCredential":
+        {"team": {"named": {"n": 1}},
+         "organisation": 1,
+         "member": 10,
+         "credential": 100},
+        "issuer": 7,
+        "handle": 55,
+        "expiry": 2100,
+        "cut": 3}}},
+     {"identity":
+      {"statement":
+       {"signatureValid": true,
+        "key": 20,
+        "issuer": 8,
+        "handle": 66,
+        "expiry": 2000,
+        "cut": 1,
+        "certificate": 200}}}]},
+   "id": "authority-creating",
+   "admitted": false}],
  "model":
- {"path": "spec/trust-model",
+ {"path": "docs/spec/trust-model",
   "emitter": "lake exe trust-web-cases",
-  "commit": "35ecb39369687fd13ca62991cdfadc99f7e7e9a5"},
+  "commit": "d719195cc0f8b5109b02430ac9fbd6b895af4d4a"},
  "format": "aweb.trust-web-cases/2",
  "description":
- "Cases emitted from the trust-web model (spec/trust-model) by lake exe trust-web-cases. Every verdict and every refusal's premise is computed by the model's executable step, which the model proves equal to its Step relation (step_iff_run, run_error_premise).",
+ "Cases emitted from the trust-web model (docs/spec/trust-model) by lake exe trust-web-cases. Act verdicts and failed premises come from the executable step (step_iff_run, run_error_premise). Ordinary standing verdicts come from OrdinaryStandingAdmits.",
  "cases":
- [{"who": {"controller": {"root": "o1"}},
+ [{"who": {"id": "bot1"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o2"}},
+     "args":
+     {"cert":
+      {"subject": "dave", "org": "o2", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "bot1", "org": "o1", "kind": "agent", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "bot1"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args":
+     {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+     "act": "admit"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "policy":
+   {"org": 2, "operation": "admit", "approval": false, "ancestry": false},
+   "observe":
+   [{"is": true,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "bot2"}}],
+   "id": "model-admit-holder-only",
+   "expect": {"result": "allowed"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "bot2"}},
+   "approvals": [],
+   "act": "admit"},
+  {"who": {"id": "bot1"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o2"}},
+     "args":
+     {"cert":
+      {"subject": "dave", "org": "o2", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"id": "alice"},
+     "args":
+     {"cert":
+      {"subject": "bot1",
+       "org": "o1",
+       "kind": "agent",
+       "issuer": {"member": "alice"}}},
+     "act": "registerByParent"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "bot1"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args":
+     {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+     "act": "admit"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "policy":
+   {"org": 2, "operation": "admit", "approval": false, "ancestry": true},
+   "observe":
+   [{"is": true,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "bot2"}}],
+   "id": "model-admit-ancestry",
+   "expect": {"result": "allowed"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "bot2"}},
+   "approvals": [],
+   "act": "admit"},
+  {"who": {"id": "bot1"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o2"}},
+     "args":
+     {"cert":
+      {"subject": "dave", "org": "o2", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "bot1", "org": "o1", "kind": "agent", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "bot1"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args":
+     {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+     "act": "admit"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "policy":
+   {"org": 2, "operation": "admit", "approval": true, "ancestry": false},
+   "observe":
+   [{"is": true,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "bot2"}}],
+   "id": "model-admit-approval",
+   "expect": {"result": "allowed"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "bot2"}},
+   "approvals": ["dave"],
+   "act": "admit"},
+  {"who": {"id": "bot1"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o2"}},
+     "args":
+     {"cert":
+      {"subject": "dave", "org": "o2", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"id": "alice"},
+     "args":
+     {"cert":
+      {"subject": "bot1",
+       "org": "o1",
+       "kind": "agent",
+       "issuer": {"member": "alice"}}},
+     "act": "registerByParent"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "bot1"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args":
+     {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+     "act": "admit"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "policy":
+   {"org": 2, "operation": "admit", "approval": true, "ancestry": true},
+   "observe":
+   [{"is": true,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "bot2"}}],
+   "id": "model-admit-both",
+   "expect": {"result": "allowed"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "bot2"}},
+   "approvals": ["dave"],
+   "act": "admit"},
+  {"who": {"id": "bot1"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o2"}},
+     "args":
+     {"cert":
+      {"subject": "dave", "org": "o2", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "bot1", "org": "o1", "kind": "agent", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "bot1"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args":
+     {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+     "act": "admit"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "policy":
+   {"org": 2, "operation": "admit", "approval": false, "ancestry": true},
+   "observe":
+   [{"is": false,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "bot2"}}],
+   "neighbour": "model-admit-ancestry",
+   "id": "model-admit-ancestry-missing",
+   "expect": {"result": "refused", "premise": "admit.Authorised"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "bot2"}},
+   "approvals": [],
+   "act": "admit"},
+  {"who": {"id": "bot1"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o2"}},
+     "args":
+     {"cert":
+      {"subject": "dave", "org": "o2", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "bot1", "org": "o1", "kind": "agent", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "bot1"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args":
+     {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+     "act": "admit"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "policy":
+   {"org": 2, "operation": "admit", "approval": true, "ancestry": false},
+   "observe":
+   [{"is": false,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "bot2"}}],
+   "neighbour": "model-admit-approval",
+   "id": "model-admit-approval-missing",
+   "expect": {"result": "refused", "premise": "admit.Authorised"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "bot2"}},
+   "approvals": [],
+   "act": "admit"},
+  {"who": {"id": "bot1"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o2"}},
+     "args":
+     {"cert":
+      {"subject": "dave", "org": "o2", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "bot1", "org": "o1", "kind": "agent", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "bot1"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args":
+     {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+     "act": "admit"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "policy":
+   {"org": 2, "operation": "admit", "approval": true, "ancestry": true},
+   "observe":
+   [{"is": false,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "bot2"}}],
+   "neighbour": "model-admit-both",
+   "id": "model-admit-both-missing-ancestry",
+   "expect": {"result": "refused", "premise": "admit.Authorised"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "bot2"}},
+   "approvals": ["dave"],
+   "act": "admit"},
+  {"who": {"id": "bot1"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o2"}},
+     "args":
+     {"cert":
+      {"subject": "dave", "org": "o2", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"id": "alice"},
+     "args":
+     {"cert":
+      {"subject": "bot1",
+       "org": "o1",
+       "kind": "agent",
+       "issuer": {"member": "alice"}}},
+     "act": "registerByParent"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "bot1"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args":
+     {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+     "act": "admit"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "policy":
+   {"org": 2, "operation": "admit", "approval": true, "ancestry": true},
+   "observe":
+   [{"is": false,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "bot2"}}],
+   "neighbour": "model-admit-both",
+   "id": "model-admit-both-missing-approval",
+   "expect": {"result": "refused", "premise": "admit.Authorised"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "bot2"}},
+   "approvals": [],
+   "act": "admit"},
+  {"who": {"id": "bot1"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o2"}},
+     "args":
+     {"cert":
+      {"subject": "dave", "org": "o2", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"id": "alice"},
+     "args":
+     {"cert":
+      {"subject": "bot1",
+       "org": "o1",
+       "kind": "agent",
+       "issuer": {"member": "alice"}}},
+     "act": "registerByParent"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "bot1"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args":
+     {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+     "act": "admit"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "policy":
+   {"org": 2, "operation": "admit", "approval": true, "ancestry": true},
+   "observe":
+   [{"is": false,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "bot2"}}],
+   "neighbour": "model-admit-both",
+   "id": "model-admit-agent-approval",
+   "expect": {"result": "refused", "premise": "admit.Authorised"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "bot2"}},
+   "approvals": ["bot1"],
+   "act": "admit"},
+  {"who": {"id": "alice"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o2"}},
+     "args":
+     {"cert":
+      {"subject": "dave", "org": "o2", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"id": "alice"},
+     "args":
+     {"cert":
+      {"subject": "bot1",
+       "org": "o1",
+       "kind": "agent",
+       "issuer": {"member": "alice"}}},
+     "act": "registerByParent"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "bot1"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args":
+     {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+     "act": "admit"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "policy":
+   {"org": 2, "operation": "admit", "approval": true, "ancestry": true},
+   "observe":
+   [{"is": false,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "bot2"}}],
+   "neighbour": "model-admit-both",
+   "id": "model-admit-unassigned-requester",
+   "expect": {"result": "refused", "premise": "admit.Authorised"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "bot2"}},
+   "approvals": ["dave"],
+   "act": "admit"},
+  {"who": {"id": "bot1"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o2"}},
+     "args":
+     {"cert":
+      {"subject": "dave", "org": "o2", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "bot1", "org": "o1", "kind": "agent", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "bot1"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args":
+     {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+     "act": "admit"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "propagation": "after",
+   "policy":
+   {"org": 2, "operation": "remove", "approval": false, "ancestry": false},
+   "observe":
+   [{"is": false,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "carol"}}],
+   "id": "model-remove-holder-only",
+   "expect": {"result": "allowed"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+   "approvals": [],
+   "act": "remove"},
+  {"who": {"id": "bot1"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o2"}},
+     "args":
+     {"cert":
+      {"subject": "dave", "org": "o2", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"id": "alice"},
+     "args":
+     {"cert":
+      {"subject": "bot1",
+       "org": "o1",
+       "kind": "agent",
+       "issuer": {"member": "alice"}}},
+     "act": "registerByParent"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "bot1"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args":
+     {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+     "act": "admit"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "propagation": "after",
+   "policy":
+   {"org": 2, "operation": "remove", "approval": false, "ancestry": true},
+   "observe":
+   [{"is": false,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "carol"}}],
+   "id": "model-remove-ancestry",
+   "expect": {"result": "allowed"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+   "approvals": [],
+   "act": "remove"},
+  {"who": {"id": "bot1"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o2"}},
+     "args":
+     {"cert":
+      {"subject": "dave", "org": "o2", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "bot1", "org": "o1", "kind": "agent", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "bot1"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args":
+     {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+     "act": "admit"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "propagation": "after",
+   "policy":
+   {"org": 2, "operation": "remove", "approval": true, "ancestry": false},
+   "observe":
+   [{"is": false,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "carol"}}],
+   "id": "model-remove-approval",
+   "expect": {"result": "allowed"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+   "approvals": ["dave"],
+   "act": "remove"},
+  {"who": {"id": "bot1"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o2"}},
+     "args":
+     {"cert":
+      {"subject": "dave", "org": "o2", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"id": "alice"},
+     "args":
+     {"cert":
+      {"subject": "bot1",
+       "org": "o1",
+       "kind": "agent",
+       "issuer": {"member": "alice"}}},
+     "act": "registerByParent"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "bot1"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args":
+     {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+     "act": "admit"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "propagation": "after",
+   "policy":
+   {"org": 2, "operation": "remove", "approval": true, "ancestry": true},
+   "observe":
+   [{"is": false,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "carol"}}],
+   "id": "model-remove-both",
+   "expect": {"result": "allowed"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+   "approvals": ["dave"],
+   "act": "remove"},
+  {"who": {"id": "bot1"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o2"}},
+     "args":
+     {"cert":
+      {"subject": "dave", "org": "o2", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "bot1", "org": "o1", "kind": "agent", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "bot1"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args":
+     {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+     "act": "admit"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "propagation": "after",
+   "policy":
+   {"org": 2, "operation": "remove", "approval": false, "ancestry": true},
+   "observe":
+   [{"is": true,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "carol"}}],
+   "neighbour": "model-remove-ancestry",
+   "id": "model-remove-ancestry-missing",
+   "expect": {"result": "refused", "premise": "remove.Authorised"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+   "approvals": [],
+   "act": "remove"},
+  {"who": {"id": "bot1"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o2"}},
+     "args":
+     {"cert":
+      {"subject": "dave", "org": "o2", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "bot1", "org": "o1", "kind": "agent", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "bot1"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args":
+     {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+     "act": "admit"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "propagation": "after",
+   "policy":
+   {"org": 2, "operation": "remove", "approval": true, "ancestry": false},
+   "observe":
+   [{"is": true,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "carol"}}],
+   "neighbour": "model-remove-approval",
+   "id": "model-remove-approval-missing",
+   "expect": {"result": "refused", "premise": "remove.Authorised"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+   "approvals": [],
+   "act": "remove"},
+  {"who": {"id": "bot1"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o2"}},
+     "args":
+     {"cert":
+      {"subject": "dave", "org": "o2", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "bot1", "org": "o1", "kind": "agent", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "bot1"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args":
+     {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+     "act": "admit"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "propagation": "after",
+   "policy":
+   {"org": 2, "operation": "remove", "approval": true, "ancestry": true},
+   "observe":
+   [{"is": true,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "carol"}}],
+   "neighbour": "model-remove-both",
+   "id": "model-remove-both-missing-ancestry",
+   "expect": {"result": "refused", "premise": "remove.Authorised"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+   "approvals": ["dave"],
+   "act": "remove"},
+  {"who": {"id": "bot1"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o2"}},
+     "args":
+     {"cert":
+      {"subject": "dave", "org": "o2", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"id": "alice"},
+     "args":
+     {"cert":
+      {"subject": "bot1",
+       "org": "o1",
+       "kind": "agent",
+       "issuer": {"member": "alice"}}},
+     "act": "registerByParent"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "bot1"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args":
+     {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+     "act": "admit"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "propagation": "after",
+   "policy":
+   {"org": 2, "operation": "remove", "approval": true, "ancestry": true},
+   "observe":
+   [{"is": true,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "carol"}}],
+   "neighbour": "model-remove-both",
+   "id": "model-remove-both-missing-approval",
+   "expect": {"result": "refused", "premise": "remove.Authorised"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+   "approvals": [],
+   "act": "remove"},
+  {"who": {"id": "bot1"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o2"}},
+     "args":
+     {"cert":
+      {"subject": "dave", "org": "o2", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"id": "alice"},
+     "args":
+     {"cert":
+      {"subject": "bot1",
+       "org": "o1",
+       "kind": "agent",
+       "issuer": {"member": "alice"}}},
+     "act": "registerByParent"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "bot1"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args":
+     {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+     "act": "admit"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "propagation": "after",
+   "policy":
+   {"org": 2, "operation": "remove", "approval": true, "ancestry": true},
+   "observe":
+   [{"is": true,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "carol"}}],
+   "neighbour": "model-remove-both",
+   "id": "model-remove-agent-approval",
+   "expect": {"result": "refused", "premise": "remove.Authorised"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+   "approvals": ["bot1"],
+   "act": "remove"},
+  {"who": {"id": "alice"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"root": "o2"}},
+     "args":
+     {"cert":
+      {"subject": "dave", "org": "o2", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"id": "alice"},
+     "args":
+     {"cert":
+      {"subject": "bot1",
+       "org": "o1",
+       "kind": "agent",
+       "issuer": {"member": "alice"}}},
+     "act": "registerByParent"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "bot1"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args":
+     {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+     "act": "admit"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "propagation": "after",
+   "policy":
+   {"org": 2, "operation": "remove", "approval": true, "ancestry": true},
+   "observe":
+   [{"is": true,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "carol"}}],
+   "neighbour": "model-remove-both",
+   "id": "model-remove-unassigned-requester",
+   "expect": {"result": "refused", "premise": "remove.Authorised"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+   "approvals": ["dave"],
+   "act": "remove"},
+  {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"}],
+   "rule": "operation",
+   "policy":
+   {"org": 2, "operation": "admit", "approval": false, "ancestry": false},
+   "observe":
+   [{"is": true,
+     "hasTeamCert": {"team": "admin", "org": "o2", "key": "alice"}}],
+   "id": "model-outside-admin-admitted",
+   "expect": {"result": "allowed"},
+   "args": {"membership": {"team": "admin", "org": "o2", "member": "alice"}},
+   "approvals": [],
+   "act": "admitAdmin"},
+  {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"}],
+   "rule": "operation",
+   "policy":
+   {"org": 2, "operation": "admit", "approval": false, "ancestry": false},
+   "observe":
+   [{"is": false,
+     "hasTeamCert": {"team": "admin", "org": "o2", "key": "alice"}}],
+   "neighbour": "model-outside-admin-admitted",
+   "id": "model-outside-admin-missing-organisation",
+   "expect": {"result": "refused", "premise": "admitAdmin.OrgExists"},
+   "args": {"membership": {"team": "admin", "org": "o2", "member": "alice"}},
+   "approvals": [],
+   "act": "admitAdmin"},
+  {"who": {"id": "alice"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "alice"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "policy":
+   {"org": 2, "operation": "admit", "approval": false, "ancestry": false},
+   "observe":
+   [{"is": true,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "carol"}}],
+   "id": "model-outside-admin-may-instruct",
+   "expect": {"result": "allowed"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+   "approvals": [],
+   "act": "admit"},
+  {"who": {"id": "alice"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "alice"}},
+     "act": "admitAdmin"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "alice"}},
+     "act": "remove"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "propagation": "after",
+   "policy":
+   {"org": 2, "operation": "admit", "approval": false, "ancestry": false},
+   "observe":
+   [{"is": false,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "carol"}},
+    {"valid": {"org": "o1", "kind": "person", "key": "alice"}, "is": true}],
+   "neighbour": "model-outside-admin-may-instruct",
+   "id": "model-outside-admin-removed",
+   "expect": {"result": "refused", "premise": "admit.Authorised"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+   "approvals": [],
+   "act": "admit"},
+  {"who": {"id": "alice"},
+   "status": "design",
+   "source": "emitted",
+   "setup":
+   [{"who": {"dns": "o1"}, "args": {"org": "o1"}, "act": "createOrg"},
+    {"who": {"dns": "o2"}, "args": {"org": "o2"}, "act": "createOrg"},
+    {"who": {"controller": {"root": "o1"}},
+     "args":
+     {"cert":
+      {"subject": "alice", "org": "o1", "kind": "person", "issuer": "root"}},
+     "act": "registerByRoot"},
+    {"who": {"controller": {"team": {"team": "admin", "org": "o2"}}},
+     "args": {"membership": {"team": "admin", "org": "o2", "member": "alice"}},
+     "act": "admitAdmin"},
+    {"who": {"id": "alice"}, "args": {"subject": "alice"}, "act": "revokeSelf"},
+    {"who": {"controller": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "args": {"key": {"team": {"team": {"named": 1}, "org": "o2"}}},
+     "act": "entrust"}],
+   "rule": "operation",
+   "propagation": "after",
+   "policy":
+   {"org": 2, "operation": "admit", "approval": false, "ancestry": false},
+   "observe":
+   [{"is": false,
+     "hasTeamCert": {"team": {"named": 1}, "org": "o2", "key": "carol"}},
+    {"is": true,
+     "hasTeamCert": {"team": "admin", "org": "o2", "key": "alice"}}],
+   "neighbour": "model-outside-admin-may-instruct",
+   "id": "model-outside-admin-issuer-revoked",
+   "expect": {"result": "refused", "premise": "admit.Authorised"},
+   "args":
+   {"membership": {"team": {"named": 1}, "org": "o2", "member": "carol"}},
+   "approvals": [],
+   "act": "admit"},
+  {"who": {"controller": {"root": "o1"}},
    "status": "implemented",
    "source": "emitted",
    "setup":
