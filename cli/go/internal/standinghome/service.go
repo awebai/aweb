@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -281,8 +282,36 @@ func TeamRegistry(home Home, team string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read the identity of %s: %w", filepath.ToSlash(home.Root), err)
 	}
+	return pinnedRegistry(home, team, identity.RegistryURL, selected.RegistryURL)
+}
+
+// AdmissionRegistry is the registry a certificate for team is admitted from
+// into home: TeamRegistry's when home is already a member of team, and
+// otherwise, for a seat's first admission, its identity's recorded pin, under
+// the same origin checks. No other source (a flag, an inherited
+// AWID_REGISTRY_URL, discovery) selects it.
+func AdmissionRegistry(home Home, team string) (string, error) {
+	teams, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("read the teams of %s: %w", filepath.ToSlash(home.Root), err)
+	}
+	if teams != nil && selectedMembership(teams, team) != nil {
+		return TeamRegistry(home, team)
+	}
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
+	if err != nil {
+		return "", fmt.Errorf("read the identity of %s: %w", filepath.ToSlash(home.Root), err)
+	}
+	return pinnedRegistry(home, team, identity.RegistryURL)
+}
+
+// pinnedRegistry is the one registry origin the recorded values name for
+// team: each canonical, all agreeing, at least one, and not the frozen
+// registry. Refusals name the field, never a value that may carry
+// credentials.
+func pinnedRegistry(home Home, team string, recorded ...string) (string, error) {
 	registry := ""
-	for _, raw := range []string{identity.RegistryURL, selected.RegistryURL} {
+	for _, raw := range recorded {
 		if strings.TrimSpace(raw) == "" {
 			continue
 		}
