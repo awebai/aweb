@@ -108,15 +108,13 @@ async def _mail_while_down(env, cid):
 
 
 def node_runtime_command(name, root):
-    """The Node runtime named channel, pi or core, from this worker's runtime tree."""
+    """The Node runtime named channel or core, from this worker's runtime tree."""
     if name == "channel":
         return ["node", str(REPO / "packages/channel/dist/index.js")]
-    host = "pi_extension_host.mjs" if name == "pi" else "channel_core_session_host.mjs"
-    package = "packages/pi-extension" if name == "pi" else "packages/channel-core"
     return [
         "node",
-        str(Path(__file__).with_name(host)),
-        str(REPO / f"{package}/dist/index.js"),
+        str(Path(__file__).with_name("channel_core_session_host.mjs")),
+        str(REPO / "packages/channel-core/dist/index.js"),
         str(root),
     ]
 
@@ -194,8 +192,6 @@ async def _runtime(name, root, binary, env):
             if name == "channel":
                 if item.get("method") == "notifications/claude/channel":
                     messages.append(item["params"])
-            elif name == "pi":
-                messages.append(item)
             elif name == "core":
                 messages.append(item)
 
@@ -226,7 +222,7 @@ async def _runtime(name, root, binary, env):
         yield inputs, messages, log_path, process
     finally:
         if process.returncode is None:
-            if name in ("core", "pi"):
+            if name == "core":
                 process.stdin.close()
             else:
                 process.terminate()
@@ -243,7 +239,10 @@ async def _runtime(name, root, binary, env):
 
 @pytest.mark.usefixtures("source_cli_binary")
 @pytest.mark.asyncio
-@pytest.mark.parametrize("runtime", ["core", "channel", "pi", "wake"])
+# The Pi extension runs the frozen aw's workspace status, which this server no
+# longer serves; its case runs with the frozen aw on main until the Pi
+# extension runs on aweb.
+@pytest.mark.parametrize("runtime", ["core", "channel", "wake"])
 async def test_listener_restart_is_operator_only_and_catches_pending_mail(
     privacy_app, runtime_packages, tmp_path, runtime
 ):
@@ -271,13 +270,6 @@ async def test_listener_restart_is_operator_only_and_catches_pending_mail(
                 process,
             ):
                 await _until(lambda: first_id in inputs(), f"{runtime} first mail")
-                if runtime == "pi":
-                    await _until(
-                        lambda: any(
-                            row.get("customType") == "aweb-welcome" for row in messages
-                        ),
-                        "Pi startup welcome",
-                    )
                 before = inputs()
                 before_messages = len(messages)
                 await listener.stop()

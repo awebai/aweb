@@ -1,11 +1,13 @@
 """Encrypted mail from a local sender is verified against the live team roster,
-by `aw mail show` and by every channel-core runtime: the Claude channel plugin,
-the Pi extension and the bundle aw embeds for its wake broker.
+by `aw mail show` and by the channel-core runtimes this branch's server
+serves: the Claude channel plugin and the bundle aw embeds for its wake
+broker. The Pi extension runs the frozen aw's workspace status, which this
+server no longer serves, so its cases run with the frozen aw on main until
+the Pi extension runs on aweb.
 
 A local sender signs no address and no stable ID into the E2EE envelope.
 Real HTTP/DB/registry and real CLI subprocesses. The stand-ins are the hosts
-only: what records the wake broker's terminal input, and the Pi session the
-extension runs in. Registry faults are real conditions: an unreachable
+only: what records the wake broker's terminal input. Registry faults are real conditions: an unreachable
 registry, and a registry front that answers an address lookup with a 503.
 """
 
@@ -436,7 +438,7 @@ def runtime_packages(server_js_runtime):
     if REPO != SOURCE_REPO:
         assert server_js_runtime == REPO
         return
-    for package in ("packages/channel", "packages/pi-extension"):
+    for package in ("packages/channel",):
         build = subprocess.run(
             ["npm", "run", "build"], cwd=REPO / package, capture_output=True, text=True
         )
@@ -545,16 +547,6 @@ def channel_command():
     return ["node", str(REPO / "packages/channel/dist/index.js")]
 
 
-def pi_command(command_dir):
-    """The pi extension, hosted from this worker's runtime tree."""
-    return [
-        "node",
-        str(Path(__file__).with_name("pi_extension_host.mjs")),
-        str(REPO / "packages/pi-extension/dist/index.js"),
-        str(command_dir),
-    ]
-
-
 async def _present_by_channel(
     tmp_path, binary, command_dir, command_env, message_id, conversation_id
 ):
@@ -607,44 +599,9 @@ async def _present_by_channel(
     return status, params["content"]
 
 
-async def _present_by_pi(
-    tmp_path, binary, command_dir, command_env, message_id, conversation_id
-):
-    session = await asyncio.create_subprocess_exec(
-        *pi_command(command_dir),
-        cwd=command_dir,
-        env=command_env,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-    )
-
-    def presented(message):
-        assert not (
-            message.get("customType") == "aweb-channel-status"
-            and "not ready" in message["content"]
-        ), message["content"]
-        return (
-            message.get("customType") == "aweb-channel"
-            and message["details"].get("message_id") == message_id
-            and message
-        )
-
-    try:
-        message = await _read_until(session, presented, "pi extension")
-    finally:
-        session.stdin.close()
-        await asyncio.wait_for(session.wait(), 10)
-    status = message["details"].get("trust_status")
-    if status in {"failed", "identity_mismatch"}:
-        assert "subject" not in message["details"], message["details"]
-    return status, message["content"]
-
-
 PRESENTERS = {
     "wake": _present_by_wake,
     "channel": _present_by_channel,
-    "pi": _present_by_pi,
 }
 
 
