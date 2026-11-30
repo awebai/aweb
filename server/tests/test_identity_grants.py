@@ -42,7 +42,6 @@ from aweb.identity_grant_auth import (
 )
 from aweb.coordination.routes.repos import router as repos_router
 from aweb.coordination.routes.tasks import router as tasks_router
-from aweb.coordination.routes.team_instructions import router as instructions_router
 from aweb.coordination.routes.team_roles import router as roles_router
 from aweb.coordination.routes.workspaces import router as workspaces_router
 from aweb.routes import events as events_routes
@@ -1123,7 +1122,6 @@ def _build_real_messaging_app(aweb_db) -> FastAPI:
     app.include_router(tasks_router)
     app.include_router(workspaces_router)
     app.include_router(roles_router)
-    app.include_router(instructions_router)
     app.include_router(repos_router)
     app.dependency_overrides[get_team_identity] = _identity
     app.state.db = _DbShim(aweb_db)
@@ -1782,7 +1780,6 @@ def _direct_team_identity_calls() -> list[tuple[str, str]]:
         REPO_ROOT / "server/src/aweb/coordination/routes/tasks.py",
         REPO_ROOT / "server/src/aweb/coordination/routes/workspaces.py",
         REPO_ROOT / "server/src/aweb/coordination/routes/team_roles.py",
-        REPO_ROOT / "server/src/aweb/coordination/routes/team_instructions.py",
         REPO_ROOT / "server/src/aweb/coordination/routes/repos.py",
         REPO_ROOT / "server/src/aweb/routes/apps.py",
         REPO_ROOT / "server/src/aweb/routes/connect.py",
@@ -1808,9 +1805,6 @@ def test_route_grant_scope_declarations_are_known_and_reviewable():
         ("GET", "/v1/agents", GRANT_SCOPE_ANY),
         ("GET", "/v1/claims", "coord.read"),
         ("GET", "/v1/events/stream", "events.read"),
-        ("GET", "/v1/instructions/active", "coord.read"),
-        ("GET", "/v1/instructions/history", "coord.read"),
-        ("GET", "/v1/instructions/{team_instructions_id}", "coord.read"),
         ("GET", "/v1/repos", "coord.read"),
         ("GET", "/v1/reservations", "coord.read"),
         ("GET", "/v1/roles/active", "coord.read"),
@@ -2573,7 +2567,7 @@ async def test_grant_real_coord_and_contacts_routes(aweb_cloud_db):
 
 
 @pytest.mark.asyncio
-async def test_grant_real_task_workspace_repo_role_instruction_routes(aweb_cloud_db):
+async def test_grant_real_task_workspace_repo_role_routes(aweb_cloud_db):
     app, alice_id, bob_id = await _real_messaging_fixture(aweb_cloud_db.env)
     read_key, read_did = _session_keypair()
     write_key, write_did = _session_keypair()
@@ -2889,17 +2883,12 @@ async def test_grant_real_task_workspace_repo_role_instruction_routes(aweb_cloud
             "/v1/roles/active",
             headers=h(read_key, read_did, read_grant, "GET", "/v1/roles/active"),
         )
-        instructions = await client.get(
-            "/v1/instructions/active",
-            headers=h(read_key, read_did, read_grant, "GET", "/v1/instructions/active"),
-        )
 
     deny_app = FastAPI()
     for router in (
         tasks_router,
         repos_router,
         roles_router,
-        instructions_router,
         workspaces_router,
     ):
         deny_app.include_router(router)
@@ -2943,12 +2932,6 @@ async def test_grant_real_task_workspace_repo_role_instruction_routes(aweb_cloud
         reset_roles = await deny_client.post(
             "/v1/roles/reset",
             headers=h(write_key, write_did, write_grant, "POST", "/v1/roles/reset"),
-        )
-        reset_instructions = await deny_client.post(
-            "/v1/instructions/reset",
-            headers=h(
-                write_key, write_did, write_grant, "POST", "/v1/instructions/reset"
-            ),
         )
         delete_workspace = await deny_client.delete(
             f"/v1/workspaces/{app.state.alice_workspace_id}",
@@ -3031,12 +3014,10 @@ async def test_grant_real_task_workspace_repo_role_instruction_routes(aweb_cloud
     assert repos.status_code == 200, repos.text
     assert repos.json()["repos"][0]["canonical_origin"] == "github.com/awebai/aweb"
     assert roles.status_code == 200, roles.text
-    assert instructions.status_code == 200, instructions.text
     for response in (
         delete_task,
         ensure_repo,
         reset_roles,
-        reset_instructions,
         delete_workspace,
     ):
         assert response.status_code == 403

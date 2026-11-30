@@ -1,4 +1,4 @@
-"""Load default team roles and team instructions from disk."""
+"""Load default team roles from disk."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ import yaml
 logger = logging.getLogger(__name__)
 
 _DEFAULT_BUNDLE_CACHE: Dict[str, Any] | None = None
-_DEFAULT_TEAM_INSTRUCTIONS_CACHE: Dict[str, Any] | None = None
 _CACHE_LOCK = threading.Lock()
 
 
@@ -97,20 +96,6 @@ def load_default_bundle(defaults_dir: Path) -> Dict[str, Any]:
     }
 
 
-def load_default_team_instructions(defaults_dir: Path) -> Dict[str, Any]:
-    """Load the default shared team instructions from disk."""
-    file_path = defaults_dir / "team_instructions.md"
-    if not file_path.is_file():
-        raise ValueError(
-            f"Defaults directory '{defaults_dir}' is missing required 'team_instructions.md'"
-        )
-
-    return {
-        "body_md": file_path.read_text(encoding="utf-8").strip(),
-        "format": "markdown",
-    }
-
-
 def get_default_bundle(force_reload: bool = False) -> Dict[str, Any]:
     """Get the default team roles bundle, loading from disk if needed."""
     global _DEFAULT_BUNDLE_CACHE
@@ -122,18 +107,3 @@ def get_default_bundle(force_reload: bool = False) -> Dict[str, Any]:
                 _DEFAULT_BUNDLE_CACHE = load_default_bundle(defaults_dir)
 
     return copy.deepcopy(_DEFAULT_BUNDLE_CACHE)
-
-
-def get_default_team_instructions(force_reload: bool = False) -> Dict[str, Any]:
-    """Get the default shared team instructions, loading from disk if needed."""
-    global _DEFAULT_TEAM_INSTRUCTIONS_CACHE
-
-    if force_reload or _DEFAULT_TEAM_INSTRUCTIONS_CACHE is None:
-        with _CACHE_LOCK:
-            if force_reload or _DEFAULT_TEAM_INSTRUCTIONS_CACHE is None:
-                defaults_dir = Path(__file__).parents[1] / "defaults"
-                _DEFAULT_TEAM_INSTRUCTIONS_CACHE = load_default_team_instructions(
-                    defaults_dir
-                )
-
-    return copy.deepcopy(_DEFAULT_TEAM_INSTRUCTIONS_CACHE)
