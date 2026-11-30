@@ -25,6 +25,7 @@ import uvicorn
 from aweb.e2ee_messages import encrypt_e2ee_message, generate_x25519_keypair
 from aweb.testing import running_server
 from aweb_naapp_testing.network import DnsServer
+from awid.address_names import address_name_key
 from awid.e2ee_keys import build_encryption_key_assertion
 from awid.registry import RegistryClient
 from awid.signing import canonical_json_bytes, sign_message
@@ -197,10 +198,11 @@ async def _actor(node, alias, *, global_identity):
         mapping = await node.registry_client.register_did(did, sk)
         stable, address = mapping.did_aw, f"{node.domain}/{alias}"
         await node.registry.db.execute(
-            "INSERT INTO {{tables.public_addresses}} (namespace_id, name, did_aw) "
-            "SELECT namespace_id,$2,$3 FROM {{tables.dns_namespaces}} WHERE domain=$1",
+            "INSERT INTO {{tables.public_addresses}} (namespace_id, name, name_key, did_aw) "
+            "SELECT namespace_id,$2,$3,$4 FROM {{tables.dns_namespaces}} WHERE domain=$1",
             node.domain,
             alias,
+            address_name_key(alias),
             stable,
         )
     agent_id, workspace_id = uuid4(), uuid4()

@@ -13,6 +13,7 @@ from typing import Any, Literal, Optional
 from uuid import UUID
 
 import asyncpg
+from awid.address_names import OCCUPANCY_BATCH_LIMIT, address_name_key
 from awid.dns_auth import validate_did_key, verify_signed_json_request
 from awid.e2ee_keys import validate_encryption_key_assertion
 from awid.team_ids import parse_team_id
@@ -280,13 +281,11 @@ async def suggest_alias_prefix(
     request_payload = payload or SuggestAliasPrefixRequest()
     aweb_db = db.get_manager("aweb")
     if request_payload.scope == "global":
-        existing = await _global_namespace_names(request, identity)
-        user_prefix = _identity_global_name_prefix(identity)
-        names = _suggest_scoped_names(
-            existing,
-            request_payload.exclude,
+        names = await _free_global_names(
+            request,
+            identity,
+            exclude=request_payload.exclude,
             count=request_payload.count,
-            user_prefix=user_prefix,
         )
     else:
         names = await _free_team_name_prefixes(
@@ -367,71 +366,55 @@ async def _free_team_name_prefixes(
     return [str(row["name"]) for row in rows if row["name"] is not None]
 
 
-async def _global_namespace_names(
-    request: Request, identity: TeamIdentity
+async def _free_global_names(
+    request: Request, identity: TeamIdentity, *, exclude: list[str], count: int
 ) -> list[str]:
+    """The first free <user prefix>-<candidate> names, in candidate order.
+
+    A name is free when no active address in the identity's namespace holds
+    its address_name_key. The registry answers occupancy one bounded batch at
+    a time, and asking stops once count names are free. A batch the registry
+    does not answer, key for key, makes the suggestion unavailable: it never
+    reads as free.
+    """
     namespace, _team_name = parse_team_id(identity.team_id)
-    registry_client = application_registry_client(request.app.state)
-    try:
-        addresses = await registry_client.list_addresses(namespace)
-    except Exception as exc:
-        raise HTTPException(
-            status_code=503, detail="awid_registry_unavailable"
-        ) from exc
-    names = []
-    for address in addresses or []:
-        if isinstance(address, dict):
-            domain = str(address.get("domain") or "").strip().lower()
-            name = str(address.get("name") or "").strip()
-        else:
-            domain = str(getattr(address, "domain", "") or "").strip().lower()
-            name = str(getattr(address, "name", "") or "").strip()
-        if domain == namespace and name:
-            names.append(name)
-    return names
-
-
-def _suggest_scoped_names(
-    existing_names: list[str],
-    exclude: list[str],
-    *,
-    count: int,
-    user_prefix: str | None = None,
-) -> list[str]:
-    if user_prefix:
-        used = _used_global_names(existing_names, exclude, user_prefix=user_prefix)
-    else:
-        used = used_name_prefixes([*existing_names, *exclude])
-    out: list[str] = []
+    user_prefix = _identity_global_name_prefix(identity)
+    excluded = _excluded_global_keys(exclude, user_prefix=user_prefix)
+    candidates = []
     for candidate in candidate_name_prefixes():
-        name = f"{user_prefix}-{candidate}" if user_prefix else candidate
-        key = name.lower() if user_prefix else candidate
-        if key in used:
-            continue
-        used.add(key)
-        out.append(name)
-        if len(out) >= count:
-            return out
-    return out
+        name = f"{user_prefix}-{candidate}"
+        key = address_name_key(name)
+        if key not in excluded:
+            candidates.append((name, key))
+    registry_client = application_registry_client(request.app.state)
+    free: list[str] = []
+    for start in range(0, len(candidates), OCCUPANCY_BATCH_LIMIT):
+        batch = candidates[start : start + OCCUPANCY_BATCH_LIMIT]
+        try:
+            occupied = await registry_client.address_occupancy(
+                namespace, [key for _name, key in batch]
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503, detail="awid_registry_unavailable"
+            ) from exc
+        for (name, _key), held in zip(batch, occupied, strict=True):
+            if not held:
+                free.append(name)
+                if len(free) >= count:
+                    return free
+    return free
 
 
-def _used_global_names(
-    existing_names: list[str], exclude: list[str], *, user_prefix: str
-) -> set[str]:
-    used = {
-        str(name or "").strip().lower()
-        for name in existing_names
-        if str(name or "").strip()
-    }
+def _excluded_global_keys(exclude: list[str], *, user_prefix: str) -> set[str]:
+    """Keys the caller excludes, as given and under its own user prefix."""
     prefix = f"{user_prefix}-"
-    for value in exclude:
-        item = str(value or "").strip().lower()
-        if not item:
-            continue
-        used.add(item)
+    keys: set[str] = set()
+    for item in exclude:
+        keys.add(item)
         if not item.startswith(prefix):
-            used.add(prefix + item)
-    return used
+            keys.add(prefix + item)
+    return keys
 
 
 def _identity_global_name_prefix(identity: TeamIdentity) -> str:

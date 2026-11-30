@@ -8,6 +8,7 @@ import asyncpg
 import pytest
 from pgdbm.errors import QueryError
 
+from awid.address_names import address_name_key
 
 _MIGRATIONS_DIR = (
     Path(__file__).resolve().parents[1] / "src" / "awid_service" / "migrations"
@@ -116,12 +117,13 @@ async def test_public_addresses_resolve_key_by_fk_only(awid_db_infra):
         await db.execute(
             """
             INSERT INTO {{tables.public_addresses}}
-                (address_id, namespace_id, name, did_aw, created_at)
-            VALUES ($1, $2, $3, $4, $5)
+                (address_id, namespace_id, name, name_key, did_aw, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6)
             """,
             uuid4(),
             namespace_id,
             "missing",
+            address_name_key("missing"),
             "did:aw:missing",
             now,
         )

@@ -431,6 +431,7 @@ Identity handles within namespaces. `acme.com/alice`.
 ```
 POST   /v1/namespaces/{domain}/addresses          Create (controller auth)
 GET    /v1/namespaces/{domain}/addresses           List (public, paginated)
+POST   /v1/namespaces/{domain}/addresses/occupancy Which name keys are held (public)
 GET    /v1/namespaces/{domain}/addresses/{name}    Read global address handle (public resolver)
 PUT    /v1/namespaces/{domain}/addresses/{name}    Compatibility no-op for legacy metadata fields (controller auth)
 DELETE /v1/namespaces/{domain}/addresses/{name}    Delete (controller auth)
@@ -499,6 +500,23 @@ address responses. The create/update request models still accept the two old
 field names so old clients do not fail parsing, but the service ignores them;
 the `PUT` path performs no metadata mutation and returns the current public
 address resolution.
+
+**Address occupancy.** Each address stores `name_key`, its name's
+`address_name_key` (`awid/src/awid/address_names.py`: `name.strip().lower()`),
+computed in Python by the writer in the same INSERT. PostgreSQL's `lower()`
+follows the collation provider and `btrim()` strips spaces only, so no SQL
+expression is the same key. `POST …/addresses/occupancy` takes
+`{"keys": [...]}`, 1 to 100 keys of 1 to 512 characters, and answers
+`{"occupied": [...]}`, one boolean per key in request order. A key is occupied
+when an address the list would show has a byte-equal `name_key`: several
+addresses can share a key ("Maria-Alice" and "maria-alice"), and a deleted
+address holds nothing. Names are still stored and resolved exactly as
+registered. An unknown namespace is 404 and a malformed batch is 422; a caller
+never reads either as free. Each key is one probe on
+`(namespace_id, name_key) WHERE deleted_at IS NULL`, so the cost doesn't
+depend on the namespace's size. Rate bucket `address_occupancy`, with the
+trusted-service exemption. Alias suggestion in global scope asks it in
+batches and stops at the first free names.
 
 `GET /v1/namespaces/{domain}/addresses/{name}` is public. Legacy clients may
 still send old authorization/timestamp/team-certificate headers, but the read
