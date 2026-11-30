@@ -57,8 +57,8 @@ COPY cli/go /opt/user-paths/go
 ARG USER_PATHS_SOURCE_SHA=dev
 RUN cd /opt/user-paths/go && CGO_ENABLED=0 go build -trimpath \
        -ldflags "-X main.commit=${USER_PATHS_SOURCE_SHA} -X main.commitRepo=github.com/awebai/aweb" \
-       -o /opt/user-paths/aweb ./cmd/aweb \
-    && CGO_ENABLED=0 go build -trimpath -o /opt/user-paths/user-paths-seat ./cmd/user-paths-seat
+       -o /opt/user-paths/aweb ./aweb/cmd/aweb \
+    && CGO_ENABLED=0 go build -trimpath -o /opt/user-paths/user-paths-seat ./aweb/cmd/user-paths-seat
 # The unit-stage home-upgrade lane verifies and runs these prepared bytes offline.
 COPY scripts/fetch_released_aw.py candidate-gate/released-aw-home.json /opt/released-aw-home-prep/
 RUN python3 /opt/released-aw-home-prep/fetch_released_aw.py /opt/released-aw-home \

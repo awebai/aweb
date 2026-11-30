@@ -7,8 +7,6 @@ workspaces.
 
 from __future__ import annotations
 
-from uuid import uuid4
-
 import pytest
 
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
@@ -16,22 +14,25 @@ from test_operator_audit_http import _request
 
 __all__ = ["privacy_app"]
 
+# Parameter ids are the paths, so every pytest-xdist worker must build the same ones: the bundle
+# id is a constant, and the team, which differs per process, is filled in by the test.
+BUNDLE = "00000000-0000-4000-8000-000000000001"
 REMOVED_ROUTES = [
     ("GET", "/v1/roles/active", None),
     ("GET", "/v1/roles/history", None),
-    ("GET", f"/v1/roles/{uuid4()}", None),
+    ("GET", f"/v1/roles/{BUNDLE}", None),
     ("POST", "/v1/roles", {"bundle": {"roles": {}}}),
-    ("POST", f"/v1/roles/{uuid4()}/activate", None),
+    ("POST", f"/v1/roles/{BUNDLE}/activate", None),
     ("POST", "/v1/roles/reset", None),
     ("POST", "/v1/roles/deactivate", None),
-    ("GET", f"/v1/teams/{TEAM}/roles/active", None),
+    ("GET", "/v1/teams/{team}/roles/active", None),
 ]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method,path,body", REMOVED_ROUTES)
 async def test_a_removed_roles_route_answers_404(privacy_app, method, path, body):
-    response = await _request(privacy_app, method, path, body)
+    response = await _request(privacy_app, method, path.format(team=TEAM), body)
     assert response.status_code == 404, response.text
 
 
