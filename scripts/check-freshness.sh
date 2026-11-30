@@ -98,14 +98,14 @@ else
   status=1
 fi
 
-# 6b. The aw wake broker embeds a committed channel-core build (go:embed). A
-#    channel-core trust fix that never reaches it ships in the plugin but not in
-#    aw wake, so one message gets two trust answers (aweb-abtq).
-section "aw wake channel-core bundle freshness"
+# 6b. The aw wake broker embeds a committed channel-core build (go:embed). aw is
+#    frozen on this branch, its wake bundle included, so the bundle must equal
+#    origin/main's.
+section "aw wake channel-core bundle (frozen with aw)"
 if scripts/check-wake-channel-core-bundle.sh; then
-  echo "wake channel-core bundle is up to date"
+  echo "wake channel-core bundle equals origin/main's"
 else
-  echo "FAIL: cli/go/internal/wake/channel_core_runner_bundle.mjs is stale; run scripts/check-wake-channel-core-bundle.sh --write and commit it"
+  echo "FAIL: cli/go/internal/wake/channel_core_runner_bundle.mjs differs from origin/main's; aw is frozen, so restore main's bundle"
   status=1
 fi
 

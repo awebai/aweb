@@ -526,8 +526,8 @@ include $(dir $(lastword $(MAKEFILE_LIST)))mk/node.mk
 
 test-channel test-channel-core test-pi-extension test-wake-channel-core-bundle: test-node-deps
 
-# aw wake embeds a committed channel-core build; it must match the source that
-# the channel plugin and pi extension ship. The self-test proves it can fail.
+# aw wake embeds a committed channel-core build. aw is frozen, so the bundle
+# must equal origin/main's. The self-test proves the check can fail.
 test-wake-channel-core-bundle:
 	bash scripts/check-wake-channel-core-bundle.sh
 	bash scripts/check-wake-channel-core-bundle.sh --self-test
