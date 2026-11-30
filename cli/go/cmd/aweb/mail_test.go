@@ -138,6 +138,15 @@ func TestMailShowUsesTheHomesOwnKeys(t *testing.T) {
 // holds that key.
 func keyedMember(t *testing.T, ctx context.Context, w *teamWorld, alias string) (standinghome.Home, ed25519.PrivateKey, *awid.Client) {
 	t.Helper()
+	home, key, client := member(t, ctx, w, alias)
+	publishKey(t, ctx, home, key, client, time.Now)
+	return home, key, client
+}
+
+// member is a connected member with a bound home and no keyring, and an SDK
+// client for it.
+func member(t *testing.T, ctx context.Context, w *teamWorld, alias string) (standinghome.Home, ed25519.PrivateKey, *awid.Client) {
+	t.Helper()
 	key := newKey(t)
 	cert := w.admit(t, ctx, alias, key)
 	connectMember(t, ctx, w.stack.ServerURL, key, cert)
@@ -146,7 +155,6 @@ func keyedMember(t *testing.T, ctx context.Context, w *teamWorld, alias string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	publishKey(t, ctx, home, key, client, time.Now)
 	return home, key, client
 }
 

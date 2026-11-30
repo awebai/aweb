@@ -20,6 +20,7 @@ import (
 func newMailCommand() *cobra.Command {
 	mail := &cobra.Command{Use: "mail", Short: "Mail for the selected home's team"}
 	mail.AddCommand(newMailShowCmd())
+	mail.AddCommand(newMailReplyCmd())
 	return mail
 }
 
@@ -38,7 +39,7 @@ func newMailShowCmd() *cobra.Command {
 				return errors.New("missing required flag: --message-id")
 			}
 			ctx := commandContext(cmd)
-			c, err := newReadingClient(ctx, cmd)
+			c, _, err := newReadingClient(ctx, cmd, false)
 			if err != nil {
 				return err
 			}
@@ -71,24 +72,47 @@ func commandContext(cmd *cobra.Command) context.Context {
 // newReadingClient is the team client for the selected home and team, with
 // the home's own keys set to open what it reads. The keys are read before the
 // client and their assertion is checked among the client's local checks, so
-// every local credential check runs before the team-key reconfirmation.
-func newReadingClient(ctx context.Context, cmd *cobra.Command) (*aweb.Client, error) {
+// every local credential check runs before the team-key reconfirmation. With
+// requireSend, the keys must also be able to encrypt now (requireSendKey),
+// checked there too. The keys are returned, nil when the home has none.
+func newReadingClient(ctx context.Context, cmd *cobra.Command, requireSend bool) (*aweb.Client, *standinghome.EncryptionKey, error) {
 	home, err := selectedHome(cmd)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	keys, err := loadReadKeys(cmd, home)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	c, _, err := newTeamClient(ctx, home, selectedTeam(cmd), func(signingDID, stableID string) error {
-		return verifyReadKey(cmd, keys, signingDID, stableID)
+		if err := verifyReadKey(cmd, keys, signingDID, stableID); err != nil {
+			return err
+		}
+		if requireSend {
+			return requireSendKey(keys, signingDID, stableID)
+		}
+		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	configureE2EEForRead(c, home, keys)
-	return c, nil
+	return c, keys, nil
+}
+
+// requireSendKey refuses keys that cannot encrypt a new message now: none, or
+// an assertion not valid at this moment. Where aw creates, renews and
+// publishes the key instead (cli/go/cmd/aw/mail.go:675
+// ensureE2EEKeyReadyForSend), this client refuses until it has aw's key setup.
+func requireSendKey(keys *standinghome.EncryptionKey, signingDID, stableID string) error {
+	refusal := "E2E messaging requires a published encryption key, which this client cannot set up yet; pass --plaintext only for explicit server-readable messaging"
+	if keys == nil {
+		return errors.New(refusal)
+	}
+	if err := awid.VerifyEncryptionKeyAssertion(keys.Assertion, signingDID, stableID, time.Now().UTC()); err != nil {
+		return fmt.Errorf("%s: %w", refusal, err)
+	}
+	return nil
 }
 
 // loadReadKeys reads the home's active encryption key, or nil when the home

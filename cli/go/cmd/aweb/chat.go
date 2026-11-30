@@ -35,7 +35,7 @@ func newChatHistoryCmd() *cobra.Command {
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := commandContext(cmd)
-			c, err := newReadingClient(ctx, cmd)
+			c, _, err := newReadingClient(ctx, cmd, false)
 			if err != nil {
 				return err
 			}
