@@ -369,14 +369,15 @@ def admit_connect_id_statement(
     issuer: str,
     certificate_fingerprint: str,
     member_did_key: str,
-) -> Statement:
+) -> AdmittedStatement:
     """The ID statement a cross-issuer connect carries as its handle's source.
 
     docs/team-auth-envelope-v2.md, "Ordinary member standing": verified under
     the identity registry's independently trusted key, matched to the nearest
     registered identity's exact certificate and key, with no applied deny for
     its handle at or after its cut. The live check remains connect's
-    authority.
+    authority. The caller re-decides the returned receipt after its storage
+    lock waits, before it records the handle.
     """
     if not isinstance(standing, list) or len(standing) != 1:
         raise _invalid("a cross-issuer connect carries an array of one ID statement")
@@ -387,7 +388,7 @@ def admit_connect_id_statement(
         issuer=issuer,
         certificate_fingerprint=certificate_fingerprint,
         member_did_key=member_did_key,
-    ).statement
+    )
 
 
 def build_standing_feeds(registry_client) -> StandingFeeds:

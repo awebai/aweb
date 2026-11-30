@@ -38,6 +38,8 @@ from aweb.inbound_modes import effective_inbound_mode
 from aweb.service_errors import ServiceError, ValidationError
 from aweb.team_admission import admit_team
 from aweb.standing_admission import (
+    AdmittedStatement,
+    StandingFeeds,
     admit_connect_id_statement,
     cross_issuer_identity_registry,
     standing_unavailable,
@@ -246,12 +248,23 @@ class IDStanding:
     Its handle is the identity issuer's handle for the binding of the
     member's nearest registered identity, whose exact certificate digest and
     key ordinary admission matches the ID statement against
-    (docs/team-auth-envelope-v2.md, "Ordinary member standing").
+    (docs/team-auth-envelope-v2.md, "Ordinary member standing"). The receipt
+    keeps the statement's original expiry and feed decision, so the write
+    that records the handle can re-decide it after its lock waits.
     """
 
     certificate_sha256: str
     did_key: str
-    handle: str
+    receipt: AdmittedStatement
+    feeds: StandingFeeds
+
+    @property
+    def handle(self) -> str:
+        return self.receipt.statement.handle
+
+    def recheck(self) -> None:
+        """Re-decide the statement against its applied feed; no registry I/O."""
+        self.receipt.recheck(self.feeds.clock())
 
 
 @dataclass(frozen=True)
@@ -259,6 +272,18 @@ class _StandingRow:
     fingerprint: str
     issuer: str
     identity: StandingIdentityEvidence | None
+
+
+def _recheck_id_standing(standing: _StandingRow | None) -> None:
+    """Refuse the write if the carried ID statement no longer admits.
+
+    Called after the member-row lock and immediately before the write that
+    records the handle: a statement that expired, or whose handle a feed
+    deny reached, while this connect waited is not recorded.
+    """
+    identity = None if standing is None else standing.identity
+    if identity is not None and identity.id_standing is not None:
+        identity.id_standing.recheck()
 
 
 def _standing_columns(standing: _StandingRow | None) -> tuple:
@@ -335,6 +360,7 @@ async def _ensure_agent(
         else:
             effective_name = human_name
             effective_type, effective_human_key = agent_type, human_verified_key
+        _recheck_id_standing(standing_credential)
         await db.execute(
             """
             UPDATE {{tables.agents}}
@@ -393,6 +419,7 @@ async def _ensure_agent(
             db, did_aw, for_share=True, default="open"
         )
     agent_id = planned_agent_id or uuid.uuid4()
+    _recheck_id_standing(standing_credential)
     try:
         async with db.transaction() as insert_tx:
             await insert_tx.execute(
@@ -1013,7 +1040,7 @@ def _with_id_standing(
     feeds = getattr(request.app.state, "standing_feeds", None)
     if feeds is None:
         raise standing_unavailable("this server is not following a standing feed")
-    statement = admit_connect_id_statement(
+    receipt = admit_connect_id_statement(
         feeds,
         standing,
         issuer=identity_issuer,
@@ -1023,7 +1050,7 @@ def _with_id_standing(
     return replace(
         identity,
         id_standing=IDStanding(
-            registered.certificate_sha256, registered.did_key, statement.handle
+            registered.certificate_sha256, registered.did_key, receipt, feeds
         ),
     )
 
