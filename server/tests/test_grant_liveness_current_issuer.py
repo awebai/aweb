@@ -9,7 +9,6 @@ from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 
 import pytest
-from aweb.certificate_registration import RegistrationMode
 from aweb.grant_liveness import valid_grant_liveness_by_workspace
 from aweb.identity_grant_status import GrantValidityState, grant_validity
 from test_dashboard_privacy import TEAM
@@ -162,6 +161,5 @@ async def test_historical_missing_certificate_cannot_keep_grant_valid():
         },
         now=now,
         registry_client=None,
-        registration_mode=RegistrationMode.REQUIRED,
     )
     assert observation.state is GrantValidityState.ISSUER_SUPERSEDED

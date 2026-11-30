@@ -19,7 +19,7 @@ from uuid import uuid4
 
 import asyncpg
 import dns.asyncresolver
-from aweb.config import enforce_team_key_pins, require_registered_certificates
+from aweb.config import enforce_team_key_pins
 from aweb.testing import running_server
 from aweb_naapp_testing.network import DnsServer
 from awid import registry as awid_registry
@@ -183,14 +183,13 @@ async def main() -> None:
             AWEB_PUBLIC_ORIGIN=server_origin,
             AWEB_DISCOVERY_ORIGIN=server_origin,
             AWEB_REDIS_URL=redis_url,
-            AWEB_REQUIRE_REGISTERED_CERTIFICATES="true",
             AWEB_ENFORCE_TEAM_KEY_PINS="true",
         )
         os.environ.pop("AWID_SKIP_DNS_VERIFY", None)
         os.environ.pop("AWID_RATE_LIMIT_DISABLED", None)
-        if not require_registered_certificates() or not enforce_team_key_pins():
+        if not enforce_team_key_pins():
             raise RuntimeError(
-                "Enable registered certificates and team-key pins before publishing fixture readiness"
+                "Enable team-key pins before publishing fixture readiness"
             )
         redis = await resources.enter_async_context(
             Redis.from_url(redis_url, decode_responses=True)

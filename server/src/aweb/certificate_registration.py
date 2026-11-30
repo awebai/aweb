@@ -22,28 +22,16 @@ from starlette.requests import Request
 from aweb.team_scope import member_team_scope
 
 
-class RegistrationMode(StrEnum):
-    NOT_REQUIRED = "not_required"
-    REQUIRED = "required"
-
-
 class RegistrationState(StrEnum):
-    NOT_OBSERVED = "not_observed"
     REGISTERED = "registered"
     UNREGISTERED = "unregistered"
     UNAVAILABLE = "unavailable"
 
 
-class _MetricOutcome(StrEnum):
-    REGISTERED = "registered"
-    WOULD_REFUSE = "would_refuse"
-    UNAVAILABLE = "unavailable"
-
-
 _REGISTRATION_OBSERVATIONS = Counter(
     "aweb_certificate_registration_observations_total",
-    "Certificate registration observations, including staged would-refuse facts.",
-    ("enforcement", "outcome"),
+    "Certificate registration observations by outcome.",
+    ("outcome",),
 )
 
 
@@ -81,7 +69,6 @@ class CertificateRegistrationObservation:
 class RegistrationDecision:
     """Disposition of this requirement alone, not whole-request admission."""
 
-    mode: RegistrationMode
     state: RegistrationState
     unavailable_cause: Exception | None = field(default=None, repr=False, compare=False)
 
@@ -89,11 +76,7 @@ class RegistrationDecision:
     def allows_registration(self) -> bool:
         standing = evaluate_team_certificate_standing(
             revoked=False,
-            registered=(
-                self.state is RegistrationState.REGISTERED
-                if self.mode is RegistrationMode.REQUIRED
-                else None
-            ),
+            registered=self.state is RegistrationState.REGISTERED,
         )
         return standing is TeamCertificateStanding.ACTIVE
 
@@ -102,16 +85,13 @@ def evaluate_certificate_registration(
     *,
     observation: CertificateRegistrationObservation,
     certificate_id: str,
-    mode: RegistrationMode,
 ) -> RegistrationDecision:
-    """Apply the staging rule in docs/aweb-sot.md, Staged certificate-registration observations.
+    """Apply the rule in docs/aweb-sot.md, Certificate registration.
 
-    NOT_REQUIRED preserves ordinary flow while exposing would-refuse facts;
-    unavailable evidence stays unknown instead of becoming an empty registry.
-    REQUIRED adapters retain distinct unavailable/unregistered refusals.
+    Registration is always required. Unavailable evidence stays unknown
+    instead of becoming an empty registry, and adapters retain distinct
+    unavailable and unregistered refusals.
     """
-    if not isinstance(mode, RegistrationMode):
-        raise TypeError("Registration policy requires a named RegistrationMode")
     if not isinstance(certificate_id, str) or not certificate_id.strip():
         raise ValueError("A certificate ID is required for registration evaluation")
     known = observation.registered_certificate_ids
@@ -122,7 +102,7 @@ def evaluate_certificate_registration(
     else:
         state = RegistrationState.UNREGISTERED
     return RegistrationDecision(
-        mode=mode, state=state, unavailable_cause=observation.unavailable_cause
+        state=state, unavailable_cause=observation.unavailable_cause
     )
 
 
@@ -131,16 +111,13 @@ def record_certificate_registration(
     *,
     observation: CertificateRegistrationObservation,
     certificate_id: str,
-    mode: RegistrationMode,
 ) -> RegistrationDecision:
-    """Count usable would-refuse facts once per request/certificate/disposition.
+    """Count each registration outcome once per request/certificate/disposition.
 
     No team, certificate ID, key, signature or raw target becomes a metric label.
-    Collection is independent of enforcement; unavailable measurement cannot
-    turn NOT_REQUIRED into a refusal (Antares2c74f907).
     """
     decision = evaluate_certificate_registration(
-        observation=observation, certificate_id=certificate_id, mode=mode
+        observation=observation, certificate_id=certificate_id
     )
     counted = None
     if request is not None:
@@ -151,43 +128,22 @@ def record_certificate_registration(
             counted = request.state.certificate_registration_observations_counted = (
                 set()
             )
-    key = (observation.team_id, certificate_id, mode, decision.state)
+    key = (observation.team_id, certificate_id, decision.state)
     if counted is None or key not in counted:
         if counted is not None:
             counted.add(key)
-        outcome = {
-            RegistrationState.REGISTERED: _MetricOutcome.REGISTERED,
-            RegistrationState.UNREGISTERED: _MetricOutcome.WOULD_REFUSE,
-            RegistrationState.UNAVAILABLE: _MetricOutcome.UNAVAILABLE,
-        }[decision.state]
-        _REGISTRATION_OBSERVATIONS.labels(
-            enforcement=mode.value, outcome=outcome.value
-        ).inc()
+        _REGISTRATION_OBSERVATIONS.labels(outcome=decision.state.value).inc()
     return decision
-
-
-def configured_registration_mode() -> RegistrationMode:
-    """Translate the existing enforcement flag into the shared named policy."""
-    from aweb.config import require_registered_certificates
-
-    return (
-        RegistrationMode.REQUIRED
-        if require_registered_certificates()
-        else RegistrationMode.NOT_REQUIRED
-    )
 
 
 async def observe_certificate_registrations(
     *,
     registry_client,
     team_id: str,
-    mode: RegistrationMode,
 ) -> CertificateRegistrationObservation:
     """Acquire the registration snapshot shared by one standing check or batch.
 
-    The configured off-mode request path skips this acquisition. Explicit
-    observation still supports census without making its unavailability a
-    refusal. SDK cache and freshness remain with registered_certificates.
+    SDK cache and freshness remain with registered_certificates.
     Invalid authority scope is rejected before acquisition, never counted as
     an unavailable observation. Adapters retain their existing wire outcomes.
     """
@@ -195,12 +151,9 @@ async def observe_certificate_registrations(
 
     member_team_scope(team_id)
     try:
-        # OFF measurement follows revocation verification, so the SDK active
-        # view avoids scanning that history. REQUIRED keeps the complete-list
-        # cache shared with signature-verified miss refreshes.
-        registered = await registered_certificates(
-            registry_client, team_id, active_only=mode is RegistrationMode.NOT_REQUIRED
-        )
+        # The complete-list cache is shared with signature-verified miss
+        # refreshes.
+        registered = await registered_certificates(registry_client, team_id)
     except HTTPException as exc:
         if exc.status_code < 500:
             raise

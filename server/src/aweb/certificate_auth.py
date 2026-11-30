@@ -70,8 +70,7 @@ class VerifiedCertificateGeneration:
     Produced by verify_certificate_generation before native projection locks.
     It is neither a request proof nor a registration-completion claim. A caller
     with only minted bytes must retain admission-pending material and must not
-    call the native constructor (hosted-certificate-anchoring.md:391-397;
-    Antares0ffc3028 / coordinatora6ae0bfb).
+    call the native constructor (Antares0ffc3028 / coordinatora6ae0bfb).
     """
 
     certificate: CheckedTeamCertificate
@@ -179,7 +178,7 @@ async def verify_certificate_generation(
 ) -> VerifiedCertificateGeneration:
     """Verify mint material under independent current-key evidence, outside locks.
 
-    Registration may remain pending (hosted-certificate-anchoring.md:391-397).
+    Registration may remain pending.
     Without current-key proof this returns no generation, so R27 retains only
     pending intent. R13 alone parses/verifies the immutable signed artifact.
     """

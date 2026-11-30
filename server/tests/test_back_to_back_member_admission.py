@@ -28,7 +28,6 @@ async def test_back_to_back_admissions_are_visible_in_the_authenticated_roster(
     # B7 bounds signature-verified misses by team, including independent IDs.
     # A suppressed member retries after the actual Redis window; no absence is cached.
     env = privacy_app
-    monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", "true")
     async with registry_listener(env) as (writer, origin):
 
         async def namespace_authority(domain: str) -> DomainAuthority:

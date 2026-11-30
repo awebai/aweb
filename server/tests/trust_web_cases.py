@@ -496,7 +496,6 @@ async def stack_factory(test_db_factory, monkeypatch):
     monkeypatch.setenv("AWEB_DATABASE_URL", "postgresql://unused/test")
     monkeypatch.setenv("AWID_SERVICE_TOKEN", SERVICE_TOKEN)
     monkeypatch.setenv("AWID_REGISTRY_URL", "http://127.0.0.1:9")
-    monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", "true")
 
     @asynccontextmanager
     async def start() -> AsyncIterator[Stack]:

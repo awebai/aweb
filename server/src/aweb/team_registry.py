@@ -206,10 +206,9 @@ async def refresh_certificate_standing(
 async def registered_certificates(
     registry_client,
     team_id: str,
-    *,
-    active_only: bool = False,
 ) -> set[str]:
-    """Read registry certificate IDs through the existing SDK list owner."""
+    """Read every registered certificate ID, revoked ones included, through
+    the existing SDK list owner."""
     domain, team_name = member_team_scope(team_id)
 
     if registry_client is None:
@@ -217,7 +216,7 @@ async def registered_certificates(
 
     try:
         certificates = await registry_client.list_team_certificates(
-            domain, team_name, active_only=active_only
+            domain, team_name, active_only=False
         )
     except AWID_DEPENDENCY_ERRORS as exc:
         status_code = getattr(exc, "status_code", None)

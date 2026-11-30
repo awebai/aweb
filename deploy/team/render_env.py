@@ -168,10 +168,6 @@ def render(config: object) -> dict[str, str]:
     # Secrets holds its custody key as a mounted file unless the operator names a KMS key.
     if "secrets" in config and "kmsKeyId" not in config["secrets"]:
         out["SECRETS_CUSTODY_KEY_FILE"] = "/run/secrets/secrets/custody-key"
-    # Every member of a team deployment holds a certificate registered through
-    # aw id team add-member, so aweb refuses one the registry does not hold:
-    # an unregistered certificate is one no revocation could ever name.
-    out["AWEB_REQUIRE_REGISTERED_CERTIFICATES"] = "true"
     # The bundled Redis refuses a client without its password, which aweb
     # reads with the whole URL from its own file.
     out["AWEB_REDIS_URL"] = ""

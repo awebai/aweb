@@ -34,7 +34,6 @@ class LegacyCacheRegistry(LegacyTeamFacts, CachedRegistryClient):
 
 @pytest_asyncio.fixture
 async def world(monkeypatch, aweb_cloud_db):
-    monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", "true")
     clock = [1_000_000]
     monkeypatch.setattr(registry_module, "_cache_now", lambda: clock[0])
     team, _, team_did = _make_keypair()

@@ -3842,8 +3842,8 @@ class CachedRegistryClient(RegistryClient):
         active_only: bool = True,
         signing_key: bytes | None = None,
     ) -> list[TeamCertificate]:
-        # This tier is security-relevant: the server's staged existence check
-        # (AWEB_REQUIRE_REGISTERED_CERTIFICATES) reads through it on every
+        # This tier is security-relevant: the server's certificate
+        # registration check reads through it on every
         # authenticated request, so a failed background refresh degrades
         # enforcement input exactly as a failed revocation refresh does, and is
         # logged as loudly. Retention is unchanged: no grace, no widened TTL —

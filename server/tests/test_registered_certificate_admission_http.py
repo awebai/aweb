@@ -111,7 +111,6 @@ class _CountLists(httpx.AsyncHTTPTransport):
 
 @asynccontextmanager
 async def _local_admissions(env, monkeypatch):
-    monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", "true")
     transport = _CountLists()
     domain = "example.test"
     async with registry_listener(env) as (writer, origin):
@@ -441,7 +440,6 @@ async def test_newly_admitted_global_human_connects_behind_warm_strict_list(
     test_db_factory, monkeypatch
 ):
     monkeypatch.setenv("APP_ENV", "development")
-    monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", "true")
     monkeypatch.setenv("AWEB_DASHBOARD_JWT_SECRET", _JWT_SECRET)
     monkeypatch.setenv("AWID_RATE_LIMIT_BACKEND", "redis")
     monkeypatch.setenv("AWEB_RATE_LIMIT_BACKEND", "redis")

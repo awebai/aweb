@@ -33,9 +33,7 @@ from aweb.certificate_evidence import EvidenceMode
 from aweb.certificate_registration import (
     CertificateRegistrationObservation,
     RegistrationDecision,
-    RegistrationMode,
     RegistrationState,
-    configured_registration_mode,
     observe_certificate_registrations,
     record_certificate_registration,
 )
@@ -513,7 +511,6 @@ async def read_certificate_standings(
     certificate_ids: Collection[str],
     *,
     request: Request | None = None,
-    mode: RegistrationMode | None = None,
     revocation_evidence: EvidenceMode = EvidenceMode.CACHED,
     registrations: CertificateRegistrationObservation | None = None,
 ) -> dict[str, CertificateStanding]:
@@ -555,28 +552,12 @@ async def read_certificate_standings(
     remaining = selected - result.keys()
     if not remaining:
         return result
-    if mode is None:
-        mode = configured_registration_mode()
-        if mode is RegistrationMode.NOT_REQUIRED and registrations is None:
-            decision = RegistrationDecision(
-                mode=mode, state=RegistrationState.NOT_OBSERVED
-            )
-            result.update(
-                {
-                    cid: CertificateStanding(
-                        CertificateStandingState.ACTIVE, registration=decision
-                    )
-                    for cid in remaining
-                }
-            )
-            return result
     snapshot = (
         registrations
         if registrations is not None
         else await observe_certificate_registrations(
             registry_client=registry_client,
             team_id=team_id,
-            mode=mode,
         )
     )
     for certificate_id in sorted(remaining):
@@ -584,7 +565,6 @@ async def read_certificate_standings(
         refreshed = False
         if (
             registrations is None
-            and mode is RegistrationMode.REQUIRED
             and snapshot.registered_certificate_ids is not None
             and certificate_id not in snapshot.registered_certificate_ids
         ):
@@ -616,7 +596,6 @@ async def read_certificate_standings(
             request,
             observation=observation,
             certificate_id=certificate_id,
-            mode=mode,
         )
         if registration.allows_registration:
             result[certificate_id] = CertificateStanding(

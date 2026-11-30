@@ -191,7 +191,6 @@ class Settings:
     awid_service_token: str | None
     public_origin: str
     dashboard_jwt_secret: str
-    require_registered_certificates: bool
     app_grant_max_age_seconds: int
     hook_producer_keys: tuple["HookProducerKey", ...]
     federation_outbound: FederationOutbound = field(default_factory=FederationOutbound)
@@ -261,33 +260,6 @@ def get_awid_member_signing_keys() -> dict[str, bytes]:
         raise ValueError(
             "AWID_MEMBER_KEYS_FILE must name a nonempty JSON map of canonical team IDs to readable Ed25519 PEM key files"
         ) from None
-
-
-def require_registered_certificates() -> bool:
-    """Staged existence-required certificate verification (hosted anchoring).
-
-    Controlled by ``AWEB_REQUIRE_REGISTERED_CERTIFICATES`` (default OFF).
-
-    When ON, a team certificate that passes signature and revocation checks
-    must ALSO exist at the AWID registry: an unregistered certificate is
-    unrevocable (the revocation check can never name it), so once the hosted
-    anchoring backfill has run, "not registered" becomes a verification
-    failure rather than a pass-by-omission.
-
-    Activation contract (docs/drafts/hosted-certificate-anchoring.md):
-    this flag may be enabled only once the anchoring backfill's failure
-    enumeration is EMPTY or every enumerated failure has an individual
-    remediation completed (the emptiness gate). Unregistered-certificate
-    gaps that do not self-heal escalate within the operational bound of
-    three consecutive failed reconciliation cycles or 24 hours, whichever
-    comes first. Flipping this ON in production is an ops act gated on the
-    backfill report — enabling it before backfill locks out every
-    pre-anchoring hosted member.
-
-    Read from the environment at call time (like the rest of the settings)
-    so the OFF path costs nothing and tests can toggle it per-case.
-    """
-    return _env_bool("AWEB_REQUIRE_REGISTERED_CERTIFICATES")
 
 
 def member_standing_key_pins() -> dict[str, bytes]:
@@ -576,7 +548,6 @@ def get_settings() -> Settings:
         awid_member_signing_keys=member_keys,
         public_origin=get_public_origin(),
         dashboard_jwt_secret=os.getenv("AWEB_DASHBOARD_JWT_SECRET", ""),
-        require_registered_certificates=require_registered_certificates(),
         app_grant_max_age_seconds=get_app_grant_max_age_seconds(),
         hook_producer_keys=get_hook_producer_keys(),
         app_internal_origins=get_app_internal_origins(),

@@ -1476,9 +1476,8 @@ def _team_cache_payload(*, fetched_at: int, ttl_seconds: int) -> str:
 
 @pytest.mark.asyncio
 async def test_cached_certificates_stale_refresh_failure_is_loud(monkeypatch, caplog):
-    """The team-certificate tier gates every authenticated request once the
-    staged existence check (AWEB_REQUIRE_REGISTERED_CERTIFICATES) is enabled, so
-    a failed background refresh warns with the team, the served data's age and
+    """The team-certificate tier gates every authenticated request through the
+    server's certificate registration check, so a failed background refresh warns with the team, the served data's age and
     the error — the sibling of the revocation-refresh warning, not a swallowed
     debug line."""
     now = 1_000_000
