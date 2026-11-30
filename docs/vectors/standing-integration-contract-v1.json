@@ -35,7 +35,7 @@
     "commit": "ab3e3052c6ae592595deeff33d0c9bae9e12efa7",
     "file": "docs/vectors/cli-integration-contract-v1.json",
     "sha256": "00c59845dfb860f688a57cc986442e76b4d2d67c677fcf7c52e283a41d557682",
-    "change": "executable aw becomes CLIENT; the standing identity selector, with an ignored frozen selector refused; typed unsupported dispositions for two frozen-authority scenarios; a separate hosted-retirement refusal; two proposed codes; the binding condition and the cut; no agent-docs writes; not_in_contract entries marked not carried; the imperative setup and invite rows not carried (org apply); the released-aw appendix is not carried"
+    "change": "executable aw becomes CLIENT; the standing identity selector, with an ignored frozen selector refused; typed unsupported dispositions for two frozen-authority scenarios; a separate hosted-retirement refusal; two proposed codes; the binding condition and the cut; no agent-docs writes; not_in_contract entries marked not carried; the released-aw appendix is not carried"
   },
   "code_list": {
     "file": "docs/vectors/standing-integration-codes-v1.json",
@@ -510,6 +510,306 @@
       }
     },
     {
+      "id": "invite_mint",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "ISSUER",
+        "id",
+        "team",
+        "invite",
+        "--team-id",
+        "T",
+        "--json"
+      ],
+      "selector": "ISSUER",
+      "authority": "hosted team: the issuer's hosted membership; controller team: the team controller key",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "status": {
+              "enum": [
+                "created"
+              ]
+            },
+            "invite_id": "string",
+            "token": "string",
+            "for_human": {
+              "nullable": "string"
+            }
+          },
+          "optional": {
+            "expires_at": "string"
+          }
+        }
+      },
+      "notes": "token is a secret; no service URL in the answer"
+    },
+    {
+      "id": "invite_inspect_hosted_active",
+      "argv": [
+        "CLIENT",
+        "team",
+        "invite",
+        "inspect",
+        "--json"
+      ],
+      "selector": "shared selector; creates nothing",
+      "authority": "none",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "kind": {
+              "enum": [
+                "hosted"
+              ]
+            },
+            "canonical_team_id": "string",
+            "identity_scope": {
+              "enum": [
+                "local",
+                "global",
+                "unknown"
+              ]
+            },
+            "server_url": "string",
+            "status": {
+              "enum": [
+                "active"
+              ]
+            },
+            "expires_at": {
+              "nullable": "string"
+            }
+          },
+          "optional": {}
+        }
+      },
+      "stdin": "the token, one line",
+      "controls": [
+        "one valid response from each lane: hosted active, controller, inactive preview, refused",
+        "a wrong status in each lane fails",
+        "a missing or present-when-forbidden invite fails"
+      ],
+      "notes": "unsigned: canonical_team_id and server_url are claims to check against independently verified coordinates"
+    },
+    {
+      "id": "invite_inspect_controller",
+      "argv": [
+        "CLIENT",
+        "team",
+        "invite",
+        "inspect",
+        "--json"
+      ],
+      "selector": "shared selector; creates nothing",
+      "authority": "none",
+      "network": false,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "kind": {
+              "enum": [
+                "controller"
+              ]
+            },
+            "canonical_team_id": "string",
+            "server_url": "string",
+            "identity_scope": {
+              "enum": [
+                "unknown"
+              ]
+            },
+            "status": {
+              "enum": [
+                "unverified"
+              ]
+            }
+          },
+          "optional": {}
+        }
+      },
+      "stdin": "the token, one line",
+      "notes": "decoded locally; no expires_at"
+    },
+    {
+      "id": "invite_inspect_inactive_preview",
+      "argv": [
+        "CLIENT",
+        "team",
+        "invite",
+        "inspect",
+        "--json"
+      ],
+      "selector": "shared selector; creates nothing",
+      "authority": "none",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "error": {
+              "object": {
+                "required": {
+                  "code": {
+                    "enum": [
+                      "expired",
+                      "exhausted",
+                      "revoked"
+                    ]
+                  },
+                  "message": "string"
+                },
+                "optional": {}
+              }
+            },
+            "invite": {
+              "object": {
+                "required": {
+                  "kind": {
+                    "enum": [
+                      "hosted"
+                    ]
+                  },
+                  "canonical_team_id": "string",
+                  "identity_scope": {
+                    "enum": [
+                      "local",
+                      "global",
+                      "unknown"
+                    ]
+                  },
+                  "server_url": "string",
+                  "status": {
+                    "enum": [
+                      "expired",
+                      "exhausted",
+                      "revoked"
+                    ]
+                  },
+                  "expires_at": {
+                    "nullable": "string"
+                  }
+                },
+                "optional": {}
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "stdin": "the token, one line",
+      "exits": {
+        "1": "a known inactive hosted invitation (HTTP 200 with safe metadata)"
+      },
+      "relations": [
+        "invite.status == error.code"
+      ],
+      "notes": "codes owned by docs/invite-inspection.md"
+    },
+    {
+      "id": "invite_inspect_refused",
+      "argv": [
+        "CLIENT",
+        "team",
+        "invite",
+        "inspect",
+        "--json"
+      ],
+      "selector": "shared selector; creates nothing",
+      "authority": "none",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "error": {
+              "object": {
+                "required": {
+                  "code": {
+                    "enum": [
+                      "exhausted",
+                      "expired_or_revoked",
+                      "malformed_token",
+                      "unsupported_version",
+                      "unknown_or_invalid",
+                      "server_unreachable",
+                      "server_mismatch"
+                    ]
+                  },
+                  "message": "string"
+                },
+                "optional": {}
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "stdin": "the token, one line",
+      "exits": {
+        "1": "inspection failed: exhausted (HTTP 409) or expired_or_revoked (HTTP 410) carry no metadata",
+        "2": "usage: absent, multiline or oversized stdin; code malformed_token"
+      },
+      "forbidden": [
+        "invite"
+      ],
+      "notes": "codes owned by docs/invite-inspection.md"
+    },
+    {
+      "id": "invite_accept",
+      "argv": [
+        "CLIENT",
+        "--identity-home",
+        "FRESH",
+        "id",
+        "team",
+        "accept-invite",
+        "--token-stdin",
+        "--name",
+        "A",
+        "--local",
+        "--json"
+      ],
+      "selector": "FRESH",
+      "authority": "the token; a controller token also needs this machine's invite record and the team controller authority",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "status": {
+              "enum": [
+                "accepted"
+              ]
+            },
+            "team_id": "string",
+            "alias": "string",
+            "cert_path": "string"
+          },
+          "optional": {
+            "connected": "bool",
+            "aweb_url": "string",
+            "connect_command": "string",
+            "id_registration": "string",
+            "team_key": "object",
+            "responsibility": "object"
+          }
+        }
+      },
+      "stdin": "the token, one line",
+      "codes": [
+        "native_agent_signature_pending"
+      ],
+      "recovery": "after any nonzero exit, read id status --team T for the exact recipient home; reconnect with workspace connect to the verified service for this join, without reusing the token, only when team_id is T, alias is the requested name, certificate_present and signing_key_present are true and workspace_bound is false; certificate_present false -> keep the home, the service side is unresolved; anything else, including an unrelated or ambiguous binding -> keep the home and stop; a native_agent_signature_pending retry keeps the same token, name, home and --parent",
+      "notes": "optional --parent PARENT, the selected standing parent home under the selector rule; a controller token needs this machine's invite record and controller authority"
+    },
+    {
       "id": "init_join_from",
       "argv": [
         "CLIENT",
@@ -907,6 +1207,45 @@
       }
     },
     {
+      "id": "team_create",
+      "argv": [
+        "CLIENT",
+        "id",
+        "team",
+        "create",
+        "--name",
+        "N",
+        "--namespace",
+        "D",
+        "--json"
+      ],
+      "selector": "the namespace controller's home",
+      "authority": "the namespace's controller key on this machine",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "status": {
+              "enum": [
+                "created"
+              ]
+            },
+            "team_id": "string",
+            "team_did_key": "string",
+            "team_key_path": "string"
+          },
+          "optional": {
+            "registry_url": "string"
+          }
+        }
+      },
+      "codes": [
+        "controller_key_missing"
+      ],
+      "notes": "classifications team_name_taken, team_name_unconfirmed"
+    },
+    {
       "id": "team_show_server",
       "argv": [
         "CLIENT",
@@ -942,6 +1281,115 @@
         }
       },
       "notes": "classification team_server_record_missing"
+    },
+    {
+      "id": "team_set_server",
+      "argv": [
+        "CLIENT",
+        "id",
+        "team",
+        "set-server",
+        "--team",
+        "N",
+        "--namespace",
+        "D",
+        "--url",
+        "URL",
+        "--json"
+      ],
+      "selector": "the team controller's home",
+      "authority": "the team controller key",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "status": {
+              "enum": [
+                "published"
+              ]
+            },
+            "team_id": "string",
+            "server_url": "string",
+            "audience": "string",
+            "issued_at": "string",
+            "team_did_key": "string",
+            "registry_url": "string"
+          },
+          "optional": {}
+        }
+      }
+    },
+    {
+      "id": "team_register",
+      "argv": [
+        "CLIENT",
+        "id",
+        "team",
+        "register",
+        "--service",
+        "URL",
+        "--team",
+        "T",
+        "--json"
+      ],
+      "selector": "the team controller's home",
+      "authority": "the team controller key",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "status": "string",
+            "awid_team_id": "string",
+            "service_url": "string",
+            "dry_run": "bool",
+            "timestamp": "string",
+            "controller_did": "string"
+          },
+          "optional": {
+            "next_steps": "array"
+          }
+        }
+      },
+      "notes": "the service's own refusal code is kept in error.code and error.reason"
+    },
+    {
+      "id": "team_invite_byot",
+      "argv": [
+        "CLIENT",
+        "id",
+        "team",
+        "invite",
+        "--team",
+        "N",
+        "--namespace",
+        "D",
+        "--json"
+      ],
+      "selector": "the team controller's home",
+      "authority": "the team controller key",
+      "network": true,
+      "output": "json",
+      "answer": {
+        "object": {
+          "required": {
+            "status": {
+              "enum": [
+                "created"
+              ]
+            },
+            "invite_id": "string",
+            "token": "string",
+            "for_human": {
+              "nullable": "string"
+            }
+          },
+          "optional": {
+            "expires_at": "string"
+          }
+        }
+      }
     },
     {
       "id": "grant_mint",
@@ -2271,22 +2719,12 @@
     "the client's files (a bounded recorded read is planned outside version 1)",
     "text output, stderr and help text",
     "fallback key names",
-    "team list and team invite: not carried",
+    "team list and team invite: not carried (team invite inspect is listed)",
     "status publish, status-host and health commands: not carried",
     "heartbeat: not carried",
     "installing the wake and custody services",
     "the workspace roster as authority",
-    "--preflight on invitation minting",
-    "--identity-home ISSUER id team invite --team-id T --json (invite_mint): not carried: durable team and membership changes are applied by org apply (product spec v1 section 7), so the imperative setup and invite surface is not part of the standing edition",
-    "team invite inspect --json (invite_inspect_hosted_active): not carried: durable team and membership changes are applied by org apply (product spec v1 section 7), so the imperative setup and invite surface is not part of the standing edition",
-    "team invite inspect --json (invite_inspect_controller): not carried: durable team and membership changes are applied by org apply (product spec v1 section 7), so the imperative setup and invite surface is not part of the standing edition",
-    "team invite inspect --json (invite_inspect_inactive_preview): not carried: durable team and membership changes are applied by org apply (product spec v1 section 7), so the imperative setup and invite surface is not part of the standing edition",
-    "team invite inspect --json (invite_inspect_refused): not carried: durable team and membership changes are applied by org apply (product spec v1 section 7), so the imperative setup and invite surface is not part of the standing edition",
-    "--identity-home FRESH id team accept-invite --token-stdin --name A --local --json (invite_accept): not carried: durable team and membership changes are applied by org apply (product spec v1 section 7), so the imperative setup and invite surface is not part of the standing edition",
-    "id team create --name N --namespace D --json (team_create): not carried: durable team and membership changes are applied by org apply (product spec v1 section 7), so the imperative setup and invite surface is not part of the standing edition",
-    "id team set-server --team N --namespace D --url URL --json (team_set_server): not carried: durable team and membership changes are applied by org apply (product spec v1 section 7), so the imperative setup and invite surface is not part of the standing edition",
-    "id team register --service URL --team T --json (team_register): not carried: durable team and membership changes are applied by org apply (product spec v1 section 7), so the imperative setup and invite surface is not part of the standing edition",
-    "id team invite --team N --namespace D --json (team_invite_byot): not carried: durable team and membership changes are applied by org apply (product spec v1 section 7), so the imperative setup and invite surface is not part of the standing edition"
+    "--preflight on invitation minting"
   ],
   "advertisement": "the marker of the current phase (1 before the cut, 2 from the cut) only after every entry holds and the consumer (Pepe's side) approves this edition",
   "pending_requirements": [
