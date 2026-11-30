@@ -174,12 +174,8 @@ Aweb copies are operational cache/route state, not registry authority.
 
 ## Compatibility: removed reachability and visibility fields
 
-AWID migration `003_drop_address_reachability.sql` is current shipped schema. It
-refused to run while any active row had non-neutral legacy visibility, then
-dropped both `public_addresses.reachability` and
-`public_addresses.visible_to_team_id`.
-
-Therefore those columns are **not current resolver schema**. Current AWID API
+`public_addresses` has no `reachability` or `visible_to_team_id` column, so
+they are **not current resolver schema**. Current AWID API
 models may still accept or decode `reachability` and `visible_to_team_id` from
 older clients/servers as ignored compatibility fields. They must not affect:
 

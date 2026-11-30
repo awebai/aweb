@@ -331,7 +331,7 @@ async def test_suggest_alias_prefix_visits_a_fixed_number_of_rows_past_one_held_
 async def _held_prefix_plan_rows(conn, rows):
     """Rows the exact suggestion statement visits over one heavily held prefix.
 
-    Disposable relations with migration 063's column and indexes, holding
+    Disposable relations with the agents name-prefix column and indexes, holding
     `rows` live aliases that all hold bob. A plan control, not a product
     write: only the distribution matters, and a world this size cannot be
     built through connect inside a test.
@@ -399,17 +399,14 @@ async def test_suggestion_plan_stops_at_the_first_match_of_a_held_prefix(
 
 
 def _unkeyed_index_sql(table, key):
-    """The agents indexes migration 063 creates, built on a disposable table."""
+    """The agents name-prefix indexes, built on a disposable table."""
     del key  # The indexes name their own columns.
-    migration = next(
-        (Path(aweb.__file__).parent / "migrations" / "aweb").glob(
-            "*_alias_name_prefix.sql"
-        )
-    )
+    migration = Path(aweb.__file__).parent / "migrations" / "aweb" / "001_initial.sql"
     statements = re.findall(
-        r"CREATE INDEX \w+\s+ON \{\{tables\.agents\}\}[^;]+;", migration.read_text()
+        r"CREATE INDEX idx_agents_(?:active|unkeyed)_name_prefix(?:_rows)?\s+ON \{\{tables\.agents\}\}[^;]+;",
+        migration.read_text(),
     )
-    assert statements, migration
+    assert len(statements) == 3, statements
     return [
         re.sub(
             r"CREATE INDEX \w+\s+ON \{\{tables\.agents\}\}",
@@ -437,7 +434,7 @@ def _plan_buffers(plan):
 async def _late_batch_buffers(conn, processed, *, unkeyed=5):
     """Buffer work of the backfill's next batch read after `processed` rows.
 
-    A disposable relation shaped like agents with migration 063's indexes.
+    A disposable relation shaped like agents with its name-prefix indexes.
     Every row starts unkeyed, as rows written before 063 do; the first
     `processed` are then keyed and committed, as earlier batches leave them,
     with no vacuum. Their old entries stay in the unkeyed index until vacuum,

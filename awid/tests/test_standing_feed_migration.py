@@ -1,15 +1,12 @@
 """Signed revoke compatibility and allocation boundaries for the standing feed migration."""
 
-from shutil import copyfile
 from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from pgdbm.migrations import AsyncMigrationManager
 
 from awid_service.main import create_app
 from awid_service.standing_feed import StandingFeedUnavailableError, read_signed_range
-from awid_service.testing_templates import AWID_MIGRATION_DIRECTORY
 from conftest import (
     CONTROLLER_ORIGIN,
     _awid_db_infra,
@@ -32,7 +29,6 @@ from test_team_recreation_revocations import (
 
 
 _LAST_POSITION = 2**63 - 1
-_REVOCATION_INDEX_MIGRATION = "021_team_certificate_revocation_index.sql"
 
 
 async def _certificate_row(db, certificate_id):
@@ -181,19 +177,11 @@ async def test_missing_feed_head_keeps_successful_certificate_fetch(
 
 
 @pytest.mark.asyncio
-async def test_revocation_index_backfill_keeps_the_earliest_timestamp(
-    shared_test_pool, fake_redis, tmp_path
+async def test_a_recreated_team_reports_the_earliest_revocation(
+    shared_test_pool, fake_redis
 ):
-    previous = tmp_path / "previous"
-    previous.mkdir()
-    for migration in AWID_MIGRATION_DIRECTORY.glob("*.sql"):
-        if migration.name < _REVOCATION_INDEX_MIGRATION:
-            copyfile(migration, previous / migration.name)
-
-    async with _awid_db_infra(shared_test_pool, run_migrations=False) as infra:
+    async with _awid_db_infra(shared_test_pool, run_migrations=True) as infra:
         db = infra.get_manager("aweb")
-        legacy = AsyncMigrationManager(db, str(previous), module_name="awid-service")
-        await legacy.apply_pending_migrations()
         app = create_app(db_infra=infra, redis=fake_redis)
         ns_key, ns_did = controller_keypair()
         team_key, team_did = controller_keypair()
@@ -222,11 +210,6 @@ async def test_revocation_index_backfill_keeps_the_earliest_timestamp(
                 cert_id,
             )
             assert earliest is not None
-
-            current = AsyncMigrationManager(
-                db, str(AWID_MIGRATION_DIRECTORY), module_name="awid-service"
-            )
-            await current.apply_pending_migrations()
 
             await _create_team_with_key(
                 client, ns_key, ns_did, "local", "base", team_did

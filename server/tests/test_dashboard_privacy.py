@@ -89,16 +89,6 @@ async def registered_privacy_app(shared_test_pool, monkeypatch):
         yield env
 
 
-@pytest_asyncio.fixture
-async def pre_chat_coverage_privacy_app(
-    shared_test_pool, monkeypatch, chat_coverage_upgrade
-):
-    async with privacy_stack(
-        shared_test_pool, monkeypatch, database=chat_coverage_upgrade.infra
-    ) as env:
-        yield env
-
-
 @asynccontextmanager
 async def privacy_stack(
     shared_test_pool,
