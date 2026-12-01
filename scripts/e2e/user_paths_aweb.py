@@ -750,6 +750,34 @@ def chat_send_and_wait():
     return dict(member=member, waited=waited, rows=rows)
 
 
+def mail_inbox():
+    """mail inbox lists the member's unread mail a page at a time, continued by
+    its cursor, and the service holds each listed message as read."""
+    member, sender = correspondents("inboxer")
+    sent = [
+        send(sender, "--to", member["alias"], "--subject", subject, body=subject)
+        for subject in ("one", "two", "three")
+    ]
+    ids = [message["conversation_id"] for message in sent]
+    first = answer(mail(member, "inbox", "--limit", "2"), "aweb mail inbox --limit 2")
+    if len(first["messages"]) != 2 or not first["has_more"] or not first["next_cursor"]:
+        raise AssertionError(f"a page of two answered {first}")
+    if unread_rows(*ids) != 1:
+        raise AssertionError("the service does not hold the first page as read")
+    rest = answer(
+        mail(member, "inbox", "--limit", "2", "--cursor", first["next_cursor"]),
+        "aweb mail inbox --cursor",
+    )
+    if len(rest["messages"]) != 1 or rest["has_more"]:
+        raise AssertionError(f"the continuation answered {rest}")
+    listed = {message["message_id"] for message in first["messages"] + rest["messages"]}
+    if listed != {message["message_id"] for message in sent} or unread_rows(*ids) != 0:
+        raise AssertionError(
+            f"listed {listed}, sent {sent}; unread {unread_rows(*ids)}"
+        )
+    return dict(member=member, first=first, rest=rest)
+
+
 CASES = {
     "aweb/version/head-build": head_build,
     "aweb/workspace/connect-and-status": workspace_connect_and_status,
@@ -760,6 +788,7 @@ CASES = {
     "aweb/mail/show-conversation": mail_show_conversation,
     "aweb/mail/threads": mail_threads,
     "aweb/mail/unread-count": mail_unread_count,
+    "aweb/mail/inbox": mail_inbox,
     "aweb/chat/send-and-leave": chat_send_and_leave,
     "aweb/chat/send-and-wait": chat_send_and_wait,
     "aweb/chat/send": chat_send,

@@ -96,6 +96,7 @@ class UserPathsAdmission(unittest.TestCase):
                 "aweb/mail/show-conversation",
                 "aweb/mail/threads",
                 "aweb/mail/unread-count",
+                "aweb/mail/inbox",
                 "aweb/chat/send-and-leave",
                 "aweb/chat/send-and-wait",
                 "aweb/chat/send",
