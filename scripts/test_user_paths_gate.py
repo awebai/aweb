@@ -555,6 +555,56 @@ class UserPathsAdmission(unittest.TestCase):
                 with self.assertRaises(ProcessLookupError, msg=failure):
                     os.kill(pid, 0)
 
+    def test_mail_inbox_checks_each_page_against_the_stored_reads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cases = self._cases(directory)
+            member, sender = self._stub_members(cases)
+            sent = [
+                dict(message_id=f"m{n}", conversation_id=f"c{n}") for n in (1, 2, 3)
+            ]
+            cases.send = lambda *args, body: sent[["one", "two", "three"].index(body)]
+            pages = {
+                "unread": dict(
+                    messages=[dict(message_id="m3"), dict(message_id="m2")],
+                    has_more=True,
+                    next_cursor="k1",
+                ),
+                "unread-k1": dict(messages=[dict(message_id="m1")], has_more=False),
+                "all": dict(
+                    messages=[dict(message_id="m3"), dict(message_id="m2")],
+                    has_more=True,
+                    next_cursor="k2",
+                ),
+                "all-k2": dict(messages=[dict(message_id="m1")], has_more=False),
+            }
+            text = (
+                "MAILS: 2\n\nMore messages are not shown on this page.\n"
+                "Continue with: aweb mail inbox --team crew:x --identity-home /m "
+                "--show-all --limit 2 --cursor k2\n"
+            )
+
+            def run(args):
+                key = ("all" if "--show-all" in args else "unread") + (
+                    "-" + args[args.index("--cursor") + 1] if "--cursor" in args else ""
+                )
+                if "--json" not in args:
+                    return subprocess.CompletedProcess(args, 0, text, "")
+                return subprocess.CompletedProcess(args, 0, json.dumps(pages[key]), "")
+
+            cases.aweb = lambda *args, **kwargs: run(list(args))
+
+            def stored(after_first):
+                reads = iter(
+                    [set(), after_first, {"m1", "m2", "m3"}, {"m1", "m2", "m3"}]
+                )
+                cases.read_ids = lambda *ids: next(reads)
+
+            stored({"m3", "m2"})
+            self.assertEqual(cases.mail_inbox()["listed"], ["m3", "m2", "m1"])
+            stored({"m3", "m1"})
+            with self.assertRaises(AssertionError):
+                cases.mail_inbox()
+
     def test_the_case_runner_runs_exactly_the_declared_cases(self):
         saved = os.environ.get("AWEB_BIN")
         os.environ["AWEB_BIN"] = "/unused"
