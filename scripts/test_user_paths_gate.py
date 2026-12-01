@@ -2,6 +2,8 @@
 
 import json
 import os
+import time
+import shlex
 import signal
 import subprocess
 from pathlib import Path
@@ -94,6 +96,9 @@ class UserPathsAdmission(unittest.TestCase):
                 "aweb/mail/show-conversation",
                 "aweb/mail/threads",
                 "aweb/mail/unread-count",
+                "aweb/chat/send-and-leave",
+                "aweb/chat/send-and-wait",
+                "aweb/chat/send",
             ],
         )
         build = dict(case="aweb/version/head-build", status="PASSED")
@@ -420,6 +425,134 @@ class UserPathsAdmission(unittest.TestCase):
                 (evidence / "coverage-summary.txt").read_text(),
                 result_model.COVERAGE_SUMMARY + "\n",
             )
+
+    def _cases(self, directory):
+        """The aweb case module, loaded with the stage environment it reads."""
+        env = dict(AWEB_BIN=str(Path(directory) / "aweb"))
+        saved = {key: os.environ.get(key) for key in env}
+        os.environ.update(env)
+        try:
+            return load("user_paths_aweb")
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+    def _stub_members(self, cases):
+        member = dict(home="/m", team_id="crew:x", alias="member")
+        sender = dict(home="/s", team_id="crew:x", alias="sender")
+        cases.correspondents = lambda name: (member, sender)
+        cases.body_file = lambda body: "/dev/null"
+        return member, sender
+
+    def test_chat_send_binds_its_answer_to_the_stored_message(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cases = self._cases(directory)
+            member, sender = self._stub_members(cases)
+            rows = [
+                dict(
+                    message_id="m-start",
+                    **{"from": "sender"},
+                    body="start",
+                    leaving=True,
+                ),
+                dict(
+                    message_id="m-continued",
+                    **{"from": "member"},
+                    body="continued",
+                    leaving=False,
+                ),
+            ]
+            cases.chat_rows = lambda session_id: rows
+
+            def run(continued):
+                def aweb(*args, **kwargs):
+                    answer = (
+                        dict(session_id="s-1")
+                        if "send-and-leave" in args
+                        else continued
+                    )
+                    return subprocess.CompletedProcess(args, 0, json.dumps(answer), "")
+
+                cases.aweb = aweb
+                return cases.chat_send()
+
+            for answer in ({}, dict(session_id="s-1"), dict(message_id="m-start")):
+                with self.assertRaises(AssertionError, msg=answer):
+                    run(answer)
+            self.assertEqual(
+                run(dict(message_id="m-continued"))["continued"]["message_id"],
+                "m-continued",
+            )
+
+    def test_chat_send_and_leave_checks_the_stored_leaving_message(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cases = self._cases(directory)
+            member, sender = self._stub_members(cases)
+            cases.aweb = lambda *args, **kwargs: subprocess.CompletedProcess(
+                args, 0, json.dumps(dict(session_id="s-1")), ""
+            )
+
+            def run(rows):
+                cases.chat_rows = lambda session_id: rows
+                return cases.chat_send_and_leave()
+
+            stored = dict(
+                message_id="m-1", body="hello", leaving=True, **{"from": "sender"}
+            )
+            self.assertEqual(run([stored])["rows"], [stored])
+            for rows in (
+                [dict(stored, leaving=False)],
+                [dict(stored, body="other")],
+                [dict(stored, **{"from": "member"})],
+                [stored, stored],
+                [],
+            ):
+                with self.assertRaises(AssertionError, msg=rows):
+                    run(rows)
+
+    def test_send_and_wait_reaps_its_waiter_when_the_case_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cases = self._cases(directory)
+            pidfile = Path(directory) / "pid"
+            waiter = Path(directory) / "aweb"
+            waiter.write_text(
+                f"#!/bin/sh\necho $$ > {shlex.quote(str(pidfile))}\nexec sleep 60\n"
+            )
+            waiter.chmod(0o755)
+            self._stub_members(cases)
+
+            def launched_waiter():
+                for _ in range(100):
+                    if pidfile.exists() and pidfile.read_text().strip():
+                        return
+                    time.sleep(0.05)
+
+            def readback_fails(alias, body):
+                launched_waiter()
+                raise RuntimeError("read-back failed")
+
+            def session_found(alias, body):
+                launched_waiter()
+                return dict(session_id="s-1")
+
+            def reply_fails(*args, **kwargs):
+                return subprocess.CompletedProcess(args, 2, "", "reply refused")
+
+            for failure in ("read-back", "reply"):
+                pidfile.unlink(missing_ok=True)
+                if failure == "read-back":
+                    cases.chat_session_of = readback_fails
+                else:
+                    cases.chat_session_of = session_found
+                    cases.aweb = reply_fails
+                with self.assertRaises((AssertionError, RuntimeError), msg=failure):
+                    cases.chat_send_and_wait()
+                pid = int(pidfile.read_text().strip())
+                with self.assertRaises(ProcessLookupError, msg=failure):
+                    os.kill(pid, 0)
 
     def test_the_case_runner_runs_exactly_the_declared_cases(self):
         saved = os.environ.get("AWEB_BIN")
