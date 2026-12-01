@@ -1378,3 +1378,70 @@ async def test_a_chat_send_that_waited_with_standing_unchanged_commits(
     )
     assert response.status_code == 200, response.text
     assert (stored, sessions) == (1, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "revoke_opening_certificate", [False, True], ids=["unchanged", "deny-not-applied"]
+)
+async def test_shared_team_policy_uses_the_opening_statement_until_its_deny_applies(
+    registered_privacy_app, monkeypatch, revoke_opening_certificate
+):
+    """The sender's own opening credential is decided by its row, statement and
+    feed; only other credentials go to the exact-status owner (Antares fb22c1a0;
+    protocol coordination's review probe 8628b987)."""
+    import json as jsonlib
+
+    from test_mail_retry_after_lost_completion import RetryPath, signed_mail
+
+    from aweb.application_state import application_registry_client
+
+    env = registered_privacy_app
+    _registry, _follower, _handle, statement = await _standing_setup(env, monkeypatch)
+    if revoke_opening_certificate:
+        # Revoked at the registry; the consumer has not applied the deny.
+        await _revoke_current_certificate(env)
+    admitted = await _roster(env, standing=[statement])
+    assert admitted.status_code == 200, admitted.text
+    client = application_registry_client(env.app.state)
+    _record_registry_reads(monkeypatch, client)
+    cls = type(client)
+    original = cls.team_certificate_standing
+    certificate_reads = []
+
+    async def observed(self, domain, name, certificate_id, *args, **kwargs):
+        certificate_reads.append(certificate_id)
+        return await original(self, domain, name, certificate_id, *args, **kwargs)
+
+    monkeypatch.setattr(cls, "team_certificate_standing", observed)
+    payload = signed_mail(
+        env,
+        path=RetryPath.NAMED_RECIPIENT,
+        recipient_stable_id=env.actors["bob"].stable_id,
+    )
+    body = jsonlib.dumps(payload).encode()
+    response = await env.client.post(
+        "/v1/messages",
+        content=body,
+        headers={
+            **_actor_v2_headers(
+                env,
+                env.actors["alice"],
+                method="POST",
+                path="/v1/messages",
+                body=body,
+                standing=[statement],
+            ),
+            "Content-Type": "application/json",
+        },
+    )
+    stored = await env.db.fetch_val(
+        "SELECT count(*) FROM {{tables.messages}} WHERE message_id=$1::uuid",
+        payload["message_id"],
+    )
+    assert response.status_code == 200, (response.text, certificate_reads)
+    assert stored == 1
+    # The opening credential is never sent to the exact-status owner; the
+    # recipient's certificate is.
+    assert env.standing_certificate_id not in certificate_reads
+    assert certificate_reads
