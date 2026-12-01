@@ -1199,7 +1199,9 @@ async def test_a_mail_ack_that_waited_with_standing_unchanged_marks_it_read(
     assert read_at is not None
 
 
-async def _chat_read_while_the_receipt_is_held(env, monkeypatch, *, deny: bool):
+async def _chat_read_while_the_receipt_is_held(
+    env, monkeypatch, *, deny: bool, watermark: bool = False
+):
     import asyncio
     import json as jsonlib
 
@@ -1227,7 +1229,9 @@ async def _chat_read_while_the_receipt_is_held(env, monkeypatch, *, deny: bool):
         env, monkeypatch, alias="bob"
     )
     path = f"/v1/chat/sessions/{session_id}/read"
-    read_body = jsonlib.dumps({"message_ids": [message_id]}).encode()
+    read_body = jsonlib.dumps(
+        {"up_to_message_id": message_id} if watermark else {"message_ids": [message_id]}
+    ).encode()
     reader_did = await env.db.fetch_val(
         "SELECT did FROM {{tables.chat_participants}} "
         "WHERE session_id=$1::uuid AND (did=$2 OR current_did_key=$2)",
@@ -1255,13 +1259,12 @@ async def _chat_read_while_the_receipt_is_held(env, monkeypatch, *, deny: bool):
 
     async with env.db.transaction() as holder:
         # The read's last wait: its receipt upsert on (session, reader).
+        # A receipt that names no message yet, so either read advances it.
         await holder.execute(
             "INSERT INTO {{tables.chat_read_receipts}} "
-            "(session_id, did, last_read_message_id, last_read_at) "
-            "VALUES ($1::uuid, $2, $3::uuid, $4)",
+            "(session_id, did, last_read_at) VALUES ($1::uuid, $2, $3)",
             session_id,
             reader_did,
-            message_id,
             sentinel,
         )
         waiting = asyncio.create_task(read())
@@ -1281,11 +1284,12 @@ async def _chat_read_while_the_receipt_is_held(env, monkeypatch, *, deny: bool):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("watermark", [False, True], ids=["exact-ids", "up-to"])
 async def test_a_deny_applied_while_a_chat_read_waits_keeps_the_receipt(
-    registered_privacy_app, monkeypatch
+    registered_privacy_app, monkeypatch, watermark
 ):
     response, unchanged = await _chat_read_while_the_receipt_is_held(
-        registered_privacy_app, monkeypatch, deny=True
+        registered_privacy_app, monkeypatch, deny=True, watermark=watermark
     )
     assert response.status_code == 403, response.text
     assert response.json()["detail"]["code"] == "standing_denied"
@@ -1293,11 +1297,12 @@ async def test_a_deny_applied_while_a_chat_read_waits_keeps_the_receipt(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("watermark", [False, True], ids=["exact-ids", "up-to"])
 async def test_a_chat_read_that_waited_with_standing_unchanged_records_it(
-    registered_privacy_app, monkeypatch
+    registered_privacy_app, monkeypatch, watermark
 ):
     response, unchanged = await _chat_read_while_the_receipt_is_held(
-        registered_privacy_app, monkeypatch, deny=False
+        registered_privacy_app, monkeypatch, deny=False, watermark=watermark
     )
     assert response.status_code == 200, response.text
     assert not unchanged

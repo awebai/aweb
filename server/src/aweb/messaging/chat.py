@@ -735,9 +735,6 @@ async def mark_messages_read_up_to(
                    AND message_id = {{tables.chat_read_receipts}}.last_read_message_id),
                 0
             )
-        await recheck_request_standing(
-            request, tx, agent_id=participant_agent_uuid
-        )
             """,
             session_id,
             participant_did,
@@ -746,6 +743,7 @@ async def mark_messages_read_up_to(
             read_time,
             watermark["seq"],
         )
+        await recheck_request_standing(request, tx, agent_id=participant_agent_uuid)
 
     record_did_wakes([participant_did], "chat")
     return {
