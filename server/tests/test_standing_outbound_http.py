@@ -174,7 +174,10 @@ async def _remote_send_with_deny_at_resolution(
         source, alice, monkeypatch
     )
 
+    applied = []
+
     def apply_deny():
+        applied.append(True)
         registry.invalidate(handle)
         moment = _now().replace(microsecond=0)
         follower.view.apply(registry.range(0, observed=moment), now=_now())
@@ -191,6 +194,7 @@ async def _remote_send_with_deny_at_resolution(
             source.origin, alice, path=path, body=body, statement=statement
         ),
     )
+    assert bool(applied) == deny, "the deny applies while the send resolves its target"
     return response, remote_requests
 
 
