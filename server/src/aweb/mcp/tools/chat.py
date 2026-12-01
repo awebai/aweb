@@ -360,6 +360,7 @@ async def _resolve_chat_target_for_tool(
     selector: CreateSessionRequest | str,
     runtime,
     source: str,
+    request,
 ):
     """Resolve a tool's named recipient or its stored session through one owner."""
     if isinstance(selector, CreateSessionRequest):
@@ -369,9 +370,12 @@ async def _resolve_chat_target_for_tool(
             selector,
             runtime,
             source,
+            request=request,
             session_selection=ChatSessionSelection.REUSE_PAIR,
         )
-    return await resolve_chat_targets(db, sender, selector, runtime, source)
+    return await resolve_chat_targets(
+        db, sender, selector, runtime, source, request=request
+    )
 
 
 @messaging_tool
@@ -476,6 +480,7 @@ async def send_chat(
                 selector=selector if selector is not None else session_id,
                 runtime=runtime,
                 source=source,
+                request=auth.request,
             )
         except (HTTPException, FederationAuthorityError, ServiceError) as exc:
             return _send_refusal(exc, address=address_ref)

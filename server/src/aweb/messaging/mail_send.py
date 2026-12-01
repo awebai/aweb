@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from fastapi import Request
 
 from aweb.messaging.recipient import Recipient
-from aweb.team_auth_deps import recheck_request_standing
+from aweb.team_auth_deps import recheck_request_standing, request_admitted_standing
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, TypedDict
 from uuid import UUID
@@ -1111,6 +1111,7 @@ async def _commit_mail_continuation(
             sender_address=sender.address,
             sender_verified_dids=sender.verified_dids,
             stored_route_continuation=True,
+            opening_standing=request_admitted_standing(request),
         )
         stored = await store_mail(send_db, message=message)
         await touch_conversation_activity(
@@ -1262,6 +1263,7 @@ async def send_mail_conversation_continuation(
         sender_address=sender_address,
         sender_verified_dids=auth_dids(auth),
         stored_route_continuation=True,
+        opening_standing=request_admitted_standing(request),
     )
     replay_lookup = await _stored_exact_send(db, payload=payload, sender_did=sender_did)
     if replay_lookup.stored is not None:
@@ -1840,6 +1842,7 @@ async def _commit_new_local_mail(
             sender_did=sender_did,
             sender_address=sender_address,
             sender_verified_dids=auth_dids(auth),
+            opening_standing=request_admitted_standing(request),
         )
         # If an explicit recipient is present, conversation_id is a caller-chosen
         # initial id. Continuations use conversation_id without recipient fields.
@@ -2024,6 +2027,7 @@ async def _send_mail_to_resolved_target(
                 sender_did=sender_did,
                 sender_address=sender_address,
                 sender_verified_dids=auth_dids(auth),
+                opening_standing=request_admitted_standing(request),
             )
         encrypted_metadata = _validate_encrypted_payload(
             payload,

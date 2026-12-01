@@ -28,7 +28,7 @@ from uuid import UUID
 
 from fastapi import Request
 
-from aweb.team_auth_deps import recheck_request_standing
+from aweb.team_auth_deps import recheck_request_standing, request_admitted_standing
 
 import asyncpg.exceptions
 from awid.federation_errors import FederationAuthorityError
@@ -360,6 +360,7 @@ async def deliver_federated_chat(
     payload: CreateSessionRequest | SendMessageRequest,
     *,
     db,
+    request: Request | None,
     auth: MessagingAuth,
     sender_address: str | None,
     id_chain: dict | None,
@@ -455,6 +456,7 @@ async def deliver_federated_chat(
             sender_address=sender_address,
             sender_verified_dids=auth_dids(auth),
             stored_route_continuation=True,
+            opening_standing=request_admitted_standing(request),
         )
         return {"conversation_id": session_id, "message_id": str(payload.message_id)}
 
@@ -1219,6 +1221,7 @@ async def _preflight_named_chat(
     auth: MessagingAuth,
     runtime: MessagingRuntime,
     recipients: list[Mapping[str, Any]],
+    opening_standing,
 ) -> None:
     await require_agent_chat(db, recipients)
     actor_did = participant_dids(auth)[0]
@@ -1234,6 +1237,7 @@ async def _preflight_named_chat(
                 sender_did=actor_did,
                 sender_address=sender_address,
                 sender_verified_dids=auth_dids(auth),
+                opening_standing=opening_standing,
             )
         except DeliveryPolicyRefused:
             raise
@@ -1396,6 +1400,7 @@ async def resolve_chat_targets(
     runtime: MessagingRuntime,
     source: str,
     *,
+    request: Request | None,
     session_selection: ChatSessionSelection = ChatSessionSelection.REQUEST_DEFAULT,
 ) -> ChatTarget:
     """Resolve whom a send reaches, before any of it is stored.
@@ -1419,7 +1424,13 @@ async def resolve_chat_targets(
         )
     if isinstance(selector, str):
         return await _resolve_session_target(
-            db, auth, selector, runtime, source, actor_dids=actor_dids
+            db,
+            auth,
+            selector,
+            runtime,
+            source,
+            actor_dids=actor_dids,
+            opening_standing=request_admitted_standing(request),
         )
 
     requested_session_id = (
@@ -1456,7 +1467,11 @@ async def resolve_chat_targets(
     )
     if not new_local_plaintext_send:
         await _preflight_named_chat(
-            db, auth=auth, runtime=runtime, recipients=target_rows
+            db,
+            auth=auth,
+            runtime=runtime,
+            recipients=target_rows,
+            opening_standing=request_admitted_standing(request),
         )
     if session_selection is ChatSessionSelection.REQUEST_DEFAULT:
         return ChatTarget(recipients=target_rows, source=source)
@@ -1484,6 +1499,7 @@ async def _resolve_session_target(
     source: str,
     *,
     actor_dids: list[str],
+    opening_standing,
 ) -> ChatTarget:
     sender_address = _sender_address(auth)
 
@@ -1571,6 +1587,7 @@ async def _resolve_session_target(
                 sender_address=sender_address,
                 sender_verified_dids=auth_dids(auth),
                 stored_route_continuation=True,
+                opening_standing=opening_standing,
             )
     return ChatTarget(
         recipients=recipient_rows,
@@ -1604,7 +1621,12 @@ async def send_chat(
         row.get("external") or _target_delivery_origin(row) for row in target.recipients
     ):
         return await _dispatch_chat(
-            db, auth=auth, target=target, payload=payload, runtime=runtime
+            db,
+            request=request,
+            auth=auth,
+            target=target,
+            payload=payload,
+            runtime=runtime,
         )
     return await _send_local_chat(
         db,
@@ -1619,6 +1641,7 @@ async def send_chat(
 async def _dispatch_chat(
     db,
     *,
+    request: Request | None,
     auth: MessagingAuth,
     target: ChatTarget,
     payload: CreateSessionRequest | SendMessageRequest,
@@ -1627,14 +1650,23 @@ async def _dispatch_chat(
     if target.session_id is not None:
         if not isinstance(payload, SendMessageRequest):
             raise TypeError("A continued chat target requires SendMessageRequest")
-        return await _send_in_continued_session(db, auth, target, payload, runtime)
+        return await _send_in_continued_session(
+            db, auth, target, payload, runtime, request=request
+        )
     if not isinstance(payload, CreateSessionRequest):
         raise TypeError("A named chat target requires CreateSessionRequest")
-    return await _send_to_named_recipients(db, auth, target, payload, runtime)
+    return await _send_to_named_recipients(
+        db, auth, target, payload, runtime, request=request
+    )
 
 
 async def _authorize_local_chat_commit(
-    db, *, auth: MessagingAuth, target: ChatTarget, runtime: MessagingRuntime
+    db,
+    *,
+    auth: MessagingAuth,
+    target: ChatTarget,
+    runtime: MessagingRuntime,
+    opening_standing,
 ) -> None:
     """Hold native policy rows through the write, using the one delivery rule.
 
@@ -1677,6 +1709,7 @@ async def _authorize_local_chat_commit(
                 sender=sender,
                 attempt=attempt,
                 registry_client=runtime.registry_client,
+                opening_standing=opening_standing,
             )
     if attempt is DeliveryAttempt.STORED_ROUTE:
         await require_agent_chat(
@@ -1701,10 +1734,15 @@ async def _send_local_chat(
             async with db.get_manager("aweb").transaction() as tx:
                 send_db = TransactionInfra(db, tx)
                 await _authorize_local_chat_commit(
-                    send_db, auth=auth, target=target, runtime=runtime
+                    send_db,
+                    auth=auth,
+                    target=target,
+                    runtime=runtime,
+                    opening_standing=request_admitted_standing(request),
                 )
                 sent = await _dispatch_chat(
                     send_db,
+                    request=request,
                     auth=auth,
                     target=target,
                     payload=payload,
@@ -1721,7 +1759,11 @@ async def _send_local_chat(
         async with db.get_manager("aweb").transaction() as tx:
             send_db = TransactionInfra(db, tx)
             await _authorize_local_chat_commit(
-                send_db, auth=auth, target=target, runtime=runtime
+                send_db,
+                auth=auth,
+                target=target,
+                runtime=runtime,
+                opening_standing=request_admitted_standing(request),
             )
             stored = await _stored_exact_chat_send(
                 send_db,
@@ -1769,6 +1811,8 @@ async def _send_to_named_recipients(
     target: ChatTarget,
     payload: CreateSessionRequest,
     runtime: MessagingRuntime,
+    *,
+    request: Request | None,
 ) -> SentChat:
     actor_dids = participant_dids(auth)
     actor_did = actor_dids[0]
@@ -1903,6 +1947,7 @@ async def _send_to_named_recipients(
     if external_targets:
         return await _send_to_remote_named_chat(
             db,
+            request=request,
             auth=auth,
             target=target,
             payload=payload,
@@ -1943,6 +1988,7 @@ async def _send_to_named_recipients(
 async def _send_to_remote_named_chat(
     db,
     *,
+    request: Request | None,
     auth: MessagingAuth,
     target: ChatTarget,
     payload: CreateSessionRequest,
@@ -2031,6 +2077,7 @@ async def _send_to_remote_named_chat(
         runtime,
         payload,
         db=db,
+        request=request,
         auth=auth,
         sender_address=sender_address,
         id_chain=id_chain,
@@ -2413,6 +2460,8 @@ async def _send_in_continued_session(
     target: ChatTarget,
     payload: SendMessageRequest,
     runtime: MessagingRuntime,
+    *,
+    request: Request | None,
 ) -> SentChat:
     registry_client = runtime.registry_client
     id_chain = auth.id_chain
@@ -2482,6 +2531,7 @@ async def _send_in_continued_session(
                 runtime,
                 payload,
                 db=db,
+                request=request,
                 auth=auth,
                 sender_address=sender_address,
                 id_chain=id_chain,
@@ -2512,6 +2562,7 @@ async def _send_in_continued_session(
                 runtime,
                 payload,
                 db=db,
+                request=request,
                 auth=auth,
                 sender_address=sender_address,
                 id_chain=id_chain,

@@ -500,6 +500,7 @@ async def test_two_interleaved_sends_that_reuse_or_create_share_one_session_and_
             CreateSessionRequest(to_aliases=["bob"], message=""),
             server.runtime,
             "test",
+            request=None,
             session_selection=ChatSessionSelection.REUSE_PAIR,
         )
 
