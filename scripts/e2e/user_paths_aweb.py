@@ -607,16 +607,17 @@ def bound_message_id(reply, row, command):
 @contextlib.contextmanager
 def launched(args):
     """A process running args; whatever happens while it is in use, it is
-    stopped if still running and reaped before the next case."""
-    process = subprocess.Popen(
+    stopped if still running, its pipes are closed, and it is reaped before
+    the next case."""
+    # Popen's own context closes both pipes and waits for the process.
+    with subprocess.Popen(
         args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-    )
-    try:
-        yield process
-    finally:
-        if process.poll() is None:
-            process.kill()
-        process.wait()
+    ) as process:
+        try:
+            yield process
+        finally:
+            if process.poll() is None:
+                process.kill()
 
 
 def chat_session_of(alias, body):
@@ -646,7 +647,11 @@ def chat_send_and_leave():
         "aweb chat send-and-leave",
     )
     rows = chat_rows(sent["session_id"])
-    if rows != [{"from": sender["alias"], "body": "hello", "leaving": True}]:
+    if len(rows) != 1 or (rows[0]["from"], rows[0]["body"], rows[0]["leaving"]) != (
+        sender["alias"],
+        "hello",
+        True,
+    ):
         raise AssertionError(f"the service stores {rows} for the session")
     return dict(member=member, sent=sent, rows=rows)
 

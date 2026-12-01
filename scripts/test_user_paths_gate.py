@@ -3,6 +3,7 @@
 import json
 import os
 import time
+import shlex
 import signal
 import subprocess
 from pathlib import Path
@@ -486,12 +487,40 @@ class UserPathsAdmission(unittest.TestCase):
                 "m-continued",
             )
 
+    def test_chat_send_and_leave_checks_the_stored_leaving_message(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cases = self._cases(directory)
+            member, sender = self._stub_members(cases)
+            cases.aweb = lambda *args, **kwargs: subprocess.CompletedProcess(
+                args, 0, json.dumps(dict(session_id="s-1")), ""
+            )
+
+            def run(rows):
+                cases.chat_rows = lambda session_id: rows
+                return cases.chat_send_and_leave()
+
+            stored = dict(
+                message_id="m-1", body="hello", leaving=True, **{"from": "sender"}
+            )
+            self.assertEqual(run([stored])["rows"], [stored])
+            for rows in (
+                [dict(stored, leaving=False)],
+                [dict(stored, body="other")],
+                [dict(stored, **{"from": "member"})],
+                [stored, stored],
+                [],
+            ):
+                with self.assertRaises(AssertionError, msg=rows):
+                    run(rows)
+
     def test_send_and_wait_reaps_its_waiter_when_the_case_fails(self):
         with tempfile.TemporaryDirectory() as directory:
             cases = self._cases(directory)
             pidfile = Path(directory) / "pid"
             waiter = Path(directory) / "aweb"
-            waiter.write_text(f"#!/bin/sh\necho $$ > {pidfile}\nexec sleep 60\n")
+            waiter.write_text(
+                f"#!/bin/sh\necho $$ > {shlex.quote(str(pidfile))}\nexec sleep 60\n"
+            )
             waiter.chmod(0o755)
             self._stub_members(cases)
 
