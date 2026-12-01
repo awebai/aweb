@@ -424,7 +424,9 @@ async def send_mail(
         )
     )
     try:
-        sent = await mail_send.send_mail(db_infra, sender, target, message, runtime)
+        sent = await mail_send.send_mail(
+            db_infra, sender, target, message, runtime, request=auth.request
+        )
     except (ServiceError, HTTPException, FederationAuthorityError) as exc:
         return send_refusal(
             exc,

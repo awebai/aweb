@@ -564,7 +564,9 @@ async def send_chat(
                 )
             )
         try:
-            sent = await send_chat_message(db_infra, sender, target, payload, runtime)
+            sent = await send_chat_message(
+                db_infra, sender, target, payload, runtime, request=auth.request
+            )
         except ChatSessionChanged:
             continue
         except (ServiceError, HTTPException, FederationAuthorityError) as exc:

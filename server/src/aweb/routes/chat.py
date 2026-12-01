@@ -287,7 +287,7 @@ async def create_or_send(
     target_dids = sorted(
         {_target_did(row) for row in target.recipients if _target_did(row)}
     )
-    sent = await send_chat(db, sender, target, payload, runtime)
+    sent = await send_chat(db, sender, target, payload, runtime, request=request)
     if sent.federated:
         return CreateSessionResponse(
             session_id=str(sent.session_id),
@@ -1180,7 +1180,7 @@ async def send_message(
         runtime,
         source=request_client_address(request),
     )
-    sent = await send_chat(db, sender, target, payload, runtime)
+    sent = await send_chat(db, sender, target, payload, runtime, request=request)
     return SendMessageResponse(
         message_id=str(sent.message["message_id"]),
         conversation_id=str(sent.session_id),

@@ -395,7 +395,9 @@ async def send_message(
         runtime,
         source=request_client_address(request),
     )
-    return _send_response(await send_mail(db, sender, target, payload, runtime))
+    return _send_response(
+        await send_mail(db, sender, target, payload, runtime, request=request)
+    )
 
 
 class UnreadMailCount(BaseModel):

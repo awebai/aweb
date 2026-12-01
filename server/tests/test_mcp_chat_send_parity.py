@@ -512,6 +512,7 @@ async def test_two_interleaved_sends_that_reuse_or_create_share_one_session_and_
                 to_aliases=["bob"], session_id=str(session_id), message=message
             ),
             server.runtime,
+            request=None,
         )
 
     # Both sends resolve before either stores anything: neither finds a session.
