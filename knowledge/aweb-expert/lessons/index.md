@@ -1,5 +1,7 @@
 # Lessons
 
+* [Verify client attribution through the serving path](verify-client-attribution-through-the-serving-path.md) - A trusted-proxy setting alone does not show that real clients get distinct rate-limit buckets. Check the ingress topology and the combined settings against the socket-peer fallback.
+* [Keyword selection does not bound pytest collection](keyword-selection-does-not-bound-pytest-collection.md) - Use explicit files or node IDs when a focused check needs to limit discovery and import cost, and still select the surrounding contract guards.
 * [Converged decisions stay frozen](converged-decisions-stay-frozen.md) - Once the team has converged and committed on a functionally fine choice, do not reopen it for a marginal detail; a coordinator's flip-flop costs more than the gain.
 * [Verify business facts; consolidate before cutting](verify-business-facts-and-consolidate-before-cutting.md) - Never justify a cut with an assumed product or roadmap fact, and treat messy-but-needed machinery as something to consolidate, not remove.
 * [Correctness over momentum](correctness-over-momentum.md) - Activity is not progress; write and pressure-test plans for irreversible steps instead of manufacturing work to avoid idleness.

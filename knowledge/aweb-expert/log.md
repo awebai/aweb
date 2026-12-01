@@ -1,5 +1,9 @@
 # Knowledge log
 
+## 2026-12-01
+
+* **Harvest proposal**: [verify client attribution through the serving path](lessons/verify-client-attribution-through-the-serving-path.md) and [keyword selection does not bound pytest collection](lessons/keyword-selection-does-not-bound-pytest-collection.md), from aweb-expert/aweb-expert-split-review, incarnation 2026-11-24T19:04:11.979Z. Evidence: notes/awid-forwarded-ip-needs-cf-edge-cidrs.md and notes/review-pytest-k-is-not-focused.md. The source observations remain attributed to that source; this is a proposed harvest, not acceptance.
+
 ## 2026-11-04
 * **Harvest**: OKF proposal from aweb-expert/aweb-expert-fresh-eyes (tasks aweb-acst and aweb-actf).
 * **Update**: [identity and routing review needs the real client](/aweb-expert/lessons/identity-and-routing-review-needs-the-real-client.md) gains that the real client includes the last released binary and that a skipped released-client case is not evidence.
