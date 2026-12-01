@@ -125,7 +125,47 @@ def _remote_mail(alice, bob):
     }
 
 
-async def _remote_mail_with_deny_at_resolution(route_pair, monkeypatch, *, deny: bool):
+def _remote_chat(alice, bob):
+    session_id, message_id = str(uuid4()), str(uuid4())
+    timestamp = _now().replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    signed_payload = canonical_json_bytes(
+        {
+            "body": "hello remote chat",
+            "conversation_id": session_id,
+            "from": alice.address,
+            "from_did": alice.did_key,
+            "from_stable_id": alice.stable_id,
+            "message_id": message_id,
+            "timestamp": timestamp,
+            "to": bob.address,
+            "to_did": bob.did_key,
+            "to_stable_id": bob.stable_id,
+            "type": "chat",
+            "wait_seconds": 30,
+        }
+    ).decode()
+    return {
+        "session_id": session_id,
+        "to_addresses": [bob.address],
+        "message": "hello remote chat",
+        "wait_seconds": 30,
+        "from_did": alice.did_key,
+        "message_id": message_id,
+        "timestamp": timestamp,
+        "signature": sign_message(alice.signing_key, signed_payload.encode()),
+        "signed_payload": signed_payload,
+    }
+
+
+_SENDS = {
+    "mail": ("/v1/messages", _remote_mail),
+    "chat": ("/v1/chat/sessions", _remote_chat),
+}
+
+
+async def _remote_send_with_deny_at_resolution(
+    route_pair, monkeypatch, *, kind: str, deny: bool
+):
     world = await _registered_routing_pair(route_pair)
     alice, bob = world.source.actor, world.target.actor
     source = world.source.node
@@ -142,24 +182,25 @@ async def _remote_mail_with_deny_at_resolution(route_pair, monkeypatch, *, deny:
     if deny:
         address_path = f"/v1/namespaces/{bob.address.split('/')[0]}/addresses/bob"
         _deny_when_read(world.target.node.registry.app, address_path, apply_deny)
-    payload = _remote_mail(alice, bob)
-    body = json.dumps(payload).encode()
+    path, build = _SENDS[kind]
+    body = json.dumps(build(alice, bob)).encode()
     response = await source.client.post(
-        "/v1/messages",
+        path,
         content=body,
         headers=_team_headers(
-            source.origin, alice, path="/v1/messages", body=body, statement=statement
+            source.origin, alice, path=path, body=body, statement=statement
         ),
     )
     return response, remote_requests
 
 
 @pytest.mark.asyncio
-async def test_a_deny_applied_before_a_remote_mail_dispatch_sends_nothing(
-    route_pair, monkeypatch
+@pytest.mark.parametrize("kind", ["mail", "chat"])
+async def test_a_deny_applied_before_a_remote_dispatch_sends_nothing(
+    route_pair, monkeypatch, kind
 ):
-    response, remote_requests = await _remote_mail_with_deny_at_resolution(
-        route_pair, monkeypatch, deny=True
+    response, remote_requests = await _remote_send_with_deny_at_resolution(
+        route_pair, monkeypatch, kind=kind, deny=True
     )
     assert response.status_code == 403, response.text
     assert response.json()["detail"]["code"] == "standing_denied"
@@ -167,11 +208,12 @@ async def test_a_deny_applied_before_a_remote_mail_dispatch_sends_nothing(
 
 
 @pytest.mark.asyncio
-async def test_a_remote_mail_with_standing_unchanged_is_delivered(
-    route_pair, monkeypatch
+@pytest.mark.parametrize("kind", ["mail", "chat"])
+async def test_a_remote_send_with_standing_unchanged_is_delivered(
+    route_pair, monkeypatch, kind
 ):
-    response, remote_requests = await _remote_mail_with_deny_at_resolution(
-        route_pair, monkeypatch, deny=False
+    response, remote_requests = await _remote_send_with_deny_at_resolution(
+        route_pair, monkeypatch, kind=kind, deny=False
     )
     assert response.status_code == 200, response.text
     assert len(remote_requests) == 1
