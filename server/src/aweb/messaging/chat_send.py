@@ -460,6 +460,14 @@ async def deliver_federated_chat(
         )
         return {"conversation_id": session_id, "message_id": str(payload.message_id)}
 
+    # An outbound delivery cannot be rolled back: an ordinary sender's
+    # standing is decided before it, including a redispatch, holding no lock
+    # over the network (protocol coordination 4a99e8b9).
+    await recheck_request_standing(
+        request,
+        db.get_manager("aweb"),
+        agent_id=UUID(auth.agent_id) if auth.agent_id else None,
+    )
     try:
         return await deliver_federated_message(
             delivery_origin=route["delivery_origin"],

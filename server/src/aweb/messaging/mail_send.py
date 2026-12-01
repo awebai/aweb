@@ -712,6 +712,10 @@ async def deliver_remote_mail_and_project_locally(
             _require_fresh_mail_attestation(payload)
             projection.refuse_conflicting_message_id()
 
+    # An outbound delivery cannot be rolled back: an ordinary sender's
+    # standing is decided before it, including a redispatch, holding no lock
+    # over the network (protocol coordination 4a99e8b9).
+    await _recheck_sender_standing(request, db.get_manager("aweb"), auth.agent_id)
     try:
         remote = await deliver_federated_message(
             delivery_origin=delivery_origin,
