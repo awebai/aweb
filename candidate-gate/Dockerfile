@@ -8,7 +8,7 @@ COPY candidate-gate/check-compose-version.sh /opt/candidate/check-compose-versio
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        bash build-essential ca-certificates curl git gnupg jq make \
-       postgresql-client redis-tools socat tmux unzip xz-utils zip \
+       postgresql-client redis-server redis-tools socat tmux unzip xz-utils zip \
     && install -m 0755 -d /etc/apt/keyrings \
     && curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
        | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg \
@@ -57,8 +57,8 @@ COPY cli/go /opt/user-paths/go
 ARG USER_PATHS_SOURCE_SHA=dev
 RUN cd /opt/user-paths/go && CGO_ENABLED=0 go build -trimpath \
        -ldflags "-X main.commit=${USER_PATHS_SOURCE_SHA} -X main.commitRepo=github.com/awebai/aweb" \
-       -o /opt/user-paths/aweb ./cmd/aweb \
-    && CGO_ENABLED=0 go build -trimpath -o /opt/user-paths/user-paths-seat ./cmd/user-paths-seat
+       -o /opt/user-paths/aweb ./aweb/cmd/aweb \
+    && CGO_ENABLED=0 go build -trimpath -o /opt/user-paths/user-paths-seat ./aweb/cmd/user-paths-seat
 # The unit-stage home-upgrade lane verifies and runs these prepared bytes offline.
 COPY scripts/fetch_released_aw.py candidate-gate/released-aw-home.json /opt/released-aw-home-prep/
 RUN python3 /opt/released-aw-home-prep/fetch_released_aw.py /opt/released-aw-home \
