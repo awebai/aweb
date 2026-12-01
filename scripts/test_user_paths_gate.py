@@ -577,10 +577,14 @@ class UserPathsAdmission(unittest.TestCase):
                 ),
                 "all-k2": dict(messages=[dict(message_id="m1")], has_more=False),
             }
-            text = (
-                "MAILS: 2\n\nMore messages are not shown on this page.\n"
+            continuation = (
                 "Continue with: aweb mail inbox --team crew:x --identity-home /m "
                 "--show-all --limit 2 --cursor k2\n"
+            )
+            good_text = (
+                "MAILS: 2\n\n- sender — three: three\n  Message ID: m3\n"
+                "- sender — two: two\n  Message ID: m2\n"
+                "\nMore messages are not shown on this page.\n" + continuation
             )
 
             def run(args):
@@ -588,7 +592,7 @@ class UserPathsAdmission(unittest.TestCase):
                     "-" + args[args.index("--cursor") + 1] if "--cursor" in args else ""
                 )
                 if "--json" not in args:
-                    return subprocess.CompletedProcess(args, 0, text, "")
+                    return subprocess.CompletedProcess(args, 0, state["text"], "")
                 return subprocess.CompletedProcess(args, 0, json.dumps(pages[key]), "")
 
             cases.aweb = lambda *args, **kwargs: run(list(args))
@@ -599,11 +603,45 @@ class UserPathsAdmission(unittest.TestCase):
                 )
                 cases.read_ids = lambda *ids: next(reads)
 
+            state = dict(text=good_text)
             stored({"m3", "m2"})
             self.assertEqual(cases.mail_inbox()["listed"], ["m3", "m2", "m1"])
             stored({"m3", "m1"})
             with self.assertRaises(AssertionError):
                 cases.mail_inbox()
+
+            def refused(message, **change):
+                saved = (dict(state), dict(pages["unread"]))
+                state.update(change.get("state", {}))
+                pages["unread"].update(change.get("unread", {}))
+                stored({"m3", "m2"})
+                try:
+                    with self.assertRaises(AssertionError, msg=message):
+                        cases.mail_inbox()
+                finally:
+                    state.clear()
+                    state.update(saved[0])
+                    pages["unread"].clear()
+                    pages["unread"].update(saved[1])
+
+            refused(
+                "a duplicated first-page row",
+                unread=dict(
+                    messages=[
+                        dict(message_id="m3"),
+                        dict(message_id="m2"),
+                        dict(message_id="m3"),
+                    ]
+                ),
+            )
+            refused(
+                "a text page without its messages",
+                state=dict(text="MAILS: 2\n\n" + continuation),
+            )
+            refused(
+                "a continuation without the non-default --limit",
+                state=dict(text=good_text.replace(" --limit 2 --cursor", " --cursor")),
+            )
 
     def test_the_case_runner_runs_exactly_the_declared_cases(self):
         saved = os.environ.get("AWEB_BIN")

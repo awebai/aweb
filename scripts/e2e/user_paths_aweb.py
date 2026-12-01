@@ -778,7 +778,12 @@ def mail_inbox():
         raise AssertionError("mail was read before the listing")
     first = answer(mail(member, "inbox", "--limit", "2"), "aweb mail inbox --limit 2")
     presented = {message["message_id"] for message in first["messages"]}
-    if len(presented) != 2 or not first["has_more"] or not first["next_cursor"]:
+    if (
+        len(first["messages"]) != 2
+        or len(presented) != 2
+        or not first["has_more"]
+        or not first["next_cursor"]
+    ):
         raise AssertionError(f"a page of two answered {first}")
     if read_ids(*ids) != presented:
         raise AssertionError(
@@ -826,17 +831,28 @@ def mail_inbox():
     for flag, value in (
         ("--identity-home", member["home"]),
         ("--team", member["team_id"]),
+        ("--limit", "2"),
     ):
-        if continuation[continuation.index(flag) + 1] != value:
+        if (
+            flag not in continuation
+            or continuation[continuation.index(flag) + 1] != value
+        ):
             raise AssertionError(
-                f"the continuation line does not repeat {flag}: {lines[0]}"
+                f"the continuation line does not repeat {flag} {value}: {lines[0]}"
             )
-    page_one = answer(
-        mail(member, "inbox", "--show-all", "--limit", "2"),
-        "aweb mail inbox --show-all",
-    )
+    if "--show-all" not in continuation or "--cursor" not in continuation:
+        raise AssertionError(
+            f"the continuation line lacks --show-all or its cursor: {lines[0]}"
+        )
+    shown = [
+        line.strip().removeprefix("Message ID: ")
+        for line in text.stdout.splitlines()
+        if line.strip().startswith("Message ID: ")
+    ]
+    if len(shown) != 2:
+        raise AssertionError(f"the text page shows {shown}, not two messages")
     page_two = answer(aweb(*continuation, "--json"), "the text continuation line")
-    listed = [m["message_id"] for m in page_one["messages"] + page_two["messages"]]
+    listed = shown + [m["message_id"] for m in page_two["messages"]]
     if listed != [m["message_id"] for m in reversed(sent)] or page_two["has_more"]:
         raise AssertionError(f"the --show-all pages listed {listed}, sent {sent}")
     return dict(member=member, first=first, rest=rest, listed=listed)
