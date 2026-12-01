@@ -1205,82 +1205,109 @@ async def _chat_read_while_the_receipt_is_held(
     import asyncio
     import json as jsonlib
 
+    from awid.signing import canonical_json_bytes, sign_message
     from test_chat_http import _signed_local_chat_payload
 
     alice, bob = env.actors["alice"], env.actors["bob"]
-    timestamp = _now().replace(microsecond=0).isoformat().replace("+00:00", "Z")
-    message_id, payload = _signed_local_chat_payload(
-        alice.sk, alice.did, timestamp=timestamp
+
+    async def post(actor, path, payload, **overrides):
+        body = jsonlib.dumps(payload).encode()
+        return await env.client.post(
+            path,
+            content=body,
+            headers={
+                **_actor_v2_headers(
+                    env, actor, method="POST", path=path, body=body, **overrides
+                ),
+                "Content-Type": "application/json",
+            },
+        )
+
+    def stamp():
+        return _now().replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+    first_id, payload = _signed_local_chat_payload(
+        alice.sk, alice.did, timestamp=stamp()
     )
-    body = jsonlib.dumps(payload).encode()
-    opened = await env.client.post(
-        "/v1/chat/sessions",
-        content=body,
-        headers={
-            **_actor_v2_headers(
-                env, alice, method="POST", path="/v1/chat/sessions", body=body
-            ),
-            "Content-Type": "application/json",
-        },
-    )
+    opened = await post(alice, "/v1/chat/sessions", payload)
     assert opened.status_code == 200, opened.text
     session_id = payload["session_id"]
-    registry_view, follower, handle, statement = await _standing_setup(
-        env, monkeypatch, alias="bob"
+    second_id = str(uuid4())
+    timestamp = stamp()
+    signed = canonical_json_bytes(
+        {
+            "body": "second",
+            "conversation_id": session_id,
+            "from": "alice",
+            "from_did": alice.did,
+            "message_id": second_id,
+            "subject": "",
+            "timestamp": timestamp,
+            "to": "bob",
+            "to_did": "",
+            "type": "chat",
+        }
     )
+    sent = await post(
+        alice,
+        f"/v1/chat/sessions/{session_id}/messages",
+        {
+            "body": "second",
+            "from_did": alice.did,
+            "message_id": second_id,
+            "timestamp": timestamp,
+            "signature": sign_message(alice.sk, signed),
+            "signed_payload": signed.decode(),
+        },
+    )
+    assert sent.status_code == 200, sent.text
     path = f"/v1/chat/sessions/{session_id}/read"
-    read_body = jsonlib.dumps(
-        {"up_to_message_id": message_id} if watermark else {"message_ids": [message_id]}
-    ).encode()
+    # Bob's first read creates the receipt the later read will wait on.
+    first_read = await post(bob, path, {"message_ids": [first_id]})
+    assert first_read.status_code == 200, first_read.text
     reader_did = await env.db.fetch_val(
         "SELECT did FROM {{tables.chat_participants}} "
         "WHERE session_id=$1::uuid AND (did=$2 OR current_did_key=$2)",
         session_id,
         bob.did,
     )
-    sentinel = datetime(2000, 1, 1, tzinfo=timezone.utc)
-
-    async def read():
-        return await env.client.post(
-            path,
-            content=read_body,
-            headers={
-                **_actor_v2_headers(
-                    env,
-                    bob,
-                    method="POST",
-                    path=path,
-                    body=read_body,
-                    standing=[statement],
-                ),
-                "Content-Type": "application/json",
-            },
-        )
+    before = await env.db.fetch_val(
+        "SELECT last_read_at FROM {{tables.chat_read_receipts}} "
+        "WHERE session_id=$1::uuid AND did=$2",
+        session_id,
+        reader_did,
+    )
+    registry_view, follower, handle, statement = await _standing_setup(
+        env, monkeypatch, alias="bob"
+    )
+    read_payload = (
+        {"up_to_message_id": second_id} if watermark else {"message_ids": [second_id]}
+    )
 
     async with env.db.transaction() as holder:
         # The read's last wait: its receipt upsert on (session, reader).
-        # A receipt that names no message yet, so either read advances it.
-        await holder.execute(
-            "INSERT INTO {{tables.chat_read_receipts}} "
-            "(session_id, did, last_read_at) VALUES ($1::uuid, $2, $3)",
+        await holder.fetch_one(
+            "SELECT 1 FROM {{tables.chat_read_receipts}} "
+            "WHERE session_id=$1::uuid AND did=$2 FOR UPDATE",
             session_id,
             reader_did,
-            sentinel,
         )
-        waiting = asyncio.create_task(read())
+        waiting = asyncio.create_task(
+            post(bob, path, read_payload, standing=[statement])
+        )
         await _wait_until_blocked_on_a_lock(env)
         if deny:
             registry_view.invalidate(handle)
             moment = _now().replace(microsecond=0)
             follower.view.apply(registry_view.range(0, observed=moment), now=_now())
     response = await waiting
-    last_read_at = await env.db.fetch_val(
+    after = await env.db.fetch_val(
         "SELECT last_read_at FROM {{tables.chat_read_receipts}} "
         "WHERE session_id=$1::uuid AND did=$2",
         session_id,
         reader_did,
     )
-    return response, last_read_at == sentinel
+    return response, after == before
 
 
 @pytest.mark.asyncio
