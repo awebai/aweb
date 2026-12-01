@@ -613,6 +613,7 @@ class NativeMessagingService:
                 yield uow
                 if uow.claim is not None and not uow.finished:
                     raise ContractError("invalid", "unfinished ingress")
+                await _recheck_opening_standing(tx, auth, opening_standing)
             finally:
                 uow.open = False
         # Publish only after a successful commit. A crash here leaves durable
@@ -657,6 +658,28 @@ class NativeMessagingService:
                 "UPDATE {{tables.human_channel_mutations}} SET published_at=NOW() WHERE mutation_id=$1",
                 row["mutation_id"],
             )
+
+
+async def _recheck_opening_standing(tx, auth, opening_standing) -> None:
+    """Re-decide this ingress's own ordinary standing before its effects commit.
+
+    After every wait in acceptance and the caller's completion work, the
+    member's row must still bind the admitted credential and the statement
+    must still admit at the applied feed (docs/team-auth-envelope-v2.md:118-129);
+    a refusal rolls back the whole unit of work. A caller with no ordinary
+    receipt keeps its own authority.
+    """
+    if opening_standing is None:
+        return
+    from aweb.standing_admission import recheck_member_standing, require_bound_row
+
+    feeds, receipt = opening_standing
+    await require_bound_row(
+        tx,
+        agent_id=UUID(str(auth.agent_id)) if auth.agent_id else None,
+        admitted=receipt,
+    )
+    recheck_member_standing(feeds, receipt)
 
 
 class NativeMessagingUnitOfWork:
