@@ -9,25 +9,27 @@ import (
 	"strings"
 
 	aweb "github.com/awebai/aw/aweb"
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/spf13/cobra"
 )
 
-// newMailInboxCmd is aw's `mail inbox --count-only`
-// (cli/go/cmd/aw/mail.go:788-838): every unread message counted, page by
-// page, with nothing acknowledged, displayed or decrypted. aw's listing, which
-// acknowledges what it shows, is not in this client, so --count-only is
-// required.
+// newMailInboxCmd is aw's `mail inbox` (cli/go/cmd/aw/mail.go:788-905): one
+// page of unread mail (all mail with --show-all), newest first, continued by
+// --cursor, each message acknowledged once it has been presented; or, with
+// --count-only, every unread message counted, page by page, with nothing
+// acknowledged, displayed or decrypted. aw's local communication logs are not
+// written by this client.
 func newMailInboxCmd() *cobra.Command {
 	var countOnly, showAll bool
 	var limit int
 	var cursor string
 	cmd := &cobra.Command{
 		Use:   "inbox",
-		Short: "Count unread mail without acknowledging it",
+		Short: "List inbox messages (unread only by default)",
 		Args:  cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
 			if !countOnly {
-				return errors.New("mail inbox in this client counts unread mail only: pass --count-only")
+				return nil
 			}
 			for _, flag := range []string{"show-all", "limit", "cursor"} {
 				if cmd.Flags().Changed(flag) {
@@ -42,6 +44,9 @@ func newMailInboxCmd() *cobra.Command {
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := commandContext(cmd)
+			if !countOnly {
+				return listMailInbox(ctx, cmd, showAll, limit, cursor)
+			}
 			c, err := newMessagingClient(ctx, cmd, keysUnused)
 			if err != nil {
 				return err
@@ -63,9 +68,9 @@ func newMailInboxCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&countOnly, "count-only", false, "Count all unread mail without acknowledging or displaying messages")
-	cmd.Flags().BoolVar(&showAll, "show-all", false, "Refused with --count-only: it counts unread messages")
-	cmd.Flags().IntVar(&limit, "limit", 50, "Refused with --count-only: it counts every page")
-	cmd.Flags().StringVar(&cursor, "cursor", "", "Refused with --count-only: it counts every page")
+	cmd.Flags().BoolVar(&showAll, "show-all", false, "Show all messages including already-read")
+	cmd.Flags().IntVar(&limit, "limit", 50, "Max messages per page")
+	cmd.Flags().StringVar(&cursor, "cursor", "", "Continue from next_cursor in a previous inbox response")
 	return cmd
 }
 
@@ -98,4 +103,41 @@ func countUnreadMail(ctx context.Context, client *aweb.Client) (int, error) {
 		}
 		seen[cursor] = true
 	}
+}
+
+// listMailInbox is aw's listing (cli/go/cmd/aw/mail.go:838-905): one page,
+// read with the home's keys, presented, and only then each unread message it
+// presented acknowledged. Acknowledgement stays best effort, but never
+// precedes presentation; an undecryptable placeholder presented nothing, so it
+// stays unread (presentAndAcknowledgeMailInbox).
+func listMailInbox(ctx context.Context, cmd *cobra.Command, showAll bool, limit int, cursor string) error {
+	c, err := newMessagingClient(ctx, cmd, keysForReading)
+	if err != nil {
+		return err
+	}
+	resp, err := c.Inbox(ctx, awid.InboxParams{
+		UnreadOnly:        !showAll,
+		Limit:             limit,
+		Cursor:            cursor,
+		KeepUndecryptable: true,
+	})
+	if err != nil {
+		return err
+	}
+	continuation := inboxContinuation{showAll: showAll, limit: limit}
+	if flag := cmd.Flag("team"); flag != nil {
+		continuation.team = flag.Value.String()
+	}
+	if flag := cmd.Flag("identity-home"); flag != nil {
+		continuation.identityHome = flag.Value.String()
+	}
+	if err := printOutput(cmd, resp, func(v any) string { return formatMailInbox(v.(*awid.InboxResponse), continuation) }); err != nil {
+		return fmt.Errorf("present mail inbox: %w", err)
+	}
+	for _, msg := range resp.Messages {
+		if msg.ReadAt == nil && msg.MessageID != "" && msg.DecryptError == "" {
+			_, _ = c.AckMessage(ctx, msg.MessageID)
+		}
+	}
+	return nil
 }

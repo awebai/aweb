@@ -455,14 +455,6 @@ func TestMailInboxCountsUnreadMailWithoutAcknowledging(t *testing.T) {
 	if got := count(); got != 2 {
 		t.Fatalf("unread count %d after one acknowledgement, want 2", got)
 	}
-	listing := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
-		"--identity-home", alice.Root, "--team", w.teamID, "mail", "inbox", "--json")
-	if listing.exit != 2 || !strings.Contains(string(listing.stdout), "--count-only") {
-		t.Fatalf("mail inbox without --count-only: exit %d; stdout=%s", listing.exit, listing.stdout)
-	}
-	if got := count(); got != 2 {
-		t.Fatalf("the refused listing acknowledged mail: the count is now %d", got)
-	}
 	for _, flag := range [][]string{{"--show-all"}, {"--limit", "5"}, {"--cursor", "c"}} {
 		args := append([]string{"--identity-home", alice.Root, "--team", w.teamID, "mail", "inbox", "--count-only"}, flag...)
 		r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil, append(args, "--json")...)
@@ -516,5 +508,113 @@ func TestMailThreadsListsConversationsWithTheirTitles(t *testing.T) {
 	}
 	if len(unread.Messages) != 2 {
 		t.Fatalf("listing threads acknowledged mail: %d unread remain", len(unread.Messages))
+	}
+}
+
+// inboxAnswer is aw's InboxResponse as mail inbox lists it.
+type inboxAnswer struct {
+	Messages []struct {
+		MessageID    string `json:"message_id"`
+		Body         string `json:"body"`
+		DecryptError string `json:"decrypt_error"`
+	} `json:"messages"`
+	HasMore    bool   `json:"has_more"`
+	NextCursor string `json:"next_cursor"`
+}
+
+// mail inbox is aw's listing: it shows unread mail a page at a time,
+// continuing by --cursor, and acknowledges what it showed; --show-all lists
+// read mail too; an undecryptable message presented nothing, so it stays
+// unread.
+func TestMailInboxListsAndAcknowledgesWhatItShows(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, _, _ := keyedMember(t, ctx, w, "alice")
+	_, _, bob := keyedMember(t, ctx, w, "bob")
+	for _, body := range []string{"one", "two", "three"} {
+		if _, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: body, Body: body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inbox := func(args ...string) inboxAnswer {
+		full := append([]string{"--identity-home", alice.Root, "--team", w.teamID, "mail", "inbox"}, args...)
+		r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil, append(full, "--json")...)
+		var answer inboxAnswer
+		if r.exit != 0 || json.Unmarshal(r.stdout, &answer) != nil {
+			t.Fatalf("mail inbox %v: exit %d; stdout=%s stderr=%s", args, r.exit, r.stdout, r.stderr)
+		}
+		return answer
+	}
+	unread := func() int {
+		r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+			"--identity-home", alice.Root, "--team", w.teamID, "mail", "inbox", "--count-only", "--json")
+		var answer struct {
+			UnreadCount int `json:"unread_count"`
+		}
+		if r.exit != 0 || json.Unmarshal(r.stdout, &answer) != nil {
+			t.Fatalf("count: exit %d; stdout=%s", r.exit, r.stdout)
+		}
+		return answer.UnreadCount
+	}
+
+	first := inbox("--limit", "2")
+	if len(first.Messages) != 2 || !first.HasMore || first.NextCursor == "" {
+		t.Fatalf("a page of two: %+v", first)
+	}
+	if got := unread(); got != 1 {
+		t.Fatalf("after a page of two, %d unread, want 1", got)
+	}
+	rest := inbox("--limit", "2", "--cursor", first.NextCursor)
+	if len(rest.Messages) != 1 || rest.HasMore {
+		t.Fatalf("the continuation: %+v", rest)
+	}
+	if got := unread(); got != 0 {
+		t.Fatalf("after listing everything, %d unread", got)
+	}
+	if all := inbox("--show-all"); len(all.Messages) != 3 {
+		t.Fatalf("--show-all lists %d messages, want 3", len(all.Messages))
+	}
+
+	// With its keyring gone, alice cannot open new encrypted mail: the listing
+	// shows its placeholder and leaves it unread.
+	if _, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "sealed", Body: "secret", EncryptE2EE: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(alice.Root, standinghome.KeyringFile)); err != nil {
+		t.Fatal(err)
+	}
+	sealed := inbox()
+	if len(sealed.Messages) != 1 || sealed.Messages[0].DecryptError == "" {
+		t.Fatalf("the sealed message listed as %+v", sealed)
+	}
+	if got := unread(); got != 1 {
+		t.Fatalf("the undecryptable message was acknowledged: %d unread", got)
+	}
+}
+
+// mail show's text ends with aw's reply hint, naming this client's mail reply,
+// which the hint's command line runs.
+func TestMailShowTextNamesHowToReply(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, _, _ := member(t, ctx, w, "alice")
+	_, _, bob := member(t, ctx, w, "bob")
+	sent, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "s", Body: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	show := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", alice.Root, "--team", w.teamID, "mail", "show", "--message-id", sent.MessageID)
+	if show.exit != 0 || !strings.Contains(string(show.stdout), "To reply: aweb mail reply <message-id> --body-file <file>") {
+		t.Fatalf("mail show text: exit %d; stdout=%s", show.exit, show.stdout)
+	}
+	reply := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", alice.Root, "--team", w.teamID, "mail", "reply", sent.MessageID, "--body-file", bodyFile(t, "thanks"), "--json")
+	if reply.exit != 0 {
+		t.Fatalf("the hinted command: exit %d; stdout=%s stderr=%s", reply.exit, reply.stdout, reply.stderr)
 	}
 }
