@@ -62,6 +62,9 @@ func TestPrimitiveBoundary(t *testing.T) {
 	}{
 		{"pkg/consumer.go", "Check", false}, {strictModule, "Verify", true}, {strictModule, "PrimePoint", true},
 		{strictModule, "VerifyIDCertificate", false}, {strictModule, "idSignatureBytes", false}, {strictModule, "bypass", false},
+		{"cli/go/aweb/internal/signaturewire/signature.go", "Verify", true}, {"cli/go/aweb/internal/signaturewire/signature.go", "PrimePoint", true},
+		{"cli/go/aweb/internal/signaturewire/signature.go", "VerifyIDCertificate", false}, {"cli/go/aweb/internal/signaturewire/signature.go", "bypass", false},
+		{"cli/go/aweb/internal/signaturewire/other.go", "Verify", false}, {"cli/go/aweb/awid/signature.go", "Verify", false},
 	} {
 		errors := checkPrimitiveUses(map[siteKey]map[string]int{{c.file, c.symbol}: calls["Check"]}, nil)
 		if (len(errors) == 0) != c.allowed {

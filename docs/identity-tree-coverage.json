@@ -221,6 +221,18 @@
         "reason": "Reconstructs the private key after parsing the stored signing seed."
       },
       {
+        "file": "cli/go/aweb/awid/keys.go",
+        "symbol": "GenerateKeypair",
+        "callee": "crypto/ed25519.GenerateKey",
+        "reason": "aweb's own copy of cli/go/awid/keys.go: generates fresh Ed25519 key material for the existing local custody API."
+      },
+      {
+        "file": "cli/go/aweb/awid/keys.go",
+        "symbol": "ParseSigningKey",
+        "callee": "crypto/ed25519.NewKeyFromSeed",
+        "reason": "aweb's own copy of cli/go/awid/keys.go: reconstructs the private key after parsing the stored signing seed."
+      },
+      {
         "file": "cli/go/cmd/aw/agent_status.go",
         "symbol": "runStatusPublish",
         "callee": "crypto/ed25519.NewKeyFromSeed",

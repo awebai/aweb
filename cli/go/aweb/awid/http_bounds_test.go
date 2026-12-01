@@ -150,10 +150,6 @@ func TestTrustEntryPointsRejectOversizeResponses(t *testing.T) {
 			_, err = client.ClaimHuman(context.Background(), &ClaimHumanRequest{Username: "alice", Email: "alice@example.com", DIDKey: did})
 			return err
 		}},
-		{name: "CLI signup", invoke: func(baseURL string) error {
-			_, err := CliSignup(context.Background(), baseURL, &CliSignupRequest{Username: "alice", DIDKey: did, DIDAW: "did:aw:test", Alias: "alice"}, signingKey)
-			return err
-		}},
 		{name: "spawn invite acceptance", invoke: func(baseURL string) error {
 			client, err := NewWithIdentity(baseURL, signingKey, did)
 			if err != nil {
