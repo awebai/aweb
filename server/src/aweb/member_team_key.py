@@ -768,17 +768,32 @@ def _strip_team_context(
     return {**row, "team_id": None, "alias": None, "agent_id": None}
 
 
+class OpeningStandingRefused(Exception):
+    """The request's own opening credential no longer stands; carries its refusal."""
+
+    def __init__(self, refusal: HTTPException):
+        super().__init__(refusal.detail)
+        self.refusal = refusal
+
+
 async def current_member_team_ids_for_identities(
     db,
     *identities: Collection[str],
     registry_client,
     read_lock: MemberReadLock = MemberReadLock.NONE,
+    opening_standing=None,
 ) -> tuple[set[str], ...]:
     """Current memberships with the admitting certificate's live standing.
 
     Apply SDK revocation and staged registration policy after selecting each
     admitted membership under the current key. The caller's lock covers the
     combined selection, while each identity keeps its own membership set.
+
+    ``opening_standing`` is the request's admitted standing (feeds, receipt).
+    At the cutover the exact opening row and credential are decided by it,
+    after the row selection: the row must still bind the credential and the
+    statement must still admit at the applied feed, with no registry call
+    (Antares fb22c1a0). Every other credential reads its exact status.
     """
     scopes = [
         {did.strip() for did in dids if did and did.strip()} for dids in identities
@@ -793,9 +808,14 @@ async def current_member_team_ids_for_identities(
         (row.verified_identity(), str(row["certificate_id"] or "").strip())
         for row in rows
     ]
+    opening = (
+        await _opening_certificate(db, rows, opening_standing)
+        if opening_standing is not None and require_member_standing()
+        else None
+    )
     certificates_by_team: dict[str, set[str]] = {}
     for row, certificate_id in projected:
-        if certificate_id:
+        if certificate_id and (row["team_id"], certificate_id) != opening:
             certificates_by_team.setdefault(row["team_id"], set()).add(certificate_id)
     # Read after the row selection and any caller-held locks. Each team keeps
     # its own registry origin and each certificate its own standing decision.
@@ -817,12 +837,52 @@ async def current_member_team_ids_for_identities(
             if row["did_key"] not in scope and row["did_aw"] not in scope:
                 continue
             team_id = row["team_id"]
-            if not certificate_id or _with_certificate_standing(
-                row, team_id, certificate_id, standings_by_team[team_id][certificate_id]
-            ).get("team_id"):
+            if (
+                not certificate_id
+                or (team_id, certificate_id) == opening
+                or _with_certificate_standing(
+                    row,
+                    team_id,
+                    certificate_id,
+                    standings_by_team[team_id][certificate_id],
+                ).get("team_id")
+            ):
                 teams.add(team_id)
         results.append(teams)
     return tuple(results)
+
+
+async def _opening_certificate(db, rows, opening_standing) -> tuple[str, str] | None:
+    """The (team, certificate) of the request's own opening row, decided by its receipt.
+
+    Only the exact row for the admitted credential (team, certificate ID and
+    member key) qualifies. It must still bind the credential, and the
+    statement must still admit at the applied feed; otherwise the request is
+    refused with that standing refusal.
+    """
+    from aweb.standing_admission import recheck_member_standing, require_bound_row
+
+    feeds, receipt = opening_standing
+    claims = receipt.certificate.claims
+    key = (claims["team_id"], claims["certificate_id"])
+    row = next(
+        (
+            row
+            for row in rows
+            if (row["team_id"], str(row["certificate_id"] or "").strip()) == key
+            and row["did_key"] == claims["member_did_key"]
+        ),
+        None,
+    )
+    if row is None:
+        return None
+    manager = db.get_manager("aweb") if hasattr(db, "get_manager") else db
+    try:
+        await require_bound_row(manager, agent_id=row["agent_id"], admitted=receipt)
+        recheck_member_standing(feeds, receipt)
+    except HTTPException as refusal:
+        raise OpeningStandingRefused(refusal) from None
+    return key
 
 
 def grant_issuer_current(row) -> bool:

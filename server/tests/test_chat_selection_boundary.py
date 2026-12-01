@@ -30,6 +30,7 @@ async def resolve_selection(selection):
         CreateSessionRequest(to_dids=[named_did_key("recipient")], message="hello"),
         messaging_runtime(State()),
         "unit",
+        request=None,
         session_selection=selection,
     )
 

@@ -920,6 +920,11 @@ def _reuse_standing_identity(request: Request, did_key: str, evidence: dict):
     )
 
 
+def request_admitted_standing(request: Request | None):
+    """The request's admitted ordinary standing (feeds, receipt), or None."""
+    return getattr(getattr(request, "state", None), "member_standing", None)
+
+
 async def recheck_request_standing(request: Request | None, db, *, agent_id) -> None:
     """Re-decide standing for this request after a lock wait.
 

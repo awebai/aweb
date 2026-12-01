@@ -13,7 +13,11 @@ from aweb.inbound_modes import (
     effective_inbound_mode,
     normalize_inbound_mode,
 )
-from aweb.member_team_key import MemberReadLock, current_member_team_ids_for_identities
+from aweb.member_team_key import (
+    MemberReadLock,
+    OpeningStandingRefused,
+    current_member_team_ids_for_identities,
+)
 from aweb.messaging.contacts import IdentityContactMatch, identity_contact_match
 from aweb.messaging.refusals import (
     CONTACT_REBIND_ACTION,
@@ -99,8 +103,13 @@ async def has_current_shared_team(
     recipient: Mapping,
     sender_dids: list[str],
     registry_client,
+    opening_standing=None,
 ) -> bool:
-    """Intersect all current active memberships using R2's single selector."""
+    """Intersect all current active memberships using R2's single selector.
+
+    ``opening_standing`` is an ordinary sender's admitted standing: its own
+    opening credential is decided by it, not by a registry read.
+    """
     recipient_dids = [
         str(recipient[field]) for field in ("did_aw", "did_key") if recipient.get(field)
     ]
@@ -110,6 +119,7 @@ async def has_current_shared_team(
         sender_dids,
         registry_client=registry_client,
         read_lock=MemberReadLock.SHARE,
+        opening_standing=opening_standing,
     )
     return bool(recipient_teams & sender_teams)
 
@@ -231,6 +241,7 @@ async def authorize_delivery(
     sender: DeliverySender,
     attempt: DeliveryAttempt,
     registry_client,
+    opening_standing=None,
 ) -> None:
     """Enforce Global And Local Identities (docs/identity-messaging-contract.md:81-109) on
     every transport.
@@ -256,7 +267,12 @@ async def authorize_delivery(
                     recipient=recipient,
                     sender_dids=sender.identity_dids(),
                     registry_client=registry_client,
+                    opening_standing=opening_standing,
                 )
+            except OpeningStandingRefused as exc:
+                # The sender's own credential no longer stands: its standing
+                # refusal, not unavailable membership evidence.
+                raise exc.refusal from None
             except (HTTPException, RegistryClientUnavailable) as exc:
                 membership_error = exc
                 facts = replace(facts, shared_team=SharedTeam.UNAVAILABLE)

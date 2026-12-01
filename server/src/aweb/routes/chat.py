@@ -283,6 +283,7 @@ async def create_or_send(
         payload,
         runtime,
         source=request_client_address(request),
+        request=request,
     )
     target_dids = sorted(
         {_target_did(row) for row in target.recipients if _target_did(row)}
@@ -1179,6 +1180,7 @@ async def send_message(
         session_id,
         runtime,
         source=request_client_address(request),
+        request=request,
     )
     sent = await send_chat(db, sender, target, payload, runtime, request=request)
     return SendMessageResponse(
