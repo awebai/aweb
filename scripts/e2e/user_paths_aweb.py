@@ -15,6 +15,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 import time
@@ -750,6 +751,113 @@ def chat_send_and_wait():
     return dict(member=member, waited=waited, rows=rows)
 
 
+def read_ids(*conversation_ids):
+    """The IDs of the conversations' messages the service holds as read."""
+    return set(
+        server_row(
+            "SELECT COALESCE(array_agg(message_id::text ORDER BY message_id), '{}') AS read "
+            "FROM aweb.messages WHERE conversation_id = ANY(string_to_array($1, ',')::uuid[]) "
+            "AND read_at IS NOT NULL",
+            ",".join(conversation_ids),
+        )["read"]
+    )
+
+
+def mail_inbox():
+    """mail inbox lists the member's unread mail a page at a time, and after
+    each page the service holds exactly the presented messages as read; its
+    cursor, which its text continuation line carries with the selected home and
+    team, continues the same listing without overlap."""
+    member, sender = correspondents("inboxer")
+    sent = [
+        send(sender, "--to", member["alias"], "--subject", subject, body=subject)
+        for subject in ("one", "two", "three")
+    ]
+    ids = [message["conversation_id"] for message in sent]
+    if read_ids(*ids):
+        raise AssertionError("mail was read before the listing")
+    first = answer(mail(member, "inbox", "--limit", "2"), "aweb mail inbox --limit 2")
+    presented = {message["message_id"] for message in first["messages"]}
+    if (
+        len(first["messages"]) != 2
+        or len(presented) != 2
+        or not first["has_more"]
+        or not first["next_cursor"]
+    ):
+        raise AssertionError(f"a page of two answered {first}")
+    if read_ids(*ids) != presented:
+        raise AssertionError(
+            f"after the first page the service holds {read_ids(*ids)} read, not {presented}"
+        )
+    rest = answer(
+        mail(member, "inbox", "--limit", "2", "--cursor", first["next_cursor"]),
+        "aweb mail inbox --cursor",
+    )
+    presented |= {message["message_id"] for message in rest["messages"]}
+    if len(rest["messages"]) != 1 or rest["has_more"]:
+        raise AssertionError(f"the continuation answered {rest}")
+    if read_ids(*ids) != presented or presented != {m["message_id"] for m in sent}:
+        raise AssertionError(
+            f"after the listing the service holds {read_ids(*ids)} read, presented {presented}"
+        )
+
+    # --show-all keeps every message in the selection, so a cursor that is not
+    # followed would repeat a page: follow the text continuation line.
+    text = aweb(
+        "--identity-home",
+        member["home"],
+        "--team",
+        member["team_id"],
+        "mail",
+        "inbox",
+        "--show-all",
+        "--limit",
+        "2",
+    )
+    if text.returncode != 0:
+        raise AssertionError(
+            f"the text listing exited {text.returncode}: {text.stderr}"
+        )
+    lines = [
+        line
+        for line in text.stdout.splitlines()
+        if line.startswith("Continue with: aweb mail inbox")
+    ]
+    if len(lines) != 1:
+        raise AssertionError(
+            f"the text listing has no continuation line: {text.stdout}"
+        )
+    continuation = shlex.split(lines[0].removeprefix("Continue with: aweb "))
+    for flag, value in (
+        ("--identity-home", member["home"]),
+        ("--team", member["team_id"]),
+        ("--limit", "2"),
+    ):
+        if (
+            flag not in continuation
+            or continuation[continuation.index(flag) + 1] != value
+        ):
+            raise AssertionError(
+                f"the continuation line does not repeat {flag} {value}: {lines[0]}"
+            )
+    if "--show-all" not in continuation or "--cursor" not in continuation:
+        raise AssertionError(
+            f"the continuation line lacks --show-all or its cursor: {lines[0]}"
+        )
+    shown = [
+        line.strip().removeprefix("Message ID: ")
+        for line in text.stdout.splitlines()
+        if line.strip().startswith("Message ID: ")
+    ]
+    if len(shown) != 2:
+        raise AssertionError(f"the text page shows {shown}, not two messages")
+    page_two = answer(aweb(*continuation, "--json"), "the text continuation line")
+    listed = shown + [m["message_id"] for m in page_two["messages"]]
+    if listed != [m["message_id"] for m in reversed(sent)] or page_two["has_more"]:
+        raise AssertionError(f"the --show-all pages listed {listed}, sent {sent}")
+    return dict(member=member, first=first, rest=rest, listed=listed)
+
+
 CASES = {
     "aweb/version/head-build": head_build,
     "aweb/workspace/connect-and-status": workspace_connect_and_status,
@@ -760,6 +868,7 @@ CASES = {
     "aweb/mail/show-conversation": mail_show_conversation,
     "aweb/mail/threads": mail_threads,
     "aweb/mail/unread-count": mail_unread_count,
+    "aweb/mail/inbox": mail_inbox,
     "aweb/chat/send-and-leave": chat_send_and_leave,
     "aweb/chat/send-and-wait": chat_send_and_wait,
     "aweb/chat/send": chat_send,
