@@ -39,11 +39,13 @@ from aweb.certificate_registration import (
     observe_certificate_registrations,
     record_certificate_registration,
 )
+from aweb.config import require_member_standing
 from aweb.identity_scope import IdentityScope
 from aweb.member_status import MemberStatus as MemberStatus
 from aweb.service_errors import NotFoundError
 from aweb.team_registry import (
     certificate_status,
+    certificate_status_standings,
     refresh_certificate_standing,
     revoked_certificates,
 )
@@ -538,6 +540,41 @@ async def read_exact_certificate_standing(
     return CertificateStanding(state), status["team_did_key"]
 
 
+_KEPT_STANDING_STATES = {
+    TeamCertificateStanding.ACTIVE: CertificateStandingState.ACTIVE,
+    TeamCertificateStanding.REVOKED: CertificateStandingState.REVOKED,
+    TeamCertificateStanding.UNREGISTERED: CertificateStandingState.UNREGISTERED,
+}
+
+
+async def read_kept_certificate_standings(
+    registry_client, team_id: str, certificate_ids: Collection[str]
+) -> dict[str, CertificateStanding]:
+    """Other members' certificates by their exact status within its freshness.
+
+    The shared exact-status owner (team_registry.certificate_status_standings,
+    adyx.10.4), never the team list (Antares fb22c1a0). An unreadable status
+    is unavailable evidence, a retryable 503, never membership.
+    """
+    standings = await certificate_status_standings(
+        registry_client, team_id, set(certificate_ids)
+    )
+    return {
+        certificate_id: (
+            CertificateStanding(_KEPT_STANDING_STATES[standing])
+            if standing is not None
+            else CertificateStanding(
+                CertificateStandingState.UNAVAILABLE,
+                HTTPException(
+                    status_code=503,
+                    detail="Certificate status is unavailable. Retry in a moment.",
+                ),
+            )
+        )
+        for certificate_id, standing in standings.items()
+    }
+
+
 async def read_certificate_standings(
     registry_client,
     team_id: str,
@@ -684,9 +721,16 @@ async def current_membership(
     certificate_id = str(row.get("certificate_id") or "").strip()
     if not certificate_id:
         return row
-    standings = await read_certificate_standings(
-        registry_client, team_id, [certificate_id], request=request
-    )
+    if require_member_standing():
+        # Another member's, or a statement-free caller's, credential: its
+        # exact status within its freshness, never the team list.
+        standings = await read_kept_certificate_standings(
+            registry_client, team_id, [certificate_id]
+        )
+    else:
+        standings = await read_certificate_standings(
+            registry_client, team_id, [certificate_id], request=request
+        )
     return _with_certificate_standing(
         row, team_id, certificate_id, standings[certificate_id]
     )
@@ -755,10 +799,15 @@ async def current_member_team_ids_for_identities(
             certificates_by_team.setdefault(row["team_id"], set()).add(certificate_id)
     # Read after the row selection and any caller-held locks. Each team keeps
     # its own registry origin and each certificate its own standing decision.
+    # Each certificate's exact status within its freshness at the cutover,
+    # scoped to its team's registry; never a team list.
+    read = (
+        read_kept_certificate_standings
+        if require_member_standing()
+        else read_certificate_standings
+    )
     standings_by_team = {
-        team_id: await read_certificate_standings(
-            registry_client, team_id, certificate_ids
-        )
+        team_id: await read(registry_client, team_id, certificate_ids)
         for team_id, certificate_ids in certificates_by_team.items()
     }
     results = []
