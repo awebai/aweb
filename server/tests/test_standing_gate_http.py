@@ -1491,3 +1491,180 @@ async def test_participant_policy_keeps_the_ordinary_opening_standing(
     assert response.json()["alias"] == "bob"
     assert env.standing_certificate_id not in certificate_reads
     assert certificate_reads
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "deny_in_wait", [False, True], ids=["unchanged", "deny-after-policy"]
+)
+async def test_native_accept_rechecks_its_own_receipt_after_the_message_lock(
+    registered_privacy_app, monkeypatch, deny_in_wait
+):
+    """Native acceptance re-decides the ingress's own receipt before its unit of
+    work commits (review witness ffe70c9a)."""
+    import asyncio
+    import json
+    from uuid import UUID
+
+    from fastapi import HTTPException
+    from test_human_channels_native_send import HostAuthority, dto
+    from test_mail_retry_after_lost_completion import RetryPath, signed_mail
+
+    from aweb.application_state import application_registry_client
+    from aweb.human_channels.contract import ContractError
+    from aweb.human_channels.native import NativeMessagingService
+
+    env = registered_privacy_app
+    issuer, follower, handle, statement = await _standing_setup(env, monkeypatch)
+    await env.db.execute(
+        "CREATE TABLE public.host_authority (actor_id UUID PRIMARY KEY,principal TEXT,"
+        "signing_key TEXT,custody TEXT,active BOOLEAN,revision INTEGER,"
+        "encryption_assertion JSONB)"
+    )
+    for alias in ("alice", "bob"):
+        row = await env.db.fetch_one(
+            "SELECT agent_id,did_key,did_aw FROM {{tables.agents}} WHERE agent_id=$1",
+            env.actors[alias].id,
+        )
+        await env.db.execute(
+            "INSERT INTO public.host_authority(actor_id,principal,signing_key,custody,"
+            "active,revision) VALUES ($1,$2,$3,'self_custodial',true,1)",
+            row["agent_id"],
+            row["did_aw"] or row["did_key"],
+            row["did_key"],
+        )
+    binding = dto(
+        "ServiceBinding",
+        dict(
+            service="did:aw:service",
+            signing_key_id=env.actors["alice"].did,
+            audience=str(env.client.base_url).rstrip("/"),
+        ),
+    )
+
+    class ObservedNative(NativeMessagingService):
+        async def resolve(self, auth, request):
+            self.observed_auth = auth
+            return await super().resolve(auth, request)
+
+        async def prepare(self, auth, request, **kwargs):
+            self.observed_auth = auth
+            self.observed_standing = kwargs.get("opening_standing")
+            return await super().prepare(auth, request, **kwargs)
+
+    service = ObservedNative(
+        env.infra,
+        authority=HostAuthority(env.db, binding),
+        service=binding,
+        registry_client=application_registry_client(env.app.state),
+    )
+    env.app.state.human_channels_service = service
+
+    async def post(path, payload):
+        body = json.dumps(payload).encode()
+        return await env.client.post(
+            path,
+            content=body,
+            headers={
+                **_actor_v2_headers(
+                    env,
+                    env.actors["alice"],
+                    method="POST",
+                    path=path,
+                    body=body,
+                    standing=[statement],
+                ),
+                "Content-Type": "application/json",
+            },
+        )
+
+    resolved = await post(
+        "/v1/messaging/resolve",
+        dict(version="aweb-human-resolve-v1", team_id=TEAM, selector="bob"),
+    )
+    assert resolved.status_code == 200, resolved.text
+    payload = signed_mail(
+        env,
+        path=RetryPath.STORED_CONVERSATION,
+        recipient_stable_id=env.actors["bob"].stable_id,
+        conversation_id=str(uuid4()),
+    )
+    principal = service.observed_auth.did_aw or service.observed_auth.did_key
+    request = dict(
+        version="aweb-human-prepare-v1",
+        kind="mail",
+        message_id=payload["message_id"],
+        conversation_id=payload["conversation_id"],
+        author=dict(kind="native", did=principal),
+        format="native_plaintext",
+        envelope=json.dumps({k: payload[k] for k in ("signed_payload", "signature")}),
+        target=resolved.json(),
+    )
+    prepared_response = await post("/v1/messaging/prepare", request)
+    assert prepared_response.status_code == 200, prepared_response.text
+    prepared = dto("PreparedSend", prepared_response.json())
+    assert service.observed_standing is not None
+    # The unit of work gets this ingress's own receipt, not prepare's.
+    fresh_request, _ = await _admitted_receipt(env, statement)
+    opening = fresh_request.state.member_standing
+    assert opening is not service.observed_standing
+    key = dto(
+        "IngressKey",
+        dict(
+            issuer=principal,
+            namespace="review",
+            key="native-1",
+            input_hash="sha256:" + "11" * 32,
+        ),
+    )
+
+    async def accept():
+        try:
+            async with service.unit_of_work(
+                service.observed_auth, opening_standing=opening
+            ) as uow:
+                assert await uow.claim_ingress(key) is None
+                accepted = await uow.accept(prepared)
+                result = dto(
+                    "IngressResult",
+                    dict(
+                        version="aweb-ingress-result-v1",
+                        key=key.value,
+                        accepted=accepted.value,
+                        result={},
+                    ),
+                )
+                await uow.finish_ingress(result)
+                return accepted
+        except (HTTPException, ContractError) as refused:
+            return refused
+
+    waiting = None
+    try:
+        async with env.db.transaction() as holder:
+            await holder.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+                "native-message:" + payload["message_id"],
+            )
+            waiting = asyncio.create_task(accept())
+            await _wait_until_blocked_on_a_lock(env)
+            if deny_in_wait:
+                issuer.invalidate(handle)
+                follower.view.apply(
+                    issuer.range(0, observed=_now().replace(microsecond=0)), now=_now()
+                )
+        result = await asyncio.wait_for(waiting, 10)
+    finally:
+        if waiting is not None and not waiting.done():
+            waiting.cancel()
+            await asyncio.gather(waiting, return_exceptions=True)
+    stored = await env.db.fetch_val(
+        "SELECT count(*) FROM {{tables.messages}} WHERE message_id=$1",
+        UUID(payload["message_id"]),
+    )
+    if deny_in_wait:
+        assert isinstance(result, (HTTPException, ContractError)), (result, stored)
+        assert stored == 0
+    else:
+        assert not isinstance(result, (HTTPException, ContractError)), str(result)
+        assert stored == 1
