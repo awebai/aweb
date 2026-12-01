@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
+from fastapi import Request
+
 from aweb.agent_wake import AgentWakePublisher, agent_wake_scope
 from aweb.events import publish_chat_session_signal
 from aweb.identity_auth_deps import MessagingAuth, participant_dids
@@ -25,13 +27,15 @@ async def mark_chat_read(
     message_ids: list[str] | None,
     up_to_message_id: str | None,
     agent_wake_publisher: AgentWakePublisher | None,
+    request: Request | None,
 ) -> dict[str, Any] | None:
     """Mark messages of a session read for ``auth``, or return None when it is not a participant.
 
     ``message_ids`` names the messages and takes precedence; otherwise every
     message up to ``up_to_message_id`` is marked. Wakes the reader's streams
     and, when a message was newly marked and there is a Redis, signals the
-    session's streams with a ``read_receipt``.
+    session's streams with a ``read_receipt``. ``request`` carries an ordinary
+    reader's standing receipt, re-decided inside the marking transaction.
     """
     actor_dids = participant_dids(auth)
     actor_agent = await resolve_actor_agent(db, actor_dids, team_id=auth.team_id)
@@ -52,6 +56,7 @@ async def mark_chat_read(
                 participant_did=actor_did,
                 participant_agent_id=actor_agent_id,
                 message_ids=message_ids,
+                request=request,
             )
         else:
             assert up_to_message_id is not None
@@ -61,6 +66,7 @@ async def mark_chat_read(
                 participant_did=actor_did,
                 participant_agent_id=actor_agent_id,
                 up_to_message_id=up_to_message_id,
+                request=request,
             )
 
     if redis is not None and int(result["messages_marked"] or 0) > 0:

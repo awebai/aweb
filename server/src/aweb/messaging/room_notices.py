@@ -18,6 +18,7 @@ from aweb.grant_streams import (
 from aweb.identity_binding import verify_identity_binding
 from aweb.id_chain_auth import authenticate_id_chain
 from aweb.messaging.room import _active_member, _post_dict, _uuid
+from aweb.team_auth_deps import recheck_request_standing
 from aweb.service_errors import ServiceError
 from aweb.auth_context import TeamIdentity, has_verified_team_certificate
 from aweb.team_registry import native_database_manager, resolve_team_key
@@ -224,7 +225,12 @@ async def pending_room_notices(db, actor, *, limit=50):
         }
 
 
-async def ack_room_notice(db, actor, message_id):
+async def ack_room_notice(db, actor, message_id, *, request):
+    """Clear the actor's notice for a room post.
+
+    ``request`` carries an ordinary member's standing receipt, re-decided
+    after the member lock and the DELETE, before commit.
+    """
     message_id = _uuid(message_id)
     async with db.get_manager("aweb").transaction() as tx:
         await _active_member(tx, actor)
@@ -238,6 +244,7 @@ async def ack_room_notice(db, actor, message_id):
             UUID(actor.agent_id),
             actor.team_id,
         )
+        await recheck_request_standing(request, tx, agent_id=UUID(actor.agent_id))
     return {"message_id": str(message_id), "status": "acknowledged"}
 
 

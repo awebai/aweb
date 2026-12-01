@@ -792,6 +792,7 @@ async def mark_chat_read(
             message_ids=normalized_message_ids,
             up_to_message_id=normalized_watermark,
             agent_wake_publisher=current_agent_wake_publisher(),
+            request=auth.request,
         )
     except ServiceError as exc:
         return json.dumps({"error": exc.detail})

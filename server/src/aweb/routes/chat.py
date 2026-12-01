@@ -663,6 +663,7 @@ async def mark_read(
         message_ids=payload.message_ids,
         up_to_message_id=payload.up_to_message_id,
         agent_wake_publisher=agent_wake_publisher(request.app.state),
+        request=request,
     )
     if result is None:
         raise HTTPException(status_code=404, detail=RESOURCE_NOT_FOUND_DETAIL)

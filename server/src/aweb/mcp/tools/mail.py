@@ -499,6 +499,7 @@ async def check_mail(
             read_at=datetime.now(timezone.utc),
             agent_wake_publisher=current_agent_wake_publisher(),
             on_mutation=current_mutation_callback(),
+            request=auth.request,
         )
 
     messages = []

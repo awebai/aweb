@@ -666,6 +666,7 @@ async def ack_message(
         read_at=now,
         agent_wake_publisher=agent_wake_publisher(request.app.state),
         on_mutation=mutation_callback(request),
+        request=request,
     )
 
     if not acknowledged:

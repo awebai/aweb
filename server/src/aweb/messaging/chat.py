@@ -17,11 +17,14 @@ from aweb.human_channels.participants import require_native_participant_input
 from aweb.service_errors import ValidationError
 
 from aweb.agent_wake import agent_wake_scope, record_did_wakes
+from aweb.team_auth_deps import recheck_request_standing
 
 import logging
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
+
+from fastapi import Request
 
 import asyncpg
 from pgdbm.errors import QueryError
@@ -569,6 +572,7 @@ async def mark_messages_read(
     participant_did: str,
     message_ids: list[str],
     participant_agent_id: str | None = None,
+    request: Request | None = None,
 ) -> dict[str, Any]:
     """Acknowledge only presented messages belonging to the authenticated session participant."""
     aweb_db = db.get_manager("aweb")
@@ -645,6 +649,7 @@ async def mark_messages_read(
             requested_ids[-1],
             read_time,
         )
+        await recheck_request_standing(request, tx, agent_id=participant_agent_uuid)
 
     record_did_wakes([participant_did], "chat")
     return {
@@ -660,6 +665,7 @@ async def mark_messages_read_up_to(
     participant_did: str,
     up_to_message_id: str,
     participant_agent_id: str | None = None,
+    request: Request | None = None,
 ) -> dict[str, Any]:
     """Resolve a deployed-client watermark into exact per-message reads."""
     aweb_db = db.get_manager("aweb")
@@ -729,6 +735,9 @@ async def mark_messages_read_up_to(
                    AND message_id = {{tables.chat_read_receipts}}.last_read_message_id),
                 0
             )
+        await recheck_request_standing(
+            request, tx, agent_id=participant_agent_uuid
+        )
             """,
             session_id,
             participant_did,

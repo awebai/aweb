@@ -43,8 +43,10 @@ async def notices(
 
 
 @router.post("/notices/{message_id}/ack")
-async def acknowledge_notice(message_id: str, db=Depends(get_db), actor=Depends(_read)):
-    return await ack_room_notice(db, actor, message_id)
+async def acknowledge_notice(
+    request: Request, message_id: str, db=Depends(get_db), actor=Depends(_read)
+):
+    return await ack_room_notice(db, actor, message_id, request=request)
 
 
 @router.get("/messages")
