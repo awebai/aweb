@@ -11,6 +11,7 @@ An aweb head that adds a provisioning or messaging command adds its case here,
 and its name to REQUIRED_CASES in user_paths_result.py.
 """
 
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -583,12 +584,39 @@ def chat_args(member, *args):
 def chat_rows(session_id):
     """A chat session's messages as the service stores them, oldest first."""
     row = server_row(
-        "SELECT json_agg(json_build_object('from', from_alias, 'body', body, "
-        "'leaving', sender_leaving) ORDER BY created_at) AS messages "
+        "SELECT json_agg(json_build_object('message_id', message_id, 'from', from_alias, "
+        "'body', body, 'leaving', sender_leaving) ORDER BY created_at) AS messages "
         "FROM aweb.chat_messages WHERE session_id = $1::uuid",
         session_id,
     )
     return json.loads(row["messages"] or "[]")
+
+
+def bound_message_id(reply, row, command):
+    """The command's answered message ID, which must be the stored row's."""
+    message_id = reply.get("message_id") if isinstance(reply, dict) else None
+    if not message_id:
+        raise AssertionError(f"{command} answered no message_id: {reply}")
+    if message_id != row["message_id"]:
+        raise AssertionError(
+            f"{command} answered message {message_id}, but the service stores it as {row['message_id']}"
+        )
+    return message_id
+
+
+@contextlib.contextmanager
+def launched(args):
+    """A process running args; whatever happens while it is in use, it is
+    stopped if still running and reaped before the next case."""
+    process = subprocess.Popen(
+        args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+    try:
+        yield process
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
 
 
 def chat_session_of(alias, body):
@@ -658,6 +686,7 @@ def chat_send():
         (member["alias"], "continued"),
     ]:
         raise AssertionError(f"the service stores {rows} for the session")
+    bound_message_id(continued, rows[1], "aweb chat send --session-id")
     return dict(member=member, continued=continued, rows=rows)
 
 
@@ -665,50 +694,43 @@ def chat_send_and_wait():
     """chat send-and-wait waits in its session for the teammate's reply and
     answers with it; the teammate replies with chat send --session-id."""
     member, sender = correspondents("waiter")
-    waiting = subprocess.Popen(
-        [
-            AWEB,
-            *chat_args(
-                member,
-                "send-and-wait",
-                sender["alias"],
-                "--wait",
-                "90",
-                "--body-file",
-                body_file("ping"),
-            ),
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    session = None
-    for _ in range(300):
-        session = chat_session_of(member["alias"], "ping")
-        if session:
-            break
-        if waiting.poll() is not None:
-            break
-        time.sleep(0.2)
-    if not session:
-        waiting.kill()
-        raise AssertionError(f"send-and-wait never sent: {waiting.communicate()}")
-    answer(
-        aweb(
-            *chat_args(
-                sender,
-                "send",
-                "--session-id",
-                session["session_id"],
-                "--body-file",
-                body_file("pong"),
-            )
+    args = [
+        AWEB,
+        *chat_args(
+            member,
+            "send-and-wait",
+            sender["alias"],
+            "--wait",
+            "90",
+            "--body-file",
+            body_file("ping"),
         ),
-        "aweb chat send --session-id (the reply)",
-    )
-    out, err = waiting.communicate(timeout=120)
+    ]
+    with launched(args) as waiting:
+        session = None
+        for _ in range(300):
+            session = chat_session_of(member["alias"], "ping")
+            if session or waiting.poll() is not None:
+                break
+            time.sleep(0.2)
+        if not session:
+            raise AssertionError("send-and-wait never sent its message")
+        replied = answer(
+            aweb(
+                *chat_args(
+                    sender,
+                    "send",
+                    "--session-id",
+                    session["session_id"],
+                    "--body-file",
+                    body_file("pong"),
+                )
+            ),
+            "aweb chat send --session-id (the reply)",
+        )
+        out, err = waiting.communicate(timeout=120)
     waited = answer(
-        subprocess.CompletedProcess(waiting.args, waiting.returncode, out, err),
+        subprocess.CompletedProcess(args, waiting.returncode, out, err),
         "aweb chat send-and-wait",
     )
     if waited["reply"] != "pong" or waited["session_id"] != session["session_id"]:
@@ -719,6 +741,7 @@ def chat_send_and_wait():
         (sender["alias"], "pong"),
     ]:
         raise AssertionError(f"the service stores {rows} for the session")
+    bound_message_id(replied, rows[1], "aweb chat send --session-id (the reply)")
     return dict(member=member, waited=waited, rows=rows)
 
 
