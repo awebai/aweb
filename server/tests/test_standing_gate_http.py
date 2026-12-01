@@ -1445,3 +1445,49 @@ async def test_shared_team_policy_uses_the_opening_statement_until_its_deny_appl
     # recipient's certificate is.
     assert env.standing_certificate_id not in certificate_reads
     assert certificate_reads
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "revoke_opening_certificate", [False, True], ids=["unchanged", "deny-not-applied"]
+)
+async def test_participant_policy_keeps_the_ordinary_opening_standing(
+    registered_privacy_app, monkeypatch, revoke_opening_certificate
+):
+    """Participant discovery's shared-team policy decides the caller's own
+    credential by its statement (review probe 296a8c27)."""
+    from aweb.application_state import application_registry_client
+
+    env = registered_privacy_app
+    _registry, _follower, _handle, statement = await _standing_setup(env, monkeypatch)
+    if revoke_opening_certificate:
+        await _revoke_current_certificate(env)
+    admitted = await _roster(env, standing=[statement])
+    assert admitted.status_code == 200, admitted.text
+    client = application_registry_client(env.app.state)
+    _record_registry_reads(monkeypatch, client)
+    cls = type(client)
+    original = cls.team_certificate_standing
+    certificate_reads = []
+
+    async def observed(self, domain, name, certificate_id, *args, **kwargs):
+        certificate_reads.append(certificate_id)
+        return await original(self, domain, name, certificate_id, *args, **kwargs)
+
+    monkeypatch.setattr(cls, "team_certificate_standing", observed)
+    path = "/v1/messaging/participants/bob"
+    response = await env.client.get(
+        path,
+        headers=_actor_v2_headers(
+            env,
+            env.actors["alice"],
+            method="GET",
+            path=path,
+            body=b"",
+            standing=[statement],
+        ),
+    )
+    assert response.status_code == 200, (response.text, certificate_reads)
+    assert response.json()["alias"] == "bob"
+    assert env.standing_certificate_id not in certificate_reads
+    assert certificate_reads
