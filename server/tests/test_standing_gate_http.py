@@ -27,9 +27,9 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-async def _standing_setup(env, monkeypatch):
+async def _standing_setup(env, monkeypatch, alias="alice"):
     monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
-    actor = env.actors["alice"]
+    actor = env.actors[alias]
     row = await env.db.fetch_one(
         "SELECT certificate_id, standing_certificate_sha256, standing_issuer FROM {{tables.agents}} "
         "WHERE team_id=$1 AND did_key=$2 AND deleted_at IS NULL",
@@ -1122,3 +1122,269 @@ async def test_a_chat_send_that_waited_with_standing_unchanged_commits(
     )
     assert response.status_code == 200, response.text
     assert (stored, sessions) == (1, 1)
+
+
+async def _mail_ack_while_the_message_is_held(env, monkeypatch, *, deny: bool):
+    import asyncio
+
+    from test_mail_retry_after_lost_completion import (
+        RetryPath,
+        send_signed_mail,
+        signed_mail,
+    )
+
+    bob = env.actors["bob"]
+    sent = await send_signed_mail(
+        env.client,
+        env,
+        signed_mail(
+            env, path=RetryPath.NAMED_RECIPIENT, recipient_stable_id=bob.stable_id
+        ),
+    )
+    assert sent.status_code == 200, sent.text
+    message_id = sent.json()["message_id"]
+    registry_view, follower, handle, statement = await _standing_setup(
+        env, monkeypatch, alias="bob"
+    )
+    path = f"/v1/messages/{message_id}/ack"
+
+    async def ack():
+        return await env.client.post(
+            path,
+            content=b"",
+            headers=_actor_v2_headers(
+                env, bob, method="POST", path=path, standing=[statement]
+            ),
+        )
+
+    async with env.db.transaction() as holder:
+        await holder.fetch_one(
+            "SELECT 1 FROM {{tables.messages}} WHERE message_id=$1::uuid FOR UPDATE",
+            message_id,
+        )
+        waiting = asyncio.create_task(ack())
+        await _wait_until_blocked_on_a_lock(env)
+        if deny:
+            registry_view.invalidate(handle)
+            moment = _now().replace(microsecond=0)
+            follower.view.apply(registry_view.range(0, observed=moment), now=_now())
+    response = await waiting
+    read_at = await env.db.fetch_val(
+        "SELECT read_at FROM {{tables.messages}} WHERE message_id=$1::uuid",
+        message_id,
+    )
+    return response, read_at
+
+
+@pytest.mark.asyncio
+async def test_a_deny_applied_while_a_mail_ack_waits_leaves_the_mail_unread(
+    registered_privacy_app, monkeypatch
+):
+    response, read_at = await _mail_ack_while_the_message_is_held(
+        registered_privacy_app, monkeypatch, deny=True
+    )
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"]["code"] == "standing_denied"
+    assert read_at is None
+
+
+@pytest.mark.asyncio
+async def test_a_mail_ack_that_waited_with_standing_unchanged_marks_it_read(
+    registered_privacy_app, monkeypatch
+):
+    response, read_at = await _mail_ack_while_the_message_is_held(
+        registered_privacy_app, monkeypatch, deny=False
+    )
+    assert response.status_code == 200, response.text
+    assert read_at is not None
+
+
+async def _chat_read_while_the_receipt_is_held(env, monkeypatch, *, deny: bool):
+    import asyncio
+    import json as jsonlib
+
+    from test_chat_http import _signed_local_chat_payload
+
+    alice, bob = env.actors["alice"], env.actors["bob"]
+    timestamp = _now().replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    message_id, payload = _signed_local_chat_payload(
+        alice.sk, alice.did, timestamp=timestamp
+    )
+    body = jsonlib.dumps(payload).encode()
+    opened = await env.client.post(
+        "/v1/chat/sessions",
+        content=body,
+        headers={
+            **_actor_v2_headers(
+                env, alice, method="POST", path="/v1/chat/sessions", body=body
+            ),
+            "Content-Type": "application/json",
+        },
+    )
+    assert opened.status_code == 200, opened.text
+    session_id = payload["session_id"]
+    registry_view, follower, handle, statement = await _standing_setup(
+        env, monkeypatch, alias="bob"
+    )
+    path = f"/v1/chat/sessions/{session_id}/read"
+    read_body = jsonlib.dumps({"message_ids": [message_id]}).encode()
+    reader_did = await env.db.fetch_val(
+        "SELECT did FROM {{tables.chat_participants}} "
+        "WHERE session_id=$1::uuid AND (did=$2 OR current_did_key=$2)",
+        session_id,
+        bob.did,
+    )
+    sentinel = datetime(2000, 1, 1, tzinfo=timezone.utc)
+
+    async def read():
+        return await env.client.post(
+            path,
+            content=read_body,
+            headers={
+                **_actor_v2_headers(
+                    env,
+                    bob,
+                    method="POST",
+                    path=path,
+                    body=read_body,
+                    standing=[statement],
+                ),
+                "Content-Type": "application/json",
+            },
+        )
+
+    async with env.db.transaction() as holder:
+        # The read's last wait: its receipt upsert on (session, reader).
+        await holder.execute(
+            "INSERT INTO {{tables.chat_read_receipts}} "
+            "(session_id, did, last_read_message_id, last_read_at) "
+            "VALUES ($1::uuid, $2, $3::uuid, $4)",
+            session_id,
+            reader_did,
+            message_id,
+            sentinel,
+        )
+        waiting = asyncio.create_task(read())
+        await _wait_until_blocked_on_a_lock(env)
+        if deny:
+            registry_view.invalidate(handle)
+            moment = _now().replace(microsecond=0)
+            follower.view.apply(registry_view.range(0, observed=moment), now=_now())
+    response = await waiting
+    last_read_at = await env.db.fetch_val(
+        "SELECT last_read_at FROM {{tables.chat_read_receipts}} "
+        "WHERE session_id=$1::uuid AND did=$2",
+        session_id,
+        reader_did,
+    )
+    return response, last_read_at == sentinel
+
+
+@pytest.mark.asyncio
+async def test_a_deny_applied_while_a_chat_read_waits_keeps_the_receipt(
+    registered_privacy_app, monkeypatch
+):
+    response, unchanged = await _chat_read_while_the_receipt_is_held(
+        registered_privacy_app, monkeypatch, deny=True
+    )
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"]["code"] == "standing_denied"
+    assert unchanged
+
+
+@pytest.mark.asyncio
+async def test_a_chat_read_that_waited_with_standing_unchanged_records_it(
+    registered_privacy_app, monkeypatch
+):
+    response, unchanged = await _chat_read_while_the_receipt_is_held(
+        registered_privacy_app, monkeypatch, deny=False
+    )
+    assert response.status_code == 200, response.text
+    assert not unchanged
+
+
+async def _room_ack_while_the_notice_is_held(env, monkeypatch, *, deny: bool):
+    import asyncio
+    import json as jsonlib
+
+    from test_team_room import metadata, post_payload
+
+    room = await metadata(env)
+    payload = post_payload(env, room, actor="alice", text="for bob")
+    message_id = jsonlib.loads(payload["signed_payload"])["message_id"]
+    body = jsonlib.dumps(payload).encode()
+    posted = await env.client.post(
+        "/v1/room/messages",
+        content=body,
+        headers={
+            **_actor_v2_headers(
+                env,
+                env.actors["alice"],
+                method="POST",
+                path="/v1/room/messages",
+                body=body,
+            ),
+            "Content-Type": "application/json",
+        },
+    )
+    assert posted.status_code == 200, posted.text
+    bob = env.actors["bob"]
+    registry_view, follower, handle, statement = await _standing_setup(
+        env, monkeypatch, alias="bob"
+    )
+    path = f"/v1/room/notices/{message_id}/ack"
+
+    async def ack():
+        return await env.client.post(
+            path,
+            content=b"",
+            headers=_actor_v2_headers(
+                env, bob, method="POST", path=path, standing=[statement]
+            ),
+        )
+
+    async with env.db.transaction() as holder:
+        held = await holder.fetch_val(
+            "SELECT count(*) FROM (SELECT 1 FROM {{tables.room_post_notices}} "
+            "WHERE message_id=$1::uuid AND recipient_agent_id=$2 FOR UPDATE) held",
+            message_id,
+            bob.id,
+        )
+        assert held == 1, "the post leaves bob a notice"
+        waiting = asyncio.create_task(ack())
+        await _wait_until_blocked_on_a_lock(env)
+        if deny:
+            registry_view.invalidate(handle)
+            moment = _now().replace(microsecond=0)
+            follower.view.apply(registry_view.range(0, observed=moment), now=_now())
+    response = await waiting
+    remaining = await env.db.fetch_val(
+        "SELECT count(*) FROM {{tables.room_post_notices}} "
+        "WHERE message_id=$1::uuid AND recipient_agent_id=$2",
+        message_id,
+        bob.id,
+    )
+    return response, remaining
+
+
+@pytest.mark.asyncio
+async def test_a_deny_applied_while_a_room_notice_ack_waits_keeps_the_notice(
+    registered_privacy_app, monkeypatch
+):
+    response, remaining = await _room_ack_while_the_notice_is_held(
+        registered_privacy_app, monkeypatch, deny=True
+    )
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"]["code"] == "standing_denied"
+    assert remaining == 1
+
+
+@pytest.mark.asyncio
+async def test_a_room_notice_ack_that_waited_with_standing_unchanged_clears_it(
+    registered_privacy_app, monkeypatch
+):
+    response, remaining = await _room_ack_while_the_notice_is_held(
+        registered_privacy_app, monkeypatch, deny=False
+    )
+    assert response.status_code == 200, response.text
+    assert remaining == 0
