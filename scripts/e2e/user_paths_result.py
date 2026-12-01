@@ -19,6 +19,9 @@ REQUIRED_CASES = [
     "aweb/mail/show-conversation",
     "aweb/mail/threads",
     "aweb/mail/unread-count",
+    "aweb/chat/send-and-leave",
+    "aweb/chat/send-and-wait",
+    "aweb/chat/send",
 ]
 PENDING_THROUGH_AWEB = [
     "identity creation: aweb id create, global and team-member identities",
@@ -26,7 +29,7 @@ PENDING_THROUGH_AWEB = [
     "team creation and membership: aweb id team create, add-member, fetch-cert, install-cert",
     "workspace: aweb who, id team list and members",
     "mail: aweb mail send, reply, show --message-id, inbox listing; plain and encrypted; same team, global, cross-server",
-    "chat: aweb chat send, send-and-wait, send-and-leave, history; plain and encrypted; waiting chat",
+    "chat: aweb chat history; encrypted chat",
     "delivery policy: same-team, contacts-only and nonresident controls",
     "retirement",
     "human paths: agent-to-human mail by address, human-to-agent mail, human chat refusal, hosted explicit encrypted refusal",
