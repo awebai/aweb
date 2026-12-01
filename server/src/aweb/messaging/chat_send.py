@@ -466,7 +466,7 @@ async def deliver_federated_chat(
     await recheck_request_standing(
         request,
         db.get_manager("aweb"),
-        agent_id=UUID(auth.agent_id) if auth.agent_id else None,
+        agent_id=UUID(str(auth.agent_id)) if auth.agent_id else None,
     )
     try:
         return await deliver_federated_message(
