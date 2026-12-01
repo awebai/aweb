@@ -249,7 +249,7 @@ class NativeMessagingService:
         row = await self._row(actor_id=str(rows[0]["agent_id"]), team_id=auth.team_id)
         return await self._facts(auth, row)
 
-    async def prepare(self, auth, request):
+    async def prepare(self, auth, request, *, opening_standing=None):
         request = _snapshot(request, "PrepareRequest")
         auth = deepcopy(auth)
         value = request.value
@@ -276,7 +276,7 @@ class NativeMessagingService:
         facts = await self._facts(auth, recipient)
         if canonical_record(facts) != canonical_record(requested_target):
             raise ContractError("stale", "recipient authority")
-        await self._policy(self.db, auth, recipient)
+        await self._policy(self.db, auth, recipient, opening_standing=opening_standing)
         payload = self._validate_envelope(auth, value, recipient)
         observe_message_vocabulary(
             source=MessageInputSource.NATIVE_PREPARATION,
@@ -395,7 +395,7 @@ class NativeMessagingService:
         )
         return prepared
 
-    async def _policy(self, db, auth, recipient):
+    async def _policy(self, db, auth, recipient, *, opening_standing=None):
         require_address_evidence(auth)
 
         try:
@@ -406,6 +406,7 @@ class NativeMessagingService:
                 sender_did=_principal(auth),
                 sender_address=auth.address,
                 sender_verified_dids=auth_dids(auth),
+                opening_standing=opening_standing,
             )
         except HTTPException as error:
             raise ContractError(
@@ -587,8 +588,12 @@ class NativeMessagingService:
             raise ContractError("invalid", "native envelope") from error
 
     @asynccontextmanager
-    async def unit_of_work(self, auth):
+    async def unit_of_work(self, auth, *, opening_standing=None):
         """One database transaction for an ingress: claim, accept, finish.
+
+        ``opening_standing`` is this ingress's own admitted ordinary standing,
+        when its caller has one; acceptance decides the caller's opening
+        credential by it, never by a retained preparation's.
 
         `accept` locks the conversation and the chat session row and, for a
         chat message, takes the session's next number, which holds that row
@@ -601,7 +606,9 @@ class NativeMessagingService:
         below, after the transaction.
         """
         async with self.db.get_manager("aweb").transaction() as tx:
-            uow = NativeMessagingUnitOfWork(self, deepcopy(auth), tx)
+            uow = NativeMessagingUnitOfWork(
+                self, deepcopy(auth), tx, opening_standing=opening_standing
+            )
             try:
                 yield uow
                 if uow.claim is not None and not uow.finished:
@@ -653,8 +660,9 @@ class NativeMessagingService:
 
 
 class NativeMessagingUnitOfWork:
-    def __init__(self, service, auth, manager):
+    def __init__(self, service, auth, manager, *, opening_standing=None):
         self.service, self.auth, self.manager = service, auth, manager
+        self.opening_standing = opening_standing
         self.open, self.finished, self.claim, self.accepted = True, False, None, None
 
     def _guard(self):
@@ -783,7 +791,10 @@ class NativeMessagingUnitOfWork:
         )
         db = TransactionInfra(self.service.db, self.manager)
         await self.service._policy(
-            db, self.auth, by_id[str(retained.recipient["agent_id"])]
+            db,
+            self.auth,
+            by_id[str(retained.recipient["agent_id"])],
+            opening_standing=self.opening_standing,
         )
         await self.manager.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",

@@ -21,6 +21,7 @@ from aweb.messaging.delivery_policy import DeliveryPolicyRefused
 from aweb.messaging.participants import messaging_participant_by_alias
 from aweb.messaging.sender_address import sender_address
 from aweb.service_errors import ServiceError
+from aweb.team_auth_deps import request_admitted_standing
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +59,7 @@ async def participant(
             sender_did=auth.did_aw or auth.did_key,
             sender_address=sender_address(auth),
             sender_verified_dids=auth_dids(auth),
+            opening_standing=request_admitted_standing(request),
         )
     except DeliveryPolicyRefused as error:
         # Participant discovery keeps its released forbidden response; sends
@@ -229,7 +231,9 @@ async def prepare(request: Request, auth: MessagingAuth = Depends(get_messaging_
     try:
         return (
             await _service(request).prepare(
-                auth, decode_record("PrepareRequest", await request.body())
+                auth,
+                decode_record("PrepareRequest", await request.body()),
+                opening_standing=request_admitted_standing(request),
             )
         ).value
     except ContractError as error:
