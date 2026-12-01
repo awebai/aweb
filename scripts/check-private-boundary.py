@@ -151,7 +151,6 @@ HOSTED_SCHEMA_BASELINE = {
     # in this file, and stated as such. Renaming one, or adding a fifth, trips the
     # gate and needs its own decision.
     "cli/go/awid/onboarding_cli_signup_test.go",
-    "cli/go/aweb/awid/onboarding_cli_signup_test.go",
     "cli/go/cmd/aw/hosted_signup_test.go",
     "cli/go/cmd/aw/init_inbound_mode_test.go",
     "cli/go/cmd/aw/onboarding_wizard_test.go",

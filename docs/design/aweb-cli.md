@@ -146,6 +146,11 @@ rename of the command tree, and no legacy alias.
   stdout, a typed error and a retained result. It branches on documented
   fields and codes, with generic handling for unknown ones. Help, stderr, prose
   `next_step` and private home files are outside the interface.
+  Machine calls select `--json`; without it, errors are readable messages on
+  stderr, retaining the same exit status. The JSON envelope and any retained
+  command result keep their exact machine form. Human admission success leads
+  with one short line naming the person or agent and team, then the one next
+  command to copy, with metadata after it (coordinator `01fe55cf`).
   (contract:88–151, 503–527.)
 
 ### 1.3 The v1 surface to carry
