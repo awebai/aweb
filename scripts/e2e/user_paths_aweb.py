@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import sys
 
 AWEB = os.environ["AWEB_BIN"]
@@ -29,9 +30,14 @@ SERVICE = "http://server.localhost:8000"
 WORK = Path("/work")
 
 
-def aweb(*args, timeout=60):
+def aweb(*args, timeout=60, cwd=None, env=None):
     return subprocess.run(
-        [AWEB, *args], capture_output=True, text=True, timeout=timeout
+        [AWEB, *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        cwd=cwd,
+        env=None if env is None else dict(os.environ, **env),
     )
 
 
@@ -41,8 +47,9 @@ def answer(result, command):
     return json.loads(result.stdout)
 
 
-def seat(name):
-    """A member's standing home on this stack, made by the seat tool."""
+def seat(name, teammates=()):
+    """A member's standing home on this stack, made by the seat tool, with any
+    teammates admitted to the same team, each with its own home."""
     result = subprocess.run(
         [
             SEAT,
@@ -56,6 +63,8 @@ def seat(name):
             SERVICE,
             "--alias",
             name,
+            "--teammates",
+            ",".join(teammates),
         ],
         capture_output=True,
         text=True,
@@ -139,23 +148,157 @@ def workspace_connect_and_status():
     return dict(seat=member, connect=connected, status=status, stored=stored)
 
 
-def connected(name):
-    """A member's standing home on this stack, connected to the service."""
-    member = seat(name)
-    answer(
+def init_unsupported_zero_effects():
+    """The two specified unsupported admission forms refuse without state changes."""
+    # These are independent real-store read-backs, including updates as well as
+    # inserts. Only counts and fingerprints leave the store, never key material.
+    tables = (
+        "aweb.agents",
+        "aweb.teams",
+        "aweb.workspaces",
+        "awid.dns_namespaces",
+        "awid.id_identities",
+        "awid.did_aw_mappings",
+        "awid.public_addresses",
+        "awid.team_certificates",
+        "awid.teams",
+    )
+
+    def stored():
+        fields = []
+        for index, table in enumerate(tables):
+            fields.append(
+                f"(SELECT jsonb_build_object('rows', count(*), 'digest', "
+                f"md5(COALESCE(string_agg(row_to_json(t)::text, '' "
+                f"ORDER BY row_to_json(t)::text), ''))) FROM {table} t) AS s{index}"
+            )
+        return server_row("SELECT " + ", ".join(fields))
+
+    def files(root):
+        return {
+            str(path.relative_to(root)): (
+                path.stat().st_mode,
+                path.read_bytes() if path.is_file() else None,
+            )
+            for path in root.rglob("*")
+        }
+
+    forms = (
+        (
+            "init_global_resident",
+            ["init", "--global", "--name", "resident", "--json"],
+            "This client cannot create a global resident from a setup key. "
+            "Ask the organisation owner to prepare the resident identity or provide a standing invitation.",
+        ),
+        (
+            "init_new_account",
+            [
+                "init",
+                "--new-account",
+                "--username",
+                "fixture",
+                "--name",
+                "member",
+                "--json",
+            ],
+            "This client cannot create a hosted account. "
+            "Ask the organisation owner for a standing invitation.",
+        ),
+    )
+    evidence = []
+    for name, args, message in forms:
+        for explicit in (False, True):
+            for json_output in (True, False):
+                with tempfile.TemporaryDirectory(
+                    prefix="init-refusal-", dir=WORK / "aweb"
+                ) as directory:
+                    root = Path(directory)
+                    (root / "keep.txt").write_text("user content\n")
+                    env = dict(
+                        HOME=str(root / "user"),
+                        XDG_CONFIG_HOME=str(root / "config"),
+                        XDG_STATE_HOME=str(root / "state"),
+                        AWEB_STANDING_IDENTITY_HOME="",
+                        AWEB_IDENTITY_HOME="",
+                        AWID_REGISTRY_URL=REGISTRY,
+                        AWEB_URL=SERVICE,
+                    )
+                    before_files, before_store = files(root), stored()
+                    selector = (
+                        ["--identity-home", str(root / "fresh home")]
+                        if explicit
+                        else []
+                    )
+                    run_args = args if json_output else args[:-1]
+                    result = aweb(*selector, *run_args, cwd=root, env=env)
+                    expected = {
+                        "error": {
+                            "code": "standing_owner_unavailable",
+                            "message": message,
+                        }
+                    }
+                    if result.returncode != 2:
+                        raise AssertionError(
+                            f"{name} exit={result.returncode}, stderr={result.stderr!r}"
+                        )
+                    reported = None
+                    if json_output:
+                        if result.stderr.strip():
+                            raise AssertionError(
+                                f"{name} JSON refusal wrote stderr: {result.stderr!r}"
+                            )
+                        reported = json.loads(result.stdout)
+                        if reported != expected:
+                            raise AssertionError(
+                                f"{name} answered {reported}, expected {expected}"
+                            )
+                    elif result.stdout or result.stderr != message + "\n":
+                        raise AssertionError(
+                            f"{name} did not print a readable refusal: {result}"
+                        )
+                    if files(root) != before_files:
+                        raise AssertionError(f"{name} changed local files")
+                    after_store = stored()
+                    if after_store != before_store:
+                        raise AssertionError(f"{name} changed server or registry state")
+                    evidence.append(
+                        dict(
+                            scenario=name,
+                            mode="json" if json_output else "human",
+                            selector="explicit" if explicit else "default",
+                            exit=result.returncode,
+                            answer=reported,
+                            human_message=result.stderr.strip()
+                            if not json_output
+                            else None,
+                            files_unchanged=True,
+                            stores_unchanged=True,
+                        )
+                    )
+    return dict(controls=evidence, checked_tables=tables)
+
+
+def connect(home, team_id):
+    return answer(
         aweb(
             "--json",
             "--identity-home",
-            member["home"],
+            home,
             "workspace",
             "connect",
             "--service",
             SERVICE,
             "--team",
-            member["team_id"],
+            team_id,
         ),
         "aweb workspace connect",
     )
+
+
+def connected(name):
+    """A member's standing home on this stack, connected to the service."""
+    member = seat(name)
+    connect(member["home"], member["team_id"])
     return member
 
 
@@ -284,6 +427,138 @@ def encryption_key_show():
     if home_files(member) != files or published_keys(member) != stored:
         raise AssertionError("show changed the home or the service's keys")
     return dict(seat=member, shown=shown)
+
+
+def correspondents(name):
+    """A connected member and a connected teammate of the same team, who sends
+    the member mail through aweb."""
+    member = seat(name, teammates=("sender",))
+    sender = dict(member["teammates"][0], team_id=member["team_id"])
+    connect(member["home"], member["team_id"])
+    connect(sender["home"], member["team_id"])
+    return member, sender
+
+
+def send(sender, *args, body):
+    path = WORK / "aweb" / f"body-{os.getpid()}-{len(body)}-{abs(hash(body))}.md"
+    path.write_text(body + "\n")
+    return answer(
+        aweb(
+            "--json",
+            "--identity-home",
+            sender["home"],
+            "--team",
+            sender["team_id"],
+            "mail",
+            "send",
+            *args,
+            "--body-file",
+            str(path),
+        ),
+        "aweb mail send",
+    )
+
+
+def mail(member, *args):
+    return aweb(
+        "--json",
+        "--identity-home",
+        member["home"],
+        "--team",
+        member["team_id"],
+        "mail",
+        *args,
+    )
+
+
+def unread_rows(*conversation_ids):
+    """How many messages of the conversations the service holds unread."""
+    return server_row(
+        "SELECT count(*) AS unread FROM aweb.messages "
+        "WHERE conversation_id = ANY(string_to_array($1, ',')::uuid[]) AND read_at IS NULL",
+        ",".join(conversation_ids),
+    )["unread"]
+
+
+def mail_show_conversation():
+    """mail show --conversation-id returns the conversation's messages, oldest
+    first, as the service holds them, and --limit windows it from the oldest."""
+    member, sender = correspondents("reader")
+    first = send(sender, "--to", member["alias"], "--subject", "plans", body="one")
+    for body in ("two", "three"):
+        send(sender, "--conversation-id", first["conversation_id"], body=body)
+    shown = answer(
+        mail(member, "show", "--conversation-id", first["conversation_id"]),
+        "aweb mail show --conversation-id",
+    )
+    bodies = [message["body"] for message in shown["messages"]]
+    if bodies != ["one", "two", "three"]:
+        raise AssertionError(f"the conversation read as {bodies}")
+    stored = server_row(
+        "SELECT count(*) AS messages FROM aweb.messages WHERE conversation_id = $1::uuid",
+        first["conversation_id"],
+    )
+    if stored["messages"] != len(bodies):
+        raise AssertionError(f"the service holds {stored} for the conversation")
+    window = answer(
+        mail(
+            member,
+            "show",
+            "--conversation-id",
+            first["conversation_id"],
+            "--limit",
+            "2",
+        ),
+        "aweb mail show --conversation-id --limit 2",
+    )
+    if [message["body"] for message in window["messages"]] != ["one", "two"]:
+        raise AssertionError(f"a window of two read as {window['messages']}")
+    return dict(member=member, conversation=first, bodies=bodies, stored=stored)
+
+
+def mail_threads():
+    """mail threads lists the member's conversations with their titles, and
+    listing marks nothing read."""
+    member, sender = correspondents("lister")
+    threads = [
+        send(sender, "--to", member["alias"], "--subject", subject, body=subject)
+        for subject in ("first thread", "second thread")
+    ]
+    ids = [thread["conversation_id"] for thread in threads]
+    before = unread_rows(*ids)
+    listed = answer(mail(member, "threads"), "aweb mail threads")
+    titles = {
+        thread["conversation_id"]: thread["title"] for thread in listed["conversations"]
+    }
+    if [titles.get(i) for i in ids] != ["first thread", "second thread"]:
+        raise AssertionError(f"threads listed {titles}")
+    after = unread_rows(*ids)
+    if (before, after) != (2, 2):
+        raise AssertionError(f"unread before and after listing: {before}, {after}")
+    return dict(member=member, threads=threads, titles=titles)
+
+
+def mail_unread_count():
+    """mail inbox --count-only counts the member's unread mail as the service
+    holds it, and acknowledges none of it."""
+    member, sender = correspondents("counter")
+    sent = [
+        send(sender, "--to", member["alias"], "--subject", subject, body=subject)
+        for subject in ("one", "two", "three")
+    ]
+    ids = [message["conversation_id"] for message in sent]
+    counted = answer(
+        mail(member, "inbox", "--count-only"), "aweb mail inbox --count-only"
+    )
+    stored = unread_rows(*ids)
+    if counted["unread_count"] != stored or stored != 3:
+        raise AssertionError(f"counted {counted}, the service holds {stored} unread")
+    again = answer(
+        mail(member, "inbox", "--count-only"), "aweb mail inbox --count-only, again"
+    )
+    if again["unread_count"] != 3 or unread_rows(*ids) != 3:
+        raise AssertionError("counting acknowledged mail")
+    return dict(member=member, counted=counted, stored=stored)
 
 
 def seat_files(home):
@@ -501,9 +776,13 @@ def id_grant_list_show_revoke():
 CASES = {
     "aweb/version/head-build": head_build,
     "aweb/workspace/connect-and-status": workspace_connect_and_status,
+    "aweb/init/unsupported-zero-effects": init_unsupported_zero_effects,
     "aweb/encryption-key/setup": encryption_key_setup,
     "aweb/encryption-key/rotate": encryption_key_rotate,
     "aweb/encryption-key/show": encryption_key_show,
+    "aweb/mail/show-conversation": mail_show_conversation,
+    "aweb/mail/threads": mail_threads,
+    "aweb/mail/unread-count": mail_unread_count,
     "aweb/id-grant/mint": id_grant_mint,
     "aweb/id-grant/list-show-revoke": id_grant_list_show_revoke,
 }

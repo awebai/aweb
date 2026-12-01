@@ -38,6 +38,12 @@ It returns its evidence, or raises.
 
 - `aweb/version/head-build` checks the lane itself: the binary under test was
   built from this source. It is required, and it is not user-path coverage.
+- `aweb/init/unsupported-zero-effects` checks both specified unsupported init
+  forms in default and explicit fresh homes, their exact JSON and readable
+  human refusals with exit 2,
+  unchanged local files, and independent server/registry row fingerprints.
+  This case checks state effects; the built-binary Go control separately
+  checks that the forms open no connections.
 - `aweb/workspace/connect-and-status` prepares a member, connects its standing
   home with `aweb workspace connect`, checks `aweb workspace status`, and reads
   the workspace back from the server's database.
@@ -50,7 +56,7 @@ It returns its evidence, or raises.
   server's stored grant: the confirmed release, the recorded revocation, and a
   repeated revoke answering the original revocation.
 
-A member's standing home comes from `user-paths-seat` (`cli/go/cmd/user-paths-seat`),
+A member's standing home comes from `user-paths-seat` (`cli/go/aweb/cmd/user-paths-seat`),
 until aweb can make it itself. The tool registers a namespace, publishing its
 `_awid` TXT record in the stack's zone; creates a team; admits a local member;
 registers the team with the service; publishes the team's server record; and
