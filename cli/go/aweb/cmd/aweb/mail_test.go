@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -616,5 +617,121 @@ func TestMailShowTextNamesHowToReply(t *testing.T) {
 		"--identity-home", alice.Root, "--team", w.teamID, "mail", "reply", sent.MessageID, "--body-file", bodyFile(t, "thanks"), "--json")
 	if reply.exit != 0 {
 		t.Fatalf("the hinted command: exit %d; stdout=%s stderr=%s", reply.exit, reply.stdout, reply.stderr)
+	}
+}
+
+// inboxWorld is alice, with three plaintext messages from bob in her inbox,
+// and the built binary.
+func inboxWorld(t *testing.T, ctx context.Context) (bin string, w *teamWorld, alice standinghome.Home, sent []string) {
+	t.Helper()
+	bin = buildAweb(t, ctx)
+	w = newTeamWorld(t, ctx)
+	alice, _, _ = member(t, ctx, w, "alice")
+	_, _, bob := member(t, ctx, w, "bob")
+	for _, body := range []string{"one", "two", "three"} {
+		message, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: body, Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent = append(sent, message.MessageID)
+	}
+	return bin, w, alice, sent
+}
+
+func unreadCount(t *testing.T, ctx context.Context, bin string, w *teamWorld, home standinghome.Home) int {
+	t.Helper()
+	r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", home.Root, "--team", w.teamID, "mail", "inbox", "--count-only", "--json")
+	var answer struct {
+		UnreadCount int `json:"unread_count"`
+	}
+	if r.exit != 0 || json.Unmarshal(r.stdout, &answer) != nil {
+		t.Fatalf("count: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+	}
+	return answer.UnreadCount
+}
+
+// As aw's, --count-only given at all, even as false, takes no listing flag:
+// the combination is refused before the inbox is read, and nothing is
+// acknowledged.
+func TestMailInboxRefusesCountOnlyWithListingFlagsWhateverItsValue(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin, w, alice, _ := inboxWorld(t, ctx)
+	for _, value := range []string{"--count-only", "--count-only=false"} {
+		r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+			"--identity-home", alice.Root, "--team", w.teamID, "mail", "inbox", value, "--limit", "2", "--json")
+		if r.exit != 2 || !strings.Contains(string(r.stdout)+string(r.stderr), "cannot be combined with --limit") {
+			t.Fatalf("%s --limit 2: exit %d; stdout=%s stderr=%s", value, r.exit, r.stdout, r.stderr)
+		}
+	}
+	if got := unreadCount(t, ctx, bin, w, alice); got != 3 {
+		t.Fatalf("the refused listings acknowledged mail: %d unread", got)
+	}
+}
+
+// As aw's, the listing presents before it acknowledges: when its output
+// cannot be written, in text or JSON, the command fails and every message
+// stays unread (aw's TestAwMailInboxDoesNotAcknowledgeWhenPresentationFails,
+// here on the real service).
+func TestMailInboxAcknowledgesNothingWhenPresentationFails(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin, w, alice, _ := inboxWorld(t, ctx)
+	for _, extra := range [][]string{nil, {"--json"}} {
+		readEnd, writeEnd, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := readEnd.Close(); err != nil {
+			t.Fatal(err)
+		}
+		dir := canonicalDir(t)
+		args := append([]string{"--identity-home", alice.Root, "--team", w.teamID, "mail", "inbox"}, extra...)
+		run := exec.CommandContext(ctx, bin, args...)
+		run.Dir = dir
+		run.Env = append(callerEnvironment(), "HOME="+dir, "XDG_CONFIG_HOME="+dir, "XDG_STATE_HOME="+dir, "AWEB_URL=http://127.0.0.1:1", "AWID_REGISTRY_URL=http://127.0.0.1:1")
+		run.Stdout = writeEnd
+		var stderr strings.Builder
+		run.Stderr = &stderr
+		runErr := run.Run()
+		_ = writeEnd.Close()
+		if runErr == nil {
+			t.Fatalf("%v: the listing succeeded although its output could not be written; stderr=%s", extra, stderr.String())
+		}
+		if got := unreadCount(t, ctx, bin, w, alice); got != 3 {
+			t.Fatalf("%v: mail was acknowledged although it was never presented: %d unread", extra, got)
+		}
+	}
+}
+
+// The cursor continues the same listing without overlap: two --show-all pages
+// of two over three messages, which listing does not remove from the
+// selection, give each message once, newest first.
+func TestMailInboxCursorContinuesWithoutOverlap(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin, w, alice, sent := inboxWorld(t, ctx)
+	page := func(args ...string) inboxAnswer {
+		full := append([]string{"--identity-home", alice.Root, "--team", w.teamID, "mail", "inbox", "--show-all", "--limit", "2"}, args...)
+		r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil, append(full, "--json")...)
+		var answer inboxAnswer
+		if r.exit != 0 || json.Unmarshal(r.stdout, &answer) != nil {
+			t.Fatalf("mail inbox %v: exit %d; stdout=%s stderr=%s", args, r.exit, r.stdout, r.stderr)
+		}
+		return answer
+	}
+	first := page()
+	if len(first.Messages) != 2 || !first.HasMore || first.NextCursor == "" {
+		t.Fatalf("the first page: %+v", first)
+	}
+	second := page("--cursor", first.NextCursor)
+	var listed []string
+	for _, m := range append(first.Messages, second.Messages...) {
+		listed = append(listed, m.MessageID)
+	}
+	want := []string{sent[2], sent[1], sent[0]}
+	if strings.Join(listed, ",") != strings.Join(want, ",") || second.HasMore {
+		t.Fatalf("the pages listed %v (more: %v), want %v", listed, second.HasMore, want)
 	}
 }

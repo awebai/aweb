@@ -28,7 +28,10 @@ func newMailInboxCmd() *cobra.Command {
 		Short: "List inbox messages (unread only by default)",
 		Args:  cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
-			if !countOnly {
+			// aw checks the flag's presence, not its value
+			// (cli/go/cmd/aw/mail.go:795): --count-only=false with a listing
+			// flag is refused before the inbox is read.
+			if !cmd.Flags().Changed("count-only") {
 				return nil
 			}
 			for _, flag := range []string{"show-all", "limit", "cursor"} {
