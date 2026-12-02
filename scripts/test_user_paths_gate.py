@@ -677,6 +677,26 @@ class UserPathsAdmission(unittest.TestCase):
         ]
         self.assertEqual(sorted({name for name in names if names.count(name) > 1}), [])
 
+    def test_each_home_snapshot_gets_its_own_kind_of_argument(self):
+        # home_files takes a connected member's map and home_bytes a home's
+        # path; a path passed to home_files fails only when its case runs.
+        import ast
+
+        tree = ast.parse((ROOT / "scripts/e2e/user_paths_aweb.py").read_text())
+        wrong = [
+            node.lineno
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "home_files"
+            and not (
+                len(node.args) == 1
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id == "member"
+            )
+        ]
+        self.assertEqual(wrong, [])
+
     def test_the_home_snapshots_read_a_real_home(self):
         saved = os.environ.get("AWEB_BIN")
         os.environ["AWEB_BIN"] = "/unused"

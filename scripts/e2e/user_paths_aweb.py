@@ -319,7 +319,7 @@ def id_create_local():
     created = answer(aweb(*flags, "id", "create", "--local"), "aweb id create --local")
     if created["status"] != "created" or not created["did_key"].startswith("did:key:"):
         raise AssertionError(f"id create --local answered {created}")
-    files = home_files(home)
+    files = home_bytes(home)
     for name in ("standing-home.json", "identity.yaml", "signing.key"):
         if name not in files:
             raise AssertionError(f"the home lacks {name}: {sorted(files)}")
@@ -349,7 +349,7 @@ def id_create_no_address():
     key = registry_get(f"/v1/did/{created['did_aw']}/key")
     if key is None or key.get("current_did_key") != created["did_key"]:
         raise AssertionError(f"the registry resolves {created['did_aw']} as {key}")
-    before = home_files(home)
+    before = home_bytes(home)
     result = aweb(*flags, "id", "create", "--no-address", "--registry", REGISTRY)
     if (
         result.returncode != 1
@@ -358,7 +358,7 @@ def id_create_no_address():
         raise AssertionError(
             f"a second create exited {result.returncode}: {result.stdout}"
         )
-    if home_files(home) != before:
+    if home_bytes(home) != before:
         raise AssertionError("a refused create changed the home")
     return dict(created=created, key=key)
 
