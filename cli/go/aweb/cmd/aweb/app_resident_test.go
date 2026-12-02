@@ -105,7 +105,7 @@ func TestAnInstallIsNotRecordedIntoAnotherResidentsHome(t *testing.T) {
 		"registered with events": {true, 2, "registered installation inst-folio of folio for team ", "already current"},
 		"reused with events":     {false, 2, "only its 2 event subscriptions", "registered installation"},
 		"registered, no events":  {true, 0, "registered installation inst-folio of folio for team ", "subscription"},
-		"reused, no events":      {false, 0, "this command sent it nothing", "subscription"},
+		"reused, no events":      {false, 0, "this command wrote nothing there", "subscription"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g, signed := residentReading(t)

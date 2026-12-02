@@ -231,7 +231,7 @@ func recordInstalledApp(home standinghome.Home, signed standinghome.SignedServic
 	case subscriptions > 0:
 		held = fmt.Sprintf("%s was already current on the server, and this command posted only its %d event subscriptions there", installation, subscriptions)
 	default:
-		held = installation + " was already current on the server, and this command sent it nothing"
+		held = installation + " was already current on the server, and this command wrote nothing there"
 	}
 	return withHomeLock(home, func() error {
 		if err := requireSelectedResident(home, signed, fmt.Sprintf("%s; this home was not changed; run aweb plugin install %s from the resident's home to approve it", held, origin)); err != nil {
