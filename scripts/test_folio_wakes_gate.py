@@ -126,7 +126,7 @@ class FolioGateTests(unittest.TestCase):
 
 
 sys.path.insert(0, str(ROOT / "scripts/e2e"))
-from folio_wakes_barrier import HeldAnswer, holding, release  # noqa: E402
+from folio_wakes_barrier import HeldAnswer, holding, release, stop  # noqa: E402
 
 
 class HeldAnswerTests(unittest.TestCase):
@@ -292,6 +292,56 @@ class HoldingTests(unittest.TestCase):
             # Reaped: not even a zombie is left.
             with self.assertRaises(ProcessLookupError):
                 os.kill(int(pidfile.read_text()), 0)
+            self.assertEqual(sorted(path.name for path in barrier.iterdir()), [])
+
+
+class StopTests(unittest.TestCase):
+    def test_stopping_an_exited_command_still_releases_the_held_answer(self):
+        # The server must see the release before it is cleared, even when the
+        # command has already ended: the held answer goes out, not the 504.
+        with tempfile.TemporaryDirectory() as directory:
+            barrier = Path(directory)
+            (barrier / "armed").write_text("POST /v1/identity-grants")
+            sent = []
+
+            async def inner(scope, receive, send):
+                await send(
+                    {"type": "http.response.start", "status": 201, "headers": []}
+                )
+                await send({"type": "http.response.body", "body": b"created"})
+
+            async def receive():
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def keep(message):
+                sent.append(message)
+
+            server = threading.Thread(
+                target=lambda: asyncio.run(
+                    HeldAnswer(inner, barrier, hold_seconds=5)(
+                        {
+                            "type": "http",
+                            "method": "POST",
+                            "path": "/v1/identity-grants",
+                        },
+                        receive,
+                        keep,
+                    )
+                )
+            )
+            server.start()
+            while not (barrier / "held").exists():
+                time.sleep(0.01)
+            exited = subprocess.Popen(
+                [sys.executable, "-c", "pass"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            exited.wait(timeout=10)
+            stop(exited, barrier, grace=1)
+            server.join(timeout=10)
+            self.assertFalse(server.is_alive())
+            self.assertEqual(sent[0]["status"], 201)
             self.assertEqual(sorted(path.name for path in barrier.iterdir()), [])
 
 

@@ -72,7 +72,10 @@ def clear(barrier: Path) -> None:
 def stop(process, barrier: Path, grace: float = 30):
     """Release any hold, then let the process end, terminating and finally
     killing it if it does not: every wait is bounded and the process is reaped.
-    Returns its output."""
+    A hold in place is cleared only once the server has taken the release (it
+    removes held), so an answer is never left waiting for a release that was
+    already cleared. Returns the process's output."""
+    holding_answer = (barrier / "held").exists()
     (barrier / "release").write_text("")
     try:
         try:
@@ -85,6 +88,13 @@ def stop(process, barrier: Path, grace: float = 30):
                 process.kill()
                 return process.communicate(timeout=10)
     finally:
+        deadline = time.monotonic() + 10
+        while (
+            holding_answer
+            and (barrier / "held").exists()
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.05)
         clear(barrier)
 
 
