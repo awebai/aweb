@@ -3,13 +3,15 @@
 FeedView.admit refuses without a qualified time. A qualified time is an
 interval [earliest, latest] known to contain true UTC: admission needs the
 whole interval inside the statement's window (docs/awid-sot.md, "Registry
-revocation feed"). QualifiedClock builds it from the deployment's time owner's
-evidence and the wall clock, and fails closed when that evidence is absent,
-unbounded or older than a detected fault.
+revocation feed"). QualifiedClock builds it from the deployment's time
+owner's evidence, anchored at that evidence's own acquisition and carried
+forward on an elapsed clock, and fails closed when that evidence is absent,
+invalid, unbounded or older than a detected fault.
 """
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections.abc import Callable
@@ -34,90 +36,105 @@ class TimeInterval:
 
 @dataclass(frozen=True)
 class ClockEvidence:
-    """One observation from the deployment's time owner.
+    """One coherent observation from the deployment's time owner.
 
-    ``error_bound`` is the complete bound, in seconds, between the system
-    clock and UTC when the evidence was acquired; ``acquired_at`` is the
-    monotonic time of that acquisition; ``drift_bound`` is how much the bound
-    may grow per second since. Reading the same evidence again does not
-    restart its growth.
+    At elapsed-clock time ``acquired_at`` true UTC was within ``error_bound``
+    seconds of ``utc_at_acquisition`` (POSIX seconds). ``drift_bound`` is how
+    much the bound may grow per elapsed second since. The interval is carried
+    forward from this acquisition, never re-centred on a later wall clock, and
+    reading the same evidence again does not restart its growth.
     """
 
+    utc_at_acquisition: float
     error_bound: float
     acquired_at: float
     drift_bound: float
     provenance: str
 
 
+def _boottime() -> float:
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+# An elapsed clock that keeps counting through suspend; without one the
+# carried-forward interval cannot be shown to contain UTC.
+_DEFAULT_ELAPSED = _boottime if hasattr(time, "CLOCK_BOOTTIME") else None
+
+
 class QualifiedClock:
     """The verifier's UTC interval, or None when it cannot be shown sound.
 
-    With no time-owner evidence source, the production default until a
-    source profile is chosen, it is never qualified. Missing, invalid or
-    over-ceiling evidence, or a step (wall time moving apart from the
-    monotonic clock beyond the tolerance), is a fault. A fault holds until
-    evidence acquired after it arrives; the read that detects a fault never
-    clears it.
+    With no time-owner evidence source, the production default until a source
+    profile is chosen, or with no suspend-inclusive elapsed clock, it is
+    never qualified. Missing, invalid, non-finite or over-ceiling evidence is
+    a fault. A fault holds until evidence acquired after it arrives; the read
+    that detects a fault never clears it.
     """
 
     def __init__(
         self,
         *,
-        wall: Callable[[], float] = time.time,
-        monotonic: Callable[[], float] = time.monotonic,
+        elapsed: Callable[[], float] | None = _DEFAULT_ELAPSED,
         evidence: Callable[[], ClockEvidence | None] | None = None,
         ceiling: float | None = None,
-        step_tolerance: float = 0.5,
     ) -> None:
-        self._wall = wall
-        self._monotonic = monotonic
+        self._elapsed = elapsed
         self._evidence = evidence
         self._ceiling = ceiling
-        self._step_tolerance = step_tolerance
         self._lock = threading.Lock()
-        self._baseline: float | None = None
         self._fault_at: float | None = None
 
     def __call__(self) -> TimeInterval | None:
-        if self._evidence is None or self._ceiling is None:
+        if (
+            self._evidence is None
+            or self._elapsed is None
+            or not _finite(self._ceiling)
+        ):
             return None
         evidence = self._evidence()
-        wall, monotonic = self._wall(), self._monotonic()
-        offset = wall - monotonic
+        now = self._elapsed()
         with self._lock:
-            uncertainty = _uncertainty(evidence, monotonic)
-            if evidence is None or uncertainty is None or uncertainty > self._ceiling:
-                self._fault_at = monotonic
+            if not _finite(now):
                 return None
-            if (
-                self._fault_at is None
-                and self._baseline is not None
-                and abs(offset - self._baseline) > self._step_tolerance
-            ):
-                self._fault_at = monotonic
+            uncertainty = _uncertainty(evidence, now)
+            if evidence is None or uncertainty is None or uncertainty > self._ceiling:
+                self._fault_at = now
                 return None
             if self._fault_at is not None:
                 if evidence.acquired_at <= self._fault_at:
                     return None
                 self._fault_at = None
-                self._baseline = offset
-            if self._baseline is None:
-                self._baseline = offset
-        middle = datetime.fromtimestamp(wall, timezone.utc)
+        middle = evidence.utc_at_acquisition + (now - evidence.acquired_at)
+        if not _finite(middle):
+            return None
+        center = datetime.fromtimestamp(middle, timezone.utc)
         spread = timedelta(seconds=uncertainty)
-        return TimeInterval(middle - spread, middle + spread, evidence.provenance)
+        return TimeInterval(center - spread, center + spread, evidence.provenance)
 
 
-def _uncertainty(evidence: ClockEvidence | None, monotonic: float) -> float | None:
+def _finite(value: float | None) -> bool:
+    return isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def _uncertainty(evidence: ClockEvidence | None, now: float) -> float | None:
     """The bound now: the acquired bound plus its growth since; None if invalid."""
     if evidence is None:
+        return None
+    if not all(
+        _finite(value)
+        for value in (
+            evidence.utc_at_acquisition,
+            evidence.error_bound,
+            evidence.acquired_at,
+            evidence.drift_bound,
+        )
+    ):
         return None
     if (
         evidence.error_bound < 0
         or evidence.drift_bound < 0
-        or evidence.acquired_at > monotonic
+        or evidence.acquired_at > now
     ):
         return None
-    return (
-        evidence.error_bound + (monotonic - evidence.acquired_at) * evidence.drift_bound
-    )
+    bound = evidence.error_bound + (now - evidence.acquired_at) * evidence.drift_bound
+    return bound if _finite(bound) else None
