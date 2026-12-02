@@ -11,11 +11,14 @@ An aweb head that adds a provisioning or messaging command adds its case here,
 and its name to REQUIRED_CASES in user_paths_result.py.
 """
 
+import contextlib
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
+import time
 import sys
 
 AWEB = os.environ["AWEB_BIN"]
@@ -561,6 +564,300 @@ def mail_unread_count():
     return dict(member=member, counted=counted, stored=stored)
 
 
+def body_file(body):
+    path = WORK / "aweb" / f"chat-{os.getpid()}-{abs(hash(body))}.md"
+    path.write_text(body + "\n")
+    return str(path)
+
+
+def chat_args(member, *args):
+    return [
+        "--json",
+        "--identity-home",
+        member["home"],
+        "--team",
+        member["team_id"],
+        "chat",
+        *args,
+    ]
+
+
+def chat_rows(session_id):
+    """A chat session's messages as the service stores them, oldest first."""
+    row = server_row(
+        "SELECT json_agg(json_build_object('message_id', message_id, 'from', from_alias, "
+        "'body', body, 'leaving', sender_leaving) ORDER BY created_at) AS messages "
+        "FROM aweb.chat_messages WHERE session_id = $1::uuid",
+        session_id,
+    )
+    return json.loads(row["messages"] or "[]")
+
+
+def bound_message_id(reply, row, command):
+    """The command's answered message ID, which must be the stored row's."""
+    message_id = reply.get("message_id") if isinstance(reply, dict) else None
+    if not message_id:
+        raise AssertionError(f"{command} answered no message_id: {reply}")
+    if message_id != row["message_id"]:
+        raise AssertionError(
+            f"{command} answered message {message_id}, but the service stores it as {row['message_id']}"
+        )
+    return message_id
+
+
+@contextlib.contextmanager
+def launched(args):
+    """A process running args; whatever happens while it is in use, it is
+    stopped if still running, its pipes are closed, and it is reaped before
+    the next case."""
+    # Popen's own context closes both pipes and waits for the process.
+    with subprocess.Popen(
+        args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    ) as process:
+        try:
+            yield process
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
+def chat_session_of(alias, body):
+    """The session of the newest message alias sent with body."""
+    return server_row(
+        "SELECT session_id FROM aweb.chat_messages WHERE from_alias = $1 AND body = $2 "
+        "ORDER BY created_at DESC LIMIT 1",
+        alias,
+        body,
+    )
+
+
+def chat_send_and_leave():
+    """chat send-and-leave reaches the teammate in a new session, and the
+    service stores the message as the sender's leaving one."""
+    member, sender = correspondents("listener")
+    sent = answer(
+        aweb(
+            *chat_args(
+                sender,
+                "send-and-leave",
+                member["alias"],
+                "--body-file",
+                body_file("hello"),
+            )
+        ),
+        "aweb chat send-and-leave",
+    )
+    rows = chat_rows(sent["session_id"])
+    if len(rows) != 1 or (rows[0]["from"], rows[0]["body"], rows[0]["leaving"]) != (
+        sender["alias"],
+        "hello",
+        True,
+    ):
+        raise AssertionError(f"the service stores {rows} for the session")
+    return dict(member=member, sent=sent, rows=rows)
+
+
+def chat_send():
+    """chat send --session-id continues an exact session: the member's message
+    joins the session the teammate started."""
+    member, sender = correspondents("continuer")
+    started = answer(
+        aweb(
+            *chat_args(
+                sender,
+                "send-and-leave",
+                member["alias"],
+                "--body-file",
+                body_file("start"),
+            )
+        ),
+        "aweb chat send-and-leave",
+    )
+    continued = answer(
+        aweb(
+            *chat_args(
+                member,
+                "send",
+                "--session-id",
+                started["session_id"],
+                "--body-file",
+                body_file("continued"),
+            )
+        ),
+        "aweb chat send --session-id",
+    )
+    rows = chat_rows(started["session_id"])
+    if [(row["from"], row["body"]) for row in rows] != [
+        (sender["alias"], "start"),
+        (member["alias"], "continued"),
+    ]:
+        raise AssertionError(f"the service stores {rows} for the session")
+    bound_message_id(continued, rows[1], "aweb chat send --session-id")
+    return dict(member=member, continued=continued, rows=rows)
+
+
+def chat_send_and_wait():
+    """chat send-and-wait waits in its session for the teammate's reply and
+    answers with it; the teammate replies with chat send --session-id."""
+    member, sender = correspondents("waiter")
+    args = [
+        AWEB,
+        *chat_args(
+            member,
+            "send-and-wait",
+            sender["alias"],
+            "--wait",
+            "90",
+            "--body-file",
+            body_file("ping"),
+        ),
+    ]
+    with launched(args) as waiting:
+        session = None
+        for _ in range(300):
+            session = chat_session_of(member["alias"], "ping")
+            if session or waiting.poll() is not None:
+                break
+            time.sleep(0.2)
+        if not session:
+            raise AssertionError("send-and-wait never sent its message")
+        replied = answer(
+            aweb(
+                *chat_args(
+                    sender,
+                    "send",
+                    "--session-id",
+                    session["session_id"],
+                    "--body-file",
+                    body_file("pong"),
+                )
+            ),
+            "aweb chat send --session-id (the reply)",
+        )
+        out, err = waiting.communicate(timeout=120)
+    waited = answer(
+        subprocess.CompletedProcess(args, waiting.returncode, out, err),
+        "aweb chat send-and-wait",
+    )
+    if waited["reply"] != "pong" or waited["session_id"] != session["session_id"]:
+        raise AssertionError(f"send-and-wait answered {waited}")
+    rows = chat_rows(session["session_id"])
+    if [(row["from"], row["body"]) for row in rows] != [
+        (member["alias"], "ping"),
+        (sender["alias"], "pong"),
+    ]:
+        raise AssertionError(f"the service stores {rows} for the session")
+    bound_message_id(replied, rows[1], "aweb chat send --session-id (the reply)")
+    return dict(member=member, waited=waited, rows=rows)
+
+
+def read_ids(*conversation_ids):
+    """The IDs of the conversations' messages the service holds as read."""
+    return set(
+        server_row(
+            "SELECT COALESCE(array_agg(message_id::text ORDER BY message_id), '{}') AS read "
+            "FROM aweb.messages WHERE conversation_id = ANY(string_to_array($1, ',')::uuid[]) "
+            "AND read_at IS NOT NULL",
+            ",".join(conversation_ids),
+        )["read"]
+    )
+
+
+def mail_inbox():
+    """mail inbox lists the member's unread mail a page at a time, and after
+    each page the service holds exactly the presented messages as read; its
+    cursor, which its text continuation line carries with the selected home and
+    team, continues the same listing without overlap."""
+    member, sender = correspondents("inboxer")
+    sent = [
+        send(sender, "--to", member["alias"], "--subject", subject, body=subject)
+        for subject in ("one", "two", "three")
+    ]
+    ids = [message["conversation_id"] for message in sent]
+    if read_ids(*ids):
+        raise AssertionError("mail was read before the listing")
+    first = answer(mail(member, "inbox", "--limit", "2"), "aweb mail inbox --limit 2")
+    presented = {message["message_id"] for message in first["messages"]}
+    if (
+        len(first["messages"]) != 2
+        or len(presented) != 2
+        or not first["has_more"]
+        or not first["next_cursor"]
+    ):
+        raise AssertionError(f"a page of two answered {first}")
+    if read_ids(*ids) != presented:
+        raise AssertionError(
+            f"after the first page the service holds {read_ids(*ids)} read, not {presented}"
+        )
+    rest = answer(
+        mail(member, "inbox", "--limit", "2", "--cursor", first["next_cursor"]),
+        "aweb mail inbox --cursor",
+    )
+    presented |= {message["message_id"] for message in rest["messages"]}
+    if len(rest["messages"]) != 1 or rest["has_more"]:
+        raise AssertionError(f"the continuation answered {rest}")
+    if read_ids(*ids) != presented or presented != {m["message_id"] for m in sent}:
+        raise AssertionError(
+            f"after the listing the service holds {read_ids(*ids)} read, presented {presented}"
+        )
+
+    # --show-all keeps every message in the selection, so a cursor that is not
+    # followed would repeat a page: follow the text continuation line.
+    text = aweb(
+        "--identity-home",
+        member["home"],
+        "--team",
+        member["team_id"],
+        "mail",
+        "inbox",
+        "--show-all",
+        "--limit",
+        "2",
+    )
+    if text.returncode != 0:
+        raise AssertionError(
+            f"the text listing exited {text.returncode}: {text.stderr}"
+        )
+    lines = [
+        line
+        for line in text.stdout.splitlines()
+        if line.startswith("Continue with: aweb mail inbox")
+    ]
+    if len(lines) != 1:
+        raise AssertionError(
+            f"the text listing has no continuation line: {text.stdout}"
+        )
+    continuation = shlex.split(lines[0].removeprefix("Continue with: aweb "))
+    for flag, value in (
+        ("--identity-home", member["home"]),
+        ("--team", member["team_id"]),
+        ("--limit", "2"),
+    ):
+        if (
+            flag not in continuation
+            or continuation[continuation.index(flag) + 1] != value
+        ):
+            raise AssertionError(
+                f"the continuation line does not repeat {flag} {value}: {lines[0]}"
+            )
+    if "--show-all" not in continuation or "--cursor" not in continuation:
+        raise AssertionError(
+            f"the continuation line lacks --show-all or its cursor: {lines[0]}"
+        )
+    shown = [
+        line.strip().removeprefix("Message ID: ")
+        for line in text.stdout.splitlines()
+        if line.strip().startswith("Message ID: ")
+    ]
+    if len(shown) != 2:
+        raise AssertionError(f"the text page shows {shown}, not two messages")
+    page_two = answer(aweb(*continuation, "--json"), "the text continuation line")
+    listed = shown + [m["message_id"] for m in page_two["messages"]]
+    if listed != [m["message_id"] for m in reversed(sent)] or page_two["has_more"]:
+        raise AssertionError(f"the --show-all pages listed {listed}, sent {sent}")
+    return dict(member=member, first=first, rest=rest, listed=listed)
+
+
 def seat_files(home):
     """A grant seat's files as stored: its grant.yaml and its session key's
     did:key, read independently of aweb."""
@@ -783,6 +1080,10 @@ CASES = {
     "aweb/mail/show-conversation": mail_show_conversation,
     "aweb/mail/threads": mail_threads,
     "aweb/mail/unread-count": mail_unread_count,
+    "aweb/mail/inbox": mail_inbox,
+    "aweb/chat/send-and-leave": chat_send_and_leave,
+    "aweb/chat/send-and-wait": chat_send_and_wait,
+    "aweb/chat/send": chat_send,
     "aweb/id-grant/mint": id_grant_mint,
     "aweb/id-grant/list-show-revoke": id_grant_list_show_revoke,
 }
