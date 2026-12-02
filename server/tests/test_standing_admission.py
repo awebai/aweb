@@ -439,20 +439,20 @@ def test_a_wall_clock_step_does_not_move_the_interval(step):
     assert (after.earliest, after.latest) == (before.earliest, before.latest)
 
 
-def test_a_reset_elapsed_clock_is_unqualified_until_new_evidence():
+def test_an_elapsed_clock_that_goes_back_stays_unqualified_until_restart():
     sources = Sources()
     clock = _clock(sources)
     assert clock() is not None
-    # The elapsed clock runs backwards (a restart): the evidence is invalid.
+    # The elapsed clock runs backwards: it cannot be trusted in this process.
     sources.mono -= 50.0
     assert clock() is None
     sources.advance(1.0)
-    assert clock() is None
-    # Evidence acquired after the latest fault restores it.
-    sources.advance(1.0)
     sources.reacquire()
     sources.advance(0.5)
-    assert clock() is not None
+    # Even evidence acquired on the reset clock does not requalify it.
+    assert clock() is None
+    # A new process starts a new clock, which the new evidence qualifies.
+    assert _clock(sources)() is not None
 
 
 def test_only_evidence_acquired_after_the_fault_restores_the_clock():
