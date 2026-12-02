@@ -93,27 +93,42 @@ func TestASnapshotIsNotWrittenIntoAnotherResidentsHome(t *testing.T) {
 }
 
 // An installation registered for one resident is never approved in the home
-// once it belongs to another. The refusal names what the server holds: the
-// install is not reported as having done nothing.
+// once it belongs to another. The refusal says truthfully what the server
+// holds: an installation this command registered, or one that was already
+// current and that it did not change; never that nothing happened.
 func TestAnInstallIsNotRecordedIntoAnotherResidentsHome(t *testing.T) {
-	g, signed := residentReading(t)
-	manifest := folioManifest(t)
-	replaced := rebind(t, g)
-	provenance := pluginProvenance{AppName: "folio", AppID: "folio", Origin: "https://folio.aweb.ai",
-		RegisteredInstallationID: "inst-folio", RegisteredGeneration: 3, RegisteredTeam: g.w.teamID}
-	err := recordInstalledApp(g.resident, signed, "folio", "https://folio.aweb.ai", manifest, &provenance)
-	if refusalCode(err) != "identity_changed" {
-		t.Fatalf("got %v, want identity_changed", err)
+	for name, c := range map[string]struct {
+		registered    bool
+		want, without string
+	}{
+		"registered": {true, "registered installation inst-folio of folio for team ", "already current"},
+		"reused":     {false, "installation inst-folio of folio for team ", "registered installation"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g, signed := residentReading(t)
+			manifest := folioManifest(t)
+			replaced := rebind(t, g)
+			provenance := pluginProvenance{AppName: "folio", AppID: "folio", Origin: "https://folio.aweb.ai",
+				RegisteredInstallationID: "inst-folio", RegisteredGeneration: 3, RegisteredTeam: g.w.teamID}
+			err := recordInstalledApp(g.resident, signed, "folio", "https://folio.aweb.ai", manifest, &provenance, c.registered)
+			if refusalCode(err) != "identity_changed" {
+				t.Fatalf("got %v, want identity_changed", err)
+			}
+			message := err.Error()
+			if !strings.Contains(message, c.want) || !strings.Contains(message, "generation 3") || strings.Contains(message, c.without) {
+				t.Fatalf("the refusal does not say what the server holds: %q", message)
+			}
+			if !c.registered && !strings.Contains(message, "already current") {
+				t.Fatalf("a reused installation is not reported as already current: %q", message)
+			}
+			for _, name := range []string{appApprovalsFile, pluginsDir} {
+				if _, err := os.Stat(filepath.Join(g.resident.Root, name)); !os.IsNotExist(err) {
+					t.Fatalf("%s was written into the replacement's home: %v", name, err)
+				}
+			}
+			assertReplacementKept(t, g.resident, replaced)
+		})
 	}
-	if message := err.Error(); !strings.Contains(message, "registered installation inst-folio") || !strings.Contains(message, "generation 3") {
-		t.Fatalf("the refusal does not name the registered installation: %q", message)
-	}
-	for _, name := range []string{appApprovalsFile, pluginsDir} {
-		if _, err := os.Stat(filepath.Join(g.resident.Root, name)); !os.IsNotExist(err) {
-			t.Fatalf("%s was written into the replacement's home: %v", name, err)
-		}
-	}
-	assertReplacementKept(t, g.resident, replaced)
 }
 
 // The same resident's registration is approved and stored as before.
@@ -122,7 +137,7 @@ func TestAnInstallIsRecordedForTheResidentThatRegisteredIt(t *testing.T) {
 	manifest := folioManifest(t)
 	provenance := pluginProvenance{AppName: "folio", AppID: "folio", Origin: "https://folio.aweb.ai",
 		RegisteredInstallationID: "inst-folio", RegisteredGeneration: 1, RegisteredTeam: g.w.teamID}
-	if err := recordInstalledApp(g.resident, signed, "folio", "https://folio.aweb.ai", manifest, &provenance); err != nil {
+	if err := recordInstalledApp(g.resident, signed, "folio", "https://folio.aweb.ai", manifest, &provenance, true); err != nil {
 		t.Fatal(err)
 	}
 	catalog, err := loadAppApprovals(g.resident.Root)

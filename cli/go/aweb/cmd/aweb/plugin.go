@@ -193,11 +193,12 @@ func runPluginInstall(cmd *cobra.Command, source string, selectedScopes []string
 		InstalledAt:     installedAt,
 		UpdatedAt:       now,
 	}
-	if err := registerAppInstallation(cmd.Context(), client, home.Root, signed.Service, resolved, digest, previous, &provenance, false, selectedScopes, ""); err != nil {
+	registered, err := registerAppInstallation(cmd.Context(), client, home.Root, signed.Service, resolved, digest, previous, &provenance, false, selectedScopes, "")
+	if err != nil {
 		return err
 	}
 
-	if err := recordInstalledApp(home, signed, name, origin, manifestBytes, &provenance); err != nil {
+	if err := recordInstalledApp(home, signed, name, origin, manifestBytes, &provenance, registered); err != nil {
 		return err
 	}
 
@@ -215,10 +216,16 @@ func runPluginInstall(cmd *cobra.Command, source string, selectedScopes []string
 // registration succeeded, so a refused install leaves the earlier approval in
 // force; and only while the home is still the resident that registered it: a
 // home whose identity, key or binding changed meanwhile gets nothing, and the
-// refusal names the installation the server holds.
-func recordInstalledApp(home standinghome.Home, signed standinghome.SignedService, name, origin string, manifestBytes []byte, provenance *pluginProvenance) error {
+// refusal says what the server holds: an installation this command registered,
+// or one already current that it did not change.
+func recordInstalledApp(home standinghome.Home, signed standinghome.SignedService, name, origin string, manifestBytes []byte, provenance *pluginProvenance, registered bool) error {
+	installation := fmt.Sprintf("installation %s of %s for team %s (generation %d)", provenance.RegisteredInstallationID, name, provenance.RegisteredTeam, provenance.RegisteredGeneration)
+	held := "this command registered " + installation + " and its event subscriptions on the server"
+	if !registered {
+		held = installation + " was already current on the server, and this command posted only its event subscriptions there"
+	}
 	return withHomeLock(home, func() error {
-		if err := requireSelectedResident(home, signed, fmt.Sprintf("the server registered installation %s of %s for team %s (generation %d), and this home was not changed; run aweb plugin install %s from the resident's home to approve it", provenance.RegisteredInstallationID, name, provenance.RegisteredTeam, provenance.RegisteredGeneration, origin)); err != nil {
+		if err := requireSelectedResident(home, signed, fmt.Sprintf("%s; this home was not changed; run aweb plugin install %s from the resident's home to approve it", held, origin)); err != nil {
 			return err
 		}
 		if err := changeAppApproval(home.Root, name, origin, provenance.RegisteredTeam, provenance.RegisteredInstallationID); err != nil {
@@ -372,7 +379,10 @@ type appInstallationReceipt struct {
 // the chosen scopes with the expected generation, and on a first install
 // creates the default event subscriptions. The server fetches its own bytes
 // from the declared origin and decides install-admin authority on this write.
-func registerAppInstallation(ctx context.Context, client *aweb.Client, home string, service standinghome.Service, resolved *appmanifest.Resolved, fetchedDigest string, previous, next *pluginProvenance, update bool, selectedScopes []string, approvedInstallationID string) error {
+//
+// registered reports whether it sent the server a registration; a reused
+// current installation is not one.
+func registerAppInstallation(ctx context.Context, client *aweb.Client, home string, service standinghome.Service, resolved *appmanifest.Resolved, fetchedDigest string, previous, next *pluginProvenance, update bool, selectedScopes []string, approvedInstallationID string) (bool, error) {
 	manifest := resolved.Manifest
 	var current appInstallationReceipt
 	var expected *int64
@@ -380,20 +390,20 @@ func registerAppInstallation(ctx context.Context, client *aweb.Client, home stri
 	if err != nil {
 		var apiErr *awid.APIError
 		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
-			return fmt.Errorf("read current app installation: %w", err)
+			return false, fmt.Errorf("read current app installation: %w", err)
 		}
 	} else {
 		if current.InstallationID == "" || current.Generation <= 0 {
-			return refuse("installation_identity_required", "installation_identity_required: the team server returned no installation identity")
+			return false, refuse("installation_identity_required", "installation_identity_required: the team server returned no installation identity")
 		}
 		expected = &current.Generation
 	}
 	if update && (approvedInstallationID == "" || current.InstallationID != approvedInstallationID || current.State == "uninstalled") {
-		return installationApprovalError("app_installation_changed", manifest.App.Origin, home, service.Team)
+		return false, installationApprovalError("app_installation_changed", manifest.App.Origin, home, service.Team)
 	}
 	grantedScopes, err := installationScopes(resolved.InstallScopes, current.GrantedScopes, expected != nil, selectedScopes)
 	if err != nil {
-		return err
+		return false, err
 	}
 	reuse := current.State == "active" && current.OriginVerified && current.Digest == fetchedDigest &&
 		(selectedScopes == nil || (update && previous != nil && slices.Equal(current.GrantedScopes, grantedScopes) && previous.RegisteredTeam == service.Team && previous.RegisteredServer == service.Base))
@@ -405,11 +415,11 @@ func registerAppInstallation(ctx context.Context, client *aweb.Client, home stri
 			"expected_generation": expected,
 		}
 		if err := client.Post(ctx, "/v1/apps/install?team_id="+url.QueryEscape(service.Team), body, &installed); err != nil {
-			return fmt.Errorf("register app installation (existing local installation retained): %w", err)
+			return false, fmt.Errorf("register app installation (existing local installation retained): %w", err)
 		}
 	}
 	if installed.InstallationID == "" || installed.Generation <= 0 || installed.State != "active" || !installed.OriginVerified || installed.Digest != fetchedDigest {
-		return refuse("installation_identity_required", "installation_identity_required: the team server returned an invalid confirmation")
+		return false, refuse("installation_identity_required", "installation_identity_required: the team server returned an invalid confirmation")
 	}
 	// Updates replace declarations and keys, but never reset the subscriber's
 	// chosen intent. Only an explicit install creates the default subscriptions.
@@ -420,13 +430,13 @@ func registerAppInstallation(ctx context.Context, client *aweb.Client, home stri
 				"type":            manifest.App.ID + "/" + eventType,
 				"delivery_intent": event.DefaultDeliveryIntent,
 			}, nil); err != nil {
-				return fmt.Errorf("subscribe to %s/%s (registration retained; retry install): %w", manifest.App.ID, eventType, err)
+				return false, fmt.Errorf("subscribe to %s/%s (registration retained; retry install): %w", manifest.App.ID, eventType, err)
 			}
 		}
 	}
 	next.RegisteredDigest, next.RegisteredTeam, next.RegisteredServer = fetchedDigest, service.Team, service.Base
 	next.RegisteredInstallationID, next.RegisteredGeneration = installed.InstallationID, installed.Generation
-	return nil
+	return !reuse, nil
 }
 
 // installationScopes is aw's (cli/go/cmd/aw/app_events.go:111-131).
