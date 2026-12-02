@@ -99,10 +99,13 @@ func TestASnapshotIsNotWrittenIntoAnotherResidentsHome(t *testing.T) {
 func TestAnInstallIsNotRecordedIntoAnotherResidentsHome(t *testing.T) {
 	for name, c := range map[string]struct {
 		registered    bool
+		subscriptions int
 		want, without string
 	}{
-		"registered": {true, "registered installation inst-folio of folio for team ", "already current"},
-		"reused":     {false, "installation inst-folio of folio for team ", "registered installation"},
+		"registered with events": {true, 2, "registered installation inst-folio of folio for team ", "already current"},
+		"reused with events":     {false, 2, "only its 2 event subscriptions", "registered installation"},
+		"registered, no events":  {true, 0, "registered installation inst-folio of folio for team ", "subscription"},
+		"reused, no events":      {false, 0, "this command sent it nothing", "subscription"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g, signed := residentReading(t)
@@ -110,7 +113,7 @@ func TestAnInstallIsNotRecordedIntoAnotherResidentsHome(t *testing.T) {
 			replaced := rebind(t, g)
 			provenance := pluginProvenance{AppName: "folio", AppID: "folio", Origin: "https://folio.aweb.ai",
 				RegisteredInstallationID: "inst-folio", RegisteredGeneration: 3, RegisteredTeam: g.w.teamID}
-			err := recordInstalledApp(g.resident, signed, "folio", "https://folio.aweb.ai", manifest, &provenance, c.registered)
+			err := recordInstalledApp(g.resident, signed, "folio", "https://folio.aweb.ai", manifest, &provenance, c.registered, c.subscriptions)
 			if refusalCode(err) != "identity_changed" {
 				t.Fatalf("got %v, want identity_changed", err)
 			}
@@ -137,7 +140,7 @@ func TestAnInstallIsRecordedForTheResidentThatRegisteredIt(t *testing.T) {
 	manifest := folioManifest(t)
 	provenance := pluginProvenance{AppName: "folio", AppID: "folio", Origin: "https://folio.aweb.ai",
 		RegisteredInstallationID: "inst-folio", RegisteredGeneration: 1, RegisteredTeam: g.w.teamID}
-	if err := recordInstalledApp(g.resident, signed, "folio", "https://folio.aweb.ai", manifest, &provenance, true); err != nil {
+	if err := recordInstalledApp(g.resident, signed, "folio", "https://folio.aweb.ai", manifest, &provenance, true, 0); err != nil {
 		t.Fatal(err)
 	}
 	catalog, err := loadAppApprovals(g.resident.Root)

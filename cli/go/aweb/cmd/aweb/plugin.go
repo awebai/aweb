@@ -198,7 +198,8 @@ func runPluginInstall(cmd *cobra.Command, source string, selectedScopes []string
 		return err
 	}
 
-	if err := recordInstalledApp(home, signed, name, origin, manifestBytes, &provenance, registered); err != nil {
+	// Install posts one subscription per declared event (registerAppInstallation).
+	if err := recordInstalledApp(home, signed, name, origin, manifestBytes, &provenance, registered, len(manifest.Events)); err != nil {
 		return err
 	}
 
@@ -217,12 +218,20 @@ func runPluginInstall(cmd *cobra.Command, source string, selectedScopes []string
 // force; and only while the home is still the resident that registered it: a
 // home whose identity, key or binding changed meanwhile gets nothing, and the
 // refusal says what the server holds: an installation this command registered,
-// or one already current that it did not change.
-func recordInstalledApp(home standinghome.Home, signed standinghome.SignedService, name, origin string, manifestBytes []byte, provenance *pluginProvenance, registered bool) error {
+// or one already current that it did not change, and the event subscriptions
+// it posted, if the manifest declared any.
+func recordInstalledApp(home standinghome.Home, signed standinghome.SignedService, name, origin string, manifestBytes []byte, provenance *pluginProvenance, registered bool, subscriptions int) error {
 	installation := fmt.Sprintf("installation %s of %s for team %s (generation %d)", provenance.RegisteredInstallationID, name, provenance.RegisteredTeam, provenance.RegisteredGeneration)
-	held := "this command registered " + installation + " and its event subscriptions on the server"
-	if !registered {
-		held = installation + " was already current on the server, and this command posted only its event subscriptions there"
+	var held string
+	switch {
+	case registered && subscriptions > 0:
+		held = fmt.Sprintf("this command registered %s and its %d event subscriptions on the server", installation, subscriptions)
+	case registered:
+		held = fmt.Sprintf("this command registered %s on the server", installation)
+	case subscriptions > 0:
+		held = fmt.Sprintf("%s was already current on the server, and this command posted only its %d event subscriptions there", installation, subscriptions)
+	default:
+		held = installation + " was already current on the server, and this command sent it nothing"
 	}
 	return withHomeLock(home, func() error {
 		if err := requireSelectedResident(home, signed, fmt.Sprintf("%s; this home was not changed; run aweb plugin install %s from the resident's home to approve it", held, origin)); err != nil {
