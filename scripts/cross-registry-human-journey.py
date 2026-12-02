@@ -1665,6 +1665,12 @@ def main():
         "PASS: namespace, root human issuance and human certificate registration through real Secret Service + PTY",
         flush=True,
     )
+    if os.environ.get("AWEB_B10_CONTINUATION") == "1":
+        # The focused B10 run: the namespace and its root are set up above, so
+        # the CSR producer's root side runs now and the requester continues
+        # into B10. The rest of this journey is not run.
+        csr_root()
+        return
 
     args = [
         "id",

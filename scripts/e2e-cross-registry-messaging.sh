@@ -542,6 +542,7 @@ if [[ -n "$requester_job" ]]; then wait "$requester_job"; fi
 # its listed fields leave the run as one stdout line, and the runtime is
 # removed as usual.
 if [[ "${AWEB_B10_CONTINUATION:-0}" == 1 ]]; then
+  [[ -n "$requester_job" ]] || { echo "the B10 continuation's CSR requester did not run" >&2; exit 1; }
   aweb_digest="$(compose run --rm -T --no-deps --entrypoint sha256sum cli /usr/local/bin/aweb | cut -d' ' -f1)"
   b10_result="$(python3 - "$WORK_DIR/csr/b10-continuation.json" "$AWEB_SOURCE_SHA" "$aweb_digest" <<'PY'
 import json, re, sys
@@ -598,6 +599,10 @@ print(json.dumps(public, separators=(",", ":"), sort_keys=True))
 PY
 )" || { echo "the B10 continuation's result is missing or invalid" >&2; exit 1; }
   printf 'B10-CONTINUATION-RESULT %s\n' "$b10_result"
+  # The focused B10 run ends here: the journey ran only its namespace and root
+  # setup and the CSR producer, so the later checks of the full journey do not
+  # apply. The EXIT trap tears down and checks for leftovers as usual.
+  exit 0
 fi
 alice_create="$(cat "$WORK_DIR/alice-create.json")"
 bob_create="$(cat "$WORK_DIR/bob-create.json")"
