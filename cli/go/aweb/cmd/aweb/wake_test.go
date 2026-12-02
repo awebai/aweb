@@ -114,6 +114,13 @@ type wakeResult struct {
 	stderr string
 }
 
+// runJSON selects the machine interface for the broker's typed-code checks
+// (aweb-cli.md §1.2). run also serves wake_status_test.go's human calls.
+func (w *wakeWorld) runJSON(stdin string, args ...string) wakeResult {
+	w.t.Helper()
+	return w.run(stdin, append([]string{"--json"}, args...)...)
+}
+
 func (w *wakeWorld) run(stdin string, args ...string) wakeResult {
 	w.t.Helper()
 	cmd := exec.Command(awebBinary(w.t), args...)
@@ -203,18 +210,18 @@ func TestWakeRegisterRefusesAFrozenIdentityHomeInEveryField(t *testing.T) {
 			var r wakeResult
 			switch field {
 			case "--identity-home":
-				r = w.run("", "wake", "register", "--home", w.instance, "--identity-home", frozen, "--delivery", "session")
+				r = w.runJSON("", "wake", "register", "--home", w.instance, "--identity-home", frozen, "--delivery", "session")
 			case "--primary-identity-home":
-				r = w.run("", "wake", "register", "--home", w.instance, "--runtime-delivery", "native-channel", "--primary-identity-home", frozen)
+				r = w.runJSON("", "wake", "register", "--home", w.instance, "--runtime-delivery", "native-channel", "--primary-identity-home", frozen)
 			case "--receive-identity-json":
-				r = w.run("", "wake", "register", "--home", w.instance, "--runtime-delivery", "native-channel", "--primary-identity-home", standing,
+				r = w.runJSON("", "wake", "register", "--home", w.instance, "--runtime-delivery", "native-channel", "--primary-identity-home", standing,
 					"--receive-identity-json", `{"identity_home":"`+frozen+`"}`)
 			case "identity_home":
-				r = w.run(`{"home":"`+w.instance+`","delivery":"session","identity_home":"`+frozen+`"}`, "wake", "register", "--registration-json", "-")
+				r = w.runJSON(`{"home":"`+w.instance+`","delivery":"session","identity_home":"`+frozen+`"}`, "wake", "register", "--registration-json", "-")
 			case "primary_identity_home":
-				r = w.run(`{"home":"`+w.instance+`","runtime_delivery":"native-channel","primary_identity_home":"`+frozen+`"}`, "wake", "register", "--registration-json", "-")
+				r = w.runJSON(`{"home":"`+w.instance+`","runtime_delivery":"native-channel","primary_identity_home":"`+frozen+`"}`, "wake", "register", "--registration-json", "-")
 			case "receive_identities":
-				r = w.run(`{"home":"`+w.instance+`","runtime_delivery":"native-channel","primary_identity_home":"`+standing+`","receive_identities":[{"identity_home":"`+frozen+`"}]}`, "wake", "register", "--registration-json", "-")
+				r = w.runJSON(`{"home":"`+w.instance+`","runtime_delivery":"native-channel","primary_identity_home":"`+standing+`","receive_identities":[{"identity_home":"`+frozen+`"}]}`, "wake", "register", "--registration-json", "-")
 			}
 			wantRefused(t, r, "identity_home_not_standing")
 			w.wantNoStore()
@@ -227,7 +234,7 @@ func TestWakeRegisterResolvesTheUnmodifiedFieldValue(t *testing.T) {
 	id := w.standingHome("seat")
 	// aw trims the value; the standing resolver sees it as given, so the
 	// trailing space names another, non-standing path.
-	r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", id+" ", "--delivery", "session")
+	r := w.runJSON("", "wake", "register", "--home", w.instance, "--identity-home", id+" ", "--delivery", "session")
 	wantRefused(t, r, "error")
 	w.wantNoStore()
 }
@@ -238,7 +245,7 @@ func TestWakeRegisterRefusesPresenceIdentitiesWhateverTheirValue(t *testing.T) {
 			w := newWakeWorld(t)
 			id := w.standingHome("seat")
 			doc := `{"home":"` + w.instance + `","delivery":"session","identity_home":"` + id + `","presence_identities":` + value + `}`
-			wantRefused(t, w.run(doc, "wake", "register", "--registration-json", "-"), "wake_registration_unsupported")
+			wantRefused(t, w.runJSON(doc, "wake", "register", "--registration-json", "-"), "wake_registration_unsupported")
 			w.wantNoStore()
 		})
 	}
@@ -250,11 +257,11 @@ func TestWakeRegisterRefusesPresenceIdentitiesWhateverTheirValue(t *testing.T) {
 func TestWakeRegisterRefusesAHomeWithoutAVerifiedIdentityRecord(t *testing.T) {
 	w := newWakeWorld(t)
 	id := w.standingHome("seat")
-	r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", id, "--delivery", "session")
+	r := w.runJSON("", "wake", "register", "--home", w.instance, "--identity-home", id, "--delivery", "session")
 	wantRefused(t, r, "wake_binding_unverified")
 	w.wantNoStore()
 	doc := `{"home":"` + w.instance + `","delivery":"session","identity_home":"` + id + `"}`
-	wantRefused(t, w.run(doc, "wake", "register", "--registration-json", "-"), "wake_binding_unverified")
+	wantRefused(t, w.runJSON(doc, "wake", "register", "--registration-json", "-"), "wake_binding_unverified")
 	w.wantNoStore()
 
 	linked := w.standingHome("linked-seat")
@@ -262,7 +269,7 @@ func TestWakeRegisterRefusesAHomeWithoutAVerifiedIdentityRecord(t *testing.T) {
 	if err := os.Symlink(elsewhere, filepath.Join(linked, "identity.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	wantRefused(t, w.run("", "wake", "register", "--home", w.instance, "--identity-home", linked, "--delivery", "session"), "identity_home_not_standing")
+	wantRefused(t, w.runJSON("", "wake", "register", "--home", w.instance, "--identity-home", linked, "--delivery", "session"), "identity_home_not_standing")
 	w.wantNoStore()
 }
 
@@ -274,16 +281,16 @@ func TestWakeRegisterSavesAVerifiedHomeWithoutATeamClaim(t *testing.T) {
 	primary := w.verifiedHome("primary")
 	seat := w.verifiedHome("seat")
 	doc := `{"home":"` + w.instance + `","runtime_delivery":"external-session","delivery":"session","identity_home":"` + primary + `","receive_identities":[{"identity_home":"` + seat + `","controls":true}]}`
-	if r := w.run(doc, "wake", "register", "--registration-json", "-"); r.exit != 0 || r.stdout != "" {
+	if r := w.runJSON(doc, "wake", "register", "--registration-json", "-"); r.exit != 0 || r.stdout != "" {
 		t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
 	}
 	w.wantRegistered(w.instance)
-	r := w.run("", "wake", "status", "--home", w.instance, "--json")
+	r := w.runJSON("", "wake", "status", "--home", w.instance)
 	if r.exit != 0 || !strings.Contains(r.stdout, `"code":"daemon_not_running"`) {
 		t.Fatalf("status of the saved home: exit %d stdout %q", r.exit, r.stdout)
 	}
 	for _, verb := range []string{"pause", "resume", "deregister"} {
-		if r := w.run("", "wake", verb, "--home", w.instance); r.exit != 0 || r.stdout != "" {
+		if r := w.runJSON("", "wake", verb, "--home", w.instance); r.exit != 0 || r.stdout != "" {
 			t.Fatalf("%s: exit %d stdout %q stderr %q", verb, r.exit, r.stdout, r.stderr)
 		}
 	}
@@ -292,7 +299,7 @@ func TestWakeRegisterSavesAVerifiedHomeWithoutATeamClaim(t *testing.T) {
 	}
 
 	// The single-identity flag form saves too.
-	if r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
+	if r := w.runJSON("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
 		t.Fatalf("flag register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
 	}
 	w.wantRegistered(w.instance)
@@ -305,7 +312,7 @@ func TestWakeRegisterNativeControlsClaimIsRefusedWithoutEffect(t *testing.T) {
 	primary := w.verifiedHome("primary")
 	seat := w.verifiedHome("seat")
 	doc := `{"home":"` + w.instance + `","runtime_delivery":"native-channel","primary_identity_home":"` + primary + `","receive_identities":[{"identity_home":"` + seat + `","controls":true}]}`
-	wantRefused(t, w.run(doc, "wake", "register", "--registration-json", "-"), "error")
+	wantRefused(t, w.runJSON(doc, "wake", "register", "--registration-json", "-"), "error")
 	w.wantNoStore()
 }
 
@@ -361,7 +368,7 @@ func TestWakeRegisterConfirmsABindingsTeamWithAwsCertificateCheck(t *testing.T) 
 		w := newWakeWorld(t)
 		seat := w.verifiedHome("seat")
 		w.memberOf(seat, team, true)
-		if r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
+		if r := w.runJSON("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
 			t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
 		}
 		w.wantRegistered(w.instance)
@@ -371,7 +378,7 @@ func TestWakeRegisterConfirmsABindingsTeamWithAwsCertificateCheck(t *testing.T) 
 		primary, seat := w.verifiedHome("primary"), w.verifiedHome("seat")
 		w.memberOf(seat, team, true)
 		doc := `{"home":"` + w.instance + `","runtime_delivery":"external-session","delivery":"session","identity_home":"` + primary + `","receive_identities":[{"identity_home":"` + seat + `","team_id":"` + team + `","controls":true}]}`
-		if r := w.run(doc, "wake", "register", "--registration-json", "-"); r.exit != 0 {
+		if r := w.runJSON(doc, "wake", "register", "--registration-json", "-"); r.exit != 0 {
 			t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
 		}
 		w.wantRegistered(w.instance)
@@ -380,7 +387,7 @@ func TestWakeRegisterConfirmsABindingsTeamWithAwsCertificateCheck(t *testing.T) 
 		w := newWakeWorld(t)
 		seat := w.verifiedHome("seat")
 		w.memberOf(seat, team, false)
-		wantRefused(t, w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"), "wake_binding_unverified")
+		wantRefused(t, w.runJSON("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"), "wake_binding_unverified")
 		w.wantNoStore()
 	})
 	t.Run("claimed team the home is not a member of", func(t *testing.T) {
@@ -388,14 +395,14 @@ func TestWakeRegisterConfirmsABindingsTeamWithAwsCertificateCheck(t *testing.T) 
 		primary, seat := w.verifiedHome("primary"), w.verifiedHome("seat")
 		w.memberOf(seat, team, true)
 		doc := `{"home":"` + w.instance + `","runtime_delivery":"external-session","delivery":"session","identity_home":"` + primary + `","receive_identities":[{"identity_home":"` + seat + `","team_id":"other:acme.example","controls":true}]}`
-		wantRefused(t, w.run(doc, "wake", "register", "--registration-json", "-"), "wake_binding_unverified")
+		wantRefused(t, w.runJSON(doc, "wake", "register", "--registration-json", "-"), "wake_binding_unverified")
 		w.wantNoStore()
 	})
 	t.Run("the certificate the membership names, under another file name", func(t *testing.T) {
 		w := newWakeWorld(t)
 		seat := w.verifiedHome("seat")
 		w.memberWithCertificate(seat, team, "team-certs/selected.pem", "team-certs/selected.pem")
-		if r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
+		if r := w.runJSON("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
 			t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
 		}
 	})
@@ -403,7 +410,7 @@ func TestWakeRegisterConfirmsABindingsTeamWithAwsCertificateCheck(t *testing.T) 
 		w := newWakeWorld(t)
 		seat := w.verifiedHome("seat")
 		w.memberWithCertificate(seat, team, "team-certs/selected.pem", awconfig.TeamCertificateRelativePath(team))
-		wantRefused(t, w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"), "wake_binding_unverified")
+		wantRefused(t, w.runJSON("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"), "wake_binding_unverified")
 		w.wantNoStore()
 	})
 	t.Run("the checked team is the team the broker is sent", func(t *testing.T) {
@@ -428,7 +435,7 @@ func TestWakeRegisterConfirmsABindingsTeamWithAwsCertificateCheck(t *testing.T) 
 			data, _ := json.Marshal(wake.ControlResponse{OK: true})
 			_, _ = conn.Write(append(data, '\n'))
 		}()
-		if r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
+		if r := w.runJSON("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
 			t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
 		}
 		req := <-requests
@@ -442,7 +449,7 @@ func TestWakeRegisterConfirmsABindingsTeamWithAwsCertificateCheck(t *testing.T) 
 		if err := os.WriteFile(filepath.Join(granted, "grant.yaml"), []byte("team_id: aweb:awebai.org\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		wantRefused(t, w.run("", "wake", "register", "--home", w.instance, "--identity-home", granted, "--delivery", "session"), "identity_home_not_standing")
+		wantRefused(t, w.runJSON("", "wake", "register", "--home", w.instance, "--identity-home", granted, "--delivery", "session"), "identity_home_not_standing")
 		w.wantNoStore()
 	})
 }
@@ -464,7 +471,7 @@ func TestWakeRegisterFencesTheSocketBeforeAFreshStoreIsPublished(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Remove(socket) })
-	wantRefused(t, w.run("", "wake", "register", "--state-dir", long, "--home", w.instance, "--identity-home", seat, "--delivery", "session"), "wake_store_not_standing")
+	wantRefused(t, w.runJSON("", "wake", "register", "--state-dir", long, "--home", w.instance, "--identity-home", seat, "--delivery", "session"), "wake_store_not_standing")
 	if _, err := os.Lstat(long); !os.IsNotExist(err) {
 		t.Fatalf("a store was published at %s: %v", long, err)
 	}
@@ -480,13 +487,13 @@ func TestWakeRegisterRefusesAnAlternateCaseOrRepeatedKey(t *testing.T) {
 		"alternate-case receive key":   `{"home":"` + w.instance + `","runtime_delivery":"native-channel","primary_identity_home":"` + w.standingHome("primary") + `","receive_identities":[{"Identity_Home":"` + frozen + `"}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			wantRefused(t, w.run(doc, "wake", "register", "--registration-json", "-"), "error")
+			wantRefused(t, w.runJSON(doc, "wake", "register", "--registration-json", "-"), "error")
 			w.wantNoStore()
 		})
 	}
 	// The supported spelling reaches the identity-home check.
 	doc := `{"home":"` + w.instance + `","delivery":"session","identity_home":"` + frozen + `"}`
-	wantRefused(t, w.run(doc, "wake", "register", "--registration-json", "-"), "identity_home_not_standing")
+	wantRefused(t, w.runJSON(doc, "wake", "register", "--registration-json", "-"), "identity_home_not_standing")
 	w.wantNoStore()
 }
 
@@ -496,12 +503,12 @@ func TestWakeRegisterRefusesAPaddedPathBeforeItsNeighbour(t *testing.T) {
 	// without: aw would trim the first to the second.
 	padded := w.standingHome("seat ")
 	w.standingHome("seat")
-	r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", padded, "--delivery", "session")
+	r := w.runJSON("", "wake", "register", "--home", w.instance, "--identity-home", padded, "--delivery", "session")
 	wantRefused(t, r, "error")
 	w.wantNoStore()
-	r = w.run("", "wake", "register", "--home", w.instance+" ", "--identity-home", padded, "--delivery", "session")
+	r = w.runJSON("", "wake", "register", "--home", w.instance+" ", "--identity-home", padded, "--delivery", "session")
 	wantRefused(t, r, "error")
-	r = w.run("", "wake", "register", "--state-dir", w.defaultStore()+" ", "--home", w.instance, "--identity-home", padded, "--delivery", "session")
+	r = w.runJSON("", "wake", "register", "--state-dir", w.defaultStore()+" ", "--home", w.instance, "--identity-home", padded, "--delivery", "session")
 	wantRefused(t, r, "error")
 	w.wantNoStore()
 }
@@ -517,8 +524,8 @@ func TestWakeRefusesAStateDirNamingTheFrozenStore(t *testing.T) {
 		filepath.Join(w.home, ".config", "aw", "wake"),
 		filepath.Join(w.home, ".config", "AW", "wake"),
 	} {
-		wantRefused(t, w.run("", "wake", "deregister", "--state-dir", spelling, "--home", w.instance), "wake_store_not_standing")
-		wantRefused(t, w.run("", "wake", "pause", "--state-dir", spelling, "--home", w.instance), "wake_store_not_standing")
+		wantRefused(t, w.runJSON("", "wake", "deregister", "--state-dir", spelling, "--home", w.instance), "wake_store_not_standing")
+		wantRefused(t, w.runJSON("", "wake", "pause", "--state-dir", spelling, "--home", w.instance), "wake_store_not_standing")
 	}
 	if entries, _ := os.ReadDir(filepath.Join(w.home, ".config", "aw")); len(entries) != 0 {
 		t.Fatalf("the frozen default was created: %v", entries)
@@ -537,7 +544,7 @@ func TestWakeRefusesAMarkedStoreWithALinkIntoTheFrozenStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, verb := range []string{"deregister", "pause", "resume", "status"} {
-		wantRefused(t, w.run("", "wake", verb, "--home", w.instance), "wake_store_not_standing")
+		wantRefused(t, w.runJSON("", "wake", verb, "--home", w.instance), "wake_store_not_standing")
 	}
 	if entries, _ := os.ReadDir(filepath.Join(w.frozen, "registry.d")); len(entries) != 0 {
 		t.Fatalf("a registration reached the frozen store: %v", entries)
@@ -546,18 +553,18 @@ func TestWakeRefusesAMarkedStoreWithALinkIntoTheFrozenStore(t *testing.T) {
 
 func TestWakeCommandsOtherThanRegisterNeverCreateAStore(t *testing.T) {
 	w := newWakeWorld(t)
-	if r := w.run("", "wake", "deregister", "--home", w.instance); r.exit != 0 || r.stdout != "" {
+	if r := w.runJSON("", "wake", "deregister", "--home", w.instance); r.exit != 0 || r.stdout != "" {
 		t.Fatalf("deregister of an unregistered home: exit %d stdout %q", r.exit, r.stdout)
 	}
 	for _, verb := range []string{"pause", "resume"} {
-		wantRefused(t, w.run("", "wake", verb, "--home", w.instance), "error")
+		wantRefused(t, w.runJSON("", "wake", verb, "--home", w.instance), "error")
 	}
 	// Invalid argv refuses even when there is no store to act on.
 	for _, verb := range []string{"deregister", "pause", "resume"} {
-		wantRefused(t, w.run("", "wake", verb, "--home", "relative/instance"), "error")
-		wantRefused(t, w.run("", "wake", verb), "error")
-		wantRefused(t, w.run("", "wake", verb, "--home", w.instance, "--no-such-flag"), "error")
-		wantRefused(t, w.run("", "wake", verb, "--home", w.instance, "extra"), "error")
+		wantRefused(t, w.runJSON("", "wake", verb, "--home", "relative/instance"), "error")
+		wantRefused(t, w.runJSON("", "wake", verb), "error")
+		wantRefused(t, w.runJSON("", "wake", verb, "--home", w.instance, "--no-such-flag"), "error")
+		wantRefused(t, w.runJSON("", "wake", verb, "--home", w.instance, "extra"), "error")
 	}
 	w.wantNoStore()
 }
@@ -583,7 +590,7 @@ func TestWakePauseResumeAndDeregisterARegisteredHome(t *testing.T) {
 	w := newWakeWorld(t)
 	w.seedRegistration(w.verifiedHome("seat"))
 	for _, verb := range []string{"pause", "resume", "deregister"} {
-		if r := w.run("", "wake", verb, "--home", w.instance); r.exit != 0 || r.stdout != "" {
+		if r := w.runJSON("", "wake", verb, "--home", w.instance); r.exit != 0 || r.stdout != "" {
 			t.Fatalf("%s: exit %d stdout %q stderr %q", verb, r.exit, r.stdout, r.stderr)
 		}
 	}
@@ -622,7 +629,7 @@ func TestWakeFencesTheSocketBeforeTheStoreIsOpened(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, verb := range []string{"deregister", "pause", "resume", "status"} {
-		wantRefused(t, w.run("", "wake", verb, "--home", w.instance), "wake_store_not_standing")
+		wantRefused(t, w.runJSON("", "wake", verb, "--home", w.instance), "wake_store_not_standing")
 	}
 	wantOnlyMarker(t, w.defaultStore(), "control.sock")
 }
@@ -645,7 +652,7 @@ func TestWakeFencesAShortenedSocketBeforeTheStoreIsOpened(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Remove(socket) })
-	wantRefused(t, w.run("", "wake", "pause", "--state-dir", long, "--home", w.instance), "wake_store_not_standing")
+	wantRefused(t, w.runJSON("", "wake", "pause", "--state-dir", long, "--home", w.instance), "wake_store_not_standing")
 	wantOnlyMarker(t, long)
 }
 
@@ -655,7 +662,7 @@ func TestWakeFencesAShortenedSocketBeforeTheStoreIsOpened(t *testing.T) {
 func TestWakeRefusesAStateFileSharedWithAnotherStore(t *testing.T) {
 	w := newWakeWorld(t)
 	w.seedRegistration(w.verifiedHome("seat"))
-	if r := w.run("", "wake", "pause", "--home", w.instance); r.exit != 0 {
+	if r := w.runJSON("", "wake", "pause", "--home", w.instance); r.exit != 0 {
 		t.Fatalf("control pause: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
 	}
 	instance := filepath.Join(w.defaultStore(), "instances.d", wake.HomeKey(w.instance)+".json")
@@ -677,7 +684,7 @@ func TestWakeRefusesAStateFileSharedWithAnotherStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, verb := range []string{"deregister", "pause", "resume", "status"} {
-		wantRefused(t, w.run("", "wake", verb, "--home", w.instance), "wake_store_not_standing")
+		wantRefused(t, w.runJSON("", "wake", verb, "--home", w.instance), "wake_store_not_standing")
 	}
 	after, err := os.ReadFile(frozen)
 	if err != nil || !bytes.Equal(after, data) {
