@@ -18,8 +18,39 @@ from messaging_actor_support import RegisteredMessagingActor, admit_messaging_ac
 from nacl.signing import SigningKey
 
 
-def _route(dns, domain, registry_origin):
-    dns.records[(f"_awid.{domain}", "TXT")] = [f'"awid=v1;registry={registry_origin}"']
+def _route_by_resolver(app, routes):
+    """Route each domain the source server's registry client reads by ``routes``.
+
+    The client's domain resolver is the configured per-domain registry
+    selection; the test changes ``routes`` between reads.
+    """
+    from awid.registry import CachedRegistryClient
+
+    from aweb.application_state import application_registry_client
+
+    client = application_registry_client(app.state)
+    default = client.registry_url
+
+    async def resolve(domain):
+        return routes.get(domain, default)
+
+    routed = CachedRegistryClient(
+        client.registry_url,
+        client.redis_client,
+        timeout_seconds=client.timeout_seconds,
+        transport=client.transport,
+        base_url=client.base_url,
+        domain_registry_resolver=resolve,
+        service_token=client.service_token,
+        member_signing_keys=client.member_signing_keys,
+        domain_verifier=client.domain_verifier,
+        registry_origin_context=client.registry_origin_context,
+    )
+    resources = getattr(app.state, "native_resources", None)
+    if resources is not None:
+        object.__setattr__(resources, "registry_client", routed)
+    else:
+        app.state.awid_registry_client = routed
 
 
 def _on_address_read(registry_app, path, action):
@@ -51,13 +82,14 @@ async def _connect_with_address_routed(route_pair, *, read_at, then):
         await node.registry_client.register_address(
             domain, "gina", stable, controller, current_did_key=did_key
         )
-    _route(pair.dns, domain, nodes[read_at].registry_origin)
+    routes = {domain: nodes[read_at].registry_origin}
+    _route_by_resolver(source.server.app, routes)
     reads = []
     address_path = f"/v1/namespaces/{domain}/addresses/gina"
 
     def flip():
         reads.append(read_at)
-        _route(pair.dns, domain, nodes[then].registry_origin)
+        routes[domain] = nodes[then].registry_origin
 
     _on_address_read(nodes[read_at].registry.app, address_path, flip)
     env = SimpleNamespace(
