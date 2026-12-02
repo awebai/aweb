@@ -173,10 +173,10 @@ func TestExchangeRefusals(t *testing.T) {
 		}
 	})
 
-	t.Run("a registered subject does not request here", func(t *testing.T) {
+	t.Run("a machine that holds its chain does not request another", func(t *testing.T) {
 		_, _, err := executeIDParentRequest(machineHome, idParentRequestInput{InvitationID: "00000000-0000-4000-8000-000000000000", Parent: machine.DIDAW, Domain: machine.Domain})
-		if err == nil || !strings.Contains(err.Error(), "is registered") {
-			t.Fatalf("request from a registered machine: %v", err)
+		if err == nil || !strings.Contains(err.Error(), "already has an installed ID chain") {
+			t.Fatalf("request from a machine that holds its chain: %v", err)
 		}
 	})
 
