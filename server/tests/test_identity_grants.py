@@ -105,6 +105,12 @@ async def _identity(request: Request):
     return request.app.state.root_identities[request.app.state.alias]
 
 
+async def _live_identity(request: Request):
+    # The same root, verified through the real live dependency: an act that
+    # creates authority decides on the live evidence it carries.
+    return request.app.state.live_root_identities[request.app.state.alias]
+
+
 def _auth_view(auth: MessagingAuth) -> dict:
     return asdict(auth)
 
@@ -113,6 +119,7 @@ def _borrow_grant_resources(app, source):
     app.state.db = source.state.db
     app.state.awid_registry_client = source.state.awid_registry_client
     app.state.root_identities = source.state.root_identities
+    app.state.live_root_identities = source.state.live_root_identities
     app.state.root_messaging = source.state.root_messaging
     app.state.members = source.state.members
     app.state.env = source.state.env
@@ -190,7 +197,7 @@ def _build_app(aweb_db) -> FastAPI:
         return _auth_view(auth)
 
     app.dependency_overrides[get_team_identity] = _identity
-    app.dependency_overrides[get_live_team_identity] = _identity
+    app.dependency_overrides[get_live_team_identity] = _live_identity
     app.state.db = _DbShim(aweb_db)
     app.state.public_origin = "http://test"
     # Grant auth checks the issuing certificate against the registry's
@@ -220,6 +227,7 @@ async def _fixture(env, *, real_handlers=False, register_issuer=True):
         namespace_controller_signing_key=bytes(controller),
     )
     members, root_identities, root_messaging = {}, {}, {}
+    live_root_identities = {}
     for alias, vector, cert_id in (
         ("alice", ALICE, "cert-1"),
         ("bob", BOB, "cert-bob"),
@@ -283,6 +291,9 @@ async def _fixture(env, *, real_handlers=False, register_issuer=True):
             }
         )
         root_identities[alias] = await get_team_identity(request, db=env.infra)
+        live_root_identities[alias] = await get_live_team_identity(
+            request, db=env.infra
+        )
         root_messaging[alias] = await get_messaging_auth(request, db=env.infra)
         members[alias] = SimpleNamespace(
             **vars(actor),
@@ -295,6 +306,7 @@ async def _fixture(env, *, real_handlers=False, register_issuer=True):
     app = _build_real_messaging_app(env.db) if real_handlers else _build_app(env.db)
     app.state.awid_registry_client = sdk
     app.state.root_identities = root_identities
+    app.state.live_root_identities = live_root_identities
     app.state.root_messaging = root_messaging
     app.state.members = members
     app.state.env = env
@@ -1112,7 +1124,7 @@ def _build_real_messaging_app(aweb_db) -> FastAPI:
     app.include_router(agents_router)
     app.include_router(workspaces_router)
     app.dependency_overrides[get_team_identity] = _identity
-    app.dependency_overrides[get_live_team_identity] = _identity
+    app.dependency_overrides[get_live_team_identity] = _live_identity
     app.state.db = _DbShim(aweb_db)
     app.state.public_origin = "http://test"
     app.state.redis = None
