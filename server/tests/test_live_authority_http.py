@@ -1,0 +1,181 @@
+"""An act that creates authority decides on live registry evidence.
+
+docs/team-auth-envelope-v2.md, "Ordinary member standing": connect, grant
+mint, app installation and approval use a live check with the owners of the
+facts they rely on at each decision. The evidence is read live, not from the
+server's cached revocation window, and it must still be within its age bound
+at the act's final locked use.
+"""
+
+import asyncio
+import base64
+import json
+
+import httpx
+import pytest
+import pytest_asyncio
+from awid.did import did_from_public_key
+from awid.registry import CachedRegistryClient
+from nacl.signing import SigningKey
+from team_request_support import _team_request
+from test_dashboard_privacy import TEAM
+from test_dashboard_privacy import registered_privacy_app as registered_privacy_app
+
+import aweb.live_authority as live_authority
+
+__all__ = ["registered_privacy_app"]
+
+
+@pytest_asyncio.fixture
+async def live(registered_privacy_app):
+    """The server reads through a Redis-cached registry client; the test writes
+    through the plain client, so no write invalidates the server's cache."""
+    env = registered_privacy_app
+    writer = env.app.state.awid_registry_client
+    env.app.state.awid_registry_client = CachedRegistryClient(
+        writer.registry_url,
+        env.redis,
+        transport=writer.transport,
+        service_token=writer.service_token,
+        domain_verifier=writer.domain_verifier,
+    )
+    env.writer = writer
+    return env
+
+
+def _certificate_id(actor) -> str:
+    return json.loads(base64.b64decode(actor.certificate))["certificate_id"]
+
+
+async def _revoke(env, alias):
+    name, domain = TEAM.split(":", 1)
+    await env.writer.revoke_team_certificate(
+        domain,
+        name,
+        team_controller_signing_key=env.team_sk,
+        certificate_id=_certificate_id(env.actors[alias]),
+    )
+
+
+def _grant_body():
+    key = SigningKey.generate()
+    return {
+        "grant_did_key": did_from_public_key(bytes(key.verify_key)),
+        "scopes": ["mail.read"],
+        "ttl_seconds": 600,
+    }
+
+
+async def _mint(env, alias, body):
+    return await _team_request(env, alias, "POST", "/v1/identity-grants", body)
+
+
+async def _grants(env, body) -> int:
+    return await env.db.fetch_val(
+        "SELECT count(*) FROM {{tables.identity_session_grants}} "
+        "WHERE grant_did_key=$1",
+        body["grant_did_key"],
+    )
+
+
+async def _warm(env, alias):
+    """An ordinary request: admitted through the cached revocation list."""
+    roster = await _team_request(env, alias, "GET", "/v1/agents")
+    assert roster.status_code == 200, roster.text
+
+
+async def _wait_until_blocked_on_a_lock(env):
+    for _ in range(200):
+        waiting = await env.db.fetch_val(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+            "AND datname = current_database()"
+        )
+        if waiting:
+            return
+        await asyncio.sleep(0.025)
+    raise AssertionError("the writer never waited on the held lock")
+
+
+def _age_live_evidence(monkeypatch):
+    """Move the live-evidence clock past its bound; the signed request stays valid."""
+    real = live_authority.monotonic
+    monkeypatch.setattr(
+        live_authority,
+        "monotonic",
+        lambda: real() + live_authority.LIVE_AUTHORITY_MAX_AGE_SECONDS + 1,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_member_in_good_standing_mints_a_grant(live):
+    env = live
+    await _warm(env, "alice")
+    body = _grant_body()
+    minted = await _mint(env, "alice", body)
+    assert minted.status_code == 200, minted.text
+    assert await _grants(env, body) == 1
+
+
+@pytest.mark.asyncio
+async def test_mint_is_refused_as_soon_as_the_registry_accepts_the_revocation(live):
+    env = live
+    await _warm(env, "alice")
+    await _revoke(env, "alice")
+    # The server's cached list still admits ordinary requests: the cache was
+    # warm and nothing invalidated it.
+    await _warm(env, "alice")
+    body = _grant_body()
+    refused = await _mint(env, "alice", body)
+    assert refused.status_code == 401, refused.text
+    assert refused.json()["detail"] == "certificate_revoked"
+    assert await _grants(env, body) == 0
+
+
+@pytest.mark.asyncio
+async def test_mint_refuses_when_the_registry_cannot_answer_live(live):
+    env = live
+    await _warm(env, "alice")
+
+    client = env.app.state.awid_registry_client
+    cached = client.get_team_revocations_for_certificates
+
+    async def live_reads_unavailable(domain, name, certificate_ids, *, fresh=False):
+        if fresh:
+            raise httpx.ConnectError("registry unreachable")
+        return await cached(domain, name, certificate_ids, fresh=fresh)
+
+    object.__setattr__(
+        client, "get_team_revocations_for_certificates", live_reads_unavailable
+    )
+    # Ordinary admission keeps its cached window through the outage.
+    await _warm(env, "alice")
+    body = _grant_body()
+    refused = await _mint(env, "alice", body)
+    assert refused.status_code == 503, refused.text
+    assert await _grants(env, body) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("aged", [False, True], ids=["current", "aged"])
+async def test_mint_decides_on_evidence_still_current_after_its_lock_wait(
+    live, monkeypatch, aged
+):
+    env = live
+    body = _grant_body()
+    async with env.db.transaction() as holder:
+        await holder.fetch_val(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            f"identity-grant:{body['grant_did_key']}",
+        )
+        waiting = asyncio.create_task(_mint(env, "alice", body))
+        await _wait_until_blocked_on_a_lock(env)
+        if aged:
+            _age_live_evidence(monkeypatch)
+    result = await waiting
+    if aged:
+        assert result.status_code == 503, result.text
+        assert result.json()["detail"] == "live_authority_expired"
+        assert await _grants(env, body) == 0
+    else:
+        assert result.status_code == 200, result.text
+        assert await _grants(env, body) == 1
