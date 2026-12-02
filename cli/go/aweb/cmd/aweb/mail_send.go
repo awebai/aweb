@@ -391,9 +391,12 @@ func resolveLiveTeamMemberAliasTarget(ctx context.Context, c messaging, targetAl
 	}, true, nil
 }
 
-// networkError is aw's for mail (cli/go/cmd/aw/helpers.go:1647-1673): a
+// networkError is aw's (cli/go/cmd/aw/helpers.go:1647-1673): a
 // recipient the service cannot resolve is named with the recovery.
 func networkError(err error, target string) error {
+	if refused := humanMailOnlyRefusal(err); refused != err {
+		return refused
+	}
 	var recipientErr *awid.RecipientResolutionError
 	if errors.As(err, &recipientErr) {
 		return err
