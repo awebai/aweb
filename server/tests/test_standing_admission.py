@@ -726,3 +726,56 @@ def test_a_finite_unrepresentable_utc_is_an_unqualified_reading(utc):
         elapsed=lambda: sources.mono, evidence=lambda: observation, ceiling=0.5
     )
     assert clock() is None
+
+
+@pytest.mark.parametrize("reset", [False, True], ids=["continuous", "elapsed-reset"])
+def test_prefault_evidence_cannot_requalify_after_elapsed_catches_up(registry, reset):
+    """Review regression c0f26a62: an elapsed discontinuity is terminal."""
+    from awid.did import did_key_from_signing_key
+    from nacl.signing import SigningKey
+
+    from awid.member_standing import (
+        StandingRefusal,
+        StandingRefusalReason,
+        verify_statement,
+    )
+
+    sources = Sources()
+    sources.wall = OBSERVED.timestamp() + 1.0
+    sources.reacquire()
+    clock = _clock(sources)
+    member = did_key_from_signing_key(bytes(SigningKey.generate()))
+    statement = verify_statement(
+        registry.statement(cut=0, handle=registry.new_handle(), member_did_key=member),
+        issuer=registry.issuer,
+        registry_key=registry.verify_key,
+        certificate_fingerprint="a" * 64,
+        member_did_key=member,
+    )
+    view = FeedView(issuer=registry.issuer, registry_key=registry.verify_key)
+    view.apply(registry.range(0, observed=OBSERVED), now=clock())
+    sources.advance(31.0)  # UTC +32; the consumer's last sound reading becomes 131.
+    head_observation = OBSERVED + timedelta(seconds=30)
+    view.apply(registry.range(0, observed=head_observation), now=clock())
+    view.admit(statement, now=clock(), generation=view.generation)
+
+    sources.advance(9.0)  # UTC +41, elapsed 140: acquired before the fault.
+    sources.reacquire()
+    assert sources.acquired_at == 140.0
+    sources.advance(1.0)  # UTC +42, elapsed 141.
+    if reset:
+        sources.mono -= 20.0
+        assert clock() is None  # 121 < the last consumer reading 131.
+    else:
+        view.admit(statement, now=clock(), generation=view.generation)
+
+    sources.advance(20.0)  # True UTC +62: the signed observation +30 is now stale.
+    assert sources.acquired_at == 140.0  # No post-fault evidence was acquired.
+    assert sources.wall == pytest.approx((OBSERVED + timedelta(seconds=62)).timestamp())
+    reading = clock()
+    with pytest.raises(StandingRefusal) as refused:
+        view.admit(statement, now=reading, generation=view.generation)
+    assert refused.value.reason in {
+        StandingRefusalReason.CLOCK_UNQUALIFIED,
+        StandingRefusalReason.STALE,
+    }
