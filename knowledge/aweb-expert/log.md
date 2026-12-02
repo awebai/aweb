@@ -1,5 +1,10 @@
 # Knowledge log
 
+## 2026-12-02
+* **Harvest**: OKF proposal from aweb-expert/aweb-expert-wake-fixes.
+* **Update**: [a test result belongs to the bytes that ran](/aweb-expert/lessons/a-test-result-belongs-to-the-bytes-that-ran.md) gains the commit-hook trap: the repository hook reformats staged Python and Go, so replays must run against the committed bytes.
+* **Creation**: lesson [a binary probe needs DNS that serves the zone](/aweb-expert/lessons/a-binary-probe-needs-dns-that-serves-the-zone.md).
+
 ## 2026-11-04
 * **Harvest**: OKF proposal from aweb-expert/aweb-expert-fresh-eyes (tasks aweb-acst and aweb-actf).
 * **Update**: [identity and routing review needs the real client](/aweb-expert/lessons/identity-and-routing-review-needs-the-real-client.md) gains that the real client includes the last released binary and that a skipped released-client case is not evidence.

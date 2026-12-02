@@ -1,12 +1,12 @@
 ---
 type: Lesson
 title: A test result belongs to the bytes that ran
-description: A queued run reads the working tree when it executes, not when it was queued; restoring a mutation from HEAD wipes uncommitted edits; and same-second, same-size Python mutations can reuse stale bytecode. Bind every result to the exact bytes executed before calling it exact-SHA evidence.
-tags: [lesson, testing, mutation, verification, python]
-timestamp: 2026-10-21
+description: A queued run reads the working tree when it executes, not when it was queued; restoring a mutation from HEAD wipes uncommitted edits; same-second, same-size Python mutations can reuse stale bytecode; and the commit hook reformats staged Python and Go, so a run before the commit did not test the committed bytes. Bind every result to the exact bytes executed before calling it exact-SHA evidence.
+tags: [lesson, testing, mutation, verification, python, formatter]
+timestamp: 2026-12-02
 ---
 
-Three traps that each produced a confident result about the wrong code.
+Four traps that each produced a confident result about the wrong code.
 
 - **Queued runs.** During a feature freeze, deferred runs executed against a
   committed head plus an uncommitted patch made after queueing. The results were
@@ -20,6 +20,13 @@ Three traps that each produced a confident result about the wrong code.
   second resolution) and size. Two same-length mutations within one second
   reused the previous mutation's bytecode, so the second mutation went red for
   the first mutation's guard. A red count alone hid it.
+- **The commit hook rewrites what you tested.** aweb's repository pre-commit
+  hook (`.githooks/pre-commit`, enabled by `make setup`) runs ruff format on
+  staged Python and gofmt on staged Go under `cli/go`, then re-stages them. A
+  fixture script edited, replayed and then committed was reflowed by the
+  commit, so the replays were evidence for bytes the reviewers never saw, and
+  later scripted edits written against the remembered pre-commit text failed
+  to match.
 
 # How to apply
 
@@ -33,6 +40,10 @@ Three traps that each produced a confident result about the wrong code.
   after restoring the source.
 - Predict which assertions each mutation should fail and match them against
   the actual failures.
+- In a repository with a formatting commit hook, edit the committed text as it
+  now reads, not a remembered version, and after each commit run every replay
+  or control against `git show HEAD:<file>`; report those results, not the
+  pre-commit runs.
 
 These refine [a harness must be shown to fail](/aweb-expert/lessons/a-harness-must-be-shown-to-fail.md):
 a valid detector is still no experiment if it ran other bytes than claimed.
@@ -44,3 +55,9 @@ Harvested 2026-10-25 from seats `aweb-expert-pages-data` (note
 `aweb-expert-naapps-verify` (note `python-mutation-bytecode-cache.md`), with
 the revert trap from `aweb-protocol-expert-pages-design` (note
 `mutate-only-committed-code.md`).
+
+Evidence for the commit-hook trap: OKF proposal from
+aweb-expert/aweb-expert-wake-fixes, 2026-12-02;
+notes/verify-fixture-edits-against-committed-text.md (B10 fixture commits
+daaade0930 to 935e75fb2f on aweb one-organisation). The hook's behaviour was
+checked by the harvester at aweb one-organisation 365c950b31.
