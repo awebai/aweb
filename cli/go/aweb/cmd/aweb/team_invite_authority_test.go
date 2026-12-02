@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // invitationsOf is the issuer home's retained invitations.
@@ -121,6 +123,64 @@ func TestTeamInviteAuthorityWithoutAChainLinksNothing(t *testing.T) {
 		}
 		if n := len(invitationsOf(t, home)); n != 0 {
 			t.Fatalf("%s wrote %d invitations", name, n)
+		}
+	}
+}
+
+// The invite is written by the one issuer selection the authority verified:
+// if another writer rebinds the issuer's home to another chained machine
+// while the authority reads its evidence, nothing is written and nothing is
+// linked, rather than an invitation from the new identity under the old
+// one's verdict.
+func TestTeamInviteAuthorityWritesOnlyForTheVerifiedIssuer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newPersonWorld(t, ctx)
+	machine, _, _ := w.machineUnderPerson(t, ctx)
+	other, otherID, _ := w.machineUnderPerson(t, ctx)
+	before := len(invitationsOf(t, machine.Root))
+	rebinding := &rebindingResolver{base: w.Resolver, change: rebindHomeTo(t, machine.Root, other.Root)}
+
+	link, human, err := prepareTeamInviteAuthority(ctx, teamInviteAuthorityRequest{Home: machine, Child: inviteCreatesChild, Resolver: rebinding})
+	if !rebinding.done {
+		t.Fatal("the authority made no registry lookup, so the home was never rebound")
+	}
+	if err == nil || link != nil || human != nil {
+		t.Fatalf("a rebound issuer: link %+v, human %v, %v", link, human, err)
+	}
+	if after := len(invitationsOf(t, machine.Root)); after != before {
+		t.Fatalf("a rebound issuer wrote %d invitations", after-before)
+	}
+	current, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(machine.Root, "identity.yaml"))
+	if err != nil || current.StableID != otherID {
+		t.Fatalf("the rebinding writer's identity was not kept: %+v (%v)", current, err)
+	}
+}
+
+// rebindHomeTo returns a change that, holding home's lock as a concurrent
+// writer would, replaces home's key, identity record and installed chain
+// with other's.
+func rebindHomeTo(t *testing.T, home, other string) func() {
+	t.Helper()
+	files := map[string][]byte{}
+	for _, name := range []string{"signing.key", standinghome.IdentityFile, standinghome.InstalledChainFile} {
+		data, err := os.ReadFile(filepath.Join(other, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = data
+	}
+	target := resolvedHome(t, home)
+	return func() {
+		if err := withHomeLock(target, func() error {
+			for name, data := range files {
+				if err := os.WriteFile(filepath.Join(home, name), data, 0o600); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

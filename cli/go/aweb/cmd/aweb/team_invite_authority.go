@@ -84,7 +84,9 @@ func prepareTeamInviteAuthority(ctx context.Context, req teamInviteAuthorityRequ
 			return nil, nil, awconfig.ErrTeamInviteLifetime
 		}
 	}
-	out, err := executeIDChildInvite(ctx, issuerSelection{Home: req.Home}, idChildInviteRequest{
+	// The invitation is written by the same selection whose chain was just
+	// verified: a home rebound since then refuses under the lock.
+	out, err := issueInvitation(ctx, issuer, idChildInviteRequest{
 		Kind: "agent", Recipient: "agent spawn", Purpose: "agent spawn", Expires: expires,
 		Resolver: req.Resolver, Now: func() time.Time { return at },
 	})

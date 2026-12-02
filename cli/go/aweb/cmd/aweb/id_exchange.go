@@ -150,6 +150,13 @@ func executeIDChildInvite(ctx context.Context, sel issuerSelection, req idChildI
 		return idChildInviteOutput{}, err
 	}
 	defer issuer.close()
+	return issueInvitation(ctx, issuer, req)
+}
+
+// issueInvitation fixes one invitation from issuer, a selection the caller
+// made: it is written under the issuer's lock only while the home still holds
+// that same selection.
+func issueInvitation(ctx context.Context, issuer *childIssuer, req idChildInviteRequest) (idChildInviteOutput, error) {
 	if req.Kind == "human" {
 		return idChildInviteOutput{}, usage("this client issues only agents")
 	}
