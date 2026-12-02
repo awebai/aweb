@@ -13,6 +13,11 @@ import pexpect
 import yaml
 
 ROOT = Path("/work")
+# The registered person the CSR producer makes: its domain and the registry
+# that domain's _awid record names. They default to this journey's own world;
+# a run binds them to its own isolated coordinates.
+PERSON_DOMAIN = os.environ.get("JOURNEY_PERSON_DOMAIN", "alpha.example.com")
+PERSON_REGISTRY = os.environ.get("JOURNEY_PERSON_REGISTRY", "http://awid-a:8010")
 # Synthetic fixture input, typed into /dev/tty. Never argv or environment.
 PASSPHRASE = "disposable journey human passphrase"
 
@@ -55,6 +60,7 @@ def barrier(name):
 def command(
     args,
     *,
+    program="aw",
     cwd="alice",
     fail_registration=False,
     json_output=True,
@@ -63,7 +69,7 @@ def command(
     refusal=None,
 ):
     child = pexpect.spawn(
-        "aw", args, cwd=str(ROOT / cwd), encoding="utf-8", timeout=120, echo=False
+        program, args, cwd=str(ROOT / cwd), encoding="utf-8", timeout=120, echo=False
     )
     transcript = []
     prompts = 0
@@ -135,7 +141,7 @@ def publish_csr(name, text):
 def prepare_local_human():
     """The CSR journey's first step also tests Secret Service without a registry."""
     human, prompts = command(
-        ["id", "human", "init", "--domain", "alpha.example.com", "--json"]
+        ["id", "human", "init", "--domain", PERSON_DOMAIN, "--json"]
     )
     assert human["status"] == "prepared" and prompts == 2, human
     return human
@@ -144,7 +150,7 @@ def prepare_local_human():
 def csr_requester():
     """Separate CLI container, HOME and D-Bus keyring; public files transport."""
     human = prepare_local_human()
-    (human_home,) = (Path.home() / ".awid/humans/alpha.example.com").glob("*")
+    (human_home,) = (Path.home() / ".awid/humans" / PERSON_DOMAIN).glob("*")
     record = yaml.safe_load((human_home / "identity.yaml").read_text())
     assert record["state"] == "prepared" and not (human_home / "id-chain.json").exists()
     publish_csr("prepared.json", json.dumps(human))
@@ -157,7 +163,7 @@ def csr_requester():
             "--invitation-id",
             invitation["invitation_id"],
             "--human-domain",
-            "alpha.example.com",
+            PERSON_DOMAIN,
             "--root-parent",
             "--human",
             human["id"],
@@ -181,7 +187,7 @@ def csr_requester():
             "--human",
             human["id"],
             "--human-domain",
-            "alpha.example.com",
+            PERSON_DOMAIN,
             "--json",
         ]
     )
@@ -207,6 +213,298 @@ def csr_requester():
         "PASS: CSR requester prepare, export and root-issued import register the same invitation",
         flush=True,
     )
+    if os.environ.get("AWEB_B10_CONTINUATION") == "1":
+        b10_continuation(human["id"], human_home, record)
+
+
+def b10_continuation(person, human_home, record):
+    """B10 in this requester's own HOME, UID and Secret Service session: the
+    person the CSR producer registered signs a registered machine through the
+    native aweb client, and the machine signs a local seat
+    (docs/design/aweb-cli.md:600-642). Machine and seat homes are created by
+    aweb in container-local directories; only public IDs, results and the
+    binary's digest are written to /work."""
+    import hashlib
+    import tempfile
+
+    # The produced person must verify now, at the real registry and DNS, before
+    # anything relies on it: the import's registered flag is not a read-back.
+    case_dir = Path(tempfile.mkdtemp(prefix="b10-person-case-"))
+    case_file = case_dir / "person.json"
+    case_file.write_text(
+        json.dumps([public_case(human_home, record, kind="human", human=person)])
+    )
+    subprocess.run(["id-tree-verifier", "verify-file", str(case_file)], check=True)
+    case_file.unlink()
+    case_dir.rmdir()
+    print("PASS: the produced person verifies as human at the registry", flush=True)
+
+    homes = Path(tempfile.mkdtemp(prefix="b10-homes-"))
+    machine_home, seat_home = homes / "machine", homes / "seat"
+    out = Path(tempfile.mkdtemp(prefix="b10-exchange-"))
+    person_flags = ["--human", person, "--human-domain", PERSON_DOMAIN]
+
+    def native(args, **kwargs):
+        return command(args, program="aweb", cwd=str(homes), **kwargs)
+
+    machine, _ = native(
+        [
+            "--identity-home",
+            str(machine_home),
+            "id",
+            "create",
+            "--no-address",
+            "--registry",
+            PERSON_REGISTRY,
+            "--json",
+        ]
+    )
+    machine_id = machine["did_aw"]
+    native(
+        [
+            "id",
+            "child",
+            "invite",
+            *person_flags,
+            "--kind",
+            "agent",
+            "--recipient",
+            "synthetic registered machine",
+            "--json",
+        ],
+        refusal="--subject-id is required",
+    )
+    native(
+        [
+            "--identity-home",
+            str(machine_home),
+            "id",
+            "child",
+            "invite",
+            *person_flags,
+            "--kind",
+            "agent",
+            "--subject-id",
+            machine_id,
+            "--recipient",
+            "r",
+            "--json",
+        ],
+        refusal="--human conflicts with --identity-home",
+    )
+    invitation, prompts = native(
+        [
+            "id",
+            "child",
+            "invite",
+            *person_flags,
+            "--kind",
+            "agent",
+            "--subject-id",
+            machine_id,
+            "--recipient",
+            "synthetic registered machine",
+            "--json",
+        ]
+    )
+    assert prompts == 0, invitation
+    requested, _ = native(
+        [
+            "--identity-home",
+            str(machine_home),
+            "id",
+            "parent",
+            "request",
+            "--invitation-id",
+            invitation["invitation_id"],
+            "--parent",
+            person,
+            "--domain",
+            PERSON_DOMAIN,
+            "--out",
+            str(out / "machine-request.json"),
+            "--json",
+        ]
+    )
+    received, _ = native(
+        [
+            "id",
+            "child",
+            "receive",
+            str(out / "machine-request.json"),
+            *person_flags,
+            "--json",
+        ]
+    )
+    assert received["fingerprint"] == requested["fingerprint"], (received, requested)
+    approve = [
+        "id",
+        "child",
+        "approve",
+        requested["request_id"],
+        *person_flags,
+        "--out",
+        str(out / "machine-response.json"),
+    ]
+    native(
+        approve,
+        json_output=False,
+        confirmation="n",
+        fingerprint=requested["fingerprint"],
+    )
+    assert not (out / "machine-response.json").exists()
+    pending, _ = native(
+        ["id", "child", "show", requested["request_id"], *person_flags, "--json"]
+    )
+    assert pending["state"] == "pending" and not pending.get("certificate_id"), pending
+    _, prompts = native(
+        approve,
+        json_output=False,
+        confirmation="y",
+        fingerprint=requested["fingerprint"],
+    )
+    assert prompts == 1, prompts
+    imported, _ = native(
+        [
+            "--identity-home",
+            str(machine_home),
+            "id",
+            "parent",
+            "import",
+            str(out / "machine-response.json"),
+            "--domain",
+            PERSON_DOMAIN,
+            "--registry",
+            PERSON_REGISTRY,
+            "--json",
+        ]
+    )
+    assert imported["registration"] == "registered" and imported["id"] == machine_id, (
+        imported
+    )
+    machine_who, _ = native(["--identity-home", str(machine_home), "who", "--json"])
+    assert (
+        machine_who["identity_valid"] is True
+        and machine_who["outcome"] == "nearest_human"
+    ), machine_who
+    assert machine_who["human_id"] == person and machine_who["chain"] == [
+        dict(id=person, kind="human"),
+        dict(id=machine_id, kind="agent"),
+    ], machine_who
+    print(
+        "PASS: the produced person signs a registered machine through native aweb",
+        flush=True,
+    )
+
+    seat, _ = native(
+        ["--identity-home", str(seat_home), "id", "create", "--local", "--json"]
+    )
+    seat_invitation, _ = native(
+        [
+            "--identity-home",
+            str(machine_home),
+            "id",
+            "child",
+            "invite",
+            "--kind",
+            "agent",
+            "--recipient",
+            "synthetic local seat",
+            "--json",
+        ]
+    )
+    seat_requested, _ = native(
+        [
+            "--identity-home",
+            str(seat_home),
+            "id",
+            "parent",
+            "request",
+            "--invitation-id",
+            seat_invitation["invitation_id"],
+            "--parent",
+            machine_id,
+            "--domain",
+            PERSON_DOMAIN,
+            "--out",
+            str(out / "seat-request.json"),
+            "--json",
+        ]
+    )
+    native(
+        [
+            "--identity-home",
+            str(machine_home),
+            "id",
+            "child",
+            "receive",
+            str(out / "seat-request.json"),
+            "--json",
+        ]
+    )
+    native(
+        [
+            "--identity-home",
+            str(machine_home),
+            "id",
+            "child",
+            "approve",
+            seat_requested["request_id"],
+            "--out",
+            str(out / "seat-response.json"),
+        ],
+        json_output=False,
+    )
+    native(
+        [
+            "--identity-home",
+            str(seat_home),
+            "id",
+            "parent",
+            "import",
+            str(out / "seat-response.json"),
+            "--domain",
+            PERSON_DOMAIN,
+            "--registry",
+            PERSON_REGISTRY,
+            "--json",
+        ]
+    )
+    seat_who, _ = native(["--identity-home", str(seat_home), "who", "--json"])
+    assert (
+        seat_who["identity_valid"] is True and seat_who["outcome"] == "nearest_human"
+    ), seat_who
+    assert seat_who["human_id"] == person and seat_who["reason"] == "verified", seat_who
+    assert seat_who["chain"] == [
+        dict(id=person, kind="human"),
+        dict(id=machine_id, kind="agent"),
+        dict(id=seat["did_key"], kind="agent"),
+    ], seat_who
+    print(
+        "PASS: the machine signs a native local seat whose nearest human is the person",
+        flush=True,
+    )
+
+    binary = Path(subprocess.check_output(["which", "aweb"], text=True).strip())
+    version, _ = native(["version", "--json"])
+    publish_csr(
+        "b10-continuation.json",
+        json.dumps(
+            dict(
+                person=person,
+                domain=PERSON_DOMAIN,
+                registry=PERSON_REGISTRY,
+                machine=machine_id,
+                seat=seat["did_key"],
+                machine_who=machine_who,
+                seat_who=seat_who,
+                aweb=dict(
+                    version=version,
+                    sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
+                ),
+            )
+        ),
+    )
 
 
 def csr_root():
@@ -217,22 +515,20 @@ def csr_root():
 
     try:
         urllib.request.urlopen(
-            "http://awid-a:8010/v1/did/" + prepared["id"] + "/key", timeout=5
+            PERSON_REGISTRY + "/v1/did/" + prepared["id"] + "/key", timeout=5
         )
     except urllib.error.HTTPError as exc:
         assert exc.code == 404, exc
     else:
         raise AssertionError("prepare-only human already registered")
-    root = ["--as-root", "--domain", "alpha.example.com"]
-    text, prompts = dashboard_command(
-        "recovery_invite", {"domain": "alpha.example.com"}
-    )
+    root = ["--as-root", "--domain", PERSON_DOMAIN]
+    text, prompts = dashboard_command("recovery_invite", {"domain": PERSON_DOMAIN})
     assert prompts == 0
     (invitation_id,) = re.findall(r"Invitation: +([0-9a-f-]+)", text)
     invitation = dict(
         invitation_id=invitation_id,
-        domain="alpha.example.com",
-        parent=dict(kind="namespace", id="alpha.example.com"),
+        domain=PERSON_DOMAIN,
+        parent=dict(kind="namespace", id=PERSON_DOMAIN),
         kind="human",
     )
     publish_csr("invitation.json", json.dumps(invitation))
@@ -242,13 +538,11 @@ def csr_root():
     (ROOT / "alice/human-recovery-request.json").write_bytes(
         wait_file("request.json").read_bytes()
     )
-    text, prompts = dashboard_command(
-        "recovery_receive", {"domain": "alpha.example.com"}
-    )
+    text, prompts = dashboard_command("recovery_receive", {"domain": PERSON_DOMAIN})
     assert prompts == 0 and fingerprint in text and "pending" in text, text
-    issuance = Path.home() / ".awid/controllers/alpha.example.com.id-issuance"
+    issuance = Path.home() / ".awid/controllers" / (PERSON_DOMAIN + ".id-issuance")
     before = {p.name: p.read_bytes() for p in issuance.glob("*.json")}
-    approve = {"domain": "alpha.example.com", "request-id": request_id}
+    approve = {"domain": PERSON_DOMAIN, "request-id": request_id}
     dashboard_command(
         "recovery_approve", approve, confirmation="n", fingerprint=fingerprint
     )
@@ -1309,6 +1603,13 @@ def main():
         return
     if "--csr-requester" in sys.argv:
         csr_requester()
+        return
+    if "--csr-root" in sys.argv:
+        # The CSR producer's namespace-root side alone, for a run whose own
+        # setup holds PERSON_DOMAIN's controller key in this HOME: it does not
+        # run the rest of this journey.
+        (ROOT / "alice").mkdir(exist_ok=True)
+        csr_root()
         return
     if os.environ.get("AWEB_CROSS_REGISTRY_CSR") == "1":
         for group in ("child", "parent"):

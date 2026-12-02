@@ -9,6 +9,7 @@ COPY cli/go/go.mod cli/go/go.sum ./
 RUN go mod download
 COPY cli/go/ ./
 RUN CGO_ENABLED=0 go build -trimpath -o /out/aw ./cmd/aw
+RUN CGO_ENABLED=0 go build -trimpath -o /out/aweb ./aweb/cmd/aweb
 COPY scripts/cross-registry-id-verifier.go /tmp/cross-registry-id-verifier.go
 RUN CGO_ENABLED=0 go build -trimpath -o /out/id-tree-verifier /tmp/cross-registry-id-verifier.go
 
@@ -28,6 +29,7 @@ ARG FIXTURE_GID=0
 COPY scripts/federation-cli-user.py /tmp/federation-cli-user.py
 RUN python3 /tmp/federation-cli-user.py "$FIXTURE_UID" "$FIXTURE_GID" && rm /tmp/federation-cli-user.py
 COPY --from=build /out/aw /usr/local/bin/aw
+COPY --from=build /out/aweb /usr/local/bin/aweb
 COPY --from=build /out/id-tree-verifier /usr/local/bin/id-tree-verifier
 COPY --chmod=0644 scripts/cross-registry-human-journey.py /usr/local/bin/cross-registry-human-journey.py
 COPY --chmod=0644 scripts/cross-registry-offline-verifier.py /usr/local/bin/cross-registry-offline-verifier.py

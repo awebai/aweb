@@ -14,9 +14,15 @@ import (
 )
 
 func main() {
-	operation := verify
+	operation := func() error { return verify("/work/journey-public.json") }
 	if len(os.Args) == 2 && os.Args[1] == "cross-domain-fixtures" {
 		operation = crossDomainFixtures
+	}
+	// verify-file reads its cases from one named file, so a producer stage can
+	// verify the identity it just produced before anything relies on it.
+	if len(os.Args) == 3 && os.Args[1] == "verify-file" {
+		path := os.Args[2]
+		operation = func() error { return verify(path) }
 	}
 	if err := operation(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -109,11 +115,11 @@ func crossDomainFixtures() error {
 	return nil
 }
 
-func verify() error {
+func verify(path string) error {
 	var cases []struct {
 		Home, ID, DIDKey, Domain, Outcome, HumanID, Kind, Reason string
 	}
-	f, err := os.Open("/work/journey-public.json")
+	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}

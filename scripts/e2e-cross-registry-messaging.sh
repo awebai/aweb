@@ -331,6 +331,7 @@ services:
       APP_ENV: development
       AWEB_FEDERATION_TEST: "1"
       AWEB_CROSS_REGISTRY_CSR: "${AWEB_CROSS_REGISTRY_CSR:-1}"
+      AWEB_B10_CONTINUATION: "${AWEB_B10_CONTINUATION:-0}"
     volumes:
       - "$WORK_DIR:/work"
     # FEDERATION_DNS_CLI
