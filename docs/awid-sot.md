@@ -1289,7 +1289,9 @@ Both are administrative events, not routine operations.
 5. If all pass, the request is authorized for the team.
 
 Steps 1-3 are local crypto, no network. Step 4 is a cache lookup
-(revocation list fetched periodically from awid).
+(revocation list fetched periodically from awid). An act that creates
+authority reads the team key and revocation from awid live instead
+(team-auth-envelope-v2.md, "Ordinary member standing").
 
 ### Member standing statements
 
@@ -1458,7 +1460,8 @@ When the team controller removes a member:
    with the `certificate_id`.
 2. awid sets `revoked_at` on the `team_certificates` row.
 3. The revoked certificate is rejected by services on the next request
-   after they refresh their cached revocation list. Cache TTL is a
+   after they refresh their cached revocation list, and at once by an act
+   that creates authority, which reads it live. Cache TTL is a
    property of each consumer, not of awid; aweb's TTL is documented in
    the aweb SoT under "Caching from awid".
 
