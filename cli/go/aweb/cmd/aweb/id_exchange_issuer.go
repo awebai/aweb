@@ -45,6 +45,7 @@ type personSelection struct {
 // issuer other than the one selected.
 type childIssuer struct {
 	id          string
+	didKey      string
 	parent      map[string]any
 	parentChain []any
 	domain      string
@@ -86,6 +87,7 @@ func selectAgentIssuer(home standinghome.Home, resolver awid.TXTResolver) (*chil
 	}
 	issuer := &childIssuer{
 		id:          self.id,
+		didKey:      self.record.DID,
 		parent:      map[string]any{"kind": "identity", "id": self.id},
 		parentChain: checked.SignedCertificates(),
 		domain:      checked.Leaf().Domain(),
@@ -164,6 +166,7 @@ func selectPersonIssuer(p *personSelection, resolver awid.TXTResolver) (*childIs
 	session.watchSignals()
 	issuer := &childIssuer{
 		id:          selected.record.StableID,
+		didKey:      selected.record.DIDKey,
 		parent:      map[string]any{"kind": "identity", "id": selected.record.StableID},
 		parentChain: selected.chain["certificates"].([]any),
 		domain:      domain,

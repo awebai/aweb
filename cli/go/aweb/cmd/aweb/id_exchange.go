@@ -113,6 +113,8 @@ func loadStandingIdentity(home standinghome.Home, resolver awid.TXTResolver) (*s
 type idChildInviteRequest struct {
 	Kind      string
 	Recipient string
+	// Purpose is the invitation's private purpose, kept with it.
+	Purpose string
 	// SubjectID is the person's registered machine: --subject-id.
 	SubjectID string
 	Expires   time.Duration
@@ -182,6 +184,7 @@ func executeIDChildInvite(ctx context.Context, sel issuerSelection, req idChildI
 		Recipient:    strings.TrimSpace(req.Recipient),
 		ExpiresAt:    now().Add(req.Expires).UTC().Format("2006-01-02T15:04:05Z"),
 		Subject:      subject,
+		Purpose:      req.Purpose,
 	}
 	if err := issuer.lock(func() error {
 		if err := issuer.unchanged(); err != nil {
