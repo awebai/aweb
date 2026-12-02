@@ -310,6 +310,120 @@ def id_create_refused_before_the_record():
     return dict(prepared=prepared, refused=refused)
 
 
+def id_team_create_in_a_prepared_namespace():
+    """The namespace controller's home creates a team: the registry then pins
+    the team to the key saved in that home, under that controller's act, and
+    the same command again answers the same team with the same key."""
+    domain = f"team-{secrets.token_hex(6)}.test"
+    home = str(WORK / "aweb" / "team-controller")
+    flags = ["--json", "--identity-home", home]
+    prepared = answer(
+        aweb(
+            *flags,
+            "id",
+            "namespace",
+            "prepare-controller",
+            "--domain",
+            domain,
+            "--registry",
+            REGISTRY,
+        ),
+        "aweb id namespace prepare-controller",
+    )
+    publish_txt(prepared["dns_name"], prepared["dns_value"])
+    # As for id create: until DNS serves the record, team create refuses with
+    # the record to publish and changes nothing; each attempt is checked.
+    before = home_bytes(home)
+    deadline = time.monotonic() + 30
+    awaiting = 0
+    command = ["id", "team", "create", "--name", "crew", "--namespace", domain]
+    while True:
+        result = aweb(*flags, *command)
+        if result.returncode == 0:
+            break
+        refused = refusal(result, "aweb id team create")
+        if prepared["dns_value"] not in refused["message"]:
+            raise AssertionError(
+                f"id team create failed, not awaiting the record: {refused}"
+            )
+        if home_bytes(home) != before:
+            raise AssertionError("a team create awaiting the record changed the home")
+        if registry_get(f"/v1/namespaces/{domain}") is not None:
+            raise AssertionError(
+                "a team create awaiting the record registered the namespace"
+            )
+        awaiting += 1
+        if time.monotonic() > deadline:
+            raise AssertionError(f"DNS never served the record: {refused}")
+        time.sleep(0.5)
+    created = answer(result, "aweb id team create")
+    key_path = Path(home) / "team-keys" / domain / "crew.key"
+    if created != {
+        "status": "created",
+        "team_id": f"crew:{domain}",
+        "team_did_key": created.get("team_did_key"),
+        "team_key_path": str(key_path),
+        "registry_url": REGISTRY,
+    } or not str(created.get("team_did_key", "")).startswith("did:key:"):
+        raise AssertionError(f"id team create answered {created}")
+    if not key_path.is_file() or key_path.stat().st_mode & 0o777 != 0o600:
+        raise AssertionError(f"the team key file is {key_path}: not a 0600 file")
+    act = registry_get(f"/v1/namespaces/{domain}/teams/crew/key-act")
+    if act is None or (act["team_did_key"], act["signer_did_key"]) != (
+        created["team_did_key"],
+        prepared["controller_did"],
+    ):
+        raise AssertionError(f"the registry's team key act is {act}")
+    key_bytes = key_path.read_bytes()
+    again = answer(aweb(*flags, *command), "aweb id team create (again)")
+    if again != created or key_path.read_bytes() != key_bytes:
+        raise AssertionError(f"the same create again answered {again}")
+    return dict(
+        prepared=prepared,
+        refusals_awaiting_the_record=awaiting,
+        created=created,
+        key_act=act,
+        again=again,
+    )
+
+
+def id_team_create_refused_without_the_controller():
+    """A home that holds no controller for the namespace refuses
+    controller_key_missing, and nothing changes: no file in the home and no
+    namespace at the registry."""
+    domain = f"uncontrolled-{secrets.token_hex(6)}.test"
+    home = str(WORK / "aweb" / "other-controller")
+    flags = ["--json", "--identity-home", home]
+    answer(
+        aweb(
+            *flags,
+            "id",
+            "namespace",
+            "prepare-controller",
+            "--domain",
+            f"other-{domain}",
+            "--registry",
+            REGISTRY,
+        ),
+        "aweb id namespace prepare-controller",
+    )
+    before = home_bytes(home)
+    refused = refusal(
+        aweb(*flags, "id", "team", "create", "--name", "crew", "--namespace", domain),
+        "aweb id team create",
+    )
+    if refused["code"] != "controller_key_missing":
+        raise AssertionError(f"the refusal is not controller_key_missing: {refused}")
+    if home_bytes(home) != before:
+        raise AssertionError("a refused team create changed the home")
+    namespace = registry_get(f"/v1/namespaces/{domain}")
+    if namespace is not None:
+        raise AssertionError(
+            f"a refused team create registered the namespace: {namespace}"
+        )
+    return dict(refused=refused)
+
+
 def init_unsupported_zero_effects():
     """The two specified unsupported admission forms refuse without state changes."""
     # These are independent real-store read-backs, including updates as well as
@@ -1022,6 +1136,8 @@ CASES = {
     "aweb/workspace/connect-and-status": workspace_connect_and_status,
     "aweb/id-create/in-a-prepared-namespace": id_create_in_a_prepared_namespace,
     "aweb/id-create/refused-before-the-record": id_create_refused_before_the_record,
+    "aweb/id-team-create/in-a-prepared-namespace": id_team_create_in_a_prepared_namespace,
+    "aweb/id-team-create/refused-without-the-controller": id_team_create_refused_without_the_controller,
     "aweb/init/unsupported-zero-effects": init_unsupported_zero_effects,
     "aweb/encryption-key/setup": encryption_key_setup,
     "aweb/encryption-key/rotate": encryption_key_rotate,
