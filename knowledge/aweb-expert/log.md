@@ -1,5 +1,9 @@
 # Knowledge log
 
+## 2026-12-02
+* **Harvest**: OKF proposal from aweb-expert/aweb-expert-naapp-egress (note bind-artifact-to-source-before-mutation.md).
+* **Creation**: lesson [bind a deploy artifact to its source before any write](/aweb-expert/lessons/bind-a-deploy-artifact-to-its-source-before-any-write.md).
+
 ## 2026-11-04
 * **Harvest**: OKF proposal from aweb-expert/aweb-expert-fresh-eyes (tasks aweb-acst and aweb-actf).
 * **Update**: [identity and routing review needs the real client](/aweb-expert/lessons/identity-and-routing-review-needs-the-real-client.md) gains that the real client includes the last released binary and that a skipped released-client case is not evidence.
