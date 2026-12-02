@@ -83,7 +83,7 @@ Each check runs before step 3, and a mismatch refuses with nothing done.
 | --- | --- | --- |
 | The running executable is the pinned one | The provider hashes the binary it is about to run and compares it with `executable.sha256`. `aweb version --json` reports the build's `commit` when it was built with `-X main.commit`, which is supporting evidence only. | aweb cannot attest its own bytes. The provider's hash is the owner. |
 | The seat home is fresh | aweb's home selection: a clean absolute path, no link components, an existing parent, and a definite absence (only not-found counts). `id create --local` refuses an occupied home (`identity_exists`, exit 1). | **Unresolved public interface.** The provider must not reimplement the home resolver or read private client-home files (aweb-cli.md:382). The test fixture's `b10_homes` is not that interface. A reviewed interface reusing the existing owners (`standinghome.Resolve` and home selection) is needed for the pre-create freshness and selection check. |
-| The issuer is the pinned machine | `aweb --identity-home <issuer home> who --json`: `id` equals the pinned `did:aw`, `identity_valid`, `kind: agent`. The registry is the home's pin, through registrysel (CheckPin, frozen registry refused). | **Open contract input.** `who` verifies the chain against `identity.yaml`, not `signing.key` (install's check, 2026-12-02). Neither `who` nor any provider file inspection closes the actual issuer key and pin check before seat creation. Signing commands do bind the key, but only at their own selection, which comes after step 3. |
+| The issuer is the pinned machine | `aweb --identity-home <issuer home> who --json`: `id` equals the pinned `did:aw`, `identity_valid`, `kind: agent`. The registry is the home's pin, through registrysel (CheckPin, frozen registry refused). | **Open contract input (zero-effect boundary).** Before the seat key is created, the machine's actual `signing.key` and its selected pin must be proved equal to the binding. `who` verifies the record and chain, not `signing.key` (install's check, 2026-12-02). The later signing selection at step 4 cannot meet this pre-create check after the fact, and providers read no private home files. |
 | The issuer answers to `person` | The same `who`: `outcome: nearest_human`, `human_id == person`, and the chain's first link is `person`, kind `human`. | None for the chain. |
 | `person` is a member of `team_id` | **Unresolved.** `aweb id team members --team T --json` lists AWID team certificates, but a self-held person is not necessarily a team member with a certificate. The spec's "the person is a member of the target team" (§14 :636-645) needs an owner and a typed result. | Owner to be named by the O4 owner. |
 | The team offers `soul` | **Unresolved.** A team/soul offering is OATS and O4 policy, not an aweb fact. | The provider's or O4's. |
@@ -122,12 +122,17 @@ After step 5, before admission:
     with the same `did_key`; a different key refuses;
   - step 4: if the provider's record holds an `invitation_id`, it is
     reused, and another invitation is never fixed for the same binding.
-    **Unresolved lost result:** the invitation is written under the issuer's
-    lock, and its ID is then saved in the provider's record. A crash between
-    the two leaves an invitation the record does not name. Until a reviewed
-    recovery can find that exact invitation for this binding, a start whose
-    record shows step 4 begun but no `invitation_id` stays partial for an
-    operator. It never fixes a second invitation automatically.
+    **Unresolved lost result:** `prepareTeamInviteAuthority` (1fb5d51a22)
+    writes a randomly identified invitation under the issuer's lock before
+    its ID reaches the provider. If the write succeeds and the result is lost
+    before the provider records `invitation_id`, reuse on resume is not
+    proven. The provider's record alone cannot establish exactly one
+    invitation, and no private home files are scanned to find it. The
+    contract must choose, after review, between durable correlation through
+    the existing owners and a fail-closed partial start reconciled by an
+    operator. Until then, a start whose record shows step 4 begun but no
+    `invitation_id` stays partial and never fixes a second invitation
+    automatically.
   - step 5: a recorded request is reused, not re-requested; approve on an
     issued request returns the same bytes; import resumes from its recorded
     response.
@@ -158,7 +163,8 @@ receipt present. Owner: O4.
    binding input consume receives (§1). These reuse the existing owners
    (`standinghome.Resolve`, `loadStandingIdentity`); providers read no
    private home files.
-3. The lost result between the invitation write and saving its ID (§5).
+3. The lost result between the invitation write and saving its ID: durable
+   correlation through existing owners, or a fail-closed operator path (§5).
 4. Stable public refusal codes (§5).
 5. The person's team membership: owner and typed evidence (§3).
 6. The team/soul offering: owner (§3).
