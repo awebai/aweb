@@ -83,6 +83,8 @@ class QualifiedClock:
         self._ceiling = ceiling
         self._lock = threading.Lock()
         self._fault_at: float | None = None
+        # The latest elapsed reading: the clock must never be seen going back.
+        self._latest_elapsed: float | None = None
 
     def __call__(self) -> TimeInterval | None:
         if (
@@ -94,22 +96,47 @@ class QualifiedClock:
         evidence = self._evidence()
         now = self._elapsed()
         with self._lock:
-            if not _finite(now):
+            if not _finite(now) or (
+                self._latest_elapsed is not None and now < self._latest_elapsed
+            ):
+                # A discontinuity: fault from the latest sound reading, so
+                # only evidence acquired after it can requalify.
+                self._latch(self._latest_elapsed)
                 return None
-            uncertainty = _uncertainty(evidence, now)
-            if evidence is None or uncertainty is None or uncertainty > self._ceiling:
-                self._fault_at = now
+            self._latest_elapsed = now
+            interval = _interval(evidence, now, self._ceiling)
+            if interval is None:
+                self._latch(now)
                 return None
             if self._fault_at is not None:
                 if evidence.acquired_at <= self._fault_at:
                     return None
                 self._fault_at = None
-        middle = evidence.utc_at_acquisition + (now - evidence.acquired_at)
-        if not _finite(middle):
-            return None
+        return interval
+
+    def _latch(self, at: float | None) -> None:
+        """Hold a fault at ``at``; with no sound reading yet, at its latest."""
+        if at is None:
+            at = math.inf if self._fault_at is None else self._fault_at
+        self._fault_at = at if self._fault_at is None else max(self._fault_at, at)
+
+
+def _interval(
+    evidence: ClockEvidence | None, now: float, ceiling: float
+) -> TimeInterval | None:
+    """The complete interval from this evidence now, or None if it is invalid."""
+    uncertainty = _uncertainty(evidence, now)
+    if evidence is None or uncertainty is None or uncertainty > ceiling:
+        return None
+    middle = evidence.utc_at_acquisition + (now - evidence.acquired_at)
+    if not _finite(middle):
+        return None
+    try:
         center = datetime.fromtimestamp(middle, timezone.utc)
         spread = timedelta(seconds=uncertainty)
         return TimeInterval(center - spread, center + spread, evidence.provenance)
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 def _finite(value: float | None) -> bool:
