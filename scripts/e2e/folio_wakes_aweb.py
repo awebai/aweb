@@ -385,16 +385,25 @@ def main():
         resident["team_id"],
     ]
 
-    # Not an install-admin of the team: the server refuses, and nothing changes.
+    # Not an install-admin of the team: the server's install authority refuses
+    # (server/src/aweb/install_authority.py:80-86, 403 admin_required), aweb
+    # reports it in its error envelope (cmd/aweb/errors.go; awid DescribeError:
+    # http_error with the server's code as reason), and nothing changes. The
+    # same install succeeds once the resident is an install-admin, below.
     before = (tree(resident["home"]), app_tables())
     refused = refusal(
         aweb(*as_resident, "plugin", "install", FOLIO), "install without install-admin"
     )
+    assert (refused["code"], refused.get("http_status"), refused.get("reason")) == (
+        "http_error",
+        403,
+        "admin_required",
+    ), refused
     assert (tree(resident["home"]), app_tables()) == before, (
         "a refused install changed state"
     )
     print(
-        f"PASS install without install-admin is refused ({refused['code']}) and changes nothing",
+        "PASS install without install-admin is refused (http_error, 403, admin_required) and changes nothing",
         flush=True,
     )
 
@@ -432,10 +441,27 @@ def main():
     tasks = check_install(resident, installed, tasks_manifest, "tasks", TASKS, narrowed)
     print(f"PASS Tasks installs with only the selected scopes {narrowed}", flush=True)
 
+    # The signed list approves an app only when the resident's binding names the
+    # team's current active installation at the installed origin
+    # (cmd/aweb/app_installation.go annotateInstallationApprovals).
     listed = answer(aweb(*as_resident, "plugin", "list"), "aweb plugin list")
-    approved = {item["name"]: item.get("approval_status") for item in listed["plugins"]}
-    assert set(approved) == {"folio", "tasks"}, listed
-    print(f"PASS the resident lists both apps: {approved}", flush=True)
+    by_name = {item["name"]: item for item in listed["plugins"]}
+    assert set(by_name) == {"folio", "tasks"}, listed
+    for name, origin, server in (("folio", FOLIO, folio), ("tasks", TASKS, tasks)):
+        item = by_name[name]
+        assert item["approval_status"] == "approved", item
+        assert "approval_code" not in item, item
+        provenance = item["provenance"]
+        assert provenance["registered_team"] == resident["team_id"], item
+        assert provenance["registered_installation_id"] == server["installation_id"], (
+            item,
+            server,
+        )
+        assert provenance["origin"] == origin, item
+    print(
+        "PASS the resident's list approves Folio and Tasks for the team's current installations",
+        flush=True,
+    )
 
     # Refusals through install's own entry point: none changes the home or the server.
     refusals = []
