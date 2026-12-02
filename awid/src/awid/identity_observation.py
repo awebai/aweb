@@ -94,7 +94,7 @@ async def observe_identity_binding(
             if resolution.did_aw != did_aw or resolution.current_did_key != did_key:
                 raise IdentityObservationRefused("identity_binding_mismatch")
             enrollment = resolution.id_tree
-            key_origin = resolution.answering_origin
+            key_origin = getattr(resolution, "answering_origin", None)
         if address:
             domain, separator, name = address.partition("/")
             if not separator or not domain or not name or "/" in name:
@@ -107,7 +107,7 @@ async def observe_identity_binding(
                 or f"{resolved_address.domain}/{resolved_address.name}" != address
             ):
                 raise IdentityObservationRefused("identity_binding_mismatch")
-            address_origin = resolved_address.answering_origin
+            address_origin = getattr(resolved_address, "answering_origin", None)
     except IdentityObservationRefused:
         raise
     except RegistryError as exc:
@@ -229,7 +229,7 @@ async def observe_identity_kind(
                         logger.warning("ID-tree cached evidence failed", exc_info=True)
             if evidence is not None:
                 evidence_age_seconds = evidence.age_seconds
-                evidence_origin = evidence.answering_origin
+                evidence_origin = getattr(evidence, "answering_origin", None)
             result = verify_id_chain(
                 bundle, subject=subject, evidence=evidence, domain=domain
             )
