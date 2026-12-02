@@ -113,6 +113,8 @@ func loadStandingIdentity(home standinghome.Home, resolver awid.TXTResolver) (*s
 type idChildInviteRequest struct {
 	Kind      string
 	Recipient string
+	// Purpose is the invitation's private purpose, kept with it.
+	Purpose string
 	// SubjectID is the person's registered machine: --subject-id.
 	SubjectID string
 	Expires   time.Duration
@@ -148,6 +150,13 @@ func executeIDChildInvite(ctx context.Context, sel issuerSelection, req idChildI
 		return idChildInviteOutput{}, err
 	}
 	defer issuer.close()
+	return issueInvitation(ctx, issuer, req)
+}
+
+// issueInvitation fixes one invitation from issuer, a selection the caller
+// made: it is written under the issuer's lock only while the home still holds
+// that same selection.
+func issueInvitation(ctx context.Context, issuer *childIssuer, req idChildInviteRequest) (idChildInviteOutput, error) {
 	if req.Kind == "human" {
 		return idChildInviteOutput{}, usage("this client issues only agents")
 	}
@@ -182,6 +191,7 @@ func executeIDChildInvite(ctx context.Context, sel issuerSelection, req idChildI
 		Recipient:    strings.TrimSpace(req.Recipient),
 		ExpiresAt:    now().Add(req.Expires).UTC().Format("2006-01-02T15:04:05Z"),
 		Subject:      subject,
+		Purpose:      req.Purpose,
 	}
 	if err := issuer.lock(func() error {
 		if err := issuer.unchanged(); err != nil {
