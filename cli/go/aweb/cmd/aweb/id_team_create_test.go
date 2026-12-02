@@ -12,6 +12,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/standingregistry"
 )
 
 // The team create of the standing contract (team_create): the namespace
@@ -46,7 +47,7 @@ func (w createWorld) teamAtRegistry(t *testing.T, ctx context.Context, name stri
 			t.Fatal(err)
 		}
 	}
-	if _, err := registry.CreateTeam(ctx, w.pin(t), w.domain, name, "", didOf(key), w.controller); err != nil {
+	if _, err := standingregistry.CreateTeam(ctx, w.stack.TXTResolver(), w.pin(t), w.domain, name, "", didOf(key), w.controller); err != nil {
 		t.Fatal(err)
 	}
 }
