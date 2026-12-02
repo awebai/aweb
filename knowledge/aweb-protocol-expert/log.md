@@ -1,5 +1,10 @@
 # Knowledge log
 
+## 2026-12-02
+* **Harvest**: OKF proposal from seat aweb-protocol-expert-trust-web-review with four backing notes, from the aweb-adzf.11 Trust Web review; code citations checked at aweb one-organisation 0a15e31d99.
+* **Creation**: lesson [a proof proves only what its premises' dischargers implement](/aweb-protocol-expert/lessons/a-proof-proves-only-what-its-premises-dischargers-implement.md): trace each theorem premise to its discharger, judge a lane by its evidence mode, and carry comparisons only across identical source.
+* **Update**: [shared vectors prove only what they pin](/aweb-protocol-expert/lessons/shared-vectors-prove-only-what-they-pin.md) links the new lesson, which refines it for formal models.
+
 ## 2026-11-06
 * **Fix**: review of the db-access proposal on npm gitHead, PubSub release and stream checkouts: hosted specifics in [stream bodies leave the request connection scope](/aweb-protocol-expert/lessons/stream-bodies-leave-the-request-connection-scope.md) and [an npm tarball publish records no gitHead](/aweb-protocol-expert/lessons/npm-tarball-publish-records-no-githead.md) are stated generically or dropped, as the OSS and Cloud boundary requires.
 * **Update**: [SSE cleanup is cancelled on client disconnect](/aweb-protocol-expert/lessons/sse-cleanup-is-cancelled-on-disconnect.md) and [a PubSub release survives any cancellation](/aweb-protocol-expert/decisions/pubsub-release-survives-any-cancellation.md) link each other: the AnyIO shield covers Starlette's disconnect, not native task cancellation.

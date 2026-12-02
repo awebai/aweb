@@ -42,7 +42,8 @@ ways they were found to prove less than assumed.
   reports deselections, not a pass.
 
 These refine [a harness must be shown to fail](/aweb-expert/lessons/a-harness-must-be-shown-to-fail.md)
-for conformance corpora.
+for conformance corpora. For a formal model, the same limit is
+[a proof proves only what its premises' dischargers implement](/aweb-protocol-expert/lessons/a-proof-proves-only-what-its-premises-dischargers-implement.md).
 
 # Provenance
 
