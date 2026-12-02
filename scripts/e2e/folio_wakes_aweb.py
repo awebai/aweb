@@ -9,6 +9,7 @@ and grant mint binding. The runner reads that state back, from the home and
 from the server, and never writes it.
 """
 
+import fcntl
 import hashlib
 import json
 import os
@@ -582,7 +583,8 @@ BARRIER = Path("/barrier")
 def held(request, argv):
     """Run aweb with request's answer held by the server (folio_wakes_server.py)
     once the server has handled it, and return the process with the hold in
-    place."""
+    place. If the hold never comes, the barrier is disarmed and released and
+    the process is stopped and reaped before the failure is raised."""
     (BARRIER / "armed").write_text(request)
     process = subprocess.Popen(
         ["aweb", *argv],
@@ -597,7 +599,8 @@ def held(request, argv):
     deadline = time.monotonic() + 120
     while not (BARRIER / "held").exists():
         if process.poll() is not None or time.monotonic() > deadline:
-            out, err = process.communicate()
+            (BARRIER / "armed").unlink(missing_ok=True)
+            out, err = stop(process)
             raise AssertionError(
                 f"{request} was never held: exit {process.returncode}\n{out}\n{err}"
             )
@@ -605,24 +608,58 @@ def held(request, argv):
     return process
 
 
+def stop(process):
+    """Release any hold, then let the process end, terminating and finally
+    killing it if it does not: every wait is bounded and the process is reaped."""
+    (BARRIER / "release").write_text("")
+    try:
+        return process.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        process.terminate()
+        try:
+            return process.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            return process.communicate(timeout=10)
+
+
 def release(process):
     (BARRIER / "release").write_text("")
-    return process.communicate(timeout=120)
+    try:
+        return process.communicate(timeout=120)
+    except subprocess.TimeoutExpired:
+        out, err = stop(process)
+        raise AssertionError(f"the released command did not finish\n{out}\n{err}")
 
 
 def rebind(home, other):
-    """Make home another member's, as a local writer would while a command
-    waits on the server: its identity record and signing key become other's.
-    Returns the replacement's bytes, which must survive."""
+    """Make home another member's, as a supported local writer would while a
+    command waits on the server: under the home's own lock (flock, exclusive,
+    on standing-home.json, as awconfig.TryLockExistingExclusive takes it), its
+    identity record and signing key become other's. Returns the replacement's
+    bytes, which must survive."""
     replaced = {}
-    for name in ("identity.yaml", "signing.key"):
-        data = (Path(other) / name).read_bytes()
-        target = Path(home) / name
-        target.write_bytes(data)
-        os.chown(target, MEMBER_UID, MEMBER_UID)
-        target.chmod(0o600)
-        replaced[name] = data
+    marker = os.open(Path(home) / "standing-home.json", os.O_RDWR)
+    try:
+        fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for name in ("identity.yaml", "signing.key"):
+            data = (Path(other) / name).read_bytes()
+            target = Path(home) / name
+            target.write_bytes(data)
+            os.chown(target, MEMBER_UID, MEMBER_UID)
+            target.chmod(0o600)
+            replaced[name] = data
+    finally:
+        os.close(marker)
     return replaced
+
+
+def grants_state():
+    """Every grant on the server and whether it is revoked."""
+    rows = psql(
+        "SELECT grant_id || ' ' || (revoked_at IS NOT NULL) FROM aweb.identity_session_grants"
+    )
+    return dict(line.split(" ") for line in rows.splitlines() if line)
 
 
 def kept(home, replaced):
@@ -677,6 +714,8 @@ def rebind_cases(work, resident, as_resident, earlier_grant):
     )
 
     failed_seat = work / "resident-rebound-seat"
+    before = grants_state()
+    assert before[earlier_grant] == "false", before
     process = held(
         "POST /v1/identity-grants",
         [
@@ -692,31 +731,23 @@ def rebind_cases(work, resident, as_resident, earlier_grant):
             str(failed_seat),
         ],
     )
+    # The grant the server created for this mint, read while its answer is held.
+    during = grants_state()
+    created = set(during) - set(before)
+    assert len(created) == 1, (before, during)
+    grant = created.pop()
+    assert during[grant] == "false" and {g: during[g] for g in before} == before, during
     replaced = rebind(resident["home"], stranger["home"])
     out, err = release(process)
     assert process.returncode == 2, (process.returncode, out, err)
     refused = json.loads(out)["error"]
-    assert (
-        refused["code"] == "identity_changed"
-        and "(grant revoked)" in refused["message"]
-    ), refused
-    grant = (
-        refused["message"]
-        .split("record app tool policy for grant ", 1)[1]
-        .split(":", 1)[0]
-    )
-    assert (
-        psql(
-            f"SELECT revoked_at IS NOT NULL FROM aweb.identity_session_grants WHERE grant_id = '{grant}'"
-        )
-        == "t"
-    ), grant
-    assert (
-        psql(
-            f"SELECT revoked_at IS NULL FROM aweb.identity_session_grants WHERE grant_id = '{earlier_grant}'"
-        )
-        == "t"
-    )
+    assert refused["code"] == "identity_changed", refused
+    assert f"record app tool policy for grant {grant}: " in refused["message"], refused
+    assert "(grant revoked)" in refused["message"], refused
+    # Only that grant was revoked: every earlier grant, the live one included,
+    # is as it was.
+    after = grants_state()
+    assert after == {**before, grant: "true"}, (before, after)
     assert not failed_seat.exists(), "a refused mint left a grant seat"
     assert not (Path(resident["home"]) / "grants" / grant).exists(), (
         "a refused mint left its snapshot"
