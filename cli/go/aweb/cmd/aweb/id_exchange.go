@@ -11,8 +11,10 @@ package main
 //     which refuses the frozen registry and a domain whose _awid record names
 //     another, before any registry request;
 //   - every local read-modify-write holds the standing-home lock, and no
-//     registry request is made under it: evidence is read first and the
-//     local facts rechecked under the lock (docs/design/aweb-cli.md §3.1);
+//     registry request is made under it: the identity is selected under the
+//     lock, evidence is read without it, and each writer rechecks under the
+//     lock it writes under that the home still holds the selected identity,
+//     key, chain and pin before writing (docs/design/aweb-cli.md §3.1);
 //   - import's --registry sets a fresh home's pin (docs/design/aweb-cli.md:608).
 // The subject is a local did:key seat. Not carried: namespace-root signing
 // (--as-root, --root-parent), hosted invitations, re-sign (--resign),
@@ -31,6 +33,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -53,6 +56,35 @@ type standingIdentity struct {
 	id       string
 	chain    map[string]any
 	resolver awid.TXTResolver
+}
+
+// selectStandingIdentity reads the home's identity, key and chain together
+// under the standing-home lock, so the selection is one writer's state.
+func selectStandingIdentity(home standinghome.Home, resolver awid.TXTResolver) (*standingIdentity, error) {
+	var self *standingIdentity
+	err := withHomeLock(home, func() error {
+		var err error
+		self, err = loadStandingIdentity(home, resolver)
+		return err
+	})
+	return self, err
+}
+
+// unchanged refuses unless the home still holds the identity s was selected
+// from: the same record, with its registry pin, and the same installed chain.
+// The same record means the same signing key, since loading refuses a key
+// the record does not name. Each writer calls it under the lock it writes
+// under, so nothing is written for, or signed by, a former identity of the
+// home.
+func (s *standingIdentity) unchanged() error {
+	current, err := loadStandingIdentity(s.home, s.resolver)
+	if err != nil {
+		return fmt.Errorf("%s changed after %s was selected: %w", s.home.Root, s.id, err)
+	}
+	if !reflect.DeepEqual(current.record, s.record) || !reflect.DeepEqual(current.chain, s.chain) {
+		return fmt.Errorf("%s changed after %s was selected; nothing was written", s.home.Root, s.id)
+	}
+	return nil
 }
 
 func loadStandingIdentity(home standinghome.Home, resolver awid.TXTResolver) (*standingIdentity, error) {
@@ -105,7 +137,7 @@ type childIssuer struct {
 }
 
 func selectChildIssuer(home standinghome.Home, resolver awid.TXTResolver) (*childIssuer, error) {
-	self, err := loadStandingIdentity(home, resolver)
+	self, err := selectStandingIdentity(home, resolver)
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +221,12 @@ func executeIDChildInvite(ctx context.Context, home standinghome.Home, req idChi
 		Recipient:    strings.TrimSpace(req.Recipient),
 		ExpiresAt:    now().Add(req.Expires).UTC().Format("2006-01-02T15:04:05Z"),
 	}
-	if err := withHomeLock(home, func() error { return issuer.invitations.PutInvitation(inv) }); err != nil {
+	if err := withHomeLock(home, func() error {
+		if err := issuer.unchanged(); err != nil {
+			return err
+		}
+		return issuer.invitations.PutInvitation(inv)
+	}); err != nil {
 		return idChildInviteOutput{}, err
 	}
 	return idChildInviteOutput{InvitationID: inv.InvitationID, Parent: inv.Parent, Domain: inv.Domain, Kind: inv.Kind, ExpiresAt: inv.ExpiresAt}, nil
@@ -258,6 +295,9 @@ func executeIDChildReceive(ctx context.Context, home standinghome.Home, raw []by
 	}
 	var inv *awid.IDInvitation
 	if err := withHomeLock(home, func() error {
+		if err := issuer.unchanged(); err != nil {
+			return err
+		}
 		var err error
 		inv, err = awid.ReceiveIDChildRequest(issuer.invitations, issuer.parent, raw)
 		return err
@@ -309,6 +349,9 @@ func executeIDChildRefuse(home standinghome.Home, requestID string) error {
 		return err
 	}
 	return withHomeLock(home, func() error {
+		if err := issuer.unchanged(); err != nil {
+			return err
+		}
 		if _, err := findReceivedRequest(issuer, requestID); err != nil {
 			return err
 		}
@@ -336,6 +379,9 @@ func executeIDChildApprove(ctx context.Context, home standinghome.Home, requestI
 	}
 	var response []byte
 	err = withHomeLock(home, func() error {
+		if err := issuer.unchanged(); err != nil {
+			return err
+		}
 		var err error
 		response, err = awid.ApproveIDChildRequest(issuer.invitations, issuer.issuance, requestID, awid.IDHumanApproval{}, issuer.parentChain, evidence, awid.KeySigner(issuer.key), time.Now())
 		return err
@@ -354,7 +400,7 @@ func (r *requester) requests() awconfig.IDRequestFileStore {
 }
 
 func selectRequester(home standinghome.Home, domain string, resolver awid.TXTResolver) (*requester, error) {
-	self, err := loadStandingIdentity(home, resolver)
+	self, err := selectStandingIdentity(home, resolver)
 	if err != nil {
 		return nil, err
 	}
@@ -414,6 +460,9 @@ func executeIDParentRequest(home standinghome.Home, in idParentRequestInput) (id
 		return idParentRequestOutput{}, nil, err
 	}
 	if err := withHomeLock(home, func() error {
+		if err := r.unchanged(); err != nil {
+			return err
+		}
 		return r.requests().Put(&awconfig.IDOutgoingRequest{RequestID: requestID, InvitationID: in.InvitationID, Request: string(raw), State: awconfig.IDRequestOutstanding})
 	}); err != nil {
 		return idParentRequestOutput{}, nil, err
@@ -509,6 +558,9 @@ func executeIDParentImport(ctx context.Context, home standinghome.Home, raw []by
 			return idParentImportOutput{}, usage("%s is a registered subject; this client imports only a local did:key seat's chain", r.id)
 		}
 		if err := withHomeLock(home, func() error {
+			if err := r.unchanged(); err != nil {
+				return err
+			}
 			current, err := store.Request(requestID)
 			if err != nil {
 				return err
