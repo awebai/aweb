@@ -245,13 +245,36 @@ def csr_requester():
         b10_continuation(human["id"], human_home, record)
 
 
+def b10_homes(temporary):
+    """The machine and seat homes the continuation has aweb create. A run that
+    keeps them for later steps names both, as fresh absolute paths whose parent
+    exists; it owns their removal. Otherwise they are container-local."""
+    named = [
+        os.environ.get(n, "")
+        for n in ("JOURNEY_B10_MACHINE_HOME", "JOURNEY_B10_SEAT_HOME")
+    ]
+    if not any(named):
+        return temporary / "machine", temporary / "seat"
+    assert all(named), (
+        "JOURNEY_B10_MACHINE_HOME and JOURNEY_B10_SEAT_HOME are set together"
+    )
+    homes = [Path(p) for p in named]
+    for home in homes:
+        assert home.is_absolute() and not home.exists() and home.parent.is_dir(), (
+            "a B10 home must be a fresh absolute path whose parent exists: " + str(home)
+        )
+    assert homes[0] != homes[1], "the machine and seat homes differ"
+    return homes[0], homes[1]
+
+
 def b10_continuation(person, human_home, record):
     """B10 in this requester's own HOME, UID and Secret Service session: the
     person the CSR producer registered signs a registered machine through the
     native aweb client, and the machine signs a local seat
     (docs/design/aweb-cli.md:600-642). Machine and seat homes are created by
-    aweb in container-local directories; only public IDs, results and the
-    binary's digest are written to /work."""
+    aweb, in container-local directories or at the fresh paths a run names
+    (b10_homes); only public IDs, results and the binary's digest are written
+    to /work."""
     import hashlib
     import tempfile
 
@@ -266,7 +289,7 @@ def b10_continuation(person, human_home, record):
     print("PASS: the produced person verifies as human at the registry", flush=True)
 
     homes = Path(tempfile.mkdtemp(prefix="b10-homes-"))
-    machine_home, seat_home = homes / "machine", homes / "seat"
+    machine_home, seat_home = b10_homes(homes)
     out = Path(tempfile.mkdtemp(prefix="b10-exchange-"))
     person_flags = ["--human", person, "--human-domain", PERSON_DOMAIN]
 
