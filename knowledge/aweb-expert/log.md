@@ -1,5 +1,11 @@
 # Knowledge log
 
+## 2026-12-02
+* **Harvest**: OKF proposal from aweb-expert/aweb-expert-wake-fixes (tasks aweb-adyx.24, aweb-adyx.25, aweb-adyx.11.5 and aweb-adzj.9).
+* **Creation**: decisions [a skill that ships to customers stays generic](/aweb-expert/decisions/shipped-skills-stay-generic.md) and [aweb copies what it needs from the frozen aw](/aweb-expert/decisions/aweb-copies-from-the-frozen-aw.md).
+* **Creation**: lessons [soul and capability changes take effect only from the default branch](/aweb-expert/lessons/soul-changes-take-effect-from-the-default-branch.md), [fetch sockets left by one test corrupt the next test's mocked clock](/aweb-expert/lessons/fetch-sockets-outlive-their-tests-mocked-clock.md), [aw task close on a parent also closes its children](/aweb-expert/lessons/aw-task-close-cascades-to-children.md), [a scripted wake broker in a test needs a 0600 socket](/aweb-expert/lessons/a-scripted-wake-broker-needs-a-private-socket.md), [the vector-provenance check sees only tracked files](/aweb-expert/lessons/the-vector-provenance-check-sees-only-tracked-files.md) and [check a reported base or absence just before reporting it](/aweb-expert/lessons/check-a-reported-base-or-absence-just-before-reporting.md).
+* **Update**: [never kill by pattern on a shared host](/aweb-expert/lessons/never-pattern-kill-on-a-shared-host.md) gains that a zsh string of PIDs reaches kill as one word, and that load started on a shared host is bounded by its own timeout.
+
 ## 2026-11-04
 * **Harvest**: OKF proposal from aweb-expert/aweb-expert-fresh-eyes (tasks aweb-acst and aweb-actf).
 * **Update**: [identity and routing review needs the real client](/aweb-expert/lessons/identity-and-routing-review-needs-the-real-client.md) gains that the real client includes the last released binary and that a skipped released-client case is not evidence.
