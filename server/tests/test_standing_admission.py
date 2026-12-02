@@ -333,14 +333,16 @@ async def test_standing_is_exactly_one_team_statement(feeds, registry, shape):
 
 
 class Sources:
-    """Process-local clock inputs: wall and monotonic time, and the time owner's
-    latest evidence (its error bound, when it was acquired, and its drift)."""
+    """Process-local clock inputs: the system wall clock, a suspend-inclusive
+    elapsed clock, and the time owner's latest evidence (its UTC and bound at
+    acquisition, when it was acquired, and its drift)."""
 
     def __init__(self) -> None:
         self.wall = 1_800_000_000.0
         self.mono = 100.0
         self.error_bound: float | None = 0.05
         self.acquired_at = 100.0
+        self.acquired_utc: float | None = None
         self.drift = 0.0001
 
     def advance(self, seconds: float) -> None:
@@ -350,13 +352,18 @@ class Sources:
     def reacquire(self, error_bound: float = 0.05) -> None:
         self.error_bound = error_bound
         self.acquired_at = self.mono
+        self.acquired_utc = self.wall
 
     def evidence(self):
         from awid.standing_clock import ClockEvidence
 
         if self.error_bound is None:
             return None
+        if self.acquired_utc is None:
+            # The first evidence is acquired at the current wall time.
+            self.acquired_utc = self.wall
         return ClockEvidence(
+            utc_at_acquisition=self.acquired_utc,
             error_bound=self.error_bound,
             acquired_at=self.acquired_at,
             drift_bound=self.drift,
@@ -368,8 +375,7 @@ def _clock(sources: "Sources", ceiling: float = 0.5):
     from awid.standing_clock import QualifiedClock
 
     return QualifiedClock(
-        wall=lambda: sources.wall,
-        monotonic=lambda: sources.mono,
+        elapsed=lambda: sources.mono,
         evidence=sources.evidence,
         ceiling=ceiling,
     )
@@ -382,7 +388,7 @@ def test_without_a_time_owner_the_clock_is_unqualified():
     assert QualifiedClock()() is None
 
 
-def test_a_bounded_reading_is_an_interval_around_the_wall_time():
+def test_a_bounded_reading_is_an_interval_around_the_acquired_time():
     sources = Sources()
     clock = _clock(sources)
     now = clock()
@@ -391,6 +397,18 @@ def test_a_bounded_reading_is_an_interval_around_the_wall_time():
     middle = now.earliest + (now.latest - now.earliest) / 2
     assert middle.timestamp() == pytest.approx(sources.wall)
     assert now.provenance == "test time owner"
+
+
+def test_the_interval_is_carried_forward_on_the_elapsed_clock():
+    sources = Sources()
+    clock = _clock(sources)
+    first = clock()
+    sources.advance(10.0)
+    later = clock()
+    shift = (later.earliest + (later.latest - later.earliest) / 2) - (
+        first.earliest + (first.latest - first.earliest) / 2
+    )
+    assert shift.total_seconds() == pytest.approx(10.0)
 
 
 def test_uncertainty_grows_from_the_evidence_and_a_poll_cannot_restart_it():
@@ -413,29 +431,44 @@ def test_unknown_or_excessive_error_is_unqualified():
     assert _clock(sources)() is None
 
 
-@pytest.mark.parametrize("step", [5.0, -5.0])
-def test_a_clock_step_stays_unqualified_through_steady_reads(step):
+@pytest.mark.parametrize("step", [5.0, -5.0, 0.25, -0.25])
+def test_a_wall_clock_step_does_not_move_the_interval(step):
+    sources = Sources()
+    clock = _clock(sources)
+    before = clock()
+    sources.wall += step
+    after = clock()
+    assert (after.earliest, after.latest) == (before.earliest, before.latest)
+
+
+def test_a_reset_elapsed_clock_is_unqualified_until_new_evidence():
     sources = Sources()
     clock = _clock(sources)
     assert clock() is not None
-    sources.wall += step
-    sources.mono += 1.0
+    # The elapsed clock runs backwards (a restart): the evidence is invalid.
+    sources.mono -= 50.0
     assert clock() is None
-    for _ in range(5):
-        sources.advance(1.0)
-        assert clock() is None
+    sources.advance(1.0)
+    assert clock() is None
+    # Evidence acquired after the latest fault restores it.
+    sources.advance(1.0)
+    sources.reacquire()
+    sources.advance(0.5)
+    assert clock() is not None
 
 
 def test_only_evidence_acquired_after_the_fault_restores_the_clock():
     sources = Sources()
     clock = _clock(sources)
     assert clock() is not None
-    sources.wall -= 5.0
+    sources.error_bound = 0.6
     assert clock() is None
+    sources.error_bound = 0.05
     # The evidence the fault was detected with cannot clear it.
     assert clock() is None
     sources.advance(1.0)
     sources.reacquire()
+    sources.advance(0.1)
     restored = clock()
     assert restored is not None
     middle = restored.earliest + (restored.latest - restored.earliest) / 2
@@ -453,10 +486,11 @@ def test_lost_evidence_stays_unqualified_until_new_evidence():
     # The same, older evidence returns: still before the fault.
     assert clock() is None
     sources.reacquire()
+    sources.advance(0.1)
     assert clock() is not None
 
 
-def test_through_a_step_and_recovery_stale_feeds_and_expired_statements_refuse(
+def test_through_loss_and_recovery_stale_feeds_and_expired_statements_refuse(
     registry,
 ):
     from awid.did import did_key_from_signing_key
@@ -488,18 +522,17 @@ def test_through_a_step_and_recovery_stale_feeds_and_expired_statements_refuse(
             view.admit(statement, now=clock(), generation=view.generation)
         assert raised.value.reason is reason
 
-    sources.wall -= 20.0
+    sources.error_bound = None
     refused(StandingRefusalReason.CLOCK_UNQUALIFIED)
-    sources.advance(40.0)
+    sources.error_bound = 0.05
+    sources.advance(39.0)
     refused(StandingRefusalReason.CLOCK_UNQUALIFIED)
-    sources.wall = (OBSERVED + timedelta(seconds=40)).timestamp()
     sources.reacquire()
+    sources.advance(0.1)
     refused(StandingRefusalReason.STALE)
-    sources.wall = (OBSERVED + timedelta(minutes=31)).timestamp()
-    # The jump is a step: it faults, and only evidence acquired later clears it.
-    refused(StandingRefusalReason.CLOCK_UNQUALIFIED)
-    sources.advance(1.0)
+    sources.advance(31 * 60.0)
     sources.reacquire()
+    sources.advance(0.1)
     refused(StandingRefusalReason.EXPIRED)
 
 
@@ -596,8 +629,7 @@ def test_nonfinite_time_owner_evidence_is_unqualified(field):
     sources = Sources()
     invalid = replace(sources.evidence(), **{field: float("nan")})
     clock = QualifiedClock(
-        wall=lambda: sources.wall,
-        monotonic=lambda: sources.mono,
+        elapsed=lambda: sources.mono,
         evidence=lambda: invalid,
         ceiling=0.5,
     )
