@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -338,4 +340,98 @@ func (r *rebindAfterResponseResolver) LookupTXT(ctx context.Context, name string
 		r.change()
 	}
 	return rows, err
+}
+
+// Read-back settles only on the issued leaf: with two certificates the
+// person issued for the same machine, the first registered, reading back
+// the second is refused.
+func TestReadBackRefusesARegisteredHeadThatIsNotTheIssuedLeaf(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newPersonWorld(t, ctx)
+	machine, machineID := w.registeredMachine(t, ctx)
+	person := w.personAtTerminal(true, nil)
+	responses := make([][]byte, 2)
+	for i := range responses {
+		invitation, err := executeIDChildInvite(ctx, person, idChildInviteRequest{Kind: "agent", Recipient: "my laptop", SubjectID: machineID, Expires: time.Hour, Resolver: w.Resolver})
+		if err != nil {
+			t.Fatal(err)
+		}
+		requested, request, err := executeIDParentRequest(machine, idParentRequestInput{InvitationID: invitation.InvitationID, Parent: w.Person.StableID, Domain: w.Domain})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := executeIDChildReceive(ctx, person, request, w.Resolver); err != nil {
+			t.Fatal(err)
+		}
+		// issued_at has one-second resolution: the second certificate is
+		// issued in a later second, so it is a different certificate.
+		time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
+		if responses[i], err = executeIDChildApprove(ctx, person, requested.RequestID, w.Resolver); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if leafID(t, responses[0]) == leafID(t, responses[1]) {
+		t.Fatal("the two certificates are the same certificate")
+	}
+	if _, err := executeIDParentImport(ctx, machine, responses[0], idParentImportInput{Domain: w.Domain, Resolver: w.Resolver}); err != nil {
+		t.Fatalf("import of the first certificate: %v", err)
+	}
+
+	second, err := awid.DecodeIDCertificateResponse(responses[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := selectRequester(resolvedHome(t, machine.Root), w.Domain, w.Resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outgoing, err := r.requests().Request(second.RequestID())
+	if err != nil || outgoing == nil {
+		t.Fatalf("the second request: %v", err)
+	}
+	request, err := awid.DecodeIDCertificateRequest([]byte(outgoing.Request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The shared verifier refuses a leaf that is not the registered head
+	// (superseded_certificate); the head comparison states the same rule
+	// directly. Either refusal settles nothing.
+	err = readBackRegisteredLeaf(ctx, r, request, second.Chain().Bundle(), w.Stack.RegistryURL)
+	if err == nil || !(strings.Contains(err.Error(), "superseded_certificate") || strings.Contains(err.Error(), "not the issued")) {
+		t.Fatalf("read-back of a leaf the registry does not hold as current: %v", err)
+	}
+}
+
+// leafID is the certificate ID of a response's issued leaf.
+func leafID(t *testing.T, response []byte) string {
+	t.Helper()
+	decoded, err := awid.DecodeIDCertificateResponse(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificates := decoded.Chain().Bundle()["certificates"].([]any)
+	id, err := awid.IDCertificateID(certificates[len(certificates)-1].(map[string]any)["certificate"].(map[string]any))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// A person who is not on this machine is refused, and selecting them
+// creates nothing under the person records.
+func TestPersonIssuerRefusesAPersonNotOnThisMachineWithoutWriting(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
+	missing := awid.ComputeStableID(newKey(t).Public().(ed25519.PublicKey))
+	sel := issuerSelection{Person: &personSelection{ID: missing, Domain: "example.test", Keychain: &memoryKeychain{}}}
+	if _, err := executeIDChildInvite(context.Background(), sel, idChildInviteRequest{Kind: "agent", Recipient: "r", SubjectID: missing, Expires: time.Hour}); err == nil || !strings.Contains(err.Error(), "no human") {
+		t.Fatalf("a person not on this machine: %v", err)
+	}
+	humans, err := awconfig.HumansDir("example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(humans); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("selecting a missing person created %s (%v)", humans, err)
+	}
 }

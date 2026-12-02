@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"reflect"
 	"strings"
@@ -117,8 +119,37 @@ func selectPersonIssuer(p *personSelection, resolver awid.TXTResolver) (*childIs
 		return nil, usage("--human and --human-domain are both required")
 	}
 	domain := awconfig.NormalizeDomain(p.Domain)
-	selected, err := loadHumanParent(domain, strings.TrimSpace(p.ID))
+	id := strings.TrimSpace(p.ID)
+	dir, err := awconfig.HumanRecordDir(domain, id)
 	if err != nil {
+		return nil, err
+	}
+	// Taking the lock creates its directory, so a person with no record on
+	// this machine is refused before it.
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		return nil, usage("no human %s in %s on this machine", id, domain)
+	} else if err != nil {
+		return nil, err
+	}
+	invitations := awconfig.IDInvitationFileStore{Dir: awconfig.IdentityInvitationsDir(dir)}
+	lock := func(write func() error) error {
+		lock, err := awconfig.LockExclusive(invitations.Dir + ".lock")
+		if err != nil {
+			return fmt.Errorf("lock the issuer's records: %w", err)
+		}
+		defer lock.Close()
+		return write()
+	}
+	// The record and chain are selected together under the issuer lock, then
+	// the lock is released for evidence. The lock orders this issuer's own
+	// phases; it does not serialize other writers of the person's record,
+	// which unchanged() catches at each write.
+	var selected *humanParent
+	if err := lock(func() error {
+		var err error
+		selected, err = loadHumanParent(domain, id)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(selected.record.RegistryURL) == "" {
@@ -131,7 +162,6 @@ func selectPersonIssuer(p *personSelection, resolver awid.TXTResolver) (*childIs
 	session := newHumanSigningSession(selected.record, p.Keychain, p.Prompt, show)
 	session.operation = "issue a child as human " + selected.record.StableID
 	session.watchSignals()
-	invitations := awconfig.IDInvitationFileStore{Dir: awconfig.IdentityInvitationsDir(selected.dir)}
 	issuer := &childIssuer{
 		id:          selected.record.StableID,
 		parent:      map[string]any{"kind": "identity", "id": selected.record.StableID},
@@ -141,14 +171,7 @@ func selectPersonIssuer(p *personSelection, resolver awid.TXTResolver) (*childIs
 		resolver:    resolver,
 		invitations: invitations,
 		issuance:    awconfig.IDIssuanceFileStore{Dir: awconfig.IdentityIssuanceDir(selected.dir)},
-		lock: func(write func() error) error {
-			lock, err := awconfig.LockExclusive(invitations.Dir + ".lock")
-			if err != nil {
-				return fmt.Errorf("lock the issuer's records: %w", err)
-			}
-			defer lock.Close()
-			return write()
-		},
+		lock:        lock,
 		unchanged: func() error {
 			current, err := loadHumanParent(domain, selected.record.StableID)
 			if err != nil {
