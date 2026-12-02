@@ -65,7 +65,7 @@ func TestImportRefusesAHomeReboundDuringItsEvidence(t *testing.T) {
 	machine := newRegisteredMachine(t, ctx)
 	resolver := machine.Stack.TXTResolver()
 	seat, _, requested := requestedSeat(t, ctx, machine)
-	response, err := executeIDChildApprove(ctx, resolvedHome(t, machine.Home), requested.RequestID, resolver)
+	response, err := executeIDChildApprove(ctx, issuerSelection{Home: resolvedHome(t, machine.Home)}, requested.RequestID, resolver)
 	if err != nil {
 		t.Fatalf("approve: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestApproveRefusesAnIssuerReboundDuringItsEvidence(t *testing.T) {
 	replacement, _ := localSeat(t, ctx)
 	rebinding := &rebindingResolver{base: resolver, change: rebindTo(t, machineHome, replacement)}
 
-	response, err := executeIDChildApprove(ctx, machineHome, requested.RequestID, rebinding)
+	response, err := executeIDChildApprove(ctx, issuerSelection{Home: machineHome}, requested.RequestID, rebinding)
 	if !rebinding.done {
 		t.Fatal("approve made no registry lookup, so the home was never rebound")
 	}

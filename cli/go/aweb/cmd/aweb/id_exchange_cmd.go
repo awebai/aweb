@@ -5,16 +5,31 @@ import (
 	"strings"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/spf13/cobra"
 )
 
 // newIDChildCommand is aw's `id child` group (cmd/aw/id_child.go:40-104 at
-// 8a93651be7) for an agent issuer on the standing home.
+// 8a93651be7) for an agent issuer on the standing home, and, with --human, a
+// self-held person issuer.
 func newIDChildCommand() *cobra.Command {
-	child := &cobra.Command{Use: "child", Short: "Issue certificates to children of this identity"}
+	child := &cobra.Command{
+		Use:   "child",
+		Short: "Issue certificates to children of this identity",
+		Long: "Issue certificates to children of this standing home's identity, or, with\n" +
+			"--human DID --human-domain D, as that self-held person on this machine:\n" +
+			"a person invites their registered machine with --subject-id and approves\n" +
+			"it at a terminal, confirming its fingerprint." + humanSigningHelp,
+	}
+	var human, humanDomain string
+	child.PersistentFlags().StringVar(&human, "human", "", "Issue as this self-held person (did:aw) on this machine")
+	child.PersistentFlags().StringVar(&humanDomain, "human-domain", "", "The person's domain, with --human")
+	issuer := func(cmd *cobra.Command) (issuerSelection, error) {
+		return childIssuerSelection(cmd, human, humanDomain)
+	}
 
-	var kind, recipient string
+	var kind, recipient, subjectID string
 	var expires time.Duration
 	invite := &cobra.Command{
 		Use:   "invite",
@@ -25,11 +40,11 @@ func newIDChildCommand() *cobra.Command {
 			"An invitation expires after --expires (7 days by default).",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			home, err := selectedHome(cmd)
+			sel, err := issuer(cmd)
 			if err != nil {
 				return err
 			}
-			out, err := executeIDChildInvite(cmd.Context(), home, idChildInviteRequest{Kind: kind, Recipient: recipient, Expires: expires, Resolver: &awid.NetTXTResolver{}})
+			out, err := executeIDChildInvite(cmd.Context(), sel, idChildInviteRequest{Kind: kind, Recipient: recipient, SubjectID: subjectID, Expires: expires, Resolver: &awid.NetTXTResolver{}})
 			if err != nil {
 				return err
 			}
@@ -39,13 +54,14 @@ func newIDChildCommand() *cobra.Command {
 	invite.Flags().StringVar(&kind, "kind", "", "Kind of the child: agent")
 	invite.Flags().StringVar(&recipient, "recipient", "", "Your private note of who the invitation is for")
 	invite.Flags().DurationVar(&expires, "expires", 7*24*time.Hour, "How long the invitation stays open")
+	invite.Flags().StringVar(&subjectID, "subject-id", "", "With --human: the registered did:aw of the machine this person signs for")
 
 	receive := &cobra.Command{
 		Use:   "receive <request-file|->",
 		Short: "Receive a child's request against one of your invitations",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			home, err := selectedHome(cmd)
+			sel, err := issuer(cmd)
 			if err != nil {
 				return err
 			}
@@ -53,7 +69,7 @@ func newIDChildCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			out, err := executeIDChildReceive(cmd.Context(), home, raw, &awid.NetTXTResolver{})
+			out, err := executeIDChildReceive(cmd.Context(), sel, raw, &awid.NetTXTResolver{})
 			if err != nil {
 				return err
 			}
@@ -66,11 +82,11 @@ func newIDChildCommand() *cobra.Command {
 		Short: "List the requests bound to your invitations",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			home, err := selectedHome(cmd)
+			sel, err := issuer(cmd)
 			if err != nil {
 				return err
 			}
-			listed, err := listIDChildRequests(home)
+			listed, err := listIDChildRequests(sel)
 			if err != nil {
 				return err
 			}
@@ -83,11 +99,11 @@ func newIDChildCommand() *cobra.Command {
 		Short: "Show one received request and the fingerprint of its key",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			home, err := selectedHome(cmd)
+			sel, err := issuer(cmd)
 			if err != nil {
 				return err
 			}
-			out, err := showIDChildRequest(home, args[0])
+			out, err := showIDChildRequest(sel, args[0])
 			if err != nil {
 				return err
 			}
@@ -103,11 +119,11 @@ func newIDChildCommand() *cobra.Command {
 			"(--out, or stdout), under this identity's own current verified chain.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			home, err := selectedHome(cmd)
+			sel, err := issuer(cmd)
 			if err != nil {
 				return err
 			}
-			response, err := executeIDChildApprove(cmd.Context(), home, args[0], &awid.NetTXTResolver{})
+			response, err := executeIDChildApprove(cmd.Context(), sel, args[0], &awid.NetTXTResolver{})
 			if err != nil {
 				return err
 			}
@@ -121,11 +137,11 @@ func newIDChildCommand() *cobra.Command {
 		Short: "Refuse one received request without signing",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			home, err := selectedHome(cmd)
+			sel, err := issuer(cmd)
 			if err != nil {
 				return err
 			}
-			if err := executeIDChildRefuse(home, args[0]); err != nil {
+			if err := executeIDChildRefuse(sel, args[0]); err != nil {
 				return err
 			}
 			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "Refused %s; nothing was signed.\n", args[0])
@@ -257,4 +273,26 @@ func formatIDChildPending(v any) string {
 func formatIDParentRequest(v any) string {
 	out := v.(idParentRequestOutput)
 	return fmt.Sprintf("Request %s for %s (%s).\nTell your parent this fingerprint through a different trusted channel: %s\n", out.RequestID, out.ID, out.Kind, out.Fingerprint)
+}
+
+const humanSigningHelp = "\n\nWhen acting as a person, the first signature asks once for the selected person's\nkeychain passphrase at a real terminal. Each signature is described; the key\nstays in memory for this command, including confirmation waits, and is wiped\non success, error or interruption. Another command asks again."
+
+// childIssuerSelection is the issuer the flags select: the self-held person
+// --human names, at this terminal, or else the selected standing home.
+func childIssuerSelection(cmd *cobra.Command, human, humanDomain string) (issuerSelection, error) {
+	if strings.TrimSpace(human) == "" && strings.TrimSpace(humanDomain) == "" {
+		home, err := selectedHome(cmd)
+		if err != nil {
+			return issuerSelection{}, err
+		}
+		return issuerSelection{Home: home}, nil
+	}
+	if flag := cmd.Flag("identity-home"); flag != nil && flag.Changed {
+		return issuerSelection{}, usage("--human conflicts with --identity-home; select one issuer")
+	}
+	return issuerSelection{Person: &personSelection{
+		ID: human, Domain: humanDomain, Keychain: awconfig.HumanKeychain{},
+		Prompt: awid.TerminalPassphrasePrompt(), Terminal: humanAtTerminal,
+		Confirm: awid.TerminalConfirmPrompt(), Show: cmd.ErrOrStderr(),
+	}}, nil
 }

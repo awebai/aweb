@@ -1,26 +1,28 @@
 package main
 
 // aw's ID-child exchange (cli/go/cmd/aw/id_child.go and id_parent.go at
-// 8a93651be7), copied for the standing home: an agent issuer fixes an
-// invitation, receives a request and approves it; a subject requests and
-// imports. It differs from aw only where the standing home does:
-//   - the issuer and the subject are the selected standing home: aw's
+// 8a93651be7), copied for the standing home: an issuer fixes an invitation,
+// receives a request and approves it; a subject requests and imports. It
+// carries B10's two lanes (docs/design/aweb-cli.md:600-642): a self-held
+// person (--human) signs their registered machine, and a machine signs its
+// local seat. It differs from aw only where the standing home does:
+//   - an agent issuer and every subject are the selected standing home: aw's
 //     identity.yaml, signing.key and installed chain, the chain read through
-//     the standing record reader;
-//   - status comes only from the home's registry pin, through registrysel,
+//     the standing record reader; a person issuer is aw's HumanRecord and
+//     keychain signer (id_exchange_issuer.go);
+//   - status comes only from the selected registry pin, through registrysel,
 //     which refuses the frozen registry and a domain whose _awid record names
 //     another, before any registry request;
-//   - every local read-modify-write holds the standing-home lock, and no
-//     registry request is made under it: the identity is selected under the
-//     lock, evidence is read without it, and each writer rechecks under the
-//     lock it writes under that the home still holds the selected identity,
-//     key, chain and pin before writing (docs/design/aweb-cli.md §3.1);
-//   - import's --registry sets a fresh home's pin (docs/design/aweb-cli.md:608).
-// The subject is a local did:key seat. Not carried: namespace-root signing
-// (--as-root, --root-parent), hosted invitations, re-sign (--resign),
-// adoption of an installed chain, and a registered subject's import with its
-// registration and read-back (aweb-cli.md:624), which belong to the person
-// lane (--human, --subject-id) and come in its own head.
+//   - every local read-modify-write holds its lock, and no registry request
+//     is made under it: the identity is selected under the lock, evidence is
+//     read without it, and each writer rechecks under the lock it writes
+//     under that the selected identity, key, chain and pin are unchanged
+//     before writing (docs/design/aweb-cli.md §3.1);
+//   - import's --registry sets a fresh home's pin (docs/design/aweb-cli.md:608);
+//   - a registered machine's import registers its leaf and reads it back
+//     before it installs (id_exchange_registered.go).
+// Not carried: namespace-root signing (--as-root, --root-parent), hosted
+// invitations, re-sign (--resign) and adoption of an installed chain.
 
 import (
 	"context"
@@ -40,8 +42,6 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
-	"github.com/awebai/aw/aweb/internal/idexchange"
-	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
 )
@@ -110,69 +110,11 @@ func loadStandingIdentity(home standinghome.Home, resolver awid.TXTResolver) (*s
 	return &standingIdentity{home: home, record: record, key: key, id: id, chain: chain, resolver: resolver}, nil
 }
 
-// status reads ID status for domain from the home's pin, after checking the
-// pin against the domain's _awid record. It makes registry requests, so it is
-// never called under the standing-home lock.
-func (s *standingIdentity) status(ctx context.Context, domain, pin string) (*awid.IDStatusClient, error) {
-	client, err := registrysel.Client(s.resolver, pin)
-	if err != nil {
-		return nil, err
-	}
-	authority, err := registrysel.CheckPin(ctx, s.resolver, domain, pin)
-	if err != nil {
-		return nil, err
-	}
-	return idexchange.StatusFor(client, domain, authority), nil
-}
-
-// childIssuer is aw's agent issuer (cmd/aw/id_child.go:232-288) on the
-// standing home: it issues only under its own installed chain.
-type childIssuer struct {
-	*standingIdentity
-	parent      map[string]any
-	parentChain []any
-	domain      string
-	invitations awconfig.IDInvitationFileStore
-	issuance    awconfig.IDIssuanceFileStore
-}
-
-func selectChildIssuer(home standinghome.Home, resolver awid.TXTResolver) (*childIssuer, error) {
-	self, err := selectStandingIdentity(home, resolver)
-	if err != nil {
-		return nil, err
-	}
-	if self.chain == nil {
-		return nil, usage("%s has no installed chain, so it issues no children", self.id)
-	}
-	checked, err := awid.IDChainFromBundle(self.chain)
-	if err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(self.record.RegistryURL) == "" {
-		return nil, usage("%s records no registry, so its chain cannot be checked before it issues", self.id)
-	}
-	return &childIssuer{
-		standingIdentity: self,
-		parent:           map[string]any{"kind": "identity", "id": self.id},
-		parentChain:      checked.SignedCertificates(),
-		domain:           checked.Leaf().Domain(),
-		invitations:      awconfig.IDInvitationFileStore{Dir: awconfig.IdentityInvitationsDir(home.Root)},
-		issuance:         awconfig.IDIssuanceFileStore{Dir: awconfig.IdentityIssuanceDir(home.Root)},
-	}, nil
-}
-
-// evidence is the issuer's own current chain evidence, from its pin.
-func (i *childIssuer) evidence(ctx context.Context) (*awid.IDChainEvidence, error) {
-	status, err := i.status(ctx, i.domain, i.record.RegistryURL)
-	if err != nil {
-		return nil, err
-	}
-	return status.IDChainEvidence(ctx, i.chain, awid.IDChainSubject{ID: i.id, DIDKey: i.record.DID}, i.domain), nil
-}
-
 type idChildInviteRequest struct {
 	Kind      string
 	Recipient string
+	// SubjectID is the person's registered machine: --subject-id.
+	SubjectID string
 	Expires   time.Duration
 	Resolver  awid.TXTResolver
 	Now       func() time.Time
@@ -187,7 +129,11 @@ type idChildInviteOutput struct {
 }
 
 // executeIDChildInvite is aw's executeIDChildInvite (cmd/aw/id_child.go:310-345).
-func executeIDChildInvite(ctx context.Context, home standinghome.Home, req idChildInviteRequest) (idChildInviteOutput, error) {
+// A person's invitation is for their registered machine, named by
+// --subject-id: it retains the machine's DID and its key as the registry maps
+// them now, and binds only a request for exactly those (aweb-cli.md:619).
+// An agent's invitation is for a local seat and names no subject.
+func executeIDChildInvite(ctx context.Context, sel issuerSelection, req idChildInviteRequest) (idChildInviteOutput, error) {
 	if req.Kind != "human" && req.Kind != "agent" {
 		return idChildInviteOutput{}, usage("--kind must be human or agent")
 	}
@@ -197,12 +143,27 @@ func executeIDChildInvite(ctx context.Context, home standinghome.Home, req idChi
 	if req.Expires <= 0 {
 		return idChildInviteOutput{}, usage("--expires must be positive")
 	}
-	issuer, err := selectChildIssuer(home, req.Resolver)
+	issuer, err := selectChildIssuer(sel, req.Resolver)
 	if err != nil {
 		return idChildInviteOutput{}, err
 	}
+	defer issuer.close()
 	if req.Kind == "human" {
-		return idChildInviteOutput{}, usage("an agent cannot invite a human")
+		return idChildInviteOutput{}, usage("this client issues only agents")
+	}
+	subjectID := strings.TrimSpace(req.SubjectID)
+	var subject *awid.IDInvitationSubject
+	switch {
+	case issuer.person != nil && subjectID == "":
+		return idChildInviteOutput{}, usage("--subject-id is required: the registered DID of the machine this person signs for")
+	case issuer.person == nil && subjectID != "":
+		return idChildInviteOutput{}, usage("--subject-id names a person's registered machine; a machine invites its local seat without it")
+	case issuer.person != nil:
+		key, err := currentSubjectKey(ctx, req.Resolver, issuer.pin, subjectID)
+		if err != nil {
+			return idChildInviteOutput{}, err
+		}
+		subject = &awid.IDInvitationSubject{ID: subjectID, Key: key}
 	}
 	id, err := newInvitationID()
 	if err != nil {
@@ -220,8 +181,9 @@ func executeIDChildInvite(ctx context.Context, home standinghome.Home, req idChi
 		Kind:         req.Kind,
 		Recipient:    strings.TrimSpace(req.Recipient),
 		ExpiresAt:    now().Add(req.Expires).UTC().Format("2006-01-02T15:04:05Z"),
+		Subject:      subject,
 	}
-	if err := withHomeLock(home, func() error {
+	if err := issuer.lock(func() error {
 		if err := issuer.unchanged(); err != nil {
 			return err
 		}
@@ -281,11 +243,12 @@ func requestOutput(inv *awid.IDInvitation) (idChildRequestOutput, error) {
 
 // executeIDChildReceive is aw's executeIDChildReceive
 // (cmd/aw/id_child.go:372-418) for issue requests.
-func executeIDChildReceive(ctx context.Context, home standinghome.Home, raw []byte, resolver awid.TXTResolver) (idChildRequestOutput, error) {
-	issuer, err := selectChildIssuer(home, resolver)
+func executeIDChildReceive(ctx context.Context, sel issuerSelection, raw []byte, resolver awid.TXTResolver) (idChildRequestOutput, error) {
+	issuer, err := selectChildIssuer(sel, resolver)
 	if err != nil {
 		return idChildRequestOutput{}, err
 	}
+	defer issuer.close()
 	req, err := awid.DecodeIDCertificateRequest(raw)
 	if err != nil {
 		return idChildRequestOutput{}, err
@@ -294,7 +257,7 @@ func executeIDChildReceive(ctx context.Context, home standinghome.Home, raw []by
 		return idChildRequestOutput{}, usage("re-sign requests are not carried by this client")
 	}
 	var inv *awid.IDInvitation
-	if err := withHomeLock(home, func() error {
+	if err := issuer.lock(func() error {
 		if err := issuer.unchanged(); err != nil {
 			return err
 		}
@@ -320,20 +283,22 @@ func findReceivedRequest(issuer *childIssuer, requestID string) (*awid.IDInvitat
 
 // listIDChildRequests is aw's listIDChildRequests (cmd/aw/id_child.go:519-541)
 // for issue requests. Private invitation notes are not listed.
-func listIDChildRequests(home standinghome.Home) ([]awid.IDChildRequest, error) {
-	issuer, err := selectChildIssuer(home, nil)
+func listIDChildRequests(sel issuerSelection) ([]awid.IDChildRequest, error) {
+	issuer, err := selectChildIssuer(sel, nil)
 	if err != nil {
 		return nil, err
 	}
+	defer issuer.close()
 	return awid.IDChildRequests(issuer.invitations)
 }
 
 // showIDChildRequest is aw's showIDChildRequest (cmd/aw/id_child.go:543-554).
-func showIDChildRequest(home standinghome.Home, requestID string) (idChildRequestOutput, error) {
-	issuer, err := selectChildIssuer(home, nil)
+func showIDChildRequest(sel issuerSelection, requestID string) (idChildRequestOutput, error) {
+	issuer, err := selectChildIssuer(sel, nil)
 	if err != nil {
 		return idChildRequestOutput{}, err
 	}
+	defer issuer.close()
 	inv, err := findReceivedRequest(issuer, requestID)
 	if err != nil {
 		return idChildRequestOutput{}, err
@@ -343,12 +308,13 @@ func showIDChildRequest(home standinghome.Home, requestID string) (idChildReques
 
 // executeIDChildRefuse is aw's executeIDChildRefuse
 // (cmd/aw/id_child.go:556-574) for issue requests.
-func executeIDChildRefuse(home standinghome.Home, requestID string) error {
-	issuer, err := selectChildIssuer(home, nil)
+func executeIDChildRefuse(sel issuerSelection, requestID string) error {
+	issuer, err := selectChildIssuer(sel, nil)
 	if err != nil {
 		return err
 	}
-	return withHomeLock(home, func() error {
+	defer issuer.close()
+	return issuer.lock(func() error {
 		if err := issuer.unchanged(); err != nil {
 			return err
 		}
@@ -360,33 +326,116 @@ func executeIDChildRefuse(home standinghome.Home, requestID string) error {
 }
 
 // executeIDChildApprove is aw's executeIDChildApprove
-// (cmd/aw/id_child.go:620-697) for an agent issuer. Evidence is read before
-// the lock; the library rereads the request under it and signs only that one.
-func executeIDChildApprove(ctx context.Context, home standinghome.Home, requestID string, resolver awid.TXTResolver) ([]byte, error) {
-	issuer, err := selectChildIssuer(home, resolver)
+// (cmd/aw/id_child.go:620-697) for the two issuers this client carries.
+// Evidence is read, and a person asked, before the lock; under it the issuer's
+// selection is checked again and the library rereads the request and signs
+// only that one.
+//
+// A person approving their registered machine (an invitation with a subject)
+// does it at an interactive terminal, confirming the fingerprint they were
+// told by the machine's terminal (aweb-cli.md:623, B10 §3 step 4). The
+// machine's current key is read before the lock and, under it, must still be
+// the invitation's subject and the request's key; otherwise nothing is signed
+// (aweb-cli.md:770-774).
+func executeIDChildApprove(ctx context.Context, sel issuerSelection, requestID string, resolver awid.TXTResolver) ([]byte, error) {
+	issuer, err := selectChildIssuer(sel, resolver)
 	if err != nil {
 		return nil, err
 	}
+	defer issuer.close()
 	inv, err := findReceivedRequest(issuer, requestID)
 	if err != nil {
 		return nil, err
 	}
+	pending := inv.Request.State == awid.IDRequestPending
+	child, err := awid.DecodeIDCertificateRequest([]byte(inv.Request.Request))
+	if err != nil {
+		return nil, err
+	}
+	childID := child.ID()
+	if issuer.person != nil && pending && inv.Subject == nil {
+		return nil, usage("request %s is not for a registered machine this person invited with --subject-id", requestID)
+	}
 	var evidence *awid.IDChainEvidence
-	if inv.Request.State == awid.IDRequestPending {
+	var subjectKey string
+	approval := awid.IDHumanApproval{}
+	if pending {
 		if evidence, err = issuer.evidence(ctx); err != nil {
 			return nil, err
 		}
+		if inv.Subject != nil {
+			if subjectKey, err = currentSubjectKey(ctx, resolver, issuer.pin, inv.Subject.ID); err != nil {
+				return nil, err
+			}
+			if approval, err = confirmMachineApproval(issuer.person, inv); err != nil {
+				return nil, err
+			}
+		}
 	}
 	var response []byte
-	err = withHomeLock(home, func() error {
+	err = issuer.lock(func() error {
 		if err := issuer.unchanged(); err != nil {
 			return err
 		}
+		if pending && inv.Subject != nil {
+			if err := subjectStillBound(issuer, requestID, inv.Subject, subjectKey); err != nil {
+				return err
+			}
+		}
 		var err error
-		response, err = awid.ApproveIDChildRequest(issuer.invitations, issuer.issuance, requestID, awid.IDHumanApproval{}, issuer.parentChain, evidence, awid.KeySigner(issuer.key), time.Now())
+		response, err = awid.ApproveIDChildRequest(issuer.invitations, issuer.issuance, requestID, approval, issuer.parentChain, evidence, issuer.signer("issue the certificate of "+childID), time.Now())
 		return err
 	})
 	return response, err
+}
+
+// confirmMachineApproval is aw's terminal confirmation of a human child
+// (cmd/aw/id_child.go:640-656), which B10 requires when a person approves
+// their registered machine: the person, at an interactive terminal, sees the
+// exact retained request and confirms its fingerprint. A no signs nothing.
+func confirmMachineApproval(person *personSelection, inv *awid.IDInvitation) (awid.IDHumanApproval, error) {
+	if person == nil {
+		return awid.IDHumanApproval{}, usage("only a person approves a registered machine")
+	}
+	if err := person.Terminal(); err != nil {
+		return awid.IDHumanApproval{}, fmt.Errorf("approving a registered machine needs its person at the terminal: %w", err)
+	}
+	out, err := requestOutput(inv)
+	if err != nil {
+		return awid.IDHumanApproval{}, err
+	}
+	if person.Show != nil {
+		_, _ = fmt.Fprint(person.Show, formatIDChildRequest(out))
+	}
+	confirmed, err := person.Confirm(fmt.Sprintf("Fingerprint %s. Does it match what %s told you? [y/N] ", out.Fingerprint, out.Recipient))
+	if err != nil {
+		return awid.IDHumanApproval{}, err
+	}
+	if !confirmed {
+		return awid.IDHumanApproval{}, &awid.IDCertificateError{Code: "human_approval_required"}
+	}
+	return awid.IDHumanApproval{Interactive: true, Confirmed: true}, nil
+}
+
+// subjectStillBound holds, under the issuer's lock, when the invitation's
+// retained subject is the bound request's ID and key and the registry's
+// current key read before the lock.
+func subjectStillBound(issuer *childIssuer, requestID string, subject *awid.IDInvitationSubject, currentKey string) error {
+	inv, err := findReceivedRequest(issuer, requestID)
+	if err != nil {
+		return err
+	}
+	if inv.Subject == nil || *inv.Subject != *subject {
+		return &awid.IDCertificateError{Code: "request_binding_mismatch"}
+	}
+	request, err := awid.DecodeIDCertificateRequest([]byte(inv.Request.Request))
+	if err != nil {
+		return err
+	}
+	if request.ID() != subject.ID || request.SubjectKey() != subject.Key || currentKey != subject.Key {
+		return fmt.Errorf("%s's key is no longer the one this invitation was made for; nothing was signed", subject.ID)
+	}
+	return nil
 }
 
 // requester is the standing home asking a parent for its own certificate.
@@ -426,7 +475,8 @@ type idParentRequestOutput struct {
 }
 
 // executeIDParentRequest is aw's executeIDParentRequest
-// (cmd/aw/id_parent.go:241-320) for an agent subject and an identity parent.
+// (cmd/aw/id_parent.go:241-320) for an agent subject and an identity parent:
+// a local did:key seat, or a registered machine asking its person.
 func executeIDParentRequest(home standinghome.Home, in idParentRequestInput) (idParentRequestOutput, []byte, error) {
 	if !invitationIDPattern.MatchString(in.InvitationID) {
 		return idParentRequestOutput{}, nil, usage("--invitation-id is required: the ID of the invitation your parent fixed")
@@ -439,8 +489,8 @@ func executeIDParentRequest(home standinghome.Home, in idParentRequestInput) (id
 	if err != nil {
 		return idParentRequestOutput{}, nil, err
 	}
-	if !strings.HasPrefix(r.id, "did:key:") {
-		return idParentRequestOutput{}, nil, usage("%s is registered; this client requests a parent only for a local did:key seat", r.id)
+	if strings.HasPrefix(r.id, "did:aw:") && strings.TrimSpace(r.record.RegistryURL) == "" {
+		return idParentRequestOutput{}, nil, usage("%s records no registry, so its certificate cannot be registered and read back", r.id)
 	}
 	if r.chain != nil {
 		return idParentRequestOutput{}, nil, usage("%s already has an installed ID chain", r.id)
@@ -538,7 +588,7 @@ func executeIDParentImport(ctx context.Context, home standinghome.Home, raw []by
 	if err != nil {
 		return idParentImportOutput{}, err
 	}
-	status, err := r.status(ctx, r.domain, registryURL)
+	status, err := pinnedStatus(ctx, r.resolver, r.domain, registryURL)
 	if err != nil {
 		return idParentImportOutput{}, err
 	}
@@ -555,7 +605,7 @@ func executeIDParentImport(ctx context.Context, home standinghome.Home, raw []by
 			return idParentImportOutput{}, err
 		}
 		if imported.RegistrationPending {
-			return idParentImportOutput{}, usage("%s is a registered subject; this client imports only a local did:key seat's chain", r.id)
+			return importRegisteredSubject(ctx, home, r, store, outgoing, raw, signed, imported.Chain, registryURL)
 		}
 		if err := withHomeLock(home, func() error {
 			if err := r.unchanged(); err != nil {

@@ -34,7 +34,7 @@ func TestMachineSignsASeatThroughTheExchange(t *testing.T) {
 	seat := created["did_key"].(string)
 	seatHome = resolvedHome(t, seatHome.Root)
 
-	invitation, err := executeIDChildInvite(ctx, machineHome, idChildInviteRequest{Kind: "agent", Recipient: "seat", Expires: time.Hour, Resolver: resolver})
+	invitation, err := executeIDChildInvite(ctx, issuerSelection{Home: machineHome}, idChildInviteRequest{Kind: "agent", Recipient: "seat", Expires: time.Hour, Resolver: resolver})
 	if err != nil {
 		t.Fatalf("machine id child invite: %v", err)
 	}
@@ -52,14 +52,14 @@ func TestMachineSignsASeatThroughTheExchange(t *testing.T) {
 		t.Fatalf("request %+v", requested)
 	}
 
-	received, err := executeIDChildReceive(ctx, machineHome, request, resolver)
+	received, err := executeIDChildReceive(ctx, issuerSelection{Home: machineHome}, request, resolver)
 	if err != nil {
 		t.Fatalf("machine id child receive: %v", err)
 	}
 	if received.RequestID != requested.RequestID || received.ID != seat || received.Fingerprint != requested.Fingerprint {
 		t.Fatalf("received %+v for request %+v", received, requested)
 	}
-	response, err := executeIDChildApprove(ctx, machineHome, received.RequestID, resolver)
+	response, err := executeIDChildApprove(ctx, issuerSelection{Home: machineHome}, received.RequestID, resolver)
 	if err != nil {
 		t.Fatalf("machine id child approve: %v", err)
 	}
@@ -116,7 +116,7 @@ func requestedSeat(t *testing.T, ctx context.Context, machine registeredMachine)
 	machineHome := resolvedHome(t, machine.Home)
 	resolver := machine.Stack.TXTResolver()
 	seatHome, seat := localSeat(t, ctx)
-	invitation, err := executeIDChildInvite(ctx, machineHome, idChildInviteRequest{Kind: "agent", Recipient: "seat", Expires: time.Hour, Resolver: resolver})
+	invitation, err := executeIDChildInvite(ctx, issuerSelection{Home: machineHome}, idChildInviteRequest{Kind: "agent", Recipient: "seat", Expires: time.Hour, Resolver: resolver})
 	if err != nil {
 		t.Fatalf("invite: %v", err)
 	}
@@ -124,7 +124,7 @@ func requestedSeat(t *testing.T, ctx context.Context, machine registeredMachine)
 	if err != nil {
 		t.Fatalf("request: %v", err)
 	}
-	if _, err := executeIDChildReceive(ctx, machineHome, request, resolver); err != nil {
+	if _, err := executeIDChildReceive(ctx, issuerSelection{Home: machineHome}, request, resolver); err != nil {
 		t.Fatalf("receive: %v", err)
 	}
 	return seatHome, seat, requested
@@ -157,7 +157,7 @@ func TestExchangeRefusals(t *testing.T) {
 
 	t.Run("an identity without a chain issues nothing", func(t *testing.T) {
 		seatHome, _ := localSeat(t, ctx)
-		_, err := executeIDChildInvite(ctx, seatHome, idChildInviteRequest{Kind: "agent", Recipient: "x", Expires: time.Hour, Resolver: resolver})
+		_, err := executeIDChildInvite(ctx, issuerSelection{Home: seatHome}, idChildInviteRequest{Kind: "agent", Recipient: "x", Expires: time.Hour, Resolver: resolver})
 		if err == nil || !strings.Contains(err.Error(), "has no installed chain") {
 			t.Fatalf("invite from a chainless seat: %v", err)
 		}
@@ -167,7 +167,7 @@ func TestExchangeRefusals(t *testing.T) {
 	})
 
 	t.Run("an invitation needs aw's private recipient note", func(t *testing.T) {
-		_, err := executeIDChildInvite(ctx, machineHome, idChildInviteRequest{Kind: "agent", Expires: time.Hour, Resolver: resolver})
+		_, err := executeIDChildInvite(ctx, issuerSelection{Home: machineHome}, idChildInviteRequest{Kind: "agent", Expires: time.Hour, Resolver: resolver})
 		if err == nil || !strings.Contains(err.Error(), "--recipient is required") {
 			t.Fatalf("invite without --recipient: %v", err)
 		}
@@ -182,7 +182,7 @@ func TestExchangeRefusals(t *testing.T) {
 
 	t.Run("import names a registry on an unpinned home, and never the frozen one", func(t *testing.T) {
 		seatHome, _, requested := requestedSeat(t, ctx, machine)
-		response, err := executeIDChildApprove(ctx, machineHome, requested.RequestID, resolver)
+		response, err := executeIDChildApprove(ctx, issuerSelection{Home: machineHome}, requested.RequestID, resolver)
 		if err != nil {
 			t.Fatalf("approve: %v", err)
 		}
@@ -203,7 +203,7 @@ func TestExchangeRefusals(t *testing.T) {
 
 	t.Run("a response imports only into the seat that requested it", func(t *testing.T) {
 		_, _, requested := requestedSeat(t, ctx, machine)
-		response, err := executeIDChildApprove(ctx, machineHome, requested.RequestID, resolver)
+		response, err := executeIDChildApprove(ctx, issuerSelection{Home: machineHome}, requested.RequestID, resolver)
 		if err != nil {
 			t.Fatalf("approve: %v", err)
 		}
@@ -220,17 +220,17 @@ func TestExchangeRefusals(t *testing.T) {
 
 	t.Run("a refused request is never signed; pending and show report it", func(t *testing.T) {
 		_, seat, requested := requestedSeat(t, ctx, machine)
-		shown, err := showIDChildRequest(machineHome, requested.RequestID)
+		shown, err := showIDChildRequest(issuerSelection{Home: machineHome}, requested.RequestID)
 		if err != nil || shown.ID != seat || shown.Fingerprint != requested.Fingerprint || shown.State != awid.IDRequestPending {
 			t.Fatalf("show %+v (%v)", shown, err)
 		}
-		if err := executeIDChildRefuse(machineHome, requested.RequestID); err != nil {
+		if err := executeIDChildRefuse(issuerSelection{Home: machineHome}, requested.RequestID); err != nil {
 			t.Fatalf("refuse: %v", err)
 		}
-		if _, err := executeIDChildApprove(ctx, machineHome, requested.RequestID, resolver); err == nil {
+		if _, err := executeIDChildApprove(ctx, issuerSelection{Home: machineHome}, requested.RequestID, resolver); err == nil {
 			t.Fatal("approve signed a refused request")
 		}
-		listed, err := listIDChildRequests(machineHome)
+		listed, err := listIDChildRequests(issuerSelection{Home: machineHome})
 		if err != nil {
 			t.Fatal(err)
 		}
