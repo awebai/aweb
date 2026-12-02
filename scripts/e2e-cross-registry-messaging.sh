@@ -69,8 +69,12 @@ if [[ "${AWEB_B10_CONTINUATION:-0}" == 1 && "${AWEB_CROSS_REGISTRY_CSR:-1}" != 1
   echo "AWEB_B10_CONTINUATION=1 needs the CSR producer (AWEB_CROSS_REGISTRY_CSR=1)" >&2
   exit 2
 fi
-# The aweb in the CLI image names the commit it was built from.
-AWEB_SOURCE_SHA="$(git -C "$ROOT" rev-parse HEAD)"
+# With B10, the aweb in the CLI image names the commit it was built from: an
+# admitted AWEB_SOURCE_SHA, or else this checkout's HEAD.
+AWEB_SOURCE_SHA="${AWEB_SOURCE_SHA:-}"
+if [[ "${AWEB_B10_CONTINUATION:-0}" == 1 && -z "$AWEB_SOURCE_SHA" ]]; then
+  AWEB_SOURCE_SHA="$(git -C "$ROOT" rev-parse HEAD)" || { echo "AWEB_B10_CONTINUATION=1 needs AWEB_SOURCE_SHA or a git checkout" >&2; exit 2; }
+fi
 case "$PUBLISHED_HOST" in
   127.0.0.1|aweb-docker.test) ;;
   *) echo "unsupported AWEB_DOCKER_PUBLISHED_HOST: $PUBLISHED_HOST" >&2; exit 2 ;;
@@ -533,29 +537,63 @@ if kill -0 "$human_job" 2>/dev/null; then
 fi
 wait "$human_job"
 if [[ -n "$requester_job" ]]; then wait "$requester_job"; fi
-# The B10 continuation's result is public-only. It is validated here, then
-# leaves the run as one stdout line, so the runtime is removed as usual.
+# The B10 continuation's result is public-only. It is validated here against
+# the source commit and an independent digest of the image's aweb, then only
+# its listed fields leave the run as one stdout line, and the runtime is
+# removed as usual.
 if [[ "${AWEB_B10_CONTINUATION:-0}" == 1 ]]; then
-  b10_result="$(python3 - "$WORK_DIR/csr/b10-continuation.json" "$AWEB_SOURCE_SHA" <<'PY'
+  aweb_digest="$(compose run --rm -T --no-deps --entrypoint sha256sum cli /usr/local/bin/aweb | cut -d' ' -f1)"
+  b10_result="$(python3 - "$WORK_DIR/csr/b10-continuation.json" "$AWEB_SOURCE_SHA" "$aweb_digest" <<'PY'
 import json, re, sys
-path, source = sys.argv[1], sys.argv[2]
-with open(path) as f:
-    text = f.read()
-decoder = json.JSONDecoder()
-result, end = decoder.raw_decode(text)
-assert not text[end:].strip(), "trailing input after the result"
-person, machine, seat = result["person"], result["machine"], result["seat"]
-assert person.startswith("did:aw:") and machine.startswith("did:aw:") and seat.startswith("did:key:"), result
-for name, chain in (("machine_who", [person, machine]), ("seat_who", [person, machine, seat])):
-    who = result[name]
-    assert who["identity_valid"] is True and who["outcome"] == "nearest_human", who
-    assert who["human_id"] == person and who["reason"] == "verified" and who["kind"] == "agent", who
-    assert who["id"] == chain[-1] and who["domain"] == result["domain"], who
-    assert [link["id"] for link in who["chain"]] == chain, who
-aweb = result["aweb"]
-assert aweb["version"]["commit"] == source, ("aweb built from", aweb["version"], "not", source)
-assert re.fullmatch(r"[0-9a-f]{64}", aweb["sha256"]), aweb
-public = {k: result[k] for k in ("person", "domain", "registry", "machine", "seat", "machine_who", "seat_who", "aweb")}
+
+path, source, digest = sys.argv[1:4]
+
+
+def fail(message):
+    raise SystemExit("B10 result: " + message)
+
+
+def field(obj, name, kind):
+    if not isinstance(obj, dict) or not isinstance(obj.get(name), kind):
+        fail("missing or malformed field " + name)
+    return obj[name]
+
+
+try:
+    with open(path) as f:
+        text = f.read()
+    result, end = json.JSONDecoder().raw_decode(text)
+except (OSError, ValueError):
+    fail("not one readable JSON document")
+if text[end:].strip():
+    fail("trailing input after the result")
+person, machine, seat = (field(result, n, str) for n in ("person", "machine", "seat"))
+domain, registry = field(result, "domain", str), field(result, "registry", str)
+if not (person.startswith("did:aw:") and machine.startswith("did:aw:") and seat.startswith("did:key:")):
+    fail("person, machine or seat is not the expected kind of ID")
+public = dict(person=person, domain=domain, registry=registry, machine=machine, seat=seat)
+expected = dict(
+    machine_who=[(person, "human"), (machine, "agent")],
+    seat_who=[(person, "human"), (machine, "agent"), (seat, "agent")],
+)
+for name, links in expected.items():
+    who = field(result, name, dict)
+    if field(who, "identity_valid", bool) is not True:
+        fail(name + ".identity_valid is not true")
+    checks = dict(outcome="nearest_human", human_id=person, reason="verified", kind="agent", id=links[-1][0], domain=domain)
+    for key, value in checks.items():
+        if field(who, key, str) != value:
+            fail(name + "." + key + " is not the expected value")
+    chain = field(who, "chain", list)
+    if [(field(link, "id", str), field(link, "kind", str)) for link in chain] != links:
+        fail(name + ".chain is not the expected links")
+    public[name] = dict(checks, identity_valid=True, chain=[dict(id=i, kind=k) for i, k in links])
+aweb = field(result, "aweb", dict)
+if field(field(aweb, "version", dict), "commit", str) != source:
+    fail("aweb.version.commit is not the source commit")
+if not re.fullmatch(r"[0-9a-f]{64}", digest) or field(aweb, "sha256", str) != digest:
+    fail("aweb.sha256 is not the image's aweb")
+public["aweb"] = dict(commit=source, sha256=digest)
 print(json.dumps(public, separators=(",", ":"), sort_keys=True))
 PY
 )" || { echo "the B10 continuation's result is missing or invalid" >&2; exit 1; }

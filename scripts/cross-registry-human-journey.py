@@ -92,13 +92,28 @@ def command(
         if found == 3:
             assert confirmation in ("y", "n") and child.match.group(1) == fingerprint
             if shown_request is not None:
-                # The exact retained request is on screen before the question,
-                # and no key was unlocked before the person answered.
-                shown = "".join(transcript)
-                assert shown_request in shown and prompts == 0, shown
+                # The exact retained request is the one shown before the
+                # question, on its Request line, and no key was unlocked first.
+                shown = re.findall(
+                    r"^Request: +(\S+) \(", "".join(transcript), re.MULTILINE
+                )
+                assert shown == [shown_request] and prompts == 0, shown
             confirmations += 1
             child.sendline(confirmation)
             continue
+        if shown_request is not None:
+            # A person's approval answers one prompt only: the existing key's
+            # unlock, once, after a yes. Any other prompt fails unanswered.
+            if not (
+                found == 2
+                and confirmation == "y"
+                and confirmations == 1
+                and prompts == 0
+            ):
+                child.close(force=True)
+                raise AssertionError(
+                    "unexpected passphrase prompt in an approval: " + str(child.after)
+                )
         prompts += 1
         if fail_registration and found == 2:
             # Issuer status was obtained before this prompt. Stop the real
