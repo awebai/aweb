@@ -127,7 +127,7 @@ async def test_mint_is_refused_as_soon_as_the_registry_accepts_the_revocation(li
     body = _grant_body()
     refused = await _mint(env, "alice", body)
     assert refused.status_code == 401, refused.text
-    assert refused.json()["detail"] == "certificate_revoked"
+    assert refused.json()["detail"]["code"] == "certificate_revoked"
     assert await _grants(env, body) == 0
 
 
