@@ -173,14 +173,6 @@ func TestTrustRequestsDoNotFollowRedirects(t *testing.T) {
 			},
 		},
 		{
-			name:             "CLI signup",
-			expectsAuthority: true,
-			invoke: func(baseURL string) error {
-				_, err := CliSignup(context.Background(), baseURL, &CliSignupRequest{Username: "alice", DIDKey: did, DIDAW: "did:aw:test", Alias: "alice"}, signingKey)
-				return err
-			},
-		},
-		{
 			name:             "spawn invite acceptance",
 			expectsAuthority: true,
 			invoke: func(baseURL string) error {

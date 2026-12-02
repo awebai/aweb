@@ -33,6 +33,7 @@ from aweb.coordination.workspace_registry import ensure_repo
 from aweb.deps import get_db
 from aweb.human_kind import IdentityKindObservation
 from aweb.identity_binding import IdentityBinding, refresh_projection_binding
+from aweb.live_authority import LiveAuthority
 from aweb.identity_scope import normalize_identity_scope
 from aweb.inbound_modes import effective_inbound_mode
 from aweb.service_errors import ServiceError, ValidationError
@@ -634,6 +635,7 @@ async def connect_agent(
     contact: WorkspaceContact = WorkspaceContact.NONE,
     standing_issuer: str | None = None,
     standing_identity: StandingIdentityEvidence | None = None,
+    live_authority: LiveAuthority | None = None,
 ) -> dict[str, Any]:
     """Auto-provision team + agent + workspace from certificate info.
 
@@ -869,6 +871,11 @@ async def connect_agent(
                 effective_profile is not None
             )  # The member write is held in this transaction.
             agent_type = effective_profile["agent_type"]
+        if live_authority is not None:
+            # A signed connect decides on its live evidence, still within its
+            # bound after every wait above; a refusal rolls back every
+            # provisional projection.
+            live_authority.require_current()
 
     return {
         "team_id": team_id,
@@ -979,7 +986,7 @@ async def connect_endpoint(
     exist yet — this endpoint creates the agent row.
     """
     try:
-        cert_info = await verify_request_certificate(request, db, fresh=True)
+        cert_info = await verify_request_certificate(request, db, live=True)
     except HTTPException as exc:
         if exc.status_code != 403 or exc.detail != "superseded_certificate":
             raise
@@ -1011,6 +1018,7 @@ async def connect_endpoint(
             contact=WorkspaceContact.SIGNED_CONNECT,
             standing_issuer=standing_issuer,
             standing_identity=standing_identity,
+            live_authority=cert_info["live_authority"],
         )
     except AliasConflictError as exc:
         raise HTTPException(

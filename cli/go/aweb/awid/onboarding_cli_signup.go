@@ -23,93 +23,6 @@ import (
 // signs its own controller operations (namespace / team / cert registration
 // at awid). Neither side signs for the other.
 
-// CheckUsernameRequest is the body for POST /api/v1/onboarding/check-username.
-type CheckUsernameRequest struct {
-	Username string `json:"username"`
-}
-
-// CheckUsernameResponse is the reply from POST /api/v1/onboarding/check-username.
-// Reason is empty when Available is true; otherwise one of "taken",
-// "invalid_format", "reserved".
-type CheckUsernameResponse struct {
-	Available bool   `json:"available"`
-	Reason    string `json:"reason,omitempty"`
-}
-
-// CliSignupRequest is the body for POST /api/v1/onboarding/cli-signup.
-// DIDKey must be the did:key the CLI just registered at awid via POST /v1/did.
-// DIDAW is the stable id (did:aw:...) for that same keypair.
-//
-// InboundMode is the canonical wire value (open, team_and_contacts or contacts_only)
-// chosen via `aw init --global --inbound-mode <...>` and translated
-// to underscored form by the CLI. Empty means "server default" —
-// matches the API-key bootstrap shape so the hosted onboarding path
-// honors the same flag.
-type CliSignupRequest struct {
-	Username    string `json:"username"`
-	DIDKey      string `json:"did_key"`
-	DIDAW       string `json:"did_aw"`
-	Alias       string `json:"alias"`
-	InboundMode string `json:"inbound_mode,omitempty"`
-}
-
-// CliSignupResponse carries the hosted onboarding reply: the signed team certificate
-// plus the identity metadata the CLI needs to write .aw/identity.yaml.
-// Certificate is a base64-encoded team certificate JSON document.
-type CliSignupResponse struct {
-	UserID          string `json:"user_id"`
-	Username        string `json:"username"`
-	OrgID           string `json:"org_id"`
-	NamespaceDomain string `json:"namespace_domain"`
-	TeamID          string `json:"team_id"`
-	APIKey          string `json:"api_key"`
-	Certificate     string `json:"certificate"`
-	DIDAW           string `json:"did_aw"`
-	MemberAddress   string `json:"member_address"`
-	Alias           string `json:"alias"`
-}
-
-// CheckUsername validates a username against the hosted onboarding service. No auth required.
-func CheckUsername(ctx context.Context, onboardingURL, username string) (*CheckUsernameResponse, error) {
-	body := &CheckUsernameRequest{Username: username}
-	var out CheckUsernameResponse
-	if err := postJSONNoAuth(ctx, onboardingURL, "/api/v1/onboarding/check-username", body, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// CliSignup creates a hosted aweb.ai account + personal namespace + default
-// team + signed team certificate, tying it to a did:aw the CLI already
-// registered at awid. The request is DIDKey-signed by signingKey (which must
-// match req.DIDKey).
-//
-// Critical implementation detail: the JSON body is marshaled exactly once,
-// those bytes are hashed for body_sha256 in the signature envelope, and those
-// same bytes are sent as the HTTP request body. Re-marshalling after hashing
-// would desync the hash from the wire bytes and the server would reject the
-// signature.
-func CliSignup(
-	ctx context.Context,
-	onboardingURL string,
-	req *CliSignupRequest,
-	signingKey ed25519.PrivateKey,
-) (*CliSignupResponse, error) {
-	if req == nil {
-		return nil, fmt.Errorf("cli-signup: request is required")
-	}
-	if signingKey == nil {
-		return nil, fmt.Errorf("cli-signup: signing key is required")
-	}
-
-	bodyBytes, err := json.Marshal(req)
-	if err != nil {
-		return nil, fmt.Errorf("cli-signup: marshal request: %w", err)
-	}
-
-	return SubmitCliSignup(ctx, CliSignupSubmission{OnboardingURL: onboardingURL, RequestJSON: bodyBytes, SigningKey: signingKey})
-}
-
 // onboardingDIDKeyHeaders builds the DIDKey auth headers for an onboarding endpoint call.
 // The caller provides the exact body bytes that will be transmitted; this
 // function does not re-marshal anything.
@@ -153,16 +66,6 @@ const (
 	DIDKeyProofHeader          = "X-AWEB-DIDKey-Signature"
 	DIDKeyProofTimestampHeader = "X-AWEB-DIDKey-Timestamp"
 )
-
-// postJSONNoAuth sends a JSON POST with no authentication. Marshals once,
-// expects a JSON response body.
-func postJSONNoAuth(ctx context.Context, baseURL, path string, in, out any) error {
-	bodyBytes, err := json.Marshal(in)
-	if err != nil {
-		return fmt.Errorf("marshal request: %w", err)
-	}
-	return postJSONWithHeaders(ctx, baseURL, path, bodyBytes, nil, out)
-}
 
 // postJSONWithHeaders sends a POST with a pre-marshaled body and a set of
 // headers (e.g. a DIDKey auth envelope). It guarantees the body bytes

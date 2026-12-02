@@ -745,13 +745,15 @@ class RegistryClient:
         *,
         domain: str,
         refresh: bool = True,
+        fresh: bool = False,
     ) -> IDChainEvidence:
         """Acquire current namespace authority and routed status without a cache.
 
         Age starts before acquisition and rounds upward, under the same bounded
         attempt as the cached client. Failures return unavailable evidence;
         cancellation propagates. With refresh disabled this uncached client
-        reports unavailable evidence.
+        reports unavailable evidence. Every read here is live, so ``fresh``
+        changes nothing.
         Capability-detecting callers now discover this method and perform live
         DNS authority and status reads instead of treating evidence as unavailable.
         """
@@ -2681,6 +2683,7 @@ class CachedRegistryClient(RegistryClient):
         *,
         domain: str,
         refresh: bool = True,
+        fresh: bool = False,
     ) -> IDChainEvidence:
         """Trusted identity-tree evidence for verifying ``subject``'s chain in ``domain``.
 
@@ -2688,8 +2691,11 @@ class CachedRegistryClient(RegistryClient):
         every process sharing it reads. Evidence aged 60 seconds or less is
         served with no DNS or HTTP work. Older evidence waits for one refresh
         shared by every caller of the same request, unless refresh is disabled.
-        A failed read returns unavailable evidence without an age. A malformed
-        successful response raises MalformedIDStatusError.
+        ``fresh`` is a decision that creates authority (docs/id-certificates.md
+        R-1): it reuses no stored entry and joins no earlier refresh, so its
+        evidence is acquired after the call starts; the acquisition is stored
+        as any refresh is. A failed read returns unavailable evidence without
+        an age. A malformed successful response raises MalformedIDStatusError.
         """
         try:
             request = status_request(bundle, subject, domain=domain)
@@ -2705,6 +2711,11 @@ class CachedRegistryClient(RegistryClient):
         route_key = self._cache_key_at_generation(
             self._id_status_route_key(request), route_generation
         )
+        if fresh:
+            acquired = await self._refresh_id_status(route_key, request)
+            if acquired.entry is not None:
+                return _id_status_evidence(acquired.entry, age=acquired.age)
+            return IDChainEvidence(status={}, namespace_authority={}, age_seconds=None)
         route_now, route = await self._read_registry_cache_route(route_key)
         if route is not None and route_now >= route.fetched_at * _MICROSECONDS:
             route_age = _whole_seconds_up(

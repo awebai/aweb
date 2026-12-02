@@ -306,7 +306,10 @@ async def test_unregistered_certificate_reuses_exact_refusal(privacy_app, monkey
             assert (await connect(revoked, status=401))["detail"][
                 "code"
             ] == "certificate_revoked"
-            assert (transport.reads, transport.point_reads) == (1, 2)
+            # Connect reads revocation live and refuses the revoked member
+            # before any registration read; it never reuses the absent
+            # member's exact refusal.
+            assert (transport.reads, transport.point_reads) == (1, 1)
 
 
 @pytest.mark.asyncio

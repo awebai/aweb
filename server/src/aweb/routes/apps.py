@@ -55,7 +55,11 @@ from aweb.service_errors import (
     IdentityBindingError,
 )
 from aweb.application_state import RegistryClientUnavailable
-from aweb.team_auth_deps import get_live_team_identity, get_team_identity
+from aweb.team_auth_deps import (
+    get_live_team_identity,
+    get_team_identity,
+    renew_live_authority,
+)
 
 router = APIRouter(prefix="/v1/apps", tags=["apps"], route_class=OperatorAuditRoute)
 MAX_INSTALL_BODY_BYTES = 1 << 20
@@ -172,6 +176,21 @@ async def _caller(
     if requested is not None and validate_team_id(requested) != team_id:
         raise HTTPException(status_code=404, detail=RESOURCE_NOT_FOUND_DETAIL)
     return team_id, identity
+
+
+async def _renewed(request: Request, infra: DatabaseInfra, identity):
+    """A member's live evidence, read again once the manifest fetch is done."""
+    if identity is None:
+        return None
+    return await renew_live_authority(request, infra, identity)
+
+
+def _require_current(identity) -> None:
+    """The member's live evidence is within its bound after every wait in the
+    writing transaction; a refusal rolls the installation back. Forwarded
+    operator actors keep their own authentication."""
+    if identity is not None:
+        identity.live_authority.require_current()
 
 
 def _fetcher(request: Request) -> ManifestFetcher:
@@ -382,6 +401,7 @@ async def approve_installation_request_route(
         fetched = await _fetcher(request).fetch(
             pending["origin"], expected_digest=pending["digest"]
         )
+        identity = await _renewed(request, db_infra, identity)
         async with db.transaction() as tx:
             await _lock_installation_on(
                 tx, team_id=authorized, app_id=pending["app_id"]
@@ -405,6 +425,7 @@ async def approve_installation_request_route(
                 installed_by_agent_id=identity.agent_id if identity else None,
             )
             await audit_success(tx, request, authorized)
+            _require_current(identity)
         return row
     except ServiceError as exc:
         raise _failure(exc) from exc
@@ -512,6 +533,7 @@ async def install_app_route(
                     "message": "Manifest names another app",
                 },
             )
+        identity = await _renewed(request, db_infra, identity)
         async with db.transaction() as tx:
             await _lock_installation_on(tx, team_id=authorized, app_id=app_id)
             await require_install_admin(
@@ -534,6 +556,7 @@ async def install_app_route(
                 else None,
             )
             await audit_success(tx, request, authorized)
+            _require_current(identity)
         return row
     except ServiceError as exc:
         raise _failure(exc) from exc

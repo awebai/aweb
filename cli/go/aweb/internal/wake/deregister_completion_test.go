@@ -2,6 +2,7 @@ package wake
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"net"
 	"os"
@@ -12,6 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/standingwake"
 	"github.com/awebai/aw/aweb/internal/wake/session"
 )
 
@@ -22,15 +27,14 @@ func TestManagedDeregisterCLIRejectsPendingStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := filepath.Join(root, "aw")
-	build := exec.Command("go", "build", "-o", bin, "../../../cmd/aw")
+	bin := filepath.Join(root, "aweb")
+	build := exec.Command("go", "build", "-o", bin, "../../cmd/aweb")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
-	store := shortTempStore(t)
+	store := standingTempStore(t)
 	home := tempHome(t, "receiver")
-	identity := filepath.Join(home, ".aw")
-	writeWakeTestTeamState(t, identity, "team:one")
+	identity := standingIdentityHome(t, home)
 	writeFakeNode(t, root, "#!/bin/sh\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nwhile IFS= read -r line; do :; done\n")
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store)})
@@ -103,16 +107,82 @@ func TestManagedDeregisterCLIRejectsPendingStop(t *testing.T) {
 	}
 }
 
+// standingTempStore is a short store published as aweb's standing store, which
+// aweb's wake commands require before they read it.
+func standingTempStore(t *testing.T) *Store {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "awwk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(resolved, "w")
+	if err := standingwake.Initialize(path); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+// standingIdentityHome is the home's identity as aweb's wake status requires
+// before it exports a managed receiver: a standing home with a completed
+// identity and a membership of team:one whose certificate loads for that team.
+func standingIdentityHome(t *testing.T, home string) string {
+	t.Helper()
+	identity := filepath.Join(home, ".aw")
+	certPath := awconfig.TeamCertificateRelativePath("team:one")
+	if err := os.MkdirAll(identity, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(identity, "teams.yaml"), []byte("active_team: team:one\nmemberships:\n  - team_id: team:one\n    alias: test\n    cert_path: "+certPath+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := standinghome.WriteMarker(identity); err != nil {
+		t.Fatal(err)
+	}
+	memberKey, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, teamKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	did := awid.ComputeDIDKey(memberKey)
+	if err := awconfig.SaveWorktreeIdentityTo(filepath.Join(identity, "identity.yaml"), &awconfig.WorktreeIdentity{
+		DID: did, Custody: awid.CustodySelf, IdentityScope: awid.IdentityModeLocal, CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cert, err := awid.SignTeamCertificate(teamKey, awid.TeamCertificateFields{Team: "team:one", MemberDIDKey: did, Alias: "test", IdentityScope: awid.IdentityModeLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(identity, certPath)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := awid.SaveTeamCertificate(filepath.Join(identity, certPath), cert); err != nil {
+		t.Fatal(err)
+	}
+	return identity
+}
+
 func managedReceiverFixture(t *testing.T) (*Broker, *Store, ManagedReceiver, *ChannelCoreChild) {
 	t.Helper()
 	root := t.TempDir()
 	pidPath := filepath.Join(root, "grandchild.pid")
 	writeFakeNode(t, root, "#!/bin/sh\n/bin/sleep 30 &\nprintf '%s' \"$!\" > "+shellQuoteForTest(pidPath)+"\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nwhile IFS= read -r line; do :; done\n")
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
-	store := shortTempStore(t)
+	store := standingTempStore(t)
 	home := tempHome(t, "managed")
-	identity := filepath.Join(home, ".aw")
-	writeWakeTestTeamState(t, identity, "team:one")
+	identity := standingIdentityHome(t, home)
 	b, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store)})
 	t.Cleanup(cancel)
 	if err := b.Register(Registration{Home: home, IdentityHome: identity, Delivery: DeliverySession}); err != nil {
@@ -434,8 +504,8 @@ func TestManagedDeregisterPausedAndInactiveEligibility(t *testing.T) {
 // no expected fields are reconstructed from disk or hidden runner state.
 func TestManagedDeregisterCLIExportAndPositiveReceipt(t *testing.T) {
 	root := t.TempDir()
-	bin := filepath.Join(root, "aw")
-	if out, err := exec.Command("go", "build", "-o", bin, "../../../cmd/aw").CombinedOutput(); err != nil {
+	bin := filepath.Join(root, "aweb")
+	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/aweb").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v %s", err, out)
 	}
 	b, store, _, child := managedReceiverFixture(t)
