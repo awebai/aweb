@@ -1844,13 +1844,13 @@ async def test_a_contact_remove_that_waited_with_standing_unchanged_removes_it(
     assert remaining == 0
 
 
-async def _agent_write_while_held(env, monkeypatch, *, deny, hold_sql, hold_arg, send):
-    """Run an ordinary agent write while ``hold_sql`` holds the row it waits on."""
+async def _agent_write_while_held(env, monkeypatch, *, deny, hold, send):
+    """Run an ordinary agent write while ``hold`` holds the row it waits on."""
     import asyncio
 
     registry_view, follower, handle, statement = await _standing_setup(env, monkeypatch)
     async with env.db.transaction() as holder:
-        await holder.fetch_one(hold_sql, hold_arg)
+        await hold(holder)
         waiting = asyncio.create_task(send(statement))
         await _wait_until_blocked_on_a_lock(env)
         if deny:
@@ -1901,8 +1901,10 @@ async def test_heartbeat_rechecks_standing_after_its_workspace_wait(
         env,
         monkeypatch,
         deny=deny,
-        hold_sql="SELECT 1 FROM {{tables.workspaces}} WHERE workspace_id=$1 FOR UPDATE",
-        hold_arg=before["workspace_id"],
+        hold=lambda holder: holder.fetch_one(
+            "SELECT 1 FROM {{tables.workspaces}} WHERE workspace_id=$1 FOR UPDATE",
+            before["workspace_id"],
+        ),
         send=lambda statement: _post_as_alice(
             env, "/v1/agents/heartbeat", {}, statement
         ),
@@ -1929,8 +1931,10 @@ async def test_workspace_patch_rechecks_standing_after_its_workspace_wait(
         env,
         monkeypatch,
         deny=deny,
-        hold_sql="SELECT 1 FROM {{tables.workspaces}} WHERE workspace_id=$1 FOR UPDATE",
-        hold_arg=before["workspace_id"],
+        hold=lambda holder: holder.fetch_one(
+            "SELECT 1 FROM {{tables.workspaces}} WHERE workspace_id=$1 FOR UPDATE",
+            before["workspace_id"],
+        ),
         send=lambda statement: _post_as_alice(
             env,
             "/v1/agents/me",
@@ -1969,8 +1973,9 @@ async def test_control_signal_rechecks_standing_after_its_target_wait(
         monkeypatch,
         deny=deny,
         # The signal's foreign key to its target waits on this row.
-        hold_sql="SELECT 1 FROM {{tables.agents}} WHERE agent_id=$1 FOR UPDATE",
-        hold_arg=bob.id,
+        hold=lambda holder: holder.fetch_one(
+            "SELECT 1 FROM {{tables.agents}} WHERE agent_id=$1 FOR UPDATE", bob.id
+        ),
         send=lambda statement: _post_as_alice(
             env, "/v1/agents/bob/control", {"signal": "pause"}, statement
         ),
@@ -2029,9 +2034,11 @@ async def test_event_subscription_rechecks_standing_after_its_row_wait(
         env,
         monkeypatch,
         deny=deny,
-        hold_sql="SELECT 1 FROM {{tables.app_event_subscriptions}} "
-        "WHERE subscription_id=$1::uuid FOR UPDATE",
-        hold_arg=subscription_id,
+        hold=lambda holder: holder.fetch_one(
+            "SELECT 1 FROM {{tables.app_event_subscriptions}} "
+            "WHERE subscription_id=$1::uuid FOR UPDATE",
+            subscription_id,
+        ),
         send=lambda statement: _post_as_alice(
             env,
             "/v1/events/subscriptions",
