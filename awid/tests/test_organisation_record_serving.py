@@ -1,0 +1,285 @@
+"""The registry serves the signed organisation record: real AWID, PostgreSQL and Redis.
+
+docs/awid-sot.md, "Organisation record wire": the existing controller-signed
+PATCH /v1/namespaces/{domain} publishes the exact signed record in the
+namespace update transaction, and the public GET returns it with its applied
+commit. Origin-only updates keep their format; omission preserves each field.
+"""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+from nacl.signing import SigningKey
+
+from awid.controller_signing import (
+    ControllerDescriptor,
+    parse_controller_object,
+    parse_controller_request,
+    sign_controller_object,
+)
+from awid.did import stable_id_from_did_key
+from awid.registry import RegistryClient
+
+from conftest import (
+    CONTROLLER_ORIGIN as ORIGIN,
+    controller_keypair as keypair,
+    send_controller_request as send,
+)
+
+DOMAIN = "local"
+PATH = f"/v1/namespaces/{DOMAIN}"
+DELIVERY = "https://delivery.example"
+
+
+def _record(env, *, commit="c" * 40, rule=True, owner=True, issuer=ORIGIN):
+    agent = {"did_aw": stable_id_from_did_key(env.team[1])}
+    if owner:
+        agent["owner_did_aw"] = stable_id_from_did_key(env.controller[1])
+    return {
+        "v": 1,
+        "domain": DOMAIN,
+        "issuer": issuer,
+        "definition_commit": commit,
+        "every_agent_answers_to_a_person": rule,
+        "admin_team_id": f"admin:{DOMAIN}",
+        "teams": [
+            {
+                "team_id": f"admin:{DOMAIN}",
+                "machine_ids": ["build-1"],
+                "permanent_agents": [agent],
+                "operations": [],
+            }
+        ],
+    }
+
+
+def _signer(key, did):
+    return lambda context: (
+        did,
+        SigningKey(key).sign(context.signing_bytes()).signature,
+    )
+
+
+def _descriptor(did):
+    return ControllerDescriptor("namespace", DOMAIN, did, "namespace-1", 1)
+
+
+async def _signed(record, *, by):
+    key, did = by
+    request = parse_controller_object(
+        {"operation": "organisation_record_sign", "domain": DOMAIN, "record": record}
+    )
+    return await sign_controller_object(
+        request,
+        controller=_descriptor(did),
+        signer=_signer(key, did),
+        registry_origin=ORIGIN,
+    )
+
+
+def _client(env):
+    return RegistryClient(
+        registry_url=ORIGIN,
+        transport=httpx.ASGITransport(app=env.app, client=("127.0.0.9", 12345)),
+    )
+
+
+async def _publish(env, **fields):
+    """The custody owner's controller-signed namespace update, through the SDK."""
+    key, did = env.controller
+    request = parse_controller_request(
+        {"operation": "namespace_update", "domain": DOMAIN, **fields}
+    )
+    client = _client(env)
+    try:
+        return await client.controller_request(
+            request,
+            controllers={"controller": _descriptor(did)},
+            signer=_signer(key, did),
+        )
+    finally:
+        await client.aclose()
+
+
+async def _read(env):
+    """The verified public read, under the independently known controller."""
+    client = _client(env)
+    try:
+        return await client.get_public_organisation_record(
+            DOMAIN, controller_did_key=env.controller[1]
+        )
+    finally:
+        await client.aclose()
+
+
+async def _stored(env):
+    row = await env.db.fetch_one(
+        "SELECT default_delivery_origin, organisation_record "
+        "FROM {{tables.dns_namespaces}} WHERE domain = $1 AND deleted_at IS NULL",
+        DOMAIN,
+    )
+    record = row["organisation_record"]
+    return row["default_delivery_origin"], (
+        json.loads(record) if isinstance(record, str) else record
+    )
+
+
+async def _public(env):
+    response = await env.client.get(PATH)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rule", [True, False])
+async def test_a_published_record_is_read_back_verified_with_its_commit(
+    controller_app, rule
+):
+    env = controller_app
+    assert "organisation_record" not in await _public(env)
+    assert await _read(env) is None
+
+    first = _record(env, rule=rule)
+    published = await _publish(
+        env, organisation_record=await _signed(first, by=env.controller)
+    )
+    assert published["organisation_record"]["record"] == first
+    assert await _read(env) == first
+
+    # A later apply advances the commit with its record, in one update.
+    second = _record(env, commit="d" * 40, rule=rule, owner=False)
+    signed = await _signed(second, by=env.controller)
+    await _publish(env, organisation_record=signed)
+    assert (await _public(env))["organisation_record"] == signed
+    assert await _read(env) == second
+    assert (await _stored(env))[1] == signed
+
+
+@pytest.mark.asyncio
+async def test_each_update_preserves_what_it_omits_and_null_clears_the_origin(
+    controller_app,
+):
+    env = controller_app
+    await _publish(env, default_delivery_origin=DELIVERY)
+    signed = await _signed(_record(env), by=env.controller)
+
+    # Record only: the origin is kept.
+    await _publish(env, organisation_record=signed)
+    assert await _stored(env) == (DELIVERY, signed)
+
+    # Origin only, in its existing format: the record is kept.
+    other = "https://other-delivery.example"
+    await _publish(env, default_delivery_origin=other)
+    assert await _stored(env) == (other, signed)
+    public = await _public(env)
+    assert (public["default_delivery_origin"], public["organisation_record"]) == (
+        other,
+        signed,
+    )
+
+    # Explicit null clears the origin and keeps the record.
+    await _publish(env, default_delivery_origin=None)
+    assert await _stored(env) == (None, signed)
+
+    # Both in one update.
+    next_signed = await _signed(_record(env, commit="e" * 40), by=env.controller)
+    await _publish(
+        env, organisation_record=next_signed, default_delivery_origin=DELIVERY
+    )
+    assert await _stored(env) == (DELIVERY, next_signed)
+
+
+async def _refused(env, body, *, status, signer=None, covering=True, overrides=None):
+    before = await _stored(env)
+    claims = {"domain": DOMAIN, "operation": "update_namespace"}
+    if "default_delivery_origin" in body:
+        claims["default_delivery_origin"] = body["default_delivery_origin"] or ""
+    response = await send(
+        env,
+        "PATCH",
+        PATH,
+        claims,
+        body,
+        signer=signer,
+        covering=covering,
+        overrides=overrides,
+    )
+    assert response.status_code == status, response.text
+    assert await _stored(env) == before
+    return response
+
+
+@pytest.mark.asyncio
+async def test_a_record_write_needs_the_covering_proof(controller_app):
+    env = controller_app
+    await _publish(
+        env, organisation_record=await _signed(_record(env), by=env.controller)
+    )
+    signed = await _signed(_record(env, commit="d" * 40), by=env.controller)
+    # The legacy form signs no body, so it cannot carry a record.
+    await _refused(env, {"organisation_record": signed}, status=401, covering=False)
+
+
+@pytest.mark.asyncio
+async def test_only_the_current_controller_publishes(controller_app):
+    env = controller_app
+    await _publish(
+        env, organisation_record=await _signed(_record(env), by=env.controller)
+    )
+    other = keypair()
+    # The record is the controller's, but another key signs the request.
+    signed = await _signed(_record(env, commit="d" * 40), by=env.controller)
+    await _refused(env, {"organisation_record": signed}, status=403, signer=other)
+    # The request is the controller's, but another key signed the record.
+    forged = await _signed(_record(env, commit="d" * 40), by=other)
+    await _refused(env, {"organisation_record": forged}, status=422)
+
+
+@pytest.mark.asyncio
+async def test_a_record_must_name_this_registry_and_namespace(controller_app):
+    env = controller_app
+    await _publish(
+        env, organisation_record=await _signed(_record(env), by=env.controller)
+    )
+    elsewhere = await _signed(
+        _record(env, issuer="https://other-registry.example"), by=env.controller
+    )
+    await _refused(env, {"organisation_record": elsewhere}, status=422)
+    signed = await _signed(_record(env, commit="d" * 40), by=env.controller)
+    tampered = json.loads(json.dumps(signed))
+    tampered["record"]["definition_commit"] = "f" * 40
+    await _refused(env, {"organisation_record": tampered}, status=422)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["admitted_people", "people"])
+async def test_a_record_carrying_people_is_refused(controller_app, field):
+    env = controller_app
+    await _publish(
+        env, organisation_record=await _signed(_record(env), by=env.controller)
+    )
+    signed = await _signed(_record(env, commit="d" * 40), by=env.controller)
+    if field == "admitted_people":
+        signed["record"]["admitted_people"] = []
+    else:
+        signed["record"]["teams"][0]["people"] = []
+    await _refused(env, {"organisation_record": signed}, status=422)
+
+
+@pytest.mark.asyncio
+async def test_the_covering_proof_binds_the_whole_body(controller_app):
+    env = controller_app
+    await _publish(
+        env, organisation_record=await _signed(_record(env), by=env.controller)
+    )
+    signed = await _signed(_record(env, commit="d" * 40), by=env.controller)
+    # Signed over an origin-only body, sent with the record.
+    await _refused(
+        env,
+        {"organisation_record": signed},
+        status=401,
+        overrides={"body_sha256": "0" * 64},
+    )
