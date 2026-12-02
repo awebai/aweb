@@ -433,10 +433,16 @@ func TestWakeStatusClearsTheDeliveryEvidenceOfARejectedRow(t *testing.T) {
 }
 
 // listenControl listens on the store's control socket, private to the user
-// as the broker makes it, so the client's socket checks accept it.
+// as the broker makes it, so the client's socket checks accept it. Like the
+// broker (internal/wake/control_path_unix.go:14-19), it first makes the
+// socket's directory 0700: a shortened path lives in the per-user runtime
+// directory, which nothing else may have created on this host.
 func (w *wakeWorld) listenControl() net.Listener {
 	w.t.Helper()
 	path := wakeSocketPath(w.defaultStore())
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		w.t.Fatal(err)
+	}
 	listener, err := net.Listen("unix", path)
 	if err != nil {
 		w.t.Fatal(err)

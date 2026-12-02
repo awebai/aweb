@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -347,8 +348,8 @@ func TestIDTeamInstallCertCompletesAnInterruptedInstall(t *testing.T) {
 }
 
 // Through the built binary: install-cert takes only an explicit
-// --identity-home, and a refusal is aw's typed envelope with its code and
-// exit 2, decided before any lookup.
+// --identity-home. Refusals keep exit 2 in both modes: --json returns the
+// typed envelope, and a human call prints the message on stderr.
 func TestIDTeamInstallCertThroughTheBinary(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -367,17 +368,58 @@ func TestIDTeamInstallCertThroughTheBinary(t *testing.T) {
 	bin := buildAweb(t, ctx)
 	before := homeFiles(t, home)
 
-	implicit := runAweb(t, ctx, bin, canonicalDir(t), "https://unused.example", []string{"AWEB_IDENTITY_HOME=" + home},
-		"id", "team", "install-cert", "--certificate", file)
-	if implicit.exit != 2 || !strings.Contains(string(implicit.stdout), "explicit --identity-home") {
-		t.Fatalf("install-cert without --identity-home: exit %d\nstdout: %s\nstderr: %s", implicit.exit, implicit.stdout, implicit.stderr)
+	for _, refusal := range []struct {
+		name, code, message string
+		args, env           []string
+	}{
+		{
+			name:    "without explicit home",
+			code:    "error",
+			message: "install-cert requires an explicit --identity-home: the home whose identity the certificate names",
+			args:    []string{"id", "team", "install-cert", "--certificate", file},
+			env:     []string{"AWEB_IDENTITY_HOME=" + home},
+		},
+		{
+			name: "another member's certificate",
+			code: "member_mismatch",
+			message: fmt.Sprintf("the certificate names member %s %s (%s), not this home's identity %s %s (%s)",
+				cert.MemberDIDKey, cert.MemberDIDAW, cert.IdentityScope, didOf(key), "", awid.IdentityModeLocal),
+			args: []string{"--identity-home", home, "id", "team", "install-cert", "--certificate", file},
+		},
+	} {
+		for _, mode := range []string{"json", "human"} {
+			t.Run(refusal.name+"/"+mode, func(t *testing.T) {
+				args := append([]string(nil), refusal.args...)
+				if mode == "json" {
+					args = append([]string{"--json"}, args...)
+				}
+				run := runAweb(t, ctx, bin, canonicalDir(t), "https://unused.example", refusal.env, args...)
+				if run.exit != 2 {
+					t.Fatalf("exit %d, want 2; stdout=%s stderr=%s", run.exit, run.stdout, run.stderr)
+				}
+				if mode == "json" {
+					var answer cliErrorEnvelope
+					if err := json.Unmarshal(run.stdout, &answer); err != nil {
+						t.Fatalf("stdout is not one error envelope: %v: %s", err, run.stdout)
+					}
+					if answer.Error.Code != refusal.code || answer.Error.Message != refusal.message {
+						t.Errorf("error=%+v, want code %s and message %q", answer.Error, refusal.code, refusal.message)
+					}
+					if len(run.stderr) != 0 {
+						t.Errorf("typed refusal also wrote stderr: %s", run.stderr)
+					}
+				} else {
+					if len(run.stdout) != 0 {
+						t.Errorf("human refusal wrote stdout: %s", run.stdout)
+					}
+					if got := string(run.stderr); got != refusal.message+"\n" {
+						t.Errorf("human refusal=%q, want %q", got, refusal.message+"\n")
+					}
+				}
+				wantUnchanged(t, home, before)
+			})
+		}
 	}
-	mismatch := runAweb(t, ctx, bin, canonicalDir(t), "https://unused.example", nil,
-		"--identity-home", home, "id", "team", "install-cert", "--certificate", file)
-	if mismatch.exit != 2 || !strings.Contains(string(mismatch.stdout), `"code":"member_mismatch"`) {
-		t.Fatalf("install-cert of another member's certificate: exit %d\nstdout: %s\nstderr: %s", mismatch.exit, mismatch.stdout, mismatch.stderr)
-	}
-	wantUnchanged(t, home, before)
 }
 
 // A seat whose certificate was renewed fetches the new one with --force, as
