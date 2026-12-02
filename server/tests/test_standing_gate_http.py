@@ -1842,3 +1842,216 @@ async def test_a_contact_remove_that_waited_with_standing_unchanged_removes_it(
     )
     assert response.status_code == 200, response.text
     assert remaining == 0
+
+
+async def _agent_write_while_held(env, monkeypatch, *, deny, hold_sql, hold_arg, send):
+    """Run an ordinary agent write while ``hold_sql`` holds the row it waits on."""
+    import asyncio
+
+    registry_view, follower, handle, statement = await _standing_setup(env, monkeypatch)
+    async with env.db.transaction() as holder:
+        await holder.fetch_one(hold_sql, hold_arg)
+        waiting = asyncio.create_task(send(statement))
+        await _wait_until_blocked_on_a_lock(env)
+        if deny:
+            registry_view.invalidate(handle)
+            moment = _now().replace(microsecond=0)
+            follower.view.apply(registry_view.range(0, observed=moment), now=_now())
+    return await waiting
+
+
+async def _alice_workspace(env):
+    return await env.db.fetch_one(
+        "SELECT workspace_id, last_seen_at, hostname FROM {{tables.workspaces}} "
+        "WHERE agent_id=$1 AND deleted_at IS NULL",
+        env.actors["alice"].id,
+    )
+
+
+async def _post_as_alice(env, path, payload, statement, method="POST"):
+    import json as jsonlib
+
+    body = jsonlib.dumps(payload).encode()
+    return await env.client.request(
+        method,
+        path,
+        content=body,
+        headers={
+            **_actor_v2_headers(
+                env,
+                env.actors["alice"],
+                method=method,
+                path=path,
+                body=body,
+                standing=[statement],
+            ),
+            "Content-Type": "application/json",
+        },
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deny", [True, False], ids=["deny", "unchanged"])
+async def test_heartbeat_rechecks_standing_after_its_workspace_wait(
+    registered_privacy_app, monkeypatch, deny
+):
+    env = registered_privacy_app
+    before = await _alice_workspace(env)
+    response = await _agent_write_while_held(
+        env,
+        monkeypatch,
+        deny=deny,
+        hold_sql="SELECT 1 FROM {{tables.workspaces}} WHERE workspace_id=$1 FOR UPDATE",
+        hold_arg=before["workspace_id"],
+        send=lambda statement: _post_as_alice(
+            env, "/v1/agents/heartbeat", {}, statement
+        ),
+    )
+    after = await _alice_workspace(env)
+    if deny:
+        assert response.status_code == 403, response.text
+        assert response.json()["detail"]["code"] == "standing_denied"
+        assert after["last_seen_at"] == before["last_seen_at"]
+    else:
+        assert response.status_code == 200, response.text
+        assert after["last_seen_at"] != before["last_seen_at"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deny", [True, False], ids=["deny", "unchanged"])
+async def test_workspace_patch_rechecks_standing_after_its_workspace_wait(
+    registered_privacy_app, monkeypatch, deny
+):
+    env = registered_privacy_app
+    before = await _alice_workspace(env)
+    origin = "https://github.com/example/standing-patch-" + uuid4().hex[:8]
+    response = await _agent_write_while_held(
+        env,
+        monkeypatch,
+        deny=deny,
+        hold_sql="SELECT 1 FROM {{tables.workspaces}} WHERE workspace_id=$1 FOR UPDATE",
+        hold_arg=before["workspace_id"],
+        send=lambda statement: _post_as_alice(
+            env,
+            "/v1/agents/me",
+            {"hostname": "patched-host", "repo_origin": origin},
+            statement,
+            method="PATCH",
+        ),
+    )
+    after = await _alice_workspace(env)
+    repos = await env.db.fetch_val(
+        "SELECT count(*) FROM {{tables.repos}} WHERE origin_url=$1 OR canonical_origin LIKE $2",
+        origin,
+        "%" + origin.rsplit("/", 1)[-1] + "%",
+    )
+    if deny:
+        assert response.status_code == 403, response.text
+        assert response.json()["detail"]["code"] == "standing_denied"
+        assert after["hostname"] == before["hostname"]
+        # The repo it would have created rolls back with the update.
+        assert repos == 0
+    else:
+        assert response.status_code == 200, response.text
+        assert after["hostname"] == "patched-host"
+        assert repos == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deny", [True, False], ids=["deny", "unchanged"])
+async def test_control_signal_rechecks_standing_after_its_target_wait(
+    registered_privacy_app, monkeypatch, deny
+):
+    env = registered_privacy_app
+    bob = env.actors["bob"]
+    response = await _agent_write_while_held(
+        env,
+        monkeypatch,
+        deny=deny,
+        # The signal's foreign key to its target waits on this row.
+        hold_sql="SELECT 1 FROM {{tables.agents}} WHERE agent_id=$1 FOR UPDATE",
+        hold_arg=bob.id,
+        send=lambda statement: _post_as_alice(
+            env, "/v1/agents/bob/control", {"signal": "pause"}, statement
+        ),
+    )
+    signals = await env.db.fetch_val(
+        "SELECT count(*) FROM {{tables.control_signals}} WHERE target_agent_id=$1",
+        bob.id,
+    )
+    if deny:
+        assert response.status_code == 403, response.text
+        assert response.json()["detail"]["code"] == "standing_denied"
+        assert signals == 0
+    else:
+        assert response.status_code == 200, response.text
+        assert signals == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deny", [True, False], ids=["deny", "unchanged"])
+async def test_event_subscription_rechecks_standing_after_its_row_wait(
+    registered_privacy_app, monkeypatch, deny
+):
+    from installation_fixtures import install_fixture_app
+
+    from aweb.app_registry import AppEmitKey, AppEventType
+
+    env = registered_privacy_app
+    alice = env.actors["alice"]
+    await install_fixture_app(
+        env.db,
+        team_id=TEAM,
+        app_id="folio",
+        origin="https://folio.aweb.ai",
+        app_version="1.x",
+        manifest_version=1,
+        digest="sha256:" + "ab" * 32,
+        granted_scopes=["folio:read"],
+        installed_by_agent_id=str(alice.id),
+        event_types=[AppEventType(type="doc.changed", default_delivery_intent="wake")],
+        emit_keys=[AppEmitKey(kid="emit-1", did_key=alice.did)],
+    )
+    first = await env.client.post(
+        "/v1/events/subscriptions",
+        json={"type": "folio/doc.changed", "resource_ref": "pitch"},
+        headers=_actor_v2_headers(
+            env,
+            alice,
+            method="POST",
+            path="/v1/events/subscriptions",
+            body=b'{"type":"folio/doc.changed","resource_ref":"pitch"}',
+        ),
+    )
+    assert first.status_code == 200, first.text
+    subscription_id = first.json()["subscription_id"]
+    response = await _agent_write_while_held(
+        env,
+        monkeypatch,
+        deny=deny,
+        hold_sql="SELECT 1 FROM {{tables.app_event_subscriptions}} "
+        "WHERE subscription_id=$1::uuid FOR UPDATE",
+        hold_arg=subscription_id,
+        send=lambda statement: _post_as_alice(
+            env,
+            "/v1/events/subscriptions",
+            {
+                "type": "folio/doc.changed",
+                "resource_ref": "pitch",
+                "delivery_intent": "ambient",
+            },
+            statement,
+        ),
+    )
+    intent = await env.db.fetch_val(
+        "SELECT delivery_intent FROM {{tables.app_event_subscriptions}} "
+        "WHERE subscription_id=$1::uuid",
+        subscription_id,
+    )
+    if deny:
+        assert response.status_code == 403, response.text
+        assert response.json()["detail"]["code"] == "standing_denied"
+        assert intent == "wake"
+    else:
+        assert response.status_code == 200, response.text
+        assert intent == "ambient"
