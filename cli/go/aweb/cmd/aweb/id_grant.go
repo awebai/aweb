@@ -761,13 +761,13 @@ func revokeUnrecordedGrant(ctx context.Context, client *aweb.Client, home, grant
 	kind, _, revokeErr := requestGrantRevocation(ctx, client, grantID, teamID)
 	var result error
 	if kind == revocationConfirmed {
-		result = fmt.Errorf("record app tool policy for grant %s: %w (grant revoked)", grantID, cause)
+		result = fmt.Errorf("record app tool policy for grant %s on team %s: %w (grant revoked)", grantID, teamID, cause)
 	} else {
 		detail := "the revoke was not confirmed"
 		if revokeErr != nil {
 			detail = revokeErr.Error()
 		}
-		result = fmt.Errorf("record app tool policy for grant %s: %w (revoking the grant also failed: %s; revoke it with `%s`)", grantID, cause, detail, grantRevokeRetry(home, grantID, teamID, ""))
+		result = fmt.Errorf("record app tool policy for grant %s on team %s: %w (revoking the grant also failed: %s; revoke it with `%s`)", grantID, teamID, cause, detail, grantRevokeRetry(home, grantID, teamID, ""))
 	}
 	var refused *refusal
 	if errors.As(cause, &refused) {

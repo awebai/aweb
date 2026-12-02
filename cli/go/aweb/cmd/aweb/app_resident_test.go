@@ -200,10 +200,10 @@ func TestARefusedSnapshotReportsTheGrantAndItsRevoke(t *testing.T) {
 	}{
 		{"rebind, revoke confirmed", minted.GrantID, "identity_changed",
 			refuse("identity_changed", "identity_changed: changed; no snapshot was written"),
-			[]string{minted.GrantID, "grant revoked"}},
+			[]string{minted.GrantID, "team " + g.w.teamID, "grant revoked"}},
 		{"changed approval, revoke unconfirmed", unknown, "app_installation_changed",
 			refuse("app_installation_changed", "app_installation_changed: the approval changed"),
-			[]string{unknown, "revoking the grant also failed", "aweb --identity-home " + g.resident.Root + " id grant revoke " + unknown}},
+			[]string{unknown, "team " + g.w.teamID, "revoking the grant also failed", "aweb --identity-home " + g.resident.Root + " id grant revoke " + unknown}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -554,7 +554,8 @@ def main():
     assert result.returncode != 0, result.stdout
     marker = "record app tool policy for grant "
     assert marker in result.stderr and "(grant revoked)" in result.stderr, result.stderr
-    revoked = result.stderr.split(marker, 1)[1].split(":", 1)[0]
+    revoked, rest = result.stderr.split(marker, 1)[1].split(" on team ", 1)
+    assert rest.startswith(resident["team_id"] + ": "), result.stderr
     assert (
         psql(
             f"SELECT revoked_at IS NOT NULL FROM aweb.identity_session_grants WHERE grant_id = '{revoked}'"
@@ -585,6 +586,8 @@ def held(request, argv):
     once the server has handled it, and return the process with the hold in
     place. If the hold never comes, the barrier is disarmed and released and
     the process is stopped and reaped before the failure is raised."""
+    for name in ("armed", "held", "release"):
+        (BARRIER / name).unlink(missing_ok=True)
     (BARRIER / "armed").write_text(request)
     process = subprocess.Popen(
         ["aweb", *argv],
@@ -613,14 +616,19 @@ def stop(process):
     killing it if it does not: every wait is bounded and the process is reaped."""
     (BARRIER / "release").write_text("")
     try:
-        return process.communicate(timeout=30)
-    except subprocess.TimeoutExpired:
-        process.terminate()
         try:
-            return process.communicate(timeout=10)
+            return process.communicate(timeout=30)
         except subprocess.TimeoutExpired:
-            process.kill()
-            return process.communicate(timeout=10)
+            process.terminate()
+            try:
+                return process.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                return process.communicate(timeout=10)
+    finally:
+        # A release nobody consumed must not free the next hold early.
+        for name in ("armed", "release"):
+            (BARRIER / name).unlink(missing_ok=True)
 
 
 def release(process):
@@ -742,7 +750,10 @@ def rebind_cases(work, resident, as_resident, earlier_grant):
     assert process.returncode == 2, (process.returncode, out, err)
     refused = json.loads(out)["error"]
     assert refused["code"] == "identity_changed", refused
-    assert f"record app tool policy for grant {grant}: " in refused["message"], refused
+    assert (
+        f"record app tool policy for grant {grant} on team {resident['team_id']}: "
+        in refused["message"]
+    ), refused
     assert "(grant revoked)" in refused["message"], refused
     # Only that grant was revoked: every earlier grant, the live one included,
     # is as it was.
