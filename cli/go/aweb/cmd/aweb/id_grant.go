@@ -31,7 +31,7 @@ import (
 // the client: the standing team client of the selected home and team, so the
 // request goes to the home's checked binding. Mint binds the apps the
 // resident approved for the team's installation (app_grant.go), as aw does;
-// --bundle has no caller and is not carried.
+// --app-tool and --bundle have no caller and are not carried.
 
 const (
 	codeGrantNotFound   = "grant_not_found"
@@ -436,7 +436,7 @@ type grantMintOutput struct {
 }
 
 func newIDGrantMintCommand() *cobra.Command {
-	var scopes, appTools []string
+	var scopes []string
 	var label, out, custodySocket string
 	ttl := grantTTL{d: grantNeverTTL}
 	cmd := &cobra.Command{
@@ -450,7 +450,6 @@ func newIDGrantMintCommand() *cobra.Command {
 			}
 			answer, err := executeGrantMint(cmd.Context(), home, selectedTeam(cmd), grantMintRequest{
 				Scopes: scopes, TTL: ttl.d, Label: label, Out: out, CustodySocket: custodySocket,
-				AppTools: appTools, ExplicitApps: cmd.Flags().Changed("app-tool"),
 				ReservedNames: reservedRootCommandNames(cmd.Root()),
 			}, &awid.NetTXTResolver{})
 			if err != nil {
@@ -469,7 +468,6 @@ func newIDGrantMintCommand() *cobra.Command {
 	cmd.Flags().StringVar(&label, "label", "", "Optional label for the grant")
 	cmd.Flags().StringVar(&out, "out", "", "Directory to write the grant seat (created fresh; a non-empty directory is refused)")
 	cmd.Flags().StringVar(&custodySocket, "custody-socket", "", "Resident custody Unix socket path to write into grant.yaml")
-	cmd.Flags().StringArrayVar(&appTools, "app-tool", nil, "Select app:verb tools for this grant; requires plugin install approval for this team's current installation")
 	return cmd
 }
 
@@ -480,10 +478,6 @@ type grantMintRequest struct {
 	Label         string
 	Out           string
 	CustodySocket string
-	// AppTools are the --app-tool selections; ExplicitApps is whether the
-	// flag was given, which makes every app difference a refusal.
-	AppTools      []string
-	ExplicitApps  bool
 	ReservedNames map[string]bool
 }
 
@@ -539,12 +533,12 @@ func executeGrantMint(ctx context.Context, home standinghome.Home, teamSelector 
 	var skipped []skippedGrantApp
 	if err := withHomeLock(home, func() error {
 		var err error
-		apps, skipped, err = prepareGrantAppSnapshots(home.Root, signed.Team, req.ExplicitApps, req.AppTools, grantAppDeniedOrigins(signed.Base, signed.Registry), req.ReservedNames)
+		apps, skipped, err = prepareGrantAppSnapshots(home.Root, signed.Team, grantAppDeniedOrigins(signed.Base, signed.Registry), req.ReservedNames)
 		return err
 	}); err != nil {
 		return grantMintOutput{}, err
 	}
-	skipped, err = bindGrantInstallations(ctx, client, signed.Team, home.Root, req.ExplicitApps, apps, skipped)
+	skipped, err = bindGrantInstallations(ctx, client, signed.Team, home.Root, apps, skipped)
 	if err != nil {
 		return grantMintOutput{}, err
 	}
