@@ -753,14 +753,25 @@ func writeGrantAppSnapshot(home standinghome.Home, signed standinghome.SignedSer
 // not be written, through revoke's own request, as aw does
 // (cli/go/cmd/aw/id_grant.go:413-428): no grant is left that custody could
 // not sign for exactly.
+//
+// A refusal keeps its own code, and its message becomes the whole result, so
+// the grant and its revoke reach the user, who is shown a refusal's message
+// rather than the error around it (main.go).
 func revokeUnrecordedGrant(ctx context.Context, client *aweb.Client, home, grantID, teamID string, cause error) error {
 	kind, _, revokeErr := requestGrantRevocation(ctx, client, grantID, teamID)
+	var result error
 	if kind == revocationConfirmed {
-		return fmt.Errorf("record app tool policy for grant %s: %w (grant revoked)", grantID, cause)
+		result = fmt.Errorf("record app tool policy for grant %s: %w (grant revoked)", grantID, cause)
+	} else {
+		detail := "the revoke was not confirmed"
+		if revokeErr != nil {
+			detail = revokeErr.Error()
+		}
+		result = fmt.Errorf("record app tool policy for grant %s: %w (revoking the grant also failed: %s; revoke it with `%s`)", grantID, cause, detail, grantRevokeRetry(home, grantID, teamID, ""))
 	}
-	detail := "the revoke was not confirmed"
-	if revokeErr != nil {
-		detail = revokeErr.Error()
+	var refused *refusal
+	if errors.As(cause, &refused) {
+		return &refusal{code: refused.code, message: result.Error(), exit: refused.exit}
 	}
-	return fmt.Errorf("record app tool policy for grant %s: %w (revoking the grant also failed: %s; revoke it with `%s`)", grantID, cause, detail, grantRevokeRetry(home, grantID, teamID, ""))
+	return result
 }

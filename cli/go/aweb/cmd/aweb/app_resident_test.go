@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -159,4 +161,67 @@ func TestMintRefusesAHomeRebindBeforeItReadsConsent(t *testing.T) {
 		t.Fatalf("a grant was minted for a rebound home: %+v", listed.Grants)
 	}
 	assertReplacementKept(t, g.resident, replaced)
+}
+
+// A grant whose app snapshot is refused is revoked, and the refusal the user
+// sees keeps its own code together with the whole recovery: the grant, whether
+// its revoke was confirmed and, if it was not, the command that revokes it.
+// Both modes print it; it is never reduced to the inner refusal.
+func TestARefusedSnapshotReportsTheGrantAndItsRevoke(t *testing.T) {
+	g := newMintWorld(t)
+	client, _, err := signedTeamClient(g.ctx, g.resident, g.w.teamID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	minted := g.mint(t, g.resident, grantMintRequest{Scopes: []string{"mail.read"}, TTL: 10 * time.Minute, Out: seatPath(t)})
+	const unknown = "9f2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+	cases := []struct {
+		name, grant, code string
+		cause             error
+		want              []string
+	}{
+		{"rebind, revoke confirmed", minted.GrantID, "identity_changed",
+			refuse("identity_changed", "identity_changed: changed; no snapshot was written"),
+			[]string{minted.GrantID, "grant revoked"}},
+		{"changed approval, revoke unconfirmed", unknown, "app_installation_changed",
+			refuse("app_installation_changed", "app_installation_changed: the approval changed"),
+			[]string{unknown, "revoking the grant also failed", "aweb --identity-home " + g.resident.Root + " id grant revoke " + unknown}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := revokeUnrecordedGrant(g.ctx, client, g.resident.Root, c.grant, g.w.teamID, c.cause)
+			if refusalCode(err) != c.code {
+				t.Fatalf("got %v, want the %s refusal", err, c.code)
+			}
+			// The refusal main reports (main.go's errors.As over the error).
+			var typed *refusal
+			if !errors.As(err, &typed) {
+				t.Fatalf("%v carries no refusal", err)
+			}
+			for _, asJSON := range []bool{false, true} {
+				var stdout, stderr bytes.Buffer
+				if werr := reportRefusal(&stdout, &stderr, typed, asJSON); werr != nil {
+					t.Fatal(werr)
+				}
+				shown := stderr.String()
+				if asJSON {
+					var envelope struct {
+						Error struct{ Code, Message string } `json:"error"`
+					}
+					if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil || envelope.Error.Code != c.code {
+						t.Fatalf("json envelope %q: %v", stdout.String(), err)
+					}
+					shown = envelope.Error.Message
+				}
+				for _, want := range c.want {
+					if !strings.Contains(shown, want) {
+						t.Fatalf("json=%v: %q does not report %q", asJSON, shown, want)
+					}
+				}
+			}
+		})
+	}
+	if status, err := client.IdentityGrantStatus(g.ctx, minted.GrantID); err != nil || status.RevokedAt == "" {
+		t.Fatalf("the minted grant was not revoked: %+v, %v", status, err)
+	}
 }
