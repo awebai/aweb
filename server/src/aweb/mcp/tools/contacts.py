@@ -69,6 +69,8 @@ async def add_contact(
             contact_did_aw=resolved.did_aw,
             binding_controller_did=resolved.controller_did,
             label=label or None,
+            request=auth.request,
+            owner_agent_id=auth.agent_id,
         )
     except FederationAuthorityError as exc:
         return json.dumps({"error": exc.reason})
@@ -94,6 +96,8 @@ async def add_contact_by_handle(db_infra, *, handle: str, label: str = "") -> st
             target_agent_name=agent_name,
             label=label or "",
             status="pending",
+            request=auth.request,
+            owner_agent_id=auth.agent_id,
         )
     except ServiceError as exc:
         return json.dumps({"error": exc.detail})
@@ -138,7 +142,11 @@ async def remove_contact(db_infra, *, contact_id: str) -> str:
     owner_dids = normalize_owner_dids(owner_dids=[auth.did_aw, auth.did_key])
     try:
         await remove_contact_record(
-            db_infra, owner_dids=owner_dids, contact_id=contact_id
+            db_infra,
+            owner_dids=owner_dids,
+            contact_id=contact_id,
+            request=auth.request,
+            owner_agent_id=auth.agent_id,
         )
     except ServiceError as exc:
         return json.dumps({"error": exc.detail})

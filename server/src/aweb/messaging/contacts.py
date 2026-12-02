@@ -17,7 +17,7 @@ from aweb.db import TransactionInfra
 
 from aweb.messaging.handle_addresses import normalize_hosted_handle_reference
 from aweb.service_errors import ConflictError, ValidationError
-from aweb.team_auth_deps import recheck_request_standing
+from aweb.team_auth_deps import recheck_request_standing, request_admitted_standing
 
 CONTACT_ADDRESS_PATTERN = re.compile(r"^[a-zA-Z0-9/_.-]+$")
 HANDLE_NAMESPACE_PATTERN = re.compile(r"^[a-zA-Z0-9_.-]+$")
@@ -43,6 +43,27 @@ def normalize_owner_dids(
     return normalized
 
 
+async def _owner_contact_write(aweb_db, request, owner_agent_id, query, *args):
+    """Run one contact write; an ordinary owner's standing is re-decided before commit.
+
+    A request with an admitted standing receipt writes in a transaction that
+    rechecks the owner's exact row, statement and applied feed after the write
+    and its waits; a refusal rolls back. Callers with no ordinary receipt (the
+    host, identity-only, grant, or automatic delivery projection) keep their
+    own authority and write as before.
+    """
+    if request_admitted_standing(request) is None:
+        return await aweb_db.fetch_one(query, *args)
+    async with aweb_db.transaction() as tx:
+        row = await tx.fetch_one(query, *args)
+        await recheck_request_standing(
+            request,
+            tx,
+            agent_id=UUID(str(owner_agent_id)) if owner_agent_id else None,
+        )
+    return row
+
+
 async def add_contact(
     db,
     *,
@@ -52,6 +73,8 @@ async def add_contact(
     status: str = "active",
     contact_did_aw: str | None = None,
     binding_controller_did: str | None = None,
+    request=None,
+    owner_agent_id=None,
 ) -> dict:
     """Add a contact to the team. Returns the created contact dict.
 
@@ -74,7 +97,10 @@ async def add_contact(
     if controller_did is not None and not controller_did.startswith("did:key:z"):
         raise ValidationError("Invalid binding_controller_did format")
 
-    row = await aweb_db.fetch_one(
+    row = await _owner_contact_write(
+        aweb_db,
+        request,
+        owner_agent_id,
         """
         INSERT INTO {{tables.contacts}} (
             owner_did, contact_address, label, status, contact_did_aw,
@@ -264,6 +290,8 @@ async def add_handle_contact(
     target_agent_name: str | None = None,
     label: str = "",
     status: str = "pending",
+    request=None,
+    owner_agent_id=None,
 ) -> dict:
     """Add a handle contact for a namespace or a specific namespace agent."""
     aweb_db = db.get_manager("aweb")
@@ -271,7 +299,10 @@ async def add_handle_contact(
     agent_name = _normalize_target_agent_name(target_agent_name)
     contact_status = _normalize_status(status)
 
-    row = await aweb_db.fetch_one(
+    row = await _owner_contact_write(
+        aweb_db,
+        request,
+        owner_agent_id,
         """
         INSERT INTO {{tables.contacts}} (
             owner_did, contact_address, label, reference_type, status,
@@ -681,6 +712,8 @@ async def remove_contact(
     owner_did: str | None = None,
     owner_dids: list[str] | None = None,
     contact_id: str,
+    request=None,
+    owner_agent_id=None,
 ) -> None:
     """Remove a contact by ID. Idempotent (no error if not found).
 
@@ -695,7 +728,10 @@ async def remove_contact(
     owner_keys = normalize_owner_dids(owner_did=owner_did, owner_dids=owner_dids)
     if not owner_keys:
         return
-    await aweb_db.execute(
+    await _owner_contact_write(
+        aweb_db,
+        request,
+        owner_agent_id,
         "DELETE FROM {{tables.contacts}} WHERE contact_id = $1 AND owner_did = ANY($2::text[])",
         contact_uuid,
         owner_keys,

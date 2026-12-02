@@ -86,6 +86,8 @@ async def create_contact(
         contact_did_aw=resolved.did_aw,
         binding_controller_did=resolved.controller_did,
         label=payload.label,
+        request=request,
+        owner_agent_id=identity.agent_id,
     )
     return ContactView(**result)
 
@@ -196,5 +198,11 @@ async def delete_contact(
     db=Depends(get_db),
     identity: MessagingAuth = Depends(get_messaging_auth),
 ) -> dict:
-    await remove_contact(db, owner_dids=_owner_dids(identity), contact_id=contact_id)
+    await remove_contact(
+        db,
+        owner_dids=_owner_dids(identity),
+        contact_id=contact_id,
+        request=request,
+        owner_agent_id=identity.agent_id,
+    )
     return {"deleted": True}
