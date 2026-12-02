@@ -226,3 +226,79 @@ func TestIDTeamCreateRemovesASetAsideKeyTheRegistryDoesNotPin(t *testing.T) {
 		t.Fatalf("a team key was saved: %v, %v", exists, err)
 	}
 }
+
+// competingWriter runs its write, under the home lock a competing command
+// takes, once: at the record check's second read, after the create has
+// verified the home's binding and before it writes anything.
+type competingWriter struct {
+	inner awid.TXTResolver
+	write func() error
+	calls *int
+}
+
+func (r competingWriter) LookupTXT(ctx context.Context, name string) ([]string, error) {
+	*r.calls++
+	if *r.calls == 2 {
+		if err := r.write(); err != nil {
+			return nil, err
+		}
+	}
+	return r.inner.LookupTXT(ctx, name)
+}
+
+// When another command changes the home's controller or its pin after the
+// create read them, the create refuses before writing a team key or creating
+// the team under the former binding, and the other command's change stands.
+func TestIDTeamCreateRefusesWhenTheHomesBindingChangesUnderIt(t *testing.T) {
+	for _, change := range []string{"pin", "controller"} {
+		t.Run(change, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			defer cancel()
+			world := newCreateWorld(t, ctx)
+			home := resolvedHome(t, world.home)
+			replacement := newKey(t)
+			write := func() error {
+				return withHomeLock(home, func() error {
+					if change == "pin" {
+						meta, err := standinghome.LoadControllerMeta(world.home, world.domain)
+						if err != nil {
+							return err
+						}
+						meta.RegistryURL = "https://other-registry.example"
+						return standinghome.SaveControllerMeta(world.home, world.domain, meta)
+					}
+					keyPath, err := standinghome.ControllerKeyPath(world.home, world.domain)
+					if err != nil {
+						return err
+					}
+					if err := os.Remove(keyPath); err != nil {
+						return err
+					}
+					return standinghome.SaveControllerKey(world.home, world.domain, replacement)
+				})
+			}
+			calls := 0
+			_, err := world.teamCreate(t, ctx, "crew", competingWriter{world.stack.TXTResolver(), write, &calls})
+			if err == nil {
+				t.Fatal("the create completed under the former binding")
+			}
+			if exists, existsErr := standinghome.TeamKeyExists(world.home, world.domain, "crew"); existsErr != nil || exists {
+				t.Fatalf("a team key was written: %v, %v", exists, existsErr)
+			}
+			if _, getErr := world.registry(t).GetTeam(ctx, world.pin(t), world.domain, "crew", world.controller); getErr == nil {
+				t.Fatal("the team was created under the former binding")
+			}
+			if change == "pin" {
+				meta, err := standinghome.LoadControllerMeta(world.home, world.domain)
+				if err != nil || meta.RegistryURL != "https://other-registry.example" {
+					t.Fatalf("the competing pin was not kept: %+v, %v", meta, err)
+				}
+			} else {
+				key, err := standinghome.LoadControllerKey(world.home, world.domain)
+				if err != nil || !key.Equal(replacement) {
+					t.Fatalf("the competing controller was not kept: %v", err)
+				}
+			}
+		})
+	}
+}

@@ -97,7 +97,13 @@ func TestAnUnconfirmedKeyIsSetAsideRestoredOrRemoved(t *testing.T) {
 	if got, path, err := LoadUnconfirmedTeamKey(root, "acme.example", "crew"); err != nil || path != aside || !got.Equal(key) {
 		t.Fatalf("load unconfirmed %s, %v", path, err)
 	}
-	if err := RestoreUnconfirmedTeamKey(root, "acme.example", "crew"); err != nil {
+	if err := RestoreUnconfirmedTeamKey(root, "acme.example", "crew", freshTeamKey(t).Public().(ed25519.PublicKey)); !errors.Is(err, ErrTeamKeyNotExpected) {
+		t.Fatalf("restore as another key: %v", err)
+	}
+	if got, _, err := LoadUnconfirmedTeamKey(root, "acme.example", "crew"); err != nil || !got.Equal(key) {
+		t.Fatalf("a refused restore moved the set-aside key: %v", err)
+	}
+	if err := RestoreUnconfirmedTeamKey(root, "acme.example", "crew", pub); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := LoadTeamKey(root, "acme.example", "crew"); err != nil || !got.Equal(key) {
