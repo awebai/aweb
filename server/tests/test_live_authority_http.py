@@ -434,3 +434,41 @@ async def test_approval_decides_on_evidence_still_current_after_the_request_lock
     else:
         assert result.status_code == 200, result.text
         assert await _request_state(env, request_id) == "approved"
+
+
+@pytest.mark.asyncio
+async def test_other_live_lane_acts_read_revocation_live_while_ordinary_requests_keep_the_cache(
+    apps,
+):
+    """The shared live dependency also serves decline, uninstall and the
+    identity-wide inbound-mode write; each keeps its own authority owner and
+    now sees an accepted revocation at once."""
+    env = apps
+    installed = await _install(env)
+    assert installed.status_code == 200, installed.text
+    request_id = await _requested(env)
+    await _warm(env, "alice")
+    await _revoke(env, "alice")
+    await _warm(env, "alice")
+    acts = {
+        "decline": ("POST", f"/v1/apps/requests/{request_id}/decline", None),
+        "uninstall": (
+            "POST",
+            "/v1/apps/fixture/uninstall",
+            {"expected_generation": installed.json()["generation"]},
+        ),
+        "inbound-mode": (
+            "PATCH",
+            "/v1/agents/me/inbound-mode",
+            {"inbound_mode": "open"},
+        ),
+    }
+    for act, (method, path, body) in acts.items():
+        refused = await _team_request(env, "alice", method, path, body)
+        assert refused.status_code == 401, (act, refused.text)
+        assert refused.json()["detail"]["code"] == "certificate_revoked", act
+    assert await _request_state(env, request_id) == "pending"
+    assert (
+        await env.db.fetch_val("SELECT state FROM {{tables.team_app_installs}}")
+        == "active"
+    )
