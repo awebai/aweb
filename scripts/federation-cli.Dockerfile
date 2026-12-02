@@ -9,7 +9,8 @@ COPY cli/go/go.mod cli/go/go.sum ./
 RUN go mod download
 COPY cli/go/ ./
 RUN CGO_ENABLED=0 go build -trimpath -o /out/aw ./cmd/aw
-RUN CGO_ENABLED=0 go build -trimpath -o /out/aweb ./aweb/cmd/aweb
+ARG AWEB_SOURCE_SHA=dev
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-X main.commit=${AWEB_SOURCE_SHA}" -o /out/aweb ./aweb/cmd/aweb
 COPY scripts/cross-registry-id-verifier.go /tmp/cross-registry-id-verifier.go
 RUN CGO_ENABLED=0 go build -trimpath -o /out/id-tree-verifier /tmp/cross-registry-id-verifier.go
 

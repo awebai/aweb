@@ -67,6 +67,8 @@ def command(
     confirmation=None,
     fingerprint=None,
     refusal=None,
+    shown_request=None,
+    refusal_exit=None,
 ):
     child = pexpect.spawn(
         program, args, cwd=str(ROOT / cwd), encoding="utf-8", timeout=120, echo=False
@@ -89,6 +91,11 @@ def command(
             break
         if found == 3:
             assert confirmation in ("y", "n") and child.match.group(1) == fingerprint
+            if shown_request is not None:
+                # The exact retained request is on screen before the question,
+                # and no key was unlocked before the person answered.
+                shown = "".join(transcript)
+                assert shown_request in shown and prompts == 0, shown
             confirmations += 1
             child.sendline(confirmation)
             continue
@@ -104,6 +111,12 @@ def command(
         assert confirmations == 1, text
     if confirmation == "n":
         assert child.exitstatus != 0 and "human_approval_required" in text, text
+        if refusal_exit is not None:
+            assert child.exitstatus == refusal_exit and prompts == 0, (
+                child.exitstatus,
+                prompts,
+                text,
+            )
         return None
     if fail_registration:
         assert child.exitstatus != 0, text
@@ -229,14 +242,12 @@ def b10_continuation(person, human_home, record):
 
     # The produced person must verify now, at the real registry and DNS, before
     # anything relies on it: the import's registered flag is not a read-back.
-    case_dir = Path(tempfile.mkdtemp(prefix="b10-person-case-"))
-    case_file = case_dir / "person.json"
-    case_file.write_text(
-        json.dumps([public_case(human_home, record, kind="human", human=person)])
-    )
-    subprocess.run(["id-tree-verifier", "verify-file", str(case_file)], check=True)
-    case_file.unlink()
-    case_dir.rmdir()
+    with tempfile.TemporaryDirectory(prefix="b10-person-case-") as case_dir:
+        case_file = Path(case_dir) / "person.json"
+        case_file.write_text(
+            json.dumps([public_case(human_home, record, kind="human", human=person)])
+        )
+        subprocess.run(["id-tree-verifier", "verify-file", str(case_file)], check=True)
     print("PASS: the produced person verifies as human at the registry", flush=True)
 
     homes = Path(tempfile.mkdtemp(prefix="b10-homes-"))
@@ -346,13 +357,19 @@ def b10_continuation(person, human_home, record):
         "--out",
         str(out / "machine-response.json"),
     ]
+    # A decline signs nothing: the person's issuance log is unchanged.
+    issuance = human_home / "id-issuance"
+    before = {p.name: p.read_bytes() for p in issuance.glob("*.json")}
     native(
         approve,
         json_output=False,
         confirmation="n",
         fingerprint=requested["fingerprint"],
+        shown_request=requested["request_id"],
+        refusal_exit=2,
     )
     assert not (out / "machine-response.json").exists()
+    assert {p.name: p.read_bytes() for p in issuance.glob("*.json")} == before
     pending, _ = native(
         ["id", "child", "show", requested["request_id"], *person_flags, "--json"]
     )
@@ -362,8 +379,10 @@ def b10_continuation(person, human_home, record):
         json_output=False,
         confirmation="y",
         fingerprint=requested["fingerprint"],
+        shown_request=requested["request_id"],
     )
     assert prompts == 1, prompts
+    assert len(list(issuance.glob("*.json"))) == len(before) + 1
     imported, _ = native(
         [
             "--identity-home",
@@ -382,15 +401,14 @@ def b10_continuation(person, human_home, record):
     assert imported["registration"] == "registered" and imported["id"] == machine_id, (
         imported
     )
-    machine_who, _ = native(["--identity-home", str(machine_home), "who", "--json"])
-    assert (
-        machine_who["identity_valid"] is True
-        and machine_who["outcome"] == "nearest_human"
-    ), machine_who
-    assert machine_who["human_id"] == person and machine_who["chain"] == [
-        dict(id=person, kind="human"),
-        dict(id=machine_id, kind="agent"),
-    ], machine_who
+    machine_who = assert_who(
+        str(homes),
+        person,
+        [dict(id=person, kind="human"), dict(id=machine_id, kind="agent")],
+        program="aweb",
+        prefix=("--identity-home", str(machine_home)),
+        domain=PERSON_DOMAIN,
+    )
     print(
         "PASS: the produced person signs a registered machine through native aweb",
         flush=True,
@@ -470,16 +488,18 @@ def b10_continuation(person, human_home, record):
             "--json",
         ]
     )
-    seat_who, _ = native(["--identity-home", str(seat_home), "who", "--json"])
-    assert (
-        seat_who["identity_valid"] is True and seat_who["outcome"] == "nearest_human"
-    ), seat_who
-    assert seat_who["human_id"] == person and seat_who["reason"] == "verified", seat_who
-    assert seat_who["chain"] == [
-        dict(id=person, kind="human"),
-        dict(id=machine_id, kind="agent"),
-        dict(id=seat["did_key"], kind="agent"),
-    ], seat_who
+    seat_who = assert_who(
+        str(homes),
+        person,
+        [
+            dict(id=person, kind="human"),
+            dict(id=machine_id, kind="agent"),
+            dict(id=seat["did_key"], kind="agent"),
+        ],
+        program="aweb",
+        prefix=("--identity-home", str(seat_home)),
+        domain=PERSON_DOMAIN,
+    )
     print(
         "PASS: the machine signs a native local seat whose nearest human is the person",
         flush=True,
@@ -582,8 +602,8 @@ def public_case(home, record, *, kind, human=""):
     )
 
 
-def assert_who(cwd, human, links):
-    result, prompts = command(["who", "--json"], cwd=cwd)
+def assert_who(cwd, human, links, *, program="aw", prefix=(), domain=None):
+    result, prompts = command([*prefix, "who", "--json"], program=program, cwd=cwd)
     assert prompts == 0 and result["identity_valid"] is True, result
     assert result["outcome"] == ("nearest_human" if human else "no_human"), result
     assert result["human_id"] == (human or None) and result["reason"] == "verified", (
@@ -591,6 +611,8 @@ def assert_who(cwd, human, links):
     )
     assert result["kind"] == "agent" and result["id"] == links[-1]["id"], result
     assert result["chain"] == links, result
+    if domain is not None:
+        assert result["domain"] == domain, result
     return result
 
 

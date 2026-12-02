@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -14,15 +15,19 @@ import (
 )
 
 func main() {
-	operation := func() error { return verify("/work/journey-public.json") }
-	if len(os.Args) == 2 && os.Args[1] == "cross-domain-fixtures" {
+	operation := func() error { return verify("/work/journey-public.json", false) }
+	switch {
+	case len(os.Args) == 2 && os.Args[1] == "cross-domain-fixtures":
 		operation = crossDomainFixtures
-	}
 	// verify-file reads its cases from one named file, so a producer stage can
-	// verify the identity it just produced before anything relies on it.
-	if len(os.Args) == 3 && os.Args[1] == "verify-file" {
+	// verify the identity it just produced before anything relies on it. It
+	// requires exactly one nonempty list of cases.
+	case len(os.Args) == 3 && os.Args[1] == "verify-file" && os.Args[2] != "":
 		path := os.Args[2]
-		operation = func() error { return verify(path) }
+		operation = func() error { return verify(path, true) }
+	case len(os.Args) > 1:
+		fmt.Fprintln(os.Stderr, "usage: id-tree-verifier [cross-domain-fixtures | verify-file PATH]")
+		os.Exit(2)
 	}
 	if err := operation(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -115,7 +120,7 @@ func crossDomainFixtures() error {
 	return nil
 }
 
-func verify(path string) error {
+func verify(path string, single bool) error {
 	var cases []struct {
 		Home, ID, DIDKey, Domain, Outcome, HumanID, Kind, Reason string
 	}
@@ -124,8 +129,17 @@ func verify(path string) error {
 		return err
 	}
 	defer f.Close()
-	if err := json.NewDecoder(f).Decode(&cases); err != nil {
+	decoder := json.NewDecoder(f)
+	if err := decoder.Decode(&cases); err != nil {
 		return err
+	}
+	if single {
+		if len(cases) == 0 {
+			return fmt.Errorf("%s holds no cases", path)
+		}
+		if _, err := decoder.Token(); err != io.EOF {
+			return fmt.Errorf("%s holds more than one document", path)
+		}
 	}
 	client := awid.NewAWIDRegistryClient(nil, nil)
 	for _, c := range cases {

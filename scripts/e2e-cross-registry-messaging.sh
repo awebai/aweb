@@ -64,6 +64,13 @@ cleanup() {
 trap cleanup EXIT
 
 [[ "$PROJECT" =~ ^aweb-cross-reg-[a-zA-Z0-9_-]+$ ]] || { echo "invalid Compose project: $PROJECT" >&2; exit 2; }
+# The B10 continuation runs inside the CSR producer's requester session.
+if [[ "${AWEB_B10_CONTINUATION:-0}" == 1 && "${AWEB_CROSS_REGISTRY_CSR:-1}" != 1 ]]; then
+  echo "AWEB_B10_CONTINUATION=1 needs the CSR producer (AWEB_CROSS_REGISTRY_CSR=1)" >&2
+  exit 2
+fi
+# The aweb in the CLI image names the commit it was built from.
+AWEB_SOURCE_SHA="$(git -C "$ROOT" rev-parse HEAD)"
 case "$PUBLISHED_HOST" in
   127.0.0.1|aweb-docker.test) ;;
   *) echo "unsupported AWEB_DOCKER_PUBLISHED_HOST: $PUBLISHED_HOST" >&2; exit 2 ;;
@@ -320,6 +327,7 @@ services:
       args:
         FIXTURE_UID: "$(id -u)"
         FIXTURE_GID: "$(id -g)"
+        AWEB_SOURCE_SHA: "$AWEB_SOURCE_SHA"
     # HOME persists across CLI invocations; its writer must also be its remover.
     user: "$(id -u):$(id -g)"
     # GNOME Keyring locks its memory and drops this capability after startup.
@@ -525,6 +533,34 @@ if kill -0 "$human_job" 2>/dev/null; then
 fi
 wait "$human_job"
 if [[ -n "$requester_job" ]]; then wait "$requester_job"; fi
+# The B10 continuation's result is public-only. It is validated here, then
+# leaves the run as one stdout line, so the runtime is removed as usual.
+if [[ "${AWEB_B10_CONTINUATION:-0}" == 1 ]]; then
+  b10_result="$(python3 - "$WORK_DIR/csr/b10-continuation.json" "$AWEB_SOURCE_SHA" <<'PY'
+import json, re, sys
+path, source = sys.argv[1], sys.argv[2]
+with open(path) as f:
+    text = f.read()
+decoder = json.JSONDecoder()
+result, end = decoder.raw_decode(text)
+assert not text[end:].strip(), "trailing input after the result"
+person, machine, seat = result["person"], result["machine"], result["seat"]
+assert person.startswith("did:aw:") and machine.startswith("did:aw:") and seat.startswith("did:key:"), result
+for name, chain in (("machine_who", [person, machine]), ("seat_who", [person, machine, seat])):
+    who = result[name]
+    assert who["identity_valid"] is True and who["outcome"] == "nearest_human", who
+    assert who["human_id"] == person and who["reason"] == "verified" and who["kind"] == "agent", who
+    assert who["id"] == chain[-1] and who["domain"] == result["domain"], who
+    assert [link["id"] for link in who["chain"]] == chain, who
+aweb = result["aweb"]
+assert aweb["version"]["commit"] == source, ("aweb built from", aweb["version"], "not", source)
+assert re.fullmatch(r"[0-9a-f]{64}", aweb["sha256"]), aweb
+public = {k: result[k] for k in ("person", "domain", "registry", "machine", "seat", "machine_who", "seat_who", "aweb")}
+print(json.dumps(public, separators=(",", ":"), sort_keys=True))
+PY
+)" || { echo "the B10 continuation's result is missing or invalid" >&2; exit 1; }
+  printf 'B10-CONTINUATION-RESULT %s\n' "$b10_result"
+fi
 alice_create="$(cat "$WORK_DIR/alice-create.json")"
 bob_create="$(cat "$WORK_DIR/bob-create.json")"
 ALICE_DID_AW="$(printf '%s' "$alice_create" | json_field did_aw)"
