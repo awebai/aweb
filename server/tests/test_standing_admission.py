@@ -528,3 +528,77 @@ async def test_a_configured_origin_pin_reaches_the_production_follower(monkeypat
     finally:
         await feeds.aclose()
         await registry_client.aclose()
+
+
+@pytest.mark.parametrize("warm", [True, False], ids=["warm", "first-read"])
+@pytest.mark.parametrize("step", [0.0, -0.25], ids=["no-step", "quarter-second-back"])
+def test_a_subtolerance_step_cannot_admit_after_the_signed_deadline(
+    registry, warm, step
+):
+    """Review regression f6ed7a19: an aged bound must stay anchored to its
+    acquisition, so a wall-clock step cannot move the interval off UTC."""
+    from datetime import timezone
+
+    from awid.did import did_key_from_signing_key
+    from nacl.signing import SigningKey
+
+    from awid.member_standing import (
+        StandingRefusal,
+        StandingRefusalReason,
+        verify_statement,
+    )
+    from awid.standing_clock import TimeInterval
+
+    sources = Sources()
+    sources.wall = OBSERVED.timestamp() + 1.0
+    clock = _clock(sources)
+    member = did_key_from_signing_key(bytes(SigningKey.generate()))
+    statement = verify_statement(
+        registry.statement(cut=0, handle=registry.new_handle(), member_did_key=member),
+        issuer=registry.issuer,
+        registry_key=registry.verify_key,
+        certificate_fingerprint="a" * 64,
+        member_did_key=member,
+    )
+    view = FeedView(issuer=registry.issuer, registry_key=registry.verify_key)
+    acquired_utc = datetime.fromtimestamp(sources.wall, timezone.utc)
+    acquisition = TimeInterval(
+        acquired_utc - timedelta(seconds=sources.error_bound),
+        acquired_utc + timedelta(seconds=sources.error_bound),
+        "test time owner at acquisition",
+    )
+    initial = clock() if warm else acquisition
+    view.apply(registry.range(0, observed=OBSERVED), now=initial)
+    view.admit(statement, now=initial, generation=view.generation)
+
+    # UTC and the elapsed clock advance normally. Only the system wall clock
+    # steps back; the time owner's original observation is not renewed.
+    sources.advance(29.10)
+    true_utc = acquired_utc + timedelta(seconds=29.10)
+    sources.wall += step
+    assert true_utc >= OBSERVED + timedelta(seconds=30)
+    reading = clock()
+    with pytest.raises(StandingRefusal) as refused:
+        view.admit(statement, now=reading, generation=view.generation)
+    assert refused.value.reason in {
+        StandingRefusalReason.STALE,
+        StandingRefusalReason.CLOCK_UNQUALIFIED,
+    }
+
+
+@pytest.mark.parametrize("field", ["error_bound", "drift_bound", "acquired_at"])
+def test_nonfinite_time_owner_evidence_is_unqualified(field):
+    """Review regression f6ed7a19: a non-finite observation is unqualified."""
+    from dataclasses import replace
+
+    from awid.standing_clock import QualifiedClock
+
+    sources = Sources()
+    invalid = replace(sources.evidence(), **{field: float("nan")})
+    clock = QualifiedClock(
+        wall=lambda: sources.wall,
+        monotonic=lambda: sources.mono,
+        evidence=lambda: invalid,
+        ceiling=0.5,
+    )
+    assert clock() is None
