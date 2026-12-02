@@ -67,8 +67,9 @@ class QualifiedClock:
     With no time-owner evidence source, the production default until a source
     profile is chosen, or with no suspend-inclusive elapsed clock, it is
     never qualified. Missing, invalid, non-finite or over-ceiling evidence is
-    a fault. A fault holds until evidence acquired after it arrives; the read
-    that detects a fault never clears it.
+    a fault that holds until evidence acquired after it arrives; the read that
+    detects it never clears it. An elapsed reading that is non-finite or goes
+    back ends this instance's qualification for good.
     """
 
     def __init__(
@@ -85,6 +86,8 @@ class QualifiedClock:
         self._fault_at: float | None = None
         # The latest elapsed reading: the clock must never be seen going back.
         self._latest_elapsed: float | None = None
+        # Elapsed continuity lost: no evidence can requalify this instance.
+        self._discontinuous = False
 
     def __call__(self) -> TimeInterval | None:
         if (
@@ -96,29 +99,29 @@ class QualifiedClock:
         evidence = self._evidence()
         now = self._elapsed()
         with self._lock:
+            if self._discontinuous:
+                return None
             if not _finite(now) or (
                 self._latest_elapsed is not None and now < self._latest_elapsed
             ):
-                # A discontinuity: fault from the latest sound reading, so
-                # only evidence acquired after it can requalify.
-                self._latch(self._latest_elapsed)
+                # The elapsed coordinate itself is no longer trusted, so no
+                # timestamp in it can prove evidence came after the fault:
+                # terminal for this instance. A new one still needs fresh,
+                # coherent evidence in its own elapsed epoch.
+                self._discontinuous = True
                 return None
             self._latest_elapsed = now
             interval = _interval(evidence, now, self._ceiling)
             if interval is None:
-                self._latch(now)
+                self._fault_at = (
+                    now if self._fault_at is None else max(self._fault_at, now)
+                )
                 return None
             if self._fault_at is not None:
                 if evidence.acquired_at <= self._fault_at:
                     return None
                 self._fault_at = None
         return interval
-
-    def _latch(self, at: float | None) -> None:
-        """Hold a fault at ``at``; with no sound reading yet, at its latest."""
-        if at is None:
-            at = math.inf if self._fault_at is None else self._fault_at
-        self._fault_at = at if self._fault_at is None else max(self._fault_at, at)
 
 
 def _interval(
