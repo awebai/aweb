@@ -69,33 +69,40 @@ def clear(barrier: Path) -> None:
         (barrier / name).unlink(missing_ok=True)
 
 
-def stop(process, barrier: Path, grace: float = 30):
-    """Release any hold, then let the process end, terminating and finally
-    killing it if it does not: every wait is bounded and the process is reaped.
-    A hold in place is cleared only once the server has taken the release (it
-    removes held), so an answer is never left waiting for a release that was
-    already cleared. Returns the process's output."""
+def stop(process, barrier: Path, grace: float = 30, ack: float = 10):
+    """Release any hold, and end the process: a running one is given grace,
+    then terminated, then killed; an ended one is reaped. A hold in place
+    counts as released only once the server has taken the release (it removes
+    held); a server that does not within ack is a failure, never a clean stop.
+    The markers are cleared either way. Returns the process's output, if it
+    was still running."""
     holding_answer = (barrier / "held").exists()
     (barrier / "release").write_text("")
+    output = (None, None)
     try:
-        try:
-            return process.communicate(timeout=grace)
-        except subprocess.TimeoutExpired:
-            process.terminate()
+        if process.poll() is None:
             try:
-                return process.communicate(timeout=10)
+                output = process.communicate(timeout=grace)
             except subprocess.TimeoutExpired:
-                process.kill()
-                return process.communicate(timeout=10)
+                process.terminate()
+                try:
+                    output = process.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    output = process.communicate(timeout=10)
     finally:
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + ack
         while (
             holding_answer
             and (barrier / "held").exists()
             and time.monotonic() < deadline
         ):
             time.sleep(0.05)
+        taken = not (holding_answer and (barrier / "held").exists())
         clear(barrier)
+    if not taken:
+        raise AssertionError("the server never took the release of its held answer")
+    return output
 
 
 def release(process, barrier: Path, timeout: float = 120):
@@ -116,12 +123,15 @@ def holding(
     *,
     wait: float = 120,
     grace: float = 30,
+    ack: float = 10,
     **popen,
 ):
     """Run command with request's answer held by the server once handled, and
-    yield the process with the hold in place. However the body ends, a process
-    still running is released, stopped and reaped within the bounds and the
-    markers are cleared; a failure in the body is the failure raised."""
+    yield the process with the hold in place. However the body ends, an
+    outstanding hold is released and taken by the server, the process is
+    stopped or reaped, and the markers are cleared, all within the bounds; a
+    failure in the body is the failure raised. A release the server never
+    takes fails a body that succeeded."""
     clear(barrier)
     (barrier / "armed").write_text(request)
     process = subprocess.Popen(
@@ -137,22 +147,19 @@ def holding(
             time.sleep(0.05)
         yield process
     except BaseException:
-        if process.poll() is None:
-            try:
-                out, err = stop(process, barrier, grace)
+        try:
+            out, err = stop(process, barrier, grace, ack)
+            if out is not None:
                 print(
                     f"stopped the held command:\n{out}\n{err}",
                     file=sys.stderr,
                     flush=True,
                 )
-            except Exception as cleanup:  # the body's failure is the one reported
-                print(
-                    f"stopping the held command failed: {cleanup!r}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-        clear(barrier)
+        except Exception as cleanup:  # the body's failure is the one reported
+            print(
+                f"stopping the held command failed: {cleanup!r}",
+                file=sys.stderr,
+                flush=True,
+            )
         raise
-    if process.poll() is None:
-        stop(process, barrier, grace)
-    clear(barrier)
+    stop(process, barrier, grace, ack)

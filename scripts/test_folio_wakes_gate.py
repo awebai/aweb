@@ -345,5 +345,72 @@ class StopTests(unittest.TestCase):
             self.assertEqual(sorted(path.name for path in barrier.iterdir()), [])
 
 
+class HoldingExitedTests(unittest.TestCase):
+    def run_server(self, barrier, sent):
+        # The real barrier, serving one request once holding() arms it.
+        async def inner(scope, receive, send):
+            await send({"type": "http.response.start", "status": 201, "headers": []})
+            await send({"type": "http.response.body", "body": b"created"})
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def keep(message):
+            sent.append(message)
+
+        def serve():
+            while not (barrier / "armed").exists():
+                time.sleep(0.01)
+            asyncio.run(
+                HeldAnswer(inner, barrier, hold_seconds=5)(
+                    {"type": "http", "method": "POST", "path": "/v1/identity-grants"},
+                    receive,
+                    keep,
+                )
+            )
+
+        server = threading.Thread(target=serve)
+        server.start()
+        return server
+
+    def test_a_failure_after_the_command_exited_still_releases_the_held_answer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            barrier, sent = Path(directory), []
+            server = self.run_server(barrier, sent)
+            quick = [sys.executable, "-c", "pass"]
+            with self.assertRaisesRegex(
+                AssertionError, "failed after the command ended"
+            ):
+                with holding(
+                    "POST /v1/identity-grants", quick, barrier, wait=5, grace=1
+                ) as process:
+                    process.wait(timeout=10)
+                    raise AssertionError("failed after the command ended")
+            server.join(timeout=10)
+            self.assertFalse(server.is_alive())
+            self.assertEqual(sent[0]["status"], 201)
+            self.assertEqual(sorted(path.name for path in barrier.iterdir()), [])
+
+    def test_a_release_the_server_never_takes_is_a_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            barrier = Path(directory)
+
+            def hold_forever():
+                # A hold nobody serves: it marks held and never takes the release.
+                while not (barrier / "armed").exists():
+                    time.sleep(0.01)
+                (barrier / "armed").unlink()
+                (barrier / "held").write_text("")
+
+            threading.Thread(target=hold_forever, daemon=True).start()
+            quick = [sys.executable, "-c", "pass"]
+            with self.assertRaisesRegex(AssertionError, "never took the release"):
+                with holding(
+                    "POST /v1/identity-grants", quick, barrier, wait=5, grace=1, ack=0.3
+                ):
+                    pass
+            self.assertEqual(sorted(path.name for path in barrier.iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()
