@@ -1902,6 +1902,8 @@ async def _send_to_named_recipients(
     if target.session_selection is ChatSessionSelection.REUSE_PAIR:
         requested_session_id = await _reuse_or_create_session(
             db,
+            request=request,
+            actor_agent_id=auth.agent_id,
             team_id=auth.team_id,
             participant_rows=participant_rows,
             created_by=actor_alias,
@@ -1926,6 +1928,8 @@ async def _send_to_named_recipients(
                         db,
                         conversation_id=existing_session_id,
                         system_close=True,
+                        request=request,
+                        actor_agent_id=auth.agent_id,
                     )
                 except NotFoundError:
                     logger.debug("chat_session_already_closed")
@@ -2668,6 +2672,8 @@ async def _send_in_continued_session(
 async def _reuse_or_create_session(
     db,
     *,
+    request: Request | None,
+    actor_agent_id,
     team_id: str | None,
     participant_rows: list[dict[str, Any]],
     created_by: str,
@@ -2698,13 +2704,19 @@ async def _reuse_or_create_session(
             raise ChatSessionChanged()
         if current is not None:
             return current
-        return await ensure_session(
+        session_id = await ensure_session(
             locked_db,
             team_id=team_id,
             participant_rows=participant_rows,
             created_by=created_by,
             session_id=proposed_session_id,
         )
+        await recheck_request_standing(
+            request,
+            tx,
+            agent_id=UUID(str(actor_agent_id)) if actor_agent_id else None,
+        )
+        return session_id
 
 
 async def _record_wait(

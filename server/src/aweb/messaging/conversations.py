@@ -18,6 +18,7 @@ from aweb.service_errors import (
 from aweb.identity_metadata import native_participant_reference
 from aweb.human_channels.contract import ContractError
 from aweb.human_channels.participants import require_native_participant_input
+from aweb.team_auth_deps import recheck_request_standing
 
 ConversationType = Literal["mail", "chat"]
 ParticipantRole = Literal["initiator", "participant"]
@@ -486,7 +487,15 @@ async def close_conversation(
     conversation_id: str | UUID,
     closed_by_did: str | None = None,
     system_close: bool = False,
+    request=None,
+    actor_agent_id=None,
 ) -> dict[str, Any]:
+    """Close a conversation.
+
+    ``request`` carries the standing receipt of an ordinary member whose own
+    act causes the close; it is re-decided after the UPDATE's row wait,
+    before commit. A close with no ordinary receipt keeps its own authority.
+    """
     if closed_by_did is None and not system_close:
         raise ValidationError("closed_by_did is required unless system_close is true")
     if closed_by_did is not None:
@@ -499,8 +508,9 @@ async def close_conversation(
     conversation_uuid = _parse_uuid(conversation_id, field_name="conversation_id")
     now = _now_utc()
     aweb_db = db.get_manager("aweb")
-    row = await aweb_db.fetch_one(
-        """
+    async with aweb_db.transaction() as tx:
+        row = await tx.fetch_one(
+            """
         UPDATE {{tables.conversations}}
         SET status = 'closed',
             closed_at = COALESCE(closed_at, $2),
@@ -509,9 +519,14 @@ async def close_conversation(
         RETURNING conversation_id, conversation_type, status, team_id, created_by_did,
                   created_at, updated_at, closed_at, expires_at
         """,
-        conversation_uuid,
-        now,
-    )
-    if not row:
-        raise NotFoundError()
+            conversation_uuid,
+            now,
+        )
+        if not row:
+            raise NotFoundError()
+        await recheck_request_standing(
+            request,
+            tx,
+            agent_id=UUID(str(actor_agent_id)) if actor_agent_id else None,
+        )
     return _conversation_dict(dict(row))

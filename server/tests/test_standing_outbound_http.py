@@ -253,22 +253,34 @@ async def test_a_replacing_remote_chat_closes_the_old_session_only_with_standing
             ),
         )
 
+    import asyncio
+
     first = await send()
     assert first.status_code == 200, first.text
     first_session = first.json()["session_id"]
-    applied = []
 
-    def apply_deny():
-        applied.append(True)
-        registry.invalidate(handle)
-        moment = _now().replace(microsecond=0)
-        follower.view.apply(registry.range(0, observed=moment), now=_now())
-
-    if deny:
-        address_path = f"/v1/namespaces/{bob.address.split('/')[0]}/addresses/bob"
-        _deny_when_read(world.target.node.registry.app, address_path, apply_deny)
-    second = await send()
-    assert bool(applied) == deny
+    async with source.db.transaction() as holder:
+        # The replacing send's close waits on the old conversation row.
+        await holder.fetch_one(
+            "SELECT 1 FROM {{tables.conversations}} WHERE conversation_id=$1::uuid "
+            "FOR UPDATE",
+            first_session,
+        )
+        waiting = asyncio.create_task(send())
+        for _ in range(200):
+            if await source.db.fetch_val(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                "AND datname = current_database()"
+            ):
+                break
+            await asyncio.sleep(0.025)
+        else:
+            raise AssertionError("the replacing send never waited on the old session")
+        if deny:
+            registry.invalidate(handle)
+            moment = _now().replace(microsecond=0)
+            follower.view.apply(registry.range(0, observed=moment), now=_now())
+    second = await waiting
     status = await source.db.fetch_val(
         "SELECT status FROM {{tables.conversations}} WHERE conversation_id=$1::uuid",
         first_session,
