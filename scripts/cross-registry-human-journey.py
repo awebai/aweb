@@ -252,8 +252,10 @@ def b10_homes(temporary):
 
     Named homes are checked before anything is created, by the rules aweb's
     home selection applies when each home is first used: a clean absolute
-    path, no symbolic link in it, an existing parent directory, no entry at
-    the path (not even a dangling link), and two distinct destinations."""
+    path, no symbolic link in it, an existing parent directory, a definite
+    absence at the path (no entry, not even a dangling link, and no other
+    lookup error), and two distinct paths. A run names them on case-sensitive
+    storage that does not alias distinct names."""
     names = ("JOURNEY_B10_MACHINE_HOME", "JOURNEY_B10_SEAT_HOME")
     present = [n for n in names if n in os.environ]
     if not present:
@@ -271,7 +273,24 @@ def b10_homes(temporary):
             "a B10 home's parent must be an existing directory with no link in its path: "
             + value
         )
-        assert not os.path.lexists(value), "a B10 home must not exist yet: " + value
+        # Only a definite absence is fresh: an existing entry, even a
+        # dangling link, and any other lookup error refuse, as aweb's resolver
+        # treats them.
+        try:
+            os.lstat(value)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            raise AssertionError(
+                "a B10 home's path cannot be checked: "
+                + value
+                + ": "
+                + str(error.strerror)
+            )
+        else:
+            raise AssertionError("a B10 home must not exist yet: " + value)
+    # Distinct clean, link-free paths are distinct destinations on the
+    # case-sensitive, non-aliasing storage a run provides for them.
     assert values[0] != values[1], "the machine and seat homes differ"
     return Path(values[0]), Path(values[1])
 
