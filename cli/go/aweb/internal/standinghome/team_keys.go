@@ -208,25 +208,25 @@ func LoadUnconfirmedTeamKey(root, domain, team string) (ed25519.PrivateKey, stri
 
 // RestoreUnconfirmedTeamKey makes the set-aside key the team key again once
 // the registry has confirmed it pins that key (awconfig.
-// RestoreUnconfirmedTeamKey): it links the file back, never replacing a
-// different team key file, then removes the set-aside name.
-func RestoreUnconfirmedTeamKey(root, domain, team string) error {
-	key, aside, err := LoadUnconfirmedTeamKey(root, domain, team)
+// RestoreUnconfirmedTeamKey), only while the set-aside file still holds
+// expected, the key the registry was read with: a key set aside since is
+// refused with ErrTeamKeyNotExpected and left in place. It links the file
+// back, never replacing a different team key file, then removes the
+// set-aside name.
+func RestoreUnconfirmedTeamKey(root, domain, team string, expected ed25519.PublicKey) error {
+	path, err := teamKeyFile(root, domain, team)
 	if err != nil {
 		return err
 	}
-	if key == nil {
-		return errors.New("no unconfirmed team key")
-	}
-	path, err := teamKeyFile(root, domain, team)
-	if err != nil {
+	aside := path + ".unconfirmed"
+	if err := teamKeyFileHolds(root, aside, expected); err != nil {
 		return err
 	}
 	if err := os.Link(aside, path); err != nil {
 		if !errors.Is(err, os.ErrExist) {
 			return err
 		}
-		if err := teamKeyFileHolds(root, path, key.Public().(ed25519.PublicKey)); err != nil {
+		if err := teamKeyFileHolds(root, path, expected); err != nil {
 			return err
 		}
 	}
