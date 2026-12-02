@@ -245,13 +245,64 @@ def csr_requester():
         b10_continuation(human["id"], human_home, record)
 
 
+def b10_homes(temporary):
+    """The machine and seat homes the continuation has aweb create. A run that
+    keeps them for later steps names both; it owns their removal. Only when
+    neither variable is present are they container-local temporaries.
+
+    Named homes are checked before anything is created, by the rules aweb's
+    home selection applies when each home is first used: a clean absolute
+    path, no symbolic link in it, an existing parent directory, a definite
+    absence at the path (no entry, not even a dangling link, and no other
+    lookup error), and two distinct paths. A run names them on case-sensitive
+    storage that does not alias distinct names."""
+    names = ("JOURNEY_B10_MACHINE_HOME", "JOURNEY_B10_SEAT_HOME")
+    present = [n for n in names if n in os.environ]
+    if not present:
+        return temporary / "machine", temporary / "seat"
+    values = [os.environ.get(n, "") for n in names]
+    assert len(present) == 2 and all(values), (
+        "JOURNEY_B10_MACHINE_HOME and JOURNEY_B10_SEAT_HOME are both set, and nonempty"
+    )
+    for value in values:
+        parent = os.path.dirname(value)
+        assert os.path.isabs(value) and os.path.normpath(value) == value, (
+            "a B10 home must be a clean absolute path: " + value
+        )
+        assert os.path.isdir(parent) and os.path.realpath(parent) == parent, (
+            "a B10 home's parent must be an existing directory with no link in its path: "
+            + value
+        )
+        # Only a definite absence is fresh: an existing entry, even a
+        # dangling link, and any other lookup error refuse, as aweb's resolver
+        # treats them.
+        try:
+            os.lstat(value)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            raise AssertionError(
+                "a B10 home's path cannot be checked: "
+                + value
+                + ": "
+                + str(error.strerror)
+            )
+        else:
+            raise AssertionError("a B10 home must not exist yet: " + value)
+    # Distinct clean, link-free paths are distinct destinations on the
+    # case-sensitive, non-aliasing storage a run provides for them.
+    assert values[0] != values[1], "the machine and seat homes differ"
+    return Path(values[0]), Path(values[1])
+
+
 def b10_continuation(person, human_home, record):
     """B10 in this requester's own HOME, UID and Secret Service session: the
     person the CSR producer registered signs a registered machine through the
     native aweb client, and the machine signs a local seat
     (docs/design/aweb-cli.md:600-642). Machine and seat homes are created by
-    aweb in container-local directories; only public IDs, results and the
-    binary's digest are written to /work."""
+    aweb, in container-local directories or at the fresh paths a run names
+    (b10_homes); only public IDs, results and the binary's digest are written
+    to /work."""
     import hashlib
     import tempfile
 
@@ -266,7 +317,7 @@ def b10_continuation(person, human_home, record):
     print("PASS: the produced person verifies as human at the registry", flush=True)
 
     homes = Path(tempfile.mkdtemp(prefix="b10-homes-"))
-    machine_home, seat_home = homes / "machine", homes / "seat"
+    machine_home, seat_home = b10_homes(homes)
     out = Path(tempfile.mkdtemp(prefix="b10-exchange-"))
     person_flags = ["--human", person, "--human-domain", PERSON_DOMAIN]
 

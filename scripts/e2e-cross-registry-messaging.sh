@@ -544,60 +544,7 @@ if [[ -n "$requester_job" ]]; then wait "$requester_job"; fi
 if [[ "${AWEB_B10_CONTINUATION:-0}" == 1 ]]; then
   [[ -n "$requester_job" ]] || { echo "the B10 continuation's CSR requester did not run" >&2; exit 1; }
   aweb_digest="$(compose run --rm -T --no-deps --entrypoint sha256sum cli /usr/local/bin/aweb | cut -d' ' -f1)"
-  b10_result="$(python3 - "$WORK_DIR/csr/b10-continuation.json" "$AWEB_SOURCE_SHA" "$aweb_digest" <<'PY'
-import json, re, sys
-
-path, source, digest = sys.argv[1:4]
-
-
-def fail(message):
-    raise SystemExit("B10 result: " + message)
-
-
-def field(obj, name, kind):
-    if not isinstance(obj, dict) or not isinstance(obj.get(name), kind):
-        fail("missing or malformed field " + name)
-    return obj[name]
-
-
-try:
-    with open(path) as f:
-        text = f.read()
-    result, end = json.JSONDecoder().raw_decode(text)
-except (OSError, ValueError):
-    fail("not one readable JSON document")
-if text[end:].strip():
-    fail("trailing input after the result")
-person, machine, seat = (field(result, n, str) for n in ("person", "machine", "seat"))
-domain, registry = field(result, "domain", str), field(result, "registry", str)
-if not (person.startswith("did:aw:") and machine.startswith("did:aw:") and seat.startswith("did:key:")):
-    fail("person, machine or seat is not the expected kind of ID")
-public = dict(person=person, domain=domain, registry=registry, machine=machine, seat=seat)
-expected = dict(
-    machine_who=[(person, "human"), (machine, "agent")],
-    seat_who=[(person, "human"), (machine, "agent"), (seat, "agent")],
-)
-for name, links in expected.items():
-    who = field(result, name, dict)
-    if field(who, "identity_valid", bool) is not True:
-        fail(name + ".identity_valid is not true")
-    checks = dict(outcome="nearest_human", human_id=person, reason="verified", kind="agent", id=links[-1][0], domain=domain)
-    for key, value in checks.items():
-        if field(who, key, str) != value:
-            fail(name + "." + key + " is not the expected value")
-    chain = field(who, "chain", list)
-    if [(field(link, "id", str), field(link, "kind", str)) for link in chain] != links:
-        fail(name + ".chain is not the expected links")
-    public[name] = dict(checks, identity_valid=True, chain=[dict(id=i, kind=k) for i, k in links])
-aweb = field(result, "aweb", dict)
-if field(field(aweb, "version", dict), "commit", str) != source:
-    fail("aweb.version.commit is not the source commit")
-if not re.fullmatch(r"[0-9a-f]{64}", digest) or field(aweb, "sha256", str) != digest:
-    fail("aweb.sha256 is not the image's aweb")
-public["aweb"] = dict(commit=source, sha256=digest)
-print(json.dumps(public, separators=(",", ":"), sort_keys=True))
-PY
-)" || { echo "the B10 continuation's result is missing or invalid" >&2; exit 1; }
+  b10_result="$(python3 "$ROOT/scripts/b10_continuation_receipt.py" "$WORK_DIR/csr/b10-continuation.json" "$AWEB_SOURCE_SHA" "$aweb_digest")" || { echo "the B10 continuation's result is missing or invalid" >&2; exit 1; }
   printf 'B10-CONTINUATION-RESULT %s\n' "$b10_result"
   # The focused B10 run ends here: the journey ran only its namespace and root
   # setup and the CSR producer, so the later checks of the full journey do not
