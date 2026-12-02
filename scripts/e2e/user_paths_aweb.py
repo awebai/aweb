@@ -125,7 +125,7 @@ def registry_get(path):
         raise
 
 
-def home_files(home):
+def home_bytes(home):
     """The files of a home, with their bytes, to compare before and after."""
     root = Path(home)
     return {
@@ -227,7 +227,7 @@ def id_create_in_a_prepared_namespace():
     # publish, with nothing written in the home or at the registry. Each
     # attempt is checked to be exactly that before the same command runs
     # again; any other failure fails the case.
-    before = home_files(home)
+    before = home_bytes(home)
     deadline = time.monotonic() + 30
     awaiting = 0
     while True:
@@ -239,7 +239,7 @@ def id_create_in_a_prepared_namespace():
             raise AssertionError(
                 f"id create failed, not awaiting the record: {refused}"
             )
-        if home_files(home) != before:
+        if home_bytes(home) != before:
             raise AssertionError("a create awaiting the record changed the home")
         if registry_get(f"/v1/namespaces/{domain}") is not None:
             raise AssertionError(
@@ -295,14 +295,14 @@ def id_create_refused_before_the_record():
         ),
         "aweb id namespace prepare-controller",
     )
-    before = home_files(home)
+    before = home_bytes(home)
     refused = refusal(
         aweb(*flags, "id", "create", "--name", "alice", "--domain", domain),
         "aweb id create",
     )
     if prepared["dns_value"] not in refused["message"]:
         raise AssertionError(f"the refusal does not give the record: {refused}")
-    if home_files(home) != before:
+    if home_bytes(home) != before:
         raise AssertionError("a refused create changed the home")
     namespace = registry_get(f"/v1/namespaces/{domain}")
     if namespace is not None:
