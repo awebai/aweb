@@ -342,7 +342,8 @@ class Sources:
         self.mono = 100.0
         self.error_bound: float | None = 0.05
         self.acquired_at = 100.0
-        self.acquired_utc: float | None = None
+        # UTC and elapsed are acquired together; set wall, then reacquire().
+        self.acquired_utc = self.wall
         self.drift = 0.0001
 
     def advance(self, seconds: float) -> None:
@@ -359,9 +360,6 @@ class Sources:
 
         if self.error_bound is None:
             return None
-        if self.acquired_utc is None:
-            # The first evidence is acquired at the current wall time.
-            self.acquired_utc = self.wall
         return ClockEvidence(
             utc_at_acquisition=self.acquired_utc,
             error_bound=self.error_bound,
@@ -504,6 +502,7 @@ def test_through_loss_and_recovery_stale_feeds_and_expired_statements_refuse(
 
     sources = Sources()
     sources.wall = OBSERVED.timestamp() + 1.0
+    sources.reacquire()
     clock = _clock(sources)
     member = did_key_from_signing_key(bytes(SigningKey.generate()))
     statement = verify_statement(
@@ -584,6 +583,7 @@ def test_a_subtolerance_step_cannot_admit_after_the_signed_deadline(
 
     sources = Sources()
     sources.wall = OBSERVED.timestamp() + 1.0
+    sources.reacquire()
     clock = _clock(sources)
     member = did_key_from_signing_key(bytes(SigningKey.generate()))
     statement = verify_statement(
@@ -632,5 +632,97 @@ def test_nonfinite_time_owner_evidence_is_unqualified(field):
         elapsed=lambda: sources.mono,
         evidence=lambda: invalid,
         ceiling=0.5,
+    )
+    assert clock() is None
+
+
+@pytest.mark.parametrize("warm", [True, False], ids=["warm", "first-read"])
+def test_the_actual_original_acquisition_anchors_the_first_poll(warm):
+    """Review regression 3661c882: UTC and elapsed are acquired together."""
+    from awid.standing_clock import QualifiedClock
+
+    sources = Sources()
+    sources.wall = OBSERVED.timestamp() + 1.0
+    sources.reacquire()
+    original = sources.evidence()
+    clock = QualifiedClock(
+        elapsed=lambda: sources.mono, evidence=lambda: original, ceiling=0.5
+    )
+    if warm:
+        assert clock() is not None
+    sources.advance(29.1)
+    sources.wall -= 0.25
+    reading = clock()
+    actual = OBSERVED + timedelta(seconds=30.1)
+    assert reading is not None
+    assert reading.earliest <= actual <= reading.latest
+
+
+@pytest.mark.parametrize(
+    "rollback", [0.0, 10.0], ids=["no-reset", "reset-above-acquisition"]
+)
+def test_an_elapsed_reset_cannot_reopen_a_stale_feed(registry, rollback):
+    """Review regression 3661c882."""
+    from awid.did import did_key_from_signing_key
+    from nacl.signing import SigningKey
+
+    from awid.member_standing import (
+        StandingRefusal,
+        StandingRefusalReason,
+        verify_statement,
+    )
+
+    sources = Sources()
+    sources.wall = OBSERVED.timestamp() + 1.0
+    sources.reacquire()
+    clock = _clock(sources)
+    member = did_key_from_signing_key(bytes(SigningKey.generate()))
+    statement = verify_statement(
+        registry.statement(cut=0, handle=registry.new_handle(), member_did_key=member),
+        issuer=registry.issuer,
+        registry_key=registry.verify_key,
+        certificate_fingerprint="a" * 64,
+        member_did_key=member,
+    )
+    view = FeedView(issuer=registry.issuer, registry_key=registry.verify_key)
+    view.apply(registry.range(0, observed=OBSERVED), now=clock())
+    view.admit(statement, now=clock(), generation=view.generation)
+    sources.advance(31.0)  # True UTC is now observation + 32 seconds.
+    with pytest.raises(StandingRefusal) as expired_view:
+        view.admit(statement, now=clock(), generation=view.generation)
+    assert expired_view.value.reason is StandingRefusalReason.STALE
+    sources.mono -= rollback
+    assert sources.mono >= sources.acquired_at
+    with pytest.raises(StandingRefusal) as refused:
+        view.admit(statement, now=clock(), generation=view.generation)
+    assert refused.value.reason is (
+        StandingRefusalReason.CLOCK_UNQUALIFIED
+        if rollback
+        else StandingRefusalReason.STALE
+    )
+
+
+def test_a_nonfinite_elapsed_fault_does_not_resume_on_the_old_evidence():
+    """Review regression 3661c882."""
+    sources = Sources()
+    clock = _clock(sources)
+    assert clock() is not None
+    sources.mono = float("nan")
+    assert clock() is None
+    sources.mono = 101.0
+    assert clock() is None
+
+
+@pytest.mark.parametrize("utc", [1_800_000_000_000.0, -1e20])
+def test_a_finite_unrepresentable_utc_is_an_unqualified_reading(utc):
+    """Review regression 3661c882."""
+    from dataclasses import replace
+
+    from awid.standing_clock import QualifiedClock
+
+    sources = Sources()
+    observation = replace(sources.evidence(), utc_at_acquisition=utc)
+    clock = QualifiedClock(
+        elapsed=lambda: sources.mono, evidence=lambda: observation, ceiling=0.5
     )
     assert clock() is None
