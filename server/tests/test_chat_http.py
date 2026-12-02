@@ -56,6 +56,7 @@ from test_messages_http import (
     _admit_registered_local,
     _mirror_retained_local_history,
     _store_retained_local_origin,
+    _warm_team_revocations,
 )
 from member_rows import member_name_prefix
 
@@ -1918,6 +1919,7 @@ async def test_receive_federated_chat_existing_local_didkey_reply_succeeds(route
         bob.stable_id,
     )
     assert conversation_participant["current_did_key"] == bob_did_key
+    await _warm_team_revocations(world.source.node, local.team_id)
     peer_reads_before = (
         tuple(world.source.node.registry_calls),
         tuple(world.target.node.registry_calls),
