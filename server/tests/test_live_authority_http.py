@@ -314,13 +314,13 @@ async def _requested(env) -> str:
     return created.json()["request_id"]
 
 
-async def _approve(env, request_id):
+async def _approve(env, request_id, **fields):
     return await _team_request(
         env,
         "alice",
         "POST",
         f"/v1/apps/requests/{request_id}/approve",
-        {"granted_scopes": env.pin["granted_scopes"]},
+        {"granted_scopes": env.pin["granted_scopes"], **fields},
     )
 
 
@@ -338,7 +338,9 @@ async def test_an_install_admin_in_good_standing_installs_and_approves(apps):
     installed = await _install(env)
     assert installed.status_code == 200, installed.text
     request_id = await _requested(env)
-    approved = await _approve(env, request_id)
+    approved = await _approve(
+        env, request_id, expected_generation=installed.json()["generation"]
+    )
     assert approved.status_code == 200, approved.text
     assert await _request_state(env, request_id) == "approved"
 
