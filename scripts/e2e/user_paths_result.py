@@ -16,6 +16,9 @@ REQUIRED_CASES = [
     "aweb/encryption-key/setup",
     "aweb/encryption-key/rotate",
     "aweb/encryption-key/show",
+    "aweb/mail/show-conversation",
+    "aweb/mail/threads",
+    "aweb/mail/unread-count",
     "aweb/id-grant/mint",
     "aweb/id-grant/list-show-revoke",
 ]
@@ -24,7 +27,7 @@ PENDING_THROUGH_AWEB = [
     "namespace controller: aweb id namespace prepare-controller",
     "team creation and membership: aweb id team create, add-member, fetch-cert, install-cert",
     "workspace: aweb who, id team list and members",
-    "mail: aweb mail send, reply, show, inbox; plain and encrypted; same team, global, cross-server",
+    "mail: aweb mail send, reply, show --message-id, inbox listing; plain and encrypted; same team, global, cross-server",
     "chat: aweb chat send, send-and-wait, send-and-leave, history; plain and encrypted; waiting chat",
     "delivery policy: same-team, contacts-only and nonresident controls",
     "retirement",

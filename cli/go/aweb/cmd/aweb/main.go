@@ -84,7 +84,7 @@ func run() int {
 		}
 		var typed *refusal
 		if errors.As(err, &typed) {
-			if werr := writeRefusal(root.OutOrStdout(), typed); werr != nil {
+			if werr := reportRefusal(root.OutOrStdout(), root.ErrOrStderr(), typed, jsonOutput); werr != nil {
 				fmt.Fprintln(root.ErrOrStderr(), werr)
 				return 1
 			}

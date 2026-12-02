@@ -360,3 +360,161 @@ func addKey(t *testing.T, ctx context.Context, home standinghome.Home, key ed255
 		t.Fatal(err)
 	}
 }
+
+// mail show --conversation-id is aw's: the conversation's messages, oldest
+// first, windowed by --limit; at the limit, aw's notice goes to stderr so the
+// JSON stays clean. --message-id and --conversation-id are exclusive, and an
+// unknown conversation is aw's refusal.
+func TestMailShowReadsAConversation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, _, _ := member(t, ctx, w, "alice")
+	_, _, bob := member(t, ctx, w, "bob")
+	first, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "thread", Body: "one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{"two", "three"} {
+		if _, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ConversationID: first.ConversationID, Body: body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	show := func(args ...string) awebRun {
+		full := append([]string{"--identity-home", alice.Root, "--team", w.teamID, "mail", "show"}, args...)
+		return runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil, append(full, "--json")...)
+	}
+	bodies := func(r awebRun) []string {
+		var answer mailShowAnswer
+		if r.exit != 0 || json.Unmarshal(r.stdout, &answer) != nil {
+			t.Fatalf("exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+		}
+		var out []string
+		for _, m := range answer.Messages {
+			out = append(out, m.Body)
+		}
+		return out
+	}
+
+	whole := show("--conversation-id", first.ConversationID)
+	if got := bodies(whole); strings.Join(got, ",") != "one,two,three" || strings.Contains(string(whole.stderr), "NOTE") {
+		t.Fatalf("the whole conversation: %v; stderr=%s", got, whole.stderr)
+	}
+	window := show("--conversation-id", first.ConversationID, "--limit", "2")
+	if got := bodies(window); strings.Join(got, ",") != "one,two" || !strings.Contains(string(window.stderr), "OLDEST 2") {
+		t.Fatalf("a window of two: %v; stderr=%s", got, window.stderr)
+	}
+	if r := show("--conversation-id", first.ConversationID, "--message-id", first.MessageID); r.exit != 2 || !strings.Contains(string(r.stdout), "mutually exclusive") {
+		t.Fatalf("both selectors: exit %d; stdout=%s", r.exit, r.stdout)
+	}
+	missing := "00000000-0000-4000-8000-000000000000"
+	if r := show("--conversation-id", missing); r.exit != 2 || !strings.Contains(string(r.stdout), missing) {
+		t.Fatalf("an unknown conversation: exit %d; stdout=%s", r.exit, r.stdout)
+	}
+}
+
+// mail inbox --count-only is aw's: it counts all unread mail without
+// acknowledging any, refuses the listing flags it cannot honour, and the count
+// falls as mail is acknowledged elsewhere.
+func TestMailInboxCountsUnreadMailWithoutAcknowledging(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, _, aliceClient := member(t, ctx, w, "alice")
+	_, _, bob := member(t, ctx, w, "bob")
+	var ids []string
+	for _, body := range []string{"one", "two", "three"} {
+		sent, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: body, Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, sent.MessageID)
+	}
+	count := func() int {
+		r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+			"--identity-home", alice.Root, "--team", w.teamID, "mail", "inbox", "--count-only", "--json")
+		var answer struct {
+			UnreadCount *int `json:"unread_count"`
+		}
+		if r.exit != 0 || json.Unmarshal(r.stdout, &answer) != nil || answer.UnreadCount == nil {
+			t.Fatalf("mail inbox --count-only: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+		}
+		return *answer.UnreadCount
+	}
+	if got := count(); got != 3 {
+		t.Fatalf("unread count %d, want 3", got)
+	}
+	if got := count(); got != 3 {
+		t.Fatalf("counting acknowledged mail: the count is now %d", got)
+	}
+	if _, err := aliceClient.AckMessage(ctx, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(); got != 2 {
+		t.Fatalf("unread count %d after one acknowledgement, want 2", got)
+	}
+	listing := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", alice.Root, "--team", w.teamID, "mail", "inbox", "--json")
+	if listing.exit != 2 || !strings.Contains(string(listing.stdout), "--count-only") {
+		t.Fatalf("mail inbox without --count-only: exit %d; stdout=%s", listing.exit, listing.stdout)
+	}
+	if got := count(); got != 2 {
+		t.Fatalf("the refused listing acknowledged mail: the count is now %d", got)
+	}
+	for _, flag := range [][]string{{"--show-all"}, {"--limit", "5"}, {"--cursor", "c"}} {
+		args := append([]string{"--identity-home", alice.Root, "--team", w.teamID, "mail", "inbox", "--count-only"}, flag...)
+		r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil, append(args, "--json")...)
+		if r.exit != 2 || !strings.Contains(string(r.stdout), "--count-only counts") {
+			t.Fatalf("%v: exit %d; stdout=%s", flag, r.exit, r.stdout)
+		}
+	}
+}
+
+// mail threads is aw's: each mail conversation with its title, the first
+// message's subject, read from that message when it is encrypted; and listing
+// marks nothing read.
+func TestMailThreadsListsConversationsWithTheirTitles(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, _, aliceClient := keyedMember(t, ctx, w, "alice")
+	_, _, bob := keyedMember(t, ctx, w, "bob")
+	plain, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "open plans", Body: "plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "sealed plans", Body: "secret", EncryptE2EE: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", alice.Root, "--team", w.teamID, "mail", "threads", "--json")
+	var answer struct {
+		Conversations []struct {
+			ConversationID string `json:"conversation_id"`
+			Title          string `json:"title"`
+			UnreadCount    int    `json:"unread_count"`
+		} `json:"conversations"`
+	}
+	if r.exit != 0 || json.Unmarshal(r.stdout, &answer) != nil {
+		t.Fatalf("mail threads: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+	}
+	titles := map[string]string{}
+	for _, thread := range answer.Conversations {
+		titles[thread.ConversationID] = thread.Title
+	}
+	if titles[plain.ConversationID] != "open plans" || titles[sealed.ConversationID] != "sealed plans" {
+		t.Fatalf("thread titles %v", titles)
+	}
+	unread, err := aliceClient.Inbox(ctx, awid.InboxParams{UnreadOnly: true, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unread.Messages) != 2 {
+		t.Fatalf("listing threads acknowledged mail: %d unread remain", len(unread.Messages))
+	}
+}
