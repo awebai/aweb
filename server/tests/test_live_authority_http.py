@@ -179,3 +179,86 @@ async def test_mint_decides_on_evidence_still_current_after_its_lock_wait(
     else:
         assert result.status_code == 200, result.text
         assert await _grants(env, body) == 1
+
+
+async def _connect(env, alias, hostname):
+    body = {
+        "hostname": hostname,
+        "workspace_path": f"/work/{alias}",
+        "repo_origin": "",
+        "human_name": alias,
+        "agent_type": "agent",
+    }
+    return await _team_request(env, alias, "POST", "/v1/connect", body)
+
+
+async def _connected_from(env, alias, hostname) -> int:
+    return await env.db.fetch_val(
+        "SELECT count(*) FROM {{tables.workspaces}} w "
+        "JOIN {{tables.agents}} a USING (agent_id) "
+        "WHERE a.did_key=$1 AND w.hostname=$2",
+        env.actors[alias].did,
+        hostname,
+    )
+
+
+async def _member(env, identity):
+    """A connected member through either identity evidence path."""
+    if identity == "local":
+        return "alice"
+    from test_current_member_selector_surfaces import _admit
+
+    await _admit(env, "gina", global_identity=True)
+    return "gina"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", ["local", "global"])
+async def test_a_member_in_good_standing_reconnects(live, identity):
+    env = live
+    alias = await _member(env, identity)
+    await _warm(env, alias)
+    connected = await _connect(env, alias, "current-host")
+    assert connected.status_code == 200, connected.text
+    assert await _connected_from(env, alias, "current-host") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", ["local", "global"])
+async def test_connect_is_refused_as_soon_as_the_registry_accepts_the_revocation(
+    live, identity
+):
+    env = live
+    alias = await _member(env, identity)
+    await _warm(env, alias)
+    await _revoke(env, alias)
+    await _warm(env, alias)
+    refused = await _connect(env, alias, "revoked-host")
+    assert refused.status_code == 401, refused.text
+    assert refused.json()["detail"]["code"] == "certificate_revoked"
+    assert await _connected_from(env, alias, "revoked-host") == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("aged", [False, True], ids=["current", "aged"])
+async def test_connect_decides_on_evidence_still_current_after_its_lock_wait(
+    live, monkeypatch, aged
+):
+    env = live
+    actor = env.actors["alice"]
+    async with env.db.transaction() as holder:
+        await holder.fetch_one(
+            "SELECT 1 FROM {{tables.agents}} WHERE agent_id=$1 FOR UPDATE", actor.id
+        )
+        waiting = asyncio.create_task(_connect(env, "alice", "waited-host"))
+        await _wait_until_blocked_on_a_lock(env)
+        if aged:
+            _age_live_evidence(monkeypatch)
+    result = await waiting
+    if aged:
+        assert result.status_code == 503, result.text
+        assert result.json()["detail"] == "live_authority_expired"
+        assert await _connected_from(env, "alice", "waited-host") == 0
+    else:
+        assert result.status_code == 200, result.text
+        assert await _connected_from(env, "alice", "waited-host") == 1
