@@ -303,7 +303,7 @@ the send button. Placeholder, first that holds: "The thread is loading." / "The 
 load. Retry first." / "Its machine, {m}, is offline." / "Its machine, {m}, doesn't answer." /
 "Or type your answer" / "Say what to do instead" / "Send a message. It makes the thread active
 again." / "Send a message. It starts the agent." / "Start a new topic" / "Send a message".
-Foot, 12 px subtle: the folder ("octolens/app"); the machine icon and the machine, or
+Foot, 12 px subtle: the folder ("northwind/app"); the machine icon and the machine, or
 "Hosted"; at the right, a shield and "Asks before a push". A new thread: title "New thread",
 the field 96 px tall.
 
@@ -476,7 +476,7 @@ Left change tab; "/" goes to the filter.
 - **Filter row.**
 - **Overview:** two columns: the root (210 to 270 px) and the teams (520 px max), 96 px apart.
   The root box (radius 8, border): "Organization" (muted), the name (semibold), a line of
-  facts: Address ("octolens.example"), People ("5 in 3 teams"; admins), Souls ("14 for every
+  facts: Address ("northwind.example"), People ("5 in 3 teams"; admins), Souls ("14 for every
   team", opens Souls), Capabilities ("13 for every team", opens Capabilities). It opens a sheet
   with the address and where the organization is written. Then a box per team (radius 8,
   border, 8 px apart): the name (semibold), at the right the team row's fact (12 px subtle),
@@ -620,7 +620,7 @@ Teams. Command: "Change who looks after {organization}".
   (when changes wait to be applied), "Apply changes by themselves" or "Stop applying changes by
   themselves", "What do admins do?".
 - **Filter row.**
-- **Facts:** "Now", "1 change not in use yet" or "All in use"; "Written in", "octolens/aweb on
+- **Facts:** "Now", "1 change not in use yet" or "All in use"; "Written in", "northwind/aweb on
   GitHub" (its sheet names the files and the commit).
 - **The list**, a hairline on top: two-line rows: what ("Add Tomas to Product"); line 2 "Mira
   asked · pull request 41 · Today 09:12"; at the right "Not in use yet", "In use" (the row
@@ -635,7 +635,7 @@ changes", "Apply changes by themselves / Stop applying changes by themselves".
 
 **Answers:** what is this soul, what can its agents do, and who runs it?
 
-The tabs follow version 67 until Joan's screenshots are agreed (`reference-screens.md`).
+The tabs follow version 67 until a later version of the reference screens is agreed (`reference-screens.md`).
 
 - **Header bar:** path "Organization › Souls"; right, outline "New agent" (when one of your
   teams has the soul; it starts New agent with this soul).
@@ -645,7 +645,7 @@ The tabs follow version 67 until Joan's screenshots are agreed (`reference-scree
 - **Tabs:** Capabilities N · Instructions · Running agents N · About. Capabilities opens first.
   - Capabilities: filter row; capability rows whose fact at the right is why it has it, over
     where it is from: "Given by default", "This soul", "Built in", "Left out by this soul";
-    "From the aweb package", "From octolens/aweb", "From aweb". A left-out row dims.
+    "From the aweb package", "From northwind/aweb", "From aweb". A left-out row dims.
   - Instructions: long text "INSTRUCTIONS", line "Specific to this soul" (sheet "{Soul}:
     instructions"); long text "COMPOSED", line "What an agent gets: these instructions, and its
     6 capabilities" (sheet "{Soul}: instructions and capabilities").
@@ -741,7 +741,7 @@ An agent: Enter, Space, Delete as on every agent row. A row you allowed: Delete 
 - **Column:** 560 px max, padding 48 24. Steps (12 px, 14 px apart): "1 Souls", "2 First
   agent"; the current step ink medium, a done step muted.
 - **The aweb agent's conversation**, in the page: its message ("I read this folder. It's the
-  code of octolens/app. Agents can run on this computer. I'd start with 4 souls: Developer,
+  code of northwind/app. Agents can run on this computer. I'd start with 4 souls: Developer,
   Code reviewer, Maintainer and Knowledge keeper."), then a question: "Do I start with these
   4?": "Yes, these 4" ("You can ask me for more later."), "Fewer" ("Developer and Code
   reviewer only."), "Something else…", "? Ask for more context", "Send".

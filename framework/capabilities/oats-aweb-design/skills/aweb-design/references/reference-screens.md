@@ -1,7 +1,7 @@
 # Reference screens
 
 The reference screens are the frozen candidate of the aweb app's design, **version 67**,
-made with Pepe from 27 Nov to 2 Dec 2026.
+made with the person who decides the design, from 27 Nov to 2 Dec 2026.
 
 - Display artifact `doN3Z2tG`, version 67: https://oats.dsp.so/doN3Z2tG-aweb-app-v61-candidate
   (private; your task gives you access or a copy).
@@ -34,7 +34,7 @@ skill.
 
 ## Earlier screens
 
-- Version 60 ("aweb app: the whole design", Joan's page) came before. Version 67 replaces it
+- Version 60 ("aweb app: the whole design") came before. Version 67 replaces it
   for the aweb app.
 - The bb extension prototype (from when the product was called OATS) is the only reference
   for the bb extension. Its approved elements: the dock; the sidebar heading with the
@@ -46,5 +46,5 @@ skill.
 
 ## Still moving
 
-Joan will send screenshots of how another product shows data, for the tabs of a soul's and a
+Screenshots of how another product shows data are coming, for the tabs of a soul's and a
 capability's page. Until a version after 67 is agreed, those tabs follow version 67.

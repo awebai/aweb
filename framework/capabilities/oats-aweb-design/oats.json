@@ -1,9 +1,9 @@
 {
   "capability": "oats.aweb-design",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.0.1",
   "compatibility": { "oats": ">=0.69.7" },
-  "description": "The aweb design system and the aweb app's UI threat model. The aweb-design skill: the rules, the page patterns and their states, the components read from bb's source at one commit, the words, keys and commands, what the first version holds, the reference screens (version 67), and how a UI change is checked. The aweb-ui-threat-model skill: what is untrusted and how each threat is checked. The briefing gives every soul that holds it the aweb voice. For the souls that design, check and review aweb (aweb-ux-expert, aweb-design-qa, aweb-security-reviewer, and aweb-designer until it goes).",
+  "description": "The aweb design system and the aweb app's UI threat model. The aweb-design skill: the rules, the page patterns and their states, the components read from bb's source at one commit, the words, keys and commands, what the screens hold, the reference screens (version 67), and how a UI change is checked. The aweb-ui-threat-model skill: what is untrusted and how each threat is checked. The briefing gives every soul that holds it the aweb voice. For the souls that design, check and review aweb (aweb-ux-expert, aweb-design-qa, aweb-security-reviewer, and aweb-designer until it goes).",
   "requires": [],
   "inject": "injects/aweb-design.md",
   "skills": ["skills/aweb-design", "skills/aweb-ui-threat-model"]

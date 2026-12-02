@@ -93,7 +93,7 @@ has the ten rules; `references/voice.md` has before and after. [QA]
 
 ## Gotchas
 
-These were each tried, and refused by Pepe, in the reference screens' 67 versions:
+These were each tried, and refused by the person who decides the design, in the reference screens' 67 versions:
 
 - "workspace", "org", "Set-up", "aweb expert", "agent type", "answers for", "Org wide",
   "Platform team". See `words.md`.

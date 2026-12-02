@@ -60,7 +60,7 @@ pattern; the person confirms it.
 | 50 | A team's People, L2458 | Column names "Person \| Soul \| Running agents"; person rows have no soul | "Person \| Running agents": the names match the cells (Sections: Column names) | gap |
 | 51 | Teams List, L2297 | Three facts at the right, no column names | One fact, "12 agents · 11 souls · 2 automations" (Team row) | refuted (proof QA): the List already shows one fact, as the system says |
 | 52 | Teams List, L2297 | "YOUR TEAMS": an admin's list leaves out teams the overview shows; Admins last | The same teams as the overview, "TEAMS N", Admins first (D7) | gap |
-| 53 | Admins, L2491-2498 | No kind line, no description; a fact "Does: Looks after octolens" | Kind "Team", description "They look after {organization}", no fact | gap |
+| 53 | Admins, L2491-2498 | No kind line, no description; a fact "Does: Looks after northwind" | Kind "Team", description "They look after {organization}", no fact | gap |
 | 54 | Runs, History, `pageTip` | Runs has a description and no (i); History has neither | Runs: (i) text open; History: no description (`words.md`: propose) | gap |
 | 55 | Filters, L2489; machine, You, Admins | Filter before facts on History; no filter row on a machine, You, Admins, Home | A filter row on every list page, before the facts | gap |
 | 56 | Empty lines | "Nothing found", "No agent yet. No soul has it", "Every agent. It is built in" with no full stop | Every empty line ends with a full stop | gap |

@@ -15,3 +15,4 @@ comes, do what the line says, and name the question when your design depends on 
 | 8 | Accessibility: version 67's cursor is a look only, and its rows have no roles. | The row under the cursor has the focus; a list is a grid (bb's rules). |
 | 9 | A person's page (another person: their teams and their agents; spec feature 14). A design exists, from the proof of this system's version 2. | Not in `pages.md` until your person agrees it. A person's row opens it (`pages.md`, "Person row"). |
 | 10 | How the aweb agent's answers keep to the page's scope. | An answer names nothing the page's rows would not show that person. |
+| 11 | "Ask to join {team}" (`commands.md`) is for a team you aren't in, but a member can't see such a team. Can a member see teams they aren't in? | The command is reachable only by typing a team's name in Ctrl K; no screen lists such a team. |

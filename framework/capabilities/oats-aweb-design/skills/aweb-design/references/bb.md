@@ -1,10 +1,10 @@
 # bb: the look of aweb, moldable UI, and what a plugin can do
 
-bb's look is the look of both aweb products. The aweb app is drawn with bb's tokens, sizes and components, with the differences Pepe decided (`components.md`, marked **P**). The bb extension wears whatever theme the user has, with no difference at all. Another look (Omarchy, herdr, your own) is a theme, not a design of ours.
+bb's look is the look of both aweb products. The aweb app is drawn with bb's tokens, sizes and components, with the differences the person who decides the design chose (`components.md`, marked **P**). The bb extension wears whatever theme the user has, with no difference at all. Another look (Omarchy, herdr, your own) is a theme, not a design of ours.
 
 First read from bb's source at commit b0ddaad7 (25 Nov 2026); checked again at **2f766f52** (2 Dec 2026): all twenty rules hold, and two citations moved (rule 12: `frontend-renderer-slots.md:325-328`; rule 20: `frontend-hooks-and-ui.md:243-246, 323-329`). A fourth grey of text sits between muted and subtle: `--readback-foreground`. Nothing was run. For the aweb app's component map and tokens, read `components.md`.
 
-**In the aweb app, these rules give way to Pepe's decisions:** rule 4 (page titles are 18 px; section titles are upper case), rule 14 (state is a dot, not a glyph; needs you is solid ink), and rule 16 (lists with several columns have column names on top). In the bb extension they all hold.
+**In the aweb app, these rules give way to the decisions marked **P** in `components.md`:** rule 4 (page titles are 18 px; section titles are upper case), rule 14 (state is a dot, not a glyph; needs you is solid ink), and rule 16 (lists with several columns have column names on top). In the bb extension they all hold.
 
 ## Moldable UI
 

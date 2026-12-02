@@ -7,7 +7,7 @@ at that commit: `SUI` = `packages/shared-ui/src/components/ui`, `APP` =
 `apps/app/src/components`, `TL` = `plugins/thread-list/app`, `T` =
 `apps/app/src/components/ui/theme.css`.
 
-**Which value wins.** (1) Pepe's decision, where there is one (marked **P**). (2) Otherwise
+**Which value wins.** (1) A decision of the person who decides the design, where there is one (marked **P**). (2) Otherwise
 bb's value, where bb has one. (3) Otherwise the reference screens' value (version 67).
 When the app's clone moves to a newer bb commit, the build lead says so and this page is
 read again.
