@@ -68,6 +68,32 @@ class FolioGateTests(unittest.TestCase):
                 self.assertIn(project + "-aweb", seed)
                 self.assertIn("label=com.docker.compose.project=" + project, calls[0])
 
+    def test_the_native_client_runs_after_the_frozen_one_on_the_lane_s_zone(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result, calls = self.run_harness(
+                Path(directory), FOLIO_WAKES_PROJECT="lane-folio"
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            seed = next(args for args in calls if args[0] == "create")
+            self.assertIn("lane-folio-zones:/zones", seed)
+            compose = [args[7:] for args in calls if args[0] == "compose"]
+            created = next(args for args in compose if args[:1] == ["create"])
+            self.assertEqual(created, ["create", "--no-build", "folio", "tasks"])
+            order = [tuple(args[:5]) for args in compose]
+            dns = order.index(("up", "--no-build", "-d", "dns"))
+            services = order.index(("up", "--no-build", "-d", "--wait", "postgres"))
+            self.assertLess(dns, services)
+            databases = [args[-1] for args in compose if args[:1] == ["exec"]]
+            self.assertEqual(
+                databases,
+                [
+                    "CREATE DATABASE library OWNER aweb",
+                    "CREATE DATABASE tasks OWNER aweb",
+                ],
+            )
+            runs = [args[3] for args in compose if args[:1] == ["run"]]
+            self.assertEqual(runs, ["client", "native"])
+
     def test_standalone_owns_its_builder_and_refuses_an_existing_project(self):
         with tempfile.TemporaryDirectory() as directory:
             result, calls = self.run_harness(
@@ -78,7 +104,9 @@ class FolioGateTests(unittest.TestCase):
             builder = create[create.index("--name") + 1]
             self.assertIn(["buildx", "rm", builder], calls)
             self.assertIn("memory=2g", create)
-            self.assertFalse(any("cpu-quota" in arg or "cpu-period" in arg for arg in create), create)
+            self.assertFalse(
+                any("cpu-quota" in arg or "cpu-period" in arg for arg in create), create
+            )
         with tempfile.TemporaryDirectory() as directory:
             result, calls = self.run_harness(
                 Path(directory),

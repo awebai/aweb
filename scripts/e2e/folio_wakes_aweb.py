@@ -1,0 +1,552 @@
+#!/usr/bin/env python3
+"""The native aweb client on the folio-wakes stack, with real Folio and Tasks.
+
+Runs after the frozen client (folio_wakes.py), on the same services. Members
+come from the user-path seat fixture until aweb creates identities itself
+(aweb-aedb), and install-admin is granted through the server's own CLI. All app
+state is made by aweb's own commands: install with resident approval, refusals
+and grant mint binding. The runner reads that state back, from the home and
+from the server, and never writes it.
+"""
+
+import hashlib
+import json
+import os
+import socket
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+PROJECT = os.environ.get("FOLIO_WAKES_PROJECT", "abrm-folio")
+FOLIO_IMAGE = os.environ["FOLIO_WAKES_FOLIO_IMAGE"]
+TASKS_IMAGE = os.environ["FOLIO_WAKES_TASKS_IMAGE"]
+REGISTRY = "http://awid:8010"
+SERVER = "https://folio-wakes.test:38000"
+FOLIO = "https://folio-wakes.test:8765"
+TASKS = "https://folio-wakes.test:8766"
+ZONE = Path("/zones/test.zone")
+WORK = Path(tempfile.mkdtemp(prefix="awfn-", dir="/tmp"))
+COMPOSE = [
+    "docker",
+    "compose",
+    "-p",
+    PROJECT,
+    "--project-directory",
+    str(ROOT),
+    "-f",
+    str(ROOT / "scripts/e2e/folio-wakes.compose.yml"),
+]
+# The compose file's own inputs, as the wakes runner sets them.
+os.environ.setdefault("FOLIO_WAKES_ORIGIN", FOLIO)
+os.environ.setdefault("FOLIO_WAKES_APP_KEY_FILES", "{}")
+os.environ["TASKS_WAKES_ORIGIN"] = TASKS
+
+
+def run(args, **kw):
+    result = subprocess.run(args, text=True, capture_output=True, **kw)
+    if result.returncode:
+        raise AssertionError(f"{args[:4]} failed: {result.stderr}\n{result.stdout}")
+    return result.stdout
+
+
+def compose(*args):
+    return run(COMPOSE + list(args))
+
+
+def psql(sql):
+    return compose(
+        "exec", "-T", "postgres", "psql", "-U", "aweb", "-d", "aweb", "-Atc", sql
+    ).strip()
+
+
+# The members' homes belong to an ordinary user, as a resident's do, so a
+# directory the resident cannot write is one aweb cannot write either.
+MEMBER_UID = 10001
+
+
+def aweb(*args):
+    return subprocess.run(
+        ["aweb", *args],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        user=MEMBER_UID,
+        group=MEMBER_UID,
+        extra_groups=[],
+        env=dict(os.environ, HOME=str(WORK)),
+    )
+
+
+def answer(result, command):
+    if result.returncode != 0:
+        raise AssertionError(
+            f"{command} exited {result.returncode}: {result.stderr}\n{result.stdout}"
+        )
+    return json.loads(result.stdout)
+
+
+def refusal(result, name):
+    """The structured refusal of a command that must exit 2."""
+    if result.returncode != 2:
+        raise AssertionError(
+            f"{name}: exit {result.returncode}, stdout {result.stdout!r}, stderr {result.stderr!r}"
+        )
+    return json.loads(result.stdout)["error"]
+
+
+def tree(root):
+    """Every entry under root with its mode and, for a file, its bytes."""
+    root = Path(root)
+    return {
+        str(path.relative_to(root)): (
+            path.stat().st_mode,
+            path.read_bytes() if path.is_file() else None,
+        )
+        for path in sorted(root.rglob("*"))
+    }
+
+
+def app_tables():
+    """The server's app installation state, as counts and digests only."""
+    tables = (
+        "aweb.team_app_installs",
+        "aweb.app_installation_requests",
+        "aweb.app_event_subscriptions",
+        "aweb.app_install_admin_audit",
+    )
+    return psql(
+        "SELECT "
+        + ", ".join(
+            f"(SELECT count(*) || ':' || md5(COALESCE(string_agg(row_to_json(t)::text, '' "
+            f"ORDER BY row_to_json(t)::text), '')) FROM {table} t)"
+            for table in tables
+        )
+    )
+
+
+def publish_lane_name():
+    """The services' name in the lane's zone: CoreDNS serves test. itself, so
+    folio-wakes.test resolves for the native client only once it is listed."""
+    container = compose("ps", "-q", "aweb").strip()
+    address = run(
+        [
+            "docker",
+            "inspect",
+            "-f",
+            "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+            container,
+        ]
+    ).strip()
+    text = ZONE.read_text()
+    head, _, rest = text.partition("(")
+    serial, _, tail = rest.partition(" ")
+    ZONE.write_text(
+        f"{head}({int(serial) + 1} {tail}folio-wakes.test. 1 IN A {address}\n"
+    )
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            if socket.gethostbyname("folio-wakes.test") == address:
+                return
+        except OSError:
+            pass
+        if time.monotonic() > deadline:
+            raise AssertionError("the lane's zone never answered for folio-wakes.test")
+        time.sleep(0.2)
+
+
+def served_manifest(origin):
+    try:
+        with urllib.request.urlopen(
+            origin + "/.well-known/aweb-app-versions.json"
+        ) as response:
+            catalog = json.load(response)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise
+        return urllib.request.urlopen(origin + "/.well-known/aweb-app.json").read()
+    variant = max(catalog["variants"], key=lambda item: item["manifest_version"])
+    return urllib.request.urlopen(origin + variant["url"]).read()
+
+
+def deploy(service, image, script, manifest_path, origin, environment, *script_args):
+    """Write the deployment's manifest from the app's own committed one, start
+    the app on it and return the bytes it serves."""
+    arguments = [
+        "docker",
+        "run",
+        "--rm",
+        "--entrypoint",
+        "/app/.venv/bin/python",
+        "-v",
+        PROJECT + "-fixture:/fixture:ro",
+    ]
+    for name in environment:
+        arguments += ["-e", name]
+    manifest = run(arguments + [image, "/fixture/e2e/" + script, *script_args])
+    Path(manifest_path).write_text(manifest.strip(), encoding="utf-8")
+    compose("up", "--no-build", "--no-deps", "-d", "--force-recreate", service)
+    deadline = time.monotonic() + 90
+    while True:
+        try:
+            served = served_manifest(origin)
+            if (
+                json.loads(served)["app"]["origin"]
+                == json.loads(manifest)["app"]["origin"]
+            ):
+                return served
+        except (
+            urllib.error.URLError,
+            ConnectionError,
+            TimeoutError,
+            ValueError,
+            KeyError,
+        ):
+            pass
+        if time.monotonic() > deadline:
+            logs = run(COMPOSE + ["logs", "--no-color", "--tail", "80", service])
+            raise AssertionError(f"{service} did not serve its manifest\n{logs}")
+        time.sleep(0.5)
+
+
+def deploy_folio(origin=FOLIO):
+    os.environ["FOLIO_WAKES_ORIGIN"] = origin
+    try:
+        return deploy(
+            "folio",
+            FOLIO_IMAGE,
+            "folio_wakes_manifest.py",
+            os.environ["FOLIO_WAKES_MANIFEST"],
+            FOLIO,
+            ["FOLIO_WAKES_ORIGIN"],
+            "0.1.0",
+            "true",
+            "1",
+        )
+    finally:
+        os.environ["FOLIO_WAKES_ORIGIN"] = FOLIO
+
+
+def deploy_tasks():
+    return deploy(
+        "tasks",
+        TASKS_IMAGE,
+        "tasks_wakes_manifest.py",
+        os.environ["TASKS_WAKES_MANIFEST"],
+        TASKS,
+        ["TASKS_WAKES_ORIGIN"],
+    )
+
+
+def seat(work, name, teammates=()):
+    member = answer(
+        subprocess.run(
+            [
+                "user-paths-seat",
+                "--home",
+                str(work / name),
+                "--zone",
+                str(ZONE),
+                "--registry",
+                REGISTRY,
+                "--service",
+                SERVER,
+                "--alias",
+                name,
+                "--teammates",
+                ",".join(teammates),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=150,
+        ),
+        "user-paths-seat",
+    )
+    for path in [work / name, *(work / name).rglob("*")]:
+        os.chown(path, MEMBER_UID, MEMBER_UID)
+    return member
+
+
+def connect(home, team_id):
+    answer(
+        aweb(
+            "--json",
+            "--identity-home",
+            home,
+            "workspace",
+            "connect",
+            "--service",
+            SERVER,
+            "--team",
+            team_id,
+        ),
+        "aweb workspace connect",
+    )
+
+
+def grant_install_admin(team_id, did):
+    compose(
+        "exec",
+        "-T",
+        "aweb",
+        "aweb",
+        "install-admin",
+        "grant",
+        "--team-id",
+        team_id,
+        "--principal-did",
+        did,
+        "--role",
+        "owner",
+    )
+
+
+def installation(team_id, app_id):
+    row = psql(
+        "SELECT row_to_json(t) FROM (SELECT installation_id, generation, origin, digest, state, "
+        "granted_scopes FROM aweb.team_app_installs "
+        f"WHERE team_id = '{team_id}' AND app_id = '{app_id}') t"
+    )
+    return json.loads(row) if row else None
+
+
+def requested_scopes(manifest_bytes):
+    manifest = json.loads(manifest_bytes)
+    return sorted(
+        {scope for tool in manifest["tools"] for scope in tool.get("scopes", [])}
+    )
+
+
+def check_install(member, installed, served, app_id, origin, granted):
+    """The install's answer, the resident's home and the server agree on one
+    exact installation, its approval for the resident, and its scopes."""
+    home = Path(member["home"])
+    provenance = installed["provenance"]
+    digest = "sha256:" + hashlib.sha256(served).hexdigest()
+    assert installed["approved"] is True, installed
+    assert installed["identity_home"] == str(home), installed
+    assert provenance["registered_team"] == member["team_id"], provenance
+    assert provenance["registered_server"] == SERVER, provenance
+    assert provenance["registered_digest"] == digest == provenance["digest"], provenance
+    assert provenance["origin"] == origin and provenance["app_id"] == app_id, provenance
+    server = installation(member["team_id"], app_id)
+    assert server is not None, f"the server holds no {app_id} installation"
+    assert server["state"] == "active" and server["origin"] == origin, server
+    assert server["digest"] == digest, (server, digest)
+    assert server["installation_id"] == provenance["registered_installation_id"], (
+        server,
+        provenance,
+    )
+    assert server["generation"] == provenance["registered_generation"], (
+        server,
+        provenance,
+    )
+    assert sorted(server["granted_scopes"]) == sorted(granted), (server, granted)
+    approvals = json.loads((home / "app-approvals.json").read_text())
+    approval = approvals["installations"][member["team_id"]][installed["name"]]
+    assert approval == {
+        "origin": origin,
+        "installation_id": server["installation_id"],
+    }, approval
+    assert (
+        home / "plugins" / installed["name"] / "manifest.json"
+    ).read_bytes() == served
+    stored = json.loads(
+        (home / "plugins" / installed["name"] / "provenance.json").read_text()
+    )
+    assert stored == provenance, (stored, provenance)
+    return server
+
+
+def main():
+    publish_lane_name()
+    folio_manifest = deploy_folio()
+    tasks_manifest = deploy_tasks()
+    print(
+        "PASS Folio and Tasks serve their manifests at the lane's origins", flush=True
+    )
+
+    work = WORK
+    work.chmod(0o755)
+    os.chown(work, MEMBER_UID, MEMBER_UID)
+    resident = seat(work, "resident")
+    outsider = seat(work, "outsider")
+    for member in (resident, outsider):
+        connect(member["home"], member["team_id"])
+    as_resident = [
+        "--json",
+        "--identity-home",
+        resident["home"],
+        "--team",
+        resident["team_id"],
+    ]
+
+    # Not an install-admin of the team: the server refuses, and nothing changes.
+    before = (tree(resident["home"]), app_tables())
+    refused = refusal(
+        aweb(*as_resident, "plugin", "install", FOLIO), "install without install-admin"
+    )
+    assert (tree(resident["home"]), app_tables()) == before, (
+        "a refused install changed state"
+    )
+    print(
+        f"PASS install without install-admin is refused ({refused['code']}) and changes nothing",
+        flush=True,
+    )
+
+    grant_install_admin(resident["team_id"], resident["did"])
+    installed = answer(
+        aweb(*as_resident, "plugin", "install", FOLIO), "aweb plugin install Folio"
+    )
+    folio = check_install(
+        resident,
+        installed,
+        folio_manifest,
+        "folio",
+        FOLIO,
+        requested_scopes(folio_manifest),
+    )
+    print(
+        "PASS Folio installs, is approved for the resident, and reads back as one installation",
+        flush=True,
+    )
+
+    tasks_scopes = requested_scopes(tasks_manifest)
+    narrowed = [scope for scope in tasks_scopes if scope.endswith(".read")]
+    assert narrowed and narrowed != tasks_scopes, tasks_scopes
+    installed = answer(
+        aweb(
+            *as_resident,
+            "plugin",
+            "install",
+            TASKS,
+            "--grant-scope",
+            ",".join(narrowed),
+        ),
+        "aweb plugin install Tasks",
+    )
+    tasks = check_install(resident, installed, tasks_manifest, "tasks", TASKS, narrowed)
+    print(f"PASS Tasks installs with only the selected scopes {narrowed}", flush=True)
+
+    listed = answer(aweb(*as_resident, "plugin", "list"), "aweb plugin list")
+    approved = {item["name"]: item.get("approval_status") for item in listed["plugins"]}
+    assert set(approved) == {"folio", "tasks"}, listed
+    print(f"PASS the resident lists both apps: {approved}", flush=True)
+
+    # Refusals through install's own entry point: none changes the home or the server.
+    refusals = []
+    before = (tree(resident["home"]), app_tables())
+    refused = refusal(
+        aweb(
+            "--json",
+            "--identity-home",
+            resident["home"],
+            "--team",
+            outsider["team_id"],
+            "plugin",
+            "install",
+            FOLIO,
+        ),
+        "install for a team the home is not in",
+    )
+    refusals.append(("another team", refused["code"]))
+    deploy_folio(origin=TASKS)
+    refused = refusal(
+        aweb(*as_resident, "plugin", "install", FOLIO),
+        "install of a manifest claiming another origin",
+    )
+    assert refused["code"] == "origin_verification_required", refused
+    refusals.append(("manifest claiming another origin", refused["code"]))
+    assert deploy_folio() == folio_manifest
+    assert (tree(resident["home"]), app_tables()) == before, (
+        "a refused install changed state"
+    )
+    assert installation(resident["team_id"], "folio") == folio
+    print(f"PASS install refusals change nothing: {refusals}", flush=True)
+
+    # Mint binds every approved app's signed agent tools, and the resident's
+    # home keeps the exact snapshot the grant holds.
+    seat_home = work / "resident-grant-seat"
+    minted = answer(
+        aweb(
+            *as_resident,
+            "id",
+            "grant",
+            "mint",
+            "--scope",
+            "mail.read",
+            "--ttl",
+            "10m",
+            "--out",
+            str(seat_home),
+        ),
+        "aweb id grant mint",
+    )
+    assert minted["skipped_apps"] == [], minted
+    bound = {item["app_id"]: item for item in minted["apps"]}
+    assert set(bound) == {"folio", "tasks"}, minted
+    for app_id, origin, server in (("folio", FOLIO, folio), ("tasks", TASKS, tasks)):
+        assert bound[app_id]["origin"] == origin, bound[app_id]
+        assert bound[app_id]["manifest_sha256"] == server["digest"], (
+            bound[app_id],
+            server,
+        )
+        assert bound[app_id]["tools"], bound[app_id]
+    snapshot = Path(resident["home"]) / "grants" / minted["grant_id"] / "app-tools.json"
+    assert snapshot.is_file(), f"no snapshot at {snapshot}"
+    assert seat_home.is_dir(), "no grant seat"
+    print(
+        f"PASS mint binds Folio and Tasks tools into grant {minted['grant_id']} and its snapshot",
+        flush=True,
+    )
+
+    # A snapshot that cannot be written revokes the grant it was for, and no
+    # seat is left behind.
+    grants = Path(resident["home"]) / "grants"
+    grants.chmod(0o500)
+    try:
+        failed_seat = work / "resident-failed-seat"
+        result = aweb(
+            *as_resident,
+            "id",
+            "grant",
+            "mint",
+            "--scope",
+            "mail.read",
+            "--ttl",
+            "10m",
+            "--out",
+            str(failed_seat),
+        )
+    finally:
+        grants.chmod(0o700)
+    assert result.returncode != 0, result.stdout
+    marker = "record app tool policy for grant "
+    assert marker in result.stderr and "(grant revoked)" in result.stderr, result.stderr
+    revoked = result.stderr.split(marker, 1)[1].split(":", 1)[0]
+    assert (
+        psql(
+            f"SELECT revoked_at IS NOT NULL FROM aweb.identity_session_grants WHERE grant_id = '{revoked}'"
+        )
+        == "t"
+    ), f"grant {revoked} is not revoked on the server"
+    assert not failed_seat.exists(), "a failed snapshot left a grant seat"
+    assert not (grants / revoked).exists(), "a failed snapshot left its directory"
+    assert (
+        psql(
+            f"SELECT revoked_at IS NULL FROM aweb.identity_session_grants WHERE grant_id = '{minted['grant_id']}'"
+        )
+        == "t"
+    ), "the earlier grant was revoked too"
+    print(
+        f"PASS a snapshot-write failure revokes grant {revoked} on the server and leaves no seat",
+        flush=True,
+    )
+
+
+if __name__ == "__main__":
+    main()

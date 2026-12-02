@@ -1,7 +1,20 @@
 # Disposable real Folio/AWID/aweb acceptance stack. Run with --project-directory repository root.
 # The released Folio (folio-v0.1.0, awebai/naapp revision ee3666aa).
 x-folio-image: &folio-image ghcr.io/awebai/folio@sha256:760aef35a57ea750aa027ea9adb01e78644d5f307242199aae5bfaa5bf44d230
+# The released Tasks (tasks-v0.1.0, awebai/naapp revision 85a8cbd9), a fixture
+# for the native client's install, approval and grant mint only.
+x-tasks-image: &tasks-image ghcr.io/awebai/tasks@sha256:dbbaf66856b4e89b2fd2e058a4ab5b38a69cdd76e9d8ea60aeaf96f63f1afe57
 services:
+  # The lane's test. zone, as the user-path lane serves it: the native client
+  # checks each namespace's _awid record, which its seat fixture publishes here.
+  dns:
+    mem_limit: "256m"
+    pids_limit: 128
+    image: coredns/coredns:1.11.3
+    command: ["-conf", "/zones/Corefile"]
+    volumes:
+      - zones:/zones:ro
+
   postgres:
     mem_limit: "1g"
     pids_limit: 512
@@ -141,6 +154,60 @@ services:
       aweb:
         condition: service_healthy
 
+  tasks:
+    # A second app on the team server's address, as Folio is, on its own port.
+    command:
+      - sh
+      - -c
+      - >-
+        exec /app/.venv/bin/uvicorn aweb_tasks.app:serve --factory --host 0.0.0.0 --port 8766
+        --ssl-keyfile /fixture/tls/server.key --ssl-certfile /fixture/tls/server.pem
+    network_mode: service:aweb
+    mem_limit: "1g"
+    pids_limit: 512
+    image: *tasks-image
+    environment:
+      TASKS_DATABASE_URL: postgresql://aweb:aweb@postgres:5432/tasks
+      TASKS_AWID_REGISTRY_URL: http://awid:8010
+      TASKS_AWID_SERVICE_TOKEN: library-e2e-service-token-with-at-least-32-bytes
+      TASKS_PUBLIC_ORIGIN: https://folio-wakes.test:8766
+      TASKS_APP_EVENTS_ORIGIN: https://folio-wakes.test:38000
+      TASKS_APP_KEY_FILES: '{"tasks:emit-1": "/fixture/tls/tasks-emit.key", "tasks:grant-read-1": "/fixture/tls/grant-read.key"}'
+      SSL_CERT_FILE: /fixture/tls/ca.pem
+      PORT: '8766'
+    # This deployment's manifest; the native runner writes it before Tasks starts.
+    volumes:
+      - tasks-source:/app/naapp/tasks/src/aweb_tasks
+      - fixture:/fixture:ro
+    depends_on:
+      aweb:
+        condition: service_healthy
+
+  # The native aweb client, from this checkout, with the seat fixture that makes
+  # its members until aweb creates identities itself (aweb-aedb). It resolves
+  # through the lane's zone, and reaches the services by their compose names.
+  native:
+    mem_limit: "1g"
+    pids_limit: 512
+    build:
+      context: .
+      dockerfile: scripts/e2e/folio-wakes-native.Dockerfile
+    # The runner starts dns first and passes its address.
+    dns: ["${FOLIO_WAKES_DNS_IP:-127.0.0.11}"]
+    environment:
+      FOLIO_WAKES_PROJECT: ${FOLIO_WAKES_PROJECT:-abrm-folio}
+      FOLIO_WAKES_FOLIO_IMAGE: *folio-image
+      FOLIO_WAKES_TASKS_IMAGE: *tasks-image
+      FOLIO_WAKES_MANIFEST: /folio-template/aweb-app.json
+      TASKS_WAKES_MANIFEST: /tasks-template/aweb-app.json
+      SSL_CERT_FILE: /fixture/tls/ca.pem
+    volumes:
+      - fixture:/fixture:ro
+      - zones:/zones
+      - folio-source:/folio-template
+      - tasks-source:/tasks-template
+      - /var/run/docker.sock:/var/run/docker.sock
+
   client:
     mem_limit: "1g"
     pids_limit: 512
@@ -165,4 +232,7 @@ services:
 volumes:
   fixture:
     name: ${FOLIO_WAKES_PROJECT:-abrm-folio}-fixture
+  zones:
+    name: ${FOLIO_WAKES_PROJECT:-abrm-folio}-zones
   folio-source:
+  tasks-source:

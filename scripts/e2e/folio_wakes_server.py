@@ -1,30 +1,24 @@
-"""Wakes server using the real guard on the compose network's TLS origin."""
+"""Wakes server using the real guard on the compose network's TLS origin.
 
+The lane's apps are internal destinations as an operator lists them
+(AWEB_APP_INTERNAL_ORIGINS with their network): Folio and Tasks, on the
+server's own address, which is the network.
+"""
+
+import ipaddress
 import socket
 
 import uvicorn
 from aweb.api import create_app
 from aweb.app_manifests import ManifestFetcher
-from aweb_naapp.egress import (
-    AddressPolicy,
-    DnsResolver,
-    Egress,
-    InternalDestinations,
-    parse_destination,
-)
+from aweb.config import AppInternalOrigins
+from aweb_naapp.egress import AddressPolicy, DnsResolver, Egress, InternalDestinations
 
 host = "folio-wakes.test"
 address = socket.gethostbyname(host)
-destination = parse_destination(
-    {
-        "host": host,
-        "port": 8765,
-        "path": "/**",
-        "methods": ["GET"],
-        "network": "internal",
-        "cidr": address + "/32",
-    },
-    internal_destinations=InternalDestinations.ALLOWED,
+internal = AppInternalOrigins(
+    origins=frozenset({f"https://{host}:8765", f"https://{host}:8766"}),
+    cidr=ipaddress.ip_network(address + "/32"),
 )
 app = create_app()
 app.state.manifest_fetcher = ManifestFetcher(
@@ -34,7 +28,7 @@ app.state.manifest_fetcher = ManifestFetcher(
         user_agent="folio-wakes-test/1",
         ca_file="/fixture/tls/ca.pem",
     ),
-    destination=destination,
+    internal=internal,
 )
 uvicorn.run(
     app,

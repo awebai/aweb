@@ -9,9 +9,23 @@ from aweb_naapp_testing.network import make_certificates
 certificates = Path("/fixture/tls")
 certificates.mkdir(parents=True, exist_ok=True)
 make_certificates(certificates, ["folio-wakes.test"], [])
-for name, byte in (("emit-other", "02"), ("grant-read", "03")):
+for name, byte in (("emit-other", "02"), ("grant-read", "03"), ("tasks-emit", "04")):
     path = certificates / (name + ".key")
     path.write_text(byte * 32 + "\n")
     path.chmod(0o644)
+
+# The native client's zone: CoreDNS serves test. from it and forwards the rest
+# to Docker's resolver; the seat fixture adds each namespace's _awid record.
+zones = Path("/zones")
+zones.mkdir(exist_ok=True)
+(zones / "Corefile").write_text(
+    "test:53 {\n file /zones/test.zone { reload 1s }\n}\n.:53 {\n forward . 127.0.0.11\n}\n"
+)
+(zones / "test.zone").write_text(
+    "$ORIGIN test.\n$TTL 1\n@ IN SOA ns.test. hostmaster.test. (1 1 1 1 1)\n@ IN NS ns.test.\nns IN A 127.0.0.1\n"
+)
+for path in (zones, zones / "Corefile", zones / "test.zone"):
+    # The native client writes as root; CoreDNS reads as its own user.
+    path.chmod(0o755 if path == zones else 0o644)
 
 prepare_fixture_permissions(root=Path("/fixture"))

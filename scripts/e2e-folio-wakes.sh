@@ -39,9 +39,10 @@ fi
 "${COMPOSE[@]}" build --builder "$BUILDER" >"$EVIDENCE/build.log" 2>&1
 # Named volumes and Docker API copies also work when this runner is a container;
 # bind paths in that container would otherwise be resolved on the daemon's host.
-"${COMPOSE[@]}" create --no-build folio
+"${COMPOSE[@]}" create --no-build folio tasks
 docker create --name "$SEED" --user 0 --entrypoint /app/.venv/bin/python \
-  -v "$FOLIO_WAKES_PROJECT-fixture:/fixture" -e PYTHONPATH=/fixture/test-support \
+  -v "$FOLIO_WAKES_PROJECT-fixture:/fixture" -v "$FOLIO_WAKES_PROJECT-zones:/zones" \
+  -e PYTHONPATH=/fixture/test-support \
   "$FOLIO_WAKES_PROJECT-aweb" /fixture/e2e/folio_wakes_prepare.py >/dev/null
 docker cp "$ROOT/scripts/e2e/." "$SEED:/fixture/e2e"
 # The test support is the aweb-naapp-testing release server/uv.lock pins.
@@ -53,8 +54,17 @@ docker cp "$SUPPORT_STAGE/." "$SEED:/fixture/test-support"
 rm -rf "$SUPPORT_STAGE"
 docker start -a "$SEED"
 docker container rm "$SEED" >/dev/null
+"${COMPOSE[@]}" up --no-build -d dns
+FOLIO_WAKES_DNS_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' \
+  "$("${COMPOSE[@]}" ps -q dns)")"
+export FOLIO_WAKES_DNS_IP
 "${COMPOSE[@]}" up --no-build -d --wait postgres redis awid aweb
-"${COMPOSE[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -U aweb -d aweb \
-  -c 'CREATE DATABASE library OWNER aweb'
+for database in library tasks; do
+  "${COMPOSE[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -U aweb -d aweb \
+    -c "CREATE DATABASE $database OWNER aweb"
+done
 git -C "$ROOT" rev-parse HEAD >"$EVIDENCE/source-sha.txt"
 "${COMPOSE[@]}" run --rm --no-deps client 2>&1 | tee "$EVIDENCE/acceptance.log"
+# The native aweb client, on the same services: install and approval of Folio
+# and Tasks, their refusals, and grant mint binding their tools.
+"${COMPOSE[@]}" run --rm --no-deps native 2>&1 | tee "$EVIDENCE/native.log"
