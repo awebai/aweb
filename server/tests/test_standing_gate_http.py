@@ -1668,3 +1668,177 @@ async def test_native_accept_rechecks_its_own_receipt_after_the_message_lock(
     else:
         assert not isinstance(result, (HTTPException, ContractError)), str(result)
         assert stored == 1
+
+
+def _deny_when_registry_reads(registry_app, path, deny):
+    """Apply ``deny`` when the request under test reads ``path`` from the registry."""
+    stack = registry_app.middleware_stack or registry_app.build_middleware_stack()
+
+    async def hook(scope, receive, send):
+        if scope.get("type") == "http" and scope.get("path") == path:
+            deny()
+        await stack(scope, receive, send)
+
+    registry_app.middleware_stack = hook
+
+
+async def _contact_add_with_deny_at_resolution(env, monkeypatch, *, deny: bool):
+    import json as jsonlib
+
+    from test_cli_never_grants import registry_listener
+    from test_id_tree_contact_replacement import _VECTORS
+
+    from aweb.federation.activation import build_federation_authority_activation
+
+    registry_view, follower, handle, statement = await _standing_setup(env, monkeypatch)
+    domain, name = "standing-add.test", "someone"
+    address = f"{domain}/{name}"
+    root_seed = bytes.fromhex(_VECTORS["keys"]["root"]["seed_hex"])
+    someone = _VECTORS["keys"]["alice"]
+    applied = []
+
+    def apply_deny():
+        applied.append(True)
+        registry_view.invalidate(handle)
+        moment = _now().replace(microsecond=0)
+        follower.view.apply(registry_view.range(0, observed=moment), now=_now())
+
+    if deny:
+        _deny_when_registry_reads(
+            env.registry_app, f"/v1/namespaces/{domain}/addresses/{name}", apply_deny
+        )
+    async with registry_listener(env) as (registry, registry_origin):
+        await registry.register_did(
+            someone["did_key"], bytes.fromhex(someone["seed_hex"])
+        )
+        await env.registry.ensure_namespace(domain=domain, controller=root_seed)
+        await registry.update_namespace_delivery_origin(
+            domain, root_seed, "https://recipient.example.test"
+        )
+        await registry.register_address(
+            domain,
+            name,
+            someone["did_aw"],
+            root_seed,
+            current_did_key=someone["did_key"],
+        )
+        monkeypatch.setenv("APP_ENV", "development")
+        monkeypatch.setenv("AWEB_FEDERATION_TEST", "1")
+        monkeypatch.setenv("AWEB_FEDERATION_TEST_DEFAULT_REGISTRY", "1")
+        monkeypatch.setenv("AWID_REGISTRY_URL", registry_origin)
+        env.app.state.federation_authority = build_federation_authority_activation(
+            env.infra, public_origin=str(env.client.base_url).rstrip("/")
+        )
+        body = jsonlib.dumps({"contact_address": address, "label": "added"}).encode()
+        response = await env.client.post(
+            "/v1/contacts",
+            content=body,
+            headers={
+                **_actor_v2_headers(
+                    env,
+                    env.actors["alice"],
+                    method="POST",
+                    path="/v1/contacts",
+                    body=body,
+                    standing=[statement],
+                ),
+                "Content-Type": "application/json",
+            },
+        )
+        env.app.state.federation_authority = None
+    stored = await env.db.fetch_val(
+        "SELECT count(*) FROM {{tables.contacts}} WHERE owner_did=$1 AND contact_address=$2",
+        env.actors["alice"].did,
+        address,
+    )
+    assert bool(applied) == deny, "the deny applies while the add resolves its target"
+    return response, stored
+
+
+@pytest.mark.asyncio
+async def test_a_deny_applied_while_a_contact_add_resolves_writes_nothing(
+    registered_privacy_app, monkeypatch
+):
+    response, stored = await _contact_add_with_deny_at_resolution(
+        registered_privacy_app, monkeypatch, deny=True
+    )
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"]["code"] == "standing_denied"
+    assert stored == 0
+
+
+@pytest.mark.asyncio
+async def test_a_contact_add_with_standing_unchanged_is_stored(
+    registered_privacy_app, monkeypatch
+):
+    response, stored = await _contact_add_with_deny_at_resolution(
+        registered_privacy_app, monkeypatch, deny=False
+    )
+    assert response.status_code == 200, response.text
+    assert stored == 1
+
+
+async def _contact_remove_while_the_row_is_held(env, monkeypatch, *, deny: bool):
+    import asyncio
+
+    from aweb.messaging.contacts import add_contact
+
+    owner = env.actors["alice"]
+    contact = await add_contact(
+        env.infra,
+        owner_did=owner.did,
+        contact_address="standing-remove.test/someone",
+        label="to remove",
+    )
+    registry_view, follower, handle, statement = await _standing_setup(env, monkeypatch)
+    path = f"/v1/contacts/{contact['contact_id']}"
+
+    async def remove():
+        return await env.client.request(
+            "DELETE",
+            path,
+            headers=_actor_v2_headers(
+                env, owner, method="DELETE", path=path, standing=[statement]
+            ),
+        )
+
+    async with env.db.transaction() as holder:
+        await holder.fetch_one(
+            "SELECT 1 FROM {{tables.contacts}} WHERE contact_id=$1::uuid FOR UPDATE",
+            contact["contact_id"],
+        )
+        waiting = asyncio.create_task(remove())
+        await _wait_until_blocked_on_a_lock(env)
+        if deny:
+            registry_view.invalidate(handle)
+            moment = _now().replace(microsecond=0)
+            follower.view.apply(registry_view.range(0, observed=moment), now=_now())
+    response = await waiting
+    remaining = await env.db.fetch_val(
+        "SELECT count(*) FROM {{tables.contacts}} WHERE contact_id=$1::uuid",
+        contact["contact_id"],
+    )
+    return response, remaining
+
+
+@pytest.mark.asyncio
+async def test_a_deny_applied_while_a_contact_remove_waits_keeps_it(
+    registered_privacy_app, monkeypatch
+):
+    response, remaining = await _contact_remove_while_the_row_is_held(
+        registered_privacy_app, monkeypatch, deny=True
+    )
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"]["code"] == "standing_denied"
+    assert remaining == 1
+
+
+@pytest.mark.asyncio
+async def test_a_contact_remove_that_waited_with_standing_unchanged_removes_it(
+    registered_privacy_app, monkeypatch
+):
+    response, remaining = await _contact_remove_while_the_row_is_held(
+        registered_privacy_app, monkeypatch, deny=False
+    )
+    assert response.status_code == 200, response.text
+    assert remaining == 0
