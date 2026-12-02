@@ -1831,8 +1831,9 @@ records their checksums. Any schema change after an applied migration is a new
 forward migration.
 
 `001_registry.sql` creates the whole schema on a new database: the DID log;
-namespaces, with their address-route delivery origin and their parent domain
-and parent controller key for ancestor delegation; addresses; replacement
+namespaces, with their address-route delivery origin, their parent domain
+and parent controller key for ancestor delegation, and their published signed
+organisation record; addresses; replacement
 announcements; teams and their certificate records, with canonical
 `identity_scope`; identity-signed **public** encryption key assertions and
 their custody signal (no private encryption keys are stored); digest-bound A2A
