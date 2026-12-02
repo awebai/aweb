@@ -1,5 +1,9 @@
 # Knowledge log
 
+## 2026-12-02
+* **Harvest**: OKF proposal from aweb-expert/aweb-expert-tasks-writer-check with two backing notes. The naapp merge and the four CI run outcomes were verified on GitHub; failure texts and the review ACK are source-reported.
+* **Creation**: lessons [an SDK pin move needs the lane's server and client to move too](/aweb-expert/lessons/an-sdk-pin-move-needs-the-lanes-server-and-client.md) and [on Docker Desktop for Mac, the host network is the VM's](/aweb-expert/lessons/docker-desktop-host-network-is-the-vms.md).
+
 ## 2026-11-04
 * **Harvest**: OKF proposal from aweb-expert/aweb-expert-fresh-eyes (tasks aweb-acst and aweb-actf).
 * **Update**: [identity and routing review needs the real client](/aweb-expert/lessons/identity-and-routing-review-needs-the-real-client.md) gains that the real client includes the last released binary and that a skipped released-client case is not evidence.
