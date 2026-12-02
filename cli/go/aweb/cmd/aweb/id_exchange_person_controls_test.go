@@ -342,16 +342,14 @@ func (r *rebindAfterResponseResolver) LookupTXT(ctx context.Context, name string
 	return rows, err
 }
 
-// Read-back settles only on the issued leaf: with two certificates the
-// person issued for the same machine, the first registered, reading back
-// the second is refused.
-func TestReadBackRefusesARegisteredHeadThatIsNotTheIssuedLeaf(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-	defer cancel()
-	w := newPersonWorld(t, ctx)
+// twoCertificates is a registered machine with two requests its person
+// approved, issued in different seconds, so they are two certificates for the
+// same subject, key and person parent. Neither is imported.
+func (w personWorld) twoCertificates(t *testing.T, ctx context.Context) (standinghome.Home, [2][]byte) {
+	t.Helper()
 	machine, machineID := w.registeredMachine(t, ctx)
 	person := w.personAtTerminal(true, nil)
-	responses := make([][]byte, 2)
+	var responses [2][]byte
 	for i := range responses {
 		invitation, err := executeIDChildInvite(ctx, person, idChildInviteRequest{Kind: "agent", Recipient: "my laptop", SubjectID: machineID, Expires: time.Hour, Resolver: w.Resolver})
 		if err != nil {
@@ -374,32 +372,41 @@ func TestReadBackRefusesARegisteredHeadThatIsNotTheIssuedLeaf(t *testing.T) {
 	if leafID(t, responses[0]) == leafID(t, responses[1]) {
 		t.Fatal("the two certificates are the same certificate")
 	}
-	if _, err := executeIDParentImport(ctx, machine, responses[0], idParentImportInput{Domain: w.Domain, Resolver: w.Resolver}); err != nil {
-		t.Fatalf("import of the first certificate: %v", err)
+	return machine, responses
+}
+
+// Import settles only on the issued leaf: once the machine's registered head
+// is its second certificate, importing the first installs nothing, leaves the
+// installed chain and the first request as they were, and says why.
+func TestImportRefusesWhenTheRegisteredHeadIsAnotherCertificate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newPersonWorld(t, ctx)
+	machine, responses := w.twoCertificates(t, ctx)
+	if _, err := executeIDParentImport(ctx, machine, responses[1], idParentImportInput{Domain: w.Domain, Resolver: w.Resolver}); err != nil {
+		t.Fatalf("import of the second certificate: %v", err)
+	}
+	installed, err := standinghome.LoadInstalledChain(machine.Root)
+	if err != nil || installed == nil {
+		t.Fatalf("the second certificate's chain: %v", err)
 	}
 
-	second, err := awid.DecodeIDCertificateResponse(responses[1])
+	_, err = executeIDParentImport(ctx, resolvedHome(t, machine.Root), responses[0], idParentImportInput{Domain: w.Domain, Resolver: w.Resolver})
+	if err == nil {
+		t.Fatal("import of a certificate that is not the registered head succeeded")
+	}
+	t.Logf("refused: %v", err)
+	after, err := standinghome.LoadInstalledChain(machine.Root)
+	if err != nil || leafIDOfChain(t, after) != leafIDOfChain(t, installed) {
+		t.Fatalf("the refused import changed the installed chain (%v)", err)
+	}
+	first, err := awid.DecodeIDCertificateResponse(responses[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := selectRequester(resolvedHome(t, machine.Root), w.Domain, w.Resolver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	outgoing, err := r.requests().Request(second.RequestID())
-	if err != nil || outgoing == nil {
-		t.Fatalf("the second request: %v", err)
-	}
-	request, err := awid.DecodeIDCertificateRequest([]byte(outgoing.Request))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The shared verifier refuses a leaf that is not the registered head
-	// (superseded_certificate); the head comparison states the same rule
-	// directly. Either refusal settles nothing.
-	err = readBackRegisteredLeaf(ctx, r, request, second.Chain().Bundle(), w.Stack.RegistryURL)
-	if err == nil || !(strings.Contains(err.Error(), "superseded_certificate") || strings.Contains(err.Error(), "not the issued")) {
-		t.Fatalf("read-back of a leaf the registry does not hold as current: %v", err)
+	outgoing, err := awconfig.IDRequestFileStore{Dir: awconfig.IdentityRequestsDir(machine.Root)}.Request(first.RequestID())
+	if err != nil || outgoing == nil || outgoing.State == awconfig.IDRequestImported {
+		t.Fatalf("the refused request: %+v (%v)", outgoing, err)
 	}
 }
 
@@ -434,4 +441,47 @@ func TestPersonIssuerRefusesAPersonNotOnThisMachineWithoutWriting(t *testing.T) 
 	if _, err := os.Stat(humans); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("selecting a missing person created %s (%v)", humans, err)
 	}
+}
+
+// Read-back is the second boundary: if a registration were accepted while
+// the registry's head is another certificate, the read-back of the issued
+// leaf is refused at the shared verifier (superseded_certificate), which
+// compares the leaf with the snapshot's current certificate ID.
+func TestReadBackRefusesALeafThatIsNotTheRegisteredHead(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newPersonWorld(t, ctx)
+	machine, responses := w.twoCertificates(t, ctx)
+	if _, err := executeIDParentImport(ctx, machine, responses[0], idParentImportInput{Domain: w.Domain, Resolver: w.Resolver}); err != nil {
+		t.Fatalf("import of the first certificate: %v", err)
+	}
+	second, err := awid.DecodeIDCertificateResponse(responses[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := selectRequester(resolvedHome(t, machine.Root), w.Domain, w.Resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outgoing, err := r.requests().Request(second.RequestID())
+	if err != nil || outgoing == nil {
+		t.Fatalf("the second request: %v", err)
+	}
+	request, err := awid.DecodeIDCertificateRequest([]byte(outgoing.Request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := readBackRegisteredLeaf(ctx, r, request, second.Chain().Bundle(), w.Stack.RegistryURL); err == nil || !strings.Contains(err.Error(), "superseded_certificate") {
+		t.Fatalf("read-back of a leaf that is not the registered head: %v", err)
+	}
+}
+
+func leafIDOfChain(t *testing.T, chain map[string]any) string {
+	t.Helper()
+	certificates := chain["certificates"].([]any)
+	id, err := awid.IDCertificateID(certificates[len(certificates)-1].(map[string]any)["certificate"].(map[string]any))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
