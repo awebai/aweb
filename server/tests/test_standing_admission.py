@@ -27,8 +27,13 @@ class Clock:
     def __init__(self, now: datetime | None) -> None:
         self.now = now
 
-    def __call__(self) -> datetime | None:
-        return self.now
+    def __call__(self):
+        # An exact time: these tests model zero clock uncertainty explicitly.
+        from awid.standing_clock import TimeInterval
+
+        if self.now is None:
+            return None
+        return TimeInterval(self.now, self.now, "exact test time")
 
 
 class Member:
@@ -89,7 +94,7 @@ def feeds(registry, clock) -> StandingFeeds:
     follower = FeedFollower(
         issuer=registry.issuer, reader=None, clock=clock, pinned_key=registry.verify_key
     )
-    follower.view.apply(registry.range(0, observed=OBSERVED), now=OBSERVED)
+    follower.view.apply(registry.range(0, observed=OBSERVED), now=Clock(OBSERVED)())
     feeds.add(follower)
     return feeds
 
@@ -202,7 +207,7 @@ async def test_applied_deny_is_standing_denied(feeds, registry, clock):
     registry.invalidate(member.handle)
     later = OBSERVED + timedelta(seconds=5)
     feeds.follower(registry.issuer).view.apply(
-        registry.range(0, observed=later), now=later
+        registry.range(0, observed=later), now=Clock(later)()
     )
     clock.now = later
     refusal = await _refusal(_admit(feeds, member, payload=payload))
@@ -215,7 +220,8 @@ async def test_expired_statement_is_standing_invalid(feeds, registry, clock):
     payload = member.payload()
     deadline = OBSERVED + timedelta(minutes=30)
     feeds.follower(registry.issuer).view.apply(
-        registry.range(0, observed=deadline - timedelta(seconds=1)), now=deadline
+        registry.range(0, observed=deadline - timedelta(seconds=1)),
+        now=Clock(deadline)(),
     )
     clock.now = deadline
     refusal = await _refusal(_admit(feeds, member, payload=payload))
@@ -250,7 +256,7 @@ async def test_recheck_after_a_lock_wait_applies_a_deny_that_arrived_meanwhile(
     registry.invalidate(member.handle)
     later = OBSERVED + timedelta(seconds=5)
     feeds.follower(registry.issuer).view.apply(
-        registry.range(0, observed=later), now=later
+        registry.range(0, observed=later), now=Clock(later)()
     )
     clock.now = later
     with pytest.raises(HTTPException) as refused:
@@ -490,6 +496,9 @@ def test_through_a_step_and_recovery_stale_feeds_and_expired_statements_refuse(
     sources.reacquire()
     refused(StandingRefusalReason.STALE)
     sources.wall = (OBSERVED + timedelta(minutes=31)).timestamp()
+    # The jump is a step: it faults, and only evidence acquired later clears it.
+    refused(StandingRefusalReason.CLOCK_UNQUALIFIED)
+    sources.advance(1.0)
     sources.reacquire()
     refused(StandingRefusalReason.EXPIRED)
 

@@ -28,6 +28,17 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _exact(moment):
+    """An exact time: the test models zero clock uncertainty explicitly."""
+    from awid.standing_clock import TimeInterval
+
+    return TimeInterval(moment, moment, "exact test time")
+
+
+def _qualified():
+    return _exact(_now())
+
+
 async def _standing_for(node, actor, monkeypatch):
     monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
     row = await node.db.fetch_one(
@@ -37,12 +48,15 @@ async def _standing_for(node, actor, monkeypatch):
     )
     assert row["standing_issuer"], "the sender's live connect binds its row"
     registry = Registry(issuer=row["standing_issuer"])
-    feeds = StandingFeeds(clock=_now)
+    feeds = StandingFeeds(clock=_qualified)
     follower = FeedFollower(
-        issuer=registry.issuer, reader=None, clock=_now, pinned_key=registry.verify_key
+        issuer=registry.issuer,
+        reader=None,
+        clock=_qualified,
+        pinned_key=registry.verify_key,
     )
     observed = _now().replace(microsecond=0)
-    follower.view.apply(registry.range(0, observed=observed), now=_now())
+    follower.view.apply(registry.range(0, observed=observed), now=_qualified())
     feeds.add(follower)
     node.server.app.state.standing_feeds = feeds
     handle = registry.new_handle()
@@ -180,7 +194,7 @@ async def _remote_send_with_deny_at_resolution(
         applied.append(True)
         registry.invalidate(handle)
         moment = _now().replace(microsecond=0)
-        follower.view.apply(registry.range(0, observed=moment), now=_now())
+        follower.view.apply(registry.range(0, observed=moment), now=_qualified())
 
     if deny:
         address_path = f"/v1/namespaces/{bob.address.split('/')[0]}/addresses/bob"
@@ -279,7 +293,7 @@ async def test_a_replacing_remote_chat_closes_the_old_session_only_with_standing
         if deny:
             registry.invalidate(handle)
             moment = _now().replace(microsecond=0)
-            follower.view.apply(registry.range(0, observed=moment), now=_now())
+            follower.view.apply(registry.range(0, observed=moment), now=_qualified())
     second = await waiting
     status = await source.db.fetch_val(
         "SELECT status FROM {{tables.conversations}} WHERE conversation_id=$1::uuid",
