@@ -593,7 +593,7 @@ func executeGrantMint(ctx context.Context, home standinghome.Home, teamSelector 
 	}
 	if len(apps) > 0 {
 		snap := &grantAppToolsSnapshot{Version: grantAppToolsSnapshotVersion, GrantID: state.GrantID, TeamID: teamID, Apps: apps}
-		if err := writeGrantAppSnapshot(home, snap); err != nil {
+		if err := writeGrantAppSnapshot(home, signed, snap); err != nil {
 			return grantMintOutput{}, revokeUnrecordedGrant(ctx, client, home.Root, state.GrantID, teamID, err)
 		}
 	}
@@ -723,11 +723,15 @@ func writeGrantSeat(out string, sessionKey ed25519.PrivateKey, state *awconfig.G
 }
 
 // writeGrantAppSnapshot records the grant's app authority under the home's
-// lock, after rechecking that the resident still approves each app for the
-// same installation and origin: an approval withdrawn or replaced while the
-// grant was minted is never written into it.
-func writeGrantAppSnapshot(home standinghome.Home, snap *grantAppToolsSnapshot) error {
+// lock, after rechecking that the home is still the resident signed reading
+// minted it for, and that the resident still approves each app for the same
+// installation and origin: neither another resident's home nor an approval
+// withdrawn or replaced while the grant was minted gets it.
+func writeGrantAppSnapshot(home standinghome.Home, signed standinghome.SignedService, snap *grantAppToolsSnapshot) error {
 	return withHomeLock(home, func() error {
+		if err := requireSelectedResident(home, signed, "no snapshot was written"); err != nil {
+			return err
+		}
 		catalog, err := loadAppApprovals(home.Root)
 		if err != nil {
 			return err

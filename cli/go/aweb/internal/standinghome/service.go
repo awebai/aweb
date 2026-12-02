@@ -76,6 +76,29 @@ type SignedService struct {
 	Membership  awconfig.TeamMembership
 	Chain       map[string]any
 	Workspace   *awconfig.WorktreeWorkspace
+	// Credentials is the projection of the credential inputs this reading
+	// used: the resident's identity, key, memberships, certificates and
+	// binding (awconfig.CaptureCredentials).
+	Credentials string
+}
+
+// ErrCredentialsChanged is a home whose credential inputs are no longer
+// those a signed reading used.
+var ErrCredentialsChanged = errors.New("the home's identity, key or binding changed")
+
+// RecheckCredentials refuses with ErrCredentialsChanged unless home still
+// holds the credential inputs this reading used. A command calls it under the
+// home's exclusive lock after its network work, before writing anything that
+// relies on the reading (docs/design/aweb-cli.md section 3.1).
+func (s SignedService) RecheckCredentials(home Home) error {
+	now, err := publishedCredentials(home)
+	if err != nil {
+		return err
+	}
+	if now.Projection != s.Credentials {
+		return ErrCredentialsChanged
+	}
+	return nil
 }
 
 // LoadSignedService is LoadService for a request signed under the checked
@@ -184,6 +207,7 @@ func readService(home Home, team string, signed bool) (SignedService, error) {
 	if after.State.Current != before.State.Current {
 		return SignedService{}, fmt.Errorf("the service binding of %s changed while it was read; run the command again", filepath.ToSlash(home.Root))
 	}
+	read.Credentials = before.Projection
 	read.Service = Service{Base: base, Audience: audience, Registry: registry,
 		Team: team, RecordedIdentityRegistry: identity.RegistryURL, RecordedTeamRegistry: selected.RegistryURL,
 		Alias: strings.TrimSpace(selected.Alias)}

@@ -197,14 +197,7 @@ func runPluginInstall(cmd *cobra.Command, source string, selectedScopes []string
 		return err
 	}
 
-	// The resident approves the app only once its registration succeeded,
-	// so a refused install leaves the earlier approval in force.
-	if err := withHomeLock(home, func() error {
-		if err := changeAppApproval(home.Root, name, origin, provenance.RegisteredTeam, provenance.RegisteredInstallationID); err != nil {
-			return err
-		}
-		return saveInstalledManifest(home.Root, name, manifestBytes, &provenance)
-	}); err != nil {
+	if err := recordInstalledApp(home, signed, name, origin, manifestBytes, &provenance); err != nil {
 		return err
 	}
 
@@ -215,6 +208,24 @@ func runPluginInstall(cmd *cobra.Command, source string, selectedScopes []string
 	}
 	countActiveGrants(cmd.Context(), client, out)
 	return printOutput(cmd, out, formatPluginInstall)
+}
+
+// recordInstalledApp approves the registered installation for the resident and
+// stores its manifest. The resident approves the app only once its
+// registration succeeded, so a refused install leaves the earlier approval in
+// force; and only while the home is still the resident that registered it: a
+// home whose identity, key or binding changed meanwhile gets nothing, and the
+// refusal names the installation the server holds.
+func recordInstalledApp(home standinghome.Home, signed standinghome.SignedService, name, origin string, manifestBytes []byte, provenance *pluginProvenance) error {
+	return withHomeLock(home, func() error {
+		if err := requireSelectedResident(home, signed, fmt.Sprintf("the server registered installation %s of %s for team %s (generation %d), and this home was not changed; run aweb plugin install %s from the resident's home to approve it", provenance.RegisteredInstallationID, name, provenance.RegisteredTeam, provenance.RegisteredGeneration, origin)); err != nil {
+			return err
+		}
+		if err := changeAppApproval(home.Root, name, origin, provenance.RegisteredTeam, provenance.RegisteredInstallationID); err != nil {
+			return err
+		}
+		return saveInstalledManifest(home.Root, name, manifestBytes, provenance)
+	})
 }
 
 // saveInstalledManifest writes the app's manifest and provenance into the

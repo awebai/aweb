@@ -14,6 +14,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/appmanifest"
 	"github.com/awebai/aw/aweb/internal/atomicfile"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // The resident's app store, in aw's names and formats, held in the standing
@@ -263,4 +264,19 @@ func loadGrantAppToolsSnapshot(residentHome, grantID string) (*grantAppToolsSnap
 		return nil, fmt.Errorf("grant app tool snapshot does not match grant")
 	}
 	return &snap, nil
+}
+
+// requireSelectedResident refuses unless home still holds the credential
+// inputs of the signed reading a command started from: the same resident, key,
+// team, service and registry. It runs under the home's lock, after the
+// command's network work and before any write that relies on that reading
+// (docs/design/aweb-cli.md section 3.1). aw latches the same condition as
+// identity_changed (cli/go/cmd/aw/custody.go:281,340). outcome says what the
+// command did and did not do before the refusal.
+func requireSelectedResident(home standinghome.Home, signed standinghome.SignedService, outcome string) error {
+	err := signed.RecheckCredentials(home)
+	if errors.Is(err, standinghome.ErrCredentialsChanged) {
+		return refuse("identity_changed", "identity_changed: the identity, key or binding of %s changed while this command ran; %s", filepath.ToSlash(home.Root), outcome)
+	}
+	return err
 }

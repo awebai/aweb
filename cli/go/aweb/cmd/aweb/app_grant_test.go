@@ -148,20 +148,21 @@ func TestTheInventoryNamesWhatTheSnapshotHolds(t *testing.T) {
 }
 
 func TestASnapshotIsNotWrittenWhenTheApprovalChangedDuringTheMint(t *testing.T) {
-	home := appStoreHome(t)
-	installForTest(t, home.Root, folioManifest(t), testTeam, "inst-folio")
-	apps, _, err := prepareGrantAppSnapshots(home.Root, testTeam, nil, nil)
+	g, signed := residentReading(t)
+	home := g.resident
+	installForTest(t, home.Root, folioManifest(t), g.w.teamID, "inst-folio")
+	apps, _, err := prepareGrantAppSnapshots(home.Root, g.w.teamID, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The resident re-approves Folio for a replaced installation while the
 	// grant is being minted.
-	if err := changeAppApproval(home.Root, "folio", "https://folio.aweb.ai", testTeam, "inst-replaced"); err != nil {
+	if err := changeAppApproval(home.Root, "folio", "https://folio.aweb.ai", g.w.teamID, "inst-replaced"); err != nil {
 		t.Fatal(err)
 	}
 	const grant = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
-	snap := &grantAppToolsSnapshot{Version: grantAppToolsSnapshotVersion, GrantID: grant, TeamID: testTeam, Apps: apps}
-	if err := writeGrantAppSnapshot(home, snap); refusalCode(err) != "app_installation_changed" {
+	snap := &grantAppToolsSnapshot{Version: grantAppToolsSnapshotVersion, GrantID: grant, TeamID: g.w.teamID, Apps: apps}
+	if err := writeGrantAppSnapshot(home, signed, snap); refusalCode(err) != "app_installation_changed" {
 		t.Fatalf("got %v, want app_installation_changed", err)
 	}
 	path, _ := grantAppToolsPath(home.Root, grant)
@@ -171,14 +172,15 @@ func TestASnapshotIsNotWrittenWhenTheApprovalChangedDuringTheMint(t *testing.T) 
 }
 
 func TestASnapshotIsWrittenForAnUnchangedApproval(t *testing.T) {
-	home := appStoreHome(t)
-	installForTest(t, home.Root, folioManifest(t), testTeam, "inst-folio")
-	apps, _, err := prepareGrantAppSnapshots(home.Root, testTeam, nil, nil)
+	g, signed := residentReading(t)
+	home := g.resident
+	installForTest(t, home.Root, folioManifest(t), g.w.teamID, "inst-folio")
+	apps, _, err := prepareGrantAppSnapshots(home.Root, g.w.teamID, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	const grant = "2c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
-	if err := writeGrantAppSnapshot(home, &grantAppToolsSnapshot{Version: grantAppToolsSnapshotVersion, GrantID: grant, TeamID: testTeam, Apps: apps}); err != nil {
+	if err := writeGrantAppSnapshot(home, signed, &grantAppToolsSnapshot{Version: grantAppToolsSnapshotVersion, GrantID: grant, TeamID: g.w.teamID, Apps: apps}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := loadGrantAppToolsSnapshot(home.Root, grant)
