@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -129,4 +130,33 @@ func TestAnInstallIsRecordedForTheResidentThatRegisteredIt(t *testing.T) {
 	if stored, err := os.ReadFile(manifestPluginManifestPath(g.resident.Root, "folio")); err != nil || !bytes.Equal(stored, manifest) {
 		t.Fatalf("the manifest was not stored: %v", err)
 	}
+}
+
+// Mint reads the resident's app consent only from the home its signed
+// reading named: a home rebound after that reading refuses at the consent
+// read, before any grant is asked of the server.
+func TestMintRefusesAHomeRebindBeforeItReadsConsent(t *testing.T) {
+	g := newMintWorld(t)
+	original, _, err := signedTeamClient(g.ctx, g.resident, g.w.teamID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replaced map[string][]byte
+	afterBindingRead = func() {
+		afterBindingRead = nil
+		replaced = rebind(t, g)
+	}
+	t.Cleanup(func() { afterBindingRead = nil })
+	_, err = executeGrantMint(g.ctx, g.resident, g.w.teamID, grantMintRequest{Scopes: []string{"coord.read"}, TTL: 10 * time.Minute, Out: seatPath(t)}, g.w.stack.TXTResolver())
+	if refusalCode(err) != "identity_changed" {
+		t.Fatalf("got %v, want identity_changed", err)
+	}
+	listed, err := original.ListIdentityGrants(g.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Grants) != 0 {
+		t.Fatalf("a grant was minted for a rebound home: %+v", listed.Grants)
+	}
+	assertReplacementKept(t, g.resident, replaced)
 }

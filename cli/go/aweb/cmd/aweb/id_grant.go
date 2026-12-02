@@ -527,11 +527,14 @@ func executeGrantMint(ctx context.Context, home standinghome.Home, teamSelector 
 	}
 
 	// The grant's apps: the resident's approvals for this team, read under
-	// the home's lock, then each checked against the team's current
-	// installation with no lock held.
+	// the home's lock from the home the signed reading named, then each
+	// checked against the team's current installation with no lock held.
 	var apps map[string]grantAppSnapshot
 	var skipped []skippedGrantApp
 	if err := withHomeLock(home, func() error {
+		if err := requireSelectedResident(home, signed, "no grant was minted"); err != nil {
+			return err
+		}
 		var err error
 		apps, skipped, err = prepareGrantAppSnapshots(home.Root, signed.Team, grantAppDeniedOrigins(signed.Base, signed.Registry), req.ReservedNames)
 		return err
