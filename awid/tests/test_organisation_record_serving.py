@@ -8,7 +8,9 @@ commit. Origin-only updates keep their format; omission preserves each field.
 
 from __future__ import annotations
 
+import base64
 import json
+import os
 
 import httpx
 import pytest
@@ -21,11 +23,13 @@ from awid.controller_signing import (
     sign_controller_object,
 )
 from awid.did import stable_id_from_did_key
+from awid.organisation_record import organisation_record_signing_bytes
 from awid.registry import RegistryClient
 
 from conftest import (
     CONTROLLER_ORIGIN as ORIGIN,
     controller_keypair as keypair,
+    controller_request_headers,
     send_controller_request as send,
 )
 
@@ -81,9 +85,11 @@ async def _signed(record, *, by):
 
 
 def _client(env):
+    # A fresh client IP, as the fixture's own client has: the limiter is real.
+    ip = "127." + ".".join(str(n) for n in os.urandom(3))
     return RegistryClient(
         registry_url=ORIGIN,
-        transport=httpx.ASGITransport(app=env.app, client=("127.0.0.9", 12345)),
+        transport=httpx.ASGITransport(app=env.app, client=(ip, 12345)),
     )
 
 
@@ -244,9 +250,17 @@ async def test_a_record_must_name_this_registry_and_namespace(controller_app):
     await _publish(
         env, organisation_record=await _signed(_record(env), by=env.controller)
     )
-    elsewhere = await _signed(
-        _record(env, issuer="https://other-registry.example"), by=env.controller
+    # The SDK will not sign for another origin, so sign the bytes directly.
+    other_issuer = _record(env, issuer="https://other-registry.example")
+    signature = (
+        SigningKey(env.controller[0])
+        .sign(organisation_record_signing_bytes(other_issuer, domain=DOMAIN))
+        .signature
     )
+    elsewhere = {
+        "record": other_issuer,
+        "signature": base64.urlsafe_b64encode(signature).decode().rstrip("="),
+    }
     await _refused(env, {"organisation_record": elsewhere}, status=422)
     signed = await _signed(_record(env, commit="d" * 40), by=env.controller)
     tampered = json.loads(json.dumps(signed))
@@ -283,3 +297,34 @@ async def test_the_covering_proof_binds_the_whole_body(controller_app):
         status=401,
         overrides={"body_sha256": "0" * 64},
     )
+
+
+@pytest.mark.asyncio
+async def test_a_record_with_a_duplicate_member_name_is_refused(controller_app):
+    env = controller_app
+    await _publish(
+        env, organisation_record=await _signed(_record(env), by=env.controller)
+    )
+    before = await _stored(env)
+    signed = await _signed(_record(env, commit="d" * 40), by=env.controller)
+    exact = json.dumps({"organisation_record": signed}, separators=(",", ":"))
+    # The same member twice: a lenient parser keeps the last one silently.
+    duplicated = exact.replace(
+        '"v":1', '"v":1,"definition_commit":"' + "f" * 40 + '"', 1
+    ).encode()
+    key, did = env.controller
+    headers = controller_request_headers(
+        key,
+        did,
+        {"domain": DOMAIN, "operation": "update_namespace"},
+        "PATCH",
+        PATH,
+        duplicated,
+    )
+    response = await env.client.patch(
+        PATH,
+        content=duplicated,
+        headers={**headers, "Content-Type": "application/json"},
+    )
+    assert response.status_code == 422, response.text
+    assert await _stored(env) == before
