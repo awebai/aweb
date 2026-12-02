@@ -27,6 +27,17 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _exact(moment):
+    """An exact time: the test models zero clock uncertainty explicitly."""
+    from awid.standing_clock import TimeInterval
+
+    return TimeInterval(moment, moment, "exact test time")
+
+
+def _qualified():
+    return _exact(_now())
+
+
 async def _standing_setup(env, monkeypatch):
     monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
     actor = env.actors["alice"]
@@ -38,12 +49,15 @@ async def _standing_setup(env, monkeypatch):
     )
     assert row["standing_issuer"], "the fixture's live connect binds the row"
     registry = Registry(issuer=row["standing_issuer"])
-    feeds = StandingFeeds(clock=_now)
+    feeds = StandingFeeds(clock=_qualified)
     follower = FeedFollower(
-        issuer=registry.issuer, reader=None, clock=_now, pinned_key=registry.verify_key
+        issuer=registry.issuer,
+        reader=None,
+        clock=_qualified,
+        pinned_key=registry.verify_key,
     )
     observed = _now().replace(microsecond=0)
-    follower.view.apply(registry.range(0, observed=observed), now=_now())
+    follower.view.apply(registry.range(0, observed=observed), now=_qualified())
     feeds.add(follower)
     env.app.state.standing_feeds = feeds
     handle = registry.new_handle()
@@ -158,7 +172,7 @@ async def test_the_applied_deny_refuses_and_an_undelivered_revocation_does_not(
 
     registry.invalidate(handle)
     later = _now().replace(microsecond=0)
-    follower.view.apply(registry.range(0, observed=later), now=later)
+    follower.view.apply(registry.range(0, observed=later), now=_exact(later))
     denied = await _roster(env, standing=[statement])
     assert denied.status_code == 403, denied.text
     assert denied.json()["detail"]["code"] == "standing_denied"
@@ -273,7 +287,7 @@ async def test_a_stream_ends_when_its_row_no_longer_binds_the_credential(
     )
     feeds = env.app.state.standing_feeds
     current = feeds.clock
-    feeds.clock = lambda: current() + timedelta(seconds=31)
+    feeds.clock = lambda: _exact(_now() + timedelta(seconds=31))
     assert (
         await standing_stream_terminal_reason(request, env.db, agent_id=agent_id)
         == "team_membership_not_current"
@@ -321,7 +335,7 @@ async def test_room_window_keeps_the_opening_receipt_and_rechecks_standing_each_
 
     registry.invalidate(handle)
     later = _now().replace(microsecond=0)
-    follower.view.apply(registry.range(0, observed=later), now=later)
+    follower.view.apply(registry.range(0, observed=later), now=_exact(later))
     with pytest.raises(HTTPException) as refused:
         await window.ensure(request, env.infra, identity)
     assert refused.value.status_code == 403
@@ -384,12 +398,15 @@ async def test_a_global_member_is_admitted_on_its_connect_snapshot_with_no_regis
 
     monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
     registry = Registry(issuer=row["standing_issuer"])
-    feeds = StandingFeeds(clock=_now)
+    feeds = StandingFeeds(clock=_qualified)
     follower = FeedFollower(
-        issuer=registry.issuer, reader=None, clock=_now, pinned_key=registry.verify_key
+        issuer=registry.issuer,
+        reader=None,
+        clock=_qualified,
+        pinned_key=registry.verify_key,
     )
     observed = _now().replace(microsecond=0)
-    follower.view.apply(registry.range(0, observed=observed), now=_now())
+    follower.view.apply(registry.range(0, observed=observed), now=_qualified())
     feeds.add(follower)
     env.app.state.standing_feeds = feeds
     statement = registry.statement(
@@ -434,12 +451,15 @@ async def test_a_room_stream_ends_at_delivery_once_the_deny_applies(
         issuer = row["standing_issuer"]
         statements[alias] = row["standing_certificate_sha256"]
     registry = Registry(issuer=issuer)
-    feeds = StandingFeeds(clock=_now)
+    feeds = StandingFeeds(clock=_qualified)
     follower = FeedFollower(
-        issuer=registry.issuer, reader=None, clock=_now, pinned_key=registry.verify_key
+        issuer=registry.issuer,
+        reader=None,
+        clock=_qualified,
+        pinned_key=registry.verify_key,
     )
     observed = _now().replace(microsecond=0)
-    follower.view.apply(registry.range(0, observed=observed), now=_now())
+    follower.view.apply(registry.range(0, observed=observed), now=_qualified())
     feeds.add(follower)
     env.app.state.standing_feeds = feeds
     handles = {alias: registry.new_handle() for alias in statements}
@@ -459,7 +479,7 @@ async def test_a_room_stream_ends_at_delivery_once_the_deny_applies(
             await asyncio.sleep(5)
             moment = _now().replace(microsecond=0)
             follower.view.apply(
-                registry.range(registry.head, observed=moment), now=_now()
+                registry.range(registry.head, observed=moment), now=_qualified()
             )
 
     async def post_room(text):
@@ -527,7 +547,9 @@ async def test_a_room_stream_ends_at_delivery_once_the_deny_applies(
             if result["notices"] and not registry.handles:
                 registry.invalidate(handles["bob"])
                 moment = _now().replace(microsecond=0)
-                follower.view.apply(registry.range(0, observed=moment), now=_now())
+                follower.view.apply(
+                    registry.range(0, observed=moment), now=_qualified()
+                )
             return result
 
         monkeypatch.setattr(room_notices, "pending_room_notices", select_then_deny)
@@ -583,7 +605,7 @@ async def _room_post_while_the_room_is_held(env, monkeypatch, *, deny: bool):
         if deny:
             registry.invalidate(handle)
             moment = _now().replace(microsecond=0)
-            follower.view.apply(registry.range(0, observed=moment), now=_now())
+            follower.view.apply(registry.range(0, observed=moment), now=_qualified())
     response = await waiting
     stored = await env.db.fetch_val(
         "SELECT count(*) FROM {{tables.room_messages}} WHERE message_id=$1",
@@ -700,7 +722,7 @@ async def test_the_certificate_mcp_room_tool_uses_local_membership_then_refuses_
             await _wait_until_blocked_on_a_lock(env)
             registry.invalidate(handle)
             moment = _now().replace(microsecond=0)
-            follower.view.apply(registry.range(0, observed=moment), now=_now())
+            follower.view.apply(registry.range(0, observed=moment), now=_qualified())
         refused = await waiting
         assert refused["result"].get("isError"), refused
         stored = await env.db.fetch_val(
@@ -732,11 +754,11 @@ async def test_the_mcp_room_tool_keeps_a_stale_feed_distinct_from_a_deny(
         # Admission has passed; the change lands before the tool's own check.
         row = await read_projection(*args, **kwargs)
         if change.get("stale"):
-            feeds.clock = lambda: current() + timedelta(seconds=31)
+            feeds.clock = lambda: _exact(_now() + timedelta(seconds=31))
         if change.get("deny"):
             registry.invalidate(handle)
             moment = _now().replace(microsecond=0)
-            follower.view.apply(registry.range(0, observed=moment), now=_now())
+            follower.view.apply(registry.range(0, observed=moment), now=_qualified())
         change.clear()
         return row
 
@@ -899,7 +921,9 @@ async def _contact_bind_while_the_row_is_held(env, monkeypatch, *, deny: bool):
             if deny:
                 registry_view.invalidate(handle)
                 moment = _now().replace(microsecond=0)
-                follower.view.apply(registry_view.range(0, observed=moment), now=_now())
+                follower.view.apply(
+                    registry_view.range(0, observed=moment), now=_qualified()
+                )
         response = await waiting
         bound = await env.db.fetch_val(
             "SELECT contact_did_aw FROM {{tables.contacts}} WHERE contact_id=$1::uuid",
