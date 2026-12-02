@@ -21,6 +21,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from folio_wakes_barrier import holding, release
+
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = os.environ.get("FOLIO_WAKES_PROJECT", "abrm-folio")
 FOLIO_IMAGE = os.environ["FOLIO_WAKES_FOLIO_IMAGE"]
@@ -581,63 +583,17 @@ def main():
 BARRIER = Path("/barrier")
 
 
-def held(request, argv):
-    """Run aweb with request's answer held by the server (folio_wakes_server.py)
-    once the server has handled it, and return the process with the hold in
-    place. If the hold never comes, the barrier is disarmed and released and
-    the process is stopped and reaped before the failure is raised."""
-    for name in ("armed", "held", "release"):
-        (BARRIER / name).unlink(missing_ok=True)
-    (BARRIER / "armed").write_text(request)
-    process = subprocess.Popen(
+def aweb_held(request, argv):
+    """aweb, run as a member, with request's answer held (folio_wakes_barrier.py)."""
+    return holding(
+        request,
         ["aweb", *argv],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
+        BARRIER,
         user=MEMBER_UID,
         group=MEMBER_UID,
         extra_groups=[],
         env=dict(os.environ, HOME=str(WORK)),
     )
-    deadline = time.monotonic() + 120
-    while not (BARRIER / "held").exists():
-        if process.poll() is not None or time.monotonic() > deadline:
-            (BARRIER / "armed").unlink(missing_ok=True)
-            out, err = stop(process)
-            raise AssertionError(
-                f"{request} was never held: exit {process.returncode}\n{out}\n{err}"
-            )
-        time.sleep(0.05)
-    return process
-
-
-def stop(process):
-    """Release any hold, then let the process end, terminating and finally
-    killing it if it does not: every wait is bounded and the process is reaped."""
-    (BARRIER / "release").write_text("")
-    try:
-        try:
-            return process.communicate(timeout=30)
-        except subprocess.TimeoutExpired:
-            process.terminate()
-            try:
-                return process.communicate(timeout=10)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                return process.communicate(timeout=10)
-    finally:
-        # A release nobody consumed must not free the next hold early.
-        for name in ("armed", "release"):
-            (BARRIER / name).unlink(missing_ok=True)
-
-
-def release(process):
-    (BARRIER / "release").write_text("")
-    try:
-        return process.communicate(timeout=120)
-    except subprocess.TimeoutExpired:
-        out, err = stop(process)
-        raise AssertionError(f"the released command did not finish\n{out}\n{err}")
 
 
 def rebind(home, other):
@@ -686,23 +642,21 @@ def rebind_cases(work, resident, as_resident, earlier_grant):
     connect(installer["home"], installer["team_id"])
     grant_install_admin(installer["team_id"], installer["did"])
 
-    process = held(
-        "POST /v1/apps/install",
-        [
-            "--json",
-            "--identity-home",
-            installer["home"],
-            "--team",
-            installer["team_id"],
-            "plugin",
-            "install",
-            FOLIO,
-        ],
-    )
-    committed = installation(installer["team_id"], "folio")
-    assert committed is not None and committed["state"] == "active", committed
-    replaced = rebind(installer["home"], stranger["home"])
-    out, err = release(process)
+    install = [
+        "--json",
+        "--identity-home",
+        installer["home"],
+        "--team",
+        installer["team_id"],
+        "plugin",
+        "install",
+        FOLIO,
+    ]
+    with aweb_held("POST /v1/apps/install", install) as process:
+        committed = installation(installer["team_id"], "folio")
+        assert committed is not None and committed["state"] == "active", committed
+        replaced = rebind(installer["home"], stranger["home"])
+        out, err = release(process, BARRIER)
     assert process.returncode == 2, (process.returncode, out, err)
     refused = json.loads(out)["error"]
     assert refused["code"] == "identity_changed", refused
@@ -724,29 +678,28 @@ def rebind_cases(work, resident, as_resident, earlier_grant):
     failed_seat = work / "resident-rebound-seat"
     before = grants_state()
     assert before[earlier_grant] == "false", before
-    process = held(
-        "POST /v1/identity-grants",
-        [
-            *as_resident,
-            "id",
-            "grant",
-            "mint",
-            "--scope",
-            "mail.read",
-            "--ttl",
-            "10m",
-            "--out",
-            str(failed_seat),
-        ],
-    )
-    # The grant the server created for this mint, read while its answer is held.
-    during = grants_state()
-    created = set(during) - set(before)
-    assert len(created) == 1, (before, during)
-    grant = created.pop()
-    assert during[grant] == "false" and {g: during[g] for g in before} == before, during
-    replaced = rebind(resident["home"], stranger["home"])
-    out, err = release(process)
+    mint = [
+        *as_resident,
+        "id",
+        "grant",
+        "mint",
+        "--scope",
+        "mail.read",
+        "--ttl",
+        "10m",
+        "--out",
+        str(failed_seat),
+    ]
+    with aweb_held("POST /v1/identity-grants", mint) as process:
+        # The grant the server created for this mint, read while its answer is held.
+        during = grants_state()
+        created = set(during) - set(before)
+        assert len(created) == 1, (before, during)
+        grant = created.pop()
+        assert during[grant] == "false", during
+        assert {g: during[g] for g in before} == before, during
+        replaced = rebind(resident["home"], stranger["home"])
+        out, err = release(process, BARRIER)
     assert process.returncode == 2, (process.returncode, out, err)
     refused = json.loads(out)["error"]
     assert refused["code"] == "identity_changed", refused

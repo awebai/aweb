@@ -5,6 +5,8 @@ import asyncio
 import json
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 import subprocess
 import tempfile
@@ -124,7 +126,7 @@ class FolioGateTests(unittest.TestCase):
 
 
 sys.path.insert(0, str(ROOT / "scripts/e2e"))
-from folio_wakes_barrier import HeldAnswer  # noqa: E402
+from folio_wakes_barrier import HeldAnswer, holding, release  # noqa: E402
 
 
 class HeldAnswerTests(unittest.TestCase):
@@ -212,6 +214,84 @@ class HeldAnswerTests(unittest.TestCase):
             sent, events = self.run_request(barrier, hold_seconds=0.2)
             self.assertEqual(events, ["handled", "sent", "sent"])
             self.assertEqual(sent[0]["status"], 504)
+            self.assertEqual(sorted(path.name for path in barrier.iterdir()), [])
+
+
+class HoldingTests(unittest.TestCase):
+    """The runner's side: the command and the hold it owns are released and
+    reaped however the case ends."""
+
+    def serve(self, barrier, stop):
+        # Stands in for the server: holds the armed request until released.
+        def run():
+            while not stop.is_set():
+                if (barrier / "armed").exists():
+                    (barrier / "armed").unlink()
+                    (barrier / "held").write_text("")
+                    while not (barrier / "release").exists() and not stop.is_set():
+                        time.sleep(0.01)
+                    for name in ("release", "held"):
+                        (barrier / name).unlink(missing_ok=True)
+                time.sleep(0.01)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return thread
+
+    def test_a_failure_after_the_hold_releases_and_reaps_the_command_and_keeps_the_failure(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as directory:
+            barrier, stopped = Path(directory), threading.Event()
+            self.serve(barrier, stopped)
+            sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
+            started = time.monotonic()
+            with self.assertRaisesRegex(AssertionError, "the case failed while held"):
+                with holding(
+                    "POST /v1/identity-grants", sleeper, barrier, wait=5, grace=0.5
+                ) as process:
+                    raise AssertionError("the case failed while held")
+            stopped.set()
+            self.assertIsNotNone(process.returncode, "the command was left running")
+            self.assertLess(time.monotonic() - started, 20)
+            self.assertEqual(sorted(path.name for path in barrier.iterdir()), [])
+
+    def test_a_released_command_ends_normally(self):
+        with tempfile.TemporaryDirectory() as directory:
+            barrier, stopped = Path(directory), threading.Event()
+            self.serve(barrier, stopped)
+            quick = [
+                sys.executable,
+                "-c",
+                "import time; time.sleep(0.3); print('done')",
+            ]
+            with holding(
+                "POST /v1/apps/install", quick, barrier, wait=5, grace=0.5
+            ) as process:
+                out, _ = release(process, barrier, timeout=10)
+            stopped.set()
+            self.assertEqual((process.returncode, out.strip()), (0, "done"))
+            self.assertEqual(sorted(path.name for path in barrier.iterdir()), [])
+
+    def test_a_hold_that_never_comes_stops_the_command(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            tempfile.TemporaryDirectory() as scratch,
+        ):
+            barrier, pidfile = Path(directory), Path(scratch) / "pid"
+            sleeper = [
+                sys.executable,
+                "-c",
+                f"import os, time; open({str(pidfile)!r}, 'w').write(str(os.getpid())); time.sleep(60)",
+            ]
+            with self.assertRaisesRegex(AssertionError, "was never held"):
+                with holding(
+                    "POST /v1/apps/install", sleeper, barrier, wait=1, grace=0.5
+                ):
+                    self.fail("the body ran without a hold")
+            # Reaped: not even a zombie is left.
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(pidfile.read_text()), 0)
             self.assertEqual(sorted(path.name for path in barrier.iterdir()), [])
 
 

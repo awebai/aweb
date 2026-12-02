@@ -1,4 +1,5 @@
-"""The folio-wakes server's barrier: it can hold one request's answer.
+"""The folio-wakes server's barrier: it can hold one request's answer, and the
+native runner's side of it.
 
 While <barrier>/armed names a request ("METHOD /path"), the server handles that
 request in full, marks <barrier>/held, and sends the answer only once
@@ -9,6 +10,10 @@ cleared.
 """
 
 import asyncio
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -57,3 +62,87 @@ class HeldAnswer:
             return
         for message in answer:
             await send(message)
+
+
+def clear(barrier: Path) -> None:
+    for name in ("armed", "held", "release"):
+        (barrier / name).unlink(missing_ok=True)
+
+
+def stop(process, barrier: Path, grace: float = 30):
+    """Release any hold, then let the process end, terminating and finally
+    killing it if it does not: every wait is bounded and the process is reaped.
+    Returns its output."""
+    (barrier / "release").write_text("")
+    try:
+        try:
+            return process.communicate(timeout=grace)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            try:
+                return process.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                return process.communicate(timeout=10)
+    finally:
+        clear(barrier)
+
+
+def release(process, barrier: Path, timeout: float = 120):
+    """Release the hold and wait for the command; a command that does not end
+    is stopped by holding() on the way out."""
+    (barrier / "release").write_text("")
+    try:
+        return process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise AssertionError("the released command did not finish") from None
+
+
+@contextmanager
+def holding(
+    request: str,
+    command: list[str],
+    barrier: Path,
+    *,
+    wait: float = 120,
+    grace: float = 30,
+    **popen,
+):
+    """Run command with request's answer held by the server once handled, and
+    yield the process with the hold in place. However the body ends, a process
+    still running is released, stopped and reaped within the bounds and the
+    markers are cleared; a failure in the body is the failure raised."""
+    clear(barrier)
+    (barrier / "armed").write_text(request)
+    process = subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **popen
+    )
+    try:
+        deadline = time.monotonic() + wait
+        while not (barrier / "held").exists():
+            if process.poll() is not None or time.monotonic() > deadline:
+                raise AssertionError(
+                    f"{request} was never held (exit {process.returncode})"
+                )
+            time.sleep(0.05)
+        yield process
+    except BaseException:
+        if process.poll() is None:
+            try:
+                out, err = stop(process, barrier, grace)
+                print(
+                    f"stopped the held command:\n{out}\n{err}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            except Exception as cleanup:  # the body's failure is the one reported
+                print(
+                    f"stopping the held command failed: {cleanup!r}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+        clear(barrier)
+        raise
+    if process.poll() is None:
+        stop(process, barrier, grace)
+    clear(barrier)
