@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +50,45 @@ func (w createWorld) teamAtRegistry(t *testing.T, ctx context.Context, name stri
 	}
 	if _, err := standingregistry.CreateTeam(ctx, w.stack.TXTResolver(), w.pin(t), w.domain, name, "", didOf(key), w.controller); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// teamAbsent reports the registry's not-found answer for the team. Any other
+// outcome, including a private team's refusal of a read the namespace
+// controller signs, is not absence.
+func (w createWorld) teamAbsent(t *testing.T, ctx context.Context, name string) bool {
+	t.Helper()
+	_, err := w.registry(t).GetTeam(ctx, w.pin(t), w.domain, name, w.controller)
+	if err == nil {
+		return false
+	}
+	code, ok := awid.HTTPStatusCode(err)
+	if ok && code == http.StatusNotFound {
+		return true
+	}
+	if !ok || code != http.StatusForbidden {
+		t.Fatalf("read team %s: %v; neither absent nor refused as private", name, err)
+	}
+	return false
+}
+
+// The absence check distinguishes an absent team from an existing private
+// one: the controller's signed read of an existing team is refused, and that
+// refusal is not absence.
+func TestTeamAbsentIsOnlyTheRegistrysNotFound(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newCreateWorld(t, ctx)
+	world.teamAtRegistry(t, ctx, "present", newKey(t))
+	_, err := world.registry(t).GetTeam(ctx, world.pin(t), world.domain, "present", world.controller)
+	if code, ok := awid.HTTPStatusCode(err); !ok || code != http.StatusForbidden {
+		t.Fatalf("the controller's read of an existing private team: %v, want 403", err)
+	}
+	if world.teamAbsent(t, ctx, "present") {
+		t.Fatal("an existing private team was read as absent")
+	}
+	if !world.teamAbsent(t, ctx, "missing") {
+		t.Fatal("a team the registry does not have was not read as absent")
 	}
 }
 
@@ -285,7 +325,7 @@ func TestIDTeamCreateRefusesWhenTheHomesBindingChangesUnderIt(t *testing.T) {
 			if exists, existsErr := standinghome.TeamKeyExists(world.home, world.domain, "crew"); existsErr != nil || exists {
 				t.Fatalf("a team key was written: %v, %v", exists, existsErr)
 			}
-			if _, getErr := world.registry(t).GetTeam(ctx, world.pin(t), world.domain, "crew", world.controller); getErr == nil {
+			if !world.teamAbsent(t, ctx, "crew") {
 				t.Fatal("the team was created under the former binding")
 			}
 			if change == "pin" {
