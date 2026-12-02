@@ -97,14 +97,46 @@ async def _wait_until_blocked_on_a_lock(env):
     raise AssertionError("the writer never waited on the held lock")
 
 
-def _age_live_evidence(monkeypatch):
-    """Move the live-evidence clock past its bound; the signed request stays valid."""
-    real = live_authority.monotonic
-    monkeypatch.setattr(
-        live_authority,
-        "monotonic",
-        lambda: real() + live_authority.LIVE_AUTHORITY_MAX_AGE_SECONDS + 1,
+def _age_live_evidence(monkeypatch, by=live_authority.LIVE_AUTHORITY_MAX_AGE_SECONDS):
+    """Advance the live-evidence clock; the signed request stays valid."""
+    real = live_authority.elapsed
+    monkeypatch.setattr(live_authority, "elapsed", lambda: real() + by)
+
+
+@pytest.mark.parametrize(
+    ("age", "current"),
+    [
+        (0.0, True),
+        (live_authority.LIVE_AUTHORITY_MAX_AGE_SECONDS - 0.001, True),
+        (live_authority.LIVE_AUTHORITY_MAX_AGE_SECONDS, False),
+        (live_authority.LIVE_AUTHORITY_MAX_AGE_SECONDS + 1, False),
+        (-1.0, False),
+        (float("nan"), False),
+    ],
+    ids=["fresh", "under-bound", "at-bound", "over-bound", "clock-back", "no-clock"],
+)
+def test_evidence_is_current_only_while_provably_younger_than_the_bound(
+    monkeypatch, age, current
+):
+    from fastapi import HTTPException
+
+    observed = live_authority.LiveAuthority(
+        team_id=TEAM,
+        did_key="did:key:z6Mkexample",
+        certificate_id="certificate",
+        team_did_key="did:key:z6Mkteam",
+        did_aw="",
+        address="",
+        acquired_at=100.0,
     )
+    monkeypatch.setattr(live_authority, "elapsed", lambda: 100.0 + age)
+    if current:
+        observed.require_current()
+    else:
+        with pytest.raises(HTTPException) as refused:
+            observed.require_current()
+        assert refused.value.status_code == 503
+        assert refused.value.detail == "live_authority_expired"
 
 
 @pytest.mark.asyncio
@@ -157,9 +189,17 @@ async def test_mint_refuses_when_the_registry_cannot_answer_live(live):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("aged", [False, True], ids=["current", "aged"])
+@pytest.mark.parametrize(
+    ("wait", "aged"),
+    [
+        (None, False),
+        (live_authority.LIVE_AUTHORITY_MAX_AGE_SECONDS - 1, False),
+        (live_authority.LIVE_AUTHORITY_MAX_AGE_SECONDS, True),
+    ],
+    ids=["current", "under-bound", "at-bound"],
+)
 async def test_mint_decides_on_evidence_still_current_after_its_lock_wait(
-    live, monkeypatch, aged
+    live, monkeypatch, wait, aged
 ):
     env = live
     body = _grant_body()
@@ -170,8 +210,8 @@ async def test_mint_decides_on_evidence_still_current_after_its_lock_wait(
         )
         waiting = asyncio.create_task(_mint(env, "alice", body))
         await _wait_until_blocked_on_a_lock(env)
-        if aged:
-            _age_live_evidence(monkeypatch)
+        if wait is not None:
+            _age_live_evidence(monkeypatch, by=wait)
     result = await waiting
     if aged:
         assert result.status_code == 503, result.text
