@@ -79,3 +79,193 @@ func LoadTeamKey(root, domain, team string) (ed25519.PrivateKey, error) {
 	}
 	return awid.ParseSigningKey(data)
 }
+
+// ErrTeamKeyNotExpected is aw's refusal to remove or move a team key file
+// that holds another key than the one a run created.
+var ErrTeamKeyNotExpected = awconfig.ErrTeamKeyNotExpected
+
+// teamKeyDirs checks the home's team-key directory and the domain's
+// directory under it are the home's own: directories, not links. With
+// create, an absent one is made.
+func teamKeyDirs(root, path string, create bool) error {
+	for _, dir := range []string{filepath.Join(root, TeamKeysDir), filepath.Dir(path)} {
+		info, err := os.Lstat(dir)
+		if errors.Is(err, os.ErrNotExist) && create {
+			if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+				return err
+			}
+			info, err = os.Lstat(dir)
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s is not a directory of this home", filepath.ToSlash(dir))
+		}
+	}
+	return nil
+}
+
+// TeamKeyExists reports whether the home holds a team key for domain/team.
+// As in aw (awconfig.TeamKeyExists), a key set aside as unconfirmed is
+// neither held nor absent: it is refused with ErrTeamKeyUnconfirmed.
+func TeamKeyExists(root, domain, team string) (bool, error) {
+	path, err := teamKeyFile(root, domain, team)
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Lstat(path + ".unconfirmed"); err == nil {
+		return false, fmt.Errorf("team %s/%s: %w: %s holds a key that the registry has not confirmed", awconfig.NormalizeDomain(domain), strings.ToLower(strings.TrimSpace(team)), ErrTeamKeyUnconfirmed, filepath.ToSlash(path+".unconfirmed"))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	_, err = os.Lstat(path)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return false, err
+}
+
+// CreateTeamKey saves the key of a team this home is creating, as aw's
+// awconfig.CreateTeamKey does: it never replaces a key file, and when one is
+// already there it fails with an error matching os.ErrExist.
+func CreateTeamKey(root, domain, team string, key ed25519.PrivateKey) error {
+	if key == nil {
+		return errors.New("nil team key")
+	}
+	path, err := teamKeyFile(root, domain, team)
+	if err != nil {
+		return err
+	}
+	if err := teamKeyDirs(root, path, true); err != nil {
+		return err
+	}
+	return awid.StoreSigningKeyFile(awid.SigningKeyFile{Path: path, Key: key, PathPolicy: awid.IdentityKeyPath, Exclusive: true})
+}
+
+// RemoveTeamKey deletes the team key file only when it holds expected: the
+// key a run created and never registered (awconfig.RemoveTeamKey).
+func RemoveTeamKey(root, domain, team string, expected ed25519.PublicKey) error {
+	path, err := teamKeyFile(root, domain, team)
+	if err != nil {
+		return err
+	}
+	if err := teamKeyFileHolds(root, path, expected); err != nil {
+		return err
+	}
+	return os.Remove(path)
+}
+
+// SetAsideUnconfirmedTeamKey moves the team key file holding expected to
+// <team>.key.unconfirmed, as aw's awconfig.SetAsideUnconfirmedTeamKey does:
+// a hard link then an unlink in the same directory, never replacing a key
+// already set aside. It returns the set-aside path.
+func SetAsideUnconfirmedTeamKey(root, domain, team string, expected ed25519.PublicKey) (string, error) {
+	path, err := teamKeyFile(root, domain, team)
+	if err != nil {
+		return "", err
+	}
+	if err := teamKeyFileHolds(root, path, expected); err != nil {
+		return "", err
+	}
+	aside := path + ".unconfirmed"
+	if err := os.Link(path, aside); err != nil {
+		return "", err
+	}
+	if err := os.Remove(path); err != nil {
+		return "", err
+	}
+	return aside, nil
+}
+
+// LoadUnconfirmedTeamKey returns the key set aside for domain/team and its
+// path, or a nil key when there is none (awconfig.LoadUnconfirmedTeamKey).
+func LoadUnconfirmedTeamKey(root, domain, team string) (ed25519.PrivateKey, string, error) {
+	path, err := teamKeyFile(root, domain, team)
+	if err != nil {
+		return nil, "", err
+	}
+	aside := path + ".unconfirmed"
+	if _, err := os.Lstat(aside); errors.Is(err, os.ErrNotExist) {
+		return nil, aside, nil
+	}
+	if err := teamKeyDirs(root, path, false); err != nil {
+		return nil, aside, err
+	}
+	data, err := readRecord(aside, maxPrivateKeyBytes)
+	if err != nil {
+		return nil, aside, err
+	}
+	key, err := awid.ParseSigningKey(data)
+	if err != nil {
+		return nil, aside, fmt.Errorf("%s: %w", filepath.ToSlash(aside), err)
+	}
+	return key, aside, nil
+}
+
+// RestoreUnconfirmedTeamKey makes the set-aside key the team key again once
+// the registry has confirmed it pins that key (awconfig.
+// RestoreUnconfirmedTeamKey): it links the file back, never replacing a
+// different team key file, then removes the set-aside name.
+func RestoreUnconfirmedTeamKey(root, domain, team string) error {
+	key, aside, err := LoadUnconfirmedTeamKey(root, domain, team)
+	if err != nil {
+		return err
+	}
+	if key == nil {
+		return errors.New("no unconfirmed team key")
+	}
+	path, err := teamKeyFile(root, domain, team)
+	if err != nil {
+		return err
+	}
+	if err := os.Link(aside, path); err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		if err := teamKeyFileHolds(root, path, key.Public().(ed25519.PublicKey)); err != nil {
+			return err
+		}
+	}
+	return os.Remove(aside)
+}
+
+// RemoveUnconfirmedTeamKey deletes the set-aside key once the registry has
+// confirmed it pins another key, only while the file still holds expected
+// (awconfig.RemoveUnconfirmedTeamKey).
+func RemoveUnconfirmedTeamKey(root, domain, team string, expected ed25519.PublicKey) error {
+	path, err := teamKeyFile(root, domain, team)
+	if err != nil {
+		return err
+	}
+	aside := path + ".unconfirmed"
+	if err := teamKeyFileHolds(root, aside, expected); err != nil {
+		return err
+	}
+	return os.Remove(aside)
+}
+
+// teamKeyFileHolds is nil when the key file at path, read through the home's
+// record reader, holds expected, and matches ErrTeamKeyNotExpected when it
+// holds another key.
+func teamKeyFileHolds(root, path string, expected ed25519.PublicKey) error {
+	if err := teamKeyDirs(root, path, false); err != nil {
+		return err
+	}
+	data, err := readRecord(path, maxPrivateKeyBytes)
+	if err != nil {
+		return err
+	}
+	key, err := awid.ParseSigningKey(data)
+	if err != nil {
+		return fmt.Errorf("%s: %w", filepath.ToSlash(path), err)
+	}
+	held, ok := key.Public().(ed25519.PublicKey)
+	if !ok || !held.Equal(expected) {
+		return fmt.Errorf("%s: %w", filepath.ToSlash(path), ErrTeamKeyNotExpected)
+	}
+	return nil
+}
