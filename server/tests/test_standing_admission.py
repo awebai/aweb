@@ -327,37 +327,84 @@ async def test_standing_is_exactly_one_team_statement(feeds, registry, shape):
 
 
 class Sources:
+    """Process-local clock inputs: wall and monotonic time, and the time owner's
+    latest evidence (its error bound, when it was acquired, and its drift)."""
+
     def __init__(self) -> None:
         self.wall = 1_800_000_000.0
         self.mono = 100.0
-        self.synchronized = True
-        self.qualified_at: float | None = None
+        self.error_bound: float | None = 0.05
+        self.acquired_at = 100.0
+        self.drift = 0.0001
 
     def advance(self, seconds: float) -> None:
         self.wall += seconds
         self.mono += seconds
 
+    def reacquire(self, error_bound: float = 0.05) -> None:
+        self.error_bound = error_bound
+        self.acquired_at = self.mono
 
-def _clock(sources: "Sources"):
+    def evidence(self):
+        from awid.standing_clock import ClockEvidence
+
+        if self.error_bound is None:
+            return None
+        return ClockEvidence(
+            error_bound=self.error_bound,
+            acquired_at=self.acquired_at,
+            drift_bound=self.drift,
+            provenance="test time owner",
+        )
+
+
+def _clock(sources: "Sources", ceiling: float = 0.5):
     from awid.standing_clock import QualifiedClock
 
     return QualifiedClock(
         wall=lambda: sources.wall,
         monotonic=lambda: sources.mono,
-        synchronized=lambda: sources.synchronized,
-        qualified_since=lambda: sources.qualified_at,
+        evidence=sources.evidence,
+        ceiling=ceiling,
     )
 
 
-def test_qualified_clock_reads_utc_while_synchronized_and_steady():
+def test_without_a_time_owner_the_clock_is_unqualified():
+    from awid.standing_clock import QualifiedClock
+
+    # The production default: no source profile is configured yet.
+    assert QualifiedClock()() is None
+
+
+def test_a_bounded_reading_is_an_interval_around_the_wall_time():
+    sources = Sources()
+    clock = _clock(sources)
+    now = clock()
+    assert now is not None
+    assert now.latest - now.earliest == timedelta(seconds=0.1)
+    middle = now.earliest + (now.latest - now.earliest) / 2
+    assert middle.timestamp() == pytest.approx(sources.wall)
+    assert now.provenance == "test time owner"
+
+
+def test_uncertainty_grows_from_the_evidence_and_a_poll_cannot_restart_it():
     sources = Sources()
     clock = _clock(sources)
     first = clock()
-    sources.advance(2.0)
-    second = clock()
-    assert first is not None and second is not None
-    assert (second - first).total_seconds() == pytest.approx(2.0)
-    assert second.tzinfo is not None
+    sources.advance(1000.0)
+    later = clock()
+    # 0.05 s at acquisition, plus 0.1 ms per second over 1000 s.
+    assert (later.latest - later.earliest).total_seconds() == pytest.approx(0.3)
+    assert (first.latest - first.earliest).total_seconds() == pytest.approx(0.1)
+
+
+def test_unknown_or_excessive_error_is_unqualified():
+    sources = Sources()
+    sources.error_bound = None
+    assert _clock(sources)() is None
+    sources = Sources()
+    sources.error_bound = 0.6
+    assert _clock(sources)() is None
 
 
 @pytest.mark.parametrize("step", [5.0, -5.0])
@@ -373,48 +420,39 @@ def test_a_clock_step_stays_unqualified_through_steady_reads(step):
         assert clock() is None
 
 
-def test_requalification_after_the_fault_restores_the_clock():
+def test_only_evidence_acquired_after_the_fault_restores_the_clock():
     sources = Sources()
     clock = _clock(sources)
     assert clock() is not None
     sources.wall -= 5.0
     assert clock() is None
-    sources.qualified_at = sources.mono - 1.0
+    # The evidence the fault was detected with cannot clear it.
     assert clock() is None
     sources.advance(1.0)
-    sources.qualified_at = sources.mono
+    sources.reacquire()
     restored = clock()
     assert restored is not None
-    assert restored.timestamp() == sources.wall
+    middle = restored.earliest + (restored.latest - restored.earliest) / 2
+    assert middle.timestamp() == pytest.approx(sources.wall)
 
 
-def test_known_sync_loss_stays_unqualified_until_requalified():
+def test_lost_evidence_stays_unqualified_until_new_evidence():
     sources = Sources()
     clock = _clock(sources)
     assert clock() is not None
-    sources.synchronized = False
+    sources.error_bound = None
     assert clock() is None
-    sources.synchronized = True
+    sources.error_bound = 0.05
     sources.advance(1.0)
+    # The same, older evidence returns: still before the fault.
     assert clock() is None
-    sources.qualified_at = sources.mono
+    sources.reacquire()
     assert clock() is not None
-
-
-def test_unknown_sync_state_is_unqualified():
-    from awid.standing_clock import QualifiedClock
-
-    clock = QualifiedClock(
-        wall=lambda: 1.0, monotonic=lambda: 1.0, synchronized=lambda: None
-    )
-    assert clock() is None
 
 
 def test_through_a_step_and_recovery_stale_feeds_and_expired_statements_refuse(
     registry,
 ):
-    from datetime import datetime, timezone
-
     from awid.did import did_key_from_signing_key
     from nacl.signing import SigningKey
 
@@ -425,7 +463,7 @@ def test_through_a_step_and_recovery_stale_feeds_and_expired_statements_refuse(
     )
 
     sources = Sources()
-    sources.wall = OBSERVED.timestamp()
+    sources.wall = OBSERVED.timestamp() + 1.0
     clock = _clock(sources)
     member = did_key_from_signing_key(bytes(SigningKey.generate()))
     statement = verify_statement(
@@ -448,13 +486,12 @@ def test_through_a_step_and_recovery_stale_feeds_and_expired_statements_refuse(
     refused(StandingRefusalReason.CLOCK_UNQUALIFIED)
     sources.advance(40.0)
     refused(StandingRefusalReason.CLOCK_UNQUALIFIED)
-    sources.qualified_at = sources.mono
     sources.wall = (OBSERVED + timedelta(seconds=40)).timestamp()
+    sources.reacquire()
     refused(StandingRefusalReason.STALE)
     sources.wall = (OBSERVED + timedelta(minutes=31)).timestamp()
-    sources.qualified_at = sources.mono
+    sources.reacquire()
     refused(StandingRefusalReason.EXPIRED)
-    assert datetime.fromtimestamp(sources.wall, timezone.utc) > statement.expires_at
 
 
 @pytest.mark.asyncio
@@ -482,15 +519,3 @@ async def test_a_configured_origin_pin_reaches_the_production_follower(monkeypat
     finally:
         await feeds.aclose()
         await registry_client.aclose()
-
-
-def test_the_kernel_sync_probe_answers_on_linux_and_is_unknown_elsewhere():
-    import sys
-
-    from awid.standing_clock import KernelClockSync
-
-    state = KernelClockSync()()
-    if sys.platform == "linux":
-        assert state in (True, False)
-    else:
-        assert state is None
