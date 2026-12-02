@@ -698,7 +698,8 @@ Successful verification is cached by stable identity, signing key and address
 for at most 60 seconds. A connect, like every act that creates authority,
 always rechecks current registry evidence: the identity binding, the team key
 and the certificate's revocation are read live, and the act commits only while
-that evidence is at most 30 seconds old.
+that evidence is less than 30 seconds old. Its ID-chain status keeps the
+cached owner of [id-certificates.md](id-certificates.md) R-1.
 Neither older SDK caches nor stale registry results establish this binding.
 
 Embedding hosts obtain an authoritative observation through the public
@@ -871,7 +872,7 @@ attributes the results to the identity.
 The server decides a mint on live registry evidence for the minting
 certificate: its team key and revocation are read from AWID, not from the
 server's cached revocation window, so a member whose certificate AWID has
-revoked cannot mint. Using an already minted grant keeps the cached window:
+revoked before the mint's live read cannot mint. Using an already minted grant keeps the cached window:
 the grant ends when the server's revocation view shows its issuing
 certificate revoked.
 

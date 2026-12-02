@@ -55,10 +55,13 @@ def observation_started() -> float:
 
 @dataclass(frozen=True)
 class LiveAuthority:
-    """One live observation of a member's certificate and identity facts.
+    """One live observation of a member's team key, certificate revocation
+    and identity binding.
 
-    ``acquired_at`` is the elapsed time of the first registry request the
-    observation made, so its age covers every read it relies on.
+    ``acquired_at`` is the elapsed time before the first registry request
+    the observation made, so its age covers every live read it holds. The
+    member's ID-chain status is not part of it: that keeps its cached owner
+    (docs/id-certificates.md R-1).
     """
 
     team_id: str
