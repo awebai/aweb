@@ -24,7 +24,7 @@ from awid.controller_signing import (
 )
 from awid.did import stable_id_from_did_key
 from awid.organisation_record import organisation_record_signing_bytes
-from awid.registry import RegistryClient
+from awid.registry import RegistryClient, RegistryError
 
 from conftest import (
     CONTROLLER_ORIGIN as ORIGIN,
@@ -162,6 +162,16 @@ async def test_a_published_record_is_read_back_verified_with_its_commit(
     assert (await _public(env))["organisation_record"] == signed
     assert await _read(env) == second
     assert (await _stored(env))[1] == signed
+
+    # The verified read refuses a record under a key that is not the controller.
+    client = _client(env)
+    try:
+        with pytest.raises(RegistryError, match="invalid organisation record"):
+            await client.get_public_organisation_record(
+                DOMAIN, controller_did_key=keypair()[1]
+            )
+    finally:
+        await client.aclose()
 
 
 @pytest.mark.asyncio
@@ -308,9 +318,12 @@ async def test_a_record_with_a_duplicate_member_name_is_refused(controller_app):
     before = await _stored(env)
     signed = await _signed(_record(env, commit="d" * 40), by=env.controller)
     exact = json.dumps({"organisation_record": signed}, separators=(",", ":"))
-    # The same member twice: a lenient parser keeps the last one silently.
+    # The same member twice, the signed value last: a lenient parser keeps
+    # it silently and the signature still verifies, so only a strict parse
+    # refuses the body.
+    assert exact.count('"record":{') == 1
     duplicated = exact.replace(
-        '"v":1', '"v":1,"definition_commit":"' + "f" * 40 + '"', 1
+        '"record":{', '"record":{"definition_commit":"' + "f" * 40 + '",', 1
     ).encode()
     key, did = env.controller
     headers = controller_request_headers(

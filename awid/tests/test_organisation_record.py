@@ -311,6 +311,7 @@ def test_origin_only_update_preserves_exact_previous_bytes(default):
 
 @pytest.mark.asyncio
 async def test_record_patch_carries_the_exact_nested_value_and_proof(signed_record):
+    """The plan and proof bytes; serving is test_organisation_record_serving.py."""
     request = _update(organisation_record=signed_record)
     plan = controller_http_plan(request)
     assert json.loads(plan.body) == {"organisation_record": signed_record}
@@ -324,27 +325,9 @@ async def test_record_patch_carries_the_exact_nested_value_and_proof(signed_reco
     )
     assert json.loads(_cover(both))["default_delivery_origin"] == ""
 
-    def capture(http_request):
-        assert http_request.method == "PATCH"
-        assert str(http_request.url) == ORIGIN + PATH
-        assert http_request.content == plan.body
-        assert "X-AWEB-Signed-Payload" in http_request.headers
-        return httpx.Response(
-            200, json={"domain": DOMAIN, "organisation_record": signed_record}
-        )
-
-    client = RegistryClient(registry_url=ORIGIN, transport=httpx.MockTransport(capture))
-    try:
-        assert (
-            await client.controller_request(
-                request, controllers={"controller": CONTROLLER}, signer=_sign
-            )
-        )["organisation_record"] == signed_record
-        signed_record["record"]["definition_commit"] = "b" * 40
-        with pytest.raises(ControllerSigningError):
-            _cover(_update(organisation_record=signed_record))
-    finally:
-        await client.aclose()
+    signed_record["record"]["definition_commit"] = "b" * 40
+    with pytest.raises(ControllerSigningError):
+        _cover(_update(organisation_record=signed_record))
 
 
 @pytest.mark.asyncio
