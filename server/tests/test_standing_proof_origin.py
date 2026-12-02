@@ -151,3 +151,37 @@ async def test_a_proof_from_another_registry_leaves_no_reusable_snapshot(route_p
     )
     assert reads == ["target"]
     assert row["standing_identity_issuer"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("key_origin", "address_origin", "expected"),
+    [
+        ("https://registry.one", "https://registry.one", "https://registry.one"),
+        ("https://registry.one", "https://registry.two", None),
+        ("https://registry.one", None, None),
+        (None, "https://registry.one", None),
+    ],
+    ids=["same-origin", "split-origin", "unknown-address-origin", "unknown-key-origin"],
+)
+async def test_the_snapshot_issuer_comes_only_from_recorded_proof_origins(
+    key_origin, address_origin, expected
+):
+    """An unknown origin (a value decoded from a cache, say) gives no snapshot."""
+    from awid.identity_observation import IdentityBinding
+
+    from aweb.routes.connect import _verified_standing_identity
+
+    binding = IdentityBinding(
+        "did:aw:example",
+        "origin.test/gina",
+        fresh_observation=True,
+        did_key="did:key:z6Mkexample",
+        key_origin=key_origin,
+        address_origin=address_origin,
+    )
+    request = SimpleNamespace(
+        state=SimpleNamespace(id_chain=None, id_chain_result=None, identity_kind=None)
+    )
+    evidence = await _verified_standing_identity(request, {"identity_binding": binding})
+    assert evidence.issuer == expected
