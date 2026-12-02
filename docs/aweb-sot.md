@@ -1531,10 +1531,11 @@ own server URL for self-hosted aweb.)
 An act that creates authority (connect, grant mint, app installation and
 approval, and the other acts on the live request lane) does not use the cached
 view. It reads the team key, the certificate's revocation and the member's
-identity binding (key and address) from AWID live, so a live read made after
-AWID has committed the revocation refuses (401 `certificate_revoked`), and it
-fails closed when AWID cannot answer. Its ID-chain status keeps the cached
-owner of [id-certificates.md](id-certificates.md) R-1. The live evidence must
+identity binding (key and address) from AWID live, and the member's
+registered ID-tree status where the decision relies on it
+([id-certificates.md](id-certificates.md) R-1). A live read made after AWID
+has committed the revocation refuses (401 `certificate_revoked`, or 403 for a
+revoked ID certificate), and the act fails closed when AWID cannot answer. The live evidence must
 be less than 30 seconds old, measured on an elapsed clock that counts suspend
 from before its first registry request, when the act commits after every lock
 wait; otherwise the act is refused (503 `live_authority_expired`) with no

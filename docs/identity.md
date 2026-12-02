@@ -698,8 +698,9 @@ Successful verification is cached by stable identity, signing key and address
 for at most 60 seconds. A connect, like every act that creates authority,
 always rechecks current registry evidence: the identity binding, the team key
 and the certificate's revocation are read live, and the act commits only while
-that evidence is less than 30 seconds old. Its ID-chain status keeps the
-cached owner of [id-certificates.md](id-certificates.md) R-1.
+that evidence is less than 30 seconds old. A registered ID-tree status the
+decision relies on is acquired live as well
+([id-certificates.md](id-certificates.md) R-1).
 Neither older SDK caches nor stale registry results establish this binding.
 
 Embedding hosts obtain an authoritative observation through the public
