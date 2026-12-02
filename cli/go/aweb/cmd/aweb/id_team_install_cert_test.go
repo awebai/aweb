@@ -370,13 +370,14 @@ func TestIDTeamInstallCertThroughTheBinary(t *testing.T) {
 
 	for _, refusal := range []struct {
 		name, code, message string
-		args                []string
+		args, env           []string
 	}{
 		{
 			name:    "without explicit home",
 			code:    "error",
 			message: "install-cert requires an explicit --identity-home: the home whose identity the certificate names",
 			args:    []string{"id", "team", "install-cert", "--certificate", file},
+			env:     []string{"AWEB_IDENTITY_HOME=" + home},
 		},
 		{
 			name: "another member's certificate",
@@ -392,7 +393,7 @@ func TestIDTeamInstallCertThroughTheBinary(t *testing.T) {
 				if mode == "json" {
 					args = append([]string{"--json"}, args...)
 				}
-				run := runAweb(t, ctx, bin, canonicalDir(t), "https://unused.example", []string{"AWEB_IDENTITY_HOME=" + home}, args...)
+				run := runAweb(t, ctx, bin, canonicalDir(t), "https://unused.example", refusal.env, args...)
 				if run.exit != 2 {
 					t.Fatalf("exit %d, want 2; stdout=%s stderr=%s", run.exit, run.stdout, run.stderr)
 				}

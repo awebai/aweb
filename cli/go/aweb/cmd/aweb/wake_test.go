@@ -281,7 +281,7 @@ func TestWakeRegisterSavesAVerifiedHomeWithoutATeamClaim(t *testing.T) {
 	primary := w.verifiedHome("primary")
 	seat := w.verifiedHome("seat")
 	doc := `{"home":"` + w.instance + `","runtime_delivery":"external-session","delivery":"session","identity_home":"` + primary + `","receive_identities":[{"identity_home":"` + seat + `","controls":true}]}`
-	if r := w.runJSON(doc, "wake", "register", "--registration-json", "-"); r.exit != 0 || r.stdout != "" {
+	if r := w.run(doc, "wake", "register", "--registration-json", "-"); r.exit != 0 || r.stdout != "" {
 		t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
 	}
 	w.wantRegistered(w.instance)
@@ -290,7 +290,7 @@ func TestWakeRegisterSavesAVerifiedHomeWithoutATeamClaim(t *testing.T) {
 		t.Fatalf("status of the saved home: exit %d stdout %q", r.exit, r.stdout)
 	}
 	for _, verb := range []string{"pause", "resume", "deregister"} {
-		if r := w.runJSON("", "wake", verb, "--home", w.instance); r.exit != 0 || r.stdout != "" {
+		if r := w.run("", "wake", verb, "--home", w.instance); r.exit != 0 || r.stdout != "" {
 			t.Fatalf("%s: exit %d stdout %q stderr %q", verb, r.exit, r.stdout, r.stderr)
 		}
 	}
@@ -299,7 +299,7 @@ func TestWakeRegisterSavesAVerifiedHomeWithoutATeamClaim(t *testing.T) {
 	}
 
 	// The single-identity flag form saves too.
-	if r := w.runJSON("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
+	if r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
 		t.Fatalf("flag register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
 	}
 	w.wantRegistered(w.instance)
@@ -368,7 +368,7 @@ func TestWakeRegisterConfirmsABindingsTeamWithAwsCertificateCheck(t *testing.T) 
 		w := newWakeWorld(t)
 		seat := w.verifiedHome("seat")
 		w.memberOf(seat, team, true)
-		if r := w.runJSON("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
+		if r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
 			t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
 		}
 		w.wantRegistered(w.instance)
@@ -378,7 +378,7 @@ func TestWakeRegisterConfirmsABindingsTeamWithAwsCertificateCheck(t *testing.T) 
 		primary, seat := w.verifiedHome("primary"), w.verifiedHome("seat")
 		w.memberOf(seat, team, true)
 		doc := `{"home":"` + w.instance + `","runtime_delivery":"external-session","delivery":"session","identity_home":"` + primary + `","receive_identities":[{"identity_home":"` + seat + `","team_id":"` + team + `","controls":true}]}`
-		if r := w.runJSON(doc, "wake", "register", "--registration-json", "-"); r.exit != 0 {
+		if r := w.run(doc, "wake", "register", "--registration-json", "-"); r.exit != 0 {
 			t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
 		}
 		w.wantRegistered(w.instance)
@@ -402,7 +402,7 @@ func TestWakeRegisterConfirmsABindingsTeamWithAwsCertificateCheck(t *testing.T) 
 		w := newWakeWorld(t)
 		seat := w.verifiedHome("seat")
 		w.memberWithCertificate(seat, team, "team-certs/selected.pem", "team-certs/selected.pem")
-		if r := w.runJSON("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
+		if r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
 			t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
 		}
 	})
@@ -435,7 +435,7 @@ func TestWakeRegisterConfirmsABindingsTeamWithAwsCertificateCheck(t *testing.T) 
 			data, _ := json.Marshal(wake.ControlResponse{OK: true})
 			_, _ = conn.Write(append(data, '\n'))
 		}()
-		if r := w.runJSON("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
+		if r := w.run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 {
 			t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
 		}
 		req := <-requests
@@ -553,7 +553,7 @@ func TestWakeRefusesAMarkedStoreWithALinkIntoTheFrozenStore(t *testing.T) {
 
 func TestWakeCommandsOtherThanRegisterNeverCreateAStore(t *testing.T) {
 	w := newWakeWorld(t)
-	if r := w.runJSON("", "wake", "deregister", "--home", w.instance); r.exit != 0 || r.stdout != "" {
+	if r := w.run("", "wake", "deregister", "--home", w.instance); r.exit != 0 || r.stdout != "" {
 		t.Fatalf("deregister of an unregistered home: exit %d stdout %q", r.exit, r.stdout)
 	}
 	for _, verb := range []string{"pause", "resume"} {
@@ -590,7 +590,7 @@ func TestWakePauseResumeAndDeregisterARegisteredHome(t *testing.T) {
 	w := newWakeWorld(t)
 	w.seedRegistration(w.verifiedHome("seat"))
 	for _, verb := range []string{"pause", "resume", "deregister"} {
-		if r := w.runJSON("", "wake", verb, "--home", w.instance); r.exit != 0 || r.stdout != "" {
+		if r := w.run("", "wake", verb, "--home", w.instance); r.exit != 0 || r.stdout != "" {
 			t.Fatalf("%s: exit %d stdout %q stderr %q", verb, r.exit, r.stdout, r.stderr)
 		}
 	}
@@ -599,6 +599,39 @@ func TestWakePauseResumeAndDeregisterARegisteredHome(t *testing.T) {
 		t.Fatalf("deregister left %d registrations (%v)", len(entries), err)
 	}
 	w.wantFrozenUntouched()
+}
+
+// Successful wake controls are exit-only in either output mode, including
+// repeated registration and removal of a missing registration.
+func TestWakeExitOnlyCommandsInBothModes(t *testing.T) {
+	for _, mode := range []string{"human", "json"} {
+		t.Run(mode, func(t *testing.T) {
+			w := newWakeWorld(t)
+			seat := w.verifiedHome("seat")
+			run := w.run
+			if mode == "json" {
+				run = w.runJSON
+			}
+			if r := run("", "wake", "deregister", "--home", w.instance); r.exit != 0 || r.stdout != "" {
+				t.Fatalf("missing registration: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
+			}
+			w.wantNoStore()
+			for range 2 {
+				if r := run("", "wake", "register", "--home", w.instance, "--identity-home", seat, "--delivery", "session"); r.exit != 0 || r.stdout != "" {
+					t.Fatalf("register: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
+				}
+				w.wantRegistered(w.instance)
+			}
+			for _, verb := range []string{"pause", "resume", "deregister"} {
+				for range 2 {
+					if r := run("", "wake", verb, "--home", w.instance); r.exit != 0 || r.stdout != "" {
+						t.Fatalf("%s: exit %d stdout %q stderr %q", verb, r.exit, r.stdout, r.stderr)
+					}
+				}
+			}
+			w.wantFrozenUntouched()
+		})
+	}
 }
 
 // wantOnlyMarker checks that a refusal left a marker-only store unchanged,
@@ -662,7 +695,7 @@ func TestWakeFencesAShortenedSocketBeforeTheStoreIsOpened(t *testing.T) {
 func TestWakeRefusesAStateFileSharedWithAnotherStore(t *testing.T) {
 	w := newWakeWorld(t)
 	w.seedRegistration(w.verifiedHome("seat"))
-	if r := w.runJSON("", "wake", "pause", "--home", w.instance); r.exit != 0 {
+	if r := w.run("", "wake", "pause", "--home", w.instance); r.exit != 0 {
 		t.Fatalf("control pause: exit %d stdout %q stderr %q", r.exit, r.stdout, r.stderr)
 	}
 	instance := filepath.Join(w.defaultStore(), "instances.d", wake.HomeKey(w.instance)+".json")
