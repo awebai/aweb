@@ -396,7 +396,10 @@ The client half is quantified: verifiers cache a team's revocation list for at
 most 60 seconds (hard worst case 120 seconds through the stale-while-revalidate
 window), matching the federation authority reuse ceiling. Against an honest,
 available registry, a revocation therefore takes effect on enforcement within
-about a minute. Raising that constant is a trust-model change, not a tuning
+about a minute. Acts that create authority (connect, grant mint, app
+installation and approval) do not use that cache: they read revocation live
+and commit only on evidence at most 30 seconds old, so a removed member creates
+no new authority once the registry has accepted the removal. Raising that constant is a trust-model change, not a tuning
 decision. An implemented extension (owner decision, 2026-08-17): during
 registry FAILURE, verifiers serve the last-known revocation set while it is at
 most 15 minutes old — every such serve, and every failed refresh inside the

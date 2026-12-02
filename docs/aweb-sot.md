@@ -1524,10 +1524,24 @@ own server URL for self-hosted aweb.)
      --member acme.com/alice
    → team controller posts revocation to awid
      (certificate_id is marked revoked)
-   → aweb rejects the certificate after its revocation view refreshes
+   → aweb refuses the certificate's next act that creates authority at once
+   → aweb rejects its ordinary requests after its revocation view refreshes
 ```
 
-With Redis, revocations are fresh for 60 seconds with one additional 60-second
+An act that creates authority (connect, grant mint, app installation and
+approval, and the other acts on the live request lane) does not use the cached
+view. It reads the team key, the certificate's revocation and the member's
+identity binding from AWID live, so it is refused (401 `certificate_revoked`)
+as soon as AWID has accepted the revocation, and it fails closed when AWID
+cannot answer. That evidence must be at most 30 seconds old, measured on a
+monotonic clock from its first registry request, when the act commits after
+every lock wait; otherwise the act is refused (503
+`live_authority_expired`) with no effect and may be retried. See
+[team-auth-envelope-v2.md](team-auth-envelope-v2.md), "Ordinary member
+standing".
+
+For ordinary requests and for the use of an already issued grant, with Redis,
+revocations are fresh for 60 seconds with one additional 60-second
 stale window. During registry failure only, last-known data may be served while
 its original fetch age is at most 15 minutes, with warnings; then the read
 fails closed. Without Redis the next verification reads AWID directly.

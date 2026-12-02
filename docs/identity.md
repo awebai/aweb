@@ -695,7 +695,10 @@ existing registry record, a rotated-out key, or a registry failure. An address
 still requires its own positive registry binding.
 
 Successful verification is cached by stable identity, signing key and address
-for at most 60 seconds. A connect always rechecks current registry evidence.
+for at most 60 seconds. A connect, like every act that creates authority,
+always rechecks current registry evidence: the identity binding, the team key
+and the certificate's revocation are read live, and the act commits only while
+that evidence is at most 30 seconds old.
 Neither older SDK caches nor stale registry results establish this binding.
 
 Embedding hosts obtain an authoritative observation through the public
@@ -864,6 +867,13 @@ identity's `signing.key`). A process pointed at that directory (via
 `AWEB_IDENTITY_HOME` or `--identity-home`) runs `aw mail` and `aw chat`
 normally; requests are signed per-request with the session key and the server
 attributes the results to the identity.
+
+The server decides a mint on live registry evidence for the minting
+certificate: its team key and revocation are read from AWID, not from the
+server's cached revocation window, so a member whose certificate AWID has
+revoked cannot mint. Using an already minted grant keeps the cached window:
+the grant ends when the server's revocation view shows its issuing
+certificate revoked.
 
 `grant.yaml` also records `team_did_key`: the team key named by the resident's
 team certificate when the grant was minted. A grant home holds no team
