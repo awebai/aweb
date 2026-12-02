@@ -25,6 +25,7 @@ REQUIRED_CASES = [
     "aweb/chat/send",
     "aweb/id-grant/mint",
     "aweb/id-grant/list-show-revoke",
+    "aweb/plugin/install-refusals",
 ]
 PENDING_THROUGH_AWEB = [
     "identity creation: aweb id create, global and team-member identities",
@@ -35,6 +36,7 @@ PENDING_THROUGH_AWEB = [
     "chat: aweb chat history; encrypted chat",
     "delivery policy: same-team, contacts-only and nonresident controls",
     "retirement",
+    "apps: aweb plugin install and approval of a served app, and grant mint binding its tools (the server fetches manifests over HTTPS only; the folio-wakes lane runs them with Folio and Tasks)",
     "human paths: agent-to-human mail by address, human-to-agent mail, human chat refusal, hosted explicit encrypted refusal",
 ]
 COVERAGE_SUMMARY = (

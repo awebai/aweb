@@ -1070,6 +1070,103 @@ def id_grant_list_show_revoke():
     return dict(seat=member, list=listed, show=shown, revoke=revoked, stored=after)
 
 
+def app_tables():
+    """The server's app installation state, as counts and digests only."""
+    tables = (
+        "aweb.team_app_installs",
+        "aweb.app_installation_requests",
+        "aweb.app_event_subscriptions",
+        "aweb.app_install_admin_audit",
+    )
+    fields = [
+        f"(SELECT jsonb_build_object('rows', count(*), 'digest', "
+        f"md5(COALESCE(string_agg(row_to_json(t)::text, '' "
+        f"ORDER BY row_to_json(t)::text), ''))) FROM {table} t) AS s{index}"
+        for index, table in enumerate(tables)
+    ]
+    return server_row("SELECT " + ", ".join(fields))
+
+
+def tree(root):
+    """Every entry under root with its mode and, for a file, its bytes."""
+    root = Path(root)
+    return {
+        str(path.relative_to(root)): (
+            path.stat().st_mode,
+            path.read_bytes() if path.is_file() else None,
+        )
+        for path in root.rglob("*")
+    }
+
+
+def plugin_install_refusals():
+    """A connected resident lists no apps. An executable plugin source is
+    refused, and so is any install from the resident's own grant seat. Neither
+    refusal changes the resident's home, the seat or the server's app state."""
+    member = connected("app-resident")
+    resident = [
+        "--json",
+        "--identity-home",
+        member["home"],
+        "--team",
+        member["team_id"],
+    ]
+    listed = answer(aweb(*resident, "plugin", "list"), "aweb plugin list")
+    if listed != {"plugins": []}:
+        raise AssertionError(f"a fresh resident lists {listed}")
+    seat_home = WORK / "aweb" / "app-resident-grant-seat"
+    minted = answer(
+        aweb(
+            *resident,
+            "id",
+            "grant",
+            "mint",
+            "--scope",
+            "mail.read",
+            "--ttl",
+            "5m",
+            "--out",
+            str(seat_home),
+        ),
+        "aweb id grant mint",
+    )
+    refusals = (
+        (
+            "executable source",
+            resident,
+            "./aw-notes",
+            "executable_plugin_refused",
+        ),
+        (
+            "grant seat",
+            ["--json", "--identity-home", str(seat_home)],
+            "https://folio.example.test",
+            "app_management_denied",
+        ),
+    )
+    evidence = []
+    for name, selector, source, code in refusals:
+        before = (tree(member["home"]), tree(seat_home), app_tables())
+        result = aweb(*selector, "plugin", "install", source)
+        if result.returncode != 2:
+            raise AssertionError(
+                f"{name}: exit {result.returncode}, stdout {result.stdout!r}, "
+                f"stderr {result.stderr!r}"
+            )
+        refused = json.loads(result.stdout)["error"]
+        if refused["code"] != code:
+            raise AssertionError(f"{name}: refused {refused}, want {code}")
+        if (tree(member["home"]), tree(seat_home), app_tables()) != before:
+            raise AssertionError(f"{name}: a refused install changed state")
+        evidence.append(dict(refusal=name, error=refused, unchanged=True))
+    for name in ("app-approvals.json", "plugins", "grants"):
+        if (Path(member["home"]) / name).exists():
+            raise AssertionError(
+                f"the resident home holds {name} with no app installed"
+            )
+    return dict(seat=member, listed=listed, grant=minted["grant_id"], refusals=evidence)
+
+
 CASES = {
     "aweb/version/head-build": head_build,
     "aweb/workspace/connect-and-status": workspace_connect_and_status,
@@ -1086,6 +1183,7 @@ CASES = {
     "aweb/chat/send": chat_send,
     "aweb/id-grant/mint": id_grant_mint,
     "aweb/id-grant/list-show-revoke": id_grant_list_show_revoke,
+    "aweb/plugin/install-refusals": plugin_install_refusals,
 }
 
 
