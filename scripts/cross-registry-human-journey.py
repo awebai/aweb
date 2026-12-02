@@ -247,24 +247,33 @@ def csr_requester():
 
 def b10_homes(temporary):
     """The machine and seat homes the continuation has aweb create. A run that
-    keeps them for later steps names both, as fresh absolute paths whose parent
-    exists; it owns their removal. Otherwise they are container-local."""
-    named = [
-        os.environ.get(n, "")
-        for n in ("JOURNEY_B10_MACHINE_HOME", "JOURNEY_B10_SEAT_HOME")
-    ]
-    if not any(named):
+    keeps them for later steps names both; it owns their removal. Only when
+    neither variable is present are they container-local temporaries.
+
+    Named homes are checked before anything is created, by the rules aweb's
+    home selection applies when each home is first used: a clean absolute
+    path, no symbolic link in it, an existing parent directory, no entry at
+    the path (not even a dangling link), and two distinct destinations."""
+    names = ("JOURNEY_B10_MACHINE_HOME", "JOURNEY_B10_SEAT_HOME")
+    present = [n for n in names if n in os.environ]
+    if not present:
         return temporary / "machine", temporary / "seat"
-    assert all(named), (
-        "JOURNEY_B10_MACHINE_HOME and JOURNEY_B10_SEAT_HOME are set together"
+    values = [os.environ.get(n, "") for n in names]
+    assert len(present) == 2 and all(values), (
+        "JOURNEY_B10_MACHINE_HOME and JOURNEY_B10_SEAT_HOME are both set, and nonempty"
     )
-    homes = [Path(p) for p in named]
-    for home in homes:
-        assert home.is_absolute() and not home.exists() and home.parent.is_dir(), (
-            "a B10 home must be a fresh absolute path whose parent exists: " + str(home)
+    for value in values:
+        parent = os.path.dirname(value)
+        assert os.path.isabs(value) and os.path.normpath(value) == value, (
+            "a B10 home must be a clean absolute path: " + value
         )
-    assert homes[0] != homes[1], "the machine and seat homes differ"
-    return homes[0], homes[1]
+        assert os.path.isdir(parent) and os.path.realpath(parent) == parent, (
+            "a B10 home's parent must be an existing directory with no link in its path: "
+            + value
+        )
+        assert not os.path.lexists(value), "a B10 home must not exist yet: " + value
+    assert values[0] != values[1], "the machine and seat homes differ"
+    return Path(values[0]), Path(values[1])
 
 
 def b10_continuation(person, human_home, record):
