@@ -1,5 +1,10 @@
 # Knowledge log
 
+## 2026-12-02
+* **Harvest**: OKF proposal from aweb-expert/aweb-expert-naapp-egress (task adyx.23.3).
+* **Creation**: decision [a shared write seam's effect guard is a required parameter](/aweb-expert/decisions/shared-effect-guards-are-required-parameters.md).
+* **Creation**: lessons [cutover tests sign with the certificate the registry holds](/aweb-expert/lessons/cutover-tests-sign-with-the-registered-certificate.md) and [local naapp runs use CI's Python](/aweb-expert/lessons/local-naapp-runs-use-cis-python.md).
+
 ## 2026-11-04
 * **Harvest**: OKF proposal from aweb-expert/aweb-expert-fresh-eyes (tasks aweb-acst and aweb-actf).
 * **Update**: [identity and routing review needs the real client](/aweb-expert/lessons/identity-and-routing-review-needs-the-real-client.md) gains that the real client includes the last released binary and that a skipped released-client case is not evidence.
