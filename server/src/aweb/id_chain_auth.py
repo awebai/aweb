@@ -87,6 +87,18 @@ async def _observe_optional_chain(
                 del backoff[next(iter(backoff))]
 
 
+def _live_reader(client):
+    """The evidence owner, asked to acquire the status live."""
+    read_evidence = getattr(client, "id_chain_evidence", None)
+    if not callable(read_evidence):
+        return client
+
+    async def read_live(bundle, subject, *, domain, refresh=True):
+        return await read_evidence(bundle, subject, domain=domain, fresh=True)
+
+    return SimpleNamespace(id_chain_evidence=read_live)
+
+
 async def authenticate_id_chain(
     request: Request,
     binding: IdentityBinding,
@@ -94,6 +106,7 @@ async def authenticate_id_chain(
     registry_client=None,
     allow_unavailable: bool = False,
     deadline: float | None = None,
+    live: bool = False,
 ) -> dict[str, Any]:
     """Use only the already-verified subject and its fresh enrollment carrier.
 
@@ -101,6 +114,8 @@ async def authenticate_id_chain(
     inference, ordinary resolve_key read, extra enrollment cache or uncached
     tree fetch is allowed here. A missing cache capability gives unavailable
     evidence; the shared disposition decides whether this subject may act.
+    A ``live`` decision creates authority: the same evidence owner acquires
+    the status live instead of reusing it (docs/id-certificates.md R-1).
     """
     subject = {"id": binding.did_aw or binding.did_key, "did_key": binding.did_key}
     try:
@@ -110,12 +125,16 @@ async def authenticate_id_chain(
             if registry_client is not None
             else application_registry_client(request.app.state)
         )
+        if live and allow_unavailable:
+            raise ValueError("A live decision has no optional chain evidence")
         if allow_unavailable:
             observation = await _observe_optional_chain(
                 request, client, binding, bundle, deadline
             )
         else:
-            observation = await observe_identity_kind(client, binding, bundle)
+            observation = await observe_identity_kind(
+                _live_reader(client) if live else client, binding, bundle
+            )
         request.state.identity_kind = observation
         result = dict(observation.result)
     except IDCertificateError as exc:

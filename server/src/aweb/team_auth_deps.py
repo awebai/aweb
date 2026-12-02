@@ -39,6 +39,7 @@ from aweb.auth_context import (
 )
 from aweb.auth_metrics import count_legacy_request_auth
 from aweb.certificate_evidence import EvidenceMode
+from aweb.live_authority import LiveAuthority, observation_started
 from aweb.connection_scope import request_memo
 from aweb.deps import get_db
 from awid.identity_observation import IdentityKindObservation
@@ -643,6 +644,7 @@ async def resolve_team_membership(
         verified_team_did_key=verified_team_did_key,
         certificate_verified=True,
         address_resolution=address_resolution,
+        live_authority=cert_info.get("live_authority"),
     )
     assert snapshot is not None
     if (
@@ -683,8 +685,16 @@ async def verify_request_certificate(
     fresh: bool = False,
     identity_evidence: IdentityEvidencePolicy = IdentityEvidencePolicy.ENFORCE,
     ordinary_member: bool = False,
+    live: bool = False,
 ) -> dict:
     """Verify a request's DIDKey signature and team certificate.
+
+    A ``live`` request is an act that creates authority
+    (docs/team-auth-envelope-v2.md, "Ordinary member standing"): steps 4-5
+    and the identity binding read the registry live, never the cached
+    windows, and cert_info["live_authority"] records that observation for
+    the act's final locked use. A relied-on ID-tree status is acquired live
+    too (docs/id-certificates.md R-1).
 
     An ordinary member request (``ordinary_member``) at the standing cutover
     (config.require_member_standing) is admitted by its standing statement
@@ -714,6 +724,9 @@ async def verify_request_certificate(
     """
     if not isinstance(identity_evidence, IdentityEvidencePolicy):
         raise ValueError("Use a named identity evidence policy")
+    if live and ordinary_member:
+        raise ValueError("A live act carries no standing statement")
+    fresh = fresh or live
     if fresh and identity_evidence is not IdentityEvidencePolicy.ENFORCE:
         raise ValueError("Fresh identity evidence requires ENFORCE")
 
@@ -781,6 +794,8 @@ async def verify_request_certificate(
             payload=envelope.payload,
         )
     else:
+        # The age of a live observation runs from its first registry request.
+        acquired_at = observation_started()
         cert_info, team_did_key = await _verify_admitting_certificate(
             request,
             db=db,
@@ -788,6 +803,7 @@ async def verify_request_certificate(
             cert_header=cert_header,
             cert_data=cert_data,
             did_key=did_key,
+            evidence=EvidenceMode.FRESH if live else EvidenceMode.CACHED,
         )
 
     if standing_identity is not None:
@@ -817,7 +833,7 @@ async def verify_request_certificate(
             address=cert_info.get("member_address", ""),
             fresh=fresh,
         )
-        await authenticate_id_chain(request, binding)
+        await authenticate_id_chain(request, binding, live=live)
     cert_info["_identity_evidence"] = identity_evidence
     cert_info["identity_kind"] = getattr(request.state, "identity_kind", None)
     cert_info["identity_binding"] = binding
@@ -827,6 +843,16 @@ async def verify_request_certificate(
     cert_info["did_aw_verified_key"] = did_key if binding.did_aw else ""
     # Include the registry-resolved team key (not the certificate's claim)
     cert_info["verified_team_did_key"] = team_did_key
+    if live:
+        cert_info["live_authority"] = LiveAuthority(
+            team_id=cert_info["team_id"],
+            did_key=did_key,
+            certificate_id=cert_info["certificate_id"],
+            team_did_key=team_did_key,
+            did_aw=binding.did_aw,
+            address=binding.address,
+            acquired_at=acquired_at,
+        )
     if envelope.version == 1:
         count_legacy_request_auth(request, "certificate")
     set_verified_audit_actor(
@@ -941,16 +967,23 @@ async def _verify_admitting_certificate(
     cert_header: str,
     cert_data: dict,
     did_key: str,
+    evidence: EvidenceMode = EvidenceMode.CACHED,
 ) -> tuple[dict, str]:
-    """Verify the certificate against the admitted key and registry records."""
+    """Verify the certificate against the admitted key and registry records.
+
+    ``evidence`` selects the team key and revocation reads: CACHED for
+    ordinary admission, FRESH for an act that creates authority.
+    """
     # -- Step 4: Resolve team public key from awid --
-    team_did_key = await _resolve_team_key(request, cert_team_id, db=_aweb_db(db))
+    team_did_key = await _resolve_team_key(
+        request, cert_team_id, db=_aweb_db(db), evidence=evidence
+    )
     if not team_did_key:
         raise HTTPException(status_code=401, detail="unknown_team")
 
     # Only a valid certificate may spend the registration-miss budget. A
-    # certificate signature failure alone may spend the team-key refresh.
-    evidence = EvidenceMode.CACHED
+    # certificate signature failure alone may spend the team-key refresh; a
+    # key already read live has nothing fresher to refresh to.
     try:
         try:
             checked = verify_team_certificate_claims(
@@ -959,7 +992,7 @@ async def _verify_admitting_certificate(
                 team_did_key=team_did_key,
             )
         except TeamCertificateError as exc:
-            if exc.reason != "bad_signature":
+            if exc.reason != "bad_signature" or evidence is EvidenceMode.FRESH:
                 raise
             refreshed_key = await _resolve_team_key(
                 request,
@@ -1020,11 +1053,13 @@ async def resolve_team_identity_with_grant_scope(
     grant_scope: str | None,
     membership_refusal_detail: str | None = None,
     ordinary_member: bool = True,
+    live: bool = False,
 ) -> TeamIdentity:
     """Resolve native certificate/grant authority under a declared grant scope.
 
-    ``ordinary_member=False`` keeps an authority-creating act on its live
-    path: it carries no standing statement even at the standing cutover
+    ``ordinary_member=False`` keeps a request off the standing statement.
+    ``live`` is an authority-creating act: it carries no standing statement
+    even at the standing cutover, and reads its evidence live
     (docs/team-auth-envelope-v2.md, "Ordinary member standing").
 
     docs/identity.md:770-781: delegation cannot widen the operation's scope.
@@ -1059,7 +1094,7 @@ async def resolve_team_identity_with_grant_scope(
         )
 
     cert_info = await verify_request_certificate(
-        request, db, ordinary_member=ordinary_member
+        request, db, ordinary_member=ordinary_member and not live, live=live
     )
 
     aweb_db = _aweb_db(db)
@@ -1186,12 +1221,34 @@ async def get_live_team_identity(request: Request, db=Depends(get_db)) -> TeamId
     """FastAPI dependency for an act that creates authority.
 
     Grant mint, app installation and approval, task answers and hook owner
-    acts use their existing request contract and a live check at the
-    standing cutover; they carry no standing statement.
+    acts use their existing request contract and a live check with the
+    owners of the facts they rely on; they carry no standing statement. The
+    identity's live_authority is that evidence, for the act's final locked
+    use.
     """
     return await resolve_team_identity_with_grant_scope(
-        request, db, grant_scope=None, ordinary_member=False
+        request, db, grant_scope=None, live=True
     )
+
+
+async def renew_live_authority(
+    request: Request, db, identity: TeamIdentity
+) -> TeamIdentity:
+    """Read an act's live evidence again after its network work.
+
+    The same verifier reads it, so the fetch that preceded it spends none of
+    the evidence's age. The renewed observation must be of the same subject:
+    team, member key, certificate, team key and identity.
+    """
+    held = identity.live_authority
+    if held is None:
+        raise ValueError("Only a live act renews its evidence")
+    renewed = (await verify_request_certificate(request, db, live=True))[
+        "live_authority"
+    ]
+    if replace(renewed, acquired_at=held.acquired_at) != held:
+        raise HTTPException(status_code=409, detail="live_authority_changed")
+    return replace(identity, live_authority=renewed)
 
 
 def team_identity_with_grant_scope(

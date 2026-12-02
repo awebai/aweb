@@ -177,6 +177,9 @@ async def mint_identity_grant(
             now,
             expires_at,
         )
+        # Decided on live evidence still within its bound after every wait in
+        # this transaction; a refusal rolls back the retirement and the row.
+        identity.live_authority.require_current()
     return GrantView(
         grant_id=str(row["grant_id"]),
         team_id=identity.team_id,

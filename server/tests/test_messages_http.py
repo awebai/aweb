@@ -736,6 +736,21 @@ def _registered_identity_headers(actor, *, payload):
     return headers
 
 
+async def _warm_team_revocations(node, team_id):
+    """An ordinary cached revocation read for ``team_id``'s registry.
+
+    A live connect reads revocations fresh and leaves the ordinary cache as
+    it was, so a test that counts an ordinary request's registry calls first
+    warms the cache the way any earlier ordinary request would.
+    """
+    from aweb.application_state import application_registry_client
+
+    name, domain = team_id.split(":", 1)
+    await application_registry_client(node.server.app.state).get_team_revocations(
+        domain, name
+    )
+
+
 def _registered_actor_headers(actor, *, payload):
     body = httpx.Request("POST", "http://test", json=payload).content
     return {
@@ -5420,6 +5435,7 @@ async def test_receive_federated_mail_existing_local_didkey_reply_succeeds(route
         bob.stable_id,
     )
     assert remote_participant["current_did_key"] == bob_did_key
+    await _warm_team_revocations(world.source.node, local.team_id)
     peer_reads_before = (
         tuple(world.source.node.registry_calls),
         tuple(world.target.node.registry_calls),

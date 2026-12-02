@@ -1524,11 +1524,32 @@ own server URL for self-hosted aweb.)
      --member acme.com/alice
    → team controller posts revocation to awid
      (certificate_id is marked revoked)
-   → aweb rejects the certificate after its revocation view refreshes
+   → aweb refuses the certificate's next act that creates authority at once
+   → aweb rejects its ordinary requests after its revocation view refreshes
 ```
 
-With Redis, revocations are fresh for 60 seconds with one additional 60-second
-stale window. During registry failure only, last-known data may be served while
+An act that creates authority (connect, grant mint, app installation and
+approval, and the other acts on the live request lane) does not use the cached
+view. It reads the team key, the certificate's revocation and the member's
+identity binding (key and address) from AWID live, and the member's
+registered ID-tree status where the decision relies on it
+([id-certificates.md](id-certificates.md) R-1). A live read made after AWID
+has committed the revocation refuses (401 `certificate_revoked`, or 403 for a
+revoked ID certificate), and the act fails closed when AWID cannot answer. The live evidence must
+be less than 30 seconds old, measured on an elapsed clock that counts suspend
+from before its first registry request, when the act commits after every lock
+wait; otherwise the act is refused (503 `live_authority_expired`) with no
+effect and may be retried. This is not an atomic fence: an observation made
+just before a concurrent revocation may still commit within those 30 seconds.
+See [team-auth-envelope-v2.md](team-auth-envelope-v2.md), "Ordinary member
+standing".
+
+At the standing cutover, ordinary member requests are admitted by their
+standing statement and the registry feed, with no registry call
+([team-auth-envelope-v2.md](team-auth-envelope-v2.md), "Ordinary member
+standing"). Otherwise ordinary requests, and the use of an already issued
+grant, read revocations through the cache: with Redis, revocations are fresh
+for 60 seconds with one additional 60-second stale window. During registry failure only, last-known data may be served while
 its original fetch age is at most 15 minutes, with warnings; then the read
 fails closed. Without Redis the next verification reads AWID directly.
 Revocation does not itself mutate or delete the aweb runtime projection. That

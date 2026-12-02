@@ -465,9 +465,15 @@ def load_corpus(corpus: Any) -> list[Case]:
 # (make test-trust-web-disagreements). A case returns to the gate when its task
 # is decided and that run agrees.
 #
-# aweb-adyz.2: the server sees a team-certificate revocation only after its
-# cached revocation list refreshes (60 s fresh, 60 s stale:
+# aweb-adyz.2: grant use sees a team-certificate revocation only after the
+# server's cached revocation list refreshes (60 s fresh, 60 s stale:
 # docs/aweb-sot.md:448-466); the model assumes one current record (A4).
+#
+# mint-grant-after-removal-refused: the code refuses the mint, as the model
+# does, since mint reads revocation live (aweb-adzf.10). The runner still
+# observes the subject's grant with the removed member's own certificate;
+# once that ordinary read sees the revocation it is refused, so the
+# observation is unavailable and the comparison cannot complete.
 DISAGREEMENTS: dict[str, str] = {
     "mint-grant-after-removal-refused": "aweb-adyz.2",
     "remove-member-ends-its-grant": "aweb-adyz.2",

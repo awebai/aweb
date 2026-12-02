@@ -809,6 +809,16 @@ age from the successful fetch. Freshness is checked once when the evidence is
 obtained. Do not mix fragments from different observations to manufacture a
 valid chain or introduce an uncached network dependency on every request.
 
+The one exception is a decision that creates authority: connect, grant mint,
+app installation and approval
+([team-auth-envelope-v2.md](team-auth-envelope-v2.md), "Ordinary member
+standing"). When such a decision relies on a registered ID-tree status, the
+same production client acquires that status live: it reuses no stored entry
+and joins no earlier refresh, and there is no cached fallback. The decision
+commits only while its live evidence is less than 30 seconds old after its
+last wait. Ordinary requests, grant use, identity-only requests, custody
+signing, and decisions that do not rely on the identity keep the rule above.
+
 ### Python SDK certificate signing
 
 `awid.id_certificates.sign_id_certificate(certificate, *, signer)` is async.
