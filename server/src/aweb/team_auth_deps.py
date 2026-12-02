@@ -693,8 +693,8 @@ async def verify_request_certificate(
     (docs/team-auth-envelope-v2.md, "Ordinary member standing"): steps 4-5
     and the identity binding read the registry live, never the cached
     windows, and cert_info["live_authority"] records that observation for
-    the act's final locked use. The ID chain keeps its cached status owner
-    (docs/id-certificates.md R-1).
+    the act's final locked use. A relied-on ID-tree status is acquired live
+    too (docs/id-certificates.md R-1).
 
     An ordinary member request (``ordinary_member``) at the standing cutover
     (config.require_member_standing) is admitted by its standing statement
@@ -833,7 +833,7 @@ async def verify_request_certificate(
             address=cert_info.get("member_address", ""),
             fresh=fresh,
         )
-        await authenticate_id_chain(request, binding)
+        await authenticate_id_chain(request, binding, live=live)
     cert_info["_identity_evidence"] = identity_evidence
     cert_info["identity_kind"] = getattr(request.state, "identity_kind", None)
     cert_info["identity_binding"] = binding
