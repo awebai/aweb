@@ -19,11 +19,12 @@ from awid.registry import CachedRegistryClient
 from nacl.signing import SigningKey
 from team_request_support import _team_request
 from test_dashboard_privacy import TEAM
+from test_app_manifest_fetch import origin as origin
 from test_dashboard_privacy import registered_privacy_app as registered_privacy_app
 
 import aweb.live_authority as live_authority
 
-__all__ = ["registered_privacy_app"]
+__all__ = ["origin", "registered_privacy_app"]
 
 
 @pytest_asyncio.fixture
@@ -262,3 +263,172 @@ async def test_connect_decides_on_evidence_still_current_after_its_lock_wait(
     else:
         assert result.status_code == 200, result.text
         assert await _connected_from(env, "alice", "waited-host") == 1
+
+
+@pytest_asyncio.fixture
+async def apps(live, origin):
+    """alice is an install admin; the app's manifest is served by a real origin."""
+    from aweb.install_admins import grant_install_admin_on
+    from test_app_manifest_fetch import digest
+
+    env = live
+    env.app.state.manifest_fetcher = origin.fetcher
+    async with env.db.transaction() as tx:
+        await grant_install_admin_on(
+            tx, team_id=TEAM, principal_did=env.actors["alice"].did, role="admin"
+        )
+    data = origin.manifest()
+    origin.publish(data)
+    env.pin = {
+        "app_id": "fixture",
+        "origin": origin.url,
+        "digest": digest(data),
+        "granted_scopes": ["fixture:read"],
+    }
+    env.origin = origin
+    return env
+
+
+async def _install(env):
+    return await _team_request(env, "alice", "POST", "/v1/apps/install", env.pin)
+
+
+async def _installs(env) -> int:
+    return await env.db.fetch_val("SELECT count(*) FROM {{tables.team_app_installs}}")
+
+
+async def _requested(env) -> str:
+    created = await _team_request(
+        env,
+        "bob",
+        "POST",
+        "/v1/apps/requests",
+        {
+            "app_id": env.pin["app_id"],
+            "origin": env.pin["origin"],
+            "digest": env.pin["digest"],
+            "requested_scopes": env.pin["granted_scopes"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    return created.json()["request_id"]
+
+
+async def _approve(env, request_id):
+    return await _team_request(
+        env,
+        "alice",
+        "POST",
+        f"/v1/apps/requests/{request_id}/approve",
+        {"granted_scopes": env.pin["granted_scopes"]},
+    )
+
+
+async def _request_state(env, request_id) -> str:
+    return await env.db.fetch_val(
+        "SELECT state FROM {{tables.app_installation_requests}} WHERE request_id=$1",
+        request_id,
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_install_admin_in_good_standing_installs_and_approves(apps):
+    env = apps
+    await _warm(env, "alice")
+    installed = await _install(env)
+    assert installed.status_code == 200, installed.text
+    request_id = await _requested(env)
+    approved = await _approve(env, request_id)
+    assert approved.status_code == 200, approved.text
+    assert await _request_state(env, request_id) == "approved"
+
+
+@pytest.mark.asyncio
+async def test_install_and_approval_are_refused_once_the_registry_accepts_the_revocation(
+    apps,
+):
+    env = apps
+    request_id = await _requested(env)
+    await _warm(env, "alice")
+    await _revoke(env, "alice")
+    await _warm(env, "alice")
+    installed = await _install(env)
+    approved = await _approve(env, request_id)
+    for refused in (installed, approved):
+        assert refused.status_code == 401, refused.text
+        assert refused.json()["detail"]["code"] == "certificate_revoked"
+    assert await _installs(env) == 0
+    assert await _request_state(env, request_id) == "pending"
+
+
+@pytest.mark.asyncio
+async def test_the_manifest_fetch_does_not_spend_the_evidence_bound(apps, monkeypatch):
+    """Install reads its evidence live again after the fetch, for the same subject."""
+    env = apps
+    fetcher = env.origin.fetcher
+
+    class SlowFetcher:
+        async def fetch(self, *args, **kwargs):
+            fetched = await fetcher.fetch(*args, **kwargs)
+            _age_live_evidence(monkeypatch)
+            return fetched
+
+    env.app.state.manifest_fetcher = SlowFetcher()
+    installed = await _install(env)
+    assert installed.status_code == 200, installed.text
+    assert await _installs(env) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("aged", [False, True], ids=["current", "aged"])
+async def test_install_decides_on_evidence_still_current_after_its_lock_wait(
+    apps, monkeypatch, aged
+):
+    env = apps
+    async with env.db.transaction() as holder:
+        await holder.fetch_val(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            f"aweb.installation:{TEAM}:fixture",
+        )
+        waiting = asyncio.create_task(_install(env))
+        await _wait_until_blocked_on_a_lock(env)
+        if aged:
+            _age_live_evidence(monkeypatch)
+    result = await waiting
+    if aged:
+        assert result.status_code == 503, result.text
+        assert result.json()["detail"] == "live_authority_expired"
+        assert await _installs(env) == 0
+    else:
+        assert result.status_code == 200, result.text
+        assert await _installs(env) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("aged", [False, True], ids=["current", "aged"])
+async def test_approval_decides_on_evidence_still_current_after_the_request_lock(
+    apps, monkeypatch, aged
+):
+    """The request row lock is taken inside the writer, after the route's own
+    installation lock: the decision must come after it."""
+    env = apps
+    request_id = await _requested(env)
+    async with env.db.transaction() as holder:
+        await holder.fetch_one(
+            "SELECT 1 FROM {{tables.app_installation_requests}} "
+            "WHERE request_id=$1 FOR UPDATE",
+            request_id,
+        )
+        waiting = asyncio.create_task(_approve(env, request_id))
+        await _wait_until_blocked_on_a_lock(env)
+        if aged:
+            _age_live_evidence(monkeypatch)
+    result = await waiting
+    if aged:
+        assert result.status_code == 503, result.text
+        assert result.json()["detail"] == "live_authority_expired"
+        assert await _installs(env) == 0
+        assert await _request_state(env, request_id) == "pending"
+    else:
+        assert result.status_code == 200, result.text
+        assert await _request_state(env, request_id) == "approved"
