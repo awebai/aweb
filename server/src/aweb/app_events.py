@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from uuid import UUID
 
 from fastapi import Request
 
@@ -186,7 +187,12 @@ async def upsert_app_event_subscription(
     event_type: str,
     resource_ref: str | None,
     delivery_intent: str | None,
+    request: Request | None,
 ) -> AppEventSubscription:
+    """Upsert an agent's subscription; an ordinary member's standing is
+    re-decided after the upsert's row wait, before commit."""
+    from aweb.team_auth_deps import recheck_request_standing
+
     team_id = validate_team_id(team_id)
     app_id, local_type = normalize_app_event_type(event_type)
     full_event_type = f"{app_id}/{local_type}"
@@ -194,8 +200,9 @@ async def upsert_app_event_subscription(
         db, team_id=team_id, event_type=full_event_type
     )
     intent = normalize_delivery_intent(delivery_intent, default=default_intent)
-    row = await db.fetch_one(
-        """
+    async with db.transaction() as tx:
+        row = await tx.fetch_one(
+            """
         INSERT INTO {{tables.app_event_subscriptions}} (
             team_id, agent_id, event_type, resource_ref, delivery_intent, updated_at
         )
@@ -205,12 +212,13 @@ async def upsert_app_event_subscription(
         RETURNING subscription_id, team_id, agent_id, event_type, resource_ref,
                   delivery_intent, created_at, updated_at
         """,
-        team_id,
-        agent_id,
-        full_event_type,
-        (resource_ref or "").strip(),
-        intent,
-    )
+            team_id,
+            agent_id,
+            full_event_type,
+            (resource_ref or "").strip(),
+            intent,
+        )
+        await recheck_request_standing(request, tx, agent_id=UUID(str(agent_id)))
     # A new subscription can surface events already inside the lookback.
     record_agent_wake(agent_wake_key(str(row["agent_id"])), "app")
     return _subscription_from_row(row)

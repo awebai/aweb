@@ -64,6 +64,7 @@ from aweb.team_auth_deps import (
     TeamIdentity,
     get_live_team_identity,
     get_team_identity,
+    recheck_request_standing,
     team_identity_with_grant_scope,
 )
 
@@ -625,26 +626,32 @@ async def heartbeat(
     # Root/team-certificate heartbeat keeps today's workspace/Redis presence
     # semantics. Grant heartbeat intentionally does not write these shared
     # coordinates; it records grant-keyed ephemeral liveness above.
-    workspace = await aweb_db.fetch_one(
-        """
-        UPDATE {{tables.workspaces}} w
-        SET last_seen_at = NOW(), updated_at = NOW()
-        FROM {{tables.agents}} a
-        WHERE w.team_id = $1
-          AND w.agent_id = $2::UUID
-          AND w.alias = $3
-          AND w.deleted_at IS NULL
-          AND a.team_id = w.team_id
-          AND a.agent_id = w.agent_id
-          AND a.deleted_at IS NULL
-        RETURNING w.workspace_id
-        """,
-        identity.team_id,
-        identity.agent_id,
-        identity.alias,
-    )
-    if workspace is None:
-        raise HTTPException(status_code=409, detail="Agent has no active workspace")
+    # An ordinary member's standing is re-decided after the workspace row wait,
+    # before commit; Redis presence follows only a committed heartbeat.
+    async with aweb_db.transaction() as tx:
+        workspace = await tx.fetch_one(
+            """
+            UPDATE {{tables.workspaces}} w
+            SET last_seen_at = NOW(), updated_at = NOW()
+            FROM {{tables.agents}} a
+            WHERE w.team_id = $1
+              AND w.agent_id = $2::UUID
+              AND w.alias = $3
+              AND w.deleted_at IS NULL
+              AND a.team_id = w.team_id
+              AND a.agent_id = w.agent_id
+              AND a.deleted_at IS NULL
+            RETURNING w.workspace_id
+            """,
+            identity.team_id,
+            identity.agent_id,
+            identity.alias,
+        )
+        if workspace is None:
+            raise HTTPException(status_code=409, detail="Agent has no active workspace")
+        await recheck_request_standing(
+            request, tx, agent_id=UUID(str(identity.agent_id))
+        )
 
     ttl_seconds = get_presence_ttl_seconds()
     workspace_id = str(workspace["workspace_id"])
@@ -1004,34 +1011,40 @@ async def patch_agent_workspace(
     )
     new_repo_id = row["repo_id"]
     canonical_origin = row["canonical_origin"]
-    if payload.repo_origin is not None:
-        try:
-            canonical_origin = canonicalize_git_url(payload.repo_origin)
-            new_repo_id = await ensure_repo(
-                aweb_db, identity.team_id, payload.repo_origin
-            )
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=422, detail=f"invalid repo_origin: {exc}"
-            ) from exc
+    # The repo and the workspace update commit together, after an ordinary
+    # member's standing is re-decided at the end of their waits.
+    async with aweb_db.transaction() as tx:
+        if payload.repo_origin is not None:
+            try:
+                canonical_origin = canonicalize_git_url(payload.repo_origin)
+                new_repo_id = await ensure_repo(
+                    tx, identity.team_id, payload.repo_origin
+                )
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=422, detail=f"invalid repo_origin: {exc}"
+                ) from exc
 
-    await aweb_db.execute(
-        """
-        UPDATE {{tables.workspaces}}
-        SET hostname = $1, workspace_path = $2,
-            human_name = $3,
-            repo_id = CASE WHEN $5::BOOLEAN THEN $4::UUID ELSE repo_id END,
-            workspace_type = CASE WHEN $5::BOOLEAN THEN 'agent' ELSE workspace_type END,
-            updated_at = NOW()
-        WHERE workspace_id = $6
-        """,
-        new_hostname,
-        new_path,
-        new_human_name,
-        new_repo_id,
-        payload.repo_origin is not None,
-        row["workspace_id"],
-    )
+        await tx.execute(
+            """
+            UPDATE {{tables.workspaces}}
+            SET hostname = $1, workspace_path = $2,
+                human_name = $3,
+                repo_id = CASE WHEN $5::BOOLEAN THEN $4::UUID ELSE repo_id END,
+                workspace_type = CASE WHEN $5::BOOLEAN THEN 'agent' ELSE workspace_type END,
+                updated_at = NOW()
+            WHERE workspace_id = $6
+            """,
+            new_hostname,
+            new_path,
+            new_human_name,
+            new_repo_id,
+            payload.repo_origin is not None,
+            row["workspace_id"],
+        )
+        await recheck_request_standing(
+            request, tx, agent_id=UUID(str(identity.agent_id))
+        )
 
     return PatchWorkspaceResponse(
         agent_id=identity.agent_id,
@@ -1249,16 +1262,21 @@ async def send_control_signal(
         raise HTTPException(status_code=404, detail="Agent not found")
 
     with agent_wake_scope(agent_wake_publisher(request.app.state)):
-        result = await aweb_db.fetch_one(
-            """
-            INSERT INTO {{tables.control_signals}} (team_id, target_agent_id, from_agent_id, signal_type)
-            VALUES ($1, $2, $3, $4)
-            RETURNING signal_id
-            """,
-            identity.team_id,
-            target["agent_id"],
-            UUID(identity.agent_id),
-            payload.signal,
-        )
+        async with aweb_db.transaction() as tx:
+            result = await tx.fetch_one(
+                """
+                INSERT INTO {{tables.control_signals}} (team_id, target_agent_id, from_agent_id, signal_type)
+                VALUES ($1, $2, $3, $4)
+                RETURNING signal_id
+                """,
+                identity.team_id,
+                target["agent_id"],
+                UUID(identity.agent_id),
+                payload.signal,
+            )
+            # After the insert's wait on its target's row, before commit.
+            await recheck_request_standing(
+                request, tx, agent_id=UUID(str(identity.agent_id))
+            )
         record_agent_wake(agent_wake_key(str(target["agent_id"])), "control")
     return {"signal_id": str(result["signal_id"]), "signal": payload.signal}
