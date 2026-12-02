@@ -221,3 +221,61 @@ async def test_a_remote_send_with_standing_unchanged_is_delivered(
     )
     assert response.status_code == 200, response.text
     assert len(remote_requests) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deny", [True, False], ids=["deny", "unchanged"])
+async def test_a_replacing_remote_chat_closes_the_old_session_only_with_standing(
+    route_pair, monkeypatch, deny
+):
+    """An external chat that replaces the pair's session closes the old one
+    locally before dispatch; that close is the sender's ordinary write and is
+    fenced (protocol coordination 9d1a34ce)."""
+    world = await _registered_routing_pair(route_pair)
+    alice, bob = world.source.actor, world.target.actor
+    source = world.source.node
+    _record_federation(source)
+    registry, follower, handle, statement = await _standing_for(
+        source, alice, monkeypatch
+    )
+
+    async def send():
+        body = json.dumps(_remote_chat(alice, bob)).encode()
+        return await source.client.post(
+            "/v1/chat/sessions",
+            content=body,
+            headers=_team_headers(
+                source.origin,
+                alice,
+                path="/v1/chat/sessions",
+                body=body,
+                statement=statement,
+            ),
+        )
+
+    first = await send()
+    assert first.status_code == 200, first.text
+    first_session = first.json()["session_id"]
+    applied = []
+
+    def apply_deny():
+        applied.append(True)
+        registry.invalidate(handle)
+        moment = _now().replace(microsecond=0)
+        follower.view.apply(registry.range(0, observed=moment), now=_now())
+
+    if deny:
+        address_path = f"/v1/namespaces/{bob.address.split('/')[0]}/addresses/bob"
+        _deny_when_read(world.target.node.registry.app, address_path, apply_deny)
+    second = await send()
+    assert bool(applied) == deny
+    status = await source.db.fetch_val(
+        "SELECT status FROM {{tables.conversations}} WHERE conversation_id=$1::uuid",
+        first_session,
+    )
+    if deny:
+        assert second.status_code == 403, second.text
+        assert status != "closed"
+    else:
+        assert second.status_code == 200, second.text
+        assert status == "closed"
