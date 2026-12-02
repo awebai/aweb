@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Folio acceptance admission and resource ownership; no Docker allocation."""
 
+import asyncio
 import json
 import os
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
@@ -119,6 +121,98 @@ class FolioGateTests(unittest.TestCase):
             self.assertEqual(
                 len(calls), 1, "Must not allocate or clean another run's project"
             )
+
+
+sys.path.insert(0, str(ROOT / "scripts/e2e"))
+from folio_wakes_barrier import HeldAnswer  # noqa: E402
+
+
+class HeldAnswerTests(unittest.TestCase):
+    """The lane server's barrier, on a stand-in application."""
+
+    def run_request(
+        self,
+        barrier,
+        method="POST",
+        path="/v1/identity-grants",
+        release_after=None,
+        hold_seconds=5,
+    ):
+        events = []
+
+        async def inner(scope, receive, send):
+            events.append("handled")
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 201,
+                    "headers": [(b"x-kept", b"1")],
+                }
+            )
+            await send({"type": "http.response.body", "body": b"created"})
+
+        async def scenario():
+            sent = []
+
+            async def send(message):
+                events.append("sent")
+                sent.append(message)
+
+            async def receive():
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def runner():
+                if release_after is None:
+                    return
+                while not (barrier / "held").exists():
+                    await asyncio.sleep(0.01)
+                events.append("held")
+                await asyncio.sleep(release_after)
+                (barrier / "release").write_text("")
+
+            app = HeldAnswer(inner, barrier, hold_seconds=hold_seconds)
+            await asyncio.gather(
+                app({"type": "http", "method": method, "path": path}, receive, send),
+                runner(),
+            )
+            return sent
+
+        return asyncio.run(scenario()), events
+
+    def test_an_unarmed_request_is_answered_at_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sent, events = self.run_request(Path(directory))
+            self.assertEqual(events, ["handled", "sent", "sent"])
+            self.assertEqual(sent[0]["status"], 201)
+
+    def test_the_armed_request_is_handled_then_answered_only_after_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            barrier = Path(directory)
+            (barrier / "armed").write_text("POST /v1/identity-grants")
+            sent, events = self.run_request(barrier, release_after=0.2)
+            self.assertEqual(events, ["handled", "held", "sent", "sent"])
+            self.assertEqual(
+                [sent[0]["status"], sent[0]["headers"], sent[1]["body"]],
+                [201, [(b"x-kept", b"1")], b"created"],
+            )
+            self.assertEqual(sorted(path.name for path in barrier.iterdir()), [])
+
+    def test_another_request_is_not_held(self):
+        with tempfile.TemporaryDirectory() as directory:
+            barrier = Path(directory)
+            (barrier / "armed").write_text("POST /v1/apps/install")
+            sent, events = self.run_request(barrier)
+            self.assertEqual(events, ["handled", "sent", "sent"])
+            self.assertTrue((barrier / "armed").exists())
+
+    def test_a_hold_never_released_ends_with_a_failure_and_no_markers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            barrier = Path(directory)
+            (barrier / "armed").write_text("POST /v1/identity-grants")
+            sent, events = self.run_request(barrier, hold_seconds=0.2)
+            self.assertEqual(events, ["handled", "sent", "sent"])
+            self.assertEqual(sent[0]["status"], 504)
+            self.assertEqual(sorted(path.name for path in barrier.iterdir()), [])
 
 
 if __name__ == "__main__":
