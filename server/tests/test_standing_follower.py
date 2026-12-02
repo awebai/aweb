@@ -43,12 +43,16 @@ def _b64url(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
 
-def _qualified_now() -> datetime:
-    return datetime.now(timezone.utc)
+def _qualified_now():
+    """An exact time: the test models zero clock uncertainty explicitly."""
+    from awid.standing_clock import TimeInterval
+
+    moment = datetime.now(timezone.utc)
+    return TimeInterval(moment, moment, "exact test time")
 
 
 def _statement(seed: bytes, *, cut: int, handle: bytes, member: str) -> dict:
-    observed = _qualified_now().replace(microsecond=0)
+    observed = datetime.now(timezone.utc).replace(microsecond=0)
     claims = {
         "certificate_sha256": "c" * 64,
         "member_did_key": member,
