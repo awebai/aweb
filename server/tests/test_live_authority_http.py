@@ -411,9 +411,9 @@ async def test_the_manifest_fetch_does_not_spend_the_evidence_bound(apps, monkey
 
     class SlowFetcher:
         async def fetch(self, *args, **kwargs):
-            fetched = await fetcher.fetch(
+            fetched = await fetcher.fetch(  # nonliteral-call: HTTP, not SQL
                 *args, **kwargs
-            )  # nonliteral-call: HTTP, not SQL
+            )
             _age_live_evidence(monkeypatch)
             return fetched
 
