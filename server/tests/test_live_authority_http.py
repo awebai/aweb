@@ -512,3 +512,102 @@ async def test_other_live_lane_acts_read_revocation_live_while_ordinary_requests
         await env.db.fetch_val("SELECT state FROM {{tables.team_app_installs}}")
         == "active"
     )
+
+
+ID_STATUS_PATH = "/v1/id-certificates/status"
+
+
+@pytest_asyncio.fixture
+async def enrolled(live):
+    """A global agent enrolled in its namespace's ID tree, its chain status
+    warm in the server's cache from an ordinary request."""
+    from awid.identity_observation import IdentityKind
+    from messaging_actor_support import admit_messaging_actor, privacy_actor
+
+    env = live
+    authority = env.registry.namespace_authority
+    object.__setattr__(
+        env.app.state.awid_registry_client, "_domain_verifier", authority
+    )
+    object.__setattr__(env.writer, "_domain_verifier", authority)
+    member = await admit_messaging_actor(
+        env, alias="chained", team_id=TEAM, kind=IdentityKind.AGENT
+    )
+    env.actors["chained"] = privacy_actor(member)
+    env.member = member
+    await _warm(env, "chained")
+    return env
+
+
+async def _revoke_id_certificate(env):
+    from awid.identity_observation import (
+        observe_identity_binding,
+        observe_identity_kind,
+    )
+    from test_id_chain_request_auth import _fixture_signer
+
+    member = env.member
+    binding = await observe_identity_binding(
+        env.writer, did_aw=member.stable_id, did_key=member.did_key
+    )
+    head = await env.registry_db.fetch_val(
+        "SELECT certificate_id FROM {{tables.id_certificates}} "
+        "WHERE id=$1 ORDER BY registered_at DESC LIMIT 1",
+        member.stable_id,
+    )
+    await env.writer.revoke_id_certificate(
+        binding.id_tree.domain,
+        member.stable_id,
+        signer=_fixture_signer("root"),
+        expected_head=head,
+    )
+    observed = await observe_identity_kind(env.writer, binding)
+    assert observed.result["identity_valid"] is False, observed.result
+
+
+async def _connect_recording_reads(env, hostname):
+    from messaging_actor_support import record_registry_requests
+
+    with record_registry_requests(env) as reads:
+        response = await _connect(env, "chained", hostname)
+    return response, [path for _method, path in reads]
+
+
+@pytest.mark.asyncio
+async def test_an_enrolled_member_connects_on_a_live_chain_status_read(enrolled):
+    env = enrolled
+    response, reads = await _connect_recording_reads(env, "enrolled-host")
+    assert response.status_code == 200, response.text
+    assert await _connected_from(env, "chained", "enrolled-host") == 1
+    # The warm cached status is not reused: connect asks the registry.
+    assert ID_STATUS_PATH in reads, reads
+
+
+@pytest.mark.asyncio
+async def test_connect_is_refused_once_the_registry_accepts_an_id_certificate_revocation(
+    enrolled,
+):
+    env = enrolled
+    await _revoke_id_certificate(env)
+    # Ordinary requests still reuse the warm cached chain status.
+    await _warm(env, "chained")
+    response, reads = await _connect_recording_reads(env, "id-revoked-host")
+    assert response.status_code == 403, response.text
+    assert ID_STATUS_PATH in reads, reads
+    assert await _connected_from(env, "chained", "id-revoked-host") == 0
+
+
+@pytest.mark.asyncio
+async def test_connect_refuses_when_the_live_chain_status_cannot_be_read(enrolled):
+    env = enrolled
+    client = env.app.state.awid_registry_client
+
+    async def unavailable(*args, **kwargs):
+        raise httpx.ConnectError("registry unreachable")
+
+    object.__setattr__(client, "fetch_id_certificate_status", unavailable)
+    # The warm cached status still serves ordinary requests.
+    await _warm(env, "chained")
+    response = await _connect(env, "chained", "unavailable-host")
+    assert response.status_code == 503, response.text
+    assert await _connected_from(env, "chained", "unavailable-host") == 0
