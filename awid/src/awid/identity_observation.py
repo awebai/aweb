@@ -54,6 +54,10 @@ class IdentityBinding:
     self_derived: bool = False
     did_key: str = ""
     id_tree: IDTreeEnrollment | None = None
+    # The registry origins that answered the key and address reads; None when
+    # unknown or not read. Provenance only, not part of the binding's value.
+    key_origin: str | None = field(default=None, compare=False)
+    address_origin: str | None = field(default=None, compare=False)
 
 
 async def observe_identity_binding(
@@ -71,6 +75,8 @@ async def observe_identity_binding(
         raise IdentityObservationRefused("identity_binding_mismatch")
     self_derived = False
     enrollment = None
+    key_origin = None
+    address_origin = None
     try:
         try:
             # The SDK's ordinary key/address caches have a longer lifetime
@@ -88,6 +94,7 @@ async def observe_identity_binding(
             if resolution.did_aw != did_aw or resolution.current_did_key != did_key:
                 raise IdentityObservationRefused("identity_binding_mismatch")
             enrollment = resolution.id_tree
+            key_origin = resolution.answering_origin
         if address:
             domain, separator, name = address.partition("/")
             if not separator or not domain or not name or "/" in name:
@@ -100,6 +107,7 @@ async def observe_identity_binding(
                 or f"{resolved_address.domain}/{resolved_address.name}" != address
             ):
                 raise IdentityObservationRefused("identity_binding_mismatch")
+            address_origin = resolved_address.answering_origin
     except IdentityObservationRefused:
         raise
     except RegistryError as exc:
@@ -122,6 +130,8 @@ async def observe_identity_binding(
         self_derived=self_derived,
         did_key=did_key,
         id_tree=enrollment,
+        key_origin=key_origin,
+        address_origin=address_origin,
     )
 
 
@@ -143,6 +153,9 @@ class IdentityKindObservation:
     # Original producer age, for consumers carrying evidence across authority
     # waits. This in-process metadata changes neither classification nor equality.
     evidence_age_seconds: float | None = field(default=None, compare=False)
+    # The registry origin whose status read supplied the chain evidence; None
+    # when there was none or it is unknown. Provenance only.
+    evidence_origin: str | None = field(default=None, compare=False)
 
     @property
     def kind(self) -> IdentityKind:
@@ -185,6 +198,7 @@ async def observe_identity_kind(
     """
     subject = {"id": binding.did_aw or binding.did_key, "did_key": binding.did_key}
     evidence_age_seconds = None
+    evidence_origin = None
     try:
         enrollment = binding.id_tree
         if binding.did_aw and enrollment is None:
@@ -215,11 +229,16 @@ async def observe_identity_kind(
                         logger.warning("ID-tree cached evidence failed", exc_info=True)
             if evidence is not None:
                 evidence_age_seconds = evidence.age_seconds
+                evidence_origin = evidence.answering_origin
             result = verify_id_chain(
                 bundle, subject=subject, evidence=evidence, domain=domain
             )
     except IDCertificateError as exc:
         result = unverified_kind(exc.code)
     return IdentityKindObservation(
-        binding.did_key, binding.did_aw, MappingProxyType(result), evidence_age_seconds
+        binding.did_key,
+        binding.did_aw,
+        MappingProxyType(result),
+        evidence_age_seconds,
+        evidence_origin=evidence_origin,
     )

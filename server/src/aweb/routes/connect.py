@@ -21,7 +21,6 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pgdbm import AsyncDatabaseManager, TransactionManager
 from pgdbm.errors import QueryError
-from awid.log import canonical_server_origin
 from awid.registry import RegistryError
 from awid.team_ids import parse_team_id
 from pydantic import BaseModel, Field
@@ -902,47 +901,30 @@ async def _verified_standing_identity(
 ) -> StandingIdentityEvidence | None:
     """The identity evidence this live connect verified, with its covering registry.
 
-    Each fact has its own source: the key comes from the configured registry,
-    the address from its domain's registry, and the chain (enrolled, or one a
-    local seat carries) from its domain's registry. ``issuer`` is set only
-    when one registry covers every fact present (docs/awid-sot.md, the commit
-    rule); otherwise the row keeps no reusable identity evidence and ordinary
-    admission keeps its live identity checks.
+    Each fact carries the registry origin that answered the read which
+    supplied it: the key and address from the binding's reads, the chain from
+    its status evidence. ``issuer`` is set only when one registry answered
+    every fact present (docs/awid-sot.md, the commit rule); a split or unknown
+    origin leaves no reusable identity evidence, and ordinary admission keeps
+    its live identity checks. A later routing lookup never attributes a proof.
     """
     binding = cert_info.get("identity_binding")
     result = getattr(request.state, "id_chain_result", None)
     chain = getattr(request.state, "id_chain", None)
+    observation = getattr(request.state, "identity_kind", None)
     did_aw = getattr(binding, "did_aw", "") or ""
     address = getattr(binding, "address", "") or ""
     enrollment = getattr(binding, "id_tree", None)
-    client = application_registry_client(request.app.state)
-    domains: list[str] = []
-    if address:
-        domains.append(address.split("/", 1)[0])
-    if isinstance(chain, dict):
-        try:
-            domains.append(chain["certificates"][0]["certificate"]["domain"])
-        except (KeyError, IndexError, TypeError):
-            return StandingIdentityEvidence(
-                did_aw or None, address or None, None, chain, result
-            )
-    elif did_aw and enrollment is not None and getattr(enrollment, "enrolled", False):
-        domains.append(enrollment.domain)
     fact_issuers: list[str | None] = []
     if did_aw:
-        fact_issuers.append(canonical_server_origin(client.registry_url))
-    try:
-        for domain in domains:
-            fact_issuers.append(
-                await client.registry_audience(domain) if domain else None
-            )
-    except RegistryError:
-        logger.warning(
-            "Identity issuer selection failed for %s; no reusable identity evidence",
-            did_aw or cert_info.get("did_key"),
-            exc_info=True,
-        )
-        fact_issuers.append(None)
+        fact_issuers.append(getattr(binding, "key_origin", None))
+    if address:
+        fact_issuers.append(getattr(binding, "address_origin", None))
+    has_chain = isinstance(chain, dict) or (
+        did_aw and enrollment is not None and getattr(enrollment, "enrolled", False)
+    )
+    if has_chain:
+        fact_issuers.append(getattr(observation, "evidence_origin", None))
     issuer = covering_issuer(fact_issuers) if fact_issuers else None
     return StandingIdentityEvidence(
         did_aw or None, address or None, issuer, chain, result

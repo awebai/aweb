@@ -13,7 +13,7 @@ import inspect
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Awaitable, Callable
 
@@ -370,6 +370,9 @@ class IDChainEvidence:
     status: dict[str, Any]
     namespace_authority: dict[str, Any]
     age_seconds: float | None
+    # The registry origin whose status read supplied this evidence; None when
+    # unknown (an entry stored without it). Provenance only.
+    answering_origin: str | None = field(default=None, compare=False)
 
 
 def status_cache_mode(age_seconds: float | None) -> str:

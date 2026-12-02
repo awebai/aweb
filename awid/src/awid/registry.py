@@ -10,7 +10,7 @@ import json
 import logging
 import time
 from collections.abc import Mapping
-from dataclasses import InitVar, asdict, dataclass, field
+from dataclasses import InitVar, asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from enum import StrEnum
@@ -380,6 +380,9 @@ class KeyResolution:
     encryption_key: dict[str, Any] | None = None
     # None is unknown: a registry, or a cache entry, that did not state it.
     id_tree: IDTreeEnrollment | None = None
+    # The registry origin that answered this read; None when unknown (a value
+    # decoded from a cache). Provenance only, not part of the evidence's value.
+    answering_origin: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -415,6 +418,8 @@ class Address:
     delivery: AddressDelivery = field(
         default_factory=lambda: AddressDelivery(origin=None),
     )
+    # The registry origin that answered this read; None when unknown.
+    answering_origin: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -802,10 +807,17 @@ class RegistryClient:
         if verify_domain is None:
             verify_domain = dns_verify_domain
         authority = await verify_domain(domain)
+        # Select the origin once, read the status there, and record it.
+        answering_origin = (
+            canonical_server_origin(registry_origin)
+            if registry_origin is not None
+            else await self._registry_url_for_domain(domain)
+        )
         status = await self.fetch_id_certificate_status(
-            domain, request, registry_origin=registry_origin
+            domain, request, registry_origin=answering_origin
         )
         return {
+            "answering_origin": answering_origin,
             "status": status,
             "namespace_authority": {
                 "domain": domain,
@@ -1489,7 +1501,10 @@ class RegistryClient:
                 )
                 raise DIDKeyNotFoundError(refused, id_tree=id_tree) from refused
             raise
-        return _key_resolution_from_json(data)
+        return replace(
+            _key_resolution_from_json(data),
+            answering_origin=canonical_server_origin(self.registry_url),
+        )
 
     async def resolve_key_fresh(self, did_aw: str) -> KeyResolution:
         """Read current key and enrollment evidence without reusing a cached answer."""
@@ -1870,7 +1885,10 @@ class RegistryClient:
             if is_address_not_found(exc.status_code, exc.body):
                 return None
             raise
-        return _address_from_json(data)
+        return replace(
+            _address_from_json(data),
+            answering_origin=canonical_server_origin(registry_url),
+        )
 
     async def resolve_address_fresh(
         self,
@@ -4932,6 +4950,7 @@ def _id_status_evidence(entry: dict[str, Any], *, age: int | None) -> IDChainEvi
         status=entry["status"],
         namespace_authority=entry["namespace_authority"],
         age_seconds=age,
+        answering_origin=entry.get("answering_origin"),
     )
 
 
