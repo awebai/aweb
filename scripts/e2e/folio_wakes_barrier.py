@@ -70,26 +70,24 @@ def clear(barrier: Path) -> None:
 
 
 def stop(process, barrier: Path, grace: float = 30, ack: float = 10):
-    """Release any hold, and end the process: a running one is given grace,
-    then terminated, then killed; an ended one is reaped. A hold in place
-    counts as released only once the server has taken the release (it removes
-    held); a server that does not within ack is a failure, never a clean stop.
-    The markers are cleared either way. Returns the process's output, if it
-    was still running."""
+    """Release any hold, and end the process: it is given grace, then
+    terminated, then killed, and its output is collected, which closes its
+    pipes (an ended process answers at once). A hold in place counts as
+    released only once the server has taken the release (it removes held); a
+    server that does not within ack is a failure, never a clean stop. The
+    markers are cleared either way. Returns the process's output."""
     holding_answer = (barrier / "held").exists()
     (barrier / "release").write_text("")
-    output = (None, None)
     try:
-        if process.poll() is None:
+        try:
+            output = process.communicate(timeout=grace)
+        except subprocess.TimeoutExpired:
+            process.terminate()
             try:
-                output = process.communicate(timeout=grace)
+                output = process.communicate(timeout=10)
             except subprocess.TimeoutExpired:
-                process.terminate()
-                try:
-                    output = process.communicate(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    output = process.communicate(timeout=10)
+                process.kill()
+                output = process.communicate(timeout=10)
     finally:
         deadline = time.monotonic() + ack
         while (
@@ -149,12 +147,9 @@ def holding(
     except BaseException:
         try:
             out, err = stop(process, barrier, grace, ack)
-            if out is not None:
-                print(
-                    f"stopped the held command:\n{out}\n{err}",
-                    file=sys.stderr,
-                    flush=True,
-                )
+            print(
+                f"stopped the held command:\n{out}\n{err}", file=sys.stderr, flush=True
+            )
         except Exception as cleanup:  # the body's failure is the one reported
             print(
                 f"stopping the held command failed: {cleanup!r}",

@@ -390,6 +390,8 @@ class HoldingExitedTests(unittest.TestCase):
             self.assertFalse(server.is_alive())
             self.assertEqual(sent[0]["status"], 201)
             self.assertEqual(sorted(path.name for path in barrier.iterdir()), [])
+            # Its output was collected: no pipe is left open.
+            self.assertTrue(process.stdout.closed and process.stderr.closed)
 
     def test_a_release_the_server_never_takes_is_a_failure(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -407,9 +409,10 @@ class HoldingExitedTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "never took the release"):
                 with holding(
                     "POST /v1/identity-grants", quick, barrier, wait=5, grace=1, ack=0.3
-                ):
-                    pass
+                ) as process:
+                    process.wait(timeout=10)
             self.assertEqual(sorted(path.name for path in barrier.iterdir()), [])
+            self.assertTrue(process.stdout.closed and process.stderr.closed)
 
 
 if __name__ == "__main__":
