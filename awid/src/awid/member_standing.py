@@ -34,6 +34,7 @@ from awid.did import public_key_from_did
 from awid.registry import RegistryError
 from awid.signature_wire import verify_bytes
 from awid.signing import canonical_json_bytes
+from awid.standing_clock import TimeInterval
 
 
 logger = logging.getLogger(__name__)
@@ -244,7 +245,7 @@ class FeedView:
             self._applied = cut
             self._complete = False
 
-    def apply(self, signed: object, *, now: datetime | None) -> None:
+    def apply(self, signed: object, *, now: TimeInterval | None) -> None:
         """Apply one verified range if it extends the applied prefix."""
         if not isinstance(signed, dict):
             raise _refuse(
@@ -299,8 +300,9 @@ class FeedView:
             # A matching statement was observed before that commit and expires
             # within 30 minutes of it. Without a qualified now the commit is
             # unbounded, and so is the deny.
+            # From the latest time the commit may have happened.
             retain_until = (
-                max(now, observed_at or now) + STATEMENT_LIFETIME
+                max(now.latest, observed_at or now.latest) + STATEMENT_LIFETIME
                 if now is not None
                 else _RETAIN_WITHOUT_BOUND
             )
@@ -314,7 +316,8 @@ class FeedView:
                 self._complete = True
                 self._observe(cut, observed_at)
             if now is not None:
-                while self._expiry and self._expiry[0][0] <= now:
+                # Only once the earliest possible time proves it expired.
+                while self._expiry and self._expiry[0][0] <= now.earliest:
                     until, handle = heapq.heappop(self._expiry)
                     if self._denies.get(handle) == until:
                         del self._denies[handle]
@@ -329,7 +332,7 @@ class FeedView:
         self._observed_cut, self._observed_at = cut, observed_at
 
     def admit(
-        self, statement: Statement, *, now: datetime | None, generation: int
+        self, statement: Statement, *, now: TimeInterval | None, generation: int
     ) -> None:
         """Admit a statement verified under key `generation`, or refuse."""
         if now is None:
@@ -351,7 +354,7 @@ class FeedView:
             raise _refuse(
                 StandingRefusalReason.OTHER_ISSUER, "standing names another registry"
             )
-        if now >= statement.expires_at:
+        if now.latest >= statement.expires_at:
             raise _refuse(StandingRefusalReason.EXPIRED, "standing has expired")
         if applied is None or not complete:
             raise _refuse(
@@ -369,10 +372,11 @@ class FeedView:
         if (
             observed_cut != applied
             or observed_at is None
-            or not observed_at <= now < observed_at + FRESHNESS
+            or not observed_at <= now.earliest
+            or not now.latest < observed_at + FRESHNESS
         ):
             raise _refuse(StandingRefusalReason.STALE, "feed observation is not fresh")
-        if denied_until is not None and now < denied_until:
+        if denied_until is not None and now.earliest < denied_until:
             raise _refuse(
                 StandingRefusalReason.DENIED, "credential standing was invalidated"
             )
@@ -416,7 +420,7 @@ class FeedFollower:
         *,
         issuer: str,
         reader,
-        clock: Callable[[], datetime | None],
+        clock: Callable[[], TimeInterval | None],
         pinned_key: bytes | None = None,
         key_retry: timedelta = timedelta(minutes=1),
         monotonic: Callable[[], float] = time.monotonic,
