@@ -42,6 +42,7 @@ fi
 "${COMPOSE[@]}" create --no-build folio tasks
 docker create --name "$SEED" --user 0 --entrypoint /app/.venv/bin/python \
   -v "$FOLIO_WAKES_PROJECT-fixture:/fixture" -v "$FOLIO_WAKES_PROJECT-zones:/zones" \
+  -v "$FOLIO_WAKES_PROJECT-barrier:/barrier" \
   -e PYTHONPATH=/fixture/test-support \
   "$FOLIO_WAKES_PROJECT-aweb" /fixture/e2e/folio_wakes_prepare.py >/dev/null
 docker cp "$ROOT/scripts/e2e/." "$SEED:/fixture/e2e"

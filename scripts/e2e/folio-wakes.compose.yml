@@ -94,6 +94,7 @@ services:
       AWID_PUBLIC_REGISTRY_URL: http://awid:8010
     volumes:
       - fixture:/fixture:ro
+      - barrier:/barrier
     networks:
       default:
         aliases: [folio-wakes.test]
@@ -204,6 +205,7 @@ services:
     volumes:
       - fixture:/fixture:ro
       - zones:/zones
+      - barrier:/barrier
       - folio-source:/folio-template
       - tasks-source:/tasks-template
       - /var/run/docker.sock:/var/run/docker.sock
@@ -234,5 +236,7 @@ volumes:
     name: ${FOLIO_WAKES_PROJECT:-abrm-folio}-fixture
   zones:
     name: ${FOLIO_WAKES_PROJECT:-abrm-folio}-zones
+  barrier:
+    name: ${FOLIO_WAKES_PROJECT:-abrm-folio}-barrier
   folio-source:
   tasks-source:

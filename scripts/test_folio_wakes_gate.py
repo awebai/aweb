@@ -76,6 +76,7 @@ class FolioGateTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             seed = next(args for args in calls if args[0] == "create")
             self.assertIn("lane-folio-zones:/zones", seed)
+            self.assertIn("lane-folio-barrier:/barrier", seed)
             compose = [args[7:] for args in calls if args[0] == "compose"]
             created = next(args for args in compose if args[:1] == ["create"])
             self.assertEqual(created, ["create", "--no-build", "folio", "tasks"])

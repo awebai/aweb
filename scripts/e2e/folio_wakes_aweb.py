@@ -573,6 +573,160 @@ def main():
         flush=True,
     )
 
+    rebind_cases(work, resident, as_resident, minted["grant_id"])
+
+
+BARRIER = Path("/barrier")
+
+
+def held(request, argv):
+    """Run aweb with request's answer held by the server (folio_wakes_server.py)
+    once the server has handled it, and return the process with the hold in
+    place."""
+    (BARRIER / "armed").write_text(request)
+    process = subprocess.Popen(
+        ["aweb", *argv],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        user=MEMBER_UID,
+        group=MEMBER_UID,
+        extra_groups=[],
+        env=dict(os.environ, HOME=str(WORK)),
+    )
+    deadline = time.monotonic() + 120
+    while not (BARRIER / "held").exists():
+        if process.poll() is not None or time.monotonic() > deadline:
+            out, err = process.communicate()
+            raise AssertionError(
+                f"{request} was never held: exit {process.returncode}\n{out}\n{err}"
+            )
+        time.sleep(0.05)
+    return process
+
+
+def release(process):
+    (BARRIER / "release").write_text("")
+    return process.communicate(timeout=120)
+
+
+def rebind(home, other):
+    """Make home another member's, as a local writer would while a command
+    waits on the server: its identity record and signing key become other's.
+    Returns the replacement's bytes, which must survive."""
+    replaced = {}
+    for name in ("identity.yaml", "signing.key"):
+        data = (Path(other) / name).read_bytes()
+        target = Path(home) / name
+        target.write_bytes(data)
+        os.chown(target, MEMBER_UID, MEMBER_UID)
+        target.chmod(0o600)
+        replaced[name] = data
+    return replaced
+
+
+def kept(home, replaced):
+    for name, data in replaced.items():
+        assert (Path(home) / name).read_bytes() == data, (
+            f"the replacement's {name} changed"
+        )
+
+
+def rebind_cases(work, resident, as_resident, earlier_grant):
+    """The install and the mint each carry the resident they started with
+    through the server's answer: a home rebound while that answer is held gets
+    nothing, and the command reports what the server holds."""
+    stranger = seat(work, "stranger")
+    installer = seat(work, "installer")
+    connect(installer["home"], installer["team_id"])
+    grant_install_admin(installer["team_id"], installer["did"])
+
+    process = held(
+        "POST /v1/apps/install",
+        [
+            "--json",
+            "--identity-home",
+            installer["home"],
+            "--team",
+            installer["team_id"],
+            "plugin",
+            "install",
+            FOLIO,
+        ],
+    )
+    committed = installation(installer["team_id"], "folio")
+    assert committed is not None and committed["state"] == "active", committed
+    replaced = rebind(installer["home"], stranger["home"])
+    out, err = release(process)
+    assert process.returncode == 2, (process.returncode, out, err)
+    refused = json.loads(out)["error"]
+    assert refused["code"] == "identity_changed", refused
+    assert (
+        f"this command registered installation {committed['installation_id']} of folio for team {installer['team_id']} "
+        f"(generation {committed['generation']})" in refused["message"]
+    ), refused
+    for name in ("app-approvals.json", "plugins"):
+        assert not (Path(installer["home"]) / name).exists(), (
+            f"{name} was written into the rebound home"
+        )
+    kept(installer["home"], replaced)
+    assert installation(installer["team_id"], "folio") == committed
+    print(
+        "PASS an install whose home is rebound while the server answers names the committed installation and writes nothing",
+        flush=True,
+    )
+
+    failed_seat = work / "resident-rebound-seat"
+    process = held(
+        "POST /v1/identity-grants",
+        [
+            *as_resident,
+            "id",
+            "grant",
+            "mint",
+            "--scope",
+            "mail.read",
+            "--ttl",
+            "10m",
+            "--out",
+            str(failed_seat),
+        ],
+    )
+    replaced = rebind(resident["home"], stranger["home"])
+    out, err = release(process)
+    assert process.returncode == 2, (process.returncode, out, err)
+    refused = json.loads(out)["error"]
+    assert (
+        refused["code"] == "identity_changed"
+        and "(grant revoked)" in refused["message"]
+    ), refused
+    grant = (
+        refused["message"]
+        .split("record app tool policy for grant ", 1)[1]
+        .split(":", 1)[0]
+    )
+    assert (
+        psql(
+            f"SELECT revoked_at IS NOT NULL FROM aweb.identity_session_grants WHERE grant_id = '{grant}'"
+        )
+        == "t"
+    ), grant
+    assert (
+        psql(
+            f"SELECT revoked_at IS NULL FROM aweb.identity_session_grants WHERE grant_id = '{earlier_grant}'"
+        )
+        == "t"
+    )
+    assert not failed_seat.exists(), "a refused mint left a grant seat"
+    assert not (Path(resident["home"]) / "grants" / grant).exists(), (
+        "a refused mint left its snapshot"
+    )
+    kept(resident["home"], replaced)
+    print(
+        f"PASS a mint whose home is rebound while the server answers revokes only grant {grant} and writes nothing",
+        flush=True,
+    )
+
 
 if __name__ == "__main__":
     main()

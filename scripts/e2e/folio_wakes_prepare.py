@@ -14,6 +14,12 @@ for name, byte in (("emit-other", "02"), ("grant-read", "03"), ("tasks-emit", "0
     path.write_text(byte * 32 + "\n")
     path.chmod(0o644)
 
+# The native runner's barrier: the server (uid 1001) and the runner (root)
+# both create and remove its markers.
+barrier = Path("/barrier")
+barrier.mkdir(exist_ok=True)
+barrier.chmod(0o777)
+
 # The native client's zone: CoreDNS serves test. from it and forwards the rest
 # to Docker's resolver; the seat fixture adds each namespace's _awid record.
 zones = Path("/zones")
