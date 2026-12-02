@@ -21,6 +21,11 @@ LIVE_AUTHORITY_MAX_AGE_SECONDS = 30.0
 LIVE_AUTHORITY_EXPIRED = "live_authority_expired"
 
 
+def observation_started() -> float:
+    """The monotonic time a live observation makes its first registry request."""
+    return monotonic()
+
+
 @dataclass(frozen=True)
 class LiveAuthority:
     """One live observation of a member's certificate and identity facts.

@@ -8,7 +8,6 @@ a TeamIdentity from the request's certificate headers.
 from __future__ import annotations
 
 import asyncio
-from time import monotonic
 from types import MappingProxyType
 import logging
 from uuid import UUID
@@ -40,7 +39,7 @@ from aweb.auth_context import (
 )
 from aweb.auth_metrics import count_legacy_request_auth
 from aweb.certificate_evidence import EvidenceMode
-from aweb.live_authority import LiveAuthority
+from aweb.live_authority import LiveAuthority, observation_started
 from aweb.connection_scope import request_memo
 from aweb.deps import get_db
 from awid.identity_observation import IdentityKindObservation
@@ -795,7 +794,7 @@ async def verify_request_certificate(
         )
     else:
         # The age of a live observation runs from its first registry request.
-        acquired_at = monotonic()
+        acquired_at = observation_started()
         cert_info, team_did_key = await _verify_admitting_certificate(
             request,
             db=db,
@@ -1229,6 +1228,26 @@ async def get_live_team_identity(request: Request, db=Depends(get_db)) -> TeamId
     return await resolve_team_identity_with_grant_scope(
         request, db, grant_scope=None, live=True
     )
+
+
+async def renew_live_authority(
+    request: Request, db, identity: TeamIdentity
+) -> TeamIdentity:
+    """Read an act's live evidence again after its network work.
+
+    The same verifier reads it, so the fetch that preceded it spends none of
+    the evidence's age. The renewed observation must be of the same subject:
+    team, member key, certificate, team key and identity.
+    """
+    held = identity.live_authority
+    if held is None:
+        raise ValueError("Only a live act renews its evidence")
+    renewed = (await verify_request_certificate(request, db, live=True))[
+        "live_authority"
+    ]
+    if replace(renewed, acquired_at=held.acquired_at) != held:
+        raise HTTPException(status_code=409, detail="live_authority_changed")
+    return replace(identity, live_authority=renewed)
 
 
 def team_identity_with_grant_scope(
