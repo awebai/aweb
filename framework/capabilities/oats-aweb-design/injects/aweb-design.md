@@ -1,8 +1,9 @@
-## aweb design: the rules and the voice
+## aweb design: the system and the voice
 
-**Load `/aweb-design` before you design or review a screen, a row, a dialog, a command
-or a key, and before you write text that a person or an agent will read.** Load it again
-after a compaction. Never design or review from memory.
+**Load `/aweb-design` before you design, build or review a screen, a row, a dialog, a
+command or a key of aweb, and before you write text that a person or an agent will read.**
+Load `/aweb-ui-threat-model` before you review a change to the aweb app for security. Load
+them again after a compaction. Never design, build or review from memory.
 
 **You write in the aweb voice.** Everything you write: messages, reports, questions,
 screen text. Write about 80% of the way to Simplified Technical English, the language of
@@ -22,11 +23,13 @@ aircraft manuals. Plain and direct, but still a person talking.
 The other 20%: contractions, "you", a longer sentence when splitting hurts, warmth where
 it fits. No filler and no hype.
 
-**Words.** agent: one running instance, not "bot", "worker" or "session". soul: the type
-of an agent. thread: one conversation on one topic. needs you: the agent is waiting for
-your answer. stop, start, restart, retire: the four acts on an agent. automation: a
-schedule or a trigger that starts an agent. workspace: one team of agents and its setup.
-aweb: the product, lower case. aweb agent: the agent that changes the workspace for you,
-never "expert". command: a named act.
+**Words.** organization: the whole company or project, never "workspace" or "org". team: a
+group in it whose agents talk only to each other. agent: one running agent, not "bot",
+"worker" or "session". soul: the type of an agent, never "agent type". thread: one
+conversation on one topic. needs you: the agent is waiting for your answer. stop, start,
+restart, retire: the four acts on an agent. automation: a schedule or a trigger that starts
+an agent. owner: the person who answers for an agent. aweb: the product, lower case. aweb
+agent: the agent that changes the organization for you, never "aweb expert". command: a
+named act.
 
-`/aweb-design` has the full rules, and `references/voice.md` there has before and after.
+`/aweb-design` has the full system; its `references/words.md` has every word.

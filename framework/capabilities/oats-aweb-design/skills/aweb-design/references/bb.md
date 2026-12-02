@@ -1,8 +1,10 @@
 # bb: the look of aweb, moldable UI, and what a plugin can do
 
-bb's look is the look of both aweb products. The aweb app is drawn with bb's tokens, sizes and components. The bb extension wears whatever theme the user has. Another look (Omarchy, herdr, your own) is a theme, not a design of ours.
+bb's look is the look of both aweb products. The aweb app is drawn with bb's tokens, sizes and components, with the differences Pepe decided (`components.md`, marked **P**). The bb extension wears whatever theme the user has, with no difference at all. Another look (Omarchy, herdr, your own) is a theme, not a design of ours.
 
-Read from bb's source (github.com/get-bb/bb, commit b0ddaad7, 25 Nov 2026). Nothing was run. The complete extraction, with tokens and every file and line, is `full/bb-principles.md`.
+First read from bb's source at commit b0ddaad7 (25 Nov 2026); checked again at **2f766f52** (2 Dec 2026): all twenty rules hold, and two citations moved (rule 12: `frontend-renderer-slots.md:325-328`; rule 20: `frontend-hooks-and-ui.md:243-246, 323-329`). A fourth grey of text sits between muted and subtle: `--readback-foreground`. Nothing was run. For the aweb app's component map and tokens, read `components.md`.
+
+**In the aweb app, these rules give way to Pepe's decisions:** rule 4 (page titles are 18 px; section titles are upper case), rule 14 (state is a dot, not a glyph; needs you is solid ink), and rule 16 (lists with several columns have column names on top). In the bb extension they all hold.
 
 ## Moldable UI
 
@@ -150,3 +152,21 @@ Can't:
 - Hold an aweb agent in bb's own automations: they are time-only.
 
 bb gives no UI kit to plugins. Where bb has no component to mount, copy bb's look by hand with bb's theme tokens.
+
+---
+
+## The bb extension
+
+aweb inside bb. We own no design there.
+
+1. No colour, font, radius or shadow of our own. bb's theme tokens only.
+2. Use bb's component wherever bb has one: composer, dialog, menu, tabs, row, tooltip, palette.
+3. Needs you is a small dot in the theme's status colour. One mark, at the end of the row.
+4. Lists are bb's hairline rows, with the facts aligned in columns. No header row.
+5. bb's sizes: 13 px text, 28 px rows and controls, 14 or 16 px icons.
+6. bb's text style: sentence case, verb first, no full stop on a label.
+7. Don't replace bb's title bar, side panel, toasts or focus ring.
+8. Every aweb command is in bb's own palette, with a key the user can change.
+9. Check on three themes: bb light, bb dark, one custom.
+10. Before you show a design, ask the bb lead "can bb do this?" for each thing it needs from
+    bb. Never show a bb design the bb lead has not answered, with proof.

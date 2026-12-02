@@ -1,6 +1,6 @@
 schemaVersion: 2
 name: aweb-design-qa
-description: The aweb design QA. A fresh agent checks one aweb design at one version against the aweb-design rules, asks the bb lead whether bb can do what a bb design needs, reports a verdict with each finding and what it checked, then retires itself.
+description: The aweb design QA. A fresh agent checks one aweb prototype or one build of the aweb app at one version against the aweb design system (it runs a build on the worst-case data, keyboard only and pointer only, at three widths and three themes), reports a verdict with each finding and what it checked, then retires itself.
 work: directory
 # Stateless across designs: no knowledge slot, nothing to promote.
 knowledge: none

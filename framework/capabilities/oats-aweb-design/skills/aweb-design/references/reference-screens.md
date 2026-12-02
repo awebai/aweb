@@ -1,23 +1,50 @@
 # Reference screens
 
-There is a live prototype of the bb extension. Your task gives its link. If it doesn't, ask your person.
+The reference screens are the frozen candidate of the aweb app's design, **version 67**,
+made with Pepe from 27 Nov to 2 Dec 2026.
 
-It was made before this skill, when the product was called OATS. Read "OATS" in it as "aweb". Its colours are its own: ignore them. The look is bb's, from theme tokens. It is mostly click-first: don't copy that. The prototype as a whole is not approved. These elements are:
+- Display artifact `doN3Z2tG`, version 67: https://oats.dsp.so/doN3Z2tG-aweb-app-v61-candidate
+  (private; your task gives you access or a copy).
+- One HTML file. SHA-256 of version 67:
+  `5b02d2f75753e38e075ae2721118495358a80dcd7b63f75c185093031bca573e`. Check the hash of
+  any copy you are given before you rely on it.
 
-1. **The dock**, bottom right: "Talk to aweb agent". The main call on every page.
-2. **The sidebar**: a quiet "aweb" heading with the workspace name. Automations and Workspace on top. Then the agents.
-3. **The agent row**: the name, then a one-colour harness mark and the soul's label. One dot. No state word.
-4. **The collapsed parent**: the number of agents under it. It changes colour when one of them needs you.
-5. **The "needs you" line** in a thread, with its answer on the same line.
-6. **New agent**: the host's own composer, with a soul picker that filters as you type.
-7. **An agent's side panel**: Info with lineage, Board, Mail.
-8. **Workspace**: souls and capabilities as aligned rows. A soul's page with tabs. Long text in a sheet on the right.
-9. **Automations**: one row per automation. A run opens its agent's thread.
-10. **Onboarding**: four steps. Workspace, This computer, Team, First agent.
-11. **The workspace name** opens a workspace switcher.
-12. **Keys**: Alt Down and Alt Up for the next and previous agent. Alt J for the aweb agent.
+## How to read them
 
-Changed since the prototype:
-- Talking to an agent is thread-based: many threads with one agent.
-- Every agent has a command to switch to its terminal view.
-- Every colour, radius and font comes from bb's theme tokens.
+- The bar at the top is the prototype's own. It is not part of the design. It sets:
+  - **Case:** Normal, Worst (10 teams, 59 agents, 9 pages of the user), Calm (4 teams),
+    First run, Web dashboard, an organization with no team for you.
+  - **As:** Admin or Member.
+  - **Theme:** Light, Dark, a custom theme (Omarchy's Tokyo Night).
+  - **Pieces:** Ready, Loading, Error.
+  - The bar has no width: resize the window to 1440, 767 or 390 px.
+- Phase 2 is in the code behind one flag, off. Ignore it.
+- The texts of descriptions (each team, soul and capability) are sample text.
+
+## What wins when they disagree
+
+1. The spec of record wins over this system for what the product is and its words.
+2. This system wins over the reference screens. Where the screens differ from it, the
+   screens are wrong, or the system has a gap: say which, to your person.
+3. The reference screens win over your memory of any earlier version.
+
+Known differences between version 67 and this system are listed in `drift-v67.md`. A design
+QA read of version 67 against this system is in the pull request that made version 2 of this
+skill.
+
+## Earlier screens
+
+- Version 60 ("aweb app: the whole design", Joan's page) came before. Version 67 replaces it
+  for the aweb app.
+- The bb extension prototype (from when the product was called OATS) is the only reference
+  for the bb extension. Its approved elements: the dock; the sidebar heading with the
+  organization's name; the agent row (name, a one-colour harness mark, the soul's label,
+  one dot); the collapsed parent's count; the "needs you" line with its answer on the same
+  line; New agent in bb's own composer with a soul picker; an agent's side panel (Info,
+  Board, Mail); Automations as one row each; the four onboarding steps. Ignore its colours
+  and its click-first acts.
+
+## Still moving
+
+Joan will send screenshots of how another product shows data, for the tabs of a soul's and a
+capability's page. Until a version after 67 is agreed, those tabs follow version 67.

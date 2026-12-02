@@ -1,6 +1,6 @@
 schemaVersion: 2
 name: aweb-designer
-description: The aweb designer. It designs the screens and the text of Agent Web (the aweb app and the bb extension) by the aweb-design rules, as live prototypes a person can click. It asks the bb lead "can bb do this?" before it shows a bb design, and it asks a fresh design QA to check each design.
+description: 'Deprecated: new work spawns aweb-ux-expert. The aweb designer. It designs the screens and the text of Agent Web (the aweb app and the bb extension) by the aweb-design rules, as live prototypes a person can click. It asks the bb lead "can bb do this?" before it shows a bb design, and it asks a fresh design QA to check each design.'
 work: directory
 # No knowledge slot yet: the design rules are the aweb-design skill, not a node.
 knowledge: none
