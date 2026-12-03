@@ -200,7 +200,9 @@ async function start(init: InitLine): Promise<void> {
     },
   };
   const onInactive = (state: ReturnType<typeof normalizeTerminalReadiness>) => { inactive = state; status({ inactive: state }); };
-  const handler = createTerminalAwakeningHandler({ home: init.home, session, signal: abort.signal, isPaused: () => paused });
+  // Every notice teaches the exact executable this runner was bound to; aweb
+  // has no room reader, so a room notice teaches none.
+  const handler = createTerminalAwakeningHandler({ home: init.home, session, signal: abort.signal, isPaused: () => paused, awCommand, roomReader: "" });
   const onAwakening = async (awakening: Parameters<typeof handler>[0], receivingIdentityHome?: string) => {
     await handler(awakening, receivingIdentityHome);
     handlerStatus = handler.status();
@@ -230,6 +232,7 @@ async function start(init: InitLine): Promise<void> {
       teamID: config.teamID,
       workdir: init.home,
       awCommand,
+      roomReader: "",
       onAwakening: (awakening) => onAwakening(awakening, init.bindings.length > 1 ? binding.identity_home : undefined),
       mailAcknowledgment: config.authMode === "grant" && !grantScopes.has("mail.send") ? "manual" : "delivery",
       onTrace: (entry) => traceStatus(binding.binding_id, entry),

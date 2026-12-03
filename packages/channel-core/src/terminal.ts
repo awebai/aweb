@@ -22,6 +22,11 @@ export interface TerminalAwakeningHandlerOptions {
   maxAmbient?: number;
   isPaused?: () => boolean;
   log?: (message: string) => void;
+  // The exact executable every taught command names, shell-quoted. Absent,
+  // the notices teach aw.
+  awCommand?: string;
+  // As consumeAgentEvents' roomReader: "" teaches no room command.
+  roomReader?: "";
 }
 
 export interface TerminalAwakeningStatus {
@@ -97,15 +102,29 @@ export function terminalInputSafeText(text: string): string {
     .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u0080-\u009F]/g, "");
 }
 
-function quotedIdentityHome(home: string): string | undefined {
+function quotedAbsolutePath(path: string): string | undefined {
   // Do not strip a path into a different valid path. Refuse terminal controls
   // (including line separators) before shell quoting the exact absolute path.
-  if (!home.startsWith("/") || /[\x00-\x1F\x7F-\u009F\u2028\u2029]/.test(home)) return undefined;
-  return "'" + home.replace(/'/g, "'\\''") + "'";
+  if (!path.startsWith("/") || /[\x00-\x1F\x7F-\u009F\u2028\u2029]/.test(path)) return undefined;
+  return "'" + path.replace(/'/g, "'\\''") + "'";
 }
 
-function messageRecoveryCommand(awakening: ChannelAwakening, awCommand: string): string | undefined {
-  if (awakening.kind === "room") return `${awCommand} room read`;
+// The CLI the notices teach: aw, or the exact bound executable, quoted.
+interface TaughtCLI {
+  command: string;
+  roomRead: boolean;
+}
+
+function taughtCLI(options: TerminalAwakeningHandlerOptions): TaughtCLI {
+  const roomRead = options.roomReader !== "";
+  if (options.awCommand === undefined) return { command: "aw", roomRead };
+  const command = quotedAbsolutePath(options.awCommand);
+  if (!command) throw new Error("the bound executable must be an absolute path without control characters");
+  return { command, roomRead };
+}
+
+function messageRecoveryCommand(awakening: ChannelAwakening, awCommand: string, roomRead: boolean): string | undefined {
+  if (awakening.kind === "room") return roomRead ? `${awCommand} room read` : undefined;
   const id = validatedNoticeID(awakening.meta.message_id);
   if (awakening.kind === "mail" && id) return `${awCommand} mail show --message-id ${id}`;
   if (awakening.kind === "chat") {
@@ -121,17 +140,17 @@ function safeAwakeningNotice(awakening: ChannelAwakening, awCommand = "aw"): str
   return `aweb: new event ${id} waiting — run ${awCommand} events stream --json`;
 }
 
-function textForTerminalAwakening(awakening: ChannelAwakening, receivingIdentityHome?: string): string {
-  const quotedHome = receivingIdentityHome === undefined ? undefined : quotedIdentityHome(receivingIdentityHome);
-  const richText = terminalInputSafeText(formatAwakeningForAgent(awakening));
+function textForTerminalAwakening(awakening: ChannelAwakening, cli: TaughtCLI, receivingIdentityHome?: string): string {
+  const quotedHome = receivingIdentityHome === undefined ? undefined : quotedAbsolutePath(receivingIdentityHome);
+  const richText = terminalInputSafeText(formatAwakeningForAgent(awakening, cli.command));
   // Present message content and room notices before their accepted-input
   // receipt, after the readiness guard permits input.
   if (awakening.kind === "mail" || awakening.kind === "chat" || awakening.kind === "room") {
-    const recovery = quotedHome ? messageRecoveryCommand(awakening, `aw --identity-home ${quotedHome}`) : undefined;
+    const recovery = quotedHome ? messageRecoveryCommand(awakening, `${cli.command} --identity-home ${quotedHome}`, cli.roomRead) : undefined;
     return recovery ? `${richText}\n\nRecovery: ${recovery}` : richText;
   }
-  if (receivingIdentityHome !== undefined && quotedHome === undefined) return safeAwakeningNotice(awakening);
-  const notice = safeAwakeningNotice(awakening, quotedHome ? `aw --identity-home ${quotedHome}` : "aw");
+  if (receivingIdentityHome !== undefined && quotedHome === undefined) return safeAwakeningNotice(awakening, cli.command);
+  const notice = safeAwakeningNotice(awakening, quotedHome ? `${cli.command} --identity-home ${quotedHome}` : cli.command);
   return quotedHome ? `${notice}\n\n${richText}` : richText;
 }
 
@@ -183,6 +202,7 @@ function rejectItem(item: AmbientItem, error: Error): void {
  */
 export function createTerminalAwakeningHandler(options: TerminalAwakeningHandlerOptions): TerminalAwakeningHandler {
   const maxAmbient = options.maxAmbient ?? DEFAULT_MAX_AMBIENT;
+  const cli = taughtCLI(options);
   const ambient = new Map<string, AmbientItem>();
   const heldNotices = new Set<string>();
   let ambientDropped = 0;
@@ -264,13 +284,13 @@ export function createTerminalAwakeningHandler(options: TerminalAwakeningHandler
       throw new Error("terminal mail delivery deferred (state=working)");
     }
     if (options.isPaused?.()) throw new Error("terminal delivery is paused");
-    const quotedHome = receivingIdentityHome === undefined ? undefined : quotedIdentityHome(receivingIdentityHome);
-    const command = quotedHome ? `aw --identity-home ${quotedHome}` : "aw";
+    const quotedHome = receivingIdentityHome === undefined ? undefined : quotedAbsolutePath(receivingIdentityHome);
+    const command = quotedHome ? `${cli.command} --identity-home ${quotedHome}` : cli.command;
     const text = heldReason
       ? (awakening.meta.decrypted !== "false" ? withheldMessageNotice(awakening, command) : undefined)
         ?? `[aweb] 1 message held (${heldReason}). Run: ${command} ${awakening.kind === "mail" ? "mail inbox" : "chat pending"}`
       : [...ambientBatch, { awakening, receivingIdentityHome }]
-      .map((item) => textForTerminalAwakening(item.awakening, item.receivingIdentityHome))
+      .map((item) => textForTerminalAwakening(item.awakening, cli, item.receivingIdentityHome))
       .join("\n\n---\n\n");
     throwIfAborted(options.signal);
     await options.session.input(options.home, text);

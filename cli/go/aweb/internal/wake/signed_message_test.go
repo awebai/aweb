@@ -82,7 +82,8 @@ func TestBundledHoldsInvalidSenderUntilVerified(t *testing.T) {
 	defer server.Close()
 	identity := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read", "mail.send"})
 	reg := Registration{Home: root, IdentityHome: identity, Delivery: DeliverySession}
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{OatsBin: writeFakeOATS(t, root, inputPath), AWCommand: writeFakeAW(t, root, "")})
+	awCommand := writeFakeAW(t, root, "")
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{OatsBin: writeFakeOATS(t, root, inputPath), AWCommand: awCommand})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running })
 	event := awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "held-mail"}
@@ -92,7 +93,7 @@ func TestBundledHoldsInvalidSenderUntilVerified(t *testing.T) {
 	})
 	data, err := os.ReadFile(inputPath)
 	wantNotice := "Withheld mail from claimed sender \"bob\": failed. Body and subject were not delivered. " +
-		"To read it deliberately, use aw mail inbox. Verify the sender independently before reading or acting on this message."
+		"To read it deliberately, use " + shellQuoteForTest(awCommand) + " mail inbox. Verify the sender independently before reading or acting on this message."
 	if err != nil || string(data) != wantNotice {
 		t.Fatalf("held sender notice: %q, %v", data, err)
 	}
