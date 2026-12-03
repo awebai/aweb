@@ -607,8 +607,8 @@ type idParentRequestInput struct {
 	InvitationID string
 	Parent       string
 	Domain       string
-	// RootParent names the namespace of the person's domain as the parent:
-	// a person's first certificate, issued by the namespace root.
+	// RootParent names the namespace as the parent: a person's first
+	// certificate, or a local did:key seat's, issued by the namespace root.
 	RootParent bool
 	// Person selects a self-held person as the requester in place of the
 	// standing home.
@@ -627,7 +627,8 @@ type idParentRequestOutput struct {
 // executeIDParentRequest is aw's executeIDParentRequest
 // (cmd/aw/id_parent.go:241-320) without adoption: the standing home's agent
 // asks an identity parent (a local did:key seat, or a registered machine
-// asking its person), or a prepared person asks the namespace root of their
+// asking its person), a local did:key seat asks the namespace root of the
+// invitation's domain, or a prepared person asks the namespace root of their
 // domain.
 func executeIDParentRequest(home standinghome.Home, in idParentRequestInput) (idParentRequestOutput, []byte, error) {
 	if !invitationIDPattern.MatchString(in.InvitationID) {
@@ -638,8 +639,6 @@ func executeIDParentRequest(home standinghome.Home, in idParentRequestInput) (id
 	switch {
 	case in.RootParent && parentID != "":
 		return idParentRequestOutput{}, nil, usage("--parent and --root-parent name different parents; choose one")
-	case in.RootParent && in.Person == nil:
-		return idParentRequestOutput{}, nil, usage("--root-parent asks for a person's first certificate: select the person with --human")
 	case in.RootParent:
 	case strings.HasPrefix(parentID, "did:aw:") || strings.HasPrefix(parentID, "did:key:"):
 		parent = map[string]any{"kind": "identity", "id": parentID}
@@ -661,6 +660,13 @@ func executeIDParentRequest(home standinghome.Home, in idParentRequestInput) (id
 	// parent a human (docs/id-certificates.md §§2-3).
 	if strings.HasPrefix(parentID, "did:key:") && r.kind != "agent" {
 		return idParentRequestOutput{}, nil, usage("a local did:key parent can issue only a local did:key agent; use a registered parent for registered children")
+	}
+	// From a standing home, the namespace root parents only a local did:key
+	// agent: a root -> local agent chain (docs/id-certificates.md:691), as
+	// aw's current agent asks its root (cmd/aw/id_parent.go:241-256). A
+	// registered identity's first certificate is not asked of the root here.
+	if in.RootParent && in.Person == nil && !strings.HasPrefix(r.id, "did:key:") {
+		return idParentRequestOutput{}, nil, usage("--root-parent asks for a person's first certificate or a local did:key seat's; %s is registered: select the person with --human, or ask from a local seat", r.id)
 	}
 	if r.standing != nil && strings.HasPrefix(r.id, "did:aw:") && strings.TrimSpace(r.standing.record.RegistryURL) == "" {
 		return idParentRequestOutput{}, nil, usage("%s records no registry, so its certificate cannot be registered and read back", r.id)

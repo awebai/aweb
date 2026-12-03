@@ -193,7 +193,8 @@ func newIDParentCommand() *cobra.Command {
 			"fingerprint through a different trusted channel.\n\n" +
 			"With --human DID --human-domain D --root-parent, the person prepared on this\n" +
 			"machine by `aweb id human init` asks the namespace root of D for their first\n" +
-			"certificate." + humanSigningHelp,
+			"certificate. With --root-parent and no --human, this home's local did:key\n" +
+			"seat asks the namespace root of --domain for its certificate." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if strings.TrimSpace(out) == "" || out == "-" {
@@ -219,7 +220,7 @@ func newIDParentCommand() *cobra.Command {
 	request.Flags().StringVar(&out, "out", "", "File to write the request to")
 	request.Flags().StringVar(&human, "human", "", "Request as this person (did:aw) prepared on this machine")
 	request.Flags().StringVar(&humanDomain, "human-domain", "", "The person's domain, with --human")
-	request.Flags().BoolVar(&rootParent, "root-parent", false, "With --human: the parent is the namespace root of the person's domain")
+	request.Flags().BoolVar(&rootParent, "root-parent", false, "The parent is the namespace root: of the person's domain with --human, else of --domain for this home's local seat")
 
 	var importDomain, registry, importHuman, importHumanDomain string
 	importCmd := &cobra.Command{
