@@ -33,18 +33,36 @@ const (
 	seatBindingMaxNameBytes   = 64
 	seatBindingMaxRevision    = 128
 	seatBindingMaxDomainBytes = 253
+	// r4 §3's bounds on what the read prints: one result document, and the
+	// message of a refusal.
+	seatBindingResultMaxBytes    = 32768
+	seatBindingErrorTextMaxBytes = 2048
 )
 
 func seatBindingInputRefusal(format string, args ...any) *refusal {
-	return refuse(codeSeatBindingInput, format, args...)
+	return seatBindingRefusal(codeSeatBindingInput, 2, format, args...)
 }
 
 func seatBindingMismatch(format string, args ...any) *refusal {
-	return refuse(codeSeatBindingMismatch, format, args...)
+	return seatBindingRefusal(codeSeatBindingMismatch, 2, format, args...)
 }
 
 func seatBindingUnavailable(format string, args ...any) *refusal {
-	return &refusal{code: codeSeatBindingUnavailable, message: fmt.Sprintf(format, args...), exit: 1}
+	return seatBindingRefusal(codeSeatBindingUnavailable, 1, format, args...)
+}
+
+// seatBindingRefusal is a read refusal whose message is cut, at a UTF-8
+// boundary, to r4's ErrorText bound.
+func seatBindingRefusal(code string, exit int, format string, args ...any) *refusal {
+	message := fmt.Sprintf(format, args...)
+	if len(message) > seatBindingErrorTextMaxBytes {
+		cut := seatBindingErrorTextMaxBytes
+		for cut > 0 && !utf8.RuneStart(message[cut]) {
+			cut--
+		}
+		message = message[:cut]
+	}
+	return &refusal{code: code, message: message, exit: exit}
 }
 
 type seatBindingClient struct {
@@ -88,6 +106,9 @@ type seatBindingInput struct {
 	stage      string
 	binding    seatBinding
 	membership *seatBindingRef
+	// expected is a resolve's Candidate as the file holds it, which the
+	// resolve answers back as its Binding.
+	expected map[string]any
 }
 
 // The check stages of r4 §3, with the members each carries beside surface,
@@ -235,7 +256,7 @@ func seatBindingInputFrom(object map[string]any) (seatBindingInput, error) {
 		if err != nil {
 			return seatBindingInput{}, err
 		}
-		return seatBindingInput{mode: mode, binding: binding}, nil
+		return seatBindingInput{mode: mode, binding: binding, expected: object["expected"].(map[string]any)}, nil
 	case "check":
 		stage, _ := object["stage"].(string)
 		extra, known := seatBindingCheckStages[stage]

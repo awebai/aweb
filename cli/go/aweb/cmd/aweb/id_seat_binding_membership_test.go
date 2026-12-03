@@ -50,7 +50,7 @@ func newSeatBindingMembershipWorld(t *testing.T, ctx context.Context) seatBindin
 			Person:   person.Person.StableID,
 			Team: seatBindingTeam{
 				ID: op.teamID, Namespace: op.domain, Name: "crew", RegistryURL: op.pin(t),
-				ServiceOrigin: op.origin, APIBase: op.base,
+				ReaderHome: op.member(t, ctx), ServiceOrigin: op.origin, APIBase: op.base,
 			},
 		},
 		handback: person.memberHandback(t, ctx, op.pin(t), op.domain, added.CertificateID),
