@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -195,6 +196,20 @@ func privateRedis(t *testing.T, ctx context.Context) string {
 	}
 }
 
+// fixtureCommand runs aweb_fixture.py in the server project's environment.
+func fixtureCommand(t *testing.T) *exec.Cmd {
+	t.Helper()
+	script, err := filepath.Abs("../../../../../scripts/test-egress/aweb_fixture.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := filepath.Abs("../../../../../server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return exec.Command("uv", "run", "--offline", "--frozen", "--project", project, "python", script)
+}
+
 // startRealStack runs the fixture for domain, whose _awid record names
 // controller and, when dnsRegistry is set, that explicit registry. env adds
 // fixture settings, such as AW_COMMAND_SERVER_HOST and AW_COMMAND_SERVER_MOUNT.
@@ -205,17 +220,9 @@ func startRealStack(t *testing.T, ctx context.Context, domain, controller, dnsRe
 	if os.Getenv("PGHOST") == "" {
 		t.Fatal("PGHOST must name the host PostgreSQL for the real AWID stack")
 	}
-	script, err := filepath.Abs("../../../../../scripts/test-egress/aweb_fixture.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	project, err := filepath.Abs("../../../../../server")
-	if err != nil {
-		t.Fatal(err)
-	}
 	// The stack stops when its input closes, in cleanup; it must outlive the
 	// test's own context, which is cancelled first.
-	command := exec.Command("uv", "run", "--offline", "--frozen", "--project", project, "python", script)
+	command := fixtureCommand(t)
 	command.Env = append(os.Environ(),
 		"REDIS_URL="+privateRedis(t, ctx),
 		"AW_COMMAND_DOMAIN="+domain,
@@ -315,5 +322,38 @@ func TestRealStackWritesItsZoneFile(t *testing.T) {
 	}
 	if serials[1] <= serials[0] {
 		t.Fatalf("serials %v; a rewrite must raise the serial", serials)
+	}
+}
+
+// A live record file's answers change as its test publishes, and zone files
+// hold the records written at start, so the fixture refuses the two together
+// before it reads its PostgreSQL or Redis settings: with neither set, the
+// refusal names both selectors, nothing is ready and no zone file is written.
+func TestRealStackRefusesALiveRecordWithZoneFiles(t *testing.T) {
+	directory := t.TempDir()
+	command := fixtureCommand(t)
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, "PGHOST=") && !strings.HasPrefix(entry, "REDIS_URL=") {
+			command.Env = append(command.Env, entry)
+		}
+	}
+	command.Env = append(command.Env,
+		"AW_COMMAND_DNS_RECORD_FILE="+filepath.Join(t.TempDir(), "record"),
+		"AW_COMMAND_DNS_ZONE_DIR="+directory,
+	)
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err == nil {
+		t.Fatalf("the fixture started with both selectors; stdout %s", stdout.Bytes())
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("the refused fixture published %q", stdout.Bytes())
+	}
+	refusal := stderr.String()
+	if !strings.Contains(refusal, "AW_COMMAND_DNS_RECORD_FILE and AW_COMMAND_DNS_ZONE_DIR cannot be set together") {
+		t.Fatalf("the fixture's refusal %q", refusal)
+	}
+	if entries, err := os.ReadDir(directory); err != nil || len(entries) != 0 {
+		t.Fatalf("the refused fixture wrote %v (%v)", entries, err)
 	}
 }
