@@ -100,7 +100,7 @@ func TestTheNamespaceRootSignsALocalSeatThroughTheExchange(t *testing.T) {
 		t.Fatalf("team set-server: exit %d %s %s", run.exit, run.stdout, run.stderr)
 	}
 	added, err := executeTeamAddMember(ctx, resolvedHome(t, w.home), teamAddMemberRequest{
-		Team: "crew", Namespace: w.domain, DID: seat, Name: "seat", Local: true,
+		Team: "crew", Namespace: w.domain, DID: seat, Name: "seat", Local: true, Registry: w.stack.RegistryURL,
 	}, resolver)
 	if err != nil {
 		t.Fatalf("add-member: %v", err)
@@ -179,6 +179,66 @@ func TestRootParentRequestRefusals(t *testing.T) {
 		}
 		if _, err := executeIDChildReceive(ctx, issuerSelection{Home: machineHome}, request, resolver); err != nil {
 			t.Fatalf("the neighbouring request naming the machine: %v", err)
+		}
+	})
+}
+
+// The root's approval of a local seat signs only against current namespace
+// evidence, from the root that fixed the invitation. With no registry
+// answering at the pin, a root whose record no longer names its controller,
+// or a root that never fixed the invitation, nothing is signed and the
+// request stays where it was.
+func TestTheRootSignsALocalSeatOnlyUnderItsCurrentNamespace(t *testing.T) {
+	ctx := context.Background()
+	localRequest := func(t *testing.T, h *rootHarness) []byte {
+		t.Helper()
+		seatHome, _ := localSeat(t, ctx)
+		_, raw, err := executeIDParentRequest(seatHome, idParentRequestInput{InvitationID: h.invite("agent").InvitationID, Domain: "example.com", RootParent: true})
+		if err != nil {
+			t.Fatalf("the seat's --root-parent request: %v", err)
+		}
+		return raw
+	}
+
+	t.Run("no namespace evidence", func(t *testing.T) {
+		h := newRootHarness(t, "https://registry.invalid")
+		received, err := executeIDChildReceive(ctx, h.asRoot(), localRequest(t, h), h.resolver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := h.approve(received.RequestID)
+		if code := awid.IDCertificateErrorCode(err); code != "evidence_unavailable" || response != nil {
+			t.Fatalf("code=%q err=%v", code, err)
+		}
+		if h.issued() != 0 || h.state(received.RequestID).Request.State != awid.IDRequestPending {
+			t.Fatalf("issued=%d", h.issued())
+		}
+	})
+
+	t.Run("a record naming another controller", func(t *testing.T) {
+		h := newRootHarness(t, "https://registry.invalid")
+		received, err := executeIDChildReceive(ctx, h.asRoot(), localRequest(t, h), h.resolver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.resolver = staticTXTResolver{"_awid.example.com": {awidRecord(newKey(t), "https://registry.invalid")}}
+		response, err := h.approve(received.RequestID)
+		if err == nil || response != nil || !strings.Contains(err.Error(), "does not name this home's controller") {
+			t.Fatalf("approve under another controller: %v", err)
+		}
+		if h.issued() != 0 || h.state(received.RequestID).Request.State != awid.IDRequestPending {
+			t.Fatalf("issued=%d", h.issued())
+		}
+	})
+
+	t.Run("a root that did not fix the invitation", func(t *testing.T) {
+		h := newRootHarness(t, "https://registry.invalid")
+		other := newRootHarness(t, "https://registry.invalid")
+		if _, err := executeIDChildReceive(ctx, other.asRoot(), localRequest(t, h), other.resolver); err == nil {
+			t.Fatal("a root received a request for an invitation it never fixed")
+		}
+		if other.issued() != 0 {
+			t.Fatal("the other root signed")
 		}
 	})
 }
