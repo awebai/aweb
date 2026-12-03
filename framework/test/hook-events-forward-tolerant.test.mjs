@@ -16,6 +16,7 @@ import { APPROVED_HOOKS } from "../lib/capability-contract.mjs";
 import { isolateSessionEnvironment, oatsSocket, waitUntil } from "./helpers/host-fixture.mjs";
 import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
 import { packageRepo } from "./helpers/package-repo.mjs";
+import { standInCatalog } from "./helpers/framework-stand-in.mjs";
 import { capabilityShowData, capabilityFileData } from "../packages/client/capability-show-contract.mjs";
 import { inspectData } from "../packages/client/inspect-contract.mjs";
 import { readinessData } from "../packages/client/readiness-contract.mjs";
@@ -82,6 +83,10 @@ const packageWarning = { code: "hook-event-unsupported", capability: "acme.pkgfu
 const ok = (r) => { assert.equal(r.status, 0, r.stdout + r.stderr); return r; };
 const json = (args, opts) => ok(fx.cli([...args, "--json"], opts)).json().result;
 const root = () => fx.root;
+// A deployment's CLI under the shipped catalog whose framework entry reads a local stand-in of the
+// candidate payload at its exact ref: a standalone view requests oats.framework, and these cases test
+// doctor, not the official repository's tags (test/framework-catalog-entry.test.mjs checks the entry).
+const withCatalog = (dep, catalogFile) => (args, opts = {}) => dep.cli(args, { ...opts, env: { ...opts.env, OATS_PACKAGE_CATALOG: catalogFile } });
 
 test.before(() => { ok(fx.cli(["sync", "--json"])); });
 
@@ -231,8 +236,9 @@ test("doctor keeps what the cache can answer: a partial cache, and a standalone 
   const part = v2Deployment({ capabilities: { "acme.fut": { manifest: { hooks: { "future-other": "bin/mark.mjs" } }, files: { "bin/mark.mjs": mark } } },
     workspace: { packages: { "acme.pkg": `${own.ref}@v1.0.0` } } });
   t.after(() => { part.cleanup(); own.cleanup(); });
-  ok(part.cli(["sync", "--json"]));
-  const doctor = () => JSON.parse(ok(part.cli(["doctor", "--json"])).stdout);
+  const cli = withCatalog(part, standInCatalog(t));
+  ok(cli(["sync", "--json"]));
+  const doctor = () => JSON.parse(ok(cli(["doctor", "--json"])).stdout);
   const summary = (d) => ({ warnings: d.warnings.map((w) => w.path), unchecked: d.information.filter((l) => l.startsWith("hook-events-unchecked:")) });
   const expected = { warnings: [`${part.key}:capabilities/acme.fut/oats.json#/hooks/future-other`], unchecked: [] };
   assert.deepEqual(summary(doctor()), expected);
@@ -246,7 +252,7 @@ test("doctor keeps what the cache can answer: a partial cache, and a standalone 
   assert.ok(removed > 0, "the package soul's cache item was there to remove");
   assert.deepEqual(summary(doctor()), expected, "an unrelated miss does not hide the member's warnings");
   writeFileSync(join(part.dep, "oats-local.yaml"), `schemaVersion: 2\nworkspace: ${part.ref}\nstandalone: ${part.ref}\n`);
-  ok(part.cli(["sync", "--json"]));
+  ok(cli(["sync", "--json"]));
   assert.deepEqual(summary(doctor()), expected, "standalone: its own repository's capabilities");
 });
 
@@ -286,6 +292,7 @@ test("spawn warnings stay inside the Desktop receipt's bounds, and a same-key re
 // discovery does; with no host this machine has read, the member's own capabilities, and the other members
 // unchecked.
 test("doctor follows a member named as the workspace to its host, from the cache", (t) => {
+  const catalogFile = standInCatalog(t);
   const pair = ({ hostReadable }) => {
     const member = v2Deployment({ capabilities: { "acme.fut": { manifest: { hooks: { "future-other": "bin/mark.mjs" } }, files: { "bin/mark.mjs": mark } } } });
     const host = v2Deployment({ workspace: { members: [member.ref] } });
@@ -293,8 +300,9 @@ test("doctor follows a member named as the workspace to its host, from the cache
     member.commit({ "oats-workspace.yaml": null, "oats-membership.yaml": { yaml: { schemaVersion: 2, workspace: host.ref } } });
     if (!hostReadable) rmSync(host.repo, { recursive: true, force: true });
     const at = `${member.key}:capabilities/acme.fut/oats.json#/hooks/future-other`;
-    assert.deepEqual(ok(member.cli(["sync", "--json"])).json().result.warnings.map((w) => w.path), [at], "discovery lists the member's capability");
-    const d = JSON.parse(ok(member.cli(["doctor", "--json"])).stdout);
+    const cli = withCatalog(member, catalogFile);
+    assert.deepEqual(ok(cli(["sync", "--json"])).json().result.warnings.map((w) => w.path), [at], "discovery lists the member's capability");
+    const d = JSON.parse(ok(cli(["doctor", "--json"])).stdout);
     return { at, warnings: d.warnings.map((w) => w.path), unchecked: d.information.filter((l) => l.startsWith("hook-events-unchecked:")) };
   };
   const followed = pair({ hostReadable: true });
