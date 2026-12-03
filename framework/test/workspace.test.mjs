@@ -640,6 +640,41 @@ test("integration: real lib/remote.mjs over the Northwind fixture — nw-tools p
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
 
+test("integration: a catalog package whose payload is nested (framework/oats-package) under a prefixed tag resolves to that commit, path and integrity over the real remote", { timeout: 180_000 }, async () => {
+  const { buildNorthwind, AUTHOR, BASE_DATE } = await import("./fixtures/northwind/build.mjs");
+  const { resolvePackages } = await import("../lib/packages.mjs");
+  const { execFileSync } = await import("node:child_process");
+  const base = mkdtempSync(join(tmpdir(), "oats-ws-nested-"));
+  try {
+    const fx = await buildNorthwind(base);
+    const remoteOptions = { cacheDir: join(base, "cache") };
+    // The same v1.1.3 payload bytes, placed at framework/oats-package of another repository and tagged
+    // framework/v1.1.3: a project that carries its framework package in a subdirectory.
+    const nested = join(base, "nested.git");
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: AUTHOR.name, GIT_AUTHOR_EMAIL: AUTHOR.email, GIT_COMMITTER_NAME: AUTHOR.name, GIT_COMMITTER_EMAIL: AUTHOR.email, GIT_AUTHOR_DATE: BASE_DATE, GIT_COMMITTER_DATE: BASE_DATE };
+    const git = (args, input) => execFileSync("git", ["-C", nested, ...args], { env, input, encoding: "utf8" }).trim();
+    execFileSync("git", ["clone", "-q", "--bare", fx.refs["pkg-framework"], nested], { env });
+    const payload = git(["rev-parse", "v1.1.3^{tree}:oats-package"]);
+    const framework = git(["mktree"], `040000 tree ${payload}\toats-package\n`);
+    const root = git(["mktree"], `040000 tree ${framework}\tframework\n`);
+    const commit = git(["commit-tree", root, "-m", "a project with its framework package under framework/"]);
+    git(["tag", "framework/v1.1.3", commit]);
+
+    const workspace = { schemaVersion: 2, name: "nested", packages: { "oats.framework": "v1.1.3" } };
+    const top = (await resolvePackages(workspace, { catalog: fx.catalog, remoteOptions })).lock.packages["oats.framework"];
+    const catalog = { ...fx.catalog, "oats.framework": { url: nested, ref: "framework/v1.1.3", path: "framework/oats-package" } };
+    const fw = (await resolvePackages(workspace, { catalog, remoteOptions })).lock.packages["oats.framework"];
+    assert.equal(fw.version, "1.1.3");
+    assert.equal(fw.commit, commit, "the prefixed tag framework/v1.1.3 is recomposed from the version");
+    assert.equal(fw.path, "framework/oats-package");
+    assert.deepEqual(fw.capabilities, top.capabilities);
+    assert.match(fw.integrity, /^sha256-[0-9a-f]{64}$/);
+    assert.equal(fw.integrity, top.integrity, "the same payload bytes have the same integrity wherever they sit");
+    // The path is what is read: the repository root holds no package.
+    await assert.rejects(resolvePackages(workspace, { catalog: { ...catalog, "oats.framework": { ...catalog["oats.framework"], path: "oats-package" } }, remoteOptions }), (e) => e.code === "E_PACKAGE_MANIFEST");
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
 /* ───────────────────────────── Phase B regressions (deletion lane MED-4/MED-5) ── */
 
 test("MED-4: `from:` must be a canonical repo key (parseRepoRef(...).key) — git:/https:/uppercase spellings are schema problems at validation, not E_NOT_A_MEMBER at spawn", () => {
