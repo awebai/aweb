@@ -5164,8 +5164,12 @@ function* spawnBody(root, agent, o = {}) {
   // in every marker written while it runs; each frame is in the marker, durably, before its ack.
   let receiptGroup = {};
   const receipts = {
-    onStart: (group) => { receiptGroup = group; writeSpawnInProgressMarker("spawn", receiptGroup); },
-    commit: (meta) => { writeSpawnInProgressMarker("spawn", receiptGroup, { meta, durable: true }); dieAt("receipt:committed"); },
+    onStart: (group) => { receiptGroup = group; writeSpawnInProgressMarker("spawn", receiptGroup); dieAt("receipt:group-recorded"); },
+    commit: (meta) => {
+      try { writeSpawnInProgressMarker("spawn", receiptGroup, { meta, durable: true }); }
+      catch (e) { dieAt("receipt:not-committed"); throw e; }
+      dieAt("receipt:committed");
+    },
   };
   hookRes = yield* lifecycleHookSteps("spawn", {
     receipts,
