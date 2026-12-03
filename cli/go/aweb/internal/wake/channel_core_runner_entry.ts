@@ -145,7 +145,10 @@ async function observeStartupPresence(observer: StartupPresenceObserver): Promis
 async function start(init: InitLine): Promise<void> {
   paused = Boolean(init.paused);
   const oatsBin = init.oatsBin || process.env.AW_WAKE_OATS_BIN || "oats";
-  const awCommand = init.awCommand || "aw";
+  // The runner runs only the exact aw executable the broker names, never
+  // one found on PATH.
+  if (!init.awCommand) throw new Error("the init line names no aw executable, and the runner runs no other");
+  const awCommand = init.awCommand;
   let confirmedLive = false;
   let receiverObserved = false;
   let pendingInspection: Promise<TerminalInspection> | undefined;

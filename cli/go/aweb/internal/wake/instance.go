@@ -3,6 +3,7 @@ package wake
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
 	"os"
 	"reflect"
 	"sync"
@@ -16,6 +17,10 @@ import (
 // poll, and its submissions. One goroutine per instance is what makes "one
 // submission is in flight at a time" (§4) true by construction rather than by
 // a lock somebody has to remember to take.
+// selfExecutable names this process's own executable, which a delivery
+// worker runs for aw commands; a variable so a test can make it unavailable.
+var selfExecutable = os.Executable
+
 type instanceRunner struct {
 	broker  *Broker
 	ownerID string // Managed-owner identity; never restored or reused across runner creation.
@@ -293,7 +298,13 @@ func (r *instanceRunner) run(ctx context.Context) {
 		if inactive {
 			return
 		}
-		awCommand, _ := os.Executable()
+		// The worker runs this exact executable for aw commands, never one
+		// found on PATH, so without it no worker starts.
+		awCommand, err := selfExecutable()
+		if err != nil {
+			r.recordRegistrationError(fmt.Errorf("wake cannot name its own executable for the delivery worker, so it starts none: %w", err))
+			return
+		}
 		oatsBin := (&session.ExecClient{}).ResolveBin()
 		if resolver, ok := r.broker.cfg.Session.(interface{ ResolveBin() string }); ok {
 			oatsBin = resolver.ResolveBin()
