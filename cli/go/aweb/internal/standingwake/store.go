@@ -291,9 +291,13 @@ var (
 // save until a later save reclaims it as stale.
 var deliveryLockName = regexp.MustCompile(`^[0-9a-f]{64}\.json\.lock$`)
 
-// afterStateDirRead runs once Fence has listed a state directory; a test sets
-// it to change the directory there.
-var afterStateDirRead func(dir string)
+// afterStateDirRead runs once Fence has listed a state directory, and
+// afterDeliveryLockCheck once a delivery lock has been checked as a
+// directory; a test sets them to change the store there.
+var (
+	afterStateDirRead      func(dir string)
+	afterDeliveryLockCheck func(lock string)
+)
 
 // Fence checks the state entries under a standing store before the shared
 // wake operations use it: each state directory, when present, is a real
@@ -325,15 +329,8 @@ func Fence(path, socketPath string) error {
 		}
 		for _, entry := range entries {
 			if name == "delivered" && entry.Type().IsDir() && deliveryLockName.MatchString(entry.Name()) {
-				held, err := os.ReadDir(filepath.Join(dir, entry.Name()))
-				if errors.Is(err, fs.ErrNotExist) {
-					continue
-				}
-				if err != nil {
+				if err := fenceDeliveryLock(path, filepath.Join(name, entry.Name())); err != nil {
 					return err
-				}
-				if len(held) != 0 {
-					return &Refusal{Code: CodeNotStanding, Path: path, Detail: filepath.Join(name, entry.Name()) + " is a delivery lock that is not empty"}
 				}
 				continue
 			}
@@ -372,6 +369,62 @@ func Fence(path, socketPath string) error {
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// errLockReplaced is a delivery lock that is no longer the directory the
+// fence checked: a link or another kind of file took its place.
+var errLockReplaced = errors.New("delivery lock replaced")
+
+// fenceDeliveryLock checks the delivery lock at the store-relative rel as it
+// is now, not as it was listed, as readRecord checks a home record
+// (standinghome/resolve.go): a real directory, not a link, opened without
+// following a link where the platform can, the directory opened the one
+// checked, and empty as read through that handle. A lock released meanwhile
+// is gone, not refused.
+func fenceDeliveryLock(store, rel string) error {
+	lock := filepath.Join(store, rel)
+	refuse := func(detail string) error {
+		return &Refusal{Code: CodeNotStanding, Path: store, Detail: rel + " " + detail}
+	}
+	checked, err := os.Lstat(lock)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !checked.IsDir() {
+		return refuse("is a link or not a directory")
+	}
+	if afterDeliveryLockCheck != nil {
+		afterDeliveryLockCheck(lock)
+	}
+	f, err := openLockDir(lock)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if errors.Is(err, errLockReplaced) {
+		return refuse("was replaced while it was inspected")
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(checked, opened) {
+		return refuse("was replaced while it was inspected")
+	}
+	held, err := f.ReadDir(1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	if len(held) != 0 {
+		return refuse("is a delivery lock that is not empty")
 	}
 	return nil
 }

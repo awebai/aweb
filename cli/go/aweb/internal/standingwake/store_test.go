@@ -517,3 +517,77 @@ func TestFenceToleratesTheWriterRemovingItsEntriesDuringInspection(t *testing.T)
 		t.Fatalf("entries the writer removed during inspection were refused: %v", err)
 	}
 }
+
+// A delivery lock replaced by a link after the fence listed it is read as the
+// link it now is: refused, not followed to an empty directory elsewhere.
+func TestFenceRefusesADeliveryLockReplacedByALinkDuringInspection(t *testing.T) {
+	store := filepath.Join(canonicalTempDir(t), "store")
+	if err := Initialize(store); err != nil {
+		t.Fatal(err)
+	}
+	delivered := filepath.Join(store, "delivered")
+	lock := filepath.Join(delivered, deliveryLock)
+	if err := os.MkdirAll(lock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := canonicalTempDir(t)
+	afterStateDirRead = func(dir string) {
+		if dir != delivered {
+			return
+		}
+		if err := os.Remove(lock); err != nil {
+			t.Error(err)
+		}
+		if err := os.Symlink(elsewhere, lock); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { afterStateDirRead = nil })
+	wantRefusal(t, Fence(store, filepath.Join(store, "control.sock")), CodeNotStanding)
+}
+
+// A delivery lock replaced after it was checked as a directory, by a link or
+// by another directory, is refused: the directory read is the one checked.
+func TestFenceRefusesADeliveryLockReplacedAfterItWasChecked(t *testing.T) {
+	for name, replace := range map[string]func(t *testing.T, lock string){
+		"by a link": func(t *testing.T, lock string) {
+			if err := os.Symlink(canonicalTempDir(t), lock); err != nil {
+				t.Error(err)
+			}
+		},
+		"by another directory": func(t *testing.T, lock string) {
+			if err := os.Mkdir(lock, 0o755); err != nil {
+				t.Error(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := filepath.Join(canonicalTempDir(t), "store")
+			if err := Initialize(store); err != nil {
+				t.Fatal(err)
+			}
+			lock := filepath.Join(store, "delivered", deliveryLock)
+			if err := os.MkdirAll(lock, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// Keep the checked directory alive elsewhere, so another
+			// directory made at the path cannot reuse its identity.
+			kept := filepath.Join(canonicalTempDir(t), "kept")
+			afterDeliveryLockCheck = func(checked string) {
+				if checked != lock {
+					return
+				}
+				if err := os.Rename(lock, kept); err != nil {
+					t.Error(err)
+				}
+				replace(t, lock)
+			}
+			t.Cleanup(func() { afterDeliveryLockCheck = nil })
+			err := Fence(store, filepath.Join(store, "control.sock"))
+			wantRefusal(t, err, CodeNotStanding)
+			if !strings.Contains(err.Error(), "replaced while it was inspected") {
+				t.Fatalf("refused for another reason: %v", err)
+			}
+		})
+	}
+}
