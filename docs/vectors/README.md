@@ -1060,7 +1060,7 @@ reference duplication are mutation-tested failures.
 | `standing-integration-codes-v1.json` | none yet (requirements; its shape test lands with the clean client) |
 | `standing-wake-delta-v1.json` | none yet (a proposed delta; its fixtures land with the client's wake step 1) |
 | `standing-wake-service-v1.json` | none yet (a proposed surface; its fixtures land with the lifecycle's implementation) |
-| `standing-wake-service-v2.json` | none yet (a proposed amendment; its fixtures land with the launcher proof's implementation) |
+| `standing-wake-service-v2.json` | none yet (a proposed amendment; its fixtures land with the launcher proof's implementation, and the cross-language bundle digest vector that packager and verifier share lands with the release packaging) |
 | `atomic-address-claim-conflict-codes-v1.json` | Python AWID `test_atomic_claim_route.py`; Go AWID `atomic_address_claim_test.go` |
 | `atomic-address-claim-v1.json` | Python AWID `test_atomic_claim.py`; Go AWID `atomic_address_claim_test.go` |
 | `dns-txt-v1.json` | Python AWID `test_conformance_vectors.py`; Python aweb `test_identity_conformance_vectors.py`; TypeScript channel-core `registry.test.ts` |

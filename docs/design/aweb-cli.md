@@ -1015,8 +1015,11 @@ this surface, a new surface version, approved by both sides"). It is a draft
 for review by install, protocol coordination and OATS Integration, at one
 exact head. Version 1 stays exactly as written above, and its vector stays
 byte-exact, while version 2 is reviewed. Nothing is implemented from this
-draft. Sources: coordinator `dcb9fa9c` and `cd2a97c1`; release-maintainer
-`41dfd87d` (three inputs agreed, and the hook environment left out).
+draft. Sources: coordinator `dcb9fa9c`, `cd2a97c1` and `58a07f66`;
+release-maintainer `41dfd87d` (three inputs agreed, and the hook environment
+left out), its three clarifications relayed in `58a07f66` (the host
+interpreter, the cost and safety of the proof, and upgrades), and its return
+`93b7d24b` on `036b476a`, relayed with its controls in `8376a92c`.
 
 **What changes.**
 
@@ -1025,8 +1028,10 @@ draft. Sources: coordinator `dcb9fa9c` and `cd2a97c1`; release-maintainer
 | `--oats-bin PATH` | `--framework-bin PATH`, an absolute path that may relocate only the same complete bundle, under the same proof |
 | `AW_WAKE_OATS_BIN` | `AWEB_WAKE_FRAMEWORK_BIN`, foreground and test scope only: never in the unit, and never a trust input |
 | `oats` from `PATH` | none: the launcher is the release's own bundle, never looked up on `PATH` |
-| program `[ABS_AWEB, wake, run, --oats-bin, ABS_OATS]` | program `[ABS_AWEB, wake, run, --framework-bin, ABS_FRAMEWORK]` |
+| `node` found on the unit's `PATH` | `--framework-node ABS_NODE`: the host interpreter `install` selected, pinned in the program |
+| program `[ABS_AWEB, wake, run, --oats-bin, ABS_OATS]` | program `[ABS_AWEB, wake, run, --framework-bin, ABS_FRAMEWORK, --framework-node, ABS_NODE]` |
 | advertisement `{name: standing-wake-service, version: 1}` | `{name: standing-wake-service, version: 2}` |
+| no launch finding in `status` | optional `daemon.launch_failure` (`code`, `phase`, `message`) |
 
 **What does not change.** `OATS_INSTANCE_HOME` and its historical alias
 `OATS_HOME` keep their version 1 role exactly. `install` and `remove` refuse
@@ -1037,7 +1042,9 @@ its own contract review. The label, marker, unit paths, recognition,
 ownership, receipt, manager lifecycle, verification, codes and warnings are
 version 1's, except for the rows below.
 
-**The release layout.** `ABS_AWEB` is resolved to its real path. In that
+**The release layout.** `ABS_AWEB` is the real path of the executable running
+`install`, so the unit names the physical release, never a public link to it.
+Its basename must be `aweb`, as in version 1. In that
 directory, the release's private bundle is `framework/`, and its launcher is
 the regular executable `framework/aweb-framework`. `ABS_FRAMEWORK` is that
 launcher's absolute canonical path. No manifest field selects the path, and no
@@ -1080,10 +1087,108 @@ a failed proof with the existing `wake_service_path` envelope, naming the
 failed step, before any manager call or unit or receipt write. A managed
 broker refuses to start a worker from a launcher that fails the proof.
 
+**The host interpreter.** The framework runs on host Node, as it does today.
+It is outside the private bundle and outside `framework.bundle_sha256`.
+
+- `install`, right after the operator-shell refusal, selects Node once: the
+  `node` on the operator's `PATH`, resolved to its real path. It verifies that
+  this is a regular executable file that passes the ownership and permission
+  rule below. It then checks its version against the framework's range
+  `^22.13.0 || >=23.4.0`.
+- An unsupported version is refused with `wake_service_path`, carrying the
+  framework's `E_NODE_UNSUPPORTED` reason with the version found and the
+  range. A missing or unusable interpreter is also `wake_service_path`.
+- The selected absolute path is pinned in the program as `--framework-node
+  ABS_NODE`, beside `--framework-bin ABS_FRAMEWORK`. The argument binds the
+  managed `wake run`. `install` takes no override for it, and no environment
+  variable feeds it. Pinning it in the program means the existing exact-argv
+  receipt and the fileless manager readback cover it, with no new receipt or
+  environment field.
+- The managed broker rechecks `ABS_NODE` before each managed start and each
+  worker start (real path, regular executable, ownership and permissions,
+  version). An unsupported or unusable interpreter is refused before it is
+  used for the launcher. It runs its JavaScript
+  worker and the framework launcher by executing `ABS_NODE` explicitly, never
+  through a shebang or a `PATH` lookup.
+- The unit's environment is still `PATH` only, built as in version 1, and the
+  operator-shell refusal still comes first.
+
+**When the proof runs, and what it costs.** The full resolved private payload
+is verified:
+- once by `install`;
+- once before each managed broker start;
+- once before each new or restarted framework worker within a running
+  broker.
+
+Each runs before any worker, store lock, or manager or unit effect it would
+precede. Each is one full read of the staged closure, with work proportional
+to the staged bytes. No numeric budget is set: the real cold-start and
+worker-start times are recorded in the platform proof. A worker uses the
+bound, protected tree for its lifetime, and no notification an existing
+worker serves is rehashed.
+
+**The bundle's shape.** The bundle is a regular directory tree. A symbolic
+link inside it is refused unless its target resolves inside the same tree;
+any link leaving the tree is refused, before use, with `wake_service_path`.
+The digest covers the tree as resolved, so the bytes node later reads are the
+bytes that were verified.
+
+**Ownership and permissions.** The launcher, every runtime file, and every
+directory that controls them must be owned by the operator or by root. None may
+be writable by another user, including a directory permission that would let
+another user replace an entry. That covers the bundle's directories and the
+directories above them, and the same rule applies to `ABS_NODE`. Unsafe
+ownership or permissions are refused, before use, with `wake_service_path`.
+The package installation and upgrade path keeps the verified closure at its
+bound path for the broker's lifetime. This rule does not protect against the
+installation's owner or root deliberately changing a running release.
+
+**Upgrades: the bound pair.** The unit keeps its exact old pair, `ABS_AWEB`
+and its bundle at `ABS_FRAMEWORK`, for as long as both bound paths and the
+complete payload are still present. Moving a public `aw` or `aweb` link to a
+new release does not retarget the unit. A supported upgrade does one of two
+things:
+- it stages the next release's pair at a different physical path, and reruns
+  the existing owned `wake service install` from it; or
+- it stops and removes the owned old unit before replacing files in place,
+  then installs a fresh unit.
+
+An updater never overwrites an active payload in place. On a restart, any of
+these refuses with `wake_service_path`, telling the operator to reinstall the
+owned service from the matching release:
+- a missing pair;
+- a mixed pair (an executable whose binding does not match the bundle at its
+  bound path);
+- a bound interpreter that fails its recheck;
+- a digest mismatch.
+
+No worker runs after a failed proof, and the existing receipt and recovery
+rules still apply.
+
+**A failed proof in `status`.** `install` reports a failed proof in its
+`wake_service_path` envelope. A managed broker that refuses at a start has no
+envelope, so the version 2 `wake service status` answer carries the finding,
+at exit 0, even when the broker never became live. It is the optional
+`daemon.launch_failure`:
+
+- `code`: `wake_service_path`;
+- `phase`: `managed_start` or `worker_start`;
+- `message`: a diagnostic naming the failed step and telling the operator to
+  reinstall the owned service from the matching release.
+
+A status with no current failure has no such field. The existing owned-service
+status and readback owner binds the finding to the exact unit activation that
+produced it. So an earlier failure never describes a replacement: a
+successful start or reinstall clears it, and a foreign unit or one of unknown
+ownership authorizes no action and receives no stale attribution. How the
+broker hands the finding to `status` is for the implementation review. It is
+neither a new ownership receipt nor a source of the executable.
+
 **The receipt** keeps its version 1 purpose and fields: the exact absolute
 program argument array, now with `--framework-bin ABS_FRAMEWORK`, and the
-digest of the unit text. It is the client's ownership evidence, never a source
-of release trust.
+digest of the unit text. The program array now carries `--framework-bin
+ABS_FRAMEWORK` and `--framework-node ABS_NODE`. It is the client's ownership
+evidence, never a source of release trust.
 
 **Proof of the amendment.** Beside version 1's proof:
 
@@ -1098,7 +1203,59 @@ of release trust.
     and an executable without a release binding;
 - `AWEB_WAKE_FRAMEWORK_BIN` set during `install` changes neither the
   launcher nor the unit, and the unit never carries it;
+- the host interpreter:
+  - the `node` on the operator's `PATH` is selected once, by real path, and
+    pinned as `--framework-node`;
+  - the pinned supported interpreter is the one used, even when the
+    manager's `PATH` finds another `node` first;
+  - refused with `wake_service_path`: an interpreter outside
+    `^22.13.0 || >=23.4.0` (with the `E_NODE_UNSUPPORTED` reason), a missing
+    or unusable one, and one with unsafe ownership or permissions;
+  - at a managed start or a worker start, a bound interpreter that fails
+    its recheck refuses before it is used for the launcher;
+  - a `--framework-node` that is relative, and one whose file at broker
+    start is not the file checked at install (replaced, or now a different
+    real path), are refused before use;
+  - the worker and the launcher run by executing `ABS_NODE`, with no
+    shebang or `PATH` lookup;
+- the bundle's shape: a symbolic link leaving the tree is refused before
+  use, and a link resolving inside it is accepted;
+- ownership and permissions: a launcher, runtime file or controlling
+  directory (the bundle's or one above it) that is owned by another user, or
+  writable by one (a directory that lets another user replace an entry
+  included), is refused before use;
+- the verification lifetime:
+  - an unchanged bundle restarts: a managed start and a worker restart both
+    pass;
+  - a dependency altered after install is refused at the next worker start
+    or managed start, before it runs;
+- cost: the proof reads the payload once per `install`, managed start and
+  worker start, and never per notification. The cold-start and worker-start
+  times are recorded on each platform, with no budget set;
+- upgrades:
+  - the old pair keeps running while its bound paths and payload are
+    present, even after the public link moves;
+  - a mixed pair at restart refuses with `wake_service_path` and the
+    reinstall message, and no worker runs, in both directions: a new
+    executable with the old bundle, and the old executable with a new
+    bundle;
+  - `status` after each refusal carries `daemon.launch_failure` with
+    `wake_service_path` and its phase, at exit 0, even when the broker never
+    became live;
+  - the valid neighbour: `status` with no current failure has no
+    `launch_failure`;
+  - cleared: after a successful start or an owned reinstall, `status` no
+    longer carries the earlier failure, and a replacement unit never
+    inherits it;
+  - the new pair succeeds through the exact owned reinstall;
 - the `OATS_INSTANCE_HOME` and `OATS_HOME` refusals exactly as version 1.
+
+**For the reviewers: the interpreter check.** The framework's
+`E_NODE_UNSUPPORTED` today refuses only below major 22
+(`framework/lib/node-version.mjs`, with details `found` and `minimum: "22"`),
+while its `engines` range is `^22.13.0 || >=23.4.0`. As asked, `install`
+checks the range and carries `E_NODE_UNSUPPORTED` as the reason, naming the
+range. The two disagree for 22.0 to 22.12 and 23.0 to 23.3.
 
 **Packaging constraints found while drafting.** None of them prevents this
 layout, but each needs its owner's answer before a release consumes the
@@ -1110,10 +1267,10 @@ binding:
   executable named `aweb`, until the host migration's own amendment. The
   binding goes into the release metadata of the executable that runs the
   unit, by the same `-X` mechanism that sets its version and commit.
-- The framework's runtime closure is more than a wrapper. The kernel runs on
-  `node` (`^22.13.0 || >=23.4.0`, a host dependency as in version 1), and its
-  files come from its npm file set and its two runtime dependencies (`croner`,
-  `yaml`). `framework.bundle_sha256` covers all of those bytes.
+- The framework's runtime closure is more than a wrapper. Its files come
+  from its npm file set and its two runtime dependencies (`croner`, `yaml`),
+  and `framework.bundle_sha256` covers all of those bytes. Host Node is
+  outside it, pinned as described above.
 - No Go owner of a directory digest exists in `cli/go/aweb`. The framework's
   tree digest is `contentDigest` (`framework/lib/remote.mjs`), in JavaScript.
   The verifier cannot run the candidate's code to digest it, so it needs a Go

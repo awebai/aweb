@@ -5,7 +5,7 @@
   "version": 2,
   "status": "proposed amendment of version 1 (docs/design/aweb-cli.md section 2.8.1): a draft for install, protocol coordination and OATS Integration review at one exact head; version 1 and its vector stay exact while it is reviewed; no consumer relies on it and nothing is implemented from it",
   "owner": "docs/design/aweb-cli.md section 2.8.1, amending section 2.8",
-  "proposal": "aweb-expert-wake-fixes on aweb-adyx.25; consumer needs: oats-integration-coordinator 0acfca1b-1ef4-4be3-a7bc-40e40f5fc347; amendment: coordinator dcb9fa9c-154d-4c25-b312-6d6c87993961 and cd2a97c1-a97d-491f-a241-ac656b1c82e7, release-maintainer 41dfd87d",
+  "proposal": "aweb-expert-wake-fixes on aweb-adyx.25; consumer needs: oats-integration-coordinator 0acfca1b-1ef4-4be3-a7bc-40e40f5fc347; amendment: coordinator dcb9fa9c-154d-4c25-b312-6d6c87993961 and cd2a97c1-a97d-491f-a241-ac656b1c82e7, release-maintainer 41dfd87d, 93b7d24b and 7adbc3f5; clarifications and controls 58a07f66 and 8376a92c",
   "source": "frozen behaviour replaced: oats-aweb 0e1b1bb6, docs/wake-service.md and oats-package/capabilities/oats-aweb/lib/wake-service.mjs; foreground entry: one-organisation 5c9e19814d, cli/go/aweb/cmd/aweb/wake_run.go",
   "type_notation": "as the base edition (docs/vectors/standing-integration-contract-v1.json)",
   "unchanged": [
@@ -94,9 +94,11 @@
         "wake",
         "run",
         "--framework-bin",
-        "ABS_FRAMEWORK"
+        "ABS_FRAMEWORK",
+        "--framework-node",
+        "ABS_NODE"
       ],
-      "program_rule": "ABS_AWEB is the installing executable's own absolute path; its basename and its link target's basename are both aweb; no --state-dir; ABS_FRAMEWORK is the absolute canonical path of the launcher that passed the framework_launcher proof",
+      "program_rule": "ABS_AWEB is the installing executable's own absolute path; its basename and its link target's basename are both aweb; no --state-dir; ABS_FRAMEWORK is the absolute canonical path of the launcher that passed the framework_launcher proof; ABS_NODE is the absolute canonical path of the host interpreter install selected and checked",
       "environment": {
         "exactly": [
           "PATH"
@@ -117,7 +119,9 @@
         "an admitted executable whose basename or link target's basename is not aweb",
         "a unit environment holding any listed never variable",
         "a unit environment holding AWEB_WAKE_FRAMEWORK_BIN",
-        "a program naming a framework launcher found on PATH"
+        "a program naming a framework launcher found on PATH",
+        "a program without --framework-node, or with a relative ABS_NODE",
+        "a unit relying on PATH to find node"
       ]
     },
     "recognition": {
@@ -169,7 +173,7 @@
       "accepted": "only when it is a regular file, not a link, owned by the user and mode 0600; any other receipt proves nothing",
       "private": "implementation evidence of the client (section 1.2): a consumer reads status and typed results, never the receipt",
       "transition": "while our manager entry has no file and is owned only through the receipt, install proceeds only when its unit text equals the receipt's (same argv and digest), so its receipt write rewrites identical content; a changed unit refuses wake_service_conflict before any write or mutating manager action (only the read-only queries that check the entry run first), the receipt and the manager entry kept, and the recovery is remove (completing by the receipt) then install; with the file present the marker proves ownership, so a receipt rewrite for a changed unit loses nothing",
-      "note": "unchanged purpose: the exact absolute program argument array (now with --framework-bin ABS_FRAMEWORK) and the unit text's digest; ownership evidence only, never a source of release trust"
+      "note": "unchanged purpose: the exact absolute program argument array, now [ABS_AWEB, wake, run, --framework-bin, ABS_FRAMEWORK, --framework-node, ABS_NODE], and the unit text's digest; ownership evidence only, never a source of release trust"
     },
     "failure": {
       "rule": "effects run in order; a failed step stops there; nothing done is rolled back and no compensating action is taken; the envelope names the step and the known state; the recovery is to rerun the same verb",
@@ -185,6 +189,7 @@
       "names": [
         "--framework-bin",
         "AWEB_WAKE_FRAMEWORK_BIN",
+        "--framework-node",
         "framework/aweb-framework",
         "OATS_INSTANCE_HOME",
         "OATS_HOME"
@@ -208,9 +213,11 @@
       "proof": [
         "the running executable carries a release binding",
         "the bundle exists at the layout or under the absolute --framework-bin, and the launcher is a regular executable file",
-        "the digest of the bundle's bytes, computed without running any of them, equals framework.bundle_sha256"
+        "the bundle is a regular tree with no link leaving it, and the launcher, runtime files, controlling directories and ABS_NODE pass the ownership rule",
+        "the digest of the bundle's bytes, computed without running any of them, equals framework.bundle_sha256",
+        "ABS_NODE is absolute, is the file checked at install, and its version is in the supported range"
       ],
-      "proof_rule": "install and each managed broker start prove the launcher before invoking it; a launcher is run only after its bytes are verified; a version or commit it reports is an additional check after that, never the binding; install refuses a failed proof with wake_service_path, naming the failed step, before any manager call or unit or receipt write; a managed broker refuses to start a worker from a launcher that fails it",
+      "proof_rule": "install, each managed broker start, and each new or restarted framework worker within a running broker prove the launcher before invoking it, each with one full read of the staged closure; a worker uses the bound protected tree for its lifetime and no notification is rehashed; a launcher is run only after its bytes are verified; a version or commit it reports is an additional check after that, never the binding; install refuses a failed proof with wake_service_path, naming the failed step, before any manager call or unit or receipt write; a managed broker refuses a start or a worker start that fails it, and records daemon.launch_failure; no numeric budget: cold-start and worker-start times are recorded in the platform proof",
       "controls": [
         "a substituted executable that reports the same version and commit accepted",
         "the bound bundle with altered runtime bytes (a loaded file, not only the launcher) accepted",
@@ -221,8 +228,52 @@
         "the expected digest read from an adjacent manifest, a caller-supplied path or the environment",
         "a launcher found by a PATH search",
         "AWEB_WAKE_FRAMEWORK_BIN changing install's launcher or appearing in the unit",
-        "a failed proof answered after a manager call or a unit or receipt write"
-      ]
+        "a failed proof answered after a manager call or a unit or receipt write",
+        "a link leaving the bundle tree accepted",
+        "a bundle file or controlling directory writable or replaceable by another user accepted",
+        "a dependency altered after install run at the next worker or managed start",
+        "an unchanged bundle refused on restart (a managed start or a worker restart)",
+        "the proof run on each notification instead of per start"
+      ],
+      "shape": "a regular directory tree; a symbolic link is accepted only when its target resolves inside the same tree, and a link leaving the tree is refused before use with wake_service_path; the digest covers the tree as resolved",
+      "ownership": "the launcher, every runtime file and every controlling directory (the bundle's and those above it) owned by the operator or root, and not writable by another user, including a directory permission that lets another user replace an entry; the same rule for ABS_NODE; refused before use with wake_service_path; the installation and upgrade path keeps the verified closure at its bound path for the broker's lifetime; not a protection against the installation's owner or root deliberately changing a running release",
+      "interpreter": {
+        "scope": "host Node, outside the private bundle and outside framework.bundle_sha256",
+        "selection": "install, right after the operator-shell refusal, selects the node on the operator's PATH once, resolves it to its real path, and checks it is a regular executable passing the ownership rule",
+        "supported_range": "^22.13.0 || >=23.4.0 (the framework's engines range)",
+        "refusal": "wake_service_path; an unsupported version carries the framework's E_NODE_UNSUPPORTED reason with the version found and the range; a missing or unusable interpreter is also wake_service_path",
+        "binding": "pinned in the program as --framework-node ABS_NODE; no install override and no environment input; the exact-argv receipt and the fileless manager readback cover it",
+        "recheck": "before each managed start and each worker start: real path, regular executable, ownership and permissions, version; refused before it is used for the launcher",
+        "execution": "the broker runs its JavaScript worker and the framework launcher by executing ABS_NODE explicitly, never through a shebang or a PATH lookup",
+        "controls": [
+          "a node outside the supported range accepted, or used for the launcher before refusal",
+          "a relative --framework-node accepted",
+          "a --framework-node whose file at broker start is not the file checked at install accepted",
+          "the manager's PATH node used instead of the pinned ABS_NODE",
+          "the worker or launcher started through a shebang or a PATH lookup"
+        ]
+      },
+      "upgrade": {
+        "rule": "the unit keeps its exact old pair while both bound paths and the complete payload are present; a moved public aw or aweb link does not retarget it; a supported upgrade either stages the next pair at a different physical path and reruns the owned install, or stops and removes the owned old unit before replacing files in place and installs a fresh unit; an updater never overwrites an active payload in place",
+        "refusal": "on a restart, a missing pair, a mixed pair, a bound interpreter that fails its recheck, or a digest mismatch refuses with wake_service_path and tells the operator to reinstall the owned service from the matching release; no worker runs; the existing receipt and recovery rules apply",
+        "controls": [
+          "the old pair stopped while its bound paths and payload are present after the public link moved",
+          "a new executable with the old bundle accepted",
+          "the old executable with a new bundle accepted",
+          "the new pair refused at the exact owned reinstall"
+        ]
+      },
+      "status": {
+        "field": "daemon.launch_failure, optional, in the version 2 wake_service_status answer",
+        "rule": "present, at exit 0, when the owned unit's current activation failed its launcher proof at a managed start or a worker start, even when the broker never became live; absent otherwise; bound by the existing owned-service status and readback owner to the exact unit activation, so an earlier failure never describes a replacement; a successful start or reinstall clears it; a foreign unit or one of unknown ownership authorizes no action and receives no stale attribution; the broker-to-status transport is for the implementation review, not a new ownership receipt or executable source",
+        "controls": [
+          "a refused managed start or worker start without launch_failure in status",
+          "launch_failure present on a status with no current failure",
+          "an earlier failure reported after a successful start or reinstall",
+          "a replacement unit reporting its predecessor's failure",
+          "a foreign or unknown-ownership unit attributed a failure or acted on"
+        ]
+      }
     }
   },
   "commands": [
@@ -523,7 +574,27 @@
                     "nullable": "string"
                   }
                 },
-                "optional": {}
+                "optional": {
+                  "launch_failure": {
+                    "object": {
+                      "required": {
+                        "code": {
+                          "enum": [
+                            "wake_service_path"
+                          ]
+                        },
+                        "phase": {
+                          "enum": [
+                            "managed_start",
+                            "worker_start"
+                          ]
+                        },
+                        "message": "string"
+                      },
+                      "optional": {}
+                    }
+                  }
+                }
               }
             },
             "warnings": {
@@ -740,7 +811,7 @@
     },
     "wake_service_path": {
       "exit": 2,
-      "meaning": "the framework launcher fails its proof (no release binding, missing layout, not a regular executable, digest mismatch) or node is not found; names each failed step or missing command"
+      "meaning": "the framework launcher or its interpreter fails its proof (no release binding, missing layout, not a regular executable, a link leaving the tree, unsafe ownership or permissions, digest mismatch, a mixed pair, or an interpreter missing, unusable or outside ^22.13.0 || >=23.4.0 with the E_NODE_UNSUPPORTED reason); names each failed step; also the phase of daemon.launch_failure"
     },
     "wake_service_conflict": {
       "exit": 2,
@@ -774,7 +845,9 @@
       "--oats-bin -> --framework-bin",
       "AW_WAKE_OATS_BIN -> AWEB_WAKE_FRAMEWORK_BIN (foreground and test scope only)",
       "oats on PATH -> the release's bundled launcher framework/aweb-framework, proved against the executable's release binding",
-      "codes.wake_service_path covers a failed launcher proof"
+      "node found on the unit's PATH -> --framework-node ABS_NODE: the host interpreter install selected, pinned in the program",
+      "codes.wake_service_path covers a failed launcher proof",
+      "wake_service_status gains the optional daemon.launch_failure"
     ],
     "unchanged": [
       "OATS_INSTANCE_HOME and OATS_HOME: the operator_shell rule exactly as version 1",
