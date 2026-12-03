@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -71,7 +72,19 @@ func newPersonWorld(t *testing.T, ctx context.Context) personWorld {
 	if _, err := registry.RegisterNamespaceAt(ctx, stack.RegistryURL, domain, didOf(namespaceKey), namespaceKey); err != nil {
 		t.Fatalf("register the namespace: %v", err)
 	}
+	return registeredPerson(t, ctx, stack, stack.RegistryURL, domain, namespaceKey)
+}
 
+// registeredPerson registers a self-held person, issued by the namespace's
+// key, in a namespace already registered at registryURL, one of the stack's
+// registries.
+func registeredPerson(t *testing.T, ctx context.Context, stack realStack, registryURL, domain string, namespaceKey ed25519.PrivateKey) personWorld {
+	t.Helper()
+	resolver := stack.TXTResolver()
+	registry := awid.NewAWIDRegistryClient(nil, resolver)
+	if err := registry.Resolver.TrustRegistryOrigin(registryURL); err != nil {
+		t.Fatal(err)
+	}
 	public, key, err := awid.GenerateKeypair()
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +92,7 @@ func newPersonWorld(t *testing.T, ctx context.Context) personWorld {
 	keychain := &memoryKeychain{}
 	record := &awconfig.HumanRecord{
 		StableID: awid.ComputeStableID(public), DIDKey: awid.ComputeDIDKey(public), Domain: domain,
-		RegistryURL: stack.RegistryURL, RegistryOperatorOrigin: stack.RegistryURL, State: awconfig.HumanPrepared, Path: awconfig.HumanPathRoot,
+		RegistryURL: registryURL, RegistryOperatorOrigin: registryURL, State: awconfig.HumanPrepared, Path: awconfig.HumanPathRoot,
 	}
 	if err := awid.InstallHumanKey(keychain, record.StableID, key, []byte(personPassphrase)); err != nil {
 		t.Fatal(err)
@@ -87,18 +100,18 @@ func newPersonWorld(t *testing.T, ctx context.Context) personWorld {
 	if err := awconfig.SaveHumanRecord(record); err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.RegisterIdentitySigned(ctx, stack.RegistryURL, record.DIDKey, record.StableID, awid.KeySigner(key)); err != nil {
+	if err := registry.RegisterIdentitySigned(ctx, registryURL, record.DIDKey, record.StableID, awid.KeySigner(key)); err != nil {
 		t.Fatalf("register the person's did:aw: %v", err)
 	}
 	evidence := awid.NewIDStatusClient(registry, resolver)
-	evidence.Route = func(context.Context, string) (string, error) { return stack.RegistryURL, nil }
+	evidence.Route = func(context.Context, string) (string, error) { return registryURL, nil }
 	bundle, err := awid.IssueIDChild(awconfig.IDIssuanceFileStore{Dir: filepath.Join(t.TempDir(), "root-issuance")}, awid.IDChild{
 		ID: record.StableID, Domain: domain, Parent: map[string]any{"kind": "namespace", "id": domain}, Kind: "human",
 	}, nil, evidence.IDChainEvidence(ctx, nil, awid.IDChainSubject{ID: record.StableID, DIDKey: record.DIDKey}, domain), awid.KeySigner(namespaceKey), time.Now())
 	if err != nil {
 		t.Fatalf("the root issues the person: %v", err)
 	}
-	receipt, err := registry.RegisterIDCertificateAt(ctx, stack.RegistryURL, bundle, awid.KeySigner(key), nil, nil)
+	receipt, err := registry.RegisterIDCertificateAt(ctx, registryURL, bundle, awid.KeySigner(key), nil, nil)
 	if err != nil {
 		t.Fatalf("register the person's certificate: %v", err)
 	}

@@ -31,8 +31,8 @@ import (
 // registry request. show-server runs in any home, and reports the record as
 // workspace connect verifies it (readTeamServer).
 
-// teamServiceResolver is the DNS resolver the team service commands read
-// _awid records with.
+// teamServiceResolver is the DNS resolver the team service commands and the
+// seat-binding preflight read _awid records with.
 var teamServiceResolver awid.TXTResolver = &awid.NetTXTResolver{}
 
 type teamRegisterOutput struct {
