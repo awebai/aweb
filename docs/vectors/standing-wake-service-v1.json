@@ -45,19 +45,21 @@
       "--json"
     ],
     "client": "the exact executable the seat is bound to (section 1.2); never a PATH lookup",
-    "acceptance": "before any install or remove: stdout is exactly one JSON object, it carries surface, surface.name is exactly standing-wake-service and surface.version is exactly the int 1, and the whole answer matches the status answer type below",
-    "exit_status": "not relied on: a status answer is exit 0, but an executable without the surface may exit 0 (printing help), 1 or 2; only the answer decides",
+    "acceptance": "before any install or remove, both must hold: the process exits 0, and stdout is exactly one JSON object that carries surface with surface.name exactly standing-wake-service and surface.version exactly the int 1, and matches the whole status answer type below; a start failure, a timeout or an incomplete result never permits a mutation",
+    "exit_status": "required but not sufficient: exit 0 is part of acceptance, since status answers its findings at exit 0; a valid-looking body with exit 1 or 2 is refused; help text with exit 0 is refused by the body; nothing is assumed about how an executable without the surface exits or what it prints",
     "manager_unavailable": "a valid answer with unit.loaded null and a wake-manager-unavailable warning still advertises the surface; the consumer accepts the surface and reports the manager finding",
     "controls": [
       "an install or remove before an accepted probe",
       "empty stdout accepted",
       "help text with exit 0 accepted",
+      "a well-shaped status object with exit 1 or 2 accepted",
       "stdout that is not one JSON object accepted (two documents, an array, a scalar, trailing text)",
       "an answer without surface accepted",
       "a surface whose name differs, or whose version is absent, a string, 0, 2 or a float, accepted",
       "an answer whose surface is valid but whose other keys do not match the status type accepted",
-      "the probe decided by exit status",
-      "a valid answer under an unusable manager refused as no surface"
+      "a start failure, a timeout or an incomplete result treated as anything but no surface",
+      "the probe decided by exit status alone",
+      "a valid exit 0 answer under an unusable manager refused as no surface, or its manager finding dropped"
     ]
   },
   "rules": {
@@ -129,7 +131,8 @@
         "an unrecognised entry with our path replaced, restarted, disabled or booted out",
         "an unrecognised entry with an empty path replaced, restarted, disabled or booted out",
         "a stale receipt (argv differs) authorising an action",
-        "an owned removal interrupted after the file went refused instead of completed"
+        "an owned removal interrupted after the file went refused instead of completed",
+        "a receipt that is a link, owned by another user or not mode 0600 accepted"
       ]
     },
     "receipt": {
@@ -156,7 +159,9 @@
           },
           "optional": {}
         }
-      }
+      },
+      "accepted": "only when it is a regular file, not a link, owned by the user and mode 0600; any other receipt proves nothing",
+      "private": "implementation evidence of the client (section 1.2): a consumer reads status and typed results, never the receipt"
     },
     "failure": {
       "rule": "effects run in order; a failed step stops there; nothing done is rolled back and no compensating action is taken; the envelope names the step and the known state; the recovery is to rerun the same verb",
@@ -290,9 +295,7 @@
                   "log": "string"
                 }
               }
-            }
-          },
-          "optional": {
+            },
             "unit": {
               "object": {
                 "required": {
@@ -304,34 +307,36 @@
                   },
                   "label": "string",
                   "path": "string",
+                  "receipt_written": "bool",
                   "written": "bool",
                   "loaded": {
                     "nullable": "bool"
                   }
                 },
-                "optional": {
-                  "removed": "bool"
-                }
+                "optional": {}
               }
             },
             "daemon": {
-              "object": {
-                "required": {
-                  "running": "bool",
-                  "pid": {
-                    "nullable": "int"
+              "nullable": {
+                "object": {
+                  "required": {
+                    "running": "bool",
+                    "pid": {
+                      "nullable": "int"
+                    },
+                    "version": {
+                      "nullable": "string"
+                    },
+                    "commit": {
+                      "nullable": "string"
+                    }
                   },
-                  "version": {
-                    "nullable": "string"
-                  },
-                  "commit": {
-                    "nullable": "string"
-                  }
-                },
-                "optional": {}
+                  "optional": {}
+                }
               }
             }
-          }
+          },
+          "optional": {}
         }
       },
       "exits": {
@@ -360,7 +365,13 @@
       "controls": [
         "exit 0 with a written file whose daemon never verified",
         "any file written or manager call before a refusal",
-        "the daemon of another process accepted as verified"
+        "the daemon of another process accepted as verified",
+        "an exit 1 envelope after a known unit-file write that omits unit or states written false",
+        "a rerun after a failed step that does not complete from the retained state"
+      ],
+      "failure_relations": [
+        "unit.receipt_written and unit.written state what this call wrote before the failed step; unit.loaded is the manager's last answer, null only when the manager could not be asked",
+        "daemon is the last observation, null when none was acquired"
       ]
     },
     {
@@ -584,9 +595,7 @@
                   "log": "string"
                 }
               }
-            }
-          },
-          "optional": {
+            },
             "unit": {
               "object": {
                 "required": {
@@ -598,34 +607,20 @@
                   },
                   "label": "string",
                   "path": "string",
-                  "written": "bool",
-                  "loaded": {
+                  "stopped": {
                     "nullable": "bool"
-                  }
-                },
-                "optional": {
-                  "removed": "bool"
-                }
-              }
-            },
-            "daemon": {
-              "object": {
-                "required": {
-                  "running": "bool",
-                  "pid": {
-                    "nullable": "int"
                   },
-                  "version": {
-                    "nullable": "string"
+                  "file_removed": "bool",
+                  "manager_entry": {
+                    "nullable": "bool"
                   },
-                  "commit": {
-                    "nullable": "string"
-                  }
+                  "receipt_deleted": "bool"
                 },
                 "optional": {}
               }
             }
-          }
+          },
+          "optional": {}
         }
       },
       "exits": {
@@ -649,7 +644,14 @@
       ],
       "controls": [
         "removed:false answered while a manager entry or receipt remains",
-        "a foreign or unproven entry touched"
+        "a foreign or unproven entry touched",
+        "an exit 1 envelope after a known file removal that omits unit or states file_removed false",
+        "a rerun after a failed daemon-reload that does not complete by the receipt"
+      ],
+      "failure_relations": [
+        "unit.stopped is whether the disable or bootout and its confirmed unload completed, null when not reached",
+        "unit.file_removed and unit.receipt_deleted state what this call removed",
+        "unit.manager_entry is the manager's last answer for the label, null when it could not be asked"
       ]
     }
   ],

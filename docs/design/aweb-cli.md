@@ -694,10 +694,14 @@ so ownership then needs a receipt.
   - the label and the unit path;
   - the unit's exact program argument array;
   - the SHA-256 of the unit text being written.
-  Every write of the unit file is preceded by a receipt for that text.
+  Every write of the unit file is preceded by a receipt for that text. The
+  receipt is the client's private evidence (section 1.2). A consumer reads
+  `status` and the typed results, never the receipt.
 - **When it proves ownership.** A manager entry with no file is ours only when
   all of these hold:
-  - a receipt exists, read without following a link;
+  - a receipt exists, and is accepted only as a regular file (not a link),
+    owned by the user, with mode 0600. A receipt that fails these checks
+    proves nothing;
   - it names this uid, manager, label and path;
   - the manager's own definition of the entry matches the receipt. systemd
     `show -p FragmentPath,ExecStart`, or launchd `print`'s path, program and
@@ -755,8 +759,14 @@ so ownership then needs a receipt.
   - `wake_service_manager` names the failed step and the manager's output;
   - `wake_service_not_running` names the log.
 
-  The envelope also gives what is known: `unit.written`, `unit.loaded` and
-  the daemon as last read. The written unit is kept. A launchd job left
+  The envelope always carries what is known as required fields, so an
+  error-only envelope after an effect is malformed:
+  - `unit.receipt_written` and `unit.written` say what this call wrote;
+  - `unit.loaded` is the manager's last answer, null only when the manager
+    could not be asked;
+  - `daemon` is the last observation, null when none was acquired.
+
+  The written unit is kept. A launchd job left
   stopped by a `bootout` whose unload was confirmed, or that was never
   confirmed, stays as it is. The recovery is to rerun `install`; there is no
   other repair verb:
@@ -825,8 +835,16 @@ therefore the store the unit runs, whatever the caller's selectors.
   entry and its receipt. Its rerun proves the entry ours by the receipt, runs
   `daemon-reload`, confirms and deletes the receipt, rather than answering the
   no-op.
-- A failure is exit 1 with `wake_service_manager`, the failed step and what
-  remains. The recovery is to rerun `remove`. Registrations and the store are
+- A failure is exit 1 with `wake_service_manager` and the failed step. Its
+  removal progress is required, so an error-only envelope after an effect is
+  malformed:
+  - `unit.stopped` is whether the disable, or the bootout and its confirmed
+    unload, completed; null when not reached;
+  - `unit.file_removed` and `unit.receipt_deleted` say what this call removed;
+  - `unit.manager_entry` is the manager's last answer for the label, null
+    when it could not be asked.
+
+  The recovery is to rerun `remove`. Registrations and the store are
   untouched.
 
 **Compatibility.** There is no `aw` version floor; the provider's frozen
@@ -845,20 +863,26 @@ floor does not apply. Two pins:
   - `status` is the read-only verb that answers anywhere (inside an instance
     too) and makes no manager change, so it is the probe;
   - the consumer probes the exact bound executable with `wake service status
-    --json` before any `install` or `remove`. It accepts only stdout that is
-    exactly one JSON object matching the status answer, with `surface.name`
-    exactly `standing-wake-service` and `surface.version` exactly the integer
-    1. Anything else is no surface:
+    --json` before any `install` or `remove`. It accepts the probe only when
+    both hold:
+    - the process exits 0;
+    - stdout is exactly one JSON object matching the status answer, with
+      `surface.name` exactly `standing-wake-service` and `surface.version`
+      exactly the integer 1.
+
+    Anything else is no surface, and no mutation follows:
     - absent, empty or malformed output;
     - help text printed with exit 0;
-    - an absent surface, or another name or version.
+    - a well-shaped status object with exit 1 or 2;
+    - an absent surface, or another name or version;
+    - a start failure, a timeout or an incomplete result.
 
-    This is the rule section 1.2 sets for the edition marker. The exit status
-    decides nothing, since an executable without the surface may exit 0, 1
-    or 2;
-  - an unusable manager still gives a valid answer: `unit.loaded` is null and
-    a `wake-manager-unavailable` warning is added. So the surface is still
-    advertised, and the manager finding is reported apart from it.
+    This follows section 1.2's typed interface, stdout and exit together.
+    Nothing is assumed about how an executable without the surface exits or
+    what it prints;
+  - an unusable manager still gives a valid answer at exit 0: `unit.loaded`
+    is null and a `wake-manager-unavailable` warning is added. So the surface
+    is accepted, and the manager finding is kept and reported apart from it.
 
   It costs no new command and no new field outside the surface.
 - **Vector (proposed).**
@@ -900,7 +924,16 @@ isolated fixtures that B9 owns with the gate owners:
     manager entry for our label with no file and no receipt, with our path
     recorded and with an empty path;
   - refused likewise: the same entry with a stale receipt whose argument
-    array differs;
+    array differs, or with a receipt that is a link, owned by another user
+    or not mode 0600;
+- the retained result:
+  - an exit 1 envelope after a known unit-file write, or a known file
+    removal, that carries only `error` is malformed;
+  - a failed step's envelope gives coherent retained state, and its rerun
+    completes from it;
+- the consumer probe: help with exit 0 and a well-shaped body with exit 1 or
+  2 are refused; an exit 0 answer under an unusable manager is accepted with
+  its finding kept;
 - `wake_service_inside_instance` for `install` and `remove` under
   `OATS_INSTANCE_HOME` and under `OATS_HOME`, before any write or manager
   call, while `status` still answers;
