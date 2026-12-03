@@ -407,3 +407,61 @@ func TestIDTeamShowServerNeedsNoControllerHome(t *testing.T) {
 		t.Fatalf("an anonymous show-server of the private team: %v", refused)
 	}
 }
+
+// A fresh home's show-server reads at the registry the namespace's _awid
+// record names, by its DNS name: the second registry of the cross-issuer
+// stack (team-registry.test), whose domain's record names it. The public
+// team's binding verifies anonymously and the private team's read is
+// refused, at the same registry, and neither run creates the home.
+func TestIDTeamShowServerReadsTheRecordNamedRegistryFromAFreshHome(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newCrossIssuerWorld(t, ctx, "AW_COMMAND_SERVER_HOST=localhost", "AW_COMMAND_SERVER_MOUNT=/api")
+	pin, err := awid.CanonicalRegistryServerOrigin(world.idRegistry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(pin, "https://"+teamRegistryHost+":") {
+		t.Fatalf("the record-named registry %s is not %s", pin, teamRegistryHost)
+	}
+	home := filepath.Join(canonicalDir(t), "operator")
+	if err := standinghome.WriteMarker(home); err != nil {
+		t.Fatal(err)
+	}
+	if err := standinghome.SaveControllerKey(home, world.idDomain, world.idNamespaceKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := standinghome.SaveControllerMeta(home, world.idDomain, &awconfig.ControllerMeta{
+		Domain: world.idDomain, ControllerDID: didOf(world.idNamespaceKey), RegistryURL: pin, CreatedAt: "2026-11-30T00:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resolver := world.stack.TXTResolver()
+	operator := createWorld{stack: world.stack, domain: world.idDomain, controller: world.idNamespaceKey, home: home}
+	for _, team := range []string{"open", "crew"} {
+		if _, err := operator.teamCreate(t, ctx, team, resolver); err != nil {
+			t.Fatalf("team create %s: %v", team, err)
+		}
+		runCommandLine(t, resolver, home, "id", "team", "set-server", "--team", team, "--namespace", world.idDomain, "--url", world.stack.ServerURL).answer(t, serverKeys...)
+	}
+	openKey, err := standinghome.LoadTeamKey(home, world.idDomain, "open")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := world.registryClient(t, pin).SetTeamVisibility(ctx, pin, world.idDomain, "open", "public", openKey); err != nil {
+		t.Fatalf("make the team public: %v", err)
+	}
+
+	fresh := filepath.Join(canonicalDir(t), "fresh")
+	shown := runCommandLine(t, resolver, fresh, "id", "team", "show-server", "--team", "open", "--namespace", world.idDomain).answer(t, serverKeys...)
+	if shown["status"] != "verified" || shown["server_url"] != world.stack.ServerURL || shown["registry_url"] != pin || shown["team_id"] != awid.BuildTeamID(world.idDomain, "open") {
+		t.Fatalf("a fresh home's show-server of the public team: %v", shown)
+	}
+	refused := runCommandLine(t, resolver, fresh, "id", "team", "show-server", "--team", "crew", "--namespace", world.idDomain).refusal(t)
+	if !strings.Contains(refused["message"].(string), "is private") {
+		t.Fatalf("a fresh home's show-server of the private team: %v", refused)
+	}
+	if _, err := os.Stat(fresh); !os.IsNotExist(err) {
+		t.Fatalf("show-server wrote the fresh home %s: %v", fresh, err)
+	}
+}
