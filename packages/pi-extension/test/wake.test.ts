@@ -14,7 +14,7 @@ import {
   deliveryOptionsForAwakening,
   type WakeLogEvent,
 } from "../src/wake.ts";
-import { createPiAwakeningHandler, handlePiStreamState } from "../src/index.ts";
+import { acknowledgePresentedMail, createPiAwakeningHandler, handlePiStreamState } from "../src/index.ts";
 
 test("transport reconnect and disconnect are diagnostics, not Pi model input", async () => {
   const calls: Array<Parameters<ExtensionAPI["sendMessage"]>> = [];
@@ -136,10 +136,8 @@ test("idle chat wake triggers a new Pi turn", () => {
   });
 });
 
-test("active-turn chat wake queues as follow-up without nested triggerTurn", () => {
-  assert.deepEqual(deliveryOptionsForAwakening(awakening(), true), {
-    deliverAs: "followUp",
-  });
+test("a wake that arrives while Pi is busy is held, not queued in Pi", () => {
+  assert.equal(deliveryOptionsForAwakening(awakening(), true), undefined);
 });
 
 test("active-turn waiting chat steers without nested triggerTurn", () => {
@@ -176,92 +174,206 @@ test("ambient events are next-turn only", () => {
   });
 });
 
-test("active-turn wake submits a follow-up and resolves after Pi accepts it", async () => {
+function mailAwakening(id: string): ChannelAwakening {
+  return awakening({ kind: "mail", meta: { ...awakening().meta, type: "mail", message_id: id } });
+}
+
+// A fake Pi that is busy until told otherwise and reports message_end for the
+// message that starts a run, as Pi does.
+function busyPi() {
   const calls: Array<Parameters<ExtensionAPI["sendMessage"]>> = [];
+  const presented: string[] = [];
+  const state = { busy: true };
   const dispatcher = createWakeDispatcher(fakePi((message, options) => {
     calls.push([message, options]);
-  }), () => {});
+    if (options?.triggerTurn) state.busy = true;
+  }), () => {}, {
+    isBusy: () => state.busy,
+    onPresented: (event) => presented.push(event.meta.message_id),
+    heldRetryMs: 0,
+  });
+  const ids = () => calls.map(([message]) => (message.details as { message_id: string }).message_id);
+  return { calls, presented, state, dispatcher, ids };
+}
 
-  dispatcher.setTurnActive(true);
-  let settled = false;
-  const delivered = dispatcher.enqueue(awakening()).then(() => { settled = true; });
+test("a wake during a run is accepted at once and reaches Pi only when Pi is idle", async () => {
+  const { calls, state, dispatcher } = busyPi();
+
+  await dispatcher.enqueue(awakening());
+  assert.equal(calls.length, 0);
+
+  // Between two model responses of one run Pi is still busy.
+  dispatcher.flushHeld();
   await waitForDrain();
+  assert.equal(calls.length, 0);
 
-  try {
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0][0].customType, "aweb-channel");
-    assert.deepEqual(calls[0][1], { deliverAs: "followUp" });
-    assert.equal(settled, true);
-  } finally {
-    dispatcher.setTurnActive(false);
-    await delivered;
-  }
+  state.busy = false;
+  dispatcher.flushHeld();
+  await waitForDrain();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0][1], { triggerTurn: true });
+  dispatcher.close();
 });
 
-test("mid-turn mail is acknowledged only after Pi accepts the follow-up", async () => {
-  const sends: Array<Parameters<ExtensionAPI["sendMessage"]>> = [];
-  let acceptSend: () => void = () => {};
-  const accepted = new Promise<void>((resolve) => { acceptSend = resolve; });
+test("a wake held through an interrupted run is delivered afterwards", async () => {
+  const { calls, state, dispatcher, ids } = busyPi();
+
+  await dispatcher.enqueue(mailAwakening("mail-before-esc"));
+  // The human interrupts: Pi clears its own queues. Nothing of ours is in them.
+  assert.equal(calls.length, 0);
+  state.busy = false;
+  dispatcher.flushHeld();
+  await waitForDrain();
+
+  assert.deepEqual(ids(), ["mail-before-esc"]);
+  dispatcher.close();
+});
+
+test("held wakes are stored in order and the last one starts a single run", async () => {
+  const { calls, presented, state, dispatcher, ids } = busyPi();
+
+  for (const id of ["m1", "m2", "m3"]) await dispatcher.enqueue(mailAwakening(id));
+  state.busy = false;
+  dispatcher.flushHeld();
+  await waitForDrain();
+
+  assert.deepEqual(ids(), ["m1", "m2", "m3"]);
+  assert.deepEqual(calls.map(([, options]) => options), [
+    { triggerTurn: false },
+    { triggerTurn: false },
+    { triggerTurn: true },
+  ]);
+  // Stored messages are in the session; the run's prompt is not, until Pi says so.
+  assert.deepEqual(presented, ["m1", "m2"]);
+  dispatcher.messageEntered({ role: "custom", customType: "aweb-channel", details: { message_id: "m3" } });
+  assert.deepEqual(presented, ["m1", "m2", "m3"]);
+  dispatcher.close();
+});
+
+test("a wake that follows one starting a run waits for that run", async () => {
+  const calls: Array<Parameters<ExtensionAPI["sendMessage"]>> = [];
+  // Pi defers a run requested while it notifies agent_settled: still idle here.
   const dispatcher = createWakeDispatcher(fakePi((message, options) => {
-    sends.push([message, options]);
-    return accepted;
-  }), () => {});
-  dispatcher.setTurnActive(true);
+    calls.push([message, options]);
+  }), () => {}, { isBusy: () => false, heldRetryMs: 0 });
+
+  await dispatcher.enqueue(mailAwakening("first"));
+  await dispatcher.enqueue(mailAwakening("second"));
+  await waitForDrain();
+  assert.equal(calls.length, 1);
+
+  dispatcher.runStarted();
+  dispatcher.flushHeld();
+  await waitForDrain();
+  assert.equal(calls.length, 2);
+  dispatcher.close();
+});
+
+test("a waiting chat still steers a busy Pi while mail is held", async () => {
+  const { calls, dispatcher } = busyPi();
+
+  await dispatcher.enqueue(mailAwakening("held-mail"));
+  await dispatcher.enqueue(awakening({ deliveryIntent: "steer" }));
+
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0][1], { deliverAs: "steer" });
+  assert.deepEqual(dispatcher.close().map((event) => event.meta.message_id), ["held-mail"]);
+});
+
+test("held wakes are retried without a Pi event", async () => {
+  const calls: Array<Parameters<ExtensionAPI["sendMessage"]>> = [];
+  const state = { busy: true };
+  const dispatcher = createWakeDispatcher(fakePi((message, options) => {
+    calls.push([message, options]);
+  }), () => {}, { isBusy: () => state.busy, heldRetryMs: 5 });
+
+  await dispatcher.enqueue(awakening());
+  state.busy = false;
+  await new Promise((resolve) => setTimeout(resolve, 40));
+
+  assert.equal(calls.length, 1);
+  dispatcher.close();
+});
+
+test("mail is marked read only once its message is in the Pi session", async () => {
   const posts: string[] = [];
   const client = {
     get: async () => ({
       messages: [{
-        message_id: "mail-mid-turn",
+        message_id: "mail-mid-run",
         from_agent_id: "agent-alice",
         from_alias: "alice",
         from_address: "acme.com/alice",
         to_alias: "eve",
         subject: "hello",
-        body: "deliver at turn end",
+        body: "deliver when idle",
         priority: "normal",
         created_at: "2026-07-23T00:00:00Z",
       }],
     }),
     post: async (path: string) => { posts.push(path); },
   };
+  const sends: Array<Parameters<ExtensionAPI["sendMessage"]>> = [];
+  const state = { busy: true };
+  const dispatcher = createWakeDispatcher(fakePi((message, options) => {
+    sends.push([message, options]);
+  }), () => {}, {
+    isBusy: () => state.busy,
+    onPresented: (event) => { void acknowledgePresentedMail(client as never, event); },
+    heldRetryMs: 0,
+  });
   const trust = {
     normalizeResolvedTrust: async () => ({ status: "verified", stored: false }),
   } as unknown as SenderTrustManager;
 
-  const dispatch = dispatchAgentEvent(
+  // The channel's lane is free as soon as the dispatcher holds the mail.
+  await dispatchAgentEvent(
     {
       client: client as never,
       pinStore: new PinStore(),
       trust,
       self: { alias: "eve", address: "acme.com/eve", did: "did:key:eve", stableID: "" },
       onAwakening: (event) => dispatcher.enqueue(event),
+      mailAcknowledgment: "manual",
     },
     new Set(),
-    { type: "mail_message", message_id: "mail-mid-turn" } satisfies AgentEvent,
+    { type: "mail_message", message_id: "mail-mid-run" } satisfies AgentEvent,
   );
-  for (let attempt = 0; attempt < 10 && sends.length === 0; attempt += 1) {
-    await waitForDrain();
-  }
+  assert.equal(sends.length, 0);
+  assert.deepEqual(posts, []);
 
-  try {
-    assert.equal(sends.length, 1);
-    assert.deepEqual(sends[0][1], { deliverAs: "followUp" });
-    assert.deepEqual(posts, []);
-    acceptSend();
-    await dispatch;
-    assert.deepEqual(posts, ["/v1/messages/mail-mid-turn/ack"]);
-  } finally {
-    dispatcher.setTurnActive(false);
-    acceptSend();
-    await dispatch;
-  }
+  state.busy = false;
+  dispatcher.flushHeld();
+  await waitForDrain();
+  assert.equal(sends.length, 1);
+  assert.deepEqual(posts, []);
+
+  dispatcher.messageEntered({ role: "custom", customType: "aweb-channel", details: sends[0][0].details });
+  await waitForDrain();
+  assert.deepEqual(posts, ["/v1/messages/mail-mid-run/ack"]);
+  dispatcher.close();
+});
+
+test("a chat entering the session marks nothing read", async () => {
+  const posts: string[] = [];
+  await acknowledgePresentedMail({ post: async (path: string) => { posts.push(path); } } as never, awakening());
+  assert.deepEqual(posts, []);
+});
+
+test("closing returns the wakes still held so the next session can deliver them", async () => {
+  const { calls, dispatcher } = busyPi();
+
+  await dispatcher.enqueue(mailAwakening("held-at-close"));
+  const left = dispatcher.close(new Error("session replaced"));
+
+  assert.deepEqual(left.map((event) => event.meta.message_id), ["held-at-close"]);
+  assert.equal(calls.length, 0);
 });
 
 test("dispatcher rejects a queued wake when the session shuts down", async () => {
   const dispatcher = createWakeDispatcher(fakePi(() => {
     assert.fail("pending wake must not inject after shutdown");
   }), () => {});
-  dispatcher.setTurnActive(true);
   const delivered = dispatcher.enqueue(awakening());
 
   dispatcher.close(new Error("session shutdown"));
