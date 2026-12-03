@@ -56,7 +56,7 @@ the approved files:
   version probe. `CLIENT` is the exact executable path the probe checked:
   `aweb` during the build, `aw` after the cut. A validator never runs a bare
   `aw` during the build, because that is the frozen client. The edition and
-  executable are trusted through the provider's reviewed binding record
+  executable are trusted through the framework's reviewed binding record
   (section 1.2), never through the integer marker or the basename: both
   editions may report `integration_contract: 1` and both may be named `aw`;
 - the identity selector rule names the standing selector (section 1.2);
@@ -87,15 +87,15 @@ rename of the command tree, and no legacy alias.
   repository where the commit resolves. The marker depends on the phase.
   Before the cut, the clean client (`aweb`) reports the integer
   `integration_contract: 1`, and only after it keeps every v1 promise. Its
-  pair for qualification is the provider release built for the standing
-  edition: that release accepts exactly 1 and is bound to this executable by
-  the binding record. From the cut the clean client reports 2 (section 1.7).
+  pair for qualification is the framework release built in the aweb
+  repository for the standing edition: that release accepts exactly 1 and is
+  bound to this executable by the binding record. From the cut the clean client reports 2 (section 1.7).
   The
   framework rejects an absent, malformed, older or newer value before any
   effect, and after an upgrade re-probes or keeps the checked executable.
   The marker says which contract a binary keeps, not which binary it is.
   Which edition and executable a seat uses is established independently, by
-  the provider's reviewed binding record: the exact absolute path, the
+  the framework's reviewed binding record: the exact absolute path, the
   edition, the home, and the service and issuer. Both editions may report the
   integer 1 and both may have the basename `aw`, so neither identifies the
   selected binary. Proof: a crossed executable that reports the same marker is
@@ -265,12 +265,13 @@ Open inputs from Pepe's side, recorded at approval:
 ### 1.7 The cut
 
 At the cut, the clean client takes the name `aw`. A released OATS provider
-(v1.49.2 and older) calls `aw` with `AWEB_IDENTITY_HOME` and `./.aw`, so the
-cut has three rules:
+(`oats-aweb` v1.49.2 and older) calls `aw` with `AWEB_IDENTITY_HOME` and
+`./.aw`, so the cut has three rules:
 
 1. **Which hosts.** A host gets the clean client under the name `aw` only once
-   its OATS provider has been converted to the standing edition. A host
-   running a released provider keeps the released `aw` until then.
+   it runs the framework code from the aweb repository, which binds the
+   standing edition. A host still running a released `oats-aweb` provider
+   keeps the released `aw` until then. `oats-aweb` itself is not changed.
 2. **The selectors stay.** After the cut, the clean client still selects
    through `--identity-home`, `AWEB_STANDING_IDENTITY_HOME` and
    `./.aweb-standing`. `AWEB_IDENTITY_HOME` and `./.aw` are never reused as
@@ -278,18 +279,18 @@ cut has three rules:
    typed refusal, before any request.
 3. **How `aw` is replaced.** The released `aw`'s update check never offers the
    clean client. The clean client is published in its own release line, and
-   the operator installs it as `aw` explicitly, as a step of the provider's
-   conversion. Nothing replaces `aw` under a frozen caller.
+   the operator installs it as `aw` explicitly, as a step of the host's move
+   to the framework code. Nothing replaces `aw` under a frozen caller.
 
 **The marker at the cut.** When only the standing edition is left, the clean
-client reports `integration_contract: 2`, and the provider release built for
+client reports `integration_contract: 2`, and the framework release built for
 it accepts exactly 2. At a probe of the clean `aw`:
 
-- a converted provider gets 2 and proceeds;
+- the framework gets 2 and proceeds;
 - a released provider gets the same 2, accepts only 1, and refuses before any
   effect.
 
-The provider's reviewed binding of the exact absolute executable still decides
+The framework's reviewed binding of the exact absolute executable still decides
 which binary is probed. This change of marker is part of the standing edition's
 approval by both sides.
 
@@ -301,9 +302,9 @@ to the standing client. Work item `aweb-adyx.25` ("E6 for the cohort").
 Contract v1 lists what the framework may rely on today. The cohort's daily
 work also needs the wake service, resident custody and grants, the roster and
 team effects, identity for spawned seats and harvesters, verified delivered
-events, script-facing JSON and agent control. The framework, the provider
-inside it, the wake broker and the channel plugin are built in the aweb
-repository, by our side. Every command, field, shape or admission rule this
+events, script-facing JSON and agent control. The framework code, the wake
+broker and the channel plugin are built in the aweb repository, by our side.
+The converted path depends on no `oats-aweb` change. Every command, field, shape or admission rule this
 section adds beyond v1 is a contract change: protocol coordination reviews it,
 and both the producer and the consumer (Pepe's side, through
 oats-integration-coordinator) agree it before it is built. The wake and
@@ -319,7 +320,7 @@ state; install read it at sha256 `f729cd5d…`, and it was revised on
 2026-11-29, now `97e2be22…`). The inventory describes the framework merge as a
 whole. Its command-tree rows assume `aw fleet …`, which no longer applies: the
 framework's own command names are decided on the framework side. Here it is
-used only for what the provider needs from the client. The OATS desktop API,
+used only for what the framework needs from the client. The OATS desktop API,
 setup files, kernel feature flags, provider hooks and private home layouts
 stay with their owners. A pilot seat's two-day command log (194 mail replies,
 170 sends of which 88 continue a conversation and two use a global address,
@@ -340,7 +341,7 @@ customers, the hosted product, Pepe's side and aweb.ai identities that stay
 there. The operator chooses the binding explicitly for each operation
 (the 28 November decision on aweb-adyx.10 and .11).
 
-- The provider passes every consumer that needs it the exact absolute
+- The framework passes every consumer that needs it the exact absolute
   executable and home, the contract family, the selected team where it
   applies, the trusted service and issuer coordinates, and the delivery
   selection, in a reviewed, versioned form. Its argument array and binding
@@ -355,7 +356,7 @@ there. The operator chooses the binding explicitly for each operation
   substituted. A frozen read or message uses its own service, with the
   contacts that stay there, and there is no bridge between the registries.
 - Proof: separate sessions on one seat, with every handoff inspected (the
-  host broker, the channel plugin, the provider, the apps, and a configured
+  host broker, the channel plugin, the framework, the apps, and a configured
   hosted MCP). For each path, record the client or transport, the home or
   hosted principal, and the issuer it uses. A hosted connector proves its own
   reviewed service and custody lane: a CLI binding does not show that it
@@ -390,7 +391,7 @@ named. Inventory row ids are given for each.
 | Spawn identity for seats and harvesters (a25–a27, a37, a46, c12, d28–d29, e14–e16) | **Keep** a valid fresh chained identity, and the exact invite, creator, key, certificate and workspace result, for an ordinary spawn and a harvester spawn (B10). **Move** plan, execution, automation provenance, display attribution and the selected join source. No parent private key enters the child, and there is no fallback to a chainless spawn. Failure and cancel recovery are proved from the owners' receipts before a harness is launched. |
 | Retired leftovers on the roster (b23, e11, e13, e20, and the provider's roster source) | **Keep** typed exact release and retirement, and evidence-backed cleanup status. **Move** the display of retired leftovers and their recovery routing, bound to team, certificate and authorised origin. Keep the active-workspace conflict and incomplete-source evidence. **Drop** the use of stored command text and any automatic revoke on a roster read. Old provider records are converted by the approved conversion owner, keeping their receipts. |
 | Health and status publishing (b19; a38–a40, d36–d38, e36–e37) | **Drop** the frozen status publisher, its scheduled and managed launch, and the framework release's dependency on it. Its old job is converted or disabled by the framework conversion. No support shim, and an old publisher success is never readiness. Wake and custody health checks stay their own inputs. |
-| Briefing, skills and tasks (b20, e24, d87–d89; b27–b28, b47, c11, d45) | **Move** the TASK.md messaging brief and the `/oats-aweb` and `/aweb-messaging` skills to the reviewed argument arrays and receive and recovery behaviour before C7. Keep the tasks provider's package, slot and joined-home binding separately. The task and install commands are user and agent commands under `.11.4`, proved end to end with the cohort, with no new framework vector. |
+| Briefing, skills and tasks (b20, e24, d87–d89; b27–b28, b47, c11, d45) | **Move** the TASK.md messaging brief and the `/oats-aweb` and `/aweb-messaging` skills to the reviewed argument arrays and receive and recovery behaviour before C7. The optional Tasks capability is Juan's, outside E6's required framework handoff: the converted path carries no tasks package, slot or joined-home binding. The task and install commands are user and agent commands under `.11.4`, proved end to end with the cohort, with no new framework vector. |
 
 Provider source checked beyond the inventory, at oats-aweb `0e1b1bb6`:
 `lib/wake-service.mjs`:84–131 and 319–360 (the host unit and runtime),
@@ -464,7 +465,7 @@ cut.
 | Typed delivered-event read | none | none: the existing presentation vector is adopted | proposed (section 2.7) |
 | Channel on stdio, for an integration that is not an MCP host (the Hermes platform) | none: the Hermes platform drives `aw events stream`, `mail show`, `chat history`, `mail ack` and `chat read` itself | hidden `channel stdio`: channel-core's channel loop, embedded and run with node as `aw` embeds its wake runner, for the selected standing home; each awakening is one JSON line on stdout, and its stores are under `~/.config/aweb-standing`. The integration acks mail itself with `mail ack` once it has handled the message; chat is marked read on presentation | decided (coordinator 13c446bc; ack 6767d6aa) |
 | Mail send to an alias the selected team lacks | without an explicit `--team`, after the alias is confirmed absent from the selected team, may search the home's other workspace memberships, and switches team only for a unique match (`cli/go/cmd/aw/helpers.go`:504–593) | resolves a bare alias within the selected team. A failed lookup never switches teams (section 1.2): an alias miss that fell through to another team would change the team on failure, and a failure never changes binary, home, issuer, team or protocol (:131–132) | accepted (Antares 2e235508) |
-| Hidden mail flags `--legacy-plaintext` and `--new-conversation` | hidden: `--legacy-plaintext` is a deprecated alias for `--plaintext` on send and reply, and `--new-conversation` is accepted for compatibility with released OATS providers (`cli/go/cmd/aw/mail.go`:1056–1059, 1073–1074) | not carried. Released providers keep calling the frozen `aw` (:260–277); the framework on aweb is new, and the standing provider's argument array passes neither (`docs/vectors/standing-integration-contract-v1.json`:1978–1993) | accepted (Antares 2e235508) |
+| Hidden mail flags `--legacy-plaintext` and `--new-conversation` | hidden: `--legacy-plaintext` is a deprecated alias for `--plaintext` on send and reply, and `--new-conversation` is accepted for compatibility with released OATS providers (`cli/go/cmd/aw/mail.go`:1056–1059, 1073–1074) | not carried. Released providers keep calling the frozen `aw` (:260–277); the framework on aweb is new, and the framework's argument array passes neither (`docs/vectors/standing-integration-contract-v1.json`:1978–1993) | accepted (Antares 2e235508) |
 | Identity-only send from a home with no team | signs as the identity alone, at the configured service (`cli/go/cmd/aw/mail_sender_selection.go`:19–58; `cli/go/cmd/aw/mail.go`:73–85 and `cli/go/cmd/aw/helpers.go`:401–415) | Identity-only send from a home with no team: not carried. A standing home's service is its team's signed server record (awid-sot.md:993-1011; section 1.2); a home with no team has none. | decided (Antares 9d214c32) |
 | Encryption key setup, rotation, renewal and inspection | `aw id encryption-key setup\|rotate\|show`, and the same setup, re-signing, renewal and publication before an encrypted send and before a networked command, holding the keyring's own lock across the publication (`cli/go/cmd/aw/id_encryption_key.go`:100–330, `cli/go/cmd/aw/encryption_renewal.go`, `cli/go/cmd/aw/mail.go`:675–690) | `aweb id encryption-key setup\|rotate\|show`, with aw's JSON (`status`, `key_id`, `public_key`, `private_key_path`, `state_path`, `assertion_path`, `published`, `publish_skipped`, `warning`), and the same steps before an encrypted send and before a mail or chat command. Each write holds `standing-home.json` exclusively (section 3.1) but never across a publication, which readers would otherwise wait out: the key is prepared under the lock, published without it, and recorded under it again only while the published assertion is still the active one. Publication goes only to the home's pinned registry and its checked service | proposed |
 
@@ -484,8 +485,8 @@ side. There is no call-site compatibility bridge to the released `aw`.
 
 ### 2.6 Proof and cost
 
-The cohort acceptance run uses the pinned clean client, the framework and
-provider built in the repository, qualified wake and custody service fixtures,
+The cohort acceptance run uses the pinned clean client, the framework code
+built in the aweb repository, qualified wake and custody service fixtures,
 and the real matched pilot, server and AWID. It runs a permanent resident seat
 with a grant and an ephemeral seat. Each receives a verified mail wake, has
 the approved scoped grant and its read-back, appears on the right roster, and
@@ -568,9 +569,11 @@ and protocol coordination (d9d5d856).
   - one identity is never delivered by both brokers on a host. The standing
     broker refuses an `aw` home, which has no standing marker. The frozen
     `aw` broker doesn't check the marker, and a standing home has `aw`'s file
-    names. So the provider refuses the other direction: its verified binding
-    of each seat to the standing client refuses to register a standing home
-    with the frozen broker, before registration (section 2.1). The proof runs
+    names. So the other direction is the new framework's to keep: a standing
+    home is registered only with the native broker. Its verified binding of
+    each seat to the standing client refuses to register a standing home with
+    the frozen broker, before registration (section 2.1). No check is assumed
+    in the frozen broker, and none is added to `oats-aweb`. The proof runs
     a real frozen `aw` broker beside the standing one, each with a valid seat
     of its own. A message to each seat is delivered exactly once, through its
     own broker. Each crossed registration is refused at its boundary, and
@@ -1060,9 +1063,9 @@ This section adds no framework v1 promise. The `who` invocation above is
 already in v1, and it matches v1's `who` entry. The separately addressed
 `id create --name N --domain D` also stays v1
 (`ab3e3052c6:docs/cli-integration-contract.md`:289–299). The local and
-no-address forms add no v1 promise. The calls the provider makes for the seat path (B10 §7) are a
+no-address forms add no v1 promise. The calls the framework makes for the seat path (B10 §7) are a
 proposed standing-edition delta. They need protocol review and the consumer's
-approval before the provider relies on them, but that does not stop the client
+approval before the framework relies on them, but that does not stop the client
 commands from being built.
 
 ### 3.1 The standing home's private layout
