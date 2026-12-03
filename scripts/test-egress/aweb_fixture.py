@@ -180,17 +180,31 @@ async def main() -> None:
             server_origin = server_url.replace("127.0.0.1", server_host, 1)
         server_mount = os.environ.get("AW_COMMAND_SERVER_MOUNT", "")
         server_url = server_origin + server_mount
-        domain, controller = (
-            os.environ["AW_COMMAND_DOMAIN"],
-            os.environ["AW_COMMAND_CONTROLLER"],
-        )
+        domain = os.environ["AW_COMMAND_DOMAIN"]
         # Real DNS packets pass through the production domain verifier.
-        # AW_COMMAND_DNS_REGISTRY, when set, is published as the record's
-        # explicit registry field; otherwise the record names none.
-        record = f"awid=v1; controller={controller};"
-        if dns_registry := os.environ.get("AW_COMMAND_DNS_REGISTRY"):
-            record += f" registry={dns_registry};"
-        zone = DnsServer({("_awid." + domain, "TXT"): [f'"{record}"']})
+        # AW_COMMAND_DNS_RECORD_FILE, when set, is a test's file holding the
+        # _awid value it published, as an operator publishes DNS once the
+        # controller is prepared: each query is answered with the file's
+        # current value, and with no record while the file is absent or
+        # empty. Otherwise the record is fixed at start: AW_COMMAND_CONTROLLER,
+        # and AW_COMMAND_DNS_REGISTRY, when set, as its explicit registry
+        # field; unset, the record names none.
+        if record_file := os.environ.get("AW_COMMAND_DNS_RECORD_FILE"):
+
+            def published(_queries: int) -> list[str]:
+                try:
+                    value = Path(record_file).read_text().strip()
+                except FileNotFoundError:
+                    return []
+                return [f'"{value}"'] if value else []
+
+            answer = published
+        else:
+            record = f"awid=v1; controller={os.environ['AW_COMMAND_CONTROLLER']};"
+            if dns_registry := os.environ.get("AW_COMMAND_DNS_REGISTRY"):
+                record += f" registry={dns_registry};"
+            answer = [f'"{record}"']
+        zone = DnsServer({("_awid." + domain, "TXT"): answer})
         await zone.start()
         resources.callback(zone.close)
         resolver = dns.asyncresolver.Resolver(configure=False)
