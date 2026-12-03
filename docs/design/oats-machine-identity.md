@@ -33,9 +33,11 @@ domain's root, through the person who added the machine. Its readers report
 
 ## 2. Roles
 
-- **Person.** A registered human did:aw. Its issuer is the domain root
-  (awebai.org for our people). The person is the parent of each machine they
-  add, and answers for everything beneath it.
+- **Person.** A registered human did:aw. An own domain's first person is
+  issued by that namespace's root, through O0's first-human exchange. Every
+  later person this design describes enters through O1 at sign-in, under the
+  aweb.ai issuer. The person is the parent of each machine they add, and
+  answers for everything beneath it.
 - **Machine identity.** One **registered did:aw**, kind `agent`, per machine.
   The person who added the machine signs its certificate once.
   - Its key is created and kept by its client in the machine's own OATS
@@ -108,9 +110,10 @@ Nothing new is built for this case beyond B9's commands.
 ### 3.2 The service holds the person's key
 
 For a person with no key of their own, such as a host-managed invitation, the
-pilot's custody signs with the person key. This is **one closed lane**,
-beside custody §3.4's existing exception for a person's own hosted agent
-(aweb-cloud 10b2696, row cfc3126). It is the same rule: whoever creates an
+pilot's custody signs with the person key. This is **one closed lane**:
+custody §3.4 names it as its second exception, beside the first, for a
+person's own hosted agent, and §8.5 describes the machine identity
+(aweb-cloud 9e4556a). It is the same rule: whoever creates an
 agent signs for it (spec §13).
 
 - **The effect:** the parent signature for this person's own machine
