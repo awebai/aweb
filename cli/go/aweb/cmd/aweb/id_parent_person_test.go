@@ -188,3 +188,39 @@ func TestParentRequestLocalParentCannotAdmitHuman(t *testing.T) {
 		t.Fatalf("refused human request recorded: %v %v", entries, err)
 	}
 }
+
+// The prepared human the request signs as is the one it selected: a change
+// to the prepared record during the passphrase prompt is refused before the
+// signature is used, records no request, and keeps the change (the shape of
+// TestApproveRefusesAPersonChangedDuringItsGaps's prompt control).
+func TestParentRequestRefusesAHumanChangedDuringThePrompt(t *testing.T) {
+	p := newParentRun(t)
+	root := newNamespaceRoot(t, "example.com", newKey(t))
+	inv := root.invite()
+	prompting := p.person()
+	prompting.Prompt = func(string) ([]byte, error) {
+		p.prompts++
+		record, err := awconfig.LoadHumanRecord("example.com", p.human.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record.RegistryURL = "https://registry.elsewhere.test"
+		if err := awconfig.SaveHumanRecord(record); err != nil {
+			t.Fatal(err)
+		}
+		return []byte(humanPassphrase), nil
+	}
+	if _, _, err := executeIDParentRequest(standinghome.Home{}, idParentRequestInput{Person: prompting, InvitationID: inv.InvitationID, RootParent: true}); err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Fatalf("a human changed during the passphrase prompt: %v", err)
+	}
+	if p.prompts != 1 {
+		t.Fatalf("the human was asked %d times, not once", p.prompts)
+	}
+	if entries, err := os.ReadDir(p.requests(t).Dir); !errors.Is(err, os.ErrNotExist) || len(entries) != 0 {
+		t.Fatalf("a refused request was recorded: %v", entries)
+	}
+	record, err := awconfig.LoadHumanRecord("example.com", p.human.ID)
+	if err != nil || record.RegistryURL != "https://registry.elsewhere.test" {
+		t.Fatalf("the concurrent change was not kept: %+v (%v)", record, err)
+	}
+}
