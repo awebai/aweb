@@ -344,14 +344,14 @@ func TestIDTeamSetServerNamesTheBaseConnectRequires(t *testing.T) {
 	}
 }
 
-// awidRecord answers the namespace's _awid record with value, and every other
+// namespaceTXT answers the namespace's _awid record with value, and every other
 // name as the stack's DNS does.
-type awidRecord struct {
+type namespaceTXT struct {
 	awid.TXTResolver
 	name, value string
 }
 
-func (r awidRecord) LookupTXT(ctx context.Context, name string) ([]string, error) {
+func (r namespaceTXT) LookupTXT(ctx context.Context, name string) ([]string, error) {
 	if strings.TrimSuffix(name, ".") == strings.TrimSuffix(r.name, ".") {
 		return []string{r.value}, nil
 	}
@@ -381,7 +381,7 @@ func TestIDTeamShowServerNeedsNoControllerHome(t *testing.T) {
 	fresh := filepath.Join(canonicalDir(t), "fresh")
 	for name, resolver := range map[string]awid.TXTResolver{
 		"a record naming none": op.stack.TXTResolver(),
-		"a record naming an unusable origin": awidRecord{
+		"a record naming an unusable origin": namespaceTXT{
 			TXTResolver: op.stack.TXTResolver(), name: awid.AWIDTXTName(op.domain),
 			value: "awid=v1; controller=" + didOf(op.controller) + "; registry=" + op.pin(t) + ";",
 		},
