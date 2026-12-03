@@ -178,14 +178,14 @@ func exportArtifact(h awid.MembershipHandback) ([]byte, error) {
 
 // checkExportPath requires the export's file to be one the exclusive writer
 // may create without following a link: no existing component of its path a
-// link, and the file itself absent or a regular file, as the existing checked
-// output paths require (pathpreflight).
+// link, with no exception, and the file itself absent or a regular file, the
+// strict checked-output policy attachment output uses (pathpreflight).
 func checkExportPath(path string) error {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return refuse("export_path", "--export %s: %v", path, err)
 	}
-	if err := pathpreflight.PreflightFile(absolute, "--export file", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
+	if err := pathpreflight.PreflightFile(absolute, "--export file", pathpreflight.Options{}); err != nil {
 		return refuse("export_path", "%v", err)
 	}
 	return nil

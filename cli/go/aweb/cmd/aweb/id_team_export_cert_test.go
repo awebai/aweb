@@ -371,9 +371,9 @@ func TestTeamFetchCertExportSelectorGuards(t *testing.T) {
 	}
 }
 
-// The export's file is checked as the existing checked output paths are
-// (pathpreflight): under a parent that is a link it is refused before
-// anything is read, where the exclusive writer would follow the link (Install's
+// The export's file is checked by the strict checked-output policy
+// (pathpreflight with no exception): under a parent that is a link, even one
+// above the temporary directory, it is refused before anything is read, where the exclusive writer would follow the link (Install's
 // G5 e59dc2d5 review witnesses, kept as controls). An ordinary parent passes.
 func TestTeamExportCertRefusesALinkedOutputPath(t *testing.T) {
 	_, person := seatBindingTestDIDKey(t)
@@ -401,6 +401,15 @@ func TestTeamExportCertRefusesALinkedOutputPath(t *testing.T) {
 	}
 	if err := selection(filepath.Join(canonicalDir(t), "absent", "membership.json")); err != nil {
 		t.Fatalf("an ordinary parent not yet made: %v", err)
+	}
+	// No link is excepted, also one the temporary directory lies beneath.
+	tmp := filepath.Join(link, "tmp")
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", tmp)
+	if err := selection(filepath.Join(tmp, "membership.json")); !errors.As(err, &refused) || refused.code != "export_path" {
+		t.Fatalf("a link above the temporary directory: %v; want an export_path refusal", err)
 	}
 
 	var stdout, stderr bytes.Buffer
