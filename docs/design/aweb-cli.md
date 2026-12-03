@@ -453,7 +453,7 @@ cut.
 | Identity selector | `--identity-home`, `AWEB_IDENTITY_HOME`, `./.aw` | `--identity-home`, `AWEB_STANDING_IDENTITY_HOME`, `./.aweb-standing`; an ignored frozen selector is refused with `identity_home_not_standing` | reviewed (4e9b93bf); refusal proposed (section 1.2) |
 | Agent instruction files | `init` and `workspace connect` may write `AGENTS.md` and `CLAUDE.md`; `--do-not-touch-agents-md` turns that off | write neither file; the flag is not carried; the framework writes agent instructions | accepted (release-maintainer 8fd7b582) |
 | Global resident by setup key, hosted new account | `init --global`, `init --new-account` | typed refusal `standing_owner_unavailable` | reviewed; code proposed |
-| Foreground wake service | `aw wake run` | `wake run`, with `--max-streams` and `--oats-bin`; `--coalesce` and `--rate-limit` dropped | proposed with E6.2's unit surface (section 2.7) |
+| Foreground wake service | `aw wake run` | `wake run`, with `--max-streams` and `--oats-bin`; `--coalesce` and `--rate-limit` dropped | implemented (`5c9e19814d`, install ACK `de05b415`); its unit is proposed (section 2.8) |
 | Wake pause, resume, register flags, guarded deregister, store selection | `aw wake pause\|resume`, register's flag form, `deregister --require-managed-stop --expect-registration`, `AW_WAKE_STATE_DIR` | the same spellings; `AWEB_STANDING_WAKE_STATE_DIR`, default `~/.config/aweb-standing/wake` | proposed (section 2.7) |
 | Resident custody service | `aw custody serve` | pending | needs review |
 | Wake and custody manager lifecycle | provider-installed units | separately versioned E6.2 surface | reviewed as a separate surface; spellings pending |
@@ -585,6 +585,159 @@ and protocol coordination (d9d5d856).
   the bound executable.
 - **Not in this delta:** `wake run` and the manager lifecycle (E6.2), agent
   control, custody and grants, roster and teams.
+
+### 2.8 The standing wake unit (aweb-adyx.25, proposed)
+
+This is section 1.4 item 2's lifecycle for the wake service: the per-user unit
+that keeps `aweb wake run` running. It is a separately versioned E6.2 surface,
+and a framework consumer relies on it only once it is pinned. It replaces, as
+behaviour, the frozen provider's `oats aweb wake install | status | uninstall`
+(oats-aweb `0e1b1bb6`, `docs/wake-service.md` and `lib/wake-service.mjs`),
+which keeps serving frozen seats unchanged. The custody unit is not in this
+proposal.
+
+**The foreground entry (implemented, `5c9e19814d`).** `aweb wake run
+[--state-dir DIR] [--max-streams N] [--oats-bin PATH]`. `--coalesce` and
+`--rate-limit` are dropped. Run on a missing standing store, it refuses with
+`wake_store_not_standing` before any lock, directory or socket is written. A
+second start exits 0, naming the running broker's pid. The daemon reports its
+own build's version and commit. It serves only standing bindings.
+
+**Commands.** `aweb wake service install | status | remove [--json]`, run by
+the operator in their own shell, as the user who runs the seats.
+
+- They act only on this user's per-user manager: launchd's `gui/<uid>` domain
+  on macOS, `systemctl --user` on Linux.
+- They are separate from `wake register`, readiness and grant revocation.
+- Success emits one JSON document with `--json`. A refusal is exit 2 with one
+  error envelope; a manager or verification failure is exit 1 with one error
+  envelope. `status` exits 0 whatever it finds: its findings are data.
+
+**The unit.**
+
+- **Label** `ai.aweb.standing-wake`: the systemd unit
+  `$XDG_CONFIG_HOME/systemd/user/ai.aweb.standing-wake.service` (else
+  `~/.config/systemd/user/`), and the launchd agent
+  `~/Library/LaunchAgents/ai.aweb.standing-wake.plist`. Its log is
+  `~/Library/Logs/ai.aweb.standing-wake.log`. It is distinct from the frozen
+  `ai.aweb.wake`, so the two units coexist on one host.
+- **Marker.** The first line, an XML comment in the plist, is `Written by aweb
+  wake service install`. A file at the label's path with the marker is ours;
+  without it, it is foreign.
+- **Program.** `[ABS_AWEB, wake, run, --oats-bin, ABS_OATS]`:
+  - `ABS_AWEB` is the exact executable running `install` (its own absolute
+    path, as `wake run` names itself for its workers). It is never a PATH
+    lookup.
+  - The unit runs the default standing store: no `--state-dir`.
+  - While the frozen provider serves the host, neither `ABS_AWEB`'s basename
+    nor its link target's basename may be `aw`, because the frozen provider
+    recognises its own broker by that basename (`lib/wake-service.mjs`:252–256).
+    The final rename follows the host migration as its own amendment.
+- **Environment.** Stated in full and built from nothing: `PATH` only. It holds
+  the directories of `ABS_AWEB` and its link target, of `ABS_OATS` and its link
+  target, of `node` and of `tmux`, then the frozen provider's fallback
+  `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`, with
+  duplicates dropped. The worker finds `node` on `PATH`, and `oats` session
+  calls exec `tmux` and `ps` from it.
+  - The unit never carries `AW_WAKE_STATE_DIR`, `AWEB_STANDING_WAKE_STATE_DIR`,
+    `AW_WAKE_OATS_BIN`, `AWEB_IDENTITY_HOME`, `AWEB_STANDING_IDENTITY_HOME`,
+    `AWEB_URL` or `AWID_REGISTRY_URL`.
+  - Each binding's service and registry come from its home's checked binding
+    (section 2.7), so no registry pin is needed.
+- **Quoting and lifecycle.** Values are quoted as the frozen unit's are, and
+  restarts work as the frozen unit's do:
+  - systemd: `Type=simple`, `Restart=always`, `RestartSec=10`,
+    `WantedBy=default.target`;
+  - launchd: `RunAtLoad` and `KeepAlive` true.
+  - A restart on macOS is `bootout` then `bootstrap`, never `kickstart -k`.
+
+**Which unit is ours, and which is foreign.**
+
+- A unit runs the standing broker when its program, or its program's link
+  target, has the basename `aweb` and is followed by `wake run`.
+- Every such unit in the user unit directory other than ours is foreign, and so
+  is a file at our path without the marker. `install` and `remove` never
+  change, adopt or remove a foreign unit.
+- A frozen `aw wake run` unit is not foreign here, and a standing unit is not
+  foreign to the frozen provider. Each broker serves its own store, and one
+  identity is never delivered by both (section 2.7).
+
+**`install`.** Every check runs before anything is written, in this order:
+
+| Check | Refusal |
+| --- | --- |
+| A supported per-user manager is present (macOS launchd, Linux systemd `--user`) | `wake_service_unsupported` |
+| Not run as root, and the user owns the standing store | `wake_service_wrong_user` |
+| A marked standing store exists at the default selection, since only `wake register` creates one; `AWEB_STANDING_WAKE_STATE_DIR` unset, because the unit would not carry it | `wake_store_not_standing` (message: register a home first); `wake_service_state_dir` |
+| The executable's basename and its link target's are not `aw` | `wake_service_executable_name` |
+| `oats` (`--oats-bin`, else on `PATH`) and `node` are found | `wake_service_path`, naming each missing command |
+| No foreign standing unit | `wake_service_conflict`, naming each unit's path and its retire steps |
+| No standing broker running outside our unit: the store's lock owner is our unit's process or its child | `wake_service_unsupervised`, naming the pid |
+
+- Then it writes the unit when the text differs, or there is none, and starts
+  or restarts it with the frozen provider's manager commands for its own label.
+- It then verifies by reading `wake status --json` for up to about 10 seconds.
+  It passes when:
+  - `daemon_running` is true;
+  - `daemon_pid` is the unit's process or its child;
+  - `daemon_version` and `daemon_commit` equal the exact executable's own
+    `version --json` answer (section 1.2).
+
+  Otherwise it is `wake_service_not_running`: the unit is kept, and the
+  message names the log.
+- A manager command that fails is `wake_service_manager`, with the command's
+  output. `wake-linger-off` (Linux) and `wake-tmux-missing` are warnings, not
+  refusals.
+- The answer is `{unit: {manager, label, path, written}, daemon: {running, pid,
+  version, commit}, warnings: [...]}`. A rerun restarts the broker, which is
+  how an upgraded executable is picked up.
+
+**`status`.** Read-only:
+
+- `store: {present}`, so "no store yet" stays distinct from "unit down";
+- `unit: {manager, label, present, path, executable, executable_current,
+  others}`. `executable` is the program the unit names. `executable_current`
+  says whether it is the executable answering, and `others` lists the foreign
+  standing units;
+- `daemon: {running, pid, supervised, version, commit}`. `supervised` says
+  whether the daemon is the unit's process.
+
+**`remove`.**
+
+- It removes only our unit. systemd: `disable --now`, then remove the file,
+  then `daemon-reload`. launchd: `bootout` when loaded, then remove the file.
+- A foreign file at our path is `wake_service_conflict`.
+- With no unit it answers `{unit: {..., removed: false}}`, exit 0, so a
+  repeated removal is a no-op. Registrations and the store are untouched.
+
+**Compatibility.** There is no `aw` version floor. The pin is the exact
+executable's edition probe, and `status` reports the running daemon's actual
+native version and commit. The provider's frozen floor does not apply.
+
+**Proof (section 1.4 item 2).** Run against the real per-user managers in
+isolated fixtures that B9 owns with the gate owners:
+
+- the selected managed unit;
+- a repeated install;
+- status after a manager restart;
+- removal and a repeated removal;
+- `wake_service_wrong_user` and `wake_service_unsupported`;
+- the frozen `ai.aweb.wake` unit, other services and every identity
+  untouched;
+- a written file whose daemon never reports running is
+  `wake_service_not_running`, never success.
+
+A frozen broker unit beside the standing one keeps section 2.7's exactly-once
+proof.
+
+**Open for decision**, each to be settled by install and protocol review:
+
+- the label `ai.aweb.standing-wake`;
+- the verb group `wake service` (install, status, remove);
+- whether a `--plan` dry run is carried;
+- whether a custom store is served (here, the default store only);
+- the wrong-user rule (here, root, or a store owned by another uid);
+- the refusal spellings above.
 
 ## 3. Identity commands for B10
 
