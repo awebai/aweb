@@ -1,10 +1,12 @@
 """The user-path stage states its coverage on the new track and owns its stack."""
 
+import builtins
 import json
 import os
 import time
 import shlex
 import signal
+import symtable
 import subprocess
 from pathlib import Path
 import sys
@@ -707,6 +709,35 @@ class UserPathsAdmission(unittest.TestCase):
                 sorted(files), ["controllers/example.test.key", "identity.yaml"]
             )
             self.assertEqual(files["controllers/example.test.key"][0], 3)
+
+    def test_the_aweb_cases_name_only_what_their_module_defines(self):
+        # A case that calls a name its module does not define (a missing
+        # import, or a helper renamed away) fails only on the lane, and only
+        # on the path that reaches it.
+        saved = os.environ.get("AWEB_BIN")
+        os.environ["AWEB_BIN"] = "/unused"
+        try:
+            runner = load("user_paths_aweb")
+        finally:
+            if saved is None:
+                os.environ.pop("AWEB_BIN")
+            else:
+                os.environ["AWEB_BIN"] = saved
+        source = Path(runner.__file__).read_text()
+        missing = set()
+        scopes = [symtable.symtable(source, runner.__file__, "exec")]
+        while scopes:
+            scope = scopes.pop()
+            scopes.extend(scope.get_children())
+            for symbol in scope.get_symbols():
+                if (
+                    symbol.is_referenced()
+                    and (symbol.is_global() or scope.get_type() == "module")
+                    and not hasattr(runner, symbol.get_name())
+                    and not hasattr(builtins, symbol.get_name())
+                ):
+                    missing.add(symbol.get_name())
+        self.assertEqual(missing, set())
 
 
 if __name__ == "__main__":
