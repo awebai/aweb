@@ -33,7 +33,7 @@ need a recent Claude Code, and the docs name the version.
 |---|---|---|
 | Managed settings (root-owned file, MDM, server-managed) | a human admin | The only layer that can forbid something on every session (`permissions.deny`, `permissions.disableAutoMode`). Name it to the admin; never write it. |
 | **User settings: `settings.json` in the Claude config the launch uses** | **you, approved by the person** | **This skill's layer:** `permissions.defaultMode`, `allow`, `ask`, `deny` and the `autoMode` block |
-| A launch configuration's `args` | you (`oats launch-config set`) | Refused at spawn with `E_LAUNCH_PROBE_UNSUPPORTED` while a capability requires a package for that harness; with oats.aweb, this covers every Claude launch |
+| A launch configuration's `args` | you (`oats launch-config set`) | Refused at spawn with `E_LAUNCH_PROBE_UNSUPPORTED` while a capability requires a package for that harness |
 | The home's `.claude/settings.json` | oats.core, at every start | Never: it is capability-managed, and Claude ignores `defaultMode: "auto"` and `autoMode` in project files |
 | The home's `.claude/settings.local.json` | Claude's "don't ask again" | Per instance, gone at respawn: not a setup layer |
 | `--settings` | none | Refused in `args` by the same package check; Claude also honours only the last `--settings`, so capabilities avoid it |
@@ -47,8 +47,8 @@ Without one, it is the person's own `~/.claude`. Then the person chooses:
 - **A config for the agents only:** a launch configuration with its own
   `CLAUDE_CONFIG_DIR` (`/oats-workspace-config`). The person logs in there
   once (`CLAUDE_CONFIG_DIR=<dir> claude`, then `/login`, in their own
-  terminal). Harness trust (`oats harness trust`) and the channel plugin
-  (`/oats-host-delivery`, Choice 1) then target that directory too.
+  terminal). Harness trust (`oats harness trust`) then targets that
+  directory too.
   Recommend this when the person also uses Claude for their own work.
 
 **Why not launch args.** The package probe, `claude plugin list --json`,
@@ -293,10 +293,9 @@ oats readiness --soul S --json
   effective `autoMode` with your entries. Drop the variable for `~/.claude`.
 
 Then the behaviour, with the first working soul (`/oats-onboarding`
-card 8). Put these in its first task: `oats status`, `aw mail inbox`,
-`git status`, and `gh pr list` when it works in a GitHub repository.
+card 8). Put these in its first task: `oats status`, `git status`, and `gh pr list` when it works in a GitHub repository.
 While it runs, `oats status --json` must never show `waitingOnYou` with `reason: "permission"` on its row: oats.core sets that on
-every permission prompt. Card 8's mail exchange proves `aw`. A prompt that
+every permission prompt. A prompt that
 does show names the command: add a narrow allow rule, an `autoMode`
 entry, or keep it gated, with the person. No readiness item checks
 permissions; this is the check.

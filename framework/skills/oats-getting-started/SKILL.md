@@ -68,10 +68,7 @@ messaging, which this release can't set up yet, and stop.
   asked to (see "Never").
 - **The time budget.** The whole setup should take a few minutes, and only
   seconds of the person's time: their answers, a login to approve, a secret
-  to type. Don't wait more than about a minute for the Desktop's background
-  download once the CLI is installed: if it hasn't verified by then, go on
-  without the Desktop and record that in the hand-over (the person can
-  install it later with the setup expert, through `/oats-upgrade`).
+  to type.
 - **Talk to a newcomer, in everyday words.** They may not know what a
   repository, Git, a terminal or a command is. Talk about their projects,
   code and folders: "your agents' shared setup" (the workspace), "the setup

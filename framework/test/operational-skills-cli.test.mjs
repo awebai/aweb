@@ -19,14 +19,18 @@ const SKILLS = [
   "oats-package/capabilities/oats-setup/skills/oats-onboarding/SKILL.md",
   "oats-package/capabilities/oats-setup/skills/oats-setup-expert/SKILL.md",
   "oats-package/capabilities/oats-setup/skills/oats-agent-permissions/SKILL.md",
-  "oats-package/capabilities/oats-setup/skills/oats-host-delivery/SKILL.md",
   "oats-package/capabilities/oats-setup/skills/oats-workspace-config/SKILL.md",
   "oats-package/capabilities/oats-setup/skills/oats-teams/SKILL.md",
   "oats-package/capabilities/oats-setup/skills/oats-package-pins/SKILL.md",
   "oats-package/capabilities/oats-setup/skills/oats-automations/SKILL.md",
-  "oats-package/capabilities/oats-setup/skills/oats-upgrade/SKILL.md",
   "oats-package/capabilities/oats-onboarding/skills/oats-tailor-workspace/SKILL.md",
   "skills/oats-getting-started/SKILL.md",
+];
+// Skills whose procedure is not available at this review checkpoint: each says so, and teaches no
+// command in its place.
+const UNAVAILABLE = [
+  "oats-package/capabilities/oats-setup/skills/oats-host-delivery/SKILL.md",
+  "oats-package/capabilities/oats-setup/skills/oats-upgrade/SKILL.md",
 ];
 // Flags a command's own usage line accepts but the top-level `oats help` omits.
 // Each one must still exist in the CLI source; remove the entry once help lists it.
@@ -155,5 +159,13 @@ for (const rel of SKILLS) {
         assert.ok(known, `flag ${flag} in "${line}" is not in oats help`);
       }
     }
+  });
+}
+
+for (const rel of UNAVAILABLE) {
+  test(`${rel}: says its procedure is not available at this review checkpoint, and teaches no command`, () => {
+    const text = readFileSync(join(ROOT, rel), "utf8");
+    assert.ok(text.includes("**Not available at this review checkpoint.**"));
+    assert.deepEqual([...text.matchAll(/```/g)], [], "no fenced command block");
   });
 }

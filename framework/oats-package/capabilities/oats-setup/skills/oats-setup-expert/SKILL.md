@@ -5,8 +5,8 @@ description: >-
   `# Onboarding hand-over from the getting-started skill`: the order in which
   you take a new or newly joined machine from that intake to a working first
   soul, routing each step to /oats-git-setup, /oats-workspace-config,
-  /oats-onboarding's cards, /oats-aweb, /oats-teams and /oats-host-delivery,
-  and what you hand back to the person. Part of the setup and config of an
+  /oats-onboarding's cards and /oats-teams, and what you hand back to the
+  person. At this review checkpoint, messaging is not available. Part of the setup and config of an
   OATS workspace (oats.setup); day-to-day operation inside an instance is
   oats.core.
 ---
@@ -88,8 +88,7 @@ question and message:
 `oats-setup-expert` does): do steps 1 and 3, then `/oats-tailor-workspace`
 in place of steps 4 and 5. It finds the use case, authors the workspace's
 own coordination and knowledge capabilities, and, beside a tracker and on
-the person's yes, a tasks capability, and the souls that use them, ties the agents to the person where messaging offers it, and offers
-the approved channel route. Then do
+the person's yes, a tasks capability, and the souls that use them. Then do
 steps 6 and 7; its brief is step 8's hand-back.
 
 Do the steps below in order. In each, apply this capability's rule on what
@@ -99,8 +98,8 @@ only the secrets, the logins and the installs that capture their shell.
 1. **Read the deployment** (`/oats-onboarding` card 2). The entry skill's gh
    login over https is enough for these reads. A new workspace has the host
    as its only member repository, `oats.framework` pinned, `oats.core` as a
-   default and you as its setup soul; the entry skill may also have added
-   `oats.aweb` with a team, and an older entry skill a first developer soul:
+   default and you as its setup soul; an older entry skill may also have
+   added a first developer soul:
 
    ```bash
    oats workspace status --dir D --json
@@ -259,47 +258,12 @@ only the secrets, the logins and the installs that capture their shell.
    - Existing tools the intake names (a wiki, a docs repository and the like):
      record them in the hand-back. A tool is read by agents only if a
      capability for it is installed. Say so; don't promise more.
-6. **Messaging, when wanted:**
-   - **If the workspace already has it,** the entry skill set it up on this
-     machine before your spawn: for a new workspace, a team on an aweb
-     account created for the workspace (or on the person's own account, when
-     they signed in), and a join by invite for an existing one (the
-     hand-over says which). A created account is the person's only once they
-     attach to it, and no agent is attributed to them until they are tied to
-     it: both are `/oats-tailor-workspace` steps. Check it with the
-     briefing's read-only aweb check (`member: true`, your own soul as
-     `S`), then go on from `/oats-teams`.
-   - **If it has none yet,** first the `oats.aweb` pin
-     (`/oats-package-pins`) and `defaults.messaging`
-     (`/oats-workspace-config`), by the briefing's rule. In an existing
-     workspace, propose them to the host's owner. Your soul takes that
-     default: it empties no messaging slot, so it stays the workspace's
-     operator. Once they are on the default branch, `oats sync`.
-   - Then `/oats-onboarding` card 5's act, through `/oats-aweb` §8, with your
-     own soul as `S`. Its key or invite is typed by the person, by route 2
-     or 3 of the briefing.
-   - Then `/oats-teams`. Make your soul eligible for each team the workspace
-     declares, so it covers those teams too.
-   - Then `/oats-host-delivery`'s two choices. The broker install is the
-     person's one-line command.
-   - If you were spawned before the workspace had messaging, this session
-     has no mail; every setup expert spawned on this machine from now on
-     has it. Say so in the hand-back, plainly, and offer to start a new
-     setup assistant for them. On their yes, in this order:
-     1. Spawn it, preview first, with what is still open as its task:
-        `oats spawn <your soul> --dir D --relation unrelated --name <your name>-2 --task-file <file>`.
-        Your own name stays taken while you run.
-     2. Check it: `oats status --dir D --json` shows it running and not
-        waiting on you, and the briefing's read-only aweb check for its
-        soul says `member: true`.
-     3. Tell the person its name as the Desktop lists it.
-     4. Read `oats retire <your name> --plan`. If it lists children, tell
-        the person which of their agents would stop, and ask.
-     5. Write your state file. Only then retire yourself:
-        `oats retire <your name> --self`.
-
-     If a check fails, keep this session, and tell the person so. The
-     person runs none of these.
+6. **Messaging: not available at this review checkpoint.** Messaging
+   setup for this framework's release comes from aweb's native setup over
+   its standing client, which is not built yet (aweb-adyx.25). Set up
+   none, and never use the frozen OATS line's `oats.aweb` provider,
+   `oats aweb` commands or `aw` setup in its place. Say in the hand-back,
+   plainly, that their agents can't message each other yet.
 7. **Sync, check, first working soul:** first, for Claude harnesses,
    `/oats-agent-permissions`: the person chooses the Claude config and what
    stays gated, and you write it with their yes. Then `oats sync`, then
@@ -311,8 +275,8 @@ only the secrets, the logins and the installs that capture their shell.
    harness, run
    `oats harness trust --dir D --harness <harness>` with `--plan` first, then
    without.
-   Messaging, if any, is proved by card 8's exchange, and permissions by
-   `/oats-agent-permissions`' check during card 8's task.
+   Permissions are proved by `/oats-agent-permissions`' check during card
+   8's task.
 8. **Hand back to the person**, in the session, in everyday words:
    - what is set up, by what it does for them, with no versions (they go in
      your state file, if anyone asks);

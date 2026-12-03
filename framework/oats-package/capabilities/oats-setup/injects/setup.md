@@ -12,9 +12,12 @@ member), workspace automations (`oats-triggers/`, `oats-schedules/`). *Host*
 facts belong to one machine: its `oats-local.yaml` (settings, clones, launch
 configurations, disabled souls, its host name, and, only when the workspace
 says `localTeams: true`, its own `teams` and `defaultTeam`), `oats-lock.json`
-(written by `oats sync` only), its clones, and two host facts outside OATS's
-files: Claude's managed settings and the host wake broker's service
-(`/oats-host-delivery`).
+(written by `oats sync` only) and its clones. Messaging and host delivery
+(Claude channels, a wake broker) are not available at this review
+checkpoint: messaging setup for this framework's release comes from aweb's
+native setup over its standing client, which is not built yet
+(aweb-adyx.25). Never use the frozen OATS line's `oats.aweb` provider,
+`oats aweb` commands or `aw` setup in its place.
 
 **Keep the work proportional.** Explicit user decisions supersede workflow
 defaults immediately; apply them to the current plan and review without asking
@@ -30,8 +33,7 @@ Keep independent product improvements off the repair's critical path.
 these skills yourself and read back what it did. The person types only what you
 must never hold: passwords, tokens, API keys and interactive logins. They also
 run the installs that capture their own shell's environment, so you hand
-over each as its exact one-line command: the host wake broker
-(`/oats-host-delivery`, Choice 2), the host timer (`/oats-automations`) and,
+over each as its exact one-line command: the host timer (`/oats-automations`) and,
 from OATS 0.62.0, the record capture conversion
 `oats setup` (`/oats-setup-model`, "A person-run step").
 A secret reaches the command that needs it by one of these routes, in this
@@ -46,14 +48,8 @@ order:
    never another instance's window. `oats session attach`, the TUI (OATS
    0.52.0 and later) and the Desktop show your whole window, so the new pane
    takes the person's keys. Give a deployment command `-c D`, and drop the
-   instance identity from its environment. `oats aweb setup` is an operator
-   act that runs in `D`, so run it this way for every act, secret or not.
-   Two examples, aweb's API key and an invite token:
-
-   ```text
-   tmux split-window -P -F '#{pane_id}' -v -l 6 -t "$TMUX_PANE" -c D "env -u OATS_INSTANCE -u OATS_INSTANCE_HOME -u OATS_HOME -u PI_AGENT_INSTANCE -u PI_AGENT_HOME sh -c 'stty -echo; printf \"aweb API key: \"; read -r AWEB_API_KEY; stty echo; export AWEB_API_KEY; oats aweb setup --soul S'"
-   tmux split-window -P -F '#{pane_id}' -v -l 6 -t "$TMUX_PANE" -c D "env -u OATS_INSTANCE -u OATS_INSTANCE_HOME -u OATS_HOME -u PI_AGENT_INSTANCE -u PI_AGENT_HOME sh -c 'stty -echo; printf \"Invite token: \"; read -r T; stty echo; printf \"%s\\n\" \"\$T\" | oats aweb setup --soul S --join L --invite-stdin --name A --service U'"
-   ```
+   instance identity from its environment
+   (`env -u OATS_INSTANCE -u OATS_INSTANCE_HOME -u OATS_HOME -u PI_AGENT_INSTANCE -u PI_AGENT_HOME`).
 
    - **Before you open it,** tell the person what to type there. Open it only
      while they are at the screen and already have your terminal open in the
@@ -85,8 +81,7 @@ transcript. If a person pastes a secret to you, don't repeat it or store it,
 and tell them to rotate it.
 
 **Check each route's result only with a read-only command,** never by
-reading the pane. For example `gh auth status`, or, for aweb, from `D` with
-the same `env -u` list: `oats aweb setup --soul S --check-only --json`.
+reading the pane. For example `gh auth status`.
 
 **Read what the change needs** (use `--json` when you parse). Workspace status,
 souls/capabilities, trigger/schedule lists and spawn previews answer different
@@ -116,13 +111,13 @@ before calling it done; report uncertainty rather than an unobserved result.
 - `/oats-onboarding`: realizing a workspace on a machine, first spawn.
 - `/oats-setup-expert`: your first session as a workspace's setup expert, from the `oats-getting-started` skill's hand-over (from OATS 0.64.0).
 - `/oats-agent-permissions`: Claude Code's permissions for the instances on a machine: which settings layer to write, auto mode, the narrow allow rules for the `oats` and `gh` reads, `oats spawn` and reading `aw` mail and chat, what stays gated, and the check that an instance meets no permission prompt.
-- `/oats-host-delivery`: how messages reach the agents on a host: Claude channel delivery (approved route or a stated fallback) and the host wake broker service. Every host with messaging seats makes both choices.
+- `/oats-host-delivery`: how messages reach the agents on a host. Not available at this review checkpoint.
 - `/oats-git-setup`: Git and GitHub for the person who runs OATS on a machine: `git` and `gh`, one SSH key for authentication and signing, a verified identity, the DCO sign-off hook, and the check that proves them. Optional: onboarding needs only GitHub over https; run it when Git access is broken, or when the person wants SSH, signing or the sign-off.
 - `/oats-package-pins`: adding, bumping or removing a package; the lock.
 - `/oats-workspace-config`: any field of the shared files, where a fact belongs, an `E_*` refusal.
-- `/oats-teams`: the teams (shared and local), the default, which teams each soul may join (`souls:` in the workspace file; `oats teams`, `oats soul teams`), joining and leaving.
+- `/oats-teams`: the teams (shared and local), the default, which teams each soul may join (`souls:` in the workspace file; `oats teams`, `oats soul teams`).
 - `/oats-automations`: triggers and schedules, local or workspace, and the host timer.
-- `/oats-upgrade`: upgrading OATS on a host to the latest version (the Desktop, the CLI, the pi bridges, each deployment's check), from the upgrade page and release notes read at the latest release's tag.
+- `/oats-upgrade`: upgrading OATS on a host to the latest version. Not available at this review checkpoint: this framework's release is not published (aweb-adyk.2).
 
 **Preserve authority and work.** Use supported commands. Never edit
 `oats-lock.json` or `instance.json` by hand; report a wrong value instead.

@@ -9,8 +9,8 @@ description: >-
   like "why can't I
   spawn X" or an E_* code. For package pins use `/oats-package-pins`, for
   teams (shared or local, and which souls may join them) `/oats-teams`, for
-  triggers and schedules `/oats-automations`, for a host's message delivery
-  (Claude channels, the host wake broker) `/oats-host-delivery`.
+  triggers and schedules `/oats-automations`. A host's message delivery is
+  not available at this review checkpoint (`/oats-host-delivery`).
   Part of the setup and config of an OATS workspace (oats.setup); day-to-day
   operation inside an instance is oats.core.
 ---
@@ -47,8 +47,6 @@ which, what every soul gets by default.
 | workspace triggers and schedules | `oats-triggers/`, `oats-schedules/` in a member (kernel 0.29.0; see `/oats-automations`) | shared (Git) |
 | host paths, custody, settings a manifest marks host-owned, clones, launch configurations and launch preferences (`souls.launch`, written by `oats soul launch set` and `oats soul launch remove` from OATS 0.53.0), souls disabled here; local teams and a local default team, only when the workspace says `localTeams: true` (`oats teams`) | `oats-local.yaml` in the deployment directory | **this machine** |
 | exact package commits and integrity | `oats-lock.json` | this machine, written by `oats sync` only |
-| Claude's channel admission for aweb channel delivery (`channelsEnabled`, `allowedChannelPlugins`) | Claude's managed-settings file, outside `oats-local.yaml`: `/etc/claude-code/managed-settings.json` (Linux), `/Library/Application Support/ClaudeCode/managed-settings.json` (macOS) | this machine, owned by the OS admin (root, sudo); OATS never writes it. See `/oats-host-delivery` |
-| the host wake broker's service (`aw wake run`) | a per-user unit: `~/.config/systemd/user/ai.aweb.wake.service` (Linux), `~/Library/LaunchAgents/ai.aweb.wake.plist` (macOS) | this machine, the user who runs the instances; the operator installs it. See `/oats-host-delivery` |
 | the Git identity, SSH key, commit signing, global hooks and `gh` login that agents commit with | the person's own `~/.gitconfig`, `~/.ssh/`, `~/.config/git/hooks/` and gh's login, outside OATS's files | this machine, the user who runs the instances; the person sets them up with `/oats-git-setup` |
 | a fact about one spawn (a retained seat, a team to join now) | `oats spawn … --provider <cap> key=value` | one instance |
 
@@ -124,10 +122,9 @@ shows the merged `settings.<cap>` and where each key came from
 
 ## Host message delivery
 
-A host's two delivery choices are not workspace configuration: Claude channel
-delivery (`claudeChannelMode`, Claude's managed settings) and the host wake
-broker (`aw wake run` as a per-user service). Both are taught in
-`/oats-host-delivery`.
+A host's delivery choices (Claude channels, a wake broker) are not
+workspace configuration, and are not available at this review checkpoint
+(`/oats-host-delivery`).
 
 ## Change a shared file
 

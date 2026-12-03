@@ -15,3 +15,15 @@
   without messaging that resolves against the shipped catalog: no
   `oats.aweb` pin, `messaging` default, `teams` or `defaultTeam`. The setup
   expert's hand-over list matches (`oats.setup` 2.17.1).
+- **The setup expert's skills follow the same limit.** `/oats-upgrade` and
+  `/oats-host-delivery` say they are not available at this review
+  checkpoint and teach no command. `/oats-onboarding` marks cards 4 and 5
+  (host delivery and the messaging act) unavailable, and card 8's
+  completion is a limited setup, not messaging acceptance.
+  `/oats-teams` configures team declarations only: minting-root adoption and
+  the provider handoff are unavailable. `/oats-setup-expert` step 6,
+  `/oats-tailor-workspace` steps 3 to 5 (the messaging account, human
+  attribution, the channel route), the setup briefing, `/oats-setup-model`,
+  `/oats-workspace-config` and `/oats-agent-permissions` match. None of
+  them substitutes the frozen line's `oats.aweb` provider, `oats aweb`
+  commands or `aw` setup (`oats.setup` 2.17.1, `oats.onboarding` 1.3.2).

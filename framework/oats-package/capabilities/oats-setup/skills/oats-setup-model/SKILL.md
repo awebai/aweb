@@ -7,7 +7,7 @@ description: >-
   X here", "why can't I see / spawn / join Y", "who is this agent acting as",
   "what runs on this machine", "why didn't my agent wake". Explains the model and names the command that
   answers each question. To change something, continue with
-  `/oats-workspace-config`, `/oats-host-delivery`, `/oats-teams`,
+  `/oats-workspace-config`, `/oats-teams`,
   `/oats-package-pins` or `/oats-automations`.
   Part of the setup and config of an OATS workspace (oats.setup); day-to-day
   operation inside an instance is oats.core.
@@ -35,17 +35,15 @@ Record capture setup is separate from workspace configuration and the host
 automation timer. The package owns its service policy and migration readers:
 from OATS 0.62.0, consult
 `packages/record/docs/capture-service.md#setup-service-migration` in the
-installed CLI. For an upgrade, read `docs/upgrading.md` (its
-`#capture-service-release-order` included) and the release notes at the
-latest release's tag, as `/oats-upgrade` does: the installed copy describes
-the version being upgraded from.
+installed CLI. Upgrading is not available at this review checkpoint
+(`/oats-upgrade`).
 `oats setup` can change capture hooks and user-manager definitions and run a
 first pass; it is not a diagnostic to run implicitly.
 
 **A person-run step**, from OATS 0.62.0 (periodic service A):
 the record `oats setup` capture conversion records the caller's `node` and
 writes the person's `~/.claude*/settings.json`, so it captures its own shell's
-environment, like the host wake broker and the host timer, and an agent's shell
+environment, like the host timer, and an agent's shell
 is not the person's login environment. It is the third of the person-run
 installs the setup briefing lists; every other step the setup expert runs
 itself. The setup expert prints the exact command and says why the person runs
@@ -132,7 +130,7 @@ package; the two never merge (`from: <repo>` reads its latest `capabilities/`,
 
 **Capabilities** are bundles of skills, an instruction inject, commands and
 hooks. Three are **core capabilities** with exactly one slot each per soul:
-knowledge (`oats.okf`), messaging (`oats.aweb`) and tasks (`oats.jira`,
+knowledge (`oats.okf`), messaging (not available at this review checkpoint) and tasks (`oats.jira`,
 `oats.linear`, or a workspace's own), because an agent needs one memory, one address and one task
 list. Everything else is additive; `oats.core` (operating inside OATS) is a
 default almost every soul has. A capability comes `from: package`, `from:
@@ -216,15 +214,9 @@ workspace, host-owned settings such as paths and custody, clones, launch
 configurations, souls disabled here, its `host.name`, its local `teams` and
 `defaultTeam` (only with `localTeams: true`) and `triggers.disabled` /
 `schedules.disabled`), `oats-lock.json` (written by `oats sync`), `agents/`
-(the instance homes) and the host timer. None of it is in Git. Two more host
-facts decide whether messages wake the agents at all:
-- **Claude's managed settings** admit the aweb channel plugin, so that
-  Claude homes start without a development prompt (`claudeChannelMode`).
-- **The host wake broker** is aw's daemon, run as a per-user service. It
-  wakes Codex homes, `delivery: session` homes and every joined team.
-
-Nothing defaults either one safely. `/oats-host-delivery` teaches both, and
-onboarding makes both choices.
+(the instance homes) and the host timer. None of it is in Git. Host message
+delivery (Claude channels, a wake broker) is not available at this review
+checkpoint, with messaging itself (`/oats-host-delivery`).
 
 ## Where does X come from, why is X here, why can't I Y
 
@@ -246,7 +238,6 @@ onboarding makes both choices.
 | Would this trigger work on this host? | `oats trigger test <id>` | `gh` credentials, repo permissions, the soul resolving, the teams declared, what would fire |
 | What is configured on this machine? | `oats doctor` | this deployment's local file and lock |
 | Is Git ready for OATS on this machine? | `/oats-git-setup`, its check | SSH auth, a signed and signed-off commit GitHub shows as Verified, `gh auth status`, and the credential helper a Git without `HOME` would use |
-| Will mail wake the agents on this machine? | `aw wake status --json`, `oats readiness --home <abs home> --json` | the broker running at the `aw version` version; no `wake-daemon-*`, `joined-team-poll-only` or `channel-dev-confirmation` the operator did not choose (`/oats-host-delivery`) |
 
 Use `--json` when you parse; read `oats help` for any flag not shown here.
 

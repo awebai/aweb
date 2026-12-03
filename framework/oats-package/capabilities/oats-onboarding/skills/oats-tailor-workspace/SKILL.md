@@ -4,10 +4,9 @@ description: >-
   Use when you are a workspace's setup expert, the workspace is new, and the
   getting-started skill has handed it over: turn OATS's defaults into this
   workspace's own coordination and knowledge capabilities for its use case,
-  and a tasks capability beside a tracker it already uses, attach the person
-  to the workspace's messaging account, tie the agents to the person where
-  the messaging capability offers it, offer the approved channel route, and
-  brief the person. Procedure only; the setup
+  and a tasks capability beside a tracker it already uses, and brief the
+  person. At this review checkpoint, the messaging steps (the account, human
+  attribution, the channel route) are not available. Procedure only; the setup
   and config procedures it points to are oats.setup's, and the coordination
   practices it adapts with are oats.coordination-setup's. Part of
   oats.onboarding.
@@ -146,71 +145,21 @@ developers' model.
 
 ## 3. Attach the person to the messaging account
 
-This is a normal step, not an option. When getting started created the
-workspace's messaging account for the workspace, without the person's
-sign-in, that account belongs to nobody yet. Attach it to the person now.
-
-- The act comes from the messaging capability's own skill. With aweb, the
-  default, it is `/oats-aweb`'s "attach yourself to the account" step, from
-  the `oats.aweb` release that ships it. It asks for the person's email
-  address.
-- The answer is one of three:
-  - **Attached:** the account is theirs now.
-  - **Waiting on their email:** tell them to check their mail and click the
-    link in it. The account is theirs only once they have; until then, step
-    6 reports it as waiting on them.
-  - **Refused:** tell them what it says. The account stays unattached, and
-    step 6 says so.
-- Skip it when the person signed in to their own account at getting started:
-  that account is already theirs.
-- If the messaging capability's skill names no such step, say so in step 6,
-  as information.
-
-Until the account is theirs, say that the team is on a messaging account
-created for the workspace. Never say it is the person's.
+**Not available at this review checkpoint.** Messaging setup for this
+framework's release comes from aweb's native setup over its standing
+client, which is not built yet (aweb-adyx.25): the workspace has no
+messaging account. Never use the frozen OATS line's `oats.aweb` provider,
+`oats aweb` commands or `aw` setup in its place.
 
 ## 4. Tie the agents to the person, for human attribution
 
-This is a normal step, not an option, where the messaging capability offers
-it. It ties this deployment's agents to the person who runs them.
-
-- **First, look for the step.** It comes from the messaging capability's
-  own skill: with aweb, the default, `/oats-aweb`'s attribution step, from
-  the `oats.aweb` release that ships it. If that skill names no such step,
-  run nothing: no terminal step and no respawn. The deployment has no bound
-  human, and its agents report attribution as `unknown`. Say so in step 6,
-  as information, never as a failure: it comes with a later messaging
-  release.
-- **Also run nothing** when the person's aweb key is self-custodial (kept
-  on their own computer behind a passphrase), or the account is not on
-  aweb Cloud: neither has a click path. Say in step 6 that their agents
-  stay unattributed and keep working.
-- **What the step does, where it exists** (awebai/oats#1665): **agents run
-  every command, and no agent holds the person's signing key**. The
-  person's one act is a click: in their aweb dashboard, they approve the
-  request you start. Before the click, tell them exactly what the page will
-  show: the agent's address, the domain, this deployment's name and the
-  key's fingerprint. They type no command and no passphrase for it.
-- It needs the account to be theirs first (step 3, or their sign-in at
-  getting started).
-- Agents already running, you included, are attached in place: no respawn
-  and no new identities. Agents spawned later carry the chain from the start.
-- A declined or expired request leaves nothing signed. Report it to the
-  person; never start another request on your own.
-
-Until an agent actually carries a chain, never say the team or the agents
-are bound or attributed. Once the account is theirs (step 3, or they
-signed in at getting started), say that the team is on their account (with
-aweb: "your aweb account").
+**Not available at this review checkpoint** (step 3): attribution comes
+with messaging. Run nothing.
 
 ## 5. The approved channel route
 
-This is also a normal step. The getting-started skill left the harness's
-development channel mode, which the kernel confirms at each start. Offer the
-approved route: for Claude Code with aweb, `/oats-host-delivery`, "Claude
-channel delivery (approved route)". Writing the managed-settings file needs
-`sudo`, so the person runs it in their own terminal. Homes started before the
-change keep development mode until they are respawned.
+**Not available at this review checkpoint** (step 3): there is no channel
+to route.
 
 ## 6. Brief the person
 
@@ -222,11 +171,8 @@ In the session, plainly:
   work to each other;
 - with several people, how coordination across humans will run;
 - who merges in each of their lanes, and which decisions stay theirs;
-- whether the account is theirs, waiting on their email, or unattached
-  (step 3);
-- whether their agents are tied to them yet (step 4); if not, why (it
-  waits on a later messaging release, or their key or account has no click
-  path), and that the agents keep working;
+- that their agents can't message each other yet, and are not tied to
+  them (steps 3 and 4), and that the agents keep working;
 - beside a tracker, how their agents now use it, or that nothing connects
   them to it yet (step 2);
 - what is open, and who decides it.

@@ -163,11 +163,6 @@ test("getting-started: the time budget", () => {
   const flat = skill.replace(/\s+/g, " ");
   assert.ok(flat.includes("**The time budget.** The whole setup should take a few minutes, and only seconds of the person's time"));
   assert.ok(!flat.includes("the setup expert installs it later"), "the setup expert has no Desktop step of its own");
-  // /oats-upgrade is the route that installs it later: its Desktop step covers a host without one.
-  const upgrade = read("oats-package/capabilities/oats-setup/skills/oats-upgrade/SKILL.md").replace(/\s+/g, " ");
-  assert.ok(upgrade.includes("On a host without it, ask whether they want it installed: a getting-started hand-over whose Desktop line says \"not installed\" left it to this skill."));
-  assert.ok(upgrade.includes("**The Desktop**, where it is installed, and on a host without it when the person wants it: version `$V`"));
-  assert.ok(upgrade.includes("A first install is the same step, and the same release's Desktop"));
 });
 
 test("getting-started: a terminal window that systemd-run can't open is started directly before a typed command", () => {

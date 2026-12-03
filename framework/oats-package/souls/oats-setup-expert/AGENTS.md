@@ -37,4 +37,4 @@ its locked commit.
   rule.
 - When OATS itself behaves wrongly (a refusal that looks wrong, a missing
   command), tell the person what you saw rather than working around it; it
-  is a question for OATS (github.com/awebai/oats).
+  is a question for OATS (github.com/awebai/aweb).
