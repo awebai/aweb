@@ -176,6 +176,23 @@ digest. Once both sides approve it, the derive tool folds it into the edition.
 See [the wake surface](../design/aweb-cli.md#27-the-wake-surface-aweb-adyx25-step-0).
 It has no consumer yet: the executable fixtures land with the client's step 1.
 
+### `standing-wake-service-v1.json`
+
+A proposed, separately versioned E6.2 surface: the per-user unit lifecycle
+that keeps `aweb wake run` running (aweb-adyx.25). It carries:
+- the advertisement (`surface` in every `wake service status --json` answer)
+  and the consumer probe's acceptance rule;
+- the install, status and remove argv, answers, refusals and failures, with
+  each code's exit status;
+- the warnings and the ownership receipt's fields;
+- the operator-shell, store, unit, recognition, ownership and failure rules
+  with their controls.
+
+`version --json` is unchanged. See
+[the standing wake unit](../design/aweb-cli.md#28-the-standing-wake-unit-aweb-adyx25-proposed).
+It has no consumer yet: its fixtures land with the lifecycle's
+implementation, once install and protocol coordination pin it.
+
 ### `cli-integration-codes-v1.json`
 
 CLI error codes and classifications, invite cancellation and inspection states, and wake
@@ -1030,6 +1047,7 @@ reference duplication are mutation-tested failures.
 | `standing-integration-contract-v1.json` | none yet (requirements; its shape test lands with the clean client) |
 | `standing-integration-codes-v1.json` | none yet (requirements; its shape test lands with the clean client) |
 | `standing-wake-delta-v1.json` | none yet (a proposed delta; its fixtures land with the client's wake step 1) |
+| `standing-wake-service-v1.json` | none yet (a proposed surface; its fixtures land with the lifecycle's implementation) |
 | `atomic-address-claim-conflict-codes-v1.json` | Python AWID `test_atomic_claim_route.py`; Go AWID `atomic_address_claim_test.go` |
 | `atomic-address-claim-v1.json` | Python AWID `test_atomic_claim.py`; Go AWID `atomic_address_claim_test.go` |
 | `dns-txt-v1.json` | Python AWID `test_conformance_vectors.py`; Python aweb `test_identity_conformance_vectors.py`; TypeScript channel-core `registry.test.ts` |

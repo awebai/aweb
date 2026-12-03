@@ -844,15 +844,26 @@ floor does not apply. Two pins:
     `"surface": {"name": "standing-wake-service", "version": 1}`;
   - `status` is the read-only verb that answers anywhere (inside an instance
     too) and makes no manager change, so it is the probe;
-  - an executable without the surface refuses `wake service status` as an
-    unknown command: exit 2, with the usage envelope;
-  - a consumer accepts exactly version 1, and refuses an absent, malformed,
-    other or higher value before calling `install` or `remove`. This is the
-    rule section 1.2 sets for the edition marker.
+  - the consumer probes the exact bound executable with `wake service status
+    --json` before any `install` or `remove`. It accepts only stdout that is
+    exactly one JSON object matching the status answer, with `surface.name`
+    exactly `standing-wake-service` and `surface.version` exactly the integer
+    1. Anything else is no surface:
+    - absent, empty or malformed output;
+    - help text printed with exit 0;
+    - an absent surface, or another name or version.
+
+    This is the rule section 1.2 sets for the edition marker. The exit status
+    decides nothing, since an executable without the surface may exit 0, 1
+    or 2;
+  - an unusable manager still gives a valid answer: `unit.loaded` is null and
+    a `wake-manager-unavailable` warning is added. So the surface is still
+    advertised, and the manager finding is reported apart from it.
 
   It costs no new command and no new field outside the surface.
-- **Vector (proposed).** `docs/vectors/standing-wake-service-v1.json`, beside
-  the section 2.7 delta. It holds:
+- **Vector (proposed).**
+  [`standing-wake-service-v1.json`](../vectors/standing-wake-service-v1.json),
+  beside the section 2.7 delta. It holds:
   - the argv of each verb;
   - the advertisement;
   - each answer's keys and types: `store`, `unit`, `daemon`, `warnings` and
@@ -860,7 +871,8 @@ floor does not apply. Two pins:
   - the code list, each code with its exit status: the
     `wake_service_*` codes, `wake_store_not_standing` and the usage error;
   - the warnings;
-  - the receipt's fields.
+  - the receipt's fields;
+  - the consumer probe's acceptance rule and its controls.
 - Protocol coordination and this proposal settle the advertisement and the
   vector together, in this same docs review, before any implementation. Until
   both are pinned, no consumer relies on the surface, and no consumer binding
