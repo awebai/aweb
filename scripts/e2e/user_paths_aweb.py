@@ -646,7 +646,7 @@ def published_keys(member):
     )
 
 
-def home_files(member):
+def member_file_stats(member):
     """Every file under the member's home with its size and modification time."""
     root = Path(member["home"])
     return {
@@ -660,7 +660,7 @@ def encryption_key_setup():
     """setup creates the member's key and publishes it to the service; a repeat
     publishes the same key. Before it, show refuses a home with no keyring."""
     member = connected("keyholder")
-    before = home_files(member)
+    before = member_file_stats(member)
     refused = key_command(member, "show")
     if (
         refused.returncode != 2
@@ -669,7 +669,7 @@ def encryption_key_setup():
         raise AssertionError(
             f"show with no keyring: {refused.returncode} {refused.stdout}"
         )
-    if home_files(member) != before:
+    if member_file_stats(member) != before:
         raise AssertionError("show with no keyring changed the home")
 
     created = answer(key_command(member, "setup"), "aweb id encryption-key setup")
@@ -726,7 +726,7 @@ def encryption_key_show():
     the home nor the service's keys."""
     member = connected("inspector")
     created = answer(key_command(member, "setup"), "aweb id encryption-key setup")
-    files, stored = home_files(member), published_keys(member)
+    files, stored = member_file_stats(member), published_keys(member)
     shown = answer(key_command(member, "show"), "aweb id encryption-key show")
     for field in (
         "key_id",
@@ -741,7 +741,7 @@ def encryption_key_show():
             )
     if shown["status"] != "present":
         raise AssertionError(f"show answered {shown}")
-    if home_files(member) != files or published_keys(member) != stored:
+    if member_file_stats(member) != files or published_keys(member) != stored:
         raise AssertionError("show changed the home or the service's keys")
     return dict(seat=member, shown=shown)
 
