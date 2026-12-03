@@ -360,8 +360,17 @@ func (c *RegistryClient) FetchTeamCertificate(
 // FetchTeamCertificateWithSigner preserves member-signed registry authentication
 // while allowing the member key to remain in interactive custody.
 func (c *RegistryClient) FetchTeamCertificateWithSigner(ctx context.Context, registryURL, domain, name, certificateID, did string, sign InteractiveSigner) (*TeamCertificate, error) {
-	cert, _, err := c.fetchTeamCertificateStanding(ctx, registryURL, domain, name, certificateID, did, sign)
+	cert, _, _, err := c.fetchTeamCertificateStanding(ctx, registryURL, domain, name, certificateID, did, sign)
 	return cert, err
+}
+
+// FetchTeamCertificateHeaderWithSigner is FetchTeamCertificateWithSigner that
+// also returns the certificate exactly as the registry served it: the
+// registered bytes a holder hands on, which the parsed certificate cannot
+// reproduce.
+func (c *RegistryClient) FetchTeamCertificateHeaderWithSigner(ctx context.Context, registryURL, domain, name, certificateID, did string, sign InteractiveSigner) (*TeamCertificate, string, error) {
+	cert, header, _, err := c.fetchTeamCertificateStanding(ctx, registryURL, domain, name, certificateID, did, sign)
+	return cert, header, err
 }
 
 // FetchTeamCertificateStanding keeps the optional statement from the same
@@ -371,24 +380,25 @@ func (c *RegistryClient) FetchTeamCertificateStanding(ctx context.Context, regis
 		return nil, nil, fmt.Errorf("signing key is required")
 	}
 	did := ComputeDIDKey(key.Public().(ed25519.PublicKey))
-	return c.fetchTeamCertificateStanding(ctx, registryURL, domain, name, certificateID, did, func(payload []byte, _ string) (string, []byte, error) { return KeySigner(key)(payload) })
+	cert, _, standing, err := c.fetchTeamCertificateStanding(ctx, registryURL, domain, name, certificateID, did, func(payload []byte, _ string) (string, []byte, error) { return KeySigner(key)(payload) })
+	return cert, standing, err
 }
 
-func (c *RegistryClient) fetchTeamCertificateStanding(ctx context.Context, registryURL, domain, name, certificateID, did string, sign InteractiveSigner) (*TeamCertificate, json.RawMessage, error) {
+func (c *RegistryClient) fetchTeamCertificateStanding(ctx context.Context, registryURL, domain, name, certificateID, did string, sign InteractiveSigner) (*TeamCertificate, string, json.RawMessage, error) {
 	domain = canonicalizeDomain(domain)
 	name = strings.TrimSpace(name)
 	certificateID = strings.TrimSpace(certificateID)
 	if domain == "" {
-		return nil, nil, fmt.Errorf("domain is required")
+		return nil, "", nil, fmt.Errorf("domain is required")
 	}
 	if name == "" {
-		return nil, nil, fmt.Errorf("team name is required")
+		return nil, "", nil, fmt.Errorf("team name is required")
 	}
 	if certificateID == "" {
-		return nil, nil, fmt.Errorf("certificate_id is required")
+		return nil, "", nil, fmt.Errorf("certificate_id is required")
 	}
 	if sign == nil {
-		return nil, nil, fmt.Errorf("signer is required")
+		return nil, "", nil, fmt.Errorf("signer is required")
 	}
 
 	path := "/v1/namespaces/" + urlPathEscape(domain) + "/teams/" + urlPathEscape(name) + "/certificates/" + urlPathEscape(certificateID)
@@ -396,35 +406,35 @@ func (c *RegistryClient) fetchTeamCertificateStanding(ctx context.Context, regis
 	timestamp := time.Now().UTC().Format(time.RFC3339)
 	signature, err := checkedInteractiveSignature(did, sign, []byte(timestamp+"\nGET\n"+path), "fetch team certificate "+domain+"/"+name+" "+certificateID)
 	if err != nil {
-		return nil, nil, err
+		return nil, "", nil, err
 	}
 	headers := map[string]string{"Authorization": fmt.Sprintf("DIDKey %s %s", did, signature), "X-AWEB-Timestamp": timestamp}
 	if err := c.requestJSON(ctx, http.MethodGet, registryURL, path, headers, nil, &out); err != nil {
-		return nil, nil, err
+		return nil, "", nil, err
 	}
 	cert, err := DecodeTeamCertificateHeader(strings.TrimSpace(out.Certificate))
 	if err != nil {
-		return nil, nil, fmt.Errorf("decode fetched certificate: %w", err)
+		return nil, "", nil, fmt.Errorf("decode fetched certificate: %w", err)
 	}
 	if strings.TrimSpace(cert.CertificateID) != certificateID {
-		return nil, nil, fmt.Errorf("fetched certificate_id %q does not match requested %q", cert.CertificateID, certificateID)
+		return nil, "", nil, fmt.Errorf("fetched certificate_id %q does not match requested %q", cert.CertificateID, certificateID)
 	}
 	if strings.TrimSpace(out.TeamID) != "" && strings.TrimSpace(cert.Team) != strings.TrimSpace(out.TeamID) {
-		return nil, nil, fmt.Errorf("fetched certificate team_id %q does not match response team_id %q", cert.Team, out.TeamID)
+		return nil, "", nil, fmt.Errorf("fetched certificate team_id %q does not match response team_id %q", cert.Team, out.TeamID)
 	}
 	if strings.TrimSpace(cert.MemberDIDKey) != did {
-		return nil, nil, fmt.Errorf("fetched certificate member_did_key %q does not match local signing key %q", cert.MemberDIDKey, did)
+		return nil, "", nil, fmt.Errorf("fetched certificate member_did_key %q does not match local signing key %q", cert.MemberDIDKey, did)
 	}
 	if _, err := ExtractPublicKey(strings.TrimSpace(cert.TeamDIDKey)); err != nil {
-		return nil, nil, fmt.Errorf("decode fetched certificate team_did_key: %w", err)
+		return nil, "", nil, fmt.Errorf("decode fetched certificate team_did_key: %w", err)
 	}
 	if cert.Team != BuildTeamID(domain, name) {
-		return nil, nil, fmt.Errorf("fetched certificate names another team; retry with the intended team")
+		return nil, "", nil, fmt.Errorf("fetched certificate names another team; retry with the intended team")
 	}
 	if err := c.CheckCurrentTeamCertificate(ctx, CurrentTeamCertificateCheck{RegistryURL: registryURL, Certificate: cert}); err != nil {
-		return nil, nil, fmt.Errorf("verify current fetched certificate: %w; ask the team controller for a current certificate", err)
+		return nil, "", nil, fmt.Errorf("verify current fetched certificate: %w; ask the team controller for a current certificate", err)
 	}
-	return cert, out.Standing, nil
+	return cert, out.Certificate, out.Standing, nil
 }
 
 // ListCertificates lists every certificate for a team, following the registry's

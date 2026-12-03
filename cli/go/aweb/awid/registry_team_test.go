@@ -861,3 +861,57 @@ func TestListCertificatesRefusesToReturnWhatItGatheredAtThePageCap(t *testing.T)
 		t.Fatalf("made %d requests, want exactly the cap of %d", requests, certificateListPageCap)
 	}
 }
+
+func TestFetchTeamCertificateHeaderWithSignerReturnsTheRegisteredBytes(t *testing.T) {
+	t.Parallel()
+
+	teamPub, teamKey, err := GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberPub, memberKey, err := GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := SignTeamCertificate(teamKey, TeamCertificateFields{
+		Team:          "backend:acme.com",
+		MemberDIDKey:  ComputeDIDKey(memberPub),
+		MemberDIDAW:   ComputeStableID(memberPub),
+		Alias:         "alice",
+		IdentityScope: IdentityModeGlobal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered, err := EncodeTeamCertificateHeader(cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/namespaces/acme.com/teams/backend/certificates/"+cert.CertificateID+"/status" {
+			_ = json.NewEncoder(w).Encode(TeamCertificateStatus{TeamID: cert.Team, TeamDIDKey: ComputeDIDKey(teamPub), Status: "active"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"team_id": cert.Team, "certificate": registered})
+	}))
+	defer server.Close()
+
+	client := NewAWIDRegistryClient(nil, nil)
+	routeUntrustedRegistriesToInjectedClient(client)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	did := ComputeDIDKey(memberPub)
+	got, header, err := client.FetchTeamCertificateHeaderWithSigner(ctx, server.URL, "acme.com", "backend", cert.CertificateID, did, func(payload []byte, _ string) (string, []byte, error) {
+		return KeySigner(memberKey)(payload)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if header != registered {
+		t.Fatalf("header %q is not the registered bytes %q", header, registered)
+	}
+	if got.CertificateID != cert.CertificateID || got.MemberDIDAW != cert.MemberDIDAW {
+		t.Fatalf("certificate %s for %s", got.CertificateID, got.MemberDIDAW)
+	}
+}
