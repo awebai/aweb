@@ -80,13 +80,12 @@ members:
 packages:
   oats.framework: v1.31.0
   oats.okf: v6.3.0
-  oats.aweb: v1.49.2
 teams:
   platform: { team: "platform:acme.aweb.ai", description: Platform engineering }
 defaults:
   capabilities: { oats.core: { from: package } }
   knowledge: { oats.okf: { from: package } }
-  messaging: { oats.aweb: { from: package } }
+  messaging: none
   tasks: none
 stores:
   org: git:github.com/acme/knowledge
@@ -155,7 +154,7 @@ Declaring a package in the workspace's `packages:` is the trust decision
 ## `oats package add | remove`
 
 ```bash
-oats package add oats.aweb v1.49.2                         # a catalog version
+oats package add oats.jira v1.0.1                          # a catalog version
 oats package add acme.tools git:github.com/acme/tools@v0.4.0
 oats package remove acme.tools
 ```
