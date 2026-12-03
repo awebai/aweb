@@ -806,11 +806,6 @@
   server install apps that run on internal addresses beside it. Only listed
   origins, and only addresses inside that network, are fetched as internal;
   every other app origin stays public. Unset, behaviour is unchanged.
-- Naapp runtime publishes compatible v2/v3 manifests from one v2 template and
-  an owner-role declaration with a configured human origin. Its shared anonymous
-  owner-act route authenticates before app reads and commits the single-use act,
-  effect and governance together, rechecking original authority deadlines after
-  effect waits. Existing exact v2 installation pins remain readable.
 - **An operator can stop the server delivering federated mail and chat to
   other servers, or limit it to listed servers.** `AWEB_FEDERATION_OUTBOUND=off`
   delivers to no other server, and a comma-separated list of origins delivers
@@ -821,10 +816,6 @@
 - Chat sends return not-found when the sender leaves the session after target
   resolution, matching the response for an absent session.
 
-- Secrets keeps installation-scoped state separate by team, even when two teams
-  report the same installation id. Upgrading existing state requires an
-  unambiguous retained team binding; missing or conflicting bindings stop the
-  migration for an explicit attribution decision.
 - Concurrent team instructions and roles version creation allocates distinct
   version numbers under the same per-team lock as activation.
 
@@ -928,17 +919,6 @@
   Nothing in aweb or aweb Cloud imported it. Code outside this repository
   that imported `build_http_didkey_payload` or `verify_http_didkey_request`
   from awid-service must carry its own copy.
-- **Security: the library service sees a revoked certificate within a minute.**
-  It cached a team's key and revocations for `LIBRARY_AUTH_CACHE_TTL_SECONDS`,
-  10 minutes by default and with no upper limit, so a revoked member
-  certificate kept working there for that long; the server and the other
-  apps cap the same cache at 60 seconds. The library now has the same
-  limits: 60 seconds for that cache, its new default, and 300 for the
-  accepted clock skew (`LIBRARY_TIMESTAMP_SKEW_SECONDS`). **Self-hosters: a
-  library configured past either limit no longer starts.** The error names
-  the setting and the limit. The shipped `.env.example` set
-  `LIBRARY_AUTH_CACHE_TTL_SECONDS=600`; a deployment made from it must lower
-  it to 60 or remove the line before upgrading.
 - **The server reads its database URL from a file.** `AWEB_DATABASE_URL_FILE`
   names a file that holds the URL, so the database password need not be in
   the environment. Setting it together with `AWEB_DATABASE_URL` or
@@ -955,11 +935,7 @@
   itself as `certificate_invalid`. The `team_did_key` a certificate carries is
   no longer compared with the registry's key: the signature under the
   registry's key is the check. The delivery vectors are
-  `hook-delivery-credential-v2.json`; version 1 is removed. Logs' ingest
-  answers a revoked or unregistered client certificate with 401
-  `transport_certificate_invalid`, where it answered
-  `provenance_client_certificate`. A team id that is not one is 401
-  `invalid_field: team_id` in the naapp runtime.
+  `hook-delivery-credential-v2.json`; version 1 is removed.
 - **The team-certificate check refuses what two encoders could write
   differently, in Python and in Go.** `check_team_certificate` and the new
   Go `awid.CheckTeamCertificate` give every case of
@@ -968,18 +944,6 @@
   base64, when a string in it holds a control character below U+0020, when a
   number in it is not an integer or is -0, or when it holds NaN or Infinity. No issuer
   writes any of these.
-- **Changed: the naapp runtime verifier (`aweb_naapp.runtime.team_auth`)
-  checks a team certificate with awid's one check.** Apps built on naapp-lib
-  now refuse a certificate whose `version` is not the integer 1 and one whose
-  `alias` is not a string, which they accepted. A certificate that fails is
-  401 with the check's reason as the detail (`malformed`,
-  `unsupported_version`, `invalid_field: <field>`, `member_key_mismatch`,
-  `bad_signature`, `revoked`, `unregistered`) where the detail was a
-  sentence; a registry key that does not decode is 503
-  `authority_unavailable`. The reason-to-status table is awid's
-  (`awid.team_certificate.refusal_answer`), shared with the server.
-  `AWIDTeamCache` refuses a lifetime above 60 seconds at construction, where
-  it read a larger one as 60; the settings already refused it.
 - **Changed: the server checks a team certificate with awid's one check, and
   its refusals change.** Every team-authenticated request, app task
   authorization and room read now calls
@@ -1191,9 +1155,6 @@
   longer than 28 characters before base58-decoding it, as awid's Python parser
   does.
 
-- The secrets runner refuses a did:key suffix longer than 47 characters before
-  base58-decoding it, the bound awid's Python parser applies.
-
 - `aw wake run` takes its one-daemon-per-host lock as an exclusive OS lock on
   `daemon.lock` in the wake state directory, which the kernel drops when the
   broker exits, however it exits. A broker that was killed, or whose container
@@ -1242,61 +1203,6 @@
   one at a time. A failed activation leaves the active version as it was, and
   concurrent activations leave exactly one version active.
 
-- The naapp runtime (`aweb_naapp.runtime.health`) serves the probe contract of
-  the server and AWID. `/live` answers 200 whenever the process serves requests
-  and checks no dependency. `/ready` and `/health` answer 200 when every
-  dependency check passes and 503 otherwise; `/health` answered 200 in both
-  cases. Their body reports `status` as `ok` or `unhealthy` (it was
-  `unavailable`) and names each check in `checks` as `ok` or `error` (it was an
-  object with an `ok` boolean); `/health` adds `details`, which holds each
-  check's figures under the check's name, such as
-  `details.outbox.oldest_undelivered_age_seconds`. This applies to folio, logs
-  and secrets. The secrets image `HEALTHCHECK` probes `/live` (it probed
-  `/ready`), and the folio, library and logs images gain a `HEALTHCHECK` on
-  `/live`. A platform health check that restarts an instance on failure should
-  use `/live`: on `/health` or `/ready` it restarts every instance during a
-  database outage. Folio's Render health check path is `/live`, in
-  `naapp/folio/render.yaml` and `naapp/folio/ops/render-production.json`; the
-  live service's setting has to be changed to match before this version is
-  deployed. The folio and library end-to-end compose files wait on `/ready`.
-
-- The naapp outbox (`aweb_naapp.outbox`) keeps one team's failures from
-  delaying other teams. An event whose targets cannot be resolved is resolved
-  again after a backoff (5 seconds doubling to 5 minutes by default, the
-  delivery `RetryPolicy`), and each drain pass claims events and deliveries in
-  the order they fell due, so a failed one is tried again only after those that
-  fell due before its retry did. Outbox migration `004_resolution_backoff.sql`
-  adds `outbox_events.resolve_attempts` and `outbox_events.next_resolve_at`;
-  the runtime applies it at start-up.
-
-- The naapp outbox deletes an event, with its delivery rows, 30 days after
-  every target acknowledged it. The drain loop does it, once an hour and up to
-  500 events at a time, so a deployment runs nothing extra; outbox migration
-  `005_drained_retention.sql` adds the index it reads. Kept at any age: an
-  event that is not materialized or has a delivery pending, stalled, or
-  dead-lettered and not acknowledged; an event with a cancelled, rejected or
-  conflicting delivery; a critical event materialized with no target; and the
-  event holding a target's latest receipt. An event's id and payload digest
-  are forgotten with it: enqueueing the same event id more than 30 days after
-  it drained stores and delivers a new event, where before it was a no-op or
-  a conflict.
-
-- The naapp runtime's `outbox` health check reports
-  `oldest_undelivered_age_seconds` from the events not yet drained, without
-  reading delivered history, and no backlog fails it: `/ready` answers 503 for
-  the outbox only while the database is not connected. When the age cannot be
-  read within 2 seconds, `/health` reports the check without the figure.
-
-- The secrets console resolves an installation for the team of the signed-in
-  owner or approver, or of the approval record it acts on, never from the
-  installation id alone. An installation id that another team holds answers as
-  an unknown id does, and a team whose server reports another team's
-  installation id no longer makes that team's console refuse its owners.
-
-- logs reads `LOGS_CLIENT_ADDRESS_HEADER`, the header the deployment's proxy
-  sets to the client address it saw, and keeps the console login limit per that
-  address. Unset, the limit is kept per TCP peer, which behind a proxy is one
-  limit for every reader.
 - App manifest did:keys: `aweb_naapp.manifest.load_manifest` checks a declared
   v1 `event_emitters[].did_key` or v2 `app_keys[].did_key` for its shape only
   (the `did:key:z` prefix, at most 47 base58 characters, the base58 alphabet)
@@ -1817,14 +1723,6 @@
   `aweb-naapp`, then the server.
 - AWID SDK: `RegistryClient.get_team_fresh` reads a team without a stale cache
   result, as `get_namespace_fresh` does.
-- `aweb_naapp.runtime.team_grants.TeamGrantSource` reads an app's own grant
-  through the shared AWID-backed team-server directory and an `app-grant-read`
-  signer. Grant and installation-status reads share one bounded cache, verify
-  the team and served-manifest identity, and fail closed on expired or
-  unavailable authority. `status_for` preserves installation state and
-  nullable id, generation and origin provenance for the installation fence.
-  Missing-key denials are cached for at most five seconds so a post-install
-  retry can discover the new grant promptly.
 
 - **Security:** app keys retain their identity and revocation history across
   v1 `event_emitters` and v2 `app_keys`. Switching manifest versions cannot
@@ -1858,29 +1756,6 @@
   where an intermediary decodes the path. Send such values in the query or
   body. The `path_param_percent_encoding` interpretation vector no longer
   sends a `/`, and new `reject_path_param_*` cases pin the refusal.
-
-### Folio
-
-- Folio now serves manifest v2 through `/.well-known/aweb-app-versions.json`
-  and `/manifests/v2.json`; `/aweb-app.json` serves the same filled bytes.
-  The legacy `/.well-known/aweb-app.json` endpoint is no longer served.
-  Install or update Folio with aw 1.36.46 or newer; older clients need an upgrade.
-- Folio runs on the shared `aweb-naapp` runtime: its settings, database,
-  manifest serving, public surface (landing, reference, llms.txt, robots, skills,
-  fonts) and health routes are naapp-lib's, and `/health` reports the deployed
-  commit.
-- `folio/doc.changed` events are written to an outbox in the same transaction
-  as the document write and delivered from there: a failed delivery is retried
-  instead of dropped, and a rolled-back write leaves no event.
-- Folio checks a certificate's did:aw in **observe** mode
-  (`FOLIO_DID_AW_PROFILE=observe` is its default): every request is admitted
-  and each check's outcome is logged. It moves to require only once observe
-  measurement shows no refused live callers and Juan approves (aweb-acgh.11
-  rollout).
-- Deploy note: the shared settings cap `FOLIO_AUTH_CACHE_TTL_SECONDS` at 60 and
-  `FOLIO_TIMESTAMP_SKEW_SECONDS` at 300, and require `FOLIO_AWID_SERVICE_TOKEN`,
-  when set, to be at least 32 bytes; Folio refuses to start otherwise. The first
-  boot applies the shared naapp migrations (observed principals, outbox).
 
 
 ## Release preparations
