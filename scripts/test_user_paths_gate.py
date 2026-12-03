@@ -97,6 +97,7 @@ class UserPathsAdmission(unittest.TestCase):
                 "aweb/id-create/refused-before-the-record",
                 "aweb/id-team-create/in-a-prepared-namespace",
                 "aweb/id-team-create/refused-without-the-controller",
+                "aweb/id-team/register-and-set-server",
                 "aweb/id-create/local",
                 "aweb/id-create/no-address",
                 "aweb/init/unsupported-zero-effects",
@@ -273,7 +274,10 @@ class UserPathsAdmission(unittest.TestCase):
             )
             server = stack.configuration()["services"]["server"]
         origin = server["environment"]["AWEB_PUBLIC_ORIGIN"]
-        self.assertEqual(origin, cases.SERVICE)
+        self.assertEqual(origin, cases.SERVICE_ORIGIN)
+        # The API is served under /api, as a hosted service mounts it: the
+        # service registers at its origin and members connect to its base.
+        self.assertEqual(cases.SERVICE, origin + "/api")
         host = urllib.parse.urlsplit(origin).hostname
         self.assertTrue(host.endswith(".localhost"), host)
         self.assertIn(host, server["networks"]["default"]["aliases"])
