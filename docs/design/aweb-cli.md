@@ -812,8 +812,10 @@ isolated fixtures that B9 owns with the gate owners:
   that completes;
 - a stopped foreign unit, including one that runs the installing executable
   under another name, refused before any write;
-- `status` under a set `AWEB_STANDING_WAKE_STATE_DIR` and `--state-dir`
-  still reporting the default store;
+- `status` under a set `AWEB_STANDING_WAKE_STATE_DIR` and a set
+  `AW_WAKE_STATE_DIR` still reporting the default store, and a service
+  command given `--state-dir` refused as a usage error (exit 2), never
+  answered;
 - the frozen `ai.aweb.wake` unit, other services and every identity
   untouched;
 - a written file whose daemon never reports running is
