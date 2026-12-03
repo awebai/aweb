@@ -116,6 +116,26 @@ func TestTeamExportCert(t *testing.T) {
 		}
 	})
 
+	t.Run("an ordinary relative path is written at the absolute path it was checked as", func(t *testing.T) {
+		dir := canonicalDir(t)
+		t.Chdir(dir)
+		out, err := executeTeamExportCert(ctx, person(), w.op.domain, "crew", w.handback.CertificateID, "./exports/./membership.json", resolver, exportWrite)
+		if err == nil || !strings.Contains(err.Error(), "no such file") {
+			t.Fatalf("a missing directory: %+v, %v", out, err)
+		}
+		if err := os.Mkdir(filepath.Join(dir, "exports"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		out, err = executeTeamExportCert(ctx, person(), w.op.domain, "crew", w.handback.CertificateID, "./exports/./membership.json", resolver, exportWrite)
+		want := filepath.Join(dir, "exports", "membership.json")
+		if err != nil || out.ExportPath != want {
+			t.Fatalf("exported %+v (%v), want export_path %s", out, err, want)
+		}
+		if raw, err := os.ReadFile(want); err != nil || !bytes.Equal(raw, encodeMembershipHandback(w.handback)) {
+			t.Fatalf("the file at %s: %q, %v", want, raw, err)
+		}
+	})
+
 	t.Run("a person with no record on this machine", func(t *testing.T) {
 		selected := person()
 		_, other := seatBindingTestDIDKey(t)
@@ -402,6 +422,37 @@ func TestTeamExportCertRefusesALinkedOutputPath(t *testing.T) {
 	if err := selection(filepath.Join(canonicalDir(t), "absent", "membership.json")); err != nil {
 		t.Fatalf("an ordinary parent not yet made: %v", err)
 	}
+	// A spelling with a .. segment is refused: the check would read its
+	// cleaned form while the writer resolved the link (Install's 6d883f91
+	// review witness, kept as a control).
+	other := canonicalDir(t)
+	if err := os.Mkdir(filepath.Join(other, "child"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	root := canonicalDir(t)
+	if err := os.Symlink(filepath.Join(other, "child"), filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	dotted := filepath.Join(root, "link") + string(filepath.Separator) + ".." + string(filepath.Separator) + "membership.json"
+	t.Chdir(root)
+	if err := selection("./link/./membership.json"); !errors.As(err, &refused) || refused.code != "export_path" {
+		t.Fatalf("a relative path through the link: %v; want an export_path refusal", err)
+	}
+	if err := selection("./membership.json"); err != nil {
+		t.Fatalf("an ordinary relative path: %v", err)
+	}
+	if err := selection(dotted); !errors.As(err, &refused) || refused.code != "export_path" {
+		t.Fatalf("a path with dot segments: %v; want an export_path refusal", err)
+	}
+	var dottedOut, dottedErr bytes.Buffer
+	dottedExit := runCLI([]string{"id", "team", "fetch-cert", "--team", "crew", "--namespace", "new.example", "--cert-id", "c1",
+		"--export", dotted, "--human", person, "--human-domain", "person.example", "--json"}, &dottedOut, &dottedErr)
+	if dottedExit != 2 || !strings.Contains(dottedOut.String(), `"code":"export_path"`) {
+		t.Fatalf("exit %d, stdout %s; want an export_path refusal", dottedExit, dottedOut.String())
+	}
+	requireNoFile(t, filepath.Join(other, "membership.json"))
+	requireNoFile(t, filepath.Join(root, "membership.json"))
+
 	// No link is excepted, also one the temporary directory lies beneath.
 	tmp := filepath.Join(link, "tmp")
 	if err := os.Mkdir(tmp, 0o700); err != nil {

@@ -72,6 +72,10 @@ func executeTeamExportCert(ctx context.Context, p *personSelection, domain, team
 	if id == "" || personDomain == "" {
 		return teamExportCertOutput{}, usage("--export needs both --human and --human-domain: it reads as that person")
 	}
+	path, err := checkExportPath(path)
+	if err != nil {
+		return teamExportCertOutput{}, err
+	}
 	teamID := awid.BuildTeamID(domain, team)
 	if err := p.Terminal(); err != nil {
 		return teamExportCertOutput{}, fmt.Errorf("--human signs as %s: %w", id, err)
@@ -148,7 +152,7 @@ func executeTeamExportCert(ctx context.Context, p *personSelection, domain, team
 	}
 	// The passphrase prompt and the registry read lie between the file's
 	// first check and its write, so it is checked again.
-	if err := checkExportPath(path); err != nil {
+	if _, err := checkExportPath(path); err != nil {
 		return teamExportCertOutput{}, err
 	}
 	if err := write(path, raw); err != nil {
@@ -176,19 +180,27 @@ func exportArtifact(h awid.MembershipHandback) ([]byte, error) {
 	return raw, nil
 }
 
-// checkExportPath requires the export's file to be one the exclusive writer
-// may create without following a link: no existing component of its path a
-// link, with no exception, and the file itself absent or a regular file, the
-// strict checked-output policy attachment output uses (pathpreflight).
-func checkExportPath(path string) error {
+// checkExportPath is the export's file as one absolute path, the exact value
+// checked, written, read back and reported. It is one the exclusive writer
+// may create without following a link: no .. segment, which the absolute
+// form would clean away though the writer would resolve it through a link,
+// no existing component of its path a link, with no exception, and the file
+// itself absent or a regular file, the strict checked-output policy
+// attachment output uses (pathpreflight).
+func checkExportPath(path string) (string, error) {
+	for _, segment := range strings.Split(filepath.ToSlash(path), "/") {
+		if segment == ".." {
+			return "", refuse("export_path", "--export %s has a .. segment; name the file without one", path)
+		}
+	}
 	absolute, err := filepath.Abs(path)
 	if err != nil {
-		return refuse("export_path", "--export %s: %v", path, err)
+		return "", refuse("export_path", "--export %s: %v", path, err)
 	}
 	if err := pathpreflight.PreflightFile(absolute, "--export file", pathpreflight.Options{}); err != nil {
-		return refuse("export_path", "%v", err)
+		return "", refuse("export_path", "%v", err)
 	}
-	return nil
+	return absolute, nil
 }
 
 // exportWriteRefusal classifies a failed exclusive write of raw to path. An

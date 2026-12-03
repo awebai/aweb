@@ -177,7 +177,7 @@ func teamExportSelection(cmd *cobra.Command, human, humanDomain, export string, 
 	if strings.TrimSpace(export) == "" || export == "-" {
 		return nil, usage("--export needs a file to write: the membership is never written to stdout")
 	}
-	if err := checkExportPath(export); err != nil {
+	if _, err := checkExportPath(export); err != nil {
 		return nil, err
 	}
 	return &personSelection{
