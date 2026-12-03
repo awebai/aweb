@@ -21,6 +21,14 @@ import (
 func boundMember(t *testing.T, w *teamWorld, alias string, key ed25519.PrivateKey, cert *awid.TeamCertificate, service string) standinghome.Home {
 	t.Helper()
 	root := memberHome(t, w.stack.RegistryURL, w.teamID, alias, key, cert)
+	bindHome(t, root, w.teamID, alias, service)
+	return resolvedHome(t, root)
+}
+
+// bindHome binds a member home's one membership to service, as workspace
+// connect writes it: the membership and workspace.yaml both name it.
+func bindHome(t *testing.T, root, teamID, alias, service string) {
+	t.Helper()
 	state, err := awconfig.LoadTeamStateFromIdentityHome(root)
 	if err != nil {
 		t.Fatal(err)
@@ -32,12 +40,11 @@ func boundMember(t *testing.T, w *teamWorld, alias string, key ed25519.PrivateKe
 	if err := awconfig.SaveWorktreeWorkspaceTo(filepath.Join(root, "workspace.yaml"), &awconfig.WorktreeWorkspace{
 		AwebURL: service,
 		Memberships: []awconfig.WorktreeMembership{{
-			TeamID: w.teamID, Alias: alias, CertPath: state.Memberships[0].CertPath,
+			TeamID: teamID, Alias: alias, CertPath: state.Memberships[0].CertPath,
 		}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return resolvedHome(t, root)
 }
 
 // connectMember makes the request aw's connect makes

@@ -32,6 +32,25 @@ func main() {
 }
 
 func run() int {
+	root := newRootCommand()
+	// newRootCommand sets the root's output to its tracked stdout.
+	stdout := root.OutOrStdout().(*trackedWriter)
+	if code, dispatched, err := dispatchInstalledApp(root, os.Args[1:], stdout); dispatched {
+		if err == nil {
+			return code
+		}
+		globals, _ := parseDispatchGlobals(os.Args[1:])
+		return reportCommandError(root, stdout, err, globals.json)
+	}
+	if err := root.Execute(); err != nil {
+		jsonOutput, _ := root.PersistentFlags().GetBool("json")
+		return reportCommandError(root, stdout, err, jsonOutput)
+	}
+	return 0
+}
+
+// newRootCommand is aweb's root command and its subcommands.
+func newRootCommand() *cobra.Command {
 	var jsonOutput bool
 	root := &cobra.Command{
 		Use:           "aweb",
@@ -76,31 +95,32 @@ func run() int {
 	root.AddCommand(newChatCommand())
 	root.AddCommand(newEventsCommand())
 	root.AddCommand(newPluginCommand())
+	return root
+}
 
-	if err := root.Execute(); err != nil {
-		var retained *retainedResult
-		if errors.As(err, &retained) {
-			return retained.exit
-		}
-		var typed *refusal
-		if errors.As(err, &typed) {
-			if werr := reportRefusal(root.OutOrStdout(), root.ErrOrStderr(), typed, jsonOutput); werr != nil {
-				fmt.Fprintln(root.ErrOrStderr(), werr)
-				return 1
-			}
-			return typed.exit
-		}
-		if errors.Is(err, errVersionOutput) {
-			fmt.Fprintln(root.ErrOrStderr(), err)
-			return 1
-		}
-		if werr := reportCLIError(stdout, root.ErrOrStderr(), err, jsonOutput); werr != nil {
+// reportCommandError reports a command's error as its exit code.
+func reportCommandError(root *cobra.Command, stdout *trackedWriter, err error, jsonOutput bool) int {
+	var retained *retainedResult
+	if errors.As(err, &retained) {
+		return retained.exit
+	}
+	var typed *refusal
+	if errors.As(err, &typed) {
+		if werr := reportRefusal(root.OutOrStdout(), root.ErrOrStderr(), typed, jsonOutput); werr != nil {
 			fmt.Fprintln(root.ErrOrStderr(), werr)
 			return 1
 		}
-		return 2
+		return typed.exit
 	}
-	return 0
+	if errors.Is(err, errVersionOutput) {
+		fmt.Fprintln(root.ErrOrStderr(), err)
+		return 1
+	}
+	if werr := reportCLIError(stdout, root.ErrOrStderr(), err, jsonOutput); werr != nil {
+		fmt.Fprintln(root.ErrOrStderr(), werr)
+		return 1
+	}
+	return 2
 }
 
 // The human-readable report names the repository where a build's commit resolves.
