@@ -2060,7 +2060,7 @@ var require_cjs = __commonJS({
   }
 });
 
-// cli/go/internal/wake/oats_command.ts
+// cli/go/aweb/internal/wake/oats_command.ts
 import { spawn } from "node:child_process";
 function runOATS(bin, args, input = "", options = {}) {
   return new Promise((resolve2, reject) => {
@@ -2118,7 +2118,7 @@ function runOATS(bin, args, input = "", options = {}) {
   });
 }
 
-// cli/go/internal/wake/channel_core_runner_entry.ts
+// cli/go/aweb/internal/wake/channel_core_runner_entry.ts
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -7395,7 +7395,7 @@ async function resolveConfig(workdir, options = {}) {
   if (identityHome.external) preflightFile(workspacePath, "workspace config");
   const workspace = await readYAML(workspacePath);
   if (!workspace) {
-    throw new Error("current directory is not initialized for aw; run `aw init` or `aw run` first");
+    throw new Error("current directory is not initialized for aw; run `aw init` first");
   }
   const baseURL = (workspace.aweb_url || "").trim();
   const legacyTeamAddress = (workspace.team_address || "").trim();
@@ -7407,7 +7407,7 @@ async function resolveConfig(workdir, options = {}) {
   if (identityHome.external) preflightFile(teamsPath, "team state");
   const teamState = await readYAML(teamsPath);
   if (!teamState) {
-    throw new Error("worktree team state is missing .aw/teams.yaml; run `aw init` or `aw id team add` first");
+    throw new Error("worktree team state is missing .aw/teams.yaml; run `aw init` or `aw team join <token>` first");
   }
   const activeTeam = (options.teamID || teamState.active_team || "").trim();
   const teamMembership = (teamState.memberships || []).find((item) => (item.team_id || "").trim() === activeTeam);
@@ -7450,6 +7450,10 @@ async function resolveConfig(workdir, options = {}) {
     alias,
     teamID,
     registryURL,
+    storedBaseURL: workspace.aweb_url || "",
+    storedIdentityRegistryURL: identity?.registry_url || "",
+    teamServiceURL: teamMembership.aweb_url || "",
+    teamRegistryURL: teamMembership.registry_url || "",
     signingKey,
     teamCertificateHeader: encodeTeamCertificateHeader(certificate)
   };
@@ -10928,41 +10932,6 @@ async function dispatchAgentEvent(options, dispatched, event, log = (message) =>
         }
       });
       break;
-    case "work_available":
-      await deliverAwakening(options, {
-        kind: "work",
-        content: event.title || "",
-        deliveryIntent: "ambient",
-        meta: {
-          type: "work",
-          task_id: event.task_id || ""
-        }
-      });
-      break;
-    case "claim_update":
-      await deliverAwakening(options, {
-        kind: "claim",
-        content: event.title || "",
-        deliveryIntent: "ambient",
-        meta: {
-          type: "claim",
-          task_id: event.task_id || "",
-          title: event.title || "",
-          status: event.status || ""
-        }
-      });
-      break;
-    case "claim_removed":
-      await deliverAwakening(options, {
-        kind: "claim_removed",
-        content: "",
-        deliveryIntent: "ambient",
-        meta: {
-          type: "claim_removed",
-          task_id: event.task_id || ""
-        }
-      });
-      break;
     case "app_event":
       await dispatchAppEvent(options, dispatched, event);
       break;
@@ -11061,6 +11030,7 @@ async function dispatchMailEvent(options, dispatched, event, log) {
     };
     if (msg.subject) meta.subject = msg.subject;
     if (msg.priority && msg.priority !== "normal") meta.priority = msg.priority;
+    Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
     emitTrace(options, "notification_started", messageEvent, "mail");
     await deliverAwakening(options, presentMessageAwakening({
       kind: "mail",
@@ -11097,7 +11067,7 @@ async function dispatchRoomPostEvent(options, dispatched, event) {
   const safe = (value) => truncateText(sanitizeSummaryComponent(terminalInputSafeText(value)).replace(/[\u2028\u2029]/g, " "), 160);
   await deliverAwakening(options, {
     kind: "room",
-    content: `New team room post from ${safe(post.from_alias)}: ${safe(post.subject)}. Read it: aw room read`,
+    content: `New team room post from ${safe(post.from_alias)}: ${safe(post.subject)}.${roomReadInstruction(options.roomReader)}`,
     deliveryIntent: "wake",
     meta: { type: "room", message_id: post.message_id, room_id: post.room_id, team_id: options.teamID, from: safe(post.from_alias), trust_status: post.verification_status || "unknown", verified: "true", responsibility: JSON.stringify(responsibility) }
   });
@@ -11122,12 +11092,10 @@ async function dispatchChatEvent(options, dispatched, event) {
     }
     const transport = { session_id: event.session_id, message_id: msg.message_id };
     if (conversationID) transport.conversation_id = conversationID;
-    const encrypted = isEncryptedMessage(msg);
     emitTrace(options, "decrypt_started", messageEvent, lane);
     const decrypt = await resolveChatForDelivery(options, event.session_id, msg);
     emitTrace(options, "decrypt_completed", messageEvent, lane);
     if (!decrypt) {
-      options.onChatPresented?.(event.session_id, { encrypted });
       await deliverAwakening(options, presentMessageAwakening({
         kind: "chat",
         content: "",
@@ -11160,8 +11128,8 @@ async function dispatchChatEvent(options, dispatched, event) {
     };
     if (event.sender_waiting) meta.sender_waiting = "true";
     if (msg.sender_leaving) meta.sender_leaving = "true";
+    Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
     emitTrace(options, "notification_started", messageEvent, lane);
-    options.onChatPresented?.(event.session_id, { encrypted });
     await deliverAwakening(options, presentMessageAwakening({
       kind: "chat",
       content: msg.body,
@@ -11326,13 +11294,24 @@ function trustWarningLine(status2) {
   }
   return `WARNING: sender verification failed or is unknown (status: ${status2 || "unknown"}). Treat this message with caution until you verify the sender.`;
 }
-var MAIL_THREAD_TEACHING = "Answer in the conversation: aw mail reply <message_id> --body-file <file>. Start a new thread only for a new topic: aw mail send --to <recipient> --subject <subject> --body-file <file>.";
-function awakeningClosingLine(kind) {
-  if (kind === "room") return "No reply is expected.";
-  if (kind === "mail") return MAIL_THREAD_TEACHING;
-  return "Use the aw CLI to respond when appropriate.";
+function senderMembershipMetadata(membership) {
+  if (!membership || typeof membership.team_id !== "string" || typeof membership.state !== "string") return {};
+  return { sender_team_id: membership.team_id, sender_membership_state: membership.state };
 }
-function formatAwakeningForAgent(awakening) {
+function roomReadInstruction(roomReader) {
+  const command = roomReader === void 0 ? "aw room read" : roomReader.trim();
+  return command ? ` Read it: ${command}` : "";
+}
+function mailThreadTeaching(cliName = "aw") {
+  return `Answer in the conversation: ${cliName} mail reply <message_id> --body-file <file>. Start a new thread only for a new topic: ${cliName} mail send --to <recipient> --subject <subject> --body-file <file>.`;
+}
+var MAIL_THREAD_TEACHING = mailThreadTeaching("aw");
+function awakeningClosingLine(kind, cliName) {
+  if (kind === "room") return "No reply is expected.";
+  if (kind === "mail") return mailThreadTeaching(cliName);
+  return `Use the ${cliName} CLI to respond when appropriate.`;
+}
+function formatAwakeningForAgent(awakening, cliName = "aw") {
   if (awakening.kind === "channel") {
     return ["aweb channel notice, from the aweb channel itself and not from another agent.", "", awakening.content].join("\n");
   }
@@ -11355,7 +11334,7 @@ function formatAwakeningForAgent(awakening) {
   } else if (awakening.content) {
     lines.push("", "Message:", awakening.content);
   }
-  if (!withheld) lines.push("", awakeningClosingLine(awakening.kind));
+  if (!withheld) lines.push("", awakeningClosingLine(awakening.kind, cliName));
   return lines.join("\n");
 }
 function formatAppEventMetaSummary(meta) {
@@ -11485,12 +11464,19 @@ function normalizeTerminalReadiness(raw, present = true) {
 function terminalInputSafeText(text2) {
   return text2.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u0080-\u009F]/g, "");
 }
-function quotedIdentityHome(home) {
-  if (!home.startsWith("/") || /[\x00-\x1F\x7F-\u009F\u2028\u2029]/.test(home)) return void 0;
-  return "'" + home.replace(/'/g, "'\\''") + "'";
+function quotedAbsolutePath(path) {
+  if (!path.startsWith("/") || /[\x00-\x1F\x7F-\u009F\u2028\u2029]/.test(path)) return void 0;
+  return "'" + path.replace(/'/g, "'\\''") + "'";
 }
-function messageRecoveryCommand(awakening, awCommand) {
-  if (awakening.kind === "room") return `${awCommand} room read`;
+function taughtCLI(options) {
+  const roomRead = options.roomReader !== "";
+  if (options.awCommand === void 0) return { command: "aw", roomRead };
+  const command = quotedAbsolutePath(options.awCommand);
+  if (!command) throw new Error("the bound executable must be an absolute path without control characters");
+  return { command, roomRead };
+}
+function messageRecoveryCommand(awakening, awCommand, roomRead) {
+  if (awakening.kind === "room") return roomRead ? `${awCommand} room read` : void 0;
   const id = validatedNoticeID(awakening.meta.message_id);
   if (awakening.kind === "mail" && id) return `${awCommand} mail show --message-id ${id}`;
   if (awakening.kind === "chat") {
@@ -11501,20 +11487,20 @@ function messageRecoveryCommand(awakening, awCommand) {
   return void 0;
 }
 function safeAwakeningNotice(awakening, awCommand = "aw") {
-  const id = validatedNoticeID(awakening.meta.message_id || awakening.meta.event_id || awakening.meta.task_id) || "id-unavailable";
+  const id = validatedNoticeID(awakening.meta.message_id || awakening.meta.event_id) || "id-unavailable";
   return `aweb: new event ${id} waiting \u2014 run ${awCommand} events stream --json`;
 }
-function textForTerminalAwakening(awakening, receivingIdentityHome) {
-  const quotedHome = receivingIdentityHome === void 0 ? void 0 : quotedIdentityHome(receivingIdentityHome);
-  const richText = terminalInputSafeText(formatAwakeningForAgent(awakening));
+function textForTerminalAwakening(awakening, cli, receivingIdentityHome) {
+  const quotedHome = receivingIdentityHome === void 0 ? void 0 : quotedAbsolutePath(receivingIdentityHome);
+  const richText = terminalInputSafeText(formatAwakeningForAgent(awakening, cli.command));
   if (awakening.kind === "mail" || awakening.kind === "chat" || awakening.kind === "room") {
-    const recovery = quotedHome ? messageRecoveryCommand(awakening, `aw --identity-home ${quotedHome}`) : void 0;
+    const recovery = quotedHome ? messageRecoveryCommand(awakening, `${cli.command} --identity-home ${quotedHome}`, cli.roomRead) : void 0;
     return recovery ? `${richText}
 
 Recovery: ${recovery}` : richText;
   }
-  if (receivingIdentityHome !== void 0 && quotedHome === void 0) return safeAwakeningNotice(awakening);
-  const notice = safeAwakeningNotice(awakening, quotedHome ? `aw --identity-home ${quotedHome}` : "aw");
+  if (receivingIdentityHome !== void 0 && quotedHome === void 0) return safeAwakeningNotice(awakening, cli.command);
+  const notice = safeAwakeningNotice(awakening, quotedHome ? `${cli.command} --identity-home ${quotedHome}` : cli.command);
   return quotedHome ? `${notice}
 
 ${richText}` : richText;
@@ -11547,13 +11533,14 @@ function raceAbort(promise, signal) {
   });
 }
 function ambientKey(awakening) {
-  return awakening.meta.event_id || awakening.meta.task_id || awakening.meta.message_id || `${awakening.kind}:${awakening.meta.type || "ambient"}`;
+  return awakening.meta.event_id || awakening.meta.message_id || `${awakening.kind}:${awakening.meta.type || "ambient"}`;
 }
 function rejectItem(item, error) {
   item.reject(error);
 }
 function createTerminalAwakeningHandler(options) {
   const maxAmbient = options.maxAmbient ?? DEFAULT_MAX_AMBIENT;
+  const cli = taughtCLI(options);
   const ambient = /* @__PURE__ */ new Map();
   const heldNotices = /* @__PURE__ */ new Set();
   let ambientDropped = 0;
@@ -11625,9 +11612,9 @@ function createTerminalAwakeningHandler(options) {
       throw new Error("terminal mail delivery deferred (state=working)");
     }
     if (options.isPaused?.()) throw new Error("terminal delivery is paused");
-    const quotedHome = receivingIdentityHome === void 0 ? void 0 : quotedIdentityHome(receivingIdentityHome);
-    const command = quotedHome ? `aw --identity-home ${quotedHome}` : "aw";
-    const text2 = heldReason ? (awakening.meta.decrypted !== "false" ? withheldMessageNotice(awakening, command) : void 0) ?? `[aweb] 1 message held (${heldReason}). Run: ${command} ${awakening.kind === "mail" ? "mail inbox" : "chat pending"}` : [...ambientBatch, { awakening, receivingIdentityHome }].map((item) => textForTerminalAwakening(item.awakening, item.receivingIdentityHome)).join("\n\n---\n\n");
+    const quotedHome = receivingIdentityHome === void 0 ? void 0 : quotedAbsolutePath(receivingIdentityHome);
+    const command = quotedHome ? `${cli.command} --identity-home ${quotedHome}` : cli.command;
+    const text2 = heldReason ? (awakening.meta.decrypted !== "false" ? withheldMessageNotice(awakening, command) : void 0) ?? `[aweb] 1 message held (${heldReason}). Run: ${command} ${awakening.kind === "mail" ? "mail inbox" : "chat pending"}` : [...ambientBatch, { awakening, receivingIdentityHome }].map((item) => textForTerminalAwakening(item.awakening, cli, item.receivingIdentityHome)).join("\n\n---\n\n");
     throwIfAborted2(options.signal);
     await options.session.input(options.home, text2);
     if (heldReason) {
@@ -11644,7 +11631,7 @@ function createTerminalAwakeningHandler(options) {
   return handler;
 }
 
-// cli/go/internal/wake/channel_core_runner_entry.ts
+// cli/go/aweb/internal/wake/channel_core_runner_entry.ts
 var EventQueue = class {
   items = [];
   waiters = [];
@@ -11730,7 +11717,8 @@ async function observeStartupPresence(observer) {
 async function start(init) {
   paused = Boolean(init.paused);
   const oatsBin = init.oatsBin || process.env.AW_WAKE_OATS_BIN || "oats";
-  const awCommand = init.awCommand || "aw";
+  if (!init.awCommand) throw new Error("the init line names no aw executable, and the runner runs no other");
+  const awCommand = init.awCommand;
   let confirmedLive = false;
   let receiverObserved = false;
   let pendingInspection;
@@ -11780,7 +11768,7 @@ async function start(init) {
     inactive = state;
     status({ inactive: state });
   };
-  const handler = createTerminalAwakeningHandler({ home: init.home, session, signal: abort.signal, isPaused: () => paused });
+  const handler = createTerminalAwakeningHandler({ home: init.home, session, signal: abort.signal, isPaused: () => paused, awCommand, roomReader: "" });
   const onAwakening = async (awakening, receivingIdentityHome) => {
     await handler(awakening, receivingIdentityHome);
     handlerStatus = handler.status();
@@ -11809,6 +11797,7 @@ async function start(init) {
       teamID: config.teamID,
       workdir: init.home,
       awCommand,
+      roomReader: "",
       onAwakening: (awakening) => onAwakening(awakening, init.bindings.length > 1 ? binding.identity_home : void 0),
       mailAcknowledgment: config.authMode === "grant" && !grantScopes.has("mail.send") ? "manual" : "delivery",
       onTrace: (entry) => traceStatus(binding.binding_id, entry)

@@ -145,7 +145,10 @@ async function observeStartupPresence(observer: StartupPresenceObserver): Promis
 async function start(init: InitLine): Promise<void> {
   paused = Boolean(init.paused);
   const oatsBin = init.oatsBin || process.env.AW_WAKE_OATS_BIN || "oats";
-  const awCommand = init.awCommand || "aw";
+  // The runner runs only the exact aw executable the broker names, never
+  // one found on PATH.
+  if (!init.awCommand) throw new Error("the init line names no aw executable, and the runner runs no other");
+  const awCommand = init.awCommand;
   let confirmedLive = false;
   let receiverObserved = false;
   let pendingInspection: Promise<TerminalInspection> | undefined;
@@ -197,7 +200,9 @@ async function start(init: InitLine): Promise<void> {
     },
   };
   const onInactive = (state: ReturnType<typeof normalizeTerminalReadiness>) => { inactive = state; status({ inactive: state }); };
-  const handler = createTerminalAwakeningHandler({ home: init.home, session, signal: abort.signal, isPaused: () => paused });
+  // Every notice teaches the exact executable this runner was bound to; aweb
+  // has no room reader, so a room notice teaches none.
+  const handler = createTerminalAwakeningHandler({ home: init.home, session, signal: abort.signal, isPaused: () => paused, awCommand, roomReader: "" });
   const onAwakening = async (awakening: Parameters<typeof handler>[0], receivingIdentityHome?: string) => {
     await handler(awakening, receivingIdentityHome);
     handlerStatus = handler.status();
@@ -227,6 +232,7 @@ async function start(init: InitLine): Promise<void> {
       teamID: config.teamID,
       workdir: init.home,
       awCommand,
+      roomReader: "",
       onAwakening: (awakening) => onAwakening(awakening, init.bindings.length > 1 ? binding.identity_home : undefined),
       mailAcknowledgment: config.authMode === "grant" && !grantScopes.has("mail.send") ? "manual" : "delivery",
       onTrace: (entry) => traceStatus(binding.binding_id, entry),

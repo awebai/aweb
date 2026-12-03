@@ -487,7 +487,8 @@ func TestBundledSecondaryIdentityFullMessage(t *testing.T) {
 					{IdentityHome: secondary, TeamID: "backend:acme.com", DeliveryOwner: ReceiveOwnerSessionHints},
 				}}
 				_ = os.MkdirAll(reg.Home, 0o700)
-				child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{OatsBin: writeStateOATS(t, root, inputPath, state), AWCommand: writeFakeAW(t, root, "")})
+				awCommand := writeFakeAW(t, root, "")
+				child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{OatsBin: writeStateOATS(t, root, inputPath, state), AWCommand: awCommand})
 				defer child.Stop()
 				waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.ReadinessState != "" })
 				event := awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: messageID}
@@ -517,7 +518,17 @@ func TestBundledSecondaryIdentityFullMessage(t *testing.T) {
 					return acks == 1
 				})
 				canonicalSecondary, _ := filepath.EvalSymlinks(secondary)
-				command := "aw --identity-home " + shellQuoteForTest(canonicalSecondary)
+				// The notice teaches the executable the runner was bound to, never
+				// an aw found on PATH.
+				bound := shellQuoteForTest(awCommand)
+				teaching := "Use the " + bound + " CLI to respond"
+				if kind == "mail" {
+					teaching = "Answer in the conversation: " + bound + " mail reply <message_id>"
+				}
+				if !strings.Contains(string(data), teaching) {
+					t.Fatalf("missing the bound executable's teaching %q in %s", teaching, data)
+				}
+				command := bound + " --identity-home " + shellQuoteForTest(canonicalSecondary)
 				if kind == "mail" {
 					command += " mail show --message-id " + messageID
 				} else {
