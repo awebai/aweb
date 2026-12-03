@@ -15,4 +15,4 @@
   recorded. Each change leaves a line in
   `<deployment>/.agents/events/settings.jsonl`, private and bounded.
   Feature `settings-set`
-  ([desktop-cli-api.md](../desktop-cli-api.md#oats-settings)).
+  (desktop-cli-api.md).

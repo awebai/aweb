@@ -10,4 +10,4 @@
   `--made-by-automation`, recorded only for a schedule or trigger the
   deployment has, and no kernel decision reads it. Feature
   `status-automation`
-  ([desktop-cli-api.md](../desktop-cli-api.md#made-by-an-automation)).
+  (desktop-cli-api.md).

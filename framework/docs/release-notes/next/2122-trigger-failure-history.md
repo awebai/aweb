@@ -9,4 +9,4 @@
   earlier rows gain `resolved: {at, instance}` when a later attempt spawns.
   Every text is bounded and made safe to show. `lastError` is unchanged.
   Feature `trigger-failure-history`
-  ([schedules.md](../schedules.md#failed-spawns)).
+  (schedules.md).
