@@ -38,7 +38,6 @@ function adapterOf(rows) {
     cliServerCheck: async (bin, id) => { calls.push(['check', id]); return ok({ id, remote: { version: '0.39.0' }, workspaceReachable: true }); },
     cliServerRemove: async (bin, id) => { calls.push(['remove', id]); return ok({ removed: id, remoteInstancesStillTracked: [] }); },
     cliServerConnect: async (bin, args) => { calls.push(['connect', args]); return ok({ id: args.id, ready: false, steps: [{ step: 'ssh', status: 'ok' }] }); },
-    cliAwebConnect: async (bin, args) => { calls.push(['aweb', args]); return ok({ server: args.id, ready: true, steps: [] }); },
   };
 }
 async function serve(cli, rows) {
@@ -56,7 +55,7 @@ test('GET /api/servers: gated, the window\'s machines only; ungated, today\'s li
   const answer = await gated.request({ url: `/api/servers?ws=${encodeURIComponent(V_OATS)}` });
   assert.equal(answer.status, 200);
   assert.deepEqual(answer.body.servers.map(s => s.id), ['devbox-oats']);
-  assert.equal(answer.body.aweb, true); assert.equal(answer.body.deployment, A);
+  assert.equal(answer.body.deployment, A);
   assert.equal((await gated.request({ url: '/api/servers?ws=ws:nosuch' })).body.code, 'E_WORKSPACE_UNKNOWN');
   const lab = await gated.request({ url: `/api/servers?ws=${encodeURIComponent(V_LAB)}` });
   assert.deepEqual(lab.body.servers, []); assert.match(lab.body.reason, /no deployment on this computer/);

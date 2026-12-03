@@ -1,7 +1,7 @@
 // #517: the CLI calls behind a workspace's own machines — fixed argv, the deployment's cwd, bounded time.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cliServerCheck, cliServerRemove, cliServerConnect, cliAwebConnect } from "../../client/cli-adapter.mjs";
+import { cliServerCheck, cliServerRemove, cliServerConnect } from "../../client/cli-adapter.mjs";
 
 const OK = (result) => JSON.stringify({ schemaVersion: 1, ok: true, result });
 function recorder(stdout = OK({})) {
@@ -29,14 +29,6 @@ test("server connect: name, --ssh, --dir on the host, --install-oats only when a
   assert.equal(r.calls[0].timeout, 15 * 60_000);
 });
 
-test("aweb connect: the server id and --install-aw, run in the deployment, 5 minutes", async () => {
-  const r = recorder();
-  await cliAwebConnect("/oats", { id: "devbox-aweb", workspaceDir: "/Users/alex/Agents/aweb" }, { exec: r.exec });
-  assert.deepEqual(r.calls[0].argv, ["aweb", "connect", "devbox-aweb", "--install-aw", "--json"]);
-  assert.equal(r.calls[0].cwd, "/Users/alex/Agents/aweb");
-  assert.equal(r.calls[0].timeout, 5 * 60_000);
-});
-
 test("anything option-shaped or malformed never reaches the CLI", async () => {
   const r = recorder();
   for (const env of [
@@ -45,7 +37,6 @@ test("anything option-shaped or malformed never reaches the CLI", async () => {
     await cliServerConnect("/oats", { id: "a", host: "-oProxyCommand=x", folder: "~/a", workspaceDir: "/ws" }, { exec: r.exec }),
     await cliServerConnect("/oats", { id: "a", host: "devbox", folder: "a", workspaceDir: "/ws" }, { exec: r.exec }),
     await cliServerConnect("/oats", { id: "a", host: "devbox", folder: "~/a", workspaceDir: "relative" }, { exec: r.exec }),
-    await cliAwebConnect("/oats", { id: "-x", workspaceDir: "/ws" }, { exec: r.exec }),
   ]) assert.equal(env.error.code, "E_BAD_ARGS");
   assert.equal(r.calls.length, 0);
 });

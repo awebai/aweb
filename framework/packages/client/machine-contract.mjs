@@ -1,5 +1,5 @@
 /* oats desktop — a workspace's own machines (#517): the gates, the Add a machine Name default and field
-   rules, and the step rows of `oats server connect --json` and `oats aweb connect --json` as the CLI
+   rules, and the step rows of `oats server connect --json` as the CLI
    sends them (docs/desktop-cli-api.md; interface §2 and §4).
 
    Step rows are data: `detail` and `remedy` are shown as the CLI words them, never rewritten. A row
@@ -13,7 +13,6 @@ export const SSH_HOST = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const FOLDER_MAX = 1024;
 
 export const CONNECT_STEPS = Object.freeze(['ssh', 'oats', 'git', 'deployment', 'register', 'readiness']);
-export const AWEB_STEPS = Object.freeze(['aw', 'invite', 'join', 'readiness']);
 /** Each status, as its row says it. */
 export const STEP_LABELS = Object.freeze({ ok: 'ok', done: 'done', 'needs-human': 'needs you', skipped: 'waiting', failed: 'failed' });
 
@@ -24,10 +23,6 @@ const features = cli => (cli?.ok && Array.isArray(cli.features) ? cli.features :
 export function machinesGated(cli) {
   const f = features(cli);
   return f.includes('servers-per-workspace') && f.includes('server-connect');
-}
-/** The messaging step (`oats aweb connect`) also needs capability-route. */
-export function awebConnectGated(cli) {
-  return machinesGated(cli) && features(cli).includes('capability-route');
 }
 
 const basename = dir => String(dir || '').replace(/\/+$/, '').split('/').pop() || '';

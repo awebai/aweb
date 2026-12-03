@@ -27,7 +27,6 @@ function fakeAdapter(rows) {
     },
     cliServerRemove: async (bin, id) => { calls.push(['remove', id]); adapter.rows = adapter.rows.filter(r => r.id !== id); return ok({ removed: id, remoteInstancesStillTracked: [] }); },
     cliServerConnect: async (bin, args) => { calls.push(['connect', args]); return ok({ id: args.id, ready: true, steps: [{ step: 'register', status: 'done' }] }); },
-    cliAwebConnect: async (bin, args) => { calls.push(['aweb', args]); return ok({ server: args.id, ready: true, steps: [{ step: 'aw', status: 'ok' }] }); },
   };
   return adapter;
 }
@@ -54,8 +53,7 @@ test('Where to run lists only the registrations whose key is the window\'s: anot
   assert.deepEqual(listed.servers.map(s => s.id), ['devbox-aweb']);
   assert.deepEqual(listed.servers[0], { id: 'devbox-aweb', label: 'devbox', sshHost: 'devbox', workspace: '/srv/devbox-aweb', workspaceKey: KEY, check: null });
   assert.equal(listed.key, KEY); assert.equal(listed.filtered, true);
-  assert.equal(listed.deployment, SCOPE.deployment); assert.equal(listed.aweb, true, 'oats.aweb messaging and capability-route');
-  assert.equal((await machines.forScope({ ...SCOPE, messaging: 'other.mail' })).aweb, false);
+  assert.equal(listed.deployment, SCOPE.deployment);
   assert.equal(adapter.calls[0][1], SCOPE.deployment, 'read in the deployment\'s scope');
 });
 
@@ -63,7 +61,7 @@ test('without a key the window offers no remote machine, and says why', async ()
   const adapter = fakeAdapter([reg('devbox-aweb', KEY)]);
   const machines = createMachines({ adapter, cli: () => CLI });
   const listed = await machines.forScope({ key: null, deployment: '/w', reason: 'no-key' });
-  assert.deepEqual(listed.servers, []); assert.equal(listed.deployment, null); assert.equal(listed.aweb, false);
+  assert.deepEqual(listed.servers, []); assert.equal(listed.deployment, null);
   assert.equal(listed.reason, 'This deployment reports no workspace key, so no other machine can be matched to it.');
   const remoteOnly = await machines.forScope({ key: null, deployment: null, reason: 'no-local' });
   assert.equal(remoteOnly.reason, 'This workspace has no deployment on this computer, so machines are added from one that does.');
@@ -117,19 +115,12 @@ test('remove: this workspace\'s registrations only; the envelope is relayed', as
   assert.deepEqual(adapter.calls.filter(c => c[0] === 'remove'), [['remove', 'devbox-aweb']]);
 });
 
-test('connect: runs in the window\'s deployment with the fields as typed; the aweb phase only for oats.aweb messaging and capability-route', async () => {
+test('connect: runs in the window\'s deployment with the fields as typed', async () => {
   const adapter = fakeAdapter([]);
   const machines = createMachines({ adapter, cli: () => CLI, backfill: false });
   const fields = { id: 'devbox-aweb', host: 'devbox', folder: '~/Agents/aweb', installOats: true };
   assert.equal((await machines.connect(SCOPE, { phase: 'connect', ...fields })).ok, true);
   assert.deepEqual(adapter.calls.at(-1), ['connect', { ...fields, workspaceDir: SCOPE.deployment }]);
-  adapter.rows = [reg('devbox-aweb', KEY), reg('laptop-x', null)];
-  assert.equal((await machines.connect(SCOPE, { phase: 'aweb', id: 'devbox-aweb' })).ok, true);
-  assert.deepEqual(adapter.calls.at(-1), ['aweb', { id: 'devbox-aweb', workspaceDir: SCOPE.deployment }]);
-  await assert.rejects(machines.connect({ ...SCOPE, messaging: 'other.mail' }, { phase: 'aweb', id: 'devbox-aweb' }), { code: 'E_NOT_AWEB' });
-  await assert.rejects(createMachines({ adapter, cli: () => ({ ...CLI, features: ['servers-per-workspace', 'server-connect'] }), backfill: false })
-    .connect(SCOPE, { phase: 'aweb', id: 'devbox-aweb' }), { code: 'E_NOT_AWEB' });
-  await assert.rejects(machines.connect(SCOPE, { phase: 'aweb', id: 'laptop-x' }), { code: 'E_SERVER_OTHER_WORKSPACE' }, 'aweb connects a registration of this workspace');
   await assert.rejects(machines.connect(SCOPE, { phase: 'connect', ...fields, host: 'alex@devbox' }), { code: 'E_BAD_ARGS' });
   await assert.rejects(machines.connect(SCOPE, { phase: 'other', ...fields }), { code: 'E_BAD_ARGS' });
   await assert.rejects(machines.connect({ key: null, deployment: '/w', reason: 'no-key' }, { phase: 'connect', ...fields }), { code: 'E_NO_WORKSPACE_KEY' });
@@ -172,7 +163,7 @@ test('a registry that cannot be read is an answer with its error, the window\'s 
   const adapter = fakeAdapter([]);
   adapter.cliServers = async () => fail('E_SERVERS_UNREADABLE', 'servers.json is not valid JSON');
   const machines = createMachines({ adapter, cli: () => CLI, backfill: false });
-  assert.deepEqual(await machines.forScope(SCOPE), { servers: [], key: KEY, filtered: true, deployment: SCOPE.deployment, aweb: true,
+  assert.deepEqual(await machines.forScope(SCOPE), { servers: [], key: KEY, filtered: true, deployment: SCOPE.deployment,
     error: { code: 'E_SERVERS_UNREADABLE', message: 'servers.json is not valid JSON' } });
 });
 

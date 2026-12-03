@@ -6,7 +6,7 @@ import { mountSpawn, settle } from './helpers/spawn-dialog-host.mjs';
 import { setWorkspace } from '../renderer/views/common.mjs';
 
 const KEY = 'github.com/acme/northwind';
-const answer = (servers, extra = {}) => ({ servers, filtered: true, key: KEY, deployment: '/Users/alex/Agents/northwind', aweb: false, ...extra });
+const answer = (servers, extra = {}) => ({ servers, filtered: true, key: KEY, deployment: '/Users/alex/Agents/northwind', ...extra });
 const DEVBOX = { id: 'devbox-northwind', label: 'devbox', sshHost: 'devbox', workspace: '/home/alex/northwind', workspaceKey: KEY, check: null };
 const READY = { schemaVersion: 1, ok: true, result: { id: 'laptop-northwind', ready: true, steps: [{ step: 'register', status: 'done' }] } };
 const options = u => [...u.q('.fserver').options].map(o => [o.value, o.textContent]);
@@ -35,7 +35,7 @@ test('gates off: today\'s list, unchanged, and no Add entry', async t => {
 
 test('no workspace key: no remote machine, no Add, and one line saying why', async t => {
   const reason = 'This deployment reports no workspace key, so no other machine can be matched to it.';
-  const u = await mountSpawn(t, { servers: { servers: [], filtered: true, key: null, deployment: null, aweb: false, reason } });
+  const u = await mountSpawn(t, { servers: { servers: [], filtered: true, key: null, deployment: null, reason } });
   await u.open();
   assert.deepEqual(options(u), [['', 'This computer']]);
   assert.equal(u.text('.spawn-server-hint'), reason);
@@ -95,10 +95,10 @@ test('two or more deployments: Add a machine is a button under the Deployment fi
 // Review round 1: ownership and the backfill.
 const NEEDS = { schemaVersion: 1, ok: true, result: { id: 'laptop-northwind', ready: false, steps: [{ step: 'register', status: 'done' }, { step: 'readiness', status: 'needs-human', remedy: 'x' }] } };
 
-test('leaving the workspace while connect runs: the Add dialog goes with the spawn dialog, and the messaging step never starts', async t => {
+test('leaving the workspace while connect runs: the Add dialog goes with the spawn dialog, and nothing runs after connect', async t => {
   let release; const held = new Promise(r => { release = r; });
   const sent = [];
-  const u = await mountSpawn(t, { servers: answer([DEVBOX], { aweb: true }), machineApi: async body => { sent.push(body.phase); if (body.phase === 'connect') await held; return body.phase === 'connect' ? NEEDS : READY; } });
+  const u = await mountSpawn(t, { servers: answer([DEVBOX]), machineApi: async body => { sent.push(body.phase); if (body.phase === 'connect') await held; return body.phase === 'connect' ? NEEDS : READY; } });
   await u.open();
   await u.change('.fserver', '+add-machine');
   const host = u.doc.querySelector('.machine-host'); host.value = 'laptop'; host.dispatchEvent(new u.dom.window.Event('input', { bubbles: true }));

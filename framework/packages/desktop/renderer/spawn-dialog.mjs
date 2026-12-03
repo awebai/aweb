@@ -959,7 +959,7 @@ export function createSpawnDialog(modal, { ctx, soul, agents, workspace, cli, in
   function openAddMachine({ select }) {
     if (!current() || !machines?.deployment) return;
     addMachineDialog?.close({ restoreFocus: false });
-    addMachineDialog = openAddMachineDialog(doc, { ctx, ws: workspace()?.id, deployment: machines.deployment, aweb: machines.aweb === true, owns: current,
+    addMachineDialog = openAddMachineDialog(doc, { ctx, ws: workspace()?.id, deployment: machines.deployment, owns: current,
       onClose: () => { addMachineDialog = null; },
       onAdded: id => {
         if (!current()) return;

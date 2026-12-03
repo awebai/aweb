@@ -1,5 +1,5 @@
 // #517: "Add a machine to this workspace…" — the fields (Name's default; Folder empty and required, #1390), the CLI's steps as rows
-// (every status), "Check again", the messaging phase only when it applies, success, failure and focus.
+// (every status), "Check again", success, failure and focus.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
@@ -12,12 +12,9 @@ const PENDING = [{ step: 'ssh', status: 'ok' }, { step: 'oats', status: 'done', 
   { step: 'deployment', status: 'skipped', detail: 'waits for git' }, { step: 'register', status: 'skipped' }, { step: 'readiness', status: 'skipped' }];
 const READY = [{ step: 'ssh', status: 'ok' }, { step: 'oats', status: 'ok' }, { step: 'git', status: 'ok' }, { step: 'deployment', status: 'done' },
   { step: 'register', status: 'done' }, { step: 'readiness', status: 'ok' }];
-const AWEB_READY = [{ step: 'aw', status: 'done', detail: 'installed aw 1.36.23' }, { step: 'invite', status: 'done' },
-  { step: 'join', status: 'done', detail: 'root /Users/alex/Agents/aweb/.aweb-roots/aweb' }, { step: 'readiness', status: 'ok' }];
 const connect = (steps, ready) => ({ schemaVersion: 1, ok: true, result: { id: 'devbox-aweb', ready, registration: { sshHost: 'devbox' }, steps, human: [] } });
-const aweb = (steps, ready) => ({ schemaVersion: 1, ok: true, result: { server: 'devbox-aweb', team: { label: 'aweb', team: 'aweb:alex.aweb.ai' }, ready, steps } });
 
-function setup(t, { answers = [], awebOn = true } = {}) {
+function setup(t, { answers = [] } = {}) {
   const dom = new JSDOM('<!doctype html><html><body><button id="opener">Add</button></body></html>', { pretendToBeVisual: true });
   const doc = dom.window.document, calls = [], copied = [], added = [];
   Object.defineProperty(dom.window.navigator, 'clipboard', { value: { writeText: async text => { copied.push(text); } } });
@@ -29,7 +26,7 @@ function setup(t, { answers = [], awebOn = true } = {}) {
     return { ok: true, status: 200, json: async () => next };
   } };
   const opener = doc.getElementById('opener'); opener.focus();
-  const ui = openAddMachineDialog(doc, { ctx, ws: WS, deployment: DEPLOYMENT, aweb: awebOn, onAdded: id => added.push(id) });
+  const ui = openAddMachineDialog(doc, { ctx, ws: WS, deployment: DEPLOYMENT, onAdded: id => added.push(id) });
   t.after(() => { ui.close(); dom.window.close(); });
   const q = s => doc.querySelector(s), qa = s => [...doc.querySelectorAll(s)];
   const type = (input, value) => { input.value = value; input.dispatchEvent(new dom.window.Event('input', { bubbles: true })); };
@@ -99,41 +96,25 @@ test('connect: each step a row with its status in words; detail and remedy as th
   assert.deepEqual(copies.map(b => b.getAttribute('aria-label')), ['Copy gh auth login', 'Copy gh auth setup-git']);
   copies[1].click(); await u.settle();
   assert.deepEqual(u.copied, ['gh auth setup-git']);
-  assert.equal(u.q('[data-phase="aweb"]'), null, 'connect did not reach register: no messaging step');
   assert.equal(u.q('.machine-primary').textContent, 'Check again');
   assert.equal(u.q('.machine-dialog').isConnected, true, 'stays open while a step needs you');
   assert.match(u.q('.machine-status').textContent, /Some steps need you/);
   assert.deepEqual(u.added, []);
 });
 
-test('Check again re-runs connect, then the messaging step; both ready closes the dialog and hands back the new machine', async t => {
-  const u = setup(t, { answers: [connect(PENDING, false), connect(READY, true), aweb(AWEB_READY, true)] });
+test('Check again re-runs connect; ready closes the dialog and hands back the new machine', async t => {
+  const u = setup(t, { answers: [connect(PENDING, false), connect(READY, true)] });
   u.fill('devbox');
   u.q('.machine-primary').click(); await u.settle();
   u.q('.machine-primary').click(); await u.settle();
-  assert.deepEqual(u.calls.map(c => c.body.phase), ['connect', 'connect', 'aweb']);
+  assert.deepEqual(u.calls.map(c => c.body.phase), ['connect', 'connect']);
   assert.deepEqual(u.calls[1].body, u.calls[0].body, 'the same idempotent command');
-  assert.deepEqual(u.calls[2], { path: `/api/server-connect?ws=${encodeURIComponent(WS)}`, body: { phase: 'aweb', id: 'devbox-aweb' } });
   assert.equal(u.q('.machine-dialog'), null, 'closed on success');
   assert.deepEqual(u.added, ['devbox-aweb']);
 });
 
-test('messaging not ready: the dialog stays with both phases\' rows; Check again runs both again', async t => {
-  const notReady = [{ step: 'aw', status: 'ok' }, { step: 'invite', status: 'failed', code: 'E_INVITE', detail: 'the team refused the invite' }];
-  const u = setup(t, { answers: [connect(READY, true), aweb(notReady, false), connect(READY, true), aweb(AWEB_READY, true)] });
-  u.fill('devbox');
-  u.q('.machine-primary').click(); await u.settle();
-  assert.deepEqual(rows(u, 'aweb'), [['aw', 'ok', 'ok'], ['invite', 'failed', 'failed']]);
-  assert.equal(u.q('[data-phase="aweb"] [data-step="invite"] .machine-step-code').textContent, 'E_INVITE');
-  assert.equal(u.q('[data-phase="connect"] [data-step="register"]').dataset.status, 'done');
-  assert.equal(u.q('.machine-dialog').isConnected, true);
-  u.q('.machine-primary').click(); await u.settle();
-  assert.deepEqual(u.calls.map(c => c.body.phase), ['connect', 'aweb', 'connect', 'aweb']);
-  assert.deepEqual(u.added, ['devbox-aweb']);
-});
-
-test('without oats.aweb messaging: connect ready closes it; the messaging step never runs', async t => {
-  const u = setup(t, { awebOn: false, answers: [connect(READY, true)] });
+test('connect ready on the first run closes it', async t => {
+  const u = setup(t, { answers: [connect(READY, true)] });
   u.fill('devbox');
   u.q('.machine-primary').click(); await u.settle();
   assert.deepEqual(u.calls.map(c => c.body.phase), ['connect']);
@@ -164,7 +145,7 @@ test('a refusal from the Desktop (busy, another workspace…) is said, and the f
 test('while it runs: the fields and the action are locked, focus waits on the status, and a spinner says which phase', async t => {
   let release;
   const held = () => new Promise(r => { release = () => r({ ok: true, status: 200, json: async () => connect(READY, true) }); });
-  const u = setup(t, { awebOn: false, answers: [held] });
+  const u = setup(t, { answers: [held] });
   u.fill('devbox');
   u.q('.machine-primary').click(); await u.settle();
   assert.equal(u.q('.machine-primary').disabled, true);
@@ -182,7 +163,7 @@ test('while it runs: the fields and the action are locked, focus waits on the st
 test('closed while it runs: the late answer changes nothing', async t => {
   let release;
   const held = () => new Promise(r => { release = () => r({ ok: true, status: 200, json: async () => connect(READY, true) }); });
-  const u = setup(t, { awebOn: false, answers: [held] });
+  const u = setup(t, { answers: [held] });
   u.fill('devbox');
   u.q('.machine-primary').click(); await u.settle();
   u.q('.machine-cancel').click();

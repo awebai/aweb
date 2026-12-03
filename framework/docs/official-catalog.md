@@ -11,7 +11,6 @@ or workspace membership alone does not make a package official.
 |---|---|---|---|
 | `oats.framework` | `oats-framework/v1.31.0` (this repository) | `oats.core`, `oats.setup`, `oats.onboarding`, `oats.support`, `oats.knowledge-theory`, `oats.coordination-setup` | `knowledge-theory-expert`, `oats-setup-expert` |
 | `oats.okf` | `v6.3.0` | `oats.okf` (knowledge), `oats.okf-harvest`, `oats.okf-maintenance` | `knowledge-harvester`, `knowledge-maintainer` |
-| `oats.aweb` | `v1.49.2` | `oats.aweb` (messaging), `oats.aweb-tasks` (tasks) | |
 | `oats.engineering` | `v1.18.0` (frozen: see Coordination templates) | `oats.engineering-expert`, `oats.developer`, `oats.code-review`, `oats.maintainer` | `code-reviewer` |
 | `oats.authoring` | `v1.0.3` | `oats.authoring` | |
 | `oats.cloning` | `v1.1.0` | `oats.cloning` | `cloner` |
@@ -136,7 +135,7 @@ outside `capabilities/` so member discovery cannot offer them a second time,
 and are excluded from npm. Never edit them by hand. For a non-OKF catalog pin:
 
 ```bash
-node scripts/check-mirrors.mjs --generate oats.aweb
+node scripts/check-mirrors.mjs --generate oats.jira
 node scripts/check-mirrors.mjs --verify
 ```
 

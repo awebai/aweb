@@ -21,12 +21,9 @@ const GLOBAL = { provider: 'nw.messaging', mode: 'global', resident: 'ops' };
 const previewFor = choices => choices.identity?.mode === 'global' ? 'preview-messaging-global' : choices.identity?.mode === 'local' ? 'preview-messaging-local' : 'preview-messaging-default';
 const withoutPayload = () => ({ ...structuredClone(CLI), features: CLI.features.filter(f => f !== 'spawn-provider-payload') });
 
-test('the stand-in copies oats.aweb\'s settings.identity byte for byte, on layer messaging, with no executables', () => {
-  const real = JSON.parse(readFileSync(new URL('../../../mirrors/oats-aweb/oats.json', import.meta.url), 'utf8'));
+test('the stand-in declares its settings.identity, on layer messaging, with no executables', () => {
   const { standIn } = provenance;
-  assert.equal(real.layer, 'messaging');
-  assert.equal(JSON.stringify(standIn.declaration), JSON.stringify(real.settings.identity));
-  assert.equal(JSON.stringify(standIn.manifest.settings.identity), JSON.stringify(real.settings.identity));
+  assert.equal(JSON.stringify(standIn.manifest.settings.identity), JSON.stringify(standIn.declaration));
   assert.equal(standIn.manifest.layer, 'messaging');
   for (const key of ['commands', 'hooks', 'command', 'binding']) assert.equal(Object.hasOwn(standIn.manifest, key), false, key);
   assert.equal(standIn.manifestSha256, createHash('sha256').update(JSON.stringify(standIn.manifest, null, 2) + '\n').digest('hex'));

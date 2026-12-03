@@ -2140,7 +2140,7 @@ for (const [name] of palettes) test(`${name}: Add a machine and the Machines lis
     { step: 'deployment', status: 'failed', code: 'E_DEPLOYMENT', detail: 'failed' }, { step: 'register', status: 'skipped', detail: 'waits for git' }];
   const machine = (id, check) => ({ id, label: id, sshHost: id, workspace: `/srv/${id}`, workspaceKey: 'k', check });
   const ctx = { api: async path => ({ ok: true, status: 200, json: async () => path.startsWith('/api/servers')
-    ? { servers: [machine('up', { reachable: true, version: '0.39.0', error: null }), machine('down', { reachable: false, version: null, error: 'ssh failed' })], filtered: true, key: 'k', deployment: '/Users/alex/Agents/k', aweb: false }
+    ? { servers: [machine('up', { reachable: true, version: '0.39.0', error: null }), machine('down', { reachable: false, version: null, error: 'ssh failed' })], filtered: true, key: 'k', deployment: '/Users/alex/Agents/k' }
     : { schemaVersion: 1, ok: true, result: { id: 'devbox-k', ready: false, steps } } }) };
   resetMachineChecks();
   const box = createWorkspaceMachines(doc, { ctx, ws: 'ws:x' }); doc.getElementById('setup').append(box.element);

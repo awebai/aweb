@@ -6,11 +6,6 @@
       "ref": "v6.3.0",
       "path": "oats-package"
     },
-    "oats.aweb": {
-      "url": "https://github.com/awebai/oats-aweb.git",
-      "ref": "v1.49.2",
-      "path": "oats-package"
-    },
     "oats.jira": {
       "url": "https://github.com/awebai/oats-jira.git",
       "ref": "v1.0.1",
@@ -62,10 +57,6 @@
       "package": "oats.okf",
       "capability": "oats.okf"
     },
-    "oas.aweb": {
-      "package": "oats.aweb",
-      "capability": "oats.aweb"
-    },
     "oas.jira": {
       "package": "oats.jira",
       "capability": "oats.jira"
@@ -84,7 +75,6 @@
     "oats.onboarding": "oats.framework",
     "oats.okf-harvest": "oats.okf",
     "oats.okf-maintenance": "oats.okf",
-    "oats.aweb-tasks": "oats.aweb",
     "oats.engineering-expert": "oats.engineering",
     "oats.developer": "oats.engineering",
     "oats.code-review": "oats.engineering",

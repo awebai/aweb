@@ -2334,36 +2334,6 @@ console.log('{}');`,
   } finally { process.env.PATH = oldPath; }
 });
 
-// The workspace facts the kernel's teamEnv exports to every hook since 0.26 (OATS_TEAM_SCOPE alone is
-// the classic environment, which oats.aweb 1.14 refuses up front — a kernel no longer produces it), in
-// the 0.30 team model v2 shape oats.aweb 1.17 reads: the default team (OATS_DEFAULT_TEAM*) and the mapped
-// rows { label, team, default, from } (OATS_TEAMS). The primary identity's team is OATS_DEFAULT_TEAM_ID only.
-const AWEB_V2_ENV = { OATS_WORKSPACE_KEY: "example.invalid/acme/workspace", OATS_WORKSPACE_NAME: "acme", OATS_DEFAULT_TEAM: "default", OATS_DEFAULT_TEAM_ID: "default:acme.aweb.ai", OATS_DEFAULT_TEAM_FROM: "deployment", OATS_TEAMS: JSON.stringify([{ label: "default", team: "default:acme.aweb.ai", default: true, from: "local" }]), OATS_SETTINGS: "{}" };
-/** The same environment with no team configured (what 1.16 resolved from the root's active team). */
-const AWEB_NO_TEAM_ENV = { OATS_DEFAULT_TEAM: "", OATS_DEFAULT_TEAM_ID: "", OATS_DEFAULT_TEAM_FROM: "", OATS_TEAMS: "[]" };
-
-test("the SHIPPED aweb spawn hook exits nonzero when it cannot mint an identity", () => {
-  // The required-hook contract is worthless if the capability that declares it
-  // swallows its own failures. This executes the real hook, not a fixture.
-  const base = temp();
-  const hook = resolve(new URL("../mirrors/oats-aweb/bin/oats-aweb.mjs", import.meta.url).pathname);
-  // A floor-satisfying `aw` that answers only `version`, so the hook deterministically reaches the root
-  // check whatever aw the host has (1.16's no-root and no-aw refusals shared one phrase; 1.17's differ).
-  const bin = join(base, "bin"); mkdirSync(bin, { recursive: true });
-  fakeAw(bin, `#!/bin/sh\nif [ "$1" = "version" ]; then ${AW_VERSION_SHELL}; exit 0; fi\necho "unexpected aw $*" 1>&2; exit 2\n`);
-  // The home exists, as at any spawn: the hook asks the wake broker from there before it looks for the root.
-  const home = join(base, "home"); mkdirSync(home);
-  const r = spawnSync(process.execPath, [hook, "spawn"], {
-    encoding: "utf8",
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, OATS_EVENT: "spawn", OATS_INSTANCE: "probe", OATS_HOME: home, OATS_WORKSPACE: base, OATS_CONTEXT: base, OATS_TEAM_SCOPE: base, ...AWEB_V2_ENV },
-  });
-  assert.notEqual(r.status, 0, `no aweb root must be fatal, got exit ${r.status}: ${r.stdout}`);
-  assert.match(r.stdout, /no messaging root at .*could not mint this instance/);
-  const manifest = JSON.parse(readFileSync(resolve(new URL("../mirrors/oats-aweb/oats.json", import.meta.url).pathname), "utf8"));
-  assert.equal(manifest.hooks.spawn.required, true, "and the manifest declares it required, so the kernel acts on that exit code");
-  rmSync(base, { recursive: true, force: true });
-});
-
 test("the manifest schema rejects `required` on non-spawn hooks, matching harness validation", async () => {
   // A schema more permissive than the harness lets authoring approve a manifest
   // OATS then refuses to load.
@@ -2375,31 +2345,6 @@ test("the manifest schema rejects `required` on non-spawn hooks, matching harnes
   assert.equal(validate(manifest({ retire: { command: "h.mjs retire", required: true } })), false, "retire may not");
   assert.equal(validate(manifest({ "soul-scaffold": { command: "h.mjs s", required: true } })), false, "soul-scaffold may not");
   assert.equal(validate(manifest({ retire: "h.mjs retire" })), true, "the plain string form still validates");
-});
-
-test("the SHIPPED aweb hook is fatal on every terminal pre-mint path (reviewer-5b78764)", () => {
-  const base = temp();
-  const hook = resolve(new URL("../mirrors/oats-aweb/bin/oats-aweb.mjs", import.meta.url).pathname);
-  // A stub `aw` that reports an initialized root but NO team, so the hook gets
-  // past the root check and reaches team resolution — the paths that used to
-  // warn-and-exit-0 while minting nothing.
-  const bin = join(base, "bin"); mkdirSync(bin, { recursive: true });
-  fakeAw(bin, `#!/bin/sh\nif [ "$#" -eq 1 ] && [ "$1" = "version" ]; then ${AW_VERSION_SHELL}; exit 0; fi\necho "unexpected aw $*" >&2\nexit 2\n`);
-  const root = join(base, "awroot"); mkdirSync(join(root, ".aw"), { recursive: true });
-  const run = (env) => spawnSync(process.execPath, [hook, "spawn"], {
-    encoding: "utf8",
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, OATS_EVENT: "spawn", OATS_INSTANCE: "probe", OATS_HOME: root, OATS_WORKSPACE: root, OATS_CONTEXT: root, OATS_TEAM_SCOPE: root, ...AWEB_V2_ENV, ...env },
-  });
-
-  // Root present, no team resolvable at all.
-  const noTeam = run(AWEB_NO_TEAM_ENV);
-  assert.notEqual(noTeam.status, 0, `no active team must be fatal, got ${noTeam.status}: ${noTeam.stdout}`);
-  assert.match(noTeam.stdout, /no teams configured: run `oats aweb setup`/);
-
-  // RETIRED (oats.aweb 1.17): "a bare team name with no matching membership" (settings.oats.aweb.team resolved
-  // against the root's memberships). 1.17 has no team setting and no name-only resolution: see the floor
-  // "a name-only default team id is refused …" below.
-  rmSync(base, { recursive: true, force: true });
 });
 
 test("a compensation hook that reports incomplete cleanup is not announced as a clean rollback", async (t) => {
@@ -2469,145 +2414,6 @@ console.log(JSON.stringify({ meta: { retired: false, reason: 'nothing-to-delete'
       "nothing to undo is completion, not failure",
     );
   } finally { process.env.PATH = oldPath; }
-});
-
-// RETIRED (oats.aweb 1.17): "a name-only team config resolves against the CURRENT aw memberships shape
-// (reviewer-602627c)". 1.17 takes the primary team only from OATS_DEFAULT_TEAM_ID and no longer resolves a bare
-// name against `aw team list` memberships; a name-only id is refused up front. Floor:
-test("a name-only default team id is refused with the provider's id-shape message before any aw call", () => {
-  const base = temp();
-  const hook = resolve(new URL("../mirrors/oats-aweb/bin/oats-aweb.mjs", import.meta.url).pathname);
-  const bin = join(base, "bin"); mkdirSync(bin, { recursive: true });
-  const log = join(base, "aw.log");
-  write(join(bin, "aw"), `#!/bin/sh\necho "$*" >> ${JSON.stringify(log)}\nif [ "$1" = "version" ]; then ${AW_VERSION_SHELL}; exit 0; fi\nif [ "$1" = "team" ] && [ "$2" = "list" ]; then echo '{"active_team":null,"memberships":[{"team_id":"default:acme.aweb.ai","alias":"x"}]}'; exit 0; fi\nexit 0\n`);
-  execFileSync("chmod", ["+x", join(bin, "aw")]);
-  const root = join(base, "awroot"); mkdirSync(join(root, ".aw"), { recursive: true });
-  const r = spawnSync(process.execPath, [hook, "spawn"], {
-    encoding: "utf8",
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, OATS_EVENT: "spawn", OATS_INSTANCE: "probe", OATS_HOME: root, OATS_WORKSPACE: root, OATS_CONTEXT: root, OATS_TEAM_SCOPE: root, ...AWEB_V2_ENV, OATS_DEFAULT_TEAM_ID: "default", OATS_TEAMS: JSON.stringify([{ label: "default", team: "default", default: true, from: "local" }]) },
-  });
-  assert.notEqual(r.status, 0, `a name-only team id must be refused, got ${r.status}: ${r.stdout} ${r.stderr}`);
-  assert.equal(JSON.parse(r.stdout.trim()).warning, "oats-aweb: aweb team ids must have shape <name>:<namespace> (name matches ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$; namespace is a hostname)");
-  assert.equal(existsSync(log), false, "refused before any aw call: nothing resolved against memberships, nothing minted");
-  rmSync(base, { recursive: true, force: true });
-});
-
-test("no failure path discloses the invite token (reviewer-aggregate2, reviewer-1a6e82e)", () => {
-  const hook = resolve(new URL("../mirrors/oats-aweb/bin/oats-aweb.mjs", import.meta.url).pathname);
-  const TOKEN = "inv_SUPERSECRET_TOKEN_9f3a";
-  // execFileSync puts the whole argv in its error message, JSON.parse quotes the
-  // malformed input in its SyntaxError, and a command that MINTS a credential can
-  // print it while failing — at which point there is nothing for the caller to
-  // scrub, because the token is exactly what it never received. This hook's
-  // failures are surfaced by the kernel into CLI/Desktop logs, so every one of
-  // those paths is a disclosure.
-  const cases = {
-    "the join fails, echoing the token": `if [ "$1" = "team" ] && [ "$2" = "invite" ]; then echo '{"token":"${TOKEN}"}'; exit 0; fi
-if [ "$1" = "team" ] && [ "$2" = "join" ]; then echo "join rejected for token ${TOKEN}" 1>&2; exit 3; fi`,
-    "the INVITE fails after printing the token it minted": `if [ "$1" = "team" ] && [ "$2" = "invite" ]; then echo "minted ${TOKEN} then failed" 1>&2; exit 3; fi`,
-    "the invite returns malformed JSON containing the token": `if [ "$1" = "team" ] && [ "$2" = "invite" ]; then echo '{"token":"${TOKEN}"'; exit 0; fi`,
-    "the join returns malformed JSON containing the token": `if [ "$1" = "team" ] && [ "$2" = "invite" ]; then echo '{"token":"${TOKEN}"}'; exit 0; fi
-if [ "$1" = "team" ] && [ "$2" = "join" ]; then echo '{"alias":"probe" ${TOKEN}'; exit 0; fi`,
-    // oats.aweb 1.17.4 mints with ONE \`aw init --join-from\`: the token is created and spent inside aw,
-    // which can still print it while failing. The same disclosure paths, on the command the hook now runs.
-    "the --join-from mint fails, echoing the token": `if [ "$1" = "init" ]; then case "$*" in *--join-from=*) echo "accept rejected for token ${TOKEN}" 1>&2; exit 3;; esac; fi`,
-    "the --join-from mint prints the token on stdout, then fails": `if [ "$1" = "init" ]; then case "$*" in *--join-from=*) echo "minted ${TOKEN}"; echo "then failed" 1>&2; exit 3;; esac; fi`,
-    "the --join-from mint returns malformed JSON containing the token": `if [ "$1" = "init" ]; then case "$*" in *--join-from=*) echo '{"alias":"probe" ${TOKEN}'; exit 0;; esac; fi`,
-  };
-  for (const [label, script] of Object.entries(cases)) {
-    const base = temp();
-    const bin = join(base, "bin"); mkdirSync(bin, { recursive: true });
-    fakeAw(bin, `#!/bin/sh
-if [ "$1" = "version" ]; then ${AW_VERSION_SHELL}; exit 0; fi
-if [ "$1" = "team" ] && [ "$2" = "list" ]; then echo '{"active_team":"default:acme.aweb.ai","memberships":[{"team_id":"default:acme.aweb.ai","alias":"x"}]}'; exit 0; fi
-${script}
-exit 0
-`);
-    const root = join(base, "awroot"); mkdirSync(join(root, ".aw"), { recursive: true });
-    const r = spawnSync(process.execPath, [hook, "spawn"], {
-      encoding: "utf8",
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, OATS_EVENT: "spawn", OATS_INSTANCE: "probe", OATS_HOME: root, OATS_WORKSPACE: root, OATS_CONTEXT: root, OATS_TEAM_SCOPE: root, ...AWEB_V2_ENV },
-    });
-    assert.notEqual(r.status, 0, `${label}: the spawn still fails`);
-    assert.doesNotMatch(r.stdout, new RegExp(TOKEN), `${label}: the token must not reach stdout`);
-    assert.doesNotMatch(r.stderr, new RegExp(TOKEN), `${label}: nor stderr`);
-    assert.match(r.stderr + r.stdout, /identity minting failed|no usable/, `${label}: while the failure is still reported`);
-    rmSync(base, { recursive: true, force: true });
-  }
-});
-
-test("a WELL-FORMED mint response cannot reflect a token-shaped value into the alias or team, and the hook holds no token (reviewer-a6aa1c5)", () => {
-  const base = temp();
-  const hook = resolve(new URL("../mirrors/oats-aweb/bin/oats-aweb.mjs", import.meta.url).pathname);
-  const bin = join(base, "bin"); mkdirSync(bin, { recursive: true });
-  // Suppressing the FAILURE paths achieves nothing if a successful reply is
-  // copied into meta and the briefing verbatim. Before oats.aweb 1.17.4 the hook
-  // held the invite token and rejected any reply field carrying it. From 1.17.4
-  // the token is created and spent inside one \`aw init --join-from\` and never
-  // reaches the hook or any argv, so the hook has nothing to compare against.
-  // A team id that is not <name>:<domain> (a token has no colon) falls back to
-  // the requested team. A token-shaped ALIAS would pass the alias rule, so from
-  // oats.aweb 1.17.5 the requested alias always stands in, and a different
-  // reported alias is named by a warning that quotes nothing from the reply.
-  const TOKEN = "inv_SUPERSECRET_TOKEN_9f3a";
-  const log = join(base, "aw.log");
-  fakeAw(bin, `#!/bin/sh
-echo "$*" >> "${log}"
-if [ "$1" = "version" ]; then ${AW_VERSION_SHELL}; exit 0; fi
-if [ "$1" = "team" ] && [ "$2" = "list" ]; then echo '{"active_team":"default:acme.aweb.ai","memberships":[{"team_id":"default:acme.aweb.ai","alias":"x"}]}'; exit 0; fi
-if [ "$1" = "team" ] && [ "$2" = "invite" ]; then echo '{"token":"${TOKEN}"}'; exit 0; fi
-if [ "$1" = "team" ] && [ "$2" = "join" ]; then echo '{"team_id":"${TOKEN}","alias":"${TOKEN}"}'; exit 0; fi
-if [ "$1" = "init" ]; then case "$*" in *--join-from=*) echo '{"team_id":"${TOKEN}","alias":"${TOKEN}","status":"connected"}'; exit 0;; esac; fi
-exit 0
-`);
-  const root = join(base, "awroot"); mkdirSync(join(root, ".aw"), { recursive: true });
-  const r = spawnSync(process.execPath, [hook, "spawn"], {
-    encoding: "utf8",
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, OATS_EVENT: "spawn", OATS_INSTANCE: "probe", OATS_HOME: root, OATS_WORKSPACE: root, OATS_CONTEXT: root, OATS_TEAM_SCOPE: root, ...AWEB_V2_ENV },
-  });
-  assert.doesNotMatch(r.stdout, new RegExp(TOKEN), "no emitted field may carry the token");
-  assert.doesNotMatch(r.stderr, new RegExp(TOKEN));
-  // The spawn still succeeds, using what WE asked for: the requested alias and
-  // team are always known, so a rejected field has an honest fallback.
-  assert.equal(r.status, 0, `a successful mint stays successful: ${r.stderr}`);
-  const doc = JSON.parse(r.stdout);
-  assert.equal(doc.meta.alias, "probe", "the requested alias stands in");
-  assert.match(doc.brief, /alias "probe"/);
-  assert.equal(doc.warning, 'oats-aweb: aw reported a different alias than requested; using the requested alias "probe"');
-  assert.match(r.stdout, /default:acme\.aweb\.ai/, "the requested team stands in");
-  // And the token never passed through the hook: no invite, no join, no argv carrying it.
-  const calls = readFileSync(log, "utf8");
-  assert.doesNotMatch(calls, /^team (invite|join)/m, "one mint; no separate invite or join");
-  assert.match(calls, /^init --join-from=/m);
-  assert.doesNotMatch(calls, new RegExp(TOKEN), "no aw argv carries the token");
-  rmSync(base, { recursive: true, force: true });
-});
-
-test("an alias minted with no local key is incomplete cleanup, not 'nothing to delete'", () => {
-  const base = temp();
-  const hook = resolve(new URL("../mirrors/oats-aweb/bin/oats-aweb.mjs", import.meta.url).pathname);
-  const bin = join(base, "bin"); mkdirSync(bin, { recursive: true });
-  write(join(bin, "aw"), "#!/bin/sh\nexit 0\n");
-  execFileSync("chmod", ["+x", join(bin, "aw")]);
-  const homeDir = join(base, "home"); mkdirSync(homeDir, { recursive: true });   // no .aw
-  const r = spawnSync(process.execPath, [hook, "retire"], {
-    encoding: "utf8",
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, OATS_EVENT: "retire", OATS_INSTANCE: "probe", OATS_HOME: homeDir, OATS_INSTANCE_HOME: homeDir, OATS_META: JSON.stringify({ alias: "probe", team: "default:acme.aweb.ai" }) },
-  });
-  // The remote record exists and its key is gone: the self-delete cannot be
-  // authenticated, so this must NOT read as a vacuous no-op.
-  assert.notEqual(r.status, 0, `missing key must be incomplete, got ${r.status}: ${r.stdout}`);
-  assert.match(r.stdout, /no-local-identity-key/);
-  assert.doesNotMatch(r.stdout, /nothing-to-delete/);
-
-  // …while a retire with no alias at all genuinely has nothing to undo.
-  const noAlias = spawnSync(process.execPath, [hook, "retire"], {
-    encoding: "utf8",
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, OATS_EVENT: "retire", OATS_INSTANCE: "probe", OATS_HOME: homeDir, OATS_INSTANCE_HOME: homeDir, OATS_META: "{}" },
-  });
-  assert.equal(noAlias.status, 0);
-  assert.match(noAlias.stdout, /nothing-to-delete/);
-  rmSync(base, { recursive: true, force: true });
 });
 
 // ---------- Claude harness packages (consented, never installed at spawn) ----------
@@ -2699,44 +2505,6 @@ test("a missing or DISABLED Claude plugin fails the spawn with the operator reme
       "a plugin whose advertised install directory is gone does not satisfy the requirement",
     );
   } finally { process.env.PATH = oldPath; }
-});
-
-test("the shipped aweb capability declares the Claude channel instead of installing it", () => {
-  const dir = resolve(new URL("../mirrors/oats-aweb", import.meta.url).pathname);
-  const manifest = JSON.parse(readFileSync(join(dir, "oats.json"), "utf8"));
-  const req = (manifest.requires || []).find((r) => r.runtime === "claude"); // the released manifest names it `runtime` (read as `harness`)
-  assert.ok(req, "the Claude channel plugin is a declared requirement");
-  assert.equal(req.package, "aweb-channel@awebai-marketplace");
-  assert.equal(req.marketplace, "awebai/claude-plugins");
-  // …and the hook no longer mutates the operator's Claude installation at spawn.
-  const hook = readFileSync(join(dir, "bin", "oats-aweb.mjs"), "utf8");
-  assert.doesNotMatch(hook, /claude plugin marketplace add/, "no imperative marketplace registration");
-  assert.doesNotMatch(hook, /claude plugin install/, "no imperative plugin install");
-});
-
-test("the aweb hook runs argv only, and detects `aw` without a shell builtin", () => {
-  const dir = resolve(new URL("../mirrors/oats-aweb", import.meta.url).pathname);
-  const hook = readFileSync(join(dir, "bin", "oats-aweb.mjs"), "utf8");
-  // This is a REQUIRED spawn hook: it gates every spawn, and team ids, aliases,
-  // instance names and invite tokens all flow through it. argv removes the
-  // injection class rather than relying on one quoting helper staying correct.
-  assert.doesNotMatch(hook, /execSync\(/, "no shell-string execution");
-  assert.doesNotMatch(hook, /shq\s*\(/, "no shell quoting helper left to get wrong");
-  // `command -v` is a SHELL BUILTIN — spawning it as a program depends on a
-  // /usr/bin/command binary that many hosts do not ship, and its absence would
-  // read as "aw is missing" on every one of them.
-  assert.doesNotMatch(hook, /"command",\s*"-v"/, "PATH lookup is resolved in-process");
-  assert.match(hook, /function onPath\(/);
-
-  // Drive it with a PATH that has no `aw`: the diagnosis must name the CLI.
-  const base = temp();
-  const r = spawnSync(process.execPath, [join(dir, "bin", "oats-aweb.mjs"), "spawn"], {
-    encoding: "utf8",
-    env: { PATH: "/usr/bin:/bin", OATS_EVENT: "spawn", OATS_INSTANCE: "probe", OATS_HOME: join(base, "nope") },
-  });
-  assert.notEqual(r.status, 0, "a missing aw CLI is fatal for a required spawn hook");
-  assert.match(r.stdout, /aw CLI not on PATH/);
-  rmSync(base, { recursive: true, force: true });
 });
 
 test("the plugin probe uses the SELECTED claude executable (the host's claude default), not the literal one (reviewer-6f1bb9c)", async (t) => {
@@ -3306,7 +3074,7 @@ test("the package mirrors carry the versions package-catalog.json pins", () => {
   // catalog pins a PACKAGE ref, so compare against the package that supplies
   // each capability; a capability a package exports under another identity is
   // mapped, not assumed.
-  const expected = { "oats-okf": "oats.okf", "oats-aweb": "oats.aweb", "oats-aweb-tasks": "oats.aweb", "oats-jira": "oats.jira", "oats-linear": "oats.linear", "oats-authoring": "oats.authoring",
+  const expected = { "oats-okf": "oats.okf", "oats-jira": "oats.jira", "oats-linear": "oats.linear", "oats-authoring": "oats.authoring",
     "oats-folio": "oats.apps", "oats-library": "oats.apps", "oats-bb": "oats.bb" };
   for (const [slug, pkg] of Object.entries(expected)) {
     const ref = catalog.packages[pkg]?.ref;

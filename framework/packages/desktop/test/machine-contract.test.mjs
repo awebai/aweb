@@ -1,19 +1,17 @@
 // #517: a workspace's own machines — the shared contract (gates, defaults, validation, step rows).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { machinesGated, awebConnectGated, machineName, machineFieldProblem, connectOutcome,
+import { machinesGated, machineName, machineFieldProblem, connectOutcome,
   registerReached, stepCommands, STEP_LABELS, followBackfill } from '../../client/machine-contract.mjs';
 
 const CLI = { ok: true, features: ['workspace-identity', 'servers-per-workspace', 'server-connect', 'capability-route'] };
 
-test('gates: servers-per-workspace and server-connect from the probe; the aweb step also needs capability-route', () => {
+test('gates: servers-per-workspace and server-connect from the probe', () => {
   assert.equal(machinesGated(CLI), true);
   assert.equal(machinesGated({ ...CLI, features: ['servers-per-workspace'] }), false);
   assert.equal(machinesGated({ ...CLI, features: ['server-connect'] }), false);
   assert.equal(machinesGated({ ...CLI, ok: false }), false);
   assert.equal(machinesGated(null), false);
-  assert.equal(awebConnectGated(CLI), true);
-  assert.equal(awebConnectGated({ ...CLI, features: ['servers-per-workspace', 'server-connect'] }), false);
 });
 
 test('the Name default: <host>-<deployment dir basename> made a valid id (Folder has none, #1390)', () => {

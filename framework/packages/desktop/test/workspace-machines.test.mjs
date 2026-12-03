@@ -8,7 +8,7 @@ import { createWorkspaceMachines, resetMachineChecks, THIS_COMPUTER } from '../r
 
 const WS = 'ws:0123456789abcdef0123', KEY = 'github.com/example/ac', DEPLOYMENT = '/Users/alex/Agents/aweb';
 const machine = (id, extra = {}) => ({ id, label: id.split('-')[0], sshHost: id.split('-')[0], workspace: `/home/alex/${id}`, workspaceKey: KEY, check: null, ...extra });
-const answer = (servers, extra = {}) => ({ servers, filtered: true, key: KEY, deployment: DEPLOYMENT, aweb: false, ...extra });
+const answer = (servers, extra = {}) => ({ servers, filtered: true, key: KEY, deployment: DEPLOYMENT, ...extra });
 const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r)); };
 
 function setup(t, routes, options = {}) {
@@ -68,7 +68,7 @@ test('slice3b machines section lists servers', async t => {
   assert.equal(u.q('.machines-add').textContent, 'Add a machine to this workspace…');
   // A view with no deployment on this computer (a remote-only one): no "This computer"; its machines' deployments, from
   // the panel's facts, with no version claimed.
-  const remote = setup(t, { '/api/servers': () => ({ servers: [], filtered: true, key: null, deployment: null, aweb: false, reason: 'No deployment of this workspace on this computer.' }) },
+  const remote = setup(t, { '/api/servers': () => ({ servers: [], filtered: true, key: null, deployment: null, reason: 'No deployment of this workspace on this computer.' }) },
     { here: () => false, elsewhere: () => [{ id: 'r1', machine: 'devbox', path: '/srv/team', local: false, reachable: true }, { id: 'r2', machine: 'lab', local: false, reachable: false }],
       cli: () => ({ version: '0.69.21' }) });
   await settle();
@@ -123,7 +123,7 @@ test('the first list read says it is reading; a failed read keeps focus on Retry
 test('a Retry that succeeds lands focus on an enabled control in the section, else the heading', async t => {
   let mode = 'list';
   const u = setup(t, { '/api/servers': () => mode === 'error' ? { httpStatus: 500, body: { error: 'boom' } }
-    : mode === 'nodeploy' ? { servers: [], filtered: true, key: null, deployment: null, aweb: false, reason: 'No deployment here.' } : answer([]) });
+    : mode === 'nodeploy' ? { servers: [], filtered: true, key: null, deployment: null, reason: 'No deployment here.' } : answer([]) });
   await settle();
   assert.ok(u.q('.machines-add'), 'Add offered');
   mode = 'error'; u.ui.refresh(); await settle();
@@ -220,7 +220,7 @@ test('a refused Remove is said in the row, in the CLI\'s words', async t => {
 test('Add a machine opens the dialog for this workspace; an added machine is listed', async t => {
   let servers = [];
   const u = setup(t, {
-    '/api/servers': () => answer(servers, { aweb: false }),
+    '/api/servers': () => answer(servers),
     '/api/server-connect': body => { servers = [machine(body.id)]; return { schemaVersion: 1, ok: true, result: { id: body.id, ready: true, steps: [] } }; },
     '/api/server-check': body => ({ id: body.id, check: { reachable: true, version: '0.39.0', error: null } }),
   });
@@ -239,7 +239,7 @@ test('Add a machine opens the dialog for this workspace; an added machine is lis
 
 test('no workspace key: the section says why and offers nothing; gates off: this computer only, nothing to add', async t => {
   const reason = 'This deployment reports no workspace key, so no other machine can be matched to it.';
-  const u = setup(t, { '/api/servers': () => ({ servers: [], filtered: true, key: null, deployment: null, aweb: false, reason }) });
+  const u = setup(t, { '/api/servers': () => ({ servers: [], filtered: true, key: null, deployment: null, reason }) });
   await settle();
   assert.equal(u.q('.machines-reason').textContent, reason);
   assert.equal(u.q('.machines-add'), null);
@@ -302,8 +302,8 @@ test('a Check that answers late leaves focus where a newer press put it', async 
 test('an owner that moved on: no answer renders or starts the next step, and the Add dialog closes', async t => {
   let owned = true, release;
   const u = setup(t, {
-    '/api/servers': () => answer([], { aweb: true }),
-    '/api/server-connect': body => body.phase === 'connect' ? new Promise(r => { release = () => r({ schemaVersion: 1, ok: true, result: { id: 'devbox-aweb', ready: true, steps: [{ step: 'register', status: 'done' }] } }); }) : assert.fail('no messaging step'),
+    '/api/servers': () => answer([]),
+    '/api/server-connect': body => body.phase === 'connect' ? new Promise(r => { release = () => r({ schemaVersion: 1, ok: true, result: { id: 'devbox-aweb', ready: true, steps: [{ step: 'register', status: 'done' }] } }); }) : assert.fail('only connect runs'),
   }, { owns: () => owned });
   await settle();
   u.q('.machines-add').click();
@@ -312,7 +312,7 @@ test('an owner that moved on: no answer renders or starts the next step, and the
   u.q('.machine-primary').click(); await settle();
   owned = false; release(); await settle();
   assert.equal(u.q('.machine-dialog'), null);
-  assert.deepEqual(u.calls.map(c => c.path.split('?')[0]), ['/api/servers', '/api/server-connect'], 'no messaging step, no list read');
+  assert.deepEqual(u.calls.map(c => c.path.split('?')[0]), ['/api/servers', '/api/server-connect'], 'no list read');
 });
 
 test('#1879: above the tested bound Add, Check and Remove are held back with the notice, and no check runs; a reprobe into the bound gives them back', async t => {

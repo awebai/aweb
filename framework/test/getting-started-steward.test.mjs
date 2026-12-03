@@ -3,9 +3,8 @@
 // catalog's oats.machine, its setup soul is oats.machine/steward, and the steward
 // gets a global, contacts-only aweb address through `oats aweb resident create`'s
 // root route, or a local team identity when that route is not there. The skill's
-// guidance is checked against the catalog, documented operator contracts and
-// the remaining provider-source literals in mirrors/oats-aweb. Provider
-// behaviour belongs to the package's executable tests.
+// guidance is checked against the catalog and documented operator contracts.
+// Provider behaviour belongs to the package's executable tests.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -13,15 +12,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { normalizeAwebTeamName } from "../mirrors/oats-aweb/lib/team-roots.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const read = (rel) => readFileSync(join(ROOT, rel), "utf8");
 const skill = read("skills/oats-getting-started/SKILL.md");
 const catalog = JSON.parse(read("package-catalog.json"));
-const residentSource = read("mirrors/oats-aweb/lib/resident.mjs");
-const providerVersion = JSON.parse(read("mirrors/oats-aweb/oats.json")).version;
-const setupInviteSources = () => read("mirrors/oats-aweb/lib/setup-invite.mjs") + read("mirrors/oats-aweb/bin/oats-aweb.mjs");
 const atLeast = (v, min) => {
   const a = v.split(".").map(Number), b = min.split(".").map(Number);
   for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i];
@@ -32,9 +27,7 @@ const atLeast = (v, min) => {
 // merged; 1.33.x to 1.37.0 lack it), so the skill names no provider version and
 // always takes the fallback. The release prep that pins #147's release sets
 // that version once. Its aw floor is 1.36.48 (oats.aweb's AW_RESIDENT_ROOT_MIN).
-const NO_ROOT_ROUTE_YET = "None is released yet: until one is, take the fallback below";
 const AW_ROOT_ROUTE = "1.36.48";
-const mirrorHasRootRoute = residentSource.includes('route: "root"');
 
 test("the catalog lists the machine publisher, and oats.machine-care resolves to it", () => {
   const { url, path, ref } = catalog.packages["oats.machine"];
@@ -57,18 +50,6 @@ test("the steward's resident is planned, checked for the root route, then create
   assert.ok(skill.includes(`cd "D" && ${run}\n`), "the run line: the plan's argv without --plan");
   assert.ok(skill.includes("`result.init.route` is `root`"), "the plan's route is checked");
   assert.ok(skill.includes("`result.init` is `null`"), "an existing resident is adopted, never created twice");
-  // The flags exist in the provider's parser.
-  for (const flag of ["--team-label", "--plan", "--json"]) assert.ok(residentSource.includes(`"${flag}"`), `oats aweb resident create takes ${flag}`);
-});
-
-test("the steward is spawned with the provider's printed grant-seat options", () => {
-  const spawn = residentSource.match(/const SPAWN = \(name\) => `oats spawn <soul> (.*?)\$\{name\}`;/);
-  assert.ok(spawn, "the provider prints the seat's spawn line");
-  const options = `${spawn[1]}R`;
-  assert.equal(options, "--provider oats.aweb identity.mode=global --provider oats.aweb identity.resident=R");
-  for (const verb of ["--preview", ""]) {
-    assert.ok(skill.includes(`oats spawn S --dir D --task-file D/.oats-handover.md --name R ${options}${verb ? ` ${verb}` : ""}\n`), `the global spawn${verb ? " preview" : ""}`);
-  }
 });
 
 test("the fallback names the floors, and says it in one line, with no question and no key", () => {
@@ -76,16 +57,6 @@ test("the fallback names the floors, and says it in one line, with no question a
   assert.ok(skill.includes("Never ask for a key."));
   assert.ok(skill.includes(`aw ${AW_ROOT_ROUTE} or later`));
   assert.match(skill, /GLOBAL residents and grant\s+seats section of `\/oats-aweb`/, "the line names /oats-aweb's section that moves it later");
-  // While the mirror lacks the root route, the skill always takes the fallback; once
-  // it carries it (#147 released and pinned), the skill must name that release
-  // instead, and the route's aw floor must be the skill's.
-  const skillText = skill.replace(/\s+/g, " ");
-  if (!mirrorHasRootRoute) {
-    assert.ok(skillText.includes(NO_ROOT_ROUTE_YET), `oats.aweb ${providerVersion} has no root route: the skill must always take the fallback`);
-  } else {
-    assert.ok(!skillText.includes(NO_ROOT_ROUTE_YET), `oats.aweb ${providerVersion} carries the root route: name its release in the skill`);
-    assert.match(read("mirrors/oats-aweb/lib/aw-floor.mjs"), new RegExp(`AW_RESIDENT_ROOT_MIN = '${AW_ROOT_ROUTE.replaceAll(".", "\\.")}'`));
-  }
 });
 
 test("on a machine found-list, step 1 is the machine's round, with a default for every value", () => {
@@ -213,29 +184,19 @@ test("getting-started: an existing workspace names its setup expert after this m
   // --service, which the invite-only form never passes, so the skill names none.
   assert.ok(flat.includes("Before redeeming anything, it refuses an invite it can't use here"));
   assert.ok(!/refuses an invite[^.]*another service/.test(flat), "no service refusal is promised for the invite-only form");
-  const providerSources = setupInviteSources();
-  for (const code of ["E_SETUP_INVITE_INSPECT", "E_SETUP_INVITE_SCOPE", "E_SETUP_LABEL_COLLISION", "E_SETUP_ALREADY_MEMBER"])
-    assert.ok(providerSources.includes(code), `the provider refuses with ${code}`);
   // A team the workspace doesn't name is refused before redeeming: E_SETUP_POLICY where local teams are closed, and
   // E_SETUP_DEFAULT_PRESERVE where the default comes from the workspace file. Only a machine whose own oats-local.yaml
   // sets the default redeems it and maps that team under a label of its own; item 5 tells the two apart read-only,
   // because a per-team root is made only by a redemption.
   assert.ok(flat.includes("one for a team this workspace doesn't name (unless the workspace allows local teams and this machine's own `oats-local.yaml` sets its default team)"));
   assert.ok(flat.includes("In that exception, an invite for a team the workspace doesn't name is redeemed instead"));
-  assert.ok(setupInviteSources().includes('join(resolve(base), ".aweb-roots", normalizeAwebTeamName(label))'), "a redemption makes the per-team root item 5 looks for");
   assert.ok(flat.includes("- **No new path:** the join made no root here. It refused before redeeming anything"), "a refusal is not read as a root left outside L");
   assert.ok(flat.includes("- **A new path under another name:** the invite was for that team, and this machine joined it instead"), "a redeemed invite for another team is not read as a refusal");
-  const setupInvite = read("mirrors/oats-aweb/lib/setup-invite.mjs");
-  const awFloor = setupInvite.match(/AW_INVITE_INSPECT = '([0-9.]+)'/);
-  assert.ok(awFloor && flat.includes(`aw ${awFloor[1]} or later (\`aw.version\` in item 1's check)`), "the skill's aw floor is the provider's");
   // Older providers keep the labelled form; awebUrl is new in oats.aweb 1.33.1 and may be null: that join works without --service.
   assert.ok(flat.includes("from oats.aweb 1.33.1 the answer's `result.awebUrl`, no secret"));
   assert.ok(flat.includes("When it is `null` or absent, leave `--service U` out of item 4's labelled form"));
   assert.ok(flat.includes("| oats aweb setup --soul S --join L --invite-stdin --name A --service U'"));
   assert.ok(!flat.includes("default service"), "the provider has no default service: the join fails without one");
-  const invite = read("mirrors/oats-aweb/lib/invite.mjs");
-  const [maj, min, pat] = providerVersion.split(".").map(Number);
-  if (maj > 1 || (maj === 1 && (min > 33 || (min === 33 && pat >= 1)))) assert.ok(invite.includes("awebUrl"), "the invite answer carries awebUrl from 1.33.1");
 });
 
 test("getting-started: item 5 reads a failed join from what ran, read-only (#1746)", () => {
@@ -248,21 +209,16 @@ test("getting-started: item 5 reads a failed join from what ran, read-only (#174
   assert.ok(item5.includes("- **`\"root\": null` after item 4's labelled form:** the join recorded no root: it stopped at a refusal or a failure, which its window shows."));
   assert.ok(item5.includes("- **With a `root`:** the run left this machine's root outside `L`."), "outside L only where there is a root");
   assert.equal(item5.split("outside `L`").length - 1, 1, "no other branch says the root is outside L");
-  assert.ok(read("mirrors/oats-aweb/bin/oats-aweb.mjs").includes("a re-run of the same command resumes a partial create"), "the provider resumes a partial create on the same line");
   // Gap 2: the listing is taken before item 4's window opens and compared after; only a new path is this join's.
   const item4 = flat.slice(flat.indexOf("4. **Existing workspace: the person joins in their own terminal,**"), flat.indexOf("5. **After items 2 to 4"));
   const listing = 'ls -d "D"/.aweb-roots/*/.aw 2>/dev/null';
   assert.ok(item4.indexOf(`Before you open it, list the per-team roots \`D\` already holds, read-only, and keep what it prints (often nothing) for item 5: \`\`\`bash ${listing} \`\`\``) >= 0, "item 4 takes the listing");
   assert.ok(item4.indexOf(listing) < item4.indexOf("| oats aweb setup --soul S --invite-stdin --name A'"), "before the window opens");
   assert.ok(item5.includes("run item 4's listing again, read-only, and compare it with what it printed before the window opened: only a path that is new is this join's."));
-  // Gap 3: L is compared as the provider names the folder, normalizeAwebTeamName. The skill's example is the function's.
-  const teamRoots = read("mirrors/oats-aweb/lib/team-roots.mjs");
-  assert.ok(teamRoots.includes('String(label || "").toLowerCase().replace(/[_.]+/g, "-").replace(/^-+|-+$/g, "")'), "the provider's normalization is the one the skill states");
+  // Gap 3: L is compared as the provider names the folder.
   assert.ok(item5.includes("The folder before `/.aw` is the team's label as the provider writes a team name: lowercase, each run of `_` or `.` as one `-`, and no `-` at either end (`My_Team.` is `my-team`). Write `L` that way too before you compare."));
-  assert.equal(normalizeAwebTeamName("My_Team."), "my-team", "the skill's example");
   assert.ok(item5.includes("- **A new path under `L`'s name:** the join began in `L`'s folder and didn't finish."));
   // Gap 4: aw's own accept can fail after every check, with no code: the join removes the empty root it made.
-  assert.ok(read("mirrors/oats-aweb/bin/oats-aweb.mjs").includes("if (createdRoot) { try { rmdirSync(teamRoot); }"), "a failed accept removes the empty per-team root");
   assert.ok(item5.includes("or aw's own accept failed and the join removed the empty folder it had made. Ask the person for the `E_SETUP_` code their window shows, if any (a code, no secret); with no code, ask what the window's last line says (no secret)."));
   assert.ok(!item5.includes("ask the person for the `E_SETUP_` code their window shows (a code, no secret), tell them"), "a code is not assumed");
   // The read-only rule: the agent never sees the join's output, never reruns the signup or the join, and asks for no secret.
@@ -342,7 +298,7 @@ esac
 // 1.31.x or 1.32.x is not one of them.
 const OLD_AWEB_LITERAL = /(?<!oats-framework\/|oats\.framework: )v1\.3[12]\.\d/;
 
-test("the skill's minimums are framework 1.19.0 and oats.aweb 1.33.1, and the catalog meets both", () => {
+test("the skill's minimums are framework 1.19.0 and oats.aweb 1.33.1, and the catalog meets the framework's", () => {
   const flat = skill.replace(/\s+/g, " ");
   assert.ok(flat.includes("**A new workspace needs `oats.framework` 1.19.0 or later**"));
   assert.ok(flat.includes("is below `1.19.0`, or with aweb `oats.aweb`'s is below `v1.33.1`, this OATS release is older than this skill"));
@@ -351,27 +307,10 @@ test("the skill's minimums are framework 1.19.0 and oats.aweb 1.33.1, and the ca
   assert.doesNotMatch(flat, /1\.18\.0/);
   assert.doesNotMatch(flat, OLD_AWEB_LITERAL);
   const fw = catalog.packages["oats.framework"].ref.replace(/^oats-framework\/v/, "");
-  const aweb = catalog.packages["oats.aweb"].ref.replace(/^v/, "");
-  // The guard is scoped to oats.aweb: a framework release numbered like an old
-  // oats.aweb floor passes, and an old oats.aweb literal still trips it.
-  const swap = (from, to) => {
-    assert.ok(flat.includes(from), `the skill no longer carries ${from}`);
-    return flat.replace(from, to);
-  };
-  for (const old of ["1.31.0", "1.32.4"]) {
-    const pinned = swap(`oats.framework: v${fw} `, `oats.framework: v${old} `);
-    assert.doesNotMatch(pinned, OLD_AWEB_LITERAL, `a framework pin of v${old} is no oats.aweb literal`);
-    const example = swap(`oats-framework/v${fw} v${aweb}`, `oats-framework/v${old} v${aweb}`);
-    assert.doesNotMatch(example, OLD_AWEB_LITERAL, `a framework ref of v${old} is no oats.aweb literal`);
-    assert.match(swap(`oats.aweb: v${aweb} `, `oats.aweb: v${old} `), OLD_AWEB_LITERAL);
-    assert.match(swap(`oats-framework/v${fw} v${aweb}`, `oats-framework/v${fw} v${old}`), OLD_AWEB_LITERAL);
-    assert.match(swap("that one never below `v1.33.1`", `that one never below \`v${old}\``), OLD_AWEB_LITERAL);
-  }
-  // The step 4 example and the skeleton's pins show the catalog's versions.
-  assert.ok(flat.includes(`for example \`oats-framework/v${fw} v${aweb}\``));
-  assert.ok(flat.includes(`oats.framework: v${fw} `) && flat.includes(`oats.aweb: v${aweb} `));
+  // The step 4 example and the skeleton's pins show the catalog's framework version.
+  assert.ok(flat.includes(`for example \`oats-framework/v${fw} v`));
+  assert.ok(flat.includes(`oats.framework: v${fw} `));
   assert.ok(atLeast(fw, "1.19.0"), `catalog framework ${fw} is below the skill's minimum`);
-  assert.ok(atLeast(aweb, "1.33.1"), `catalog oats.aweb ${aweb} is below the skill's floor`);
 });
 
 test("a common hostname gets a keyed hash of the machine id, never the id itself", () => {

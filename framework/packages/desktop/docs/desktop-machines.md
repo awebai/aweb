@@ -3,18 +3,18 @@
 A window shows one workspace, so it offers only the machines that run that
 workspace: **Where to run** in the spawn dialog, the Workspace page's
 **Machines** list, and **Add a machine to this workspace…** in both. Every
-read and change is the installed CLI's (`oats server … --json`, `oats aweb
-connect --json`); the Desktop keeps no registry.
+read and change is the installed CLI's (`oats server … --json`); the Desktop
+keeps no registry.
 
 ## Gates
 
 The probe (`oats version --json`) must declare `servers-per-workspace` and
-`server-connect`. The messaging step also needs `capability-route`. Without
+`server-connect`. Without
 them nothing here changes: `/api/servers` answers the registered list as
 before, Where to run lists every registered server, there is no Add entry, and
 the Machines list reads no registration: it shows this computer alone (or, in a
 remote-only view, the view's deployments from the panel), with no Add
-(`machinesGated`, `awebConnectGated` in `packages/client/machine-contract.mjs`).
+(`machinesGated` in `packages/client/machine-contract.mjs`).
 
 ## The window's key
 
@@ -25,9 +25,8 @@ remote-only view, the view's deployments from the panel), with no Add
   (`status --json`, feature `workspace-identity`), and only when that identity
   says `keyFrom: "workspace"`. A matched view's deployments all share it.
 - `deployment` is that deployment's directory: the cwd of every machine call
-  (`server list`, `check`, `remove`, `connect`, `aweb connect`).
+  (`server list`, `check`, `remove`, `connect`).
 - `messaging` is its `oats workspace status` `defaults.slots.messaging.name`.
-  The messaging step runs only for `oats.aweb`.
 - With no local deployment (`reason: "no-local"`), or a key that is not the
   workspace's (`"no-key"`), `key` is null: the window offers no remote machine
   and no Add, and says why in one line (`MACHINE_SCOPE_REASONS`).
@@ -37,8 +36,7 @@ remote-only view, the view's deployments from the panel), with no Add
 - **`GET /api/servers?ws=<view>`**, gated: the `server list` rows whose
   `workspaceKey` equals the window's key, each with the last check this run
   (`check: { reachable, version, error } | null`), plus `filtered: true`,
-  `key`, `deployment`, `aweb` (oats.aweb messaging and `capability-route`) and
-  `reason` when there is no key. A registration of another workspace, or with
+  `key`, `deployment` and `reason` when there is no key. A registration of another workspace, or with
   `workspaceKey: null`, is never offered.
 - **Backfill.** The first gated list read of a server process starts, in the
   background, one `oats server check <id> --json` for every registration whose
@@ -56,7 +54,7 @@ remote-only view, the view's deployments from the panel), with no Add
   workspace's appear without any other action. It runs once per server process (a restart for a workspace add
   runs it again; by then only unreachable hosts are still unknown).
 - A registry that cannot be read is an answer, not a refusal: `servers: []`
-  with `error: { code, message }` and the window's `deployment` and `aweb`
+  with `error: { code, message }` and the window's `deployment`
   kept, so the Machines list says why with Retry and Add stays offered.
 - **`POST /api/server-check?ws=`** `{ id }`: an id whose key is the window's or
   is unknown. **`POST /api/server-remove?ws=`** `{ id }`: the window's key
@@ -64,9 +62,7 @@ remote-only view, the view's deployments from the panel), with no Add
   (`E_SERVER_UNKNOWN`, `E_SERVER_OTHER_WORKSPACE`).
 - **`POST /api/server-connect?ws=`** `{ phase: "connect", id, host, folder,
   installOats }` runs `oats server connect <id> --ssh <host> --dir <folder>
-  [--install-oats] --json`; `{ phase: "aweb", id }` runs `oats aweb connect
-  <id> --install-aw --json` (oats.aweb messaging only, `E_NOT_AWEB`). One run
-  per machine at a time (`E_BUSY`, 409). The envelope is relayed as the CLI
+  [--install-oats] --json`. One run per machine at a time (`E_BUSY`, 409). The envelope is relayed as the CLI
   printed it.
 - The remote roster reads the machines of the workspaces the open windows show
   (`desktop-load-path.md`, #1124): a machine registered for a workspace no
@@ -77,7 +73,7 @@ remote-only view, the view's deployments from the panel), with no Add
   (`machineFieldProblem`: the registration id, the ssh host alias, a folder
   starting with `/` or `~/`). Calls are argv only, never a shell, and nothing
   runs over ssh from the Desktop: only the CLI does. Timeouts: connect 15
-  minutes, aweb connect 5, check 60 s. Main's api proxy (`classifyApiRoute`,
+  minutes, check 60 s. Main's api proxy (`classifyApiRoute`,
   routes `machine-connect` and `machines`) waits 980 s for a connect and 130 s
   for a check, a remove or the list, so each reports itself.
 
@@ -101,7 +97,7 @@ and is not selected.
   ~/", and Add machine with it empty says so beside it and runs nothing; the
   dialog always passes the entered folder as `--dir`), **Install OATS there
   if it's missing** (on). It never asks for or shows a secret.
-- Each phase (connect, then messaging) is a box of rows, one per step the CLI
+- The connect phase is a box of rows, one per step the CLI
   sent: the step, its status in words (ok, done, needs you, waiting, failed),
   and the CLI's own `detail`, `remedy` (its lines kept: a readiness remedy is
   several lines joined by newlines) and code. Each command a remedy names in
@@ -109,20 +105,17 @@ and is not selected.
   remedy says what to make readable, where) has none. No wording of the Desktop's replaces the
   CLI's. A failed run shows `error.details.steps` and the CLI's message and
   code.
-- The messaging phase runs only when the deployment uses oats.aweb and connect
-  reached `register` (its status `ok` or `done`).
-- Success is connect `ready`, plus messaging `ready` when that phase applies:
-  the dialog closes and hands the id back. Otherwise it stays open with every
-  row, and the action becomes **Check again**, which re-runs both (they are
-  idempotent) with the fields as they are.
+- Success is connect `ready`: the dialog closes and hands the id back.
+  Otherwise it stays open with every row, and the action becomes **Check
+  again**, which re-runs connect (it is idempotent) with the fields as they
+  are.
 - While a phase runs, the fields and the action are locked, a spinner marks
   the phase, and focus waits on the status line. Close and Escape always work:
   the CLI finishes on its own and a late answer changes nothing.
 - The dialog belongs to its opener (`owns()`): the spawn dialog, or the
   Machines list of one workspace generation. When the opener goes (the spawn
   dialog closes, the window changes workspace), the dialog closes, and an
-  answer that arrives later neither renders, takes focus nor starts the
-  messaging step.
+  answer that arrives later neither renders nor takes focus.
 
 ## The Machines list (`renderer/workspace-machines.mjs`)
 
@@ -159,6 +152,4 @@ the view's other deployments from the panel's #482 `deployments` (their machine,
 `test/fixtures/machines-517/` holds the kernel's own answers (spec A's
 fake-host runs: connect needing a human at git, ready, failed; `server list`
 with a known and an unknown key; the backfilling check), with their source in
-`provenance.json`, and oats.aweb's own `aweb connect` answers (spec B's
-fake-host tests: ready, needing a human at `aw`, failed with
-`E_TEAM_NOT_MEMBER`).
+`provenance.json`.

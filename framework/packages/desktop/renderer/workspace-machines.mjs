@@ -138,7 +138,7 @@ export function createWorkspaceMachines(doc, { ctx, ws, owns = () => true, backf
     add.addEventListener('click', () => {
       if (!live() || !answer?.deployment) return;
       dialog.current?.close({ restoreFocus: false });
-      dialog.current = openAddMachineDialog(doc, { ctx, ws, deployment: answer.deployment, aweb: answer.aweb === true, owns: live,
+      dialog.current = openAddMachineDialog(doc, { ctx, ws, deployment: answer.deployment, owns: live,
         onAdded: () => { dialog.current = null; void load({ focus: 'add' }); }, onClose: () => { dialog.current = null; } });
     });
     return add;

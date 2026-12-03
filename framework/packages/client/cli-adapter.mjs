@@ -331,11 +331,10 @@ export function cliServers(bin, io = {}) {
   return runJson(bin, ["server", "list", "--json"], { cwd: io.cwd || process.cwd(), exec: io.exec, timeout: io.timeout });
 }
 
-/* A workspace's own machines (#517): check, remove, connect and the messaging step, argv only.
+/* A workspace's own machines (#517): check, remove and connect, argv only.
  * Every value is held to the kernel's own rules first; nothing option-shaped reaches the CLI. */
 const MACHINE_CHECK_TIMEOUT_MS = 60_000;
 const SERVER_CONNECT_TIMEOUT_MS = 15 * 60_000; // may install OATS and clone on the host
-const AWEB_CONNECT_TIMEOUT_MS = 5 * 60_000;
 const badMachineArgs = () => ({ schemaVersion: 1, ok: false, error: { code: "E_BAD_ARGS", message: "Invalid machine arguments" } });
 
 /** `oats server check <id> --json`: reachability, the host's version and (servers-per-workspace) its key. */
@@ -370,11 +369,6 @@ export function cliServerConnect(bin, { id, host, folder, installOats, workspace
   if (machineFieldProblem({ id, host, folder }) || !absoluteReadPath(workspaceDir)) return Promise.resolve(badMachineArgs());
   const argv = ["server", "connect", id, "--ssh", host, "--dir", folder, ...(installOats === true ? ["--install-oats"] : []), "--json"];
   return runJson(bin, argv, { cwd: workspaceDir, exec: io.exec, timeout: io.timeout || SERVER_CONNECT_TIMEOUT_MS });
-}
-/** `oats aweb connect <id> --install-aw --json` (oats.aweb), in the deployment's scope. */
-export function cliAwebConnect(bin, { id, workspaceDir }, io = {}) {
-  if (typeof id !== "string" || !MACHINE_ID.test(id) || !absoluteReadPath(workspaceDir)) return Promise.resolve(badMachineArgs());
-  return runJson(bin, ["aweb", "connect", id, "--install-aw", "--json"], { cwd: workspaceDir, exec: io.exec, timeout: io.timeout || AWEB_CONNECT_TIMEOUT_MS });
 }
 
 /** Schedule definitions travel as private JSON files, never shell text. */

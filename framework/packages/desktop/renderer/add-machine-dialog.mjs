@@ -1,5 +1,4 @@
-/** "Add a machine to this workspace…" (#517): the modal that runs `oats server connect` and, when the
- * window's deployment uses oats.aweb for messaging and connect reached `register`, `oats aweb connect`,
+/** "Add a machine to this workspace…" (#517): the modal that runs `oats server connect`
  * through `/api/server-connect?ws=<view>` (server/machines.mjs). It never runs anything over ssh itself
  * and never asks for or shows a secret.
  *
@@ -9,9 +8,9 @@
  * - Each phase's steps are rows, as the CLI sends them: the step, its status in words (ok, done, needs
  *   you, waiting, failed: never colour alone), the CLI's own `detail`, `remedy` and code, and a copy
  *   button for each command the remedy names. No wording here replaces the CLI's.
- * - The primary action becomes "Check again" after the first run: both commands are idempotent, so it
- *   re-runs connect (then the messaging step) with the fields as they are.
- * - Success (connect ready, and the messaging step ready when it applies) closes the dialog and hands the
+ * - The primary action becomes "Check again" after the first run: the command is idempotent, so it
+ *   re-runs connect with the fields as they are.
+ * - Success (connect ready) closes the dialog and hands the
  *   machine's id to `onAdded`. Anything else keeps it open with every row shown.
  * - While a phase runs the fields and the action are locked, a spinner marks the phase, and focus waits
  *   on the status line (it is restored to the action when the run ends). Close and Escape always work:
@@ -19,8 +18,8 @@
  * - Tab stays inside the dialog; Escape is the dialog's (it never reaches a dialog underneath); focus
  *   returns to whatever held it when the dialog opened. */
 import { postJson } from './views/common.mjs';
-import { machineName, machineFieldProblem, connectOutcome, registerReached, stepCommands,
-  STEP_LABELS, CONNECT_STEPS, AWEB_STEPS } from '../../client/machine-contract.mjs';
+import { machineName, machineFieldProblem, connectOutcome, stepCommands,
+  STEP_LABELS, CONNECT_STEPS } from '../../client/machine-contract.mjs';
 
 export const addMachineCSS = `
 /* The shared modal backdrop (.palette-overlay, shell.css), raised over the spawn dialog it can open from. */
@@ -72,7 +71,7 @@ export const addMachineCSS = `
 /** Each step as its row names it. */
 const STEP_NAMES = { ssh: 'SSH', oats: 'OATS', git: 'Git access', deployment: 'Deployment', register: 'Registration', readiness: 'Readiness',
   aw: 'aw', invite: 'Invite', join: 'Team' };
-const PHASES = { connect: { title: 'This machine', steps: CONNECT_STEPS }, aweb: { title: 'Messaging (oats.aweb)', steps: AWEB_STEPS } };
+const PHASES = { connect: { title: 'This machine', steps: CONNECT_STEPS } };
 let dialogs = 0;
 
 function ensureCSS(doc) {
@@ -81,10 +80,9 @@ function ensureCSS(doc) {
 }
 
 /** Open the dialog. `ctx` is the view's (its `api`), `ws` the window's view id, `deployment` the local
- * deployment directory the CLI runs in (its folder name gives the Name default), `aweb` whether the messaging
- * step follows, `owns()` the opener's latest intent (its workspace and its own life): once it is false
+ * deployment directory the CLI runs in (its folder name gives the Name default), `owns()` the opener's latest intent (its workspace and its own life): once it is false
  * the dialog closes at the next answer and starts nothing more. Returns `{ close }`. */
-export function openAddMachineDialog(doc, { ctx, ws, deployment, aweb = false, owns = () => true, onAdded = () => {}, onClose = () => {} }) {
+export function openAddMachineDialog(doc, { ctx, ws, deployment, owns = () => true, onAdded = () => {}, onClose = () => {} }) {
   ensureCSS(doc);
   const node = (tag, text, cls) => { const el = doc.createElement(tag); if (text !== undefined && text !== null) el.textContent = text; if (cls) el.className = cls; return el; };
   const returnTo = doc.activeElement;
@@ -212,18 +210,8 @@ export function openAddMachineDialog(doc, { ctx, ws, deployment, aweb = false, o
     if (!mine()) return;
     if (connect.refused) { phases.querySelector('[data-phase="connect"]')?.remove(); settle(connect.error.message); return; }
     renderSteps('connect', connect.steps);
-    phases.querySelector('[data-phase="aweb"]')?.remove();
     if (!connect.ok) { settle(`${connect.error.message} (${connect.error.code})`); return; }
-    let messaging = null;
-    if (aweb && registerReached(connect.steps)) {
-      status.textContent = `Joining ${v.id} to this workspace's team…`;
-      messaging = await phaseRun('aweb', { id: v.id }, mine);
-      if (!mine()) return;
-      if (messaging.refused) { phases.querySelector('[data-phase="aweb"]')?.remove(); settle(messaging.error.message); return; }
-      renderSteps('aweb', messaging.steps);
-      if (!messaging.ok) { settle(`${messaging.error.message} (${messaging.error.code})`); return; }
-    }
-    if (connect.ready && (!aweb || messaging?.ready)) { close({ restoreFocus: false }); if (owns()) onAdded(v.id); return; }
+    if (connect.ready) { close({ restoreFocus: false }); if (owns()) onAdded(v.id); return; }
     settle('Some steps need you: do what each one says, then Check again.');
   }
 

@@ -353,7 +353,7 @@ test('Souls group by repository, and unconfirmed members explain their hidden so
 test('Machines: the list follows the gates; it is read for this window and kept across repaints; Setup holds no machines', async t => {
   const gated = { ...CLI, features: [...CLI.features, 'servers-per-workspace', 'server-connect'] };
   const machine = { id: 'devbox-team', label: 'devbox', sshHost: 'devbox', workspace: '/home/alex/team', workspaceKey: 'github.com/acme/team', check: { reachable: true, version: '0.39.0', error: null } };
-  const u = await setup(t, { cli: gated, servers: () => ({ servers: [machine], filtered: true, key: 'github.com/acme/team', deployment: '/team', aweb: false }) });
+  const u = await setup(t, { cli: gated, servers: () => ({ servers: [machine], filtered: true, key: 'github.com/acme/team', deployment: '/team' }) });
   u.tab('machines'); for (let i = 0; i < 6; i++) await tick();
   const list = u.doc.querySelector('.workspace-discovery section.machines');
   assert.ok(list, 'the Machines list');
@@ -372,7 +372,7 @@ test('Machines: a roster poll keeps focus on the focused machine\'s row and on i
   const gated = { ...CLI, features: [...CLI.features, 'servers-per-workspace', 'server-connect'] };
   const machine = { id: 'devbox-team', label: 'devbox', sshHost: 'devbox', workspace: '/home/alex/team', workspaceKey: 'github.com/acme/team', check: { reachable: true, version: '0.39.0', error: null } };
   let instances = [];
-  const u = await setup(t, { cli: gated, servers: () => ({ servers: [machine], filtered: true, key: 'github.com/acme/team', deployment: '/team', aweb: false }) });
+  const u = await setup(t, { cli: gated, servers: () => ({ servers: [machine], filtered: true, key: 'github.com/acme/team', deployment: '/team' }) });
   u.setLoaders(null, () => ({ ...u.panel(), instances }));
   for (const poll of u.polls) poll(); for (let i = 0; i < 6; i++) await tick();
   u.tab('machines'); for (let i = 0; i < 6; i++) await tick();

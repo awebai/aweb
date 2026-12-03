@@ -14,7 +14,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
-import { homeTarget, runProviderCheck } from "../lib/instance-inspect.mjs";
 
 const envProbe = "const u=(k)=>process.env[k]===undefined?null:process.env[k];console.log(JSON.stringify({schemaVersion:1,ok:true,result:{def:u('OATS_DEFAULT_TEAM'),id:u('OATS_DEFAULT_TEAM_ID'),from:u('OATS_DEFAULT_TEAM_FROM'),source:u('OATS_TEAMS_SOURCE'),old:[u('OATS_TEAM_LABEL'),u('OATS_TEAM_LABELS'),u('OATS_TEAM_ID')],teams:u('OATS_TEAMS')===null?null:JSON.parse(process.env.OATS_TEAMS)}}))\n";
 // A binding check that answers `ready` and echoes, as a warning, the teams its ENVIRONMENT carries and
@@ -241,33 +240,6 @@ test("an unmapped default reaches the provider as the label and FROM without the
   const spawnHook = JSON.parse(readFileSync(join(home, "spawn-teams.json"), "utf8"));
   assert.deepEqual(spawnHook, { def: "night", from: "deployment", teams: [], settings: { private: "per-human" } }, "OATS_DEFAULT_TEAM_ID unset");
   assert.deepEqual(JSON.parse(readFileSync(join(home, "instance.json"), "utf8")).defaultTeam, { label: "night", team: null, from: "deployment" });
-});
-
-test("the REAL bundled oats.aweb binding check decodes the kernel's check request: the teams never break its strict wire", async (t) => {
-  const fx = fixture({ local: { teams: { mine: { team: "mine:me.aweb.ai" } }, defaultTeam: "mine" }, workspace: { souls: { "ws/dev": { teams: ["oats"] } } } }); t.after(fx.cleanup);
-  const { home } = await fx.spawn("dev", { instance: "dev-aweb" });
-  const meta = JSON.parse(readFileSync(join(home, "instance.json"), "utf8"));
-  const target = await homeTarget(home, meta);
-  assert.deepEqual([target.teams, target.teamsSource], [[MINE, OATS], "live"]);
-  const dir = fileURLToPath(new URL("../mirrors/oats-aweb", import.meta.url));
-  const manifest = JSON.parse(readFileSync(join(dir, "oats.json"), "utf8"));
-  const catalog = JSON.parse(readFileSync(fileURLToPath(new URL("../package-catalog.json", import.meta.url)), "utf8"));
-  assert.equal(`v${manifest.version}`, catalog.packages["oats.aweb"].ref, "the bundled provider is the catalog's pinned release");
-  const aweb = { ...target, payloads: { ...target.payloads, "oats.aweb": {} }, slots: { ...target.slots, messaging: "oats.aweb" } };
-  const out = runProviderCheck(aweb, { name: "oats.aweb", manifest }, dir);
-  // Its decoder accepted the request: the answer is one of its check statuses, never its wire refusal
-  // (`invalid-binding` / `provider-not-qualified`).
-  assert.equal(out.outcome, "result", JSON.stringify(out));
-  assert.equal(out.result.problems.some((p) => ["invalid-binding", "provider-not-qualified"].includes(p.code)), false, JSON.stringify(out));
-  // What the bundled 1.21.1 answers under the 0.30 env (its actual output, recorded from this run):
-  // needs-configuration for the missing messaging root only, named with its source since oats.aweb 1.44.0 (awebai/oats-aweb#291). It reads the kernel's default team
-  // (OATS_DEFAULT_TEAM_ID), so the 1.16 "no team" problem is gone. An `aw` version problem depends on the machine.
-  assert.equal(out.result.status, "needs-configuration", JSON.stringify(out));
-  const reasons = out.result.problems.filter((p) => !/^aw /.test(p.message)).map((p) => [p.code, p.message.replace(/ at \S+ \(from /, " at <deployment> (from ")]);
-  assert.deepEqual(reasons, [
-    ["needs-configuration", "no messaging root at <deployment> (from the workspace directory): run oats aweb setup there or set settings.oats.aweb.root"],
-  ], JSON.stringify(out));
-  assert.deepEqual(out.result.warnings, [], JSON.stringify(out));
 });
 
 test("the spawn preview's modules and inspect's capabilities list the setting keys each manifest DECLARES (names only); feature settings-declared", async (t) => {

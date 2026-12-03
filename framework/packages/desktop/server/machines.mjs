@@ -1,22 +1,21 @@
 /** A workspace's own machines (#517): the registrations whose `workspaceKey` is the window's, the
- * one-time backfill of unknown keys, and Check, Remove and Add a machine (`server connect`, then
- * `aweb connect`). Every read and mutation is the installed CLI's (`oats server … --json`); the
- * Desktop keeps no registry, only the last check of each machine in this run.
+ * one-time backfill of unknown keys, and Check, Remove and Add a machine (`server connect`). Every
+ * read and mutation is the installed CLI's (`oats server … --json`); the Desktop keeps no registry,
+ * only the last check of each machine in this run.
  *
  * A window's scope is `{ key, deployment, messaging, reason }` (`machineScope` in oats-web.mjs): the
  * key its primary local deployment reports (keyFrom "workspace" only), that deployment's directory
  * (the cwd of every call) and its messaging slot. With `key: null` the window offers no remote
  * machine and `reason` says why.
  *
- * Gated on the probe (features servers-per-workspace and server-connect, capability-route for the
- * messaging step); without them `forScope` answers null and the caller keeps today's list. */
-import { machinesGated, awebConnectGated, machineFieldProblem, MACHINE_ID, MACHINE_SCOPE_REASONS } from '../../client/machine-contract.mjs';
+ * Gated on the probe (features servers-per-workspace and server-connect); without them `forScope`
+ * answers null and the caller keeps today's list. */
+import { machinesGated, machineFieldProblem, MACHINE_ID, MACHINE_SCOPE_REASONS } from '../../client/machine-contract.mjs';
 import { mapBounded } from '../../client/deployment-observer.mjs';
 import { sameRepo } from '../../client/repo-moves.mjs';
 
 /** Unknown keys checked at once by the backfill. */
 export const BACKFILL_CONCURRENCY = 2;
-const AWEB = 'oats.aweb';
 
 const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
 const text = value => typeof value === 'string' && value.length > 0;
@@ -77,9 +76,9 @@ export function createMachines({ adapter, cli, concurrency = BACKFILL_CONCURRENC
     /** Where to run and the Setup tab: this window's machines, or null when the gates are off. */
     async forScope(scope) {
       if (!machinesGated(cli())) return null;
-      if (!scope?.key || !scope.deployment) return { servers: [], key: null, filtered: true, deployment: null, aweb: false, reason: MACHINE_SCOPE_REASONS[scope?.reason] || MACHINE_SCOPE_REASONS['no-key'] };
-      // Add a machine: the deployment it runs in (its folder name gives the defaults) and whether the messaging step follows.
-      const answer = { key: scope.key, filtered: true, deployment: scope.deployment, aweb: scope.messaging === AWEB && awebConnectGated(cli()) };
+      if (!scope?.key || !scope.deployment) return { servers: [], key: null, filtered: true, deployment: null, reason: MACHINE_SCOPE_REASONS[scope?.reason] || MACHINE_SCOPE_REASONS['no-key'] };
+      // Add a machine: the deployment it runs in (its folder name gives the defaults).
+      const answer = { key: scope.key, filtered: true, deployment: scope.deployment };
       // Only a list read that began after the backfill completed is settled: one that began before (even before
       // it started, as a concurrent first read) may hold rows from before its checks wrote their keys, so its
       // answer says backfilling and the consumer reads again.
@@ -107,24 +106,18 @@ export function createMachines({ adapter, cli, concurrency = BACKFILL_CONCURRENC
       if (envelope?.ok) checks.delete(id);
       return envelope;
     },
-    /** Add a machine: phase "connect" (`server connect`) or "aweb" (`aweb connect`, only when this
-     * deployment's messaging is oats.aweb and the probe routes capability commands). One run per machine. */
+    /** Add a machine: phase "connect" (`server connect`). One run per machine. */
     async connect(scope, body) {
       gate(); keyed(scope);
       const { phase, id } = body || {};
       if (phase === 'connect') {
         const fields = { id: body.id, host: body.host, folder: body.folder };
         if (machineFieldProblem(fields) || (body.installOats !== undefined && typeof body.installOats !== 'boolean')) refuse('E_BAD_ARGS', 'Invalid machine fields');
-      } else if (phase === 'aweb') {
-        if (scope.messaging !== AWEB || !awebConnectGated(cli())) refuse('E_NOT_AWEB', 'This workspace does not use oats.aweb for messaging here');
-        await admitted(scope, id, [scope.key]);
       } else refuse('E_BAD_ARGS', 'Unknown connect phase');
       if (connecting.has(id)) refuse('E_BUSY', `${id} is already being connected`);
       connecting.add(id);
       try {
-        return phase === 'connect'
-          ? await adapter.cliServerConnect(cli().bin, { id, host: body.host, folder: body.folder, installOats: body.installOats === true, workspaceDir: scope.deployment })
-          : await adapter.cliAwebConnect(cli().bin, { id, workspaceDir: scope.deployment });
+        return await adapter.cliServerConnect(cli().bin, { id, host: body.host, folder: body.folder, installOats: body.installOats === true, workspaceDir: scope.deployment });
       } finally { connecting.delete(id); }
     },
   };
