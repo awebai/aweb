@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -32,6 +33,12 @@ func main() {
 }
 
 func run() int {
+	return runCLI(os.Args[1:], os.Stdout, os.Stderr)
+}
+
+// runCLI runs the command args name, writing to stdout and stderr, and
+// returns its exit status.
+func runCLI(args []string, out, errOut io.Writer) int {
 	var jsonOutput bool
 	root := &cobra.Command{
 		Use:           "aweb",
@@ -39,8 +46,10 @@ func run() int {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
-	stdout := &trackedWriter{w: os.Stdout}
+	stdout := &trackedWriter{w: out}
 	root.SetOut(stdout)
+	root.SetErr(errOut)
+	root.SetArgs(args)
 	root.PersistentFlags().BoolVar(&jsonOutput, "json", false, "Output as JSON")
 	root.PersistentFlags().String("identity-home", "", "Use this absolute identity directory for commands that select an identity")
 	root.PersistentFlags().String("team", "", "Canonical AWID team id for team requests; defaults to the home's active team")

@@ -25,11 +25,11 @@ type createWorld struct {
 	home       string
 }
 
-func newCreateWorld(t *testing.T, ctx context.Context) createWorld {
+func newCreateWorld(t *testing.T, ctx context.Context, env ...string) createWorld {
 	t.Helper()
 	domain := freshDomain(t)
 	controller := newKey(t)
-	stack := startRealStack(t, ctx, domain, didOf(controller), "")
+	stack := startRealStack(t, ctx, domain, didOf(controller), "", env...)
 	home := filepath.Join(canonicalDir(t), "home")
 	if err := standinghome.WriteMarker(home); err != nil {
 		t.Fatal(err)

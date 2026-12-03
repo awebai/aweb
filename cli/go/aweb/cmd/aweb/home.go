@@ -21,6 +21,20 @@ func selectedHome(cmd *cobra.Command) (standinghome.Home, error) {
 	return home, nil
 }
 
+// inspectingHome is selectedHome for a public read that needs no identity: it
+// also accepts a fresh home, which records nothing and holds no key, and
+// writes nothing to it.
+func inspectingHome(cmd *cobra.Command) (standinghome.Home, error) {
+	home, err := resolveHome(cmd)
+	if err != nil {
+		return standinghome.Home{}, err
+	}
+	if home.State != standinghome.StateFresh && home.State != standinghome.StateStanding {
+		return standinghome.Home{}, fmt.Errorf("no standing identity at %s", home.Root)
+	}
+	return home, nil
+}
+
 // creatableHome is selectedHome for a command that may make the home's first
 // record: it also accepts a fresh home, but only one named explicitly with
 // --identity-home, as aw requires of identity creation, never one inherited
