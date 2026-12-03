@@ -474,3 +474,9 @@ func idCertificateDecodeCanonical(b []byte) (map[string]any, error) {
 	}
 	return object, nil
 }
+
+// RegisteredIDValid reports whether id is a registered ID in its canonical
+// form: a did:aw that decodes and re-encodes to itself.
+func RegisteredIDValid(id string) bool {
+	return strings.HasPrefix(id, "did:aw:") && idCertificateIDValid(id, false)
+}
