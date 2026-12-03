@@ -19,6 +19,7 @@ import (
 	"time"
 
 	awid "github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/childenv"
 )
 
 //go:embed channel_core_runner_bundle.mjs
@@ -371,6 +372,7 @@ func (c *ChannelCoreChild) runOnce(ctx context.Context) (runErr error) {
 	childCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(childCtx, node, bundle.Path)
+	cmd.Env = childenv.WithoutFrozenSelectors(os.Environ())
 	configureChildProcess(cmd)
 	pipes, err := openChildPipes()
 	if err != nil {

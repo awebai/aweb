@@ -693,3 +693,87 @@ func TestFreshChildStatusIncludesZeroRestartCount(t *testing.T) {
 		t.Fatalf("restart_count=%q, want explicit 0 in fresh child status: %s", got, data)
 	}
 }
+
+// The worker never inherits the frozen client's selectors, which channel-core
+// would read before the binding's own configuration. The environment is
+// observed through the worker's own oats child, which inherits node's
+// environment unchanged (oats_command.ts). The worker still delivers, and a
+// neighbouring variable still reaches it.
+func TestBundledWorkerRunsWithoutTheFrozenSelectors(t *testing.T) {
+	if _, err := os.Stat("channel_core_runner_bundle.mjs"); err != nil {
+		t.Skipf("bundle unavailable: %v", err)
+	}
+	selectors := map[string]string{
+		"AWEB_URL":           "https://frozen.example",
+		"AWID_REGISTRY_URL":  "https://registry.frozen.example",
+		"AWEB_IDENTITY_HOME": "/frozen/.aw",
+		"AW_BIN":             "/frozen/bin/aw",
+		"AW_WAKE_STATE_DIR":  "/frozen/wake",
+	}
+	for name, value := range selectors {
+		t.Setenv(name, value)
+	}
+	t.Setenv("AWEB_WAKE_TEST_NEIGHBOUR", "kept")
+	root := t.TempDir()
+	store, err := NewStore(filepath.Join(root, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputPath := filepath.Join(root, "input.txt")
+	envPath := filepath.Join(root, "oats-env.txt")
+	oats := filepath.Join(root, "oats")
+	script := "#!/bin/sh\nif [ \"$1 $2\" = \"session inspect\" ]; then printf '{\"ok\":true,\"result\":{\"present\":true,\"state\":\"idle\"}}\\n'; exit 0; fi\nif [ \"$1 $2\" = \"session input\" ]; then env > " + shellQuoteForTest(envPath) + "; cat >> " + shellQuoteForTest(inputPath) + "; printf '{\"ok\":true,\"result\":{\"submitted\":true}}\\n'; exit 0; fi\nprintf '{\"ok\":false,\"error\":{\"message\":\"bad oats\"}}\\n'; exit 1\n"
+	if err := os.WriteFile(oats, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveWakeSender(w, r) {
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/messages/inbox":
+			_ = json.NewEncoder(w).Encode(map[string]any{"messages": []map[string]any{signedWakeMessage(t, "mail", map[string]any{
+				"message_id": "mail-env", "conversation_id": "conv-env", "from_agent_id": "agent-bob", "from_alias": "bob", "subject": "hello", "body": "scrubbed worker", "priority": "normal", "created_at": "2026-01-01T00:00:00Z",
+			})}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	grantHome := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read"})
+	reg := Registration{Home: filepath.Join(root, "terminal"), IdentityHome: grantHome, Delivery: DeliverySession}
+	if err := os.MkdirAll(reg.Home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := NewChannelCoreRunner(store)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	child := runner.StartChild(ctx, reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
+	defer child.Stop()
+	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running && st.LastError == "" })
+	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-env", ConversationID: "conv-env"})
+	waitForFileContains(t, inputPath, "scrubbed worker")
+
+	recorded, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	environment := map[string]string{}
+	for _, line := range strings.Split(string(recorded), "\n") {
+		if name, value, ok := strings.Cut(line, "="); ok {
+			environment[name] = value
+		}
+	}
+	for name := range selectors {
+		if value, ok := environment[name]; ok {
+			t.Errorf("the worker inherited %s=%s", name, value)
+		}
+	}
+	if environment["AWEB_WAKE_TEST_NEIGHBOUR"] != "kept" {
+		t.Errorf("the worker lost a neighbouring variable: %q", environment["AWEB_WAKE_TEST_NEIGHBOUR"])
+	}
+	if environment["PATH"] != os.Getenv("PATH") {
+		t.Errorf("the worker's PATH is %q, want the broker's %q", environment["PATH"], os.Getenv("PATH"))
+	}
+}
