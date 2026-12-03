@@ -40,7 +40,8 @@ import {
   rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { listEntryFiles } from "./assemble-release-notes.mjs";
 
 const KERNEL = "@awebai/oats";
@@ -139,6 +140,18 @@ function parseArgs(argv) {
   return opts;
 }
 
+// This lane's own project is the directory above scripts/. When that is not the root of its git
+// repository, the lane was imported into a larger repository whose tags, releases and packages
+// are that repository's: until its release namespace is agreed, this copy tags, releases and
+// publishes nothing. It is decided by where the script lives, never by where it is run from or
+// by the stage directory it is given.
+const LANE_PROJECT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+function refuseWhenImported(action) {
+  const r = spawnSync("git", ["-C", LANE_PROJECT, "rev-parse", "--show-prefix"], { encoding: "utf8" });
+  const prefix = r.status === 0 ? r.stdout.trim() : "";
+  if (prefix) throw refuse(`refusing ${action}: this lane is imported into a larger repository at ${prefix}, and that repository's release namespace is not agreed yet`);
+}
+
 function versionFromTag(tag) {
   const m = /^v(\d+\.\d+\.\d+)$/.exec(tag || "");
   if (!m) throw refuse(`--tag must look like vX.Y.Z (got ${JSON.stringify(tag ?? "")})`);
@@ -181,7 +194,7 @@ class Lane {
     this.tag = opts.tag;
     this.version = versionFromTag(opts.tag);
     this._repoRoot = null;
-    this.stageDir = opts.stage ? resolve(opts.stage) : join(this.repoRoot, "stage", this.tag);
+    this.stageDir = opts.stage ? resolve(opts.stage) : join(this.repoRoot, this.projectPrefix, "stage", this.tag);
     this.logsDir = join(this.stageDir, "logs");
     this.manifestPath = join(this.stageDir, "MANIFEST.json");
     this.stepCount = 0;
@@ -196,6 +209,15 @@ class Lane {
       this._repoRoot = r.stdout.trim();
     }
     return this._repoRoot;
+  }
+
+  /** The project's directory within its repository, as git names it from where the lane runs ("" at the root). */
+  get projectPrefix() {
+    if (this._projectPrefix === undefined) {
+      if (!this.repoRoot) throw refuse("not inside a git checkout");
+      this._projectPrefix = capture("git", ["rev-parse", "--show-prefix"]).stdout.trim();
+    }
+    return this._projectPrefix;
   }
 
   requireManifest() {
@@ -288,21 +310,22 @@ class Lane {
     }
   }
 
-  /** Reuse the recorded export when it is still the right SHA; otherwise recreate it deterministically. */
+  /** Reuse the recorded export when it is still the right SHA; otherwise recreate it deterministically. Returns the project's directory in it. */
   async ensureExport() {
     const { sha } = this.requireManifest();
     const dir = this.opts.export ? resolve(this.opts.export) : (this.manifest.export || this.defaultExportDir(sha));
-    if (existsSync(join(dir, "package.json"))) {
+    const project = join(dir, this.projectPrefix);
+    if (existsSync(join(project, "package.json"))) {
       const head = capture("git", ["-C", dir, "rev-parse", "HEAD"]);
-      const desktopVersion = JSON.parse(readFileSync(join(dir, "packages/desktop/package.json"), "utf8")).version;
-      if (head.status === 0 && head.stdout.trim() === sha && desktopVersion === this.version) { say(`reusing export ${dir} (HEAD ${sha})`); return dir; }
+      const desktopVersion = JSON.parse(readFileSync(join(project, "packages/desktop/package.json"), "utf8")).version;
+      if (head.status === 0 && head.stdout.trim() === sha && desktopVersion === this.version) { say(`reusing export ${dir} (HEAD ${sha})`); return project; }
       say(`export ${dir} is stale (HEAD ${head.stdout.trim() || "?"}, desktop ${desktopVersion}) — recreating`);
     }
     this.createExport(dir, sha);
-    await this.bumpManifests(dir);
+    await this.bumpManifests(project);
     this.manifest.export = dir;
     this.saveManifest();
-    return dir;
+    return project;
   }
 
   // ---------------------------------------------------------------- build
@@ -344,53 +367,54 @@ class Lane {
     this.createExport(exportDir, sha);
     this.manifest.export = exportDir;
     this.saveManifest();
+    const project = join(exportDir, this.projectPrefix);
 
     // release.yml: "Verify release notes exist for this tag" — before any build spend.
     const notes = `docs/release-notes/${this.tag}.md`;
-    if (!existsSync(join(exportDir, notes))) throw new LaneError(`missing ${notes} at ${sha} — the release-notes filename must match the tag`);
+    if (!existsSync(join(project, notes))) throw new LaneError(`missing ${notes} at ${sha} — the release-notes filename must match the tag`);
     say(`release notes present: ${notes}`);
 
     // release.yml: "Verify no release-notes entry is left unassembled" — the entries of this
     // release belong in the notes file above; one left behind would ship in the tarball's docs/.
-    const entries = listEntryFiles(exportDir).map((entry) => entry.name);
+    const entries = listEntryFiles(project).map((entry) => entry.name);
     if (entries.length) throw new LaneError(`unassembled release-notes entries under docs/release-notes/next/ at ${sha}: ${entries.join(", ")} — run "node scripts/assemble-release-notes.mjs --tag ${this.tag}" in the release-prep pull request`);
     say("no unassembled release-notes entry");
 
-    await this.bumpManifests(exportDir);
+    await this.bumpManifests(project);
 
     // "Syntax-check all shipped JS" — the same recursive inventory as CI and
     // npm run check, including capability libs, record and package scripts.
-    const syntax = await this.step("Syntax-check all shipped JS", "node", ["scripts/check-package-dry-runs.mjs", "--syntax-only"], { cwd: exportDir });
+    const syntax = await this.step("Syntax-check all shipped JS", "node", ["scripts/check-package-dry-runs.mjs", "--syntax-only"], { cwd: project });
     const syntaxCount = /JavaScript syntax passed: (\d+) shipped\/support files\./.exec(syntax.stdout);
     if (!syntaxCount) throw new LaneError("syntax checker did not report a checked-file count");
 
     // build-and-test "Check the kernel, the pi adapter and the project", then the
     // tests job's "Test capability resolution and package commands" (unsharded here)
-    await this.step("npm ci --ignore-scripts", "npm", ["ci", "--ignore-scripts"], { cwd: exportDir });
-    await this.step("npm run check", "npm", ["run", "check"], { cwd: exportDir });
-    await this.step("npm run check:pi", "npm", ["run", "check:pi"], { cwd: exportDir });
-    await this.step("npm run validate", "npm", ["run", "validate"], { cwd: exportDir });
-    await this.step("desktop test deps", "npm", ["ci"], { cwd: join(exportDir, "packages/desktop"), env: { ELECTRON_SKIP_BINARY_DOWNLOAD: "1" } });
-    await this.step("npm test", "npm", ["test"], { cwd: exportDir });
+    await this.step("npm ci --ignore-scripts", "npm", ["ci", "--ignore-scripts"], { cwd: project });
+    await this.step("npm run check", "npm", ["run", "check"], { cwd: project });
+    await this.step("npm run check:pi", "npm", ["run", "check:pi"], { cwd: project });
+    await this.step("npm run validate", "npm", ["run", "validate"], { cwd: project });
+    await this.step("desktop test deps", "npm", ["ci"], { cwd: join(project, "packages/desktop"), env: { ELECTRON_SKIP_BINARY_DOWNLOAD: "1" } });
+    await this.step("npm test", "npm", ["test"], { cwd: project });
 
     // "Sanity-check tarballs" — pack:check plus the workflow's own greps.
-    await this.step("npm run pack:check", "npm", ["run", "pack:check"], { cwd: exportDir });
-    const kernelDry = await this.step("kernel pack dry run", "npm", ["pack", "--dry-run"], { cwd: exportDir, quiet: true });
+    await this.step("npm run pack:check", "npm", ["run", "pack:check"], { cwd: project });
+    const kernelDry = await this.step("kernel pack dry run", "npm", ["pack", "--dry-run"], { cwd: project, quiet: true });
     if (!kernelDry.combined.includes(`name: ${KERNEL}`)) throw new LaneError(`kernel pack check failed — log: ${kernelDry.logPath}`);
     const leaked = kernelDry.combined.split("\n").filter((line) => /^npm notice/.test(line) && / (agents\/|oats-config\.yaml)/.test(line));
     if (leaked.length) throw new LaneError(`kernel tarball contains workspace state:\n${leaked.join("\n")}`);
-    const adapterDry = await this.step("adapter pack dry run", "npm", ["pack", "--dry-run"], { cwd: join(exportDir, "packages/pi"), quiet: true });
+    const adapterDry = await this.step("adapter pack dry run", "npm", ["pack", "--dry-run"], { cwd: join(project, "packages/pi"), quiet: true });
     if (!adapterDry.combined.includes(`name: ${ADAPTER}`)) throw new LaneError(`adapter pack check failed — log: ${adapterDry.logPath}`);
 
     // "Clean-room tarball smoke"
-    await this.step("npm run smoke:tarball", "npm", ["run", "smoke:tarball"], { cwd: exportDir });
+    await this.step("npm run smoke:tarball", "npm", ["run", "smoke:tarball"], { cwd: project });
 
     // "Probe the Desktop CLI API v1 contract from the bumped tree"
-    await this.step("version --json probe", "node", ["scripts/check-version-probe.mjs", this.version], { cwd: exportDir });
+    await this.step("version --json probe", "node", ["scripts/check-version-probe.mjs", this.version], { cwd: project });
 
     // Pack once; everything downstream publishes these exact bytes.
     for (const [pkg, sub] of [[KERNEL, "."], [ADAPTER, "packages/pi"]]) {
-      const packed = await this.step(`npm pack ${pkg}`, "npm", ["pack", "--json", "--pack-destination", npmDir], { cwd: join(exportDir, sub), quiet: true });
+      const packed = await this.step(`npm pack ${pkg}`, "npm", ["pack", "--json", "--pack-destination", npmDir], { cwd: join(project, sub), quiet: true });
       const [info] = JSON.parse(packed.stdout);
       const path = join(npmDir, info.filename);
       this.manifest.npm.tarballs.push({ package: pkg, version: this.version, filename: info.filename, sha256: await sha256(path), size: statSync(path).size });
@@ -503,6 +527,7 @@ class Lane {
     for (const t of ordered) say(`  ${t.package}@${t.version}  ${t.filename}  sha256 ${t.sha256}`);
     say("note: an off-runner publish carries no npm provenance attestation");
     if (!this.opts.yes) throw refuse("refusing to publish without --yes");
+    if (!dryRun) refuseWhenImported("to publish to npm");
 
     let userconfigDir = null;
     const env = {};
@@ -535,6 +560,7 @@ class Lane {
   // ------------------------------------------------------------------ tag
   async tagPhase() {
     this.phase = "tag";
+    refuseWhenImported("to tag");
     const { sha } = this.requireManifest();
     const repo = this.repoRoot;
     const existing = capture("git", ["-C", repo, "rev-parse", "--verify", "-q", `refs/tags/${this.tag}^{commit}`]);
@@ -560,6 +586,7 @@ class Lane {
   // ------------------------------------------------------- release-github
   async releaseGithub() {
     this.phase = "release-github";
+    refuseWhenImported("to create a GitHub Release");
     const { sha } = this.requireManifest();
     const repo = this.repoRoot;
     const assetsDir = join(this.stageDir, "assets");
@@ -571,7 +598,7 @@ class Lane {
     const peeled = remote.split("\n").map((l) => l.split(/\s+/)).find(([, ref]) => ref.endsWith("^{}")) || remote.split("\n")[0].split(/\s+/);
     if (peeled[0] !== sha) throw new LaneError(`origin tag ${this.tag} points at ${peeled[0]}, but the staged build is ${sha}`);
     const notesPath = join(this.stageDir, `${this.tag}.notes.md`);
-    writeFileSync(notesPath, git(repo, ["show", `${sha}:docs/release-notes/${this.tag}.md`]));
+    writeFileSync(notesPath, git(repo, ["show", `${sha}:${this.projectPrefix}docs/release-notes/${this.tag}.md`]));
     say(`would attach ${assets.length} asset(s) from ${assetsDir} with notes docs/release-notes/${this.tag}.md@${sha.slice(0, 12)}`);
     if (!this.opts.yes) throw refuse("refusing to create the GitHub Release without --yes");
 

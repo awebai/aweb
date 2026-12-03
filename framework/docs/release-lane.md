@@ -9,6 +9,15 @@ The policy it satisfies: no release capability may permanently depend on
 GitHub or GitHub Actions. Registry publish works on its own; tags and hosted
 release assets can follow later.
 
+The lane runs on the project it is started from: in a repository that holds
+the project in a subdirectory, run it from that directory, and `build` reads
+the project in a detached export of the exact SHA. A copy of the lane that
+lives in such a subdirectory, imported into a larger repository, refuses
+`tag`, `release-github` and a live `publish-npm` before it does anything,
+wherever it is run from and whatever `--stage` names, until that repository's
+release namespace is agreed. `build`, `desktop`, `stage`, `status` and
+`publish-npm --dry-run` work as usual.
+
 The sections after the lane's own cover release-notes entries, the
 post-publish Desktop check, mirroring a released `oats.okf` and releasing
 `oats.framework`.

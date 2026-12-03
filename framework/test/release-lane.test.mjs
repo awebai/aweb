@@ -8,7 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 const LANE = fileURLToPath(new URL("../scripts/release-lane.mjs", import.meta.url));
 const sha256 = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
-function lane(args, { cwd = tmpdir(), env = {} } = {}) {
+function lane(args, { cwd = tmpdir(), env = {}, script = LANE } = {}) {
   const childEnv = { ...process.env, ...env };
   delete childEnv.NODE_TEST_CONTEXT; // never let a nested node --test think it is recursive
   // The host's npm auth must not leak into the fake npm: CI's setup-node exports
@@ -24,7 +24,7 @@ function lane(args, { cwd = tmpdir(), env = {} } = {}) {
   // correctly passes an operator's userconfig through. These tests assert what
   // the LANE adds, so they start from no userconfig at all.
   for (const k of ["NPM_CONFIG_USERCONFIG", "NODE_AUTH_TOKEN", "NPM_TOKEN"]) if (!(k in env)) delete childEnv[k];
-  return spawnSync(process.execPath, [LANE, ...args], { cwd, env: childEnv, encoding: "utf8" });
+  return spawnSync(process.execPath, [script, ...args], { cwd, env: childEnv, encoding: "utf8" });
 }
 function scratch(t, prefix) {
   const dir = mkdtempSync(join(tmpdir(), `oats-lane-${prefix}-`));
@@ -43,6 +43,18 @@ function fixtureRepo(t) {
   run("add", ".");
   run("commit", "-qm", "fixture");
   return { repo, run, sha: run("rev-parse", "HEAD") };
+}
+/** The lane copied into a git repository at `prefix` (no prefix: its root), with the one script it
+ *  imports → { repo, script }. At a root it is a plain lane; under a prefix it is a lane imported into
+ *  a larger repository. */
+function laneAt(t, prefix) {
+  const repo = scratch(t, "lane");
+  const scripts = join(repo, prefix, "scripts");
+  mkdirSync(scripts, { recursive: true });
+  for (const name of ["release-lane.mjs", "assemble-release-notes.mjs"]) copyFileSync(join(LANE, "..", name), join(scripts, name));
+  const run = (...args) => { const r = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); };
+  run("init", "-q"); run("add", "."); run("-c", "user.name=Lane Test", "-c", "user.email=lane@example.invalid", "commit", "-qm", "lane");
+  return { repo, script: join(scripts, "release-lane.mjs") };
 }
 /** A stage directory the way `build` leaves it: MANIFEST.json + npm/ tarballs. */
 function stagedBuild(t, { version = "1.2.3", sha = "0123456789abcdef0123456789abcdef01234567" } = {}) {
@@ -248,7 +260,8 @@ test("publish-npm --dry-run --yes: guard, then kernel before adapter, --access p
 test("publish-npm skips a version npm view reports live (same-tag retry), publishes the rest", (t) => {
   const { stage } = stagedBuild(t);
   const npm = fakeNpm(t);
-  const r = lane(["publish-npm", "--tag", "v1.2.3", "--stage", stage, "--yes"], { env: { ...npm.env, FAKE_NPM_LIVE: "@awebai/oats@1.2.3" } });
+  const { script } = laneAt(t, "");
+  const r = lane(["publish-npm", "--tag", "v1.2.3", "--stage", stage, "--yes"], { script, env: { ...npm.env, FAKE_NPM_LIVE: "@awebai/oats@1.2.3" } });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /@awebai\/oats@1\.2\.3 already published — skipping \(same-tag retry\)/);
   assert.deepEqual(npm.calls(), [
@@ -290,7 +303,8 @@ test("publish-npm refuses a tarball whose bytes differ from MANIFEST.json", (t) 
 test("tag creates the annotated tag at the recorded SHA and does not push without --push --yes", (t) => {
   const { repo, run, sha } = fixtureRepo(t);
   const { stage } = stagedBuild(t, { sha });
-  const r = lane(["tag", "--tag", "v1.2.3", "--stage", stage], { cwd: repo });
+  const { script: plain } = laneAt(t, "");
+  const r = lane(["tag", "--tag", "v1.2.3", "--stage", stage], { cwd: repo, script: plain });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(run("rev-parse", "v1.2.3^{commit}"), sha);
   assert.equal(run("cat-file", "-t", "v1.2.3"), "tag", "annotated");
@@ -298,14 +312,14 @@ test("tag creates the annotated tag at the recorded SHA and does not push withou
   assert.match(r.stdout, /triggers release\.yml/);
   assert.equal(JSON.parse(readFileSync(join(stage, "MANIFEST.json"), "utf8")).phases.tag.pushed, false);
   // rerun: exists at the same SHA, fine; --push without --yes refuses
-  assert.match(lane(["tag", "--tag", "v1.2.3", "--stage", stage], { cwd: repo }).stdout, /already exists at/);
-  const pushless = lane(["tag", "--tag", "v1.2.3", "--stage", stage, "--push"], { cwd: repo });
+  assert.match(lane(["tag", "--tag", "v1.2.3", "--stage", stage], { cwd: repo, script: plain }).stdout, /already exists at/);
+  const pushless = lane(["tag", "--tag", "v1.2.3", "--stage", stage, "--push"], { cwd: repo, script: plain });
   assert.equal(pushless.status, 2);
   assert.match(pushless.stderr, /without --yes/);
   // a tag that already exists elsewhere is a hard error, never retagged
   run("commit", "-q", "--allow-empty", "-m", "later");
   const { stage: other } = stagedBuild(t, { sha: run("rev-parse", "HEAD") });
-  assert.match(lane(["tag", "--tag", "v1.2.3", "--stage", other], { cwd: repo }).stderr, /already exists at .* but the staged build is/);
+  assert.match(lane(["tag", "--tag", "v1.2.3", "--stage", other], { cwd: repo, script: plain }).stderr, /already exists at .* but the staged build is/);
 });
 
 test("runnerless and hosted builds use the same recursive syntax and validation gates", () => {
@@ -340,4 +354,50 @@ test("same-version fixture bumps all three packages, then fails on nested shippe
   assert.ok(!npm.calls().some((c) => /^(ci|test|pack|publish)\b/.test(c)), "syntax failure precedes install/test/pack/publish");
   assert.deepEqual(JSON.parse(readFileSync(join(stage, "MANIFEST.json"), "utf8")).phases, {});
   assert.equal(run("status", "--porcelain"), "", "source fixture checkout untouched");
+});
+
+test("a lane imported into a larger repository refuses tag, release-github and live publish-npm before any side effect", (t) => {
+  // Until that repository's release namespace is agreed. Where it is run from, and the stage
+  // directory it is given, do not change that it is the imported copy.
+  const imported = laneAt(t, "framework/");
+  const { repo, run, sha } = fixtureRepo(t);
+  const { stage } = stagedBuild(t, { sha });
+  const npm = fakeNpm(t);
+  for (const cwd of [repo, imported.repo, join(imported.repo, "framework")]) {
+    for (const args of [["tag", "--push", "--yes"], ["release-github", "--yes"], ["publish-npm", "--yes"]]) {
+      const r = lane([args[0], "--tag", "v1.2.3", "--stage", stage, ...args.slice(1)], { cwd, env: npm.env, script: imported.script });
+      assert.equal(r.status, 2, `${args[0]} from ${cwd}: ${r.stderr}`);
+      assert.match(r.stderr, /imported into a larger repository at framework\//, args[0]);
+      assert.match(r.stderr, /release namespace/, args[0]);
+    }
+  }
+  assert.equal(spawnSync("git", ["-C", repo, "rev-parse", "-q", "--verify", "refs/tags/v1.2.3"], { encoding: "utf8" }).status, 1, "no tag was made");
+  assert.deepEqual(npm.calls(), [], "npm was not invoked");
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(stage, "MANIFEST.json"), "utf8")).phases), ["build"], "no phase recorded");
+  // A dry run publishes nothing, and stays available.
+  const dry = lane(["publish-npm", "--tag", "v1.2.3", "--stage", stage, "--dry-run", "--yes"], { env: npm.env, script: imported.script });
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.equal(npm.calls().filter((c) => c.startsWith("publish ")).every((c) => c.endsWith("--dry-run")), true);
+  assert.equal(npm.calls().filter((c) => c.startsWith("publish ")).length, 2);
+});
+
+test("build from a project inside a larger repository reads the project in an export of the exact SHA", (t) => {
+  // The project is framework/; the repository root holds something else.
+  const { repo, run } = fixtureRepo(t);
+  const write = (file, text) => { mkdirSync(join(repo, file, ".."), { recursive: true }); writeFileSync(join(repo, file), text); };
+  write("framework/package.json", JSON.stringify({ name: "@awebai/oats", version: "9.9.9", private: true }));
+  write("framework/docs/release-notes/v9.9.9.md", "# OATS 9.9.9\n");
+  write("framework/docs/release-notes/next/1-entry.md", "## Changed\n\n- an entry\n");
+  run("add", "."); run("commit", "-qm", "a project in a subdirectory");
+  const sha = run("rev-parse", "HEAD");
+  const stage = join(scratch(t, "stage"), "v9.9.9");
+  const exportDir = join(scratch(t, "export"), "v9.9.9");
+  const npm = fakeNpm(t);
+  const r = lane(["build", "--tag", "v9.9.9", "--stage", stage, "--export", exportDir, "--allow-off-main"], { cwd: join(repo, "framework"), env: npm.env });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stdout, /release notes present: docs\/release-notes\/v9\.9\.9\.md/, "the project's notes file, not the repository root's");
+  assert.match(r.stderr, /unassembled release-notes entries under docs\/release-notes\/next\/ at [0-9a-f]{40}: 1-entry\.md /);
+  assert.equal(JSON.parse(readFileSync(join(stage, "MANIFEST.json"), "utf8")).sha, sha);
+  assert.equal(spawnSync("git", ["-C", exportDir, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim(), sha, "the export is the exact SHA");
+  assert.equal(run("status", "--porcelain"), "", "the checkout is untouched");
 });
