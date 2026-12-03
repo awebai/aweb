@@ -40,10 +40,6 @@ is_allowed() {
     # A path in the UPSTREAM A2A repository, not this one. docs/a2a.md cites it
     # to record how the golden fixtures were cross-checked against upstream.
     scripts/proto_to_json_schema.sh) return 0 ;;
-    # A path in the frozen oats-aweb capability repository, not this one.
-    # docs/design/aweb-cli.md cites it at oats-aweb 0e1b1bb6 as the behaviour
-    # the standing wake unit replaces.
-    docs/wake-service.md) return 0 ;;
   esac
   return 1
 }
