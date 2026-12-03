@@ -1495,80 +1495,100 @@ export function runLifecycleHooks(event, { home, instance, agentName, soulDir, s
     assertRoots?.();
     results.order.push(cap.id);
     if (event === "spawn" || event === "launch") results.dialogClaims[cap.id] = null;
+    let ran;
     try {
-      const stdout = execSync(cmd, {
+      ran = { stdout: execSync(cmd, {
         cwd: home, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000,
         env: lifecycleHookEnv(event, cap, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta, extraEnv }),
-      }).trim();
-      const lastLine = stdout.split("\n").filter(Boolean).pop() || "{}";
-      let o = {};
-      try { o = JSON.parse(lastLine); } catch { /* non-JSON hook output is fine */ }
-      if (o.meta) results.meta[cap.id] = o.meta;
-      // A launch hook's answer as given; prepareLaunchHooks validates it.
-      if (event === "launch" && o.volatileEnv !== undefined) results.volatileEnv[cap.id] = o.volatileEnv;
-      if (o.brief) results.briefs.push(`- ${o.brief}`);
-      if (o.warning) results.warnings.push(o.warning);
-      if (o.launch && typeof o.launch === "object") for (const [rt, args] of Object.entries(o.launch)) results.launch[rt] = `${results.launch[rt] ? `${results.launch[rt]} ` : ""}${args}`;
-      // Provenance of what this capability contributed to the launch: which
-      // harnesses it answered launch args for, and which env names, under
-      // which settings and trust. A later start or harness switch reads this.
-      // A launch hook's run is recorded even when its answer is empty: an
-      // empty answer replaces what the provider contributed before.
-      if (event === "launch" || (o.launch && typeof o.launch === "object" && Object.keys(o.launch).length) || (o.env && typeof o.env === "object" && Object.keys(o.env).length)) {
-        results.contributions.push({ capability: cap.id, layer: cap.layer || null, level: cap.level || null, settings: { ...(cap.settings || {}) }, settingsOrigins: { ...(cap.settingsOrigins || {}) }, trust: { trusted: !!cap.trust?.trusted, integrity: cap.trust?.integrity || null }, launch: o.launch && typeof o.launch === "object" ? { ...o.launch } : {}, env: o.env && typeof o.env === "object" ? Object.keys(o.env).sort() : [] });
-      }
-      if (o.env !== undefined) {
-        if (event !== "spawn" && event !== "launch") throw new HookEnvironmentContractError(`${cap.id} hook env is supported only for spawn and launch, not ${event}`);
-        Object.assign(results.env, validateHookEnvironment(cap.id, o.env, envOwners, envDeclarations));
-      }
-      // Last in the answer: a hook that fails above has given no answer.
-      if ((event === "spawn" || event === "launch") && o.dialogClaims !== undefined) {
-        if (DIALOG_CLAIMS.includes(o.dialogClaims)) results.dialogClaims[cap.id] = o.dialogClaims;
-        else results.warnings.push(`${cap.id} ${event} hook answered dialogClaims ${String(JSON.stringify(o.dialogClaims)).slice(0, 64)}, neither "reported" nor "none"; read as no answer`);
-      }
-      // The hook ended and its answer is taken: the caller is told, with the meta it answered.
-      onFinished?.(cap.id, o.meta || undefined);
+      }).trim() };
     } catch (e) {
-      if (e instanceof HookEnvironmentContractError) {
-        const detail = String(e.message || e).slice(0, 200);
-        results.warnings.push(`${cap.id} ${event} hook environment contract failed: ${detail}`);
-        results.failures.push({ capability: cap.id, event, message: detail, required: true, contract: "environment" });
-        // During spawn, stop before any later capability can create more state.
-        // During compensation/retirement, keep going in reverse order so one
-        // malformed cleanup hook cannot prevent the remaining hooks from
-        // attempting their own cleanup.
-        if (event === "spawn") return results;
-        continue;
-      }
-      // A failing hook may already have created EXTERNAL state (aweb joins a
-      // team before it can report success). Its stdout is the only channel for
-      // handing that back, so parse it exactly as the success path does —
-      // discarding it strands whatever the hook created, because compensation
-      // would call retire with no metadata to act on (reviewer-bb40fa8).
-      let reported;
-      try {
-        const failed = String(e.stdout ?? "").trim().split("\n").filter(Boolean).pop() || "{}";
-        const o = JSON.parse(failed);
-        if (o && typeof o === "object") {
-          if (o.meta) results.meta[cap.id] = o.meta;
-          // The hook's OWN diagnosis — "run `oats aweb setup`", "set team.id" —
-          // is the actionable part. Without it the caller sees only
-          // "Command failed: node …", which tells an operator nothing about
-          // what to do (reviewer-5b78764).
-          if (typeof o.warning === "string" && o.warning.trim()) reported = o.warning.trim();
-        }
-      } catch { /* non-JSON output from a failed hook is fine */ }
-      const detail = reported || String(e.message || e).slice(0, 200);
-      results.warnings.push(`${cap.id} ${event} hook failed (continuing): ${detail}`);
-      // Structured failure record — compensation/rollback callers must be able
-      // to DETECT hook failures, not just print them (warnings are advisory).
-      const required = (cap.requiredHooks || []).includes(event);
-      results.failures.push({ capability: cap.id, event, message: detail, required });
+      ran = { error: e };
+    }
+    let step;
+    try {
+      step = takeHookAnswer(results, cap, event, ran, { envOwners, envDeclarations, onFinished });
     } finally {
       assertRoots?.(); // even a failing hook may have exchanged its cwd
     }
+    if (step === "stop") return results;
   }
   return results;
+}
+
+/** One finished hook's answer, taken into `results` (runLifecycleHooks's shape), the same for every
+ *  way a hook is run. `ran`: `{ stdout }` (its output, trimmed) for a hook that exited 0, or
+ *  `{ error }` for one that failed, `error.stdout` its output and `error.message` what failed.
+ *  → "stop" when a spawn must stop here (a hook broke the environment contract), else undefined. */
+function takeHookAnswer(results, cap, event, ran, { envOwners, envDeclarations, onFinished }) {
+  try {
+    if (ran.error) throw ran.error;
+    const stdout = ran.stdout;
+    const lastLine = stdout.split("\n").filter(Boolean).pop() || "{}";
+    let o = {};
+    try { o = JSON.parse(lastLine); } catch { /* non-JSON hook output is fine */ }
+    if (o.meta) results.meta[cap.id] = o.meta;
+    // A launch hook's answer as given; prepareLaunchHooks validates it.
+    if (event === "launch" && o.volatileEnv !== undefined) results.volatileEnv[cap.id] = o.volatileEnv;
+    if (o.brief) results.briefs.push(`- ${o.brief}`);
+    if (o.warning) results.warnings.push(o.warning);
+    if (o.launch && typeof o.launch === "object") for (const [rt, args] of Object.entries(o.launch)) results.launch[rt] = `${results.launch[rt] ? `${results.launch[rt]} ` : ""}${args}`;
+    // Provenance of what this capability contributed to the launch: which
+    // harnesses it answered launch args for, and which env names, under
+    // which settings and trust. A later start or harness switch reads this.
+    // A launch hook's run is recorded even when its answer is empty: an
+    // empty answer replaces what the provider contributed before.
+    if (event === "launch" || (o.launch && typeof o.launch === "object" && Object.keys(o.launch).length) || (o.env && typeof o.env === "object" && Object.keys(o.env).length)) {
+      results.contributions.push({ capability: cap.id, layer: cap.layer || null, level: cap.level || null, settings: { ...(cap.settings || {}) }, settingsOrigins: { ...(cap.settingsOrigins || {}) }, trust: { trusted: !!cap.trust?.trusted, integrity: cap.trust?.integrity || null }, launch: o.launch && typeof o.launch === "object" ? { ...o.launch } : {}, env: o.env && typeof o.env === "object" ? Object.keys(o.env).sort() : [] });
+    }
+    if (o.env !== undefined) {
+      if (event !== "spawn" && event !== "launch") throw new HookEnvironmentContractError(`${cap.id} hook env is supported only for spawn and launch, not ${event}`);
+      Object.assign(results.env, validateHookEnvironment(cap.id, o.env, envOwners, envDeclarations));
+    }
+    // Last in the answer: a hook that fails above has given no answer.
+    if ((event === "spawn" || event === "launch") && o.dialogClaims !== undefined) {
+      if (DIALOG_CLAIMS.includes(o.dialogClaims)) results.dialogClaims[cap.id] = o.dialogClaims;
+      else results.warnings.push(`${cap.id} ${event} hook answered dialogClaims ${String(JSON.stringify(o.dialogClaims)).slice(0, 64)}, neither "reported" nor "none"; read as no answer`);
+    }
+    // The hook ended and its answer is taken: the caller is told, with the meta it answered.
+    onFinished?.(cap.id, o.meta || undefined);
+  } catch (e) {
+    if (e instanceof HookEnvironmentContractError) {
+      const detail = String(e.message || e).slice(0, 200);
+      results.warnings.push(`${cap.id} ${event} hook environment contract failed: ${detail}`);
+      results.failures.push({ capability: cap.id, event, message: detail, required: true, contract: "environment" });
+      // During spawn, stop before any later capability can create more state.
+      // During compensation/retirement, keep going in reverse order so one
+      // malformed cleanup hook cannot prevent the remaining hooks from
+      // attempting their own cleanup.
+      if (event === "spawn") return "stop";
+      return undefined;
+    }
+    // A failing hook may already have created EXTERNAL state (aweb joins a
+    // team before it can report success). Its stdout is the only channel for
+    // handing that back, so parse it exactly as the success path does —
+    // discarding it strands whatever the hook created, because compensation
+    // would call retire with no metadata to act on (reviewer-bb40fa8).
+    let reported;
+    try {
+      const failed = String(e.stdout ?? "").trim().split("\n").filter(Boolean).pop() || "{}";
+      const o = JSON.parse(failed);
+      if (o && typeof o === "object") {
+        if (o.meta) results.meta[cap.id] = o.meta;
+        // The hook's OWN diagnosis — "run `oats aweb setup`", "set team.id" —
+        // is the actionable part. Without it the caller sees only
+        // "Command failed: node …", which tells an operator nothing about
+        // what to do (reviewer-5b78764).
+        if (typeof o.warning === "string" && o.warning.trim()) reported = o.warning.trim();
+      }
+    } catch { /* non-JSON output from a failed hook is fine */ }
+    const detail = reported || String(e.message || e).slice(0, 200);
+    results.warnings.push(`${cap.id} ${event} hook failed (continuing): ${detail}`);
+    // Structured failure record — compensation/rollback callers must be able
+    // to DETECT hook failures, not just print them (warnings are advisory).
+    const required = (cap.requiredHooks || []).includes(event);
+    results.failures.push({ capability: cap.id, event, message: detail, required });
+  }
+  return undefined;
 }
 
 
