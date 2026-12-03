@@ -32,6 +32,7 @@ from aweb.mutation_hooks import create_mutation_handler
 from aweb.outbox_recovery import stop_outbox_recovery
 from aweb.standing_admission import StandingFeeds
 from awid.did import did_from_public_key, did_key_from_signing_key, generate_keypair
+from awid.id_certificates import encode_id_chain_header
 from awid.member_standing import FeedFollower, RegistryFeedReader, verify_statement
 from awid.ratelimit import MemoryFixedWindowRateLimiter
 from awid.registry import RegistryClient
@@ -105,6 +106,8 @@ class Member:
     certificate: str
     certificate_id: str
     agent_id: str = ""
+    # The registered ID chain a global member presents (X-AWID-ID-Chain).
+    id_chain: dict | None = None
 
 
 @dataclass
@@ -122,6 +125,10 @@ class Stack:
     feeds: StandingFeeds
     team_http: httpx.AsyncClient
     id_http: httpx.AsyncClient
+    # Writes identities at ID_ORIGIN, whichever registry is the server's home.
+    id_client: RegistryClient
+    # The server's registry transport, by origin.
+    routed: OriginTransport
     followers: dict[str, FeedFollower] = field(default_factory=dict)
 
     @property
@@ -140,7 +147,7 @@ class Stack:
         key = SigningKey.generate()
         seed = bytes(key)
         did_key = did_from_public_key(bytes(key.verify_key))
-        did_aw = (await self.registry_client.register_did(did_key, seed)).did_aw
+        did_aw = (await self.id_client.register_did(did_key, seed)).did_aw
         certificate = _signed_fixture_certificate(
             "root-agent",
             domain=ID_DOMAIN,
@@ -148,15 +155,18 @@ class Stack:
             parent={"kind": "namespace", "id": ID_DOMAIN},
             issuer="root",
         )
-        await self.registry_client.register_id_certificate(
-            {"v": 1, "type": "aweb.id-chain", "certificates": [certificate]},
+        id_chain = {"v": 1, "type": "aweb.id-chain", "certificates": [certificate]}
+        await self.id_client.register_id_certificate(
+            id_chain,
             signer=lambda payload: (did_key, key.sign(payload).signature),
             expected_head=None,
             invitation_id=None,
         )
-        return await self._team_certificate(
+        member = await self._team_certificate(
             seed, did_key, alias, did_aw=did_aw, address=""
         )
+        member.id_chain = id_chain
+        return member
 
     async def local_member(self, alias: str) -> Member:
         """A local member with no registered identity: the team issuer covers it."""
@@ -296,8 +306,16 @@ class Stack:
             "User-Agent": "aw/1.36.44 (test/test)",
         }
 
-    async def connect(self, member: Member, *, standing: list | None = None):
+    async def connect(
+        self, member: Member, *, standing: list | None = None, chain: bool = False
+    ):
+        """POST /v1/connect; ``chain`` carries the member's registered ID chain."""
         body = json.dumps({"agent_type": "agent"}).encode()
+        carried = (
+            {"X-AWID-ID-Chain": encode_id_chain_header(member.id_chain)}
+            if chain
+            else {}
+        )
         response = await self.client.post(
             "/v1/connect",
             content=body,
@@ -310,6 +328,7 @@ class Stack:
                     standing=standing,
                 ),
                 "Content-Type": "application/json",
+                **carried,
             },
         )
         if response.status_code == 200:
@@ -349,8 +368,19 @@ async def _registry(shared_test_pool, redis, *, schema: str, origin: str, clock:
 
 
 @asynccontextmanager
-async def cross_issuer_stack(shared_test_pool, redis_url: str):
-    """A team at TEAM_ORIGIN, identities at ID_ORIGIN, and the aweb app between them."""
+async def cross_issuer_stack(
+    shared_test_pool,
+    redis_url: str,
+    *,
+    home: str = ID_ORIGIN,
+    team_visibility: str = "public",
+):
+    """A team at TEAM_ORIGIN, identities at ID_ORIGIN, and the aweb app between them.
+
+    ``home`` is the server's configured registry: ID_ORIGIN by default, or
+    TEAM_ORIGIN for a home team whose members' identities are registered at
+    another registry.
+    """
     clock = Clock()
     async with Redis.from_url(redis_url, decode_responses=True) as redis:
         aweb_db = DatabaseInfra()
@@ -398,7 +428,9 @@ async def cross_issuer_stack(shared_test_pool, redis_url: str):
             team_id = f"crew:{team_domain}"
             team_key = SigningKey.generate()
             await team_registry.add_team(
-                team_id, did_from_public_key(bytes(team_key.verify_key))
+                team_id,
+                did_from_public_key(bytes(team_key.verify_key)),
+                visibility=team_visibility,
             )
             await id_registry.ensure_namespace(
                 domain=ID_DOMAIN, controller=bytes.fromhex(ROOT["seed_hex"])
@@ -412,11 +444,21 @@ async def cross_issuer_stack(shared_test_pool, redis_url: str):
                 return TEAM_ORIGIN if domain == team_domain else ID_ORIGIN
 
             registry_client = RegistryClient(
-                registry_url=ID_ORIGIN,
+                registry_url=home,
                 transport=routed,
                 service_token=SERVICE_TOKEN,
                 domain_verifier=authority,
                 domain_registry_resolver=registry_for,
+            )
+            id_client = (
+                registry_client
+                if home == ID_ORIGIN
+                else RegistryClient(
+                    registry_url=ID_ORIGIN,
+                    transport=id_transport,
+                    service_token=SERVICE_TOKEN,
+                    domain_verifier=id_registry.namespace_authority,
+                )
             )
             team_client = RegistryClient(
                 registry_url=TEAM_ORIGIN,
@@ -450,6 +492,8 @@ async def cross_issuer_stack(shared_test_pool, redis_url: str):
                         feeds=feeds,
                         team_http=team_http,
                         id_http=id_http,
+                        id_client=id_client,
+                        routed=routed,
                     )
             finally:
                 await stop_outbox_recovery(app)
@@ -457,6 +501,8 @@ async def cross_issuer_stack(shared_test_pool, redis_url: str):
                 await team_http.aclose()
                 await id_http.aclose()
                 await registry_client.aclose()
+                if id_client is not registry_client:
+                    await id_client.aclose()
                 await team_client.aclose()
                 await team_registry.aclose()
                 await id_registry.aclose()

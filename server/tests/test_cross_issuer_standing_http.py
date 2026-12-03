@@ -15,10 +15,11 @@ import subprocess
 import time
 from datetime import timedelta
 
+import httpx
 import pytest
 import pytest_asyncio
 
-from cross_issuer_stack import ID_ORIGIN, TEAM_ORIGIN, cross_issuer_stack
+from cross_issuer_stack import ID_DOMAIN, ID_ORIGIN, TEAM_ORIGIN, cross_issuer_stack
 
 
 @pytest.fixture(scope="module")
@@ -270,3 +271,101 @@ async def test_an_id_statement_cannot_age_out_before_its_handle_is_recorded(
         assert row["standing_id_handle"] is None
     else:
         assert row["standing_id_handle"] == identity["handle"]
+
+
+# -- a private home team whose member's identity is registered elsewhere -----
+#
+# The server's home is TEAM_ORIGIN; the member's did:aw and ID certificate are
+# at ID_ORIGIN. Its verified chain selects ID_ORIGIN, where the server reads
+# the member's key and enrollment, which must agree with the chain
+# (docs/id-certificates.md:965-1011).
+
+
+@pytest_asyncio.fixture
+async def home_team_stack(shared_test_pool, redis_url, monkeypatch):
+    monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
+    monkeypatch.setenv("AWID_DATABASE_URL", "postgresql://unused/test")
+    monkeypatch.setenv(
+        "AWID_SERVICE_TOKEN", "cross-issuer-tests-disposable-service-token"
+    )
+    async with cross_issuer_stack(
+        shared_test_pool, redis_url, home=TEAM_ORIGIN, team_visibility="private"
+    ) as env:
+        yield env
+
+
+class _EnrollmentObservation(httpx.AsyncBaseTransport):
+    """ID_ORIGIN's answers, except one did:aw's key read reports it unenrolled.
+
+    Only the id_tree field of that one response changes; the key and every
+    other answer, the chain status included, are the registry's own.
+    """
+
+    def __init__(self, inner: httpx.AsyncBaseTransport, did_aw: str) -> None:
+        self.inner = inner
+        self.path = f"/v1/did/{did_aw}/key"
+        self.observed: list[tuple[object, object]] = []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        response = await self.inner.handle_async_request(request)
+        if request.method != "GET" or request.url.path != self.path:
+            return response
+        await response.aread()
+        body = response.json()
+        raw = body.get("id_tree")
+        body["id_tree"] = {"enrolled": False}
+        self.observed.append((raw, body["id_tree"]))
+        headers = {
+            name: value
+            for name, value in response.headers.items()
+            if name.lower() not in {"content-length", "content-encoding"}
+        }
+        return httpx.Response(response.status_code, headers=headers, json=body)
+
+
+async def _home_team_connect(stack, member):
+    id_statement = await stack.id_statement(member)
+    await stack.follow(ID_ORIGIN, id_statement)
+    return id_statement, await stack.connect(
+        member, standing=[id_statement], chain=True
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_foreign_identity_connects_to_a_private_home_team_and_records_its_handle(
+    home_team_stack,
+):
+    stack = home_team_stack
+    member = await stack.global_member("hugo")
+    id_statement, response = await _home_team_connect(stack, member)
+
+    assert response.status_code == 200, response.text
+    row = await stack.row(member)
+    assert row["standing_issuer"] == TEAM_ORIGIN
+    assert row["standing_identity_issuer"] == ID_ORIGIN
+    assert row["standing_id_handle"] == id_statement["handle"]
+
+
+@pytest.mark.asyncio
+async def test_a_selected_registry_enrollment_that_disagrees_with_the_chain_refuses(
+    home_team_stack,
+):
+    stack = home_team_stack
+    member = await stack.global_member("iris")
+    observation = _EnrollmentObservation(
+        stack.routed.by_origin[ID_ORIGIN], member.did_aw
+    )
+    stack.routed.by_origin[ID_ORIGIN] = observation
+
+    _, response = await _home_team_connect(stack, member)
+
+    assert observation.observed, "the server never read the member's key at ID_ORIGIN"
+    for raw, changed in observation.observed:
+        assert raw == {"enrolled": True, "domain": ID_DOMAIN}
+        assert changed == {"enrolled": False}
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"] == "identity_binding_mismatch"
+    assert response.json()["message"].startswith(
+        "The claimed identity and signing key do not match."
+    )
+    assert await stack.row(member) is None
