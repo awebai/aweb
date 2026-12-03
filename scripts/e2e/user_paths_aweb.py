@@ -26,10 +26,6 @@ import urllib.error
 import urllib.request
 
 AWEB = os.environ["AWEB_BIN"]
-# Prepares a member's standing home on this stack until aweb can do it itself:
-# a test tool only. Task aweb-aedb deletes it when aweb id create --local and
-# aweb id team create land, and seat() then makes members through them.
-SEAT = "/opt/user-paths/user-paths-seat"
 SERVER_PYTHON = "/opt/candidate-browser/server/.venv/bin/python"
 REGISTRY = "http://awid:8010"
 # The server's public origin, where `aweb id team register` reaches it: a
@@ -61,29 +57,194 @@ def answer(result, command):
 
 
 def seat(name, teammates=()):
-    """A member's standing home on this stack, made by the seat tool, with any
-    teammates admitted to the same team, each with its own home."""
-    result = subprocess.run(
-        [
-            SEAT,
-            "--home",
-            str(WORK / "aweb" / name),
-            "--zone",
-            str(WORK / "dns/test.zone"),
+    """A member's standing home on this stack, made through the built aweb,
+    with any teammates admitted to the same team, each with its own home.
+
+    A team owner's home prepares a namespace's controller, whose _awid record
+    the stack's zone then publishes, creates team crew, registers it with the
+    service at its origin and publishes the mounted base as the team's
+    server. Each member creates its own local did:key, asks the namespace
+    root for its certificate against the root's agent invitation and imports
+    the response, which pins its registry; the team key's owner then admits
+    that exact key, and the member fetches its team certificate."""
+    domain = f"seat-{secrets.token_hex(6)}.test"
+    owner = ["--json", "--identity-home", str(WORK / "aweb" / f"{name}-team-owner")]
+    root = [*owner, "id", "child", "--as-root", "--domain", domain]
+    created = team_created(owner, domain)
+    team_id = created["team_id"]
+    answer(
+        aweb(
+            *owner,
+            "id",
+            "team",
+            "register",
+            "--service",
+            SERVICE_ORIGIN,
+            "--team",
+            team_id,
+        ),
+        "aweb id team register",
+    )
+    answer(
+        aweb(
+            *owner,
+            "id",
+            "team",
+            "set-server",
+            "--team",
+            "crew",
+            "--namespace",
+            domain,
+            "--url",
+            SERVICE,
+        ),
+        "aweb id team set-server",
+    )
+    members = []
+    for alias in (name, *teammates):
+        home = str(WORK / "aweb" / (name if alias == name else f"{name}-{alias}"))
+        flags = ["--json", "--identity-home", home]
+        did = answer(aweb(*flags, "id", "create", "--local"), "aweb id create --local")[
+            "did_key"
+        ]
+        invitation = answer(
+            aweb(*root, "invite", "--kind", "agent", "--recipient", alias),
+            "aweb id child --as-root invite",
+        )
+        request, response = f"{home}.request.json", f"{home}.response.json"
+        answer(
+            aweb(
+                *flags,
+                "id",
+                "parent",
+                "request",
+                "--invitation-id",
+                invitation["invitation_id"],
+                "--root-parent",
+                "--domain",
+                domain,
+                "--out",
+                request,
+            ),
+            "aweb id parent request --root-parent",
+        )
+        received = answer(
+            aweb(*root, "receive", request), "aweb id child --as-root receive"
+        )
+        if received["id"] != did:
+            raise AssertionError(f"the root received {received}, not {did}'s request")
+        approved = aweb(*root, "approve", received["request_id"], "--out", response)
+        if approved.returncode != 0:
+            raise AssertionError(
+                f"aweb id child --as-root approve exited {approved.returncode}: {approved.stderr}"
+            )
+        imported = answer(
+            aweb(
+                *flags,
+                "id",
+                "parent",
+                "import",
+                response,
+                "--domain",
+                domain,
+                "--registry",
+                REGISTRY,
+            ),
+            "aweb id parent import",
+        )
+        if imported["id"] != did or imported["registration"] != "":
+            raise AssertionError(f"import answered {imported}, not {did}'s local chain")
+        added = answer(
+            aweb(
+                *owner,
+                "id",
+                "team",
+                "add-member",
+                "--team",
+                "crew",
+                "--namespace",
+                domain,
+                "--did",
+                did,
+                "--name",
+                alias,
+                "--local",
+                "--registry",
+                REGISTRY,
+            ),
+            "aweb id team add-member",
+        )
+        fetched = answer(
+            aweb(
+                *flags,
+                "id",
+                "team",
+                "fetch-cert",
+                "--namespace",
+                domain,
+                "--team",
+                "crew",
+                "--cert-id",
+                added["certificate_id"],
+            ),
+            "aweb id team fetch-cert",
+        )
+        if (fetched["status"], fetched["team_id"], fetched["alias"]) != (
+            "installed",
+            team_id,
+            alias,
+        ):
+            raise AssertionError(f"fetch-cert answered {fetched}")
+        identity = (Path(home) / "identity.yaml").read_text()
+        if did not in identity or "did:aw:" in identity:
+            raise AssertionError(
+                f"{alias}'s identity is not its local did:key: {identity}"
+            )
+        members.append(dict(home=home, alias=alias, did=did))
+    member, others = members[0], members[1:]
+    return dict(
+        member,
+        domain=domain,
+        team_id=team_id,
+        service=SERVICE,
+        registry=REGISTRY,
+        teammates=others,
+    )
+
+
+def team_created(flags, domain):
+    """Team crew created in domain by the home flags name, whose namespace
+    controller that home prepares. Until DNS serves the published record,
+    team create refuses with the record to publish; any other failure fails
+    the case."""
+    prepared = answer(
+        aweb(
+            *flags,
+            "id",
+            "namespace",
+            "prepare-controller",
+            "--domain",
+            domain,
             "--registry",
             REGISTRY,
-            "--service",
-            SERVICE,
-            "--alias",
-            name,
-            "--teammates",
-            ",".join(teammates),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=150,
+        ),
+        "aweb id namespace prepare-controller",
     )
-    return answer(result, "user-paths-seat")
+    publish_txt(prepared["dns_name"], prepared["dns_value"])
+    deadline = time.monotonic() + 30
+    command = ["id", "team", "create", "--name", "crew", "--namespace", domain]
+    while True:
+        result = aweb(*flags, *command)
+        if result.returncode == 0:
+            return answer(result, "aweb id team create")
+        refused = refusal(result, "aweb id team create")
+        if prepared["dns_value"] not in refused["message"]:
+            raise AssertionError(
+                f"id team create failed, not awaiting the record: {refused}"
+            )
+        if time.monotonic() > deadline:
+            raise AssertionError(f"DNS never served the record: {refused}")
+        time.sleep(0.5)
 
 
 def server_row(sql, *args):
@@ -140,8 +301,8 @@ def home_bytes(home):
 
 
 def publish_txt(name, value):
-    """Publish a TXT record in the stack's zone, as the seat tool does: the
-    SOA serial advances and the record is appended; CoreDNS reloads it."""
+    """Publish a TXT record in the stack's zone: the SOA serial advances and
+    the record is appended; CoreDNS reloads it."""
     zone = WORK / "dns/test.zone"
     text = re.sub(
         r"\((\d+) 1 1 1 1\)",
@@ -397,39 +558,8 @@ def id_team_register_and_set_server():
     mounted base: the service stores the team under the key the registry
     pins, and show-server reads the same base back, verified."""
     domain = f"service-{secrets.token_hex(6)}.test"
-    home = str(WORK / "aweb" / "service-controller")
-    flags = ["--json", "--identity-home", home]
-    prepared = answer(
-        aweb(
-            *flags,
-            "id",
-            "namespace",
-            "prepare-controller",
-            "--domain",
-            domain,
-            "--registry",
-            REGISTRY,
-        ),
-        "aweb id namespace prepare-controller",
-    )
-    publish_txt(prepared["dns_name"], prepared["dns_value"])
-    # As for team create's own case: until DNS serves the record, team create
-    # refuses with the record to publish; any other failure fails the case.
-    deadline = time.monotonic() + 30
-    command = ["id", "team", "create", "--name", "crew", "--namespace", domain]
-    while True:
-        result = aweb(*flags, *command)
-        if result.returncode == 0:
-            break
-        refused = refusal(result, "aweb id team create")
-        if prepared["dns_value"] not in refused["message"]:
-            raise AssertionError(
-                f"id team create failed, not awaiting the record: {refused}"
-            )
-        if time.monotonic() > deadline:
-            raise AssertionError(f"DNS never served the record: {refused}")
-        time.sleep(0.5)
-    created = answer(result, "aweb id team create")
+    flags = ["--json", "--identity-home", str(WORK / "aweb" / "service-controller")]
+    created = team_created(flags, domain)
     team_id = created["team_id"]
     registered = answer(
         aweb(

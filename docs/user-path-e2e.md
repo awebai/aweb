@@ -74,15 +74,20 @@ It returns its evidence, or raises.
   registry, and checks that a second create in the same home refuses with
   `identity_exists`, exit 1, and changes nothing.
 
-A member's standing home comes from `user-paths-seat` (`cli/go/aweb/cmd/user-paths-seat`),
-until aweb can make it itself. The tool registers a namespace, publishing its
-`_awid` TXT record in the stack's zone; creates a team; admits a local member;
-registers the team with the service; publishes the team's server record; and
-writes the home in aw's formats. It uses the library calls cmd/aweb's own tests
-use. It is a test tool for this lane, not a second way to make a member home:
-task aweb-aedb deletes it in the head where `aweb id create --local` and
-`aweb id team create` land, and the lane then makes members through those
-commands.
+A member's standing home is made through the head's aweb (`seat()`). A team
+owner's home prepares a namespace's controller with
+`aweb id namespace prepare-controller`, publishes the `_awid` record it prints,
+creates the team with `aweb id team create`, registers it with the service
+with `aweb id team register` and publishes the mounted base with
+`aweb id team set-server`. Each member creates its key with
+`aweb id create --local`, requests its certificate from the namespace root with
+`aweb id parent request --root-parent` against the root's
+`aweb id child --as-root invite --kind agent`, and imports the root's approval
+with `aweb id parent import --registry`, which pins its registry. The team
+owner then admits that key with `aweb id team add-member --did --local`, and
+the member installs its certificate with `aweb id team fetch-cert`. Each act
+runs in its own home. These steps qualify the lane's members only; the cases
+that cover these commands' own paths are listed below or pending.
 
 **Adding a case.** An aweb head that adds a provisioning or messaging command
 adds its case in the same head:
@@ -90,20 +95,17 @@ adds its case in the same head:
 1. add the function to `CASES` in `scripts/e2e/user_paths_aweb.py`;
 2. add its name to `REQUIRED_CASES` in `scripts/e2e/user_paths_result.py`;
 3. remove what it covers from `PENDING_THROUGH_AWEB`;
-4. when the command replaces a `user-paths-seat` step (identity, namespace or
-   team creation), make the case use the command; the head that lands
-   `aweb id create --local` and `aweb id team create` deletes the tool
-   (aweb-aedb).
+4. when the command changes how a member is made, change `seat()` to use it.
 
 Name cases `aweb/<command>/<case>`. A case uses `seat()` for a member, `aweb()`
 to run the binary and `server_row()` for a read-back. To publish a TXT record,
-a case appends to `/work/dns/test.zone` and advances its serial, as the seat
-tool does; CoreDNS reloads it within a second.
+a case appends to `/work/dns/test.zone` and advances its serial, as
+`publish_txt()` does; CoreDNS reloads it within a second.
 
 ## Artifacts, evidence and budget
 
 The candidate image build prepares the locked server/AWID environment, the
-head's aweb and `user-paths-seat` builds, and CoreDNS. `user-paths` consumes
+head's aweb build, and CoreDNS. `user-paths` consumes
 that image and the parent gate's already local `postgres:17` and `redis:7`,
 resolved to exact local image IDs. It checks the runtime's source-tree label,
 performs no image build or dependency installation, and uses `--pull=never`. A
