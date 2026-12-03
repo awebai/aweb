@@ -41,6 +41,8 @@
   },
   "staging_and_extraction": {
     "stage": "once per target, outside the release checkout; the same staged bytes give the packager's digest, that target's stamp and that target's archive framework/",
+    "inputs": "the locked package files themselves, staged as regular files and directories; npm's node_modules/.bin links and source-tree alias links are not staged, so the closure is link-free",
+    "modes": "the packager and its archive checks refuse a setuid, setgid, group-writable or other-writable entry; the verifier refuses the same through the ownership rule",
     "archive": "the packager refuses a duplicate archive path",
     "extraction": "each entry is created exclusively; an entry whose name already exists on the target filesystem is refused, so a case or normalization collision is refused, never merged",
     "round_trip": "on each supported target filesystem the extracted framework/ digests to the stamped value; the fixture requires packager value = stamp = extracted digest"
@@ -179,6 +181,17 @@
       "name": "entry replaced after preflight",
       "replace": "bin/oats.mjs",
       "expected": "refused"
+    },
+    {
+      "name": "unsafe modes with the digest unchanged",
+      "modes": [
+        {"path": "bin/oats.mjs", "add": "setuid"},
+        {"path": "lib/empty", "add": "setgid"},
+        {"path": "a-c", "add": "group write"},
+        {"path": "a/", "add": "other write"}
+      ],
+      "digest_of_the_bytes": "sha256-1a41453604339d2c1151bbba26150908827af468b69fd0802aca532a7cab5158",
+      "expected": "refused, each one alone, by the ownership rule, although the digest of the bytes equals expected"
     },
     {
       "name": "case pair",

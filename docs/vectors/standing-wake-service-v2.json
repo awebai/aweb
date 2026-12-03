@@ -233,12 +233,14 @@
         "a link inside the bundle tree accepted",
         "an empty or malformed release binding field accepted",
         "a bundle file or controlling directory writable or replaceable by another user accepted",
+        "a bundle file or directory with a setuid bit, a setgid bit, group write or other write accepted, including when its owner execute bit and digest are unchanged",
         "a dependency altered after install run at the next worker or managed start",
         "an unchanged bundle refused on restart (a managed start or a worker restart)",
         "the proof run on each notification instead of per start"
       ],
       "shape": "link-free: only directories and regular files; any symbolic link (inside or leaving the tree), any other special entry, .git at any depth and an empty directory are refused before use with wake_service_path, also under a relocated --framework-bin; the digest form is docs/vectors/framework-bundle-digest-v1.json",
       "ownership": "the launcher, every runtime file and every controlling directory (the bundle's and those above it) owned by the operator or root, and not writable by another user, including a directory permission that lets another user replace an entry; the same rule for ABS_NODE; refused before use with wake_service_path; the installation and upgrade path keeps the verified closure at its bound path for the broker's lifetime; not a protection against the installation's owner or root deliberately changing a running release",
+      "unsafe_modes": "on each bundle file and directory, a setuid bit, a setgid bit, group write and other write are refused before use with wake_service_path, independently of the digest, which hashes only the owner execute bit",
       "interpreter": {
         "scope": "host Node, outside the private bundle and outside framework.bundle_sha256",
         "selection": "install, right after the operator-shell refusal, selects the node on the operator's PATH once, resolves it to its real path, and checks it is a regular executable passing the ownership rule",

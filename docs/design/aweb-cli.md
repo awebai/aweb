@@ -1021,6 +1021,9 @@ left out), its three clarifications relayed in `58a07f66` (the host
 interpreter, the cost and safety of the proof, and upgrades), and its return
 `93b7d24b` on `036b476a`, relayed with its controls in `8376a92c`.
 
+From the first implementation of version 2, or the first consumer that pins
+it, any change to this surface is version 3.
+
 **What changes.**
 
 | Version 1 | Version 2 |
@@ -1183,6 +1186,10 @@ be writable by another user, including a directory permission that would let
 another user replace an entry. That covers the bundle's directories and the
 directories above them, and the same rule applies to `ABS_NODE`. Unsafe
 ownership or permissions are refused, before use, with `wake_service_path`.
+On each bundle file and directory, a setuid bit, a setgid bit, group write
+and other write are unsafe permissions, and are refused the same way. The
+digest hashes only the owner execute bit, so this check does not rely on a
+digest change to catch them.
 The package installation and upgrade path keeps the verified closure at its
 bound path for the broker's lifetime. This rule does not protect against the
 installation's owner or root deliberately changing a running release.
@@ -1277,6 +1284,9 @@ evidence, never a source of release trust.
   directory (the bundle's or one above it) that is owned by another user, or
   writable by one (a directory that lets another user replace an entry
   included), is refused before use;
+- unsafe modes: a bundle file or directory with a setuid bit, a setgid bit,
+  group write or other write is refused before use, including when its owner
+  execute bit, and so the digest, is unchanged;
 - the verification lifetime:
   - an unchanged bundle restarts: a managed start and a worker restart both
     pass;
@@ -1324,6 +1334,11 @@ binding:
   from its npm file set and its two runtime dependencies (`croner`, `yaml`),
   and `framework.bundle_sha256` covers all of those bytes. Host Node is
   outside it, pinned as described above.
+- The stage is built from the locked package files themselves, as regular
+  files and directories. npm's `node_modules/.bin` links and the source
+  tree's alias links are not staged, so the whole closure is link-free. The
+  packager and its archive checks refuse a setuid, setgid, group-writable or
+  other-writable entry, as the ownership rule does.
 - The canonical form is **The bundle digest** above. It uses
   `contentDigest`'s framing (`framework/lib/remote.mjs`). The resolver's
   checkout behaviour stays where it is: the root `.git` skip and alias mode
