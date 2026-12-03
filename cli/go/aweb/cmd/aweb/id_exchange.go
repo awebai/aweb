@@ -456,6 +456,9 @@ type requester struct {
 	close     func()
 	// standing is the standing home's selected identity; nil for a person.
 	standing *standingIdentity
+	// prepared is the selected person's record and chain; nil for the
+	// standing home.
+	prepared *preparedPerson
 }
 
 func (r *requester) requests() awconfig.IDRequestFileStore {
@@ -528,17 +531,17 @@ func selectPersonRequester(p *personSelection, domainFlag string, resolver awid.
 	session.watchSignals()
 	r := &requester{
 		id: selected.record.StableID, didKey: selected.record.DIDKey, domain: domain, kind: "human", dir: dir,
-		chained: selected.chain != nil, resolver: resolver, lock: lock, close: session.close,
-		unchanged: func() error {
-			current, err := loadPreparedPerson(domain, id, dir)
-			if err != nil {
-				return fmt.Errorf("human %s changed after it was selected: %w", id, err)
-			}
-			if !reflect.DeepEqual(current, selected) {
-				return fmt.Errorf("human %s changed after it was selected; nothing was signed", id)
-			}
-			return nil
-		},
+		chained: selected.chain != nil, resolver: resolver, lock: lock, close: session.close, prepared: selected,
+	}
+	r.unchanged = func() error {
+		current, err := loadPreparedPerson(domain, id, dir)
+		if err != nil {
+			return fmt.Errorf("human %s changed after it was selected: %w", id, err)
+		}
+		if !reflect.DeepEqual(current, r.prepared) {
+			return fmt.Errorf("human %s changed after it was selected; nothing was signed", id)
+		}
+		return nil
 	}
 	r.signer = func(description string) awid.IDCertificateSigner {
 		sign := session.certificateSigner(description)
@@ -680,6 +683,9 @@ func executeIDParentRequest(home standinghome.Home, in idParentRequestInput) (id
 type idParentImportInput struct {
 	Domain   string
 	Registry string
+	// Person selects a self-held person, importing their first certificate,
+	// in place of the standing home.
+	Person   *personSelection
 	Resolver awid.TXTResolver
 }
 
@@ -717,6 +723,9 @@ func importRegistry(r *requester, flag string) (string, error) {
 // (cmd/aw/id_parent.go:430-550) without adoption. Registry requests are made
 // outside the standing-home lock; each local write rechecks under it.
 func executeIDParentImport(ctx context.Context, home standinghome.Home, raw []byte, in idParentImportInput) (idParentImportOutput, error) {
+	if in.Person != nil {
+		return executePersonImport(ctx, raw, in)
+	}
 	response, err := awid.DecodeIDCertificateResponse(raw)
 	if err != nil {
 		return idParentImportOutput{}, err

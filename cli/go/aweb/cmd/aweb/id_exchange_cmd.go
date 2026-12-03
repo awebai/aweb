@@ -197,16 +197,20 @@ func newIDParentCommand() *cobra.Command {
 	request.Flags().StringVar(&humanDomain, "human-domain", "", "The person's domain, with --human")
 	request.Flags().BoolVar(&rootParent, "root-parent", false, "With --human: the parent is the namespace root of the person's domain")
 
-	var importDomain, registry string
+	var importDomain, registry, importHuman, importHumanDomain string
 	importCmd := &cobra.Command{
 		Use:   "import <response-file|->",
 		Short: "Import your parent's response and install your certificate",
 		Long: "Verify the parent's response against the retained request and install the\n" +
 			"chain. On a home with no registry, --registry names the one to check it at\n" +
-			"and pins it.",
+			"and pins it.\n\n" +
+			"With --human DID --human-domain D, the person prepared on this machine\n" +
+			"imports the certificate their namespace root issued and registers it with\n" +
+			"their own key, at the registry the _awid record for D names, or at\n" +
+			"--registry when the record names none. A retry registers only there." + humanSigningHelp,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			home, err := selectedHome(cmd)
+			sel, err := childIssuerSelection(cmd, importHuman, importHumanDomain)
 			if err != nil {
 				return err
 			}
@@ -214,7 +218,7 @@ func newIDParentCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			imported, err := executeIDParentImport(cmd.Context(), home, raw, idParentImportInput{Domain: importDomain, Registry: registry, Resolver: &awid.NetTXTResolver{}})
+			imported, err := executeIDParentImport(cmd.Context(), sel.Home, raw, idParentImportInput{Domain: importDomain, Registry: registry, Person: sel.Person, Resolver: &awid.NetTXTResolver{}})
 			if err != nil {
 				return err
 			}
@@ -225,6 +229,8 @@ func newIDParentCommand() *cobra.Command {
 	}
 	importCmd.Flags().StringVar(&importDomain, "domain", "", "Namespace of the parent's invitation")
 	importCmd.Flags().StringVar(&registry, "registry", "", "Registry to check the chain at and pin, on a home that records none")
+	importCmd.Flags().StringVar(&importHuman, "human", "", "Import as this person (did:aw) prepared on this machine")
+	importCmd.Flags().StringVar(&importHumanDomain, "human-domain", "", "The person's domain, with --human")
 
 	parent.AddCommand(request, importCmd)
 	return parent

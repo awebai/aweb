@@ -27,6 +27,7 @@ from awid.ratelimit import MemoryFixedWindowRateLimiter
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
 from redis.asyncio import Redis
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from starlette.applications import Starlette
 from starlette.routing import Mount
 import uvicorn
@@ -91,6 +92,28 @@ def lose_first_grant_revoke_response(app: FastAPI) -> None:
                 "fixture dropped committed grant revoke response",
             )
         return response
+
+
+def refuse_first_id_certificate_registration(app: FastAPI) -> None:
+    """The first ID certificate registration is refused before the registry
+    sees it: a subject's import stops after its did:aw is registered and
+    before its certificate is."""
+    armed = True
+
+    @app.middleware("http")
+    async def refuse_first_registration(request, call_next):
+        nonlocal armed
+        if (
+            armed
+            and request.method == "POST"
+            and request.url.path == "/v1/id-certificates/register"
+        ):
+            armed = False
+            return JSONResponse(
+                {"detail": "fixture refused the first ID certificate registration"},
+                status_code=503,
+            )
+        return await call_next(request)
 
 
 def bind_loopback_listener() -> tuple[socket.socket, str]:
@@ -208,6 +231,8 @@ async def main() -> None:
                 lose_response=os.environ.get("AW_COMMAND_CERTIFICATE_RESPONSE_LOSS")
                 == "true",
             )
+        if os.environ.get("AW_COMMAND_ID_CERTIFICATE_REFUSAL") == "true":
+            refuse_first_id_certificate_registration(registry.app)
         await serve_fixture_app(registry.app, sock=registry_sock, resources=resources)
         server = await resources.enter_async_context(
             running_server(
