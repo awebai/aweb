@@ -24,9 +24,9 @@ compatibility. Composing this capability selects no knowledge provider.
 `oats.knowledge-theory` ships in the `oats.framework` package, read from Git
 (npm omits the package's `CLAUDE.md -> AGENTS.md` symlink, so an npm copy is
 not a supported distribution). Pin the framework at the release the official
-catalog names (the `oats.framework` entry of `package-catalog.json` in the
-OATS repository; its `ref` is `oats-framework/v<version>`), and give the
-capability to an author soul:
+catalog names (the `oats.framework` entry of `package-catalog.json`, which
+ships with the OATS CLI; its `ref` is `framework/v<version>` in the aweb
+repository), and give the capability to an author soul:
 
 ```yaml
 # oats-workspace.yaml
