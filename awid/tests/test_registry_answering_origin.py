@@ -359,3 +359,59 @@ async def test_a_key_read_at_a_selected_origin_answers_from_there_without_the_ho
     ]
     assert "authorization" not in selected.request_headers[0]
     assert not any(":did_key:" in key for key in redis.values)
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_address_read_keeps_the_origin_that_answered_it(peer_factory):
+    """An address is read at the registry its domain selects, independently of
+    the key's. The fresh read and the binding observation keep that answering
+    origin; a cached copy names none, and the cache entry is unchanged."""
+    from awid.identity_observation import observe_identity_binding
+    from awid.log import canonical_server_origin
+
+    home, selected = peer_factory(), peer_factory()
+    stable = "did:aw:2CpQ8mJ9hK1eLvYz8Q4mJ9hK1eLvYz8"
+    current = did_from_public_key(generate_keypair()[1])
+    domain = "addresses.example"
+    home.replies[("GET", f"/v1/did/{stable}/key")] = (
+        200,
+        json.dumps({"did_aw": stable, "current_did_key": current}).encode(),
+    )
+    selected.replies[("GET", f"/v1/namespaces/{domain}/addresses/member")] = (
+        200,
+        json.dumps(
+            {
+                "address_id": "address",
+                "domain": domain,
+                "name": "member",
+                "did_aw": stable,
+                "current_did_key": current,
+                "created_at": "2026-01-01T00:00:00Z",
+            }
+        ).encode(),
+    )
+
+    async def route(requested):
+        assert requested == domain
+        return selected.origin
+
+    redis = FakeRedis()
+    client = CachedRegistryClient(
+        home.origin,
+        redis,
+        transport=httpx.AsyncHTTPTransport(trust_env=False),
+        domain_registry_resolver=route,
+    )
+    try:
+        fresh = await client.resolve_address_fresh(domain, "member")
+        cached = await client.resolve_address(domain, "member")
+        binding = await observe_identity_binding(
+            client, did_key=current, did_aw=stable, address=f"{domain}/member"
+        )
+    finally:
+        await client.aclose()
+    assert fresh.registry_origin == canonical_server_origin(selected.origin)
+    assert cached == fresh and cached.registry_origin is None
+    assert not any("registry_origin" in str(value) for value in redis.values.values())
+    assert binding.registry_origin == canonical_server_origin(home.origin)
+    assert binding.address_registry_origin == canonical_server_origin(selected.origin)

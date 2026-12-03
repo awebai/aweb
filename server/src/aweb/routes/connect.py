@@ -968,12 +968,12 @@ async def _verified_standing_identity(
 
     Each fact has its own source: the key from the registry it was read at
     (the identity registry a verified chain selects, else the configured
-    one), the address from its domain's registry, and a carried chain from
-    the registry that answered the status this connect verified (enrolled
-    without a chain: its domain's registry). ``issuer`` is set only
-    when one registry covers every fact present (docs/awid-sot.md, the commit
-    rule); otherwise the row keeps no reusable identity evidence and ordinary
-    admission keeps its live identity checks.
+    one), the address from the registry that answered its fresh read, and a
+    carried chain from the registry that answered the status this connect
+    verified (enrolled without a chain: its domain's registry). ``issuer`` is
+    set only when one registry covers every fact present (docs/awid-sot.md,
+    the commit rule); otherwise the row keeps no reusable identity evidence
+    and ordinary admission keeps its live identity checks.
     """
     binding = cert_info.get("identity_binding")
     result = getattr(request.state, "id_chain_result", None)
@@ -983,8 +983,6 @@ async def _verified_standing_identity(
     enrollment = getattr(binding, "id_tree", None)
     client = application_registry_client(request.app.state)
     domains: list[str] = []
-    if address:
-        domains.append(address.split("/", 1)[0])
     if isinstance(chain, dict):
         try:
             domains.append(chain["certificates"][0]["certificate"]["domain"])
@@ -995,6 +993,10 @@ async def _verified_standing_identity(
     elif did_aw and enrollment is not None and getattr(enrollment, "enrolled", False):
         domains.append(enrollment.domain)
     fact_issuers: list[str | None] = []
+    if address:
+        # The origin that answered the binding's fresh address read; a later
+        # route for the address's domain cannot relabel it.
+        fact_issuers.append(getattr(binding, "address_registry_origin", None))
     if did_aw:
         # The origin the key and enrollment were read at
         # (verify_identity_binding).
@@ -1011,8 +1013,8 @@ async def _verified_standing_identity(
         else None
     )
     try:
-        for index, domain in enumerate(domains):
-            if chain_origin is not None and index == len(domains) - 1:
+        for domain in domains:
+            if chain_origin is not None:
                 fact_issuers.append(chain_origin)
                 continue
             fact_issuers.append(

@@ -10,7 +10,7 @@ import json
 import logging
 import time
 from collections.abc import Mapping
-from dataclasses import InitVar, asdict, dataclass, field
+from dataclasses import InitVar, asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from enum import StrEnum
@@ -415,6 +415,10 @@ class Address:
     delivery: AddressDelivery = field(
         default_factory=lambda: AddressDelivery(origin=None),
     )
+    # The registry origin that answered this read, or None when unknown (a
+    # cached copy). Provenance only: it changes no comparison and is not
+    # cached.
+    registry_origin: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -1873,7 +1877,10 @@ class RegistryClient:
             if is_address_not_found(exc.status_code, exc.body):
                 return None
             raise
-        return _address_from_json(data)
+        return replace(
+            _address_from_json(data),
+            registry_origin=canonical_server_origin(registry_url),
+        )
 
     async def resolve_address_fresh(
         self,
@@ -5106,7 +5113,9 @@ def _namespace_to_json(value: Namespace) -> dict[str, Any]:
 
 
 def _address_to_json(value: Address) -> dict[str, Any]:
-    return asdict(value)
+    encoded = asdict(value)
+    encoded.pop("registry_origin")
+    return encoded
 
 
 def _team_to_json(value: Team) -> dict[str, Any]:

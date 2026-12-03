@@ -64,6 +64,9 @@ class IdentityBinding:
     # The registry origin the key and enrollment were read at, or None when
     # the reader names none. Provenance only: it changes no comparison.
     registry_origin: str | None = field(default=None, compare=False)
+    # The registry origin that answered the address read, which a domain's
+    # route selects independently of the key's, or None when unknown.
+    address_registry_origin: str | None = field(default=None, compare=False)
 
 
 async def observe_identity_binding(
@@ -81,6 +84,7 @@ async def observe_identity_binding(
         raise IdentityObservationRefused("identity_binding_mismatch")
     self_derived = False
     enrollment = None
+    address_origin = None
     try:
         try:
             # The SDK's ordinary key/address caches have a longer lifetime
@@ -110,6 +114,7 @@ async def observe_identity_binding(
                 or f"{resolved_address.domain}/{resolved_address.name}" != address
             ):
                 raise IdentityObservationRefused("identity_binding_mismatch")
+            address_origin = getattr(resolved_address, "registry_origin", None)
     except IdentityObservationRefused:
         raise
     except RegistryError as exc:
@@ -136,6 +141,7 @@ async def observe_identity_binding(
         registry_origin=canonical_server_origin(origin)
         if isinstance(origin, str) and origin.strip()
         else None,
+        address_registry_origin=address_origin,
     )
 
 
