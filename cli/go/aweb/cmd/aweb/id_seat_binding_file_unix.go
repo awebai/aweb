@@ -10,8 +10,10 @@ import (
 )
 
 // readSeatBindingFileBytes reads a seat-binding public file under its policy
-// (seat-binding r4 §3): opened without following a link, the opened file the
-// same regular file as the checked entry, owned by the invoking operator and
+// (seat-binding r4 §3): a special file is never opened, so a FIFO cannot
+// block the read, and the open itself is non-blocking should one replace the
+// checked entry; opened without following a link, the opened file the same
+// regular file as the checked entry, owned by the invoking operator and
 // writable by no one else, and at most limit bytes, read as limit+1 so a
 // longer file is refused rather than cut.
 func readSeatBindingFileBytes(path string, limit int) ([]byte, error) {
@@ -19,7 +21,10 @@ func readSeatBindingFileBytes(path string, limit int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if !entry.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}

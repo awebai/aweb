@@ -9,8 +9,11 @@ import (
 )
 
 // The read-only seat-binding preflight of r4 §3: one expected-binding file
-// in, the native facts this read verified out, or one refusal. It loads no
-// key, takes no lock and writes nothing. This client answers a resolve and a
+// in, the native facts this read verified out, or one refusal. It takes no
+// lock and writes nothing. Keys are read only by the existing owners: the
+// machine's signing key, to check it is the key its record names, and a
+// private team's reader home key, to sign the read of the team's server
+// record. This client answers a resolve and a
 // before_create check; the input reader refuses every other stage before
 // any read.
 
@@ -56,7 +59,9 @@ func newIDSeatBindingPreflightCmd() *cobra.Command {
 			"as JSON the facts this read verified: for a resolve, the machine directly\n" +
 			"under the bound person and the bound team's signed server record; for a\n" +
 			"before_create check, those, a fresh seat home and the person's current\n" +
-			"membership of the team (G5). Nothing is loaded, locked or written.",
+			"membership of the team (G5). Nothing is locked or written. The machine's\n" +
+			"signing key is read to check it is the key its record names, and a private\n" +
+			"team's server record is read signed by the reader home's own key.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
@@ -115,6 +120,12 @@ func executeSeatBindingPreflight(ctx context.Context, input seatBindingInput, re
 		issuer["did_key"] = machine.DIDKey
 		binding["issuer"] = issuer
 		return seatBindingResolveOK{Surface: surface, Mode: "resolve", Binding: binding, Machine: machine, Team: team}, nil
+	}
+	// A fresh seat is first admitted at its issuer's registry (seat-binding
+	// r4 §2.1): a team at another registry is a known split, refused before
+	// the membership is read, though resolve reports both facts.
+	if !awid.SameRegistryOrigin(machine.RegistryURL, team.RegistryURL) {
+		return nil, seatBindingMismatch("a fresh seat is admitted at its issuer's registry %s, not at team %s's registry %s", machine.RegistryURL, team.ID, team.RegistryURL)
 	}
 	membership, _, err := checkSeatBindingMembership(ctx, *input.membership, b, resolver)
 	if err != nil {

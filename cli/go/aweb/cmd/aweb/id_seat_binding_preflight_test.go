@@ -11,6 +11,10 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // bindingJSON is the world's binding as the operator's expected-binding file
@@ -153,4 +157,92 @@ func TestSeatBindingRefusalTextIsBounded(t *testing.T) {
 			t.Fatalf("%s message of %d bytes", r.code, len(r.message))
 		}
 	}
+}
+
+// A fresh seat's first admission must be at its issuer's registry (r4 §2.1):
+// the known split, with the person and machine at R and the team at TR, is
+// refused at before_create though each fact verifies on its own, and resolve
+// still reports those facts (Protocol's G5 e59dc2d5 review detector, kept as
+// a control). The same-registry answer is TestSeatBindingPreflight's.
+func TestSeatBindingPreflightRefusesTheKnownRegistrySplit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	cross := newCrossIssuerWorld(t, ctx, "AW_COMMAND_SERVER_HOST=localhost", "AW_COMMAND_SERVER_MOUNT=/api")
+	personStack := cross.stack
+	personStack.RegistryURL = cross.idRegistry
+	person := registeredPerson(t, ctx, personStack, cross.idRegistry, cross.idDomain, cross.idNamespaceKey)
+	machine, machineID, _ := person.machineUnderPerson(t, ctx)
+
+	home := filepath.Join(canonicalDir(t), "operator")
+	if err := standinghome.WriteMarker(home); err != nil {
+		t.Fatal(err)
+	}
+	if err := standinghome.SaveControllerKey(home, cross.teamDomain, cross.teamNamespaceKey); err != nil {
+		t.Fatal(err)
+	}
+	pin, err := awid.CanonicalRegistryServerOrigin(cross.teamRegistry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := standinghome.SaveControllerMeta(home, cross.teamDomain, &awconfig.ControllerMeta{
+		Domain: cross.teamDomain, ControllerDID: didOf(cross.teamNamespaceKey), RegistryURL: pin, CreatedAt: "2026-11-30T00:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	operator := createWorld{stack: cross.stack, domain: cross.teamDomain, controller: cross.teamNamespaceKey, home: home}
+	if _, err := operator.teamCreate(t, ctx, "crew", cross.stack.TXTResolver()); err != nil {
+		t.Fatal(err)
+	}
+	op := serviceOperator{createWorld: operator, teamID: awid.BuildTeamID(cross.teamDomain, "crew"), origin: strings.TrimSuffix(cross.stack.ServerURL, "/api"), base: cross.stack.ServerURL}
+	op.setServer(t, op.base).answer(t, serverKeys...)
+	added, err := executeTeamAddMember(ctx, resolvedHome(t, home), teamAddMemberRequest{
+		Team: "crew", Namespace: cross.teamDomain, DID: person.Person.DIDKey, DIDAW: person.Person.StableID, Name: "person", Global: true, Registry: pin,
+	}, cross.stack.TXTResolver())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := seatBindingMembershipWorld{
+		op: op, person: person, machine: machine,
+		binding: seatBinding{
+			SeatHome: filepath.Join(canonicalDir(t), "seat"),
+			Issuer:   machineIssuer(t, machine, machineID, person),
+			Person:   person.Person.StableID,
+			Team:     seatBindingTeam{ID: op.teamID, Namespace: op.domain, Name: "crew", RegistryURL: pin, ReaderHome: op.member(t, ctx), ServiceOrigin: op.origin, APIBase: op.base},
+		},
+		handback: person.memberHandback(t, ctx, pin, op.domain, added.CertificateID),
+	}
+	if awid.SameRegistryOrigin(w.binding.Issuer.RegistryURL, w.binding.Team.RegistryURL) {
+		t.Fatalf("the issuer's registry %s is the team's", w.binding.Issuer.RegistryURL)
+	}
+	bound := w.bindingJSON(t)
+	machineBefore := treeOf(t, machine.Root)
+	resolver := cross.stack.TXTResolver()
+
+	t.Run("each fact verifies on its own, and resolve reports them", func(t *testing.T) {
+		if _, _, err := checkSeatBindingMembership(ctx, handbackRef(t, encodeMembershipHandback(w.handback)), w.binding, resolver); err != nil {
+			t.Fatalf("the split membership: %v", err)
+		}
+		expected := asJSONObject(t, bound)
+		expected["issuer"].(map[string]any)["did_key"] = nil
+		file := writeSeatBindingJSON(t, map[string]any{"surface": seatBindingTestSurface(), "mode": "resolve", "expected": expected})
+		w.preflight(t, file).answer(t, "surface", "mode", "binding", "machine", "team")
+	})
+
+	t.Run("before_create refuses the split", func(t *testing.T) {
+		membership := handbackRef(t, encodeMembershipHandback(w.handback))
+		file := writeSeatBindingJSON(t, map[string]any{
+			"surface": seatBindingTestSurface(), "mode": "check", "stage": "before_create", "binding": bound,
+			"membership": map[string]any{"path": membership.Path, "sha256": membership.SHA256},
+		})
+		run := w.preflight(t, file)
+		if run.exit != 2 || run.refusal(t)["code"] != codeSeatBindingMismatch {
+			t.Fatalf("exit %d, %s; want %s with exit 2", run.exit, run.stdout, codeSeatBindingMismatch)
+		}
+	})
+
+	if !reflect.DeepEqual(treeOf(t, machine.Root), machineBefore) {
+		t.Fatal("the preflight changed the machine's home")
+	}
+	requireNoFile(t, w.binding.SeatHome)
 }
