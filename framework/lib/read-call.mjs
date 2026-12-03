@@ -48,6 +48,7 @@ export const READ_STATE = [
   { module: "lib/dir-lock.mjs", binding: "listening", how: "safe", why: "whether the lock's signal listeners are on: they hold a signal back around a section and decide no answer" },
   { module: "lib/dir-lock.mjs", binding: "idle", how: "safe", why: "the pending removal of those listeners, run once the event loop turns" },
   { module: "packages/record/lib/process-identity.mjs", binding: "processBoot", how: "safe", why: "the boot id: a process never outlives its boot" },
+  { module: "packages/record/lib/process-identity.mjs", binding: "ownScope", how: "safe", why: "this process's boot and PID namespace: a process never outlives its boot, nor leaves its PID namespace" },
   { module: "lib/session-viewer.mjs", binding: "probed", how: "safe", why: "only an attach's preparation reads it; readSessionViewer asks tmux -V at every call" },
   { module: "lib/session-viewer.mjs", binding: "onQuit", how: "safe", why: "only an attach (attachSessionTarget) sets it" },
   { module: "lib/session-viewer.mjs", binding: "quitHeld", how: "safe", why: "only an attach (attachSessionTarget) sets it" },
