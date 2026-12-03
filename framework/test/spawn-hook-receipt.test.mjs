@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
 import { runFaulted } from "./helpers/fs-gate-preload.mjs";
+import { FAKE_CAPABILITY, providerDeployment } from "./helpers/session-provider-fixture.mjs";
 import { thisScope } from "../lib/worktree-hooks.mjs";
 
 /** The fixture's publisher: one frame per step, each sent only after the previous ack was read, and
@@ -264,3 +265,18 @@ for (const [lost, meta] of [[false, { step: "done", at: 1 }], [true, { step: "in
     assert.deepEqual(lines(fx, "ledger"), [name], "effect 1 only");
   });
 }
+
+test("a home on a session provider refuses a capability that publishes its spawn receipt, by name, before any hook (T23)", async (t) => {
+  const fx = providerDeployment(t, {
+    souls: { dev: { soul: { capabilities: { [FAKE_CAPABILITY]: { from: "here" }, "test.rcpt": { from: "here" } } } } },
+    capabilities: { "test.rcpt": { manifest: { hooks: { spawn: { command: "publish.mjs", required: true }, retire: "retire.mjs" }, spawnReceipt: true }, files: { "publish.mjs": PUBLISHER, "retire.mjs": RETIRE } } },
+  });
+  const r = fx.cli(["spawn", "dev", "--name", "dev-t23", "--backend", "fake", "--launch-config", "claude", "--no-launch", "--json"]);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const { error } = r.json();
+  assert.equal(error.code, "E_CAPABILITY_INCOMPATIBLE", error.message);
+  assert.match(error.message, /test\.rcpt publishes its spawn receipt to the kernel that runs its spawn hook in its own process tree; a home on session provider \S+ is not run so/);
+  assert.deepEqual(lines(fx, "fds.jsonl"), [], "the receipt hook never ran");
+  assert.deepEqual(fx.hooks("spawn"), [], "no spawn hook ran");
+  assert.equal(existsSync(homeOf(fx, "dev-t23")), false);
+});
