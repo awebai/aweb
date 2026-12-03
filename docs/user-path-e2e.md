@@ -47,6 +47,22 @@ It returns its evidence, or raises.
 - `aweb/workspace/connect-and-status` prepares a member, connects its standing
   home with `aweb workspace connect`, checks `aweb workspace status`, and reads
   the workspace back from the server's database.
+- `aweb/id-create/in-a-prepared-namespace` prepares a namespace controller in a
+  fresh home with `aweb id namespace prepare-controller --registry`, publishes
+  the `_awid` record it prints, creates `<domain>/alice` with `aweb id create`,
+  and reads the namespace and address back from the registry. Until CoreDNS
+  serves the record, each attempt must be the documented refusal naming it,
+  with the home and the registry unchanged; any other failure fails the case.
+- `aweb/id-create/refused-before-the-record` runs `aweb id create` before the
+  record is published: the refusal gives the record to publish, the home's
+  files are unchanged and the registry has no namespace.
+- `aweb/id-create/local` creates a seat's key-only identity with
+  `aweb id create --local`, checks aw's `identity.yaml` and `signing.key` under
+  the standing marker, and checks that a rerun returns the same identity.
+- `aweb/id-create/no-address` creates a machine's registered identity with
+  `aweb id create --no-address --registry`, reads its key back from the
+  registry, and checks that a second create in the same home refuses with
+  `identity_exists`, exit 1, and changes nothing.
 
 A member's standing home comes from `user-paths-seat` (`cli/go/aweb/cmd/user-paths-seat`),
 until aweb can make it itself. The tool registers a namespace, publishing its

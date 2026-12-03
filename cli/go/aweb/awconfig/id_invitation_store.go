@@ -43,6 +43,9 @@ type IDInvitationFileStore struct {
 	Dir string
 }
 
+// files is the store's directory, read as the home's records are read.
+func (s IDInvitationFileStore) files() fs.FS { return recordDir(s.Dir) }
+
 func (s IDInvitationFileStore) path(invitationID string) (string, error) {
 	if !idInvitationFileName.MatchString(invitationID) {
 		return "", fmt.Errorf("invalid invitation ID %q", invitationID)
@@ -51,7 +54,7 @@ func (s IDInvitationFileStore) path(invitationID string) (string, error) {
 }
 
 func (s IDInvitationFileStore) Invitation(invitationID string) (*awid.IDInvitation, error) {
-	return s.readInvitation(os.DirFS(s.Dir), invitationID)
+	return s.readInvitation(s.files(), invitationID)
 }
 
 func (s IDInvitationFileStore) readInvitation(files fs.FS, invitationID string) (*awid.IDInvitation, error) {
@@ -81,12 +84,15 @@ func (s IDInvitationFileStore) readInvitation(files fs.FS, invitationID string) 
 // PutInvitation durably replaces the invitation: the file and the directory
 // that names it are both synced before it returns.
 func (s IDInvitationFileStore) PutInvitation(inv *awid.IDInvitation) error {
-	return (invitationRequestIndex{store: s, files: os.DirFS(s.Dir)}).put(inv)
+	return (invitationRequestIndex{store: s, files: s.files()}).put(inv)
 }
 
 func (s IDInvitationFileStore) writeInvitation(inv *awid.IDInvitation) error {
 	path, err := s.path(inv.InvitationID)
 	if err != nil {
+		return err
+	}
+	if err := preflightIdentityDir(s.Dir, "invitation directory"); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
@@ -104,7 +110,7 @@ func (s IDInvitationFileStore) writeInvitation(inv *awid.IDInvitation) error {
 
 // Invitations lists every invitation, ordered by invitation ID.
 func (s IDInvitationFileStore) Invitations() ([]*awid.IDInvitation, error) {
-	entries, err := os.ReadDir(s.Dir)
+	entries, err := fs.ReadDir(s.files(), ".")
 	if errors.Is(err, os.ErrNotExist) {
 		return []*awid.IDInvitation{}, nil
 	}

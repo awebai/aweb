@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -22,16 +23,37 @@ type cliErrorEnvelope struct {
 }
 
 type cliErrorBody struct {
-	Code       string `json:"code"`
-	Message    string `json:"message"`
-	HTTPStatus int    `json:"http_status,omitempty"`
-	Detail     string `json:"detail,omitempty"`
-	Reason     string `json:"reason,omitempty"`
+	Code           string `json:"code"`
+	Message        string `json:"message"`
+	HTTPStatus     int    `json:"http_status,omitempty"`
+	Detail         string `json:"detail,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+	Classification string `json:"classification,omitempty"`
 }
 
 func errorEnvelope(err error, message string) cliErrorEnvelope {
 	detail := awid.DescribeError(err)
-	return cliErrorEnvelope{Error: cliErrorBody{Code: detail.Code, Message: message, HTTPStatus: detail.HTTPStatus, Detail: detail.Detail, Reason: detail.Reason}}
+	body := cliErrorBody{Code: detail.Code, Message: message, HTTPStatus: detail.HTTPStatus, Detail: detail.Detail, Reason: detail.Reason}
+	var classified *classifiedError
+	if errors.As(err, &classified) {
+		body.Classification = classified.classification
+	}
+	return cliErrorEnvelope{Error: body}
+}
+
+// classifiedError gives an existing refusal an additive classification, as
+// aw's does (cmd/aw/errors.go classifiedError).
+type classifiedError struct {
+	classification string
+	err            error
+}
+
+func (e *classifiedError) Error() string { return e.err.Error() }
+
+func (e *classifiedError) Unwrap() error { return e.err }
+
+func withErrorClassification(classification string, err error) error {
+	return &classifiedError{classification: classification, err: err}
 }
 
 // codedRefusalText says a coded server refusal in the server's own words: the

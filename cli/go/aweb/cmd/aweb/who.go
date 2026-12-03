@@ -90,11 +90,8 @@ func executeWho(ctx context.Context, home standinghome.Home, registry string, re
 		opts.Status = noStatus{}
 	} else {
 		pin := identity.RegistryURL
-		if registrysel.Frozen(pin) {
-			return whoAnswer{}, fmt.Errorf("the pinned registry %s is the frozen registry", pin)
-		}
-		client := awid.NewAWIDRegistryClient(nil, resolver)
-		if err := client.Resolver.TrustRegistryOrigin(pin); err != nil {
+		client, err := registrysel.Client(resolver, pin)
+		if err != nil {
 			return whoAnswer{}, err
 		}
 		enroll := func(ctx context.Context, id, key string) awid.IDTreeEnrollmentResult {

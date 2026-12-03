@@ -112,9 +112,20 @@ func TestWhoRefusesARegistryOtherThanThePin(t *testing.T) {
 // A registered machine: its did:aw genesis, the root's certificate and the
 // registration of that exact leaf, all on the real registry. who checks its
 // enrollment there and verifies the chain.
-func TestWhoVerifiesARegisteredMachineOnTheRealRegistry(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
+// registeredMachine is a machine identity registered on the real stack: its
+// own did:aw genesis, the namespace root's certificate for it, and the
+// registration of that exact leaf, in a standing home that holds its key.
+type registeredMachine struct {
+	Stack  realStack
+	Domain string
+	Home   string
+	DIDKey string
+	DIDAW  string
+	Key    ed25519.PrivateKey
+}
+
+func newRegisteredMachine(t *testing.T, ctx context.Context) registeredMachine {
+	t.Helper()
 	domain := freshDomain(t)
 	namespaceKey := newKey(t)
 	stack := startRealStack(t, ctx, domain, didOf(namespaceKey), "")
@@ -146,10 +157,21 @@ func TestWhoVerifiesARegisteredMachineOnTheRealRegistry(t *testing.T) {
 	if err := standinghome.WriteMarker(home); err != nil {
 		t.Fatal(err)
 	}
+	if err := awid.SaveSigningKeyExclusive(filepath.Join(home, "signing.key"), machineKey); err != nil {
+		t.Fatal(err)
+	}
 	writeIdentity(t, home, awconfig.WorktreeIdentity{DID: didKey, StableID: didAW, RegistryURL: stack.RegistryURL})
 	if err := awconfig.SaveInstalledIDChain(home, bundle); err != nil {
 		t.Fatal(err)
 	}
+	return registeredMachine{Stack: stack, Domain: domain, Home: home, DIDKey: didKey, DIDAW: didAW, Key: machineKey}
+}
+
+func TestWhoVerifiesARegisteredMachineOnTheRealRegistry(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	machine := newRegisteredMachine(t, ctx)
+	domain, home, didAW, resolver := machine.Domain, machine.Home, machine.DIDAW, machine.Stack.TXTResolver()
 
 	answer, err := executeWho(ctx, resolvedHome(t, home), "", resolver)
 	if err != nil {

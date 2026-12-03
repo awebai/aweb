@@ -1,10 +1,12 @@
 """The user-path stage states its coverage on the new track and owns its stack."""
 
+import builtins
 import json
 import os
 import time
 import shlex
 import signal
+import symtable
 import subprocess
 from pathlib import Path
 import sys
@@ -91,7 +93,15 @@ class UserPathsAdmission(unittest.TestCase):
             [
                 *model.HARNESS_CASES,
                 "aweb/workspace/connect-and-status",
+                "aweb/id-create/in-a-prepared-namespace",
+                "aweb/id-create/refused-before-the-record",
+                "aweb/id-team-create/in-a-prepared-namespace",
+                "aweb/id-team-create/refused-without-the-controller",
+                "aweb/id-create/local",
+                "aweb/id-create/no-address",
                 "aweb/init/unsupported-zero-effects",
+                "aweb/id-human/init-without-a-terminal",
+                "aweb/id-parent/request-as-a-person-without-a-terminal",
                 "aweb/encryption-key/setup",
                 "aweb/encryption-key/rotate",
                 "aweb/encryption-key/show",
@@ -156,11 +166,15 @@ class UserPathsAdmission(unittest.TestCase):
             "PASSED",
         )
         stray = dict(case="aweb/undeclared/case", status="PASSED")
+        # The complete required set passes, so each failure below is its own.
+        baseline = model.qualification(complete, 100, [], stack_started=True)
+        self.assertEqual(baseline["status"], "PASSED")
         # A case nobody declared is never coverage, and it fails the lane.
         undeclared = model.qualification(
             [*complete, stray], 100, [], stack_started=True
         )
         self.assertEqual(undeclared["status"], "FAILED")
+        self.assertEqual(undeclared["missing_cases"], [])
         self.assertEqual(undeclared["undeclared_cases"], ["aweb/undeclared/case"])
         self.assertNotIn("aweb/undeclared/case", undeclared["covered_user_paths"])
         # Passing results from an invocation that failed credit nothing.
@@ -168,6 +182,7 @@ class UserPathsAdmission(unittest.TestCase):
             complete, 100, [], stack_started=True, invocation_failed=True
         )
         self.assertEqual(crashed["status"], "FAILED")
+        self.assertEqual(crashed["missing_cases"], [])
         self.assertEqual(crashed["covered_user_paths"], [])
         self.assertEqual(crashed["coverage_summary"], model.COVERAGE_SUMMARY)
 
@@ -894,6 +909,75 @@ class UserPathsAdmission(unittest.TestCase):
             else:
                 os.environ["AWEB_BIN"] = saved
         self.assertEqual(list(runner.CASES), result_model.REQUIRED_CASES)
+
+    def test_the_case_runner_defines_each_helper_once(self):
+        # Cases from different heads share one module: a second definition of a
+        # name silently replaces the first for every caller.
+        import ast
+
+        tree = ast.parse((ROOT / "scripts/e2e/user_paths_aweb.py").read_text())
+        names = [
+            node.name
+            for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ]
+        self.assertEqual(sorted({name for name in names if names.count(name) > 1}), [])
+
+    def test_the_home_snapshots_read_a_real_home(self):
+        saved = os.environ.get("AWEB_BIN")
+        os.environ["AWEB_BIN"] = "/unused"
+        try:
+            runner = load("user_paths_aweb")
+        finally:
+            if saved is None:
+                os.environ.pop("AWEB_BIN")
+            else:
+                os.environ["AWEB_BIN"] = saved
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            (home / "controllers").mkdir()
+            (home / "controllers/example.test.key").write_bytes(b"key")
+            (home / "identity.yaml").write_text("did: x\n")
+            # The identity-create cases compare a home's exact bytes by path.
+            self.assertEqual(
+                runner.home_bytes(str(home)),
+                {"controllers/example.test.key": b"key", "identity.yaml": b"did: x\n"},
+            )
+            # The encryption-key cases compare a member's files by size and time.
+            files = runner.member_file_stats({"home": str(home)})
+            self.assertEqual(
+                sorted(files), ["controllers/example.test.key", "identity.yaml"]
+            )
+            self.assertEqual(files["controllers/example.test.key"][0], 3)
+
+    def test_the_aweb_cases_name_only_what_their_module_defines(self):
+        # A case that calls a name its module does not define (a missing
+        # import, or a helper renamed away) fails only on the lane, and only
+        # on the path that reaches it.
+        saved = os.environ.get("AWEB_BIN")
+        os.environ["AWEB_BIN"] = "/unused"
+        try:
+            runner = load("user_paths_aweb")
+        finally:
+            if saved is None:
+                os.environ.pop("AWEB_BIN")
+            else:
+                os.environ["AWEB_BIN"] = saved
+        source = Path(runner.__file__).read_text()
+        missing = set()
+        scopes = [symtable.symtable(source, runner.__file__, "exec")]
+        while scopes:
+            scope = scopes.pop()
+            scopes.extend(scope.get_children())
+            for symbol in scope.get_symbols():
+                if (
+                    symbol.is_referenced()
+                    and (symbol.is_global() or scope.get_type() == "module")
+                    and not hasattr(runner, symbol.get_name())
+                    and not hasattr(builtins, symbol.get_name())
+                ):
+                    missing.add(symbol.get_name())
+        self.assertEqual(missing, set())
 
 
 if __name__ == "__main__":

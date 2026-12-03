@@ -27,6 +27,7 @@ from awid.ratelimit import MemoryFixedWindowRateLimiter
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
 from redis.asyncio import Redis
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from starlette.applications import Starlette
 from starlette.routing import Mount
 import uvicorn
@@ -93,6 +94,28 @@ def lose_first_grant_revoke_response(app: FastAPI) -> None:
         return response
 
 
+def refuse_first_id_certificate_registration(app: FastAPI) -> None:
+    """The first ID certificate registration is refused before the registry
+    sees it: a subject's import stops after its did:aw is registered and
+    before its certificate is."""
+    armed = True
+
+    @app.middleware("http")
+    async def refuse_first_registration(request, call_next):
+        nonlocal armed
+        if (
+            armed
+            and request.method == "POST"
+            and request.url.path == "/v1/id-certificates/register"
+        ):
+            armed = False
+            return JSONResponse(
+                {"detail": "fixture refused the first ID certificate registration"},
+                status_code=503,
+            )
+        return await call_next(request)
+
+
 def bind_loopback_listener() -> tuple[socket.socket, str]:
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
@@ -157,17 +180,31 @@ async def main() -> None:
             server_origin = server_url.replace("127.0.0.1", server_host, 1)
         server_mount = os.environ.get("AW_COMMAND_SERVER_MOUNT", "")
         server_url = server_origin + server_mount
-        domain, controller = (
-            os.environ["AW_COMMAND_DOMAIN"],
-            os.environ["AW_COMMAND_CONTROLLER"],
-        )
+        domain = os.environ["AW_COMMAND_DOMAIN"]
         # Real DNS packets pass through the production domain verifier.
-        # AW_COMMAND_DNS_REGISTRY, when set, is published as the record's
-        # explicit registry field; otherwise the record names none.
-        record = f"awid=v1; controller={controller};"
-        if dns_registry := os.environ.get("AW_COMMAND_DNS_REGISTRY"):
-            record += f" registry={dns_registry};"
-        zone = DnsServer({("_awid." + domain, "TXT"): [f'"{record}"']})
+        # AW_COMMAND_DNS_RECORD_FILE, when set, is a test's file holding the
+        # _awid value it published, as an operator publishes DNS once the
+        # controller is prepared: each query is answered with the file's
+        # current value, and with no record while the file is absent or
+        # empty. Otherwise the record is fixed at start: AW_COMMAND_CONTROLLER,
+        # and AW_COMMAND_DNS_REGISTRY, when set, as its explicit registry
+        # field; unset, the record names none.
+        if record_file := os.environ.get("AW_COMMAND_DNS_RECORD_FILE"):
+
+            def published(_queries: int) -> list[str]:
+                try:
+                    value = Path(record_file).read_text().strip()
+                except FileNotFoundError:
+                    return []
+                return [f'"{value}"'] if value else []
+
+            answer = published
+        else:
+            record = f"awid=v1; controller={os.environ['AW_COMMAND_CONTROLLER']};"
+            if dns_registry := os.environ.get("AW_COMMAND_DNS_REGISTRY"):
+                record += f" registry={dns_registry};"
+            answer = [f'"{record}"']
+        zone = DnsServer({("_awid." + domain, "TXT"): answer})
         await zone.start()
         resources.callback(zone.close)
         resolver = dns.asyncresolver.Resolver(configure=False)
@@ -208,6 +245,8 @@ async def main() -> None:
                 lose_response=os.environ.get("AW_COMMAND_CERTIFICATE_RESPONSE_LOSS")
                 == "true",
             )
+        if os.environ.get("AW_COMMAND_ID_CERTIFICATE_REFUSAL") == "true":
+            refuse_first_id_certificate_registration(registry.app)
         await serve_fixture_app(registry.app, sock=registry_sock, resources=resources)
         server = await resources.enter_async_context(
             running_server(
