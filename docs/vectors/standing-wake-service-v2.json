@@ -813,7 +813,7 @@
     },
     "wake_service_path": {
       "exit": 2,
-      "meaning": "the framework launcher or its interpreter fails its proof (no release binding, missing layout, not a regular executable, a link leaving the tree, unsafe ownership or permissions, digest mismatch, a mixed pair, or an interpreter missing, unusable or outside ^22.13.0 || >=23.4.0 with the E_NODE_UNSUPPORTED reason); names each failed step; also the phase of daemon.launch_failure"
+      "meaning": "the framework launcher or its interpreter fails its proof (no release binding, missing layout, not a regular executable, a link leaving the tree, unsafe ownership or permissions, digest mismatch, a mixed pair, or an interpreter missing, unusable or outside ^22.13.0 || >=23.4.0 with the E_NODE_UNSUPPORTED reason); names each failed step; also the code of daemon.launch_failure"
     },
     "wake_service_conflict": {
       "exit": 2,
