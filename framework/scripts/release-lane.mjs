@@ -143,12 +143,15 @@ function parseArgs(argv) {
 // This lane's own project is the directory above scripts/. When that is not the root of its git
 // repository, the lane was imported into a larger repository whose tags, releases and packages
 // are that repository's: until its release namespace is agreed, this copy tags, releases and
-// publishes nothing. It is decided by where the script lives, never by where it is run from or
-// by the stage directory it is given.
+// publishes nothing. It is decided by where the script lives, never by where it is run from, by
+// the stage directory it is given or by GIT_* variables that point Git elsewhere; a lane whose
+// repository cannot be identified is refused the same way.
 const LANE_PROJECT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 function refuseWhenImported(action) {
-  const r = spawnSync("git", ["-C", LANE_PROJECT, "rev-parse", "--show-prefix"], { encoding: "utf8" });
-  const prefix = r.status === 0 ? r.stdout.trim() : "";
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  const r = spawnSync("git", ["-C", LANE_PROJECT, "rev-parse", "--show-prefix"], { encoding: "utf8", env });
+  if (r.status !== 0) throw refuse(`refusing ${action}: cannot tell which repository this lane belongs to (git rev-parse in ${LANE_PROJECT}: ${(r.stderr || r.error?.message || "").trim()})`);
+  const prefix = r.stdout.trim();
   if (prefix) throw refuse(`refusing ${action}: this lane is imported into a larger repository at ${prefix}, and that repository's release namespace is not agreed yet`);
 }
 

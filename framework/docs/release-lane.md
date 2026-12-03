@@ -15,7 +15,8 @@ the project in a detached export of the exact SHA. A copy of the lane that
 lives in such a subdirectory, imported into a larger repository, refuses
 `tag`, `release-github` and a live `publish-npm` before it does anything,
 wherever it is run from and whatever `--stage` names, until that repository's
-release namespace is agreed. `build`, `desktop`, `stage`, `status` and
+release namespace is agreed. A copy whose own repository Git cannot identify
+is refused the same way. `build`, `desktop`, `stage`, `status` and
 `publish-npm --dry-run` work as usual.
 
 The sections after the lane's own cover release-notes entries, the

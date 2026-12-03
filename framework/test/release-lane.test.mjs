@@ -46,12 +46,13 @@ function fixtureRepo(t) {
 }
 /** The lane copied into a git repository at `prefix` (no prefix: its root), with the one script it
  *  imports → { repo, script }. At a root it is a plain lane; under a prefix it is a lane imported into
- *  a larger repository. */
-function laneAt(t, prefix) {
+ *  a larger repository. With git: false the copy is in no repository at all. */
+function laneAt(t, prefix, { git = true } = {}) {
   const repo = scratch(t, "lane");
   const scripts = join(repo, prefix, "scripts");
   mkdirSync(scripts, { recursive: true });
   for (const name of ["release-lane.mjs", "assemble-release-notes.mjs"]) copyFileSync(join(LANE, "..", name), join(scripts, name));
+  if (!git) return { repo, script: join(scripts, "release-lane.mjs") };
   const run = (...args) => { const r = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); };
   run("init", "-q"); run("add", "."); run("-c", "user.name=Lane Test", "-c", "user.email=lane@example.invalid", "commit", "-qm", "lane");
   return { repo, script: join(scripts, "release-lane.mjs") };
@@ -400,4 +401,32 @@ test("build from a project inside a larger repository reads the project in an ex
   assert.equal(JSON.parse(readFileSync(join(stage, "MANIFEST.json"), "utf8")).sha, sha);
   assert.equal(spawnSync("git", ["-C", exportDir, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim(), sha, "the export is the exact SHA");
   assert.equal(run("status", "--porcelain"), "", "the checkout is untouched");
+});
+
+test("the live phases refuse when the lane's own repository cannot be identified, whatever Git is pointed at", (t) => {
+  // A lane in no repository, and an imported lane, each run with GIT_DIR naming a plain repository
+  // whose root is the working directory: neither may pass for a plain lane.
+  const unidentified = laneAt(t, "", { git: false });
+  const imported = laneAt(t, "framework/");
+  const { repo, sha } = fixtureRepo(t);
+  const { stage } = stagedBuild(t, { sha });
+  const npm = fakeNpm(t);
+  const ambient = { ...npm.env, GIT_DIR: join(repo, ".git"), GIT_WORK_TREE: repo };
+  for (const [name, lane_, why] of [["unidentified", unidentified, /cannot tell which repository this lane belongs to/], ["imported", imported, /imported into a larger repository at framework\//]]) {
+    for (const args of [["tag", "--push", "--yes"], ["release-github", "--yes"], ["publish-npm", "--yes"]]) {
+      const r = lane([args[0], "--tag", "v1.2.3", "--stage", stage, ...args.slice(1)], { cwd: repo, env: ambient, script: lane_.script });
+      assert.equal(r.status, 2, `${name} ${args[0]}: ${r.stderr}`);
+      assert.match(r.stderr, why, `${name} ${args[0]}`);
+    }
+  }
+  assert.equal(spawnSync("git", ["-C", repo, "rev-parse", "-q", "--verify", "refs/tags/v1.2.3"], { encoding: "utf8" }).status, 1, "no tag was made");
+  assert.deepEqual(npm.calls(), [], "npm was not invoked");
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(stage, "MANIFEST.json"), "utf8")).phases), ["build"], "no phase recorded");
+  // The dry run stays available to the unidentified lane, and a plain lane still publishes live.
+  assert.equal(lane(["publish-npm", "--tag", "v1.2.3", "--stage", stage, "--dry-run", "--yes"], { env: npm.env, script: unidentified.script }).status, 0);
+  assert.ok(npm.calls().filter((c) => c.startsWith("publish ")).every((c) => c.endsWith("--dry-run")));
+  const plain = laneAt(t, "");
+  const live = lane(["publish-npm", "--tag", "v1.2.3", "--stage", stage, "--yes"], { env: ambient, script: plain.script });
+  assert.equal(live.status, 0, live.stderr);
+  assert.ok(npm.calls().some((c) => c.startsWith("publish ") && !c.endsWith("--dry-run")), "the plain lane published live");
 });
