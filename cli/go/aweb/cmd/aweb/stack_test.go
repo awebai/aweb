@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -277,4 +278,42 @@ func freshDomain(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return fmt.Sprintf("who-%s.test", hex.EncodeToString(suffix))
+}
+
+// With AW_COMMAND_DNS_ZONE_DIR the fixture also writes each of its domains'
+// records as <dir>/<domain>.zone, for a resolver that serves zone files
+// (CoreDNS's file plugin): the zone's own TXT records under a serial above
+// any earlier file's, so a reloading server takes the new one.
+func TestRealStackWritesItsZoneFile(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	directory := t.TempDir()
+	domain := freshDomain(t)
+	serials := make([]int, 0, 2)
+	for i := 0; i < 2; i++ {
+		controller := didOf(newKey(t))
+		stack := startRealStack(t, ctx, domain, controller, "", "AW_COMMAND_DNS_ZONE_DIR="+directory)
+		records, err := stack.TXTResolver().LookupTXT(ctx, "_awid."+domain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zone, err := os.ReadFile(filepath.Join(directory, domain+".zone"))
+		if err != nil {
+			t.Fatalf("stack %d wrote no zone file: %v", i+1, err)
+		}
+		text := string(zone)
+		want := fmt.Sprintf("_awid.%s. 1 IN TXT %q\n", domain, strings.Join(records, ""))
+		if !strings.HasPrefix(text, "$ORIGIN "+domain+".\n") || !strings.Contains(text, want) || !strings.Contains(text, "controller="+controller) {
+			t.Fatalf("stack %d zone file:\n%s\nwant origin %s. and %s", i+1, text, domain, want)
+		}
+		var serial int
+		fields := strings.Fields(text[strings.Index(text, "(")+1:])
+		if serial, err = strconv.Atoi(fields[0]); err != nil {
+			t.Fatalf("stack %d zone serial %q: %v", i+1, fields[0], err)
+		}
+		serials = append(serials, serial)
+	}
+	if serials[1] <= serials[0] {
+		t.Fatalf("serials %v; a rewrite must raise the serial", serials)
+	}
 }

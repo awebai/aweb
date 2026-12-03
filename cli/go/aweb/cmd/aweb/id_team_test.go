@@ -33,7 +33,12 @@ type teamWorld struct {
 
 func newTeamWorld(t *testing.T, ctx context.Context, env ...string) *teamWorld {
 	t.Helper()
-	domain := freshDomain(t)
+	return newTeamWorldIn(t, ctx, freshDomain(t), env...)
+}
+
+// newTeamWorldIn is newTeamWorld for the namespace domain.
+func newTeamWorldIn(t *testing.T, ctx context.Context, domain string, env ...string) *teamWorld {
+	t.Helper()
 	namespaceKey := newKey(t)
 	settings := append([]string{"AW_COMMAND_STANDING=true"}, env...)
 	stack := startRealStack(t, ctx, domain, didOf(namespaceKey), "", settings...)

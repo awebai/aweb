@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -61,7 +62,16 @@ func TestStandingBinaryFetchesAndReusesStatement(t *testing.T) {
 	t.Setenv("GOMODCACHE", strings.TrimSpace(string(cache)))
 	t.Setenv("HOME", canonicalDir(t))
 	receipts := filepath.Join(t.TempDir(), "requests.jsonl")
-	world := newTeamWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_STANDING=true", "AW_COMMAND_HTTP_RECEIPTS="+receipts)
+	// The focused DNS lane fixes the domain, so its resolver can serve the
+	// fixture's zone file under that name (AW_COMMAND_DNS_ZONE_DIR).
+	domain := os.Getenv("AW_TEST_STANDING_BINARY_DOMAIN")
+	if domain == "" {
+		domain = freshDomain(t)
+	}
+	world := newTeamWorldIn(t, ctx, domain, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_STANDING=true", "AW_COMMAND_HTTP_RECEIPTS="+receipts)
+	if os.Getenv("AW_TEST_STANDING_BINARY_DOMAIN") != "" {
+		awaitSystemResolver(t, ctx, domain, didOf(world.namespaceKey))
+	}
 	key := newKey(t)
 	cert := world.admit(t, ctx, "seat", key)
 	connectMember(t, ctx, world.stack.ServerURL, key, cert)
@@ -369,5 +379,23 @@ func TestStandingSharedClientSeparatesLiveOperationsFromReads(t *testing.T) {
 	}
 	if ordinary != 1 || fetches != 1 {
 		t.Fatalf("ordinary read receipts=%d fetches=%d, want 1/1", ordinary, fetches)
+	}
+}
+
+// awaitSystemResolver waits until the process's own resolver, as a built
+// binary's, answers domain's _awid record with this stack's controller: a
+// zone from an earlier stack, under the same name, names another.
+func awaitSystemResolver(t *testing.T, ctx context.Context, domain, controller string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		records, err := net.DefaultResolver.LookupTXT(ctx, "_awid."+domain)
+		if err == nil && strings.Contains(strings.Join(records, ""), "controller="+controller+";") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the system resolver does not serve this stack's _awid.%s: records %q, err %v", domain, records, err)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }

@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import sys
 import tempfile
@@ -133,6 +134,35 @@ def lose_first_grant_revoke_response(app: FastAPI) -> None:
                 "fixture dropped committed grant revoke response",
             )
         return response
+
+
+def write_zone_files(directory: Path, answers) -> None:
+    """Write each domain's records as <directory>/<domain>.zone.
+
+    The same records the zone answers, in the zone-file form CoreDNS's file
+    plugin serves (as scripts/e2e/user_paths_stack.py's test.zone), for a
+    resolver that cannot be pointed at the zone's ephemeral port
+    (AW_COMMAND_DNS_ZONE_DIR). Each write replaces the file whole and raises
+    its serial above the previous file's, so a reloading server takes it.
+    """
+    domains: dict[str, list[str]] = {}
+    for (name, kind), values in answers.items():
+        domain = name.split(".", 1)[1]
+        domains.setdefault(domain, []).extend(
+            f"{name}. 1 IN {kind} {value}\n" for value in values
+        )
+    for domain, records in domains.items():
+        path = directory / f"{domain}.zone"
+        serial = 1
+        if path.exists():
+            serial = int(re.search(r"\((\d+) ", path.read_text())[1]) + 1
+        staged = path.with_name(path.name + ".tmp")
+        staged.write_text(
+            f"$ORIGIN {domain}.\n$TTL 1\n"
+            f"@ IN SOA ns.{domain}. hostmaster.{domain}. ({serial} 1 1 1 1)\n"
+            f"@ IN NS ns.{domain}.\nns IN A 127.0.0.1\n" + "".join(records)
+        )
+        os.replace(staged, path)
 
 
 # The second registry's host name (AW_COMMAND_TEAM_REGISTRY_DOMAIN), which
@@ -302,6 +332,8 @@ async def main() -> None:
         zone = DnsServer(answers)
         await zone.start()
         resources.callback(zone.close)
+        if zone_directory := os.environ.get("AW_COMMAND_DNS_ZONE_DIR"):
+            write_zone_files(Path(zone_directory), answers)
         resolver = dns.asyncresolver.Resolver(configure=False)
         resolver.nameservers, resolver.port = ["127.0.0.1"], zone.port
         dns.asyncresolver.default_resolver = resolver
