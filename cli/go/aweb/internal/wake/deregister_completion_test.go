@@ -37,7 +37,7 @@ func TestManagedDeregisterCLIRejectsPendingStop(t *testing.T) {
 	identity := standingIdentityHome(t, home)
 	writeFakeNode(t, root, "#!/bin/sh\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nwhile IFS= read -r line; do :; done\n")
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store)})
+	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t)})
 	defer cancel()
 	if err := broker.Register(Registration{Home: home, IdentityHome: identity, Delivery: DeliverySession}); err != nil {
 		t.Fatal(err)
@@ -183,7 +183,7 @@ func managedReceiverFixture(t *testing.T) (*Broker, *Store, ManagedReceiver, *Ch
 	store := standingTempStore(t)
 	home := tempHome(t, "managed")
 	identity := standingIdentityHome(t, home)
-	b, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store)})
+	b, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t)})
 	t.Cleanup(cancel)
 	if err := b.Register(Registration{Home: home, IdentityHome: identity, Delivery: DeliverySession}); err != nil {
 		t.Fatal(err)

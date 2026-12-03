@@ -48,7 +48,7 @@ func TestBundledRunnerRefusesAnInitLineNamingNoAW(t *testing.T) {
 	if err := os.MkdirAll(terminalHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{OatsBin: oats})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats})
 	defer child.Stop()
 	// Encrypted mail makes a running child decrypt through aw, so an aw on
 	// PATH would run here if the child ran any.
@@ -73,6 +73,41 @@ func TestBundledRunnerRefusesAnInitLineNamingNoAW(t *testing.T) {
 	}
 	if _, err := os.Stat(awLog); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("an aw found on PATH ran (%v)", err)
+	}
+}
+
+// A binding that names no pin store is refused at the runner entry: the
+// runner never falls back to a default pin store, aw's included.
+func TestBundledRunnerRefusesABindingNamingNoPinStore(t *testing.T) {
+	root := t.TempDir()
+	store, err := NewStore(filepath.Join(root, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputPath := filepath.Join(root, "input.txt")
+	oats := writeFakeOATS(t, root, inputPath)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = serveWakeSender(w, r)
+	}))
+	defer server.Close()
+	terminalHome := filepath.Join(root, "terminal")
+	secondary := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read"})
+	reg := Registration{Home: terminalHome, Delivery: DeliverySession, RuntimeDelivery: RuntimeDeliveryExternalSession, ReceiveIdentities: []ReceiveIdentity{{IdentityHome: secondary, TeamID: "backend:acme.com", DeliveryOwner: ReceiveOwnerSessionHints, Controls: true}}}
+	if err := os.MkdirAll(terminalHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{AWCommand: writeFakeAW(t, root, ""), OatsBin: oats})
+	defer child.Stop()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		st := child.Status()
+		if strings.Contains(st.LastError, "names no pin store") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no refusal was reported; last status %#v", st)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -105,7 +140,7 @@ func TestWakeStartsNoWorkerWithoutItsOwnExecutable(t *testing.T) {
 	if err := store.SaveRegistration(Registration{Home: home, IdentityHome: grantHome, Delivery: DeliverySession, RegisteredAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), Log: (&logCapture{}).log})
+	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log})
 	defer cancel()
 	waitForInstance(t, broker, home, func(inst InstanceStatus) bool {
 		return strings.Contains(inst.LastError, unavailable.Error()) && !inst.ChannelCore.Running

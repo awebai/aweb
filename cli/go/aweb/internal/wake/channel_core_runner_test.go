@@ -87,11 +87,11 @@ func TestBundledGrantMailReadOnlyUsesManualAckAndDeliveryStore(t *testing.T) {
 	runner := NewChannelCoreRunner(store)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	child := runner.StartChild(ctx, reg, channelCoreChildConfig{OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
+	child := runner.StartChild(ctx, reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running && st.LastError == "" })
 	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-1", ConversationID: "conv-1"})
 	waitForFileContains(t, inputPath, "grant mail")
-	waitForFileContains(t, filepath.Join(grantHome, "channel-delivered-ids-backend_acme.com.json"), "mail-1")
+	waitForFileContains(t, deliveredIDsPath(t, store, reg), "mail-1")
 	child.Stop()
 
 	mu.Lock()
@@ -107,7 +107,7 @@ func TestBundledGrantMailReadOnlyUsesManualAckAndDeliveryStore(t *testing.T) {
 	before, _ := os.ReadFile(inputPath)
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	defer cancel2()
-	child2 := runner.StartChild(ctx2, reg, channelCoreChildConfig{OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
+	child2 := runner.StartChild(ctx2, reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
 	waitForStatus(t, child2, func(st ChannelCoreStatus) bool { return st.Running && st.LastError == "" })
 	child2.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-1", ConversationID: "conv-1"})
 	waitForStatus(t, child2, func(st ChannelCoreStatus) bool {
@@ -141,7 +141,7 @@ func TestBundledSafetyInspectFailureRetriesOnNormalDeliveryPath(t *testing.T) {
 	if err := os.MkdirAll(reg.Home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running })
 	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-wait", ConversationID: "conv"})
@@ -311,7 +311,7 @@ func TestBundledGrantChatReadMarksReadWithGrantAuth(t *testing.T) {
 	grantHome := writeGrantHome(t, root, server.URL, []string{"events.read", "chat.read"})
 	reg := Registration{Home: filepath.Join(root, "terminal"), IdentityHome: grantHome, Delivery: DeliverySession}
 	_ = os.MkdirAll(reg.Home, 0o700)
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running && st.LastError == "" })
 	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableChat, MessageID: "chat-1", SessionID: "sess-1", ConversationID: "sess-1"})
@@ -426,7 +426,7 @@ func TestBundledEncryptedSecondaryRootUsesBindingIdentityForDecrypt(t *testing.T
 	secondary := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read"})
 	reg := Registration{Home: terminalHome, Delivery: DeliverySession, RuntimeDelivery: RuntimeDeliveryExternalSession, ReceiveIdentities: []ReceiveIdentity{{IdentityHome: secondary, TeamID: "backend:acme.com", DeliveryOwner: ReceiveOwnerSessionHints, Controls: true}}}
 	_ = os.MkdirAll(terminalHome, 0o700)
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{OatsBin: oats, AWCommand: writeFakeAW(t, root, awLog)})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, awLog)})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running && st.LastError == "" })
 	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-enc", ConversationID: "conv-1"})
@@ -488,7 +488,7 @@ func TestBundledSecondaryIdentityFullMessage(t *testing.T) {
 				}}
 				_ = os.MkdirAll(reg.Home, 0o700)
 				awCommand := writeFakeAW(t, root, "")
-				child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{OatsBin: writeStateOATS(t, root, inputPath, state), AWCommand: awCommand})
+				child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: writeStateOATS(t, root, inputPath, state), AWCommand: awCommand})
 				defer child.Stop()
 				waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.ReadinessState != "" })
 				event := awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: messageID}

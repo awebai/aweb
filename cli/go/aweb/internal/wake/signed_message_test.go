@@ -83,7 +83,7 @@ func TestBundledHoldsInvalidSenderUntilVerified(t *testing.T) {
 	identity := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read", "mail.send"})
 	reg := Registration{Home: root, IdentityHome: identity, Delivery: DeliverySession}
 	awCommand := writeFakeAW(t, root, "")
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{OatsBin: writeFakeOATS(t, root, inputPath), AWCommand: awCommand})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: writeFakeOATS(t, root, inputPath), AWCommand: awCommand})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running })
 	event := awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "held-mail"}
@@ -100,7 +100,7 @@ func TestBundledHoldsInvalidSenderUntilVerified(t *testing.T) {
 	if acks.Load() != 0 {
 		t.Fatal("held sender acknowledged")
 	}
-	deliveryPath := filepath.Join(identity, "channel-delivered-ids-backend_acme.com.json")
+	deliveryPath := deliveredIDsPath(t, store, reg)
 	data, _ = os.ReadFile(deliveryPath)
 	if strings.Contains(string(data), "held-mail") {
 		t.Fatal("held sender marked delivered")

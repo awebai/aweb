@@ -342,6 +342,19 @@ func TestFenceRefusesLinkedStateEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"linked delivered": func(t *testing.T, store, elsewhere string) {
+			if err := os.Symlink(elsewhere, filepath.Join(store, "delivered")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"linked delivered IDs": func(t *testing.T, store, elsewhere string) {
+			if err := os.Mkdir(filepath.Join(store, "delivered"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(elsewhere, "d.json"), filepath.Join(store, "delivered", "d.json")); err != nil {
+				t.Fatal(err)
+			}
+		},
 		"linked lock": func(t *testing.T, store, elsewhere string) {
 			if err := os.Symlink(filepath.Join(elsewhere, "daemon.lock"), filepath.Join(store, "daemon.lock")); err != nil {
 				t.Fatal(err)
@@ -357,11 +370,12 @@ func TestFenceRefusesLinkedStateEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		"hard-linked registration": hardLinkState(filepath.Join("registry.d", "r.json")),
-		"hard-linked instance":     hardLinkState(filepath.Join("instances.d", "i.json")),
-		"hard-linked lock":         hardLinkState("daemon.lock"),
-		"hard-linked lock pid":     hardLinkState("daemon.lock.pid"),
-		"hard-linked status":       hardLinkState("status.json"),
+		"hard-linked registration":  hardLinkState(filepath.Join("registry.d", "r.json")),
+		"hard-linked instance":      hardLinkState(filepath.Join("instances.d", "i.json")),
+		"hard-linked delivered IDs": hardLinkState(filepath.Join("delivered", "d.json")),
+		"hard-linked lock":          hardLinkState("daemon.lock"),
+		"hard-linked lock pid":      hardLinkState("daemon.lock.pid"),
+		"hard-linked status":        hardLinkState("status.json"),
 	}
 	for name, setup := range cases {
 		t.Run(name, func(t *testing.T) {

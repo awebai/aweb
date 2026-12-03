@@ -100,7 +100,7 @@ func TestRefusedMessageReturnsFromFreshSnapshot(t *testing.T) {
 				defer traceMu.Unlock()
 				trace = append(trace, time.Now().Format("15:04:05.000")+" "+fmt.Sprintf(format, args...))
 			}
-			broker, cancel := liveBroker(t, Config{Log: record, Store: store, Session: &session.ExecClient{Bin: oats}, ChannelCore: NewChannelCoreRunner(store), OpenStream: func(context.Context, string, string) (run.EventStreamOpener, error) {
+			broker, cancel := liveBroker(t, Config{Log: record, Store: store, Session: &session.ExecClient{Bin: oats}, ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), OpenStream: func(context.Context, string, string) (run.EventStreamOpener, error) {
 				return func(ctx context.Context, _ time.Time) (awid.EventSource, error) {
 					mu.Lock()
 					openedAt := time.Now()
@@ -249,7 +249,7 @@ func TestRefusedMessageReturnsFromFreshSnapshot(t *testing.T) {
 					t.Fatalf("busy mail refusal missing from per-instance status: %#v", cc)
 				}
 			}
-			if data, _ := os.ReadFile(filepath.Join(identity, "channel-delivered-ids-backend_acme.com.json")); strings.Contains(string(data), "mail-1") {
+			if data, _ := os.ReadFile(deliveredIDsPath(t, store, Registration{Home: home, IdentityHome: identity, Delivery: DeliverySession})); strings.Contains(string(data), "mail-1") {
 				t.Fatal("refused message was marked delivered")
 			}
 			if prelaunch {

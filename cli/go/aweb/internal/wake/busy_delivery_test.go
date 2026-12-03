@@ -68,7 +68,7 @@ func TestBundledBusyMailRecoversAtIdle(t *testing.T) {
 			defer server.Close()
 			identity := writeLocalWakeIdentity(t, root, server.URL)
 			reg := Registration{Home: root, IdentityHome: identity, Delivery: DeliverySession}
-			child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
+			child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
 			defer child.Stop()
 			waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running })
 			event := awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "busy-brief"}

@@ -37,7 +37,7 @@ func TestBundledSubmittedFalseUsesBoundedRetryWithoutAcknowledgment(t *testing.T
 	defer server.Close()
 	grantHome := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read", "mail.send"})
 	reg := Registration{Home: root, IdentityHome: grantHome, Delivery: DeliverySession}
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running })
 	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-false"})
@@ -55,7 +55,7 @@ func TestBundledSubmittedFalseUsesBoundedRetryWithoutAcknowledgment(t *testing.T
 	if acks.Load() != 0 {
 		t.Fatalf("unsubmitted mail acknowledged %d times", acks.Load())
 	}
-	data, _ = os.ReadFile(filepath.Join(grantHome, "channel-delivered-ids-backend_acme.com.json"))
+	data, _ = os.ReadFile(deliveredIDsPath(t, store, reg))
 	if strings.Contains(string(data), "mail-false") {
 		t.Fatalf("unsubmitted mail marked delivered: %s", data)
 	}

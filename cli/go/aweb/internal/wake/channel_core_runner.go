@@ -3,7 +3,9 @@ package wake
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -131,8 +133,11 @@ type ChannelCoreChild struct {
 }
 
 type channelCoreChildConfig struct {
-	OatsBin           string
-	AWCommand         string
+	OatsBin   string
+	AWCommand string
+	// PinStorePath is the trust pin store every binding's worker reads and
+	// writes.
+	PinStorePath      string
 	AdmissionSize     int
 	Paused            bool
 	Generation        int
@@ -152,6 +157,7 @@ type childBinding struct {
 	IdentityHome      string `json:"identity_home"`
 	TeamID            string `json:"team_id"`
 	DeliveryStorePath string `json:"delivery_store_path"`
+	PinStorePath      string `json:"pin_store_path"`
 }
 
 type initLine struct {
@@ -500,7 +506,8 @@ func (c *ChannelCoreChild) initLine() initLine {
 	bindings := []childBinding{}
 	for _, b := range c.reg.ReceiveBindings() {
 		teamID := b.TeamID
-		bindings = append(bindings, childBinding{BindingID: bindingID(b), IdentityHome: b.IdentityHome, TeamID: teamID, DeliveryStorePath: filepath.Join(b.IdentityHome, "channel-delivered-ids-"+safeTeamID(teamID)+".json")})
+		bindings = append(bindings, childBinding{BindingID: bindingID(b), IdentityHome: b.IdentityHome, TeamID: teamID,
+			DeliveryStorePath: c.runner.deliveryStorePath(b.IdentityHome, teamID), PinStorePath: c.cfg.PinStorePath})
 	}
 	c.mu.Lock()
 	paused := c.paused
@@ -765,12 +772,14 @@ func (c *ChannelCoreChild) setError(err error) {
 }
 
 func bindingID(b ReceiveIdentity) string { return b.IdentityHome + "|" + b.TeamID }
-func safeTeamID(team string) string {
-	s := strings.NewReplacer("/", "_", ":", "_", "\\", "_").Replace(team)
-	if s == "" {
-		return "default"
-	}
-	return s
+
+// deliveryStorePath is a binding's delivered IDs file, in the store's
+// delivered/ directory and never in the identity home, named by a hash of the
+// full binding so no two bindings share one.
+func (r *ChannelCoreRunner) deliveryStorePath(identityHome, teamID string) string {
+	key, _ := json.Marshal([]string{identityHome, teamID})
+	sum := sha256.Sum256(key)
+	return filepath.Join(r.store.Dir(), "delivered", hex.EncodeToString(sum[:])+".json")
 }
 
 func agentEventForChannelCore(ev awid.AgentEvent) map[string]any {

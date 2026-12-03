@@ -280,7 +280,7 @@ func splitExisting(path string) (string, string, error) {
 // read and write. Fence refuses a store where any of them is a link, so a
 // marked root cannot route the standing client's state into another store.
 var (
-	stateDirs  = []string{"registry.d", "instances.d"}
+	stateDirs  = []string{"registry.d", "instances.d", "delivered"}
 	stateFiles = []string{"daemon.lock", "daemon.lock.pid", "status.json", "control.sock"}
 )
 
