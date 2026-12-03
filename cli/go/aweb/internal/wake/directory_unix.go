@@ -26,7 +26,7 @@ func inspectWakeDirectory(path string) (wakeDirectoryPermissions, error) {
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !info.IsDir() || !ok {
-		return wakeDirectoryPermissions{}, fmt.Errorf("cannot inspect wake directory %s. Select a directory with --state-dir and retry aw wake.", path)
+		return wakeDirectoryPermissions{}, fmt.Errorf("cannot inspect wake directory %s. Select a directory with --state-dir and retry aweb wake.", path)
 	}
 	return wakeDirectoryPermissions{Path: path, Owner: stat.Uid, Mode: info.Mode()}, nil
 }
@@ -75,7 +75,7 @@ func checkRunnerSnapshotDirectory(path string) error {
 		return err
 	}
 	if directory.writableByAnotherUser() {
-		return fmt.Errorf("unsafe private runner directory %s: another user can replace runner bytes. Run %s, then retry aw wake.", path, directory.repairAdvice())
+		return fmt.Errorf("unsafe private runner directory %s: another user can replace runner bytes. Run %s, then retry aweb wake.", path, directory.repairAdvice())
 	}
 	return nil
 }
@@ -87,7 +87,7 @@ func checkRunnerSnapshotParent(path string) error {
 	}
 	foreignOwner := directory.Owner != 0 && directory.Owner != uint32(os.Geteuid())
 	if foreignOwner || (directory.Mode.Perm()&0o022 != 0 && directory.Mode&os.ModeSticky == 0) {
-		return fmt.Errorf("unsafe system temporary directory %s. Ask the system administrator to restore its ownership and sticky permissions, then retry aw wake.", path)
+		return fmt.Errorf("unsafe system temporary directory %s. Ask the system administrator to restore its ownership and sticky permissions, then retry aweb wake.", path)
 	}
 	return nil
 }
