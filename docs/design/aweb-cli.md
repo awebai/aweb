@@ -1104,10 +1104,15 @@ It is outside the private bundle and outside `framework.bundle_sha256`.
   variable feeds it. Pinning it in the program means the existing exact-argv
   receipt and the fileless manager readback cover it, with no new receipt or
   environment field.
-- The managed broker rechecks `ABS_NODE` before each managed start and each
-  worker start (real path, regular executable, ownership and permissions,
-  version). An unsupported or unusable interpreter is refused before it is
-  used for the launcher. It runs its JavaScript
+- The pinned identity of the interpreter is its canonical absolute path, as
+  a trusted host dependency. The managed broker rechecks that path before
+  each managed start and each worker start (real path, regular executable,
+  ownership and permissions, version in the range). A retargeted path, or a
+  missing, unsafe or unsupported interpreter, is refused before it is used
+  for the launcher. An admissible replacement at the same canonical path by
+  its trusted host owner, a supported operating-system upgrade included, is
+  accepted. No content pin or receipt field binds host Node; the private
+  bundle's byte binding and its replacement refusals are unchanged. It runs its JavaScript
   worker and the framework launcher by executing `ABS_NODE` explicitly, never
   through a shebang or a `PATH` lookup.
 - The unit's environment is still `PATH` only, built as in version 1, and the
@@ -1213,9 +1218,12 @@ evidence, never a source of release trust.
     or unusable one, and one with unsafe ownership or permissions;
   - at a managed start or a worker start, a bound interpreter that fails
     its recheck refuses before it is used for the launcher;
-  - a `--framework-node` that is relative, and one whose file at broker
-    start is not the file checked at install (replaced, or now a different
-    real path), are refused before use;
+  - a `--framework-node` that is relative, and one whose canonical path at
+    broker start no longer resolves to the pinned path (retargeted), are
+    refused before use;
+  - the accepted neighbour: an admissible replacement at the same canonical
+    path by its trusted host owner (a supported operating-system upgrade of
+    Node) passes the recheck and is used;
   - the worker and the launcher run by executing `ABS_NODE`, with no
     shebang or `PATH` lookup;
 - the bundle's shape: a symbolic link leaving the tree is refused before

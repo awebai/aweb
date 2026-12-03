@@ -215,7 +215,7 @@
         "the bundle exists at the layout or under the absolute --framework-bin, and the launcher is a regular executable file",
         "the bundle is a regular tree with no link leaving it, and the launcher, runtime files, controlling directories and ABS_NODE pass the ownership rule",
         "the digest of the bundle's bytes, computed without running any of them, equals framework.bundle_sha256",
-        "ABS_NODE is absolute, is the file checked at install, and its version is in the supported range"
+        "ABS_NODE is absolute, still resolves to its pinned canonical path, is a regular executable passing the ownership rule, and its version is in the supported range"
       ],
       "proof_rule": "install, each managed broker start, and each new or restarted framework worker within a running broker prove the launcher before invoking it, each with one full read of the staged closure; a worker uses the bound protected tree for its lifetime and no notification is rehashed; a launcher is run only after its bytes are verified; a version or commit it reports is an additional check after that, never the binding; install refuses a failed proof with wake_service_path, naming the failed step, before any manager call or unit or receipt write; a managed broker refuses a start or a worker start that fails it, and records daemon.launch_failure; no numeric budget: cold-start and worker-start times are recorded in the platform proof",
       "controls": [
@@ -243,15 +243,17 @@
         "supported_range": "^22.13.0 || >=23.4.0 (the framework's engines range)",
         "refusal": "wake_service_path; an unsupported version carries the framework's E_NODE_UNSUPPORTED reason with the version found and the range; a missing or unusable interpreter is also wake_service_path",
         "binding": "pinned in the program as --framework-node ABS_NODE; no install override and no environment input; the exact-argv receipt and the fileless manager readback cover it",
-        "recheck": "before each managed start and each worker start: real path, regular executable, ownership and permissions, version; refused before it is used for the launcher",
+        "recheck": "before each managed start and each worker start: the pinned path still resolves to itself (no retarget), regular executable, ownership and permissions, version in the range; a retargeted, missing, unsafe or unsupported interpreter is refused before it is used for the launcher; an admissible replacement at the same canonical path by its trusted host owner, a supported operating-system upgrade included, is accepted",
         "execution": "the broker runs its JavaScript worker and the framework launcher by executing ABS_NODE explicitly, never through a shebang or a PATH lookup",
         "controls": [
           "a node outside the supported range accepted, or used for the launcher before refusal",
           "a relative --framework-node accepted",
-          "a --framework-node whose file at broker start is not the file checked at install accepted",
+          "a --framework-node whose canonical path at broker start no longer resolves to the pinned path (retargeted) accepted",
           "the manager's PATH node used instead of the pinned ABS_NODE",
-          "the worker or launcher started through a shebang or a PATH lookup"
-        ]
+          "the worker or launcher started through a shebang or a PATH lookup",
+          "an admissible replacement at the same canonical path by its trusted host owner (a supported operating-system upgrade) refused"
+        ],
+        "identity": "the canonical absolute path, as a trusted host dependency; no content pin or receipt field binds host Node; the private bundle's byte binding and its replacement refusals are unchanged"
       },
       "upgrade": {
         "rule": "the unit keeps its exact old pair while both bound paths and the complete payload are present; a moved public aw or aweb link does not retarget it; a supported upgrade either stages the next pair at a different physical path and reruns the owned install, or stops and removes the owned old unit before replacing files in place and installs a fresh unit; an updater never overwrites an active payload in place",
