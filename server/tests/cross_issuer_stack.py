@@ -59,6 +59,14 @@ class Clock:
     def __call__(self) -> datetime:
         return datetime.now(timezone.utc) + self.offset
 
+    def interval(self):
+        # The verifiers' qualified time: exact, these tests model zero clock
+        # uncertainty explicitly.
+        from awid.standing_clock import TimeInterval
+
+        moment = self()
+        return TimeInterval(moment, moment, "exact test time")
+
     def advance(self, delta: timedelta) -> None:
         self.offset += delta
 
@@ -230,7 +238,7 @@ class Stack:
             follower = FeedFollower(
                 issuer=issuer,
                 reader=RegistryFeedReader(self.registry_client, issuer),
-                clock=self.clock,
+                clock=self.clock.interval,
             )
             self.followers[issuer] = follower
             self.feeds.add(follower)
@@ -422,7 +430,7 @@ async def cross_issuer_stack(shared_test_pool, redis_url: str):
             app.state.awid_registry_client = registry_client
             app.state.public_origin = AWEB_ORIGIN
             app.state.on_mutation = create_mutation_handler(redis, aweb_db)
-            feeds = StandingFeeds(clock=clock)
+            feeds = StandingFeeds(clock=clock.interval)
             app.state.standing_feeds = feeds
             try:
                 async with httpx.AsyncClient(
