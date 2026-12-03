@@ -38,7 +38,7 @@ test("packing binds archive bytes and file inventory to the exact HEAD", async (
     assert.equal(packed.integrity, `sha512-${createHash("sha512").update(readFileSync(packed.tarball)).digest("base64")}`);
     const main = packed.files.find((f) => f.path === "bin/oats.mjs");
     assert.equal(main.mode, 0o755);
-    const source = execFileSync("git", ["show", `${sourceCommit}:bin/oats.mjs`], { cwd: sourceDir });
+    const source = execFileSync("git", ["show", `${sourceCommit}:./bin/oats.mjs`], { cwd: sourceDir });
     assert.equal(main.size, source.length);
     assert.equal(main.sha256, createHash("sha256").update(source).digest("hex"));
     assert.ok(packed.files.some((f) => f.path === "LICENSE"));
@@ -62,7 +62,7 @@ test("a packed kernel with HEAD's version but substituted bytes or modes is refu
       const path = join(args[args.indexOf("--pack-destination") + 1], result[0].filename);
       const archive = gunzipSync(readFileSync(path));
       if (substitution === "bytes") {
-        const license = execFileSync("git", ["show", `${sourceCommit}:LICENSE`], { cwd: sourceDir });
+        const license = execFileSync("git", ["show", `${sourceCommit}:./LICENSE`], { cwd: sourceDir });
         const at = archive.indexOf(license);
         assert.ok(at >= 0);
         archive[at] ^= 1;
@@ -180,10 +180,12 @@ test("PR context generation preserves HEAD and uses only its bound private tarba
   const { createHash } = await import("node:crypto");
   const root = mkdtempSync(join(tmpdir(), "oats-pr-context-test-"));
   try {
-    const source = join(root, "source"), original = fileURLToPath(new URL("../", import.meta.url));
+    const clone = join(root, "source"), original = fileURLToPath(new URL("../", import.meta.url));
     const gitEnv = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
     const git = (args, cwd = source) => execFileSync("git", args, { cwd, env: gitEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-    git(["clone", "--quiet", "--shared", original, source], root);
+    // The project may be a subdirectory of its repository: clone the repository, then work in the project.
+    git(["clone", "--quiet", "--shared", git(["rev-parse", "--show-toplevel"], original), clone], root);
+    const source = join(clone, git(["rev-parse", "--show-prefix"], original));
     const f = localLockFixture();
     writeFileSync(join(source, "container/agent/package.json"), JSON.stringify(f.sourceManifest));
     writeFileSync(join(source, "container/agent/package-lock.json"), JSON.stringify(f.sourceLock));

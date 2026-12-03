@@ -48,7 +48,9 @@ export function packKernel({ sourceDir, sourceCommit, tempDir = tmpdir(), runNpm
     const options = { cwd: source, env, timeout: 120_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] };
     const run = (tool, args) => execFileSync(tool, args, options);
     assert.equal(run("git", ["rev-parse", "HEAD"]).toString().trim(), sourceCommit, "checkout differs from the PR head");
-    const blob = (path) => run("git", ["show", `${sourceCommit}:${path}`]);
+    // `<commit>:./<path>` reads from the source directory, which may be a subdirectory of the
+    // repository; `ls-tree` below lists that directory's paths relative to it as well.
+    const blob = (path) => run("git", ["show", `${sourceCommit}:./${path}`]);
     const manifest = JSON.parse(blob("package.json"));
     const packed = JSON.parse(runNpm(["pack", "--ignore-scripts", "--json", "--pack-destination", root,
       "--registry=https://registry.npmjs.org"], options));

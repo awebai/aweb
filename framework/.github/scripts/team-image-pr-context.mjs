@@ -58,7 +58,7 @@ export function preparePrContext({ sourceDir, sourceCommit, tempDir = tmpdir(), 
     mkdirSync(contextDir, { mode: 0o700 });
     for (const name of imageInputs(imageDir)) {
       const input = join(imageDir, name), bytes = readFileSync(input);
-      const head = execFileSync("git", ["show", `${sourceCommit}:container/agent/${name}`], { cwd: source,
+      const head = execFileSync("git", ["show", `${sourceCommit}:./container/agent/${name}`], { cwd: source,
         env: { PATH: process.env.PATH, HOME: root, GIT_NO_REPLACE_OBJECTS: "1" }, maxBuffer: 8 * 1024 * 1024 });
       assert.ok(bytes.equals(head), `image input differs from HEAD: ${name}`);
       copyFileSync(input, join(contextDir, name));
