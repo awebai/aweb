@@ -17,6 +17,8 @@ REQUIRED_CASES = [
     "aweb/id-create/local",
     "aweb/id-create/no-address",
     "aweb/init/unsupported-zero-effects",
+    "aweb/id-human/init-without-a-terminal",
+    "aweb/id-parent/request-as-a-person-without-a-terminal",
     "aweb/encryption-key/setup",
     "aweb/encryption-key/rotate",
     "aweb/encryption-key/show",

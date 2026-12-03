@@ -363,41 +363,47 @@ def id_create_no_address():
     return dict(created=created, key=key)
 
 
+# The server and registry tables a refused command must leave as they were.
+STORE_TABLES = (
+    "aweb.agents",
+    "aweb.teams",
+    "aweb.workspaces",
+    "awid.dns_namespaces",
+    "awid.id_identities",
+    "awid.did_aw_mappings",
+    "awid.public_addresses",
+    "awid.team_certificates",
+    "awid.teams",
+)
+
+
+def store_digests():
+    """Each of STORE_TABLES as its row count and digest: independent real-store
+    read-backs that see updates as well as inserts. Only counts and
+    fingerprints leave the store, never key material."""
+    fields = []
+    for index, table in enumerate(STORE_TABLES):
+        fields.append(
+            f"(SELECT jsonb_build_object('rows', count(*), 'digest', "
+            f"md5(COALESCE(string_agg(row_to_json(t)::text, '' "
+            f"ORDER BY row_to_json(t)::text), ''))) FROM {table} t) AS s{index}"
+        )
+    return server_row("SELECT " + ", ".join(fields))
+
+
+def tree_snapshot(root):
+    """Every path under root, with its mode and, for a file, its bytes."""
+    return {
+        str(path.relative_to(root)): (
+            path.stat().st_mode,
+            path.read_bytes() if path.is_file() else None,
+        )
+        for path in root.rglob("*")
+    }
+
+
 def init_unsupported_zero_effects():
     """The two specified unsupported admission forms refuse without state changes."""
-    # These are independent real-store read-backs, including updates as well as
-    # inserts. Only counts and fingerprints leave the store, never key material.
-    tables = (
-        "aweb.agents",
-        "aweb.teams",
-        "aweb.workspaces",
-        "awid.dns_namespaces",
-        "awid.id_identities",
-        "awid.did_aw_mappings",
-        "awid.public_addresses",
-        "awid.team_certificates",
-        "awid.teams",
-    )
-
-    def stored():
-        fields = []
-        for index, table in enumerate(tables):
-            fields.append(
-                f"(SELECT jsonb_build_object('rows', count(*), 'digest', "
-                f"md5(COALESCE(string_agg(row_to_json(t)::text, '' "
-                f"ORDER BY row_to_json(t)::text), ''))) FROM {table} t) AS s{index}"
-            )
-        return server_row("SELECT " + ", ".join(fields))
-
-    def files(root):
-        return {
-            str(path.relative_to(root)): (
-                path.stat().st_mode,
-                path.read_bytes() if path.is_file() else None,
-            )
-            for path in root.rglob("*")
-        }
-
     forms = (
         (
             "init_global_resident",
@@ -438,7 +444,7 @@ def init_unsupported_zero_effects():
                         AWID_REGISTRY_URL=REGISTRY,
                         AWEB_URL=SERVICE,
                     )
-                    before_files, before_store = files(root), stored()
+                    before_files, before_store = tree_snapshot(root), store_digests()
                     selector = (
                         ["--identity-home", str(root / "fresh home")]
                         if explicit
@@ -471,9 +477,9 @@ def init_unsupported_zero_effects():
                         raise AssertionError(
                             f"{name} did not print a readable refusal: {result}"
                         )
-                    if files(root) != before_files:
+                    if tree_snapshot(root) != before_files:
                         raise AssertionError(f"{name} changed local files")
-                    after_store = stored()
+                    after_store = store_digests()
                     if after_store != before_store:
                         raise AssertionError(f"{name} changed server or registry state")
                     evidence.append(
@@ -490,7 +496,103 @@ def init_unsupported_zero_effects():
                             stores_unchanged=True,
                         )
                     )
-    return dict(controls=evidence, checked_tables=tables)
+    return dict(controls=evidence, checked_tables=STORE_TABLES)
+
+
+# A person's key signs only at a human's interactive terminal; the lane runs
+# every command with no terminal and outside an agent runtime.
+NO_TERMINAL = (
+    "this command needs a human at an interactive terminal: human_approval_required"
+)
+
+
+def refused_without_a_terminal(scenario, args, message):
+    """A person-path command run with no terminal refuses with message, exit 2,
+    in JSON and human modes, and changes no local file, server or registry
+    state. The JSON envelope is the ordinary error report: the message on
+    stderr and in the envelope; the refusal's reason is in its message."""
+    evidence = []
+    for json_output in (True, False):
+        with tempfile.TemporaryDirectory(
+            prefix="no-terminal-", dir=WORK / "aweb"
+        ) as directory:
+            root = Path(directory)
+            env = dict(
+                HOME=str(root / "user"),
+                XDG_CONFIG_HOME=str(root / "config"),
+                XDG_STATE_HOME=str(root / "state"),
+                AWEB_STANDING_IDENTITY_HOME="",
+                AWEB_IDENTITY_HOME="",
+                AWID_REGISTRY_URL=REGISTRY,
+                AWEB_URL=SERVICE,
+            )
+            before_files, before_store = tree_snapshot(root), store_digests()
+            run_args = [*args(root), *(["--json"] if json_output else [])]
+            result = aweb(*run_args, cwd=root, env=env)
+            if result.returncode != 2:
+                raise AssertionError(
+                    f"{scenario} exit={result.returncode}, stderr={result.stderr!r}"
+                )
+            if result.stderr != message + "\n":
+                raise AssertionError(
+                    f"{scenario} did not print its refusal: {result.stderr!r}"
+                )
+            reported = None
+            if json_output:
+                reported = json.loads(result.stdout)
+                if reported["error"]["message"] != message:
+                    raise AssertionError(f"{scenario} answered {reported}")
+            elif result.stdout:
+                raise AssertionError(f"{scenario} wrote stdout: {result.stdout!r}")
+            if tree_snapshot(root) != before_files:
+                raise AssertionError(f"{scenario} changed local files")
+            if store_digests() != before_store:
+                raise AssertionError(f"{scenario} changed server or registry state")
+            evidence.append(
+                dict(
+                    scenario=scenario,
+                    mode="json" if json_output else "human",
+                    exit=result.returncode,
+                    answer=reported,
+                    human_message=result.stderr.strip(),
+                    files_unchanged=True,
+                    stores_unchanged=True,
+                )
+            )
+    return dict(controls=evidence, checked_tables=STORE_TABLES)
+
+
+def id_human_init_without_a_terminal():
+    """aweb id human init prepares a person only at a human's terminal."""
+    return refused_without_a_terminal(
+        "id_human_init",
+        lambda root: ["id", "human", "init", "--domain", "example.com"],
+        NO_TERMINAL,
+    )
+
+
+def id_parent_request_as_a_person_without_a_terminal():
+    """aweb id parent request --human signs as the person only at a human's
+    terminal, and asks before it reads the person or writes --out."""
+    person = "did:aw:3YDAM5ZLRKg7eHH1Zs6sSMwkga8w"
+    return refused_without_a_terminal(
+        "id_parent_request_human",
+        lambda root: [
+            "id",
+            "parent",
+            "request",
+            "--human",
+            person,
+            "--human-domain",
+            "example.com",
+            "--invitation-id",
+            "11111111-1111-4111-8111-111111111111",
+            "--root-parent",
+            "--out",
+            str(root / "request.json"),
+        ],
+        f"--human signs as {person}: {NO_TERMINAL}",
+    )
 
 
 def connect(home, team_id):
@@ -1078,6 +1180,8 @@ CASES = {
     "aweb/id-create/local": id_create_local,
     "aweb/id-create/no-address": id_create_no_address,
     "aweb/init/unsupported-zero-effects": init_unsupported_zero_effects,
+    "aweb/id-human/init-without-a-terminal": id_human_init_without_a_terminal,
+    "aweb/id-parent/request-as-a-person-without-a-terminal": id_parent_request_as_a_person_without_a_terminal,
     "aweb/encryption-key/setup": encryption_key_setup,
     "aweb/encryption-key/rotate": encryption_key_rotate,
     "aweb/encryption-key/show": encryption_key_show,
