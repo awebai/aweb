@@ -17,6 +17,7 @@ from pathlib import Path
 import socket
 import sys
 import tempfile
+import time
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -31,7 +32,7 @@ from awid.ratelimit import MemoryFixedWindowRateLimiter
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
 from awid.did import did_key_from_signing_key, generate_keypair
 from awid.member_standing import FeedFollower, RegistryFeedReader
-from awid.standing_clock import QualifiedClock
+from awid.standing_clock import ClockEvidence, QualifiedClock
 from awid_service.standing_feed import StandingSigner
 from aweb.application_state import application_registry_client
 from redis.asyncio import Redis
@@ -375,10 +376,23 @@ async def main() -> None:
             )
         )
         if standing:
-            # A test supplies the qualification input on macOS, where the
-            # Linux kernel NTP probe is unavailable. Wall/monotonic time and
-            # the production clock's fault/step checks remain real.
-            clock = QualifiedClock(synchronized=lambda: True)
+            # The test supplies the time owner the deployment has not yet
+            # chosen: the host's wall clock, read together with the elapsed
+            # clock (macOS has no boot-time clock for the default). The
+            # production clock's interval, ceiling and fault checks remain
+            # real.
+            def host_clock_evidence() -> ClockEvidence:
+                return ClockEvidence(
+                    utc_at_acquisition=time.time(),
+                    error_bound=0.05,
+                    acquired_at=time.monotonic(),
+                    drift_bound=0.0001,
+                    provenance="fixture host clock",
+                )
+
+            clock = QualifiedClock(
+                elapsed=time.monotonic, evidence=host_clock_evidence, ceiling=0.5
+            )
             feeds = server.app.state.standing_feeds
             feeds.clock = clock
             reader = RegistryFeedReader(

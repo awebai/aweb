@@ -1,0 +1,144 @@
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
+)
+
+// idStatementSource is the holder's ID statement for cross-issuer standing
+// (docs/team-auth-envelope-v2.md, "Ordinary member standing"; docs/awid-sot.md,
+// "Acquiring the statement"). When the member's nearest registered identity
+// selects another registry than its team, the ordinary source carries this
+// statement second and connect carries it alone, through the one attach path
+// (awid.IDStatementSource).
+//
+// The holder reads it from the existing holder-authenticated
+// GET /v1/did/{did_aw}/full at the identity's registry and checks it against
+// its own signed ID certificate, as installed, and its own key: the statement
+// must bind exactly that certificate's digest, that key and that registry.
+// Only the server's applied feed decides current standing, and connect
+// re-verifies the chain live, so the holder reads no status for this.
+type idStatementSource struct {
+	mu       sync.Mutex
+	identity *awconfig.WorktreeIdentity
+	chain    map[string]any
+	key      ed25519.PrivateKey
+	// registry is the identity's registry, selected by the caller, never by
+	// a response.
+	registry string
+	client   *awid.RegistryClient
+	// cached is the last verified statement and cachedKey the registry key
+	// read from the registry's authenticated signing-key read to verify it.
+	cached    json.RawMessage
+	cachedKey string
+}
+
+func newIDStatementSource(identity *awconfig.WorktreeIdentity, chain map[string]any, key ed25519.PrivateKey, registry string, client *awid.RegistryClient) *idStatementSource {
+	return &idStatementSource{identity: identity, chain: chain, key: key, registry: registry, client: client}
+}
+
+// Statement supplies the ID statement when teamRegistry is not the
+// identity's registry. It reports false, with no request, when the team
+// statement covers admission: the same registry, or no registered identity
+// in the installed chain.
+func (s *idStatementSource) Statement(ctx context.Context, teamRegistry string) (json.RawMessage, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.identity == nil || strings.TrimSpace(s.registry) == "" || awid.SameRegistryOrigin(s.registry, teamRegistry) {
+		return nil, false, nil
+	}
+	registered, ok, err := s.registeredCertificate()
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	digest, err := awid.IDCertificateSHA256(registered.Signed())
+	if err != nil {
+		return nil, true, err
+	}
+	memberDID := awid.ComputeDIDKey(s.key.Public().(ed25519.PublicKey))
+	if s.usable(s.cached, digest, memberDID) {
+		return s.cached, true, nil
+	}
+	s.cached = nil
+	client := s.client
+	if client == nil {
+		client = awid.NewAWIDRegistryClient(nil, nil)
+	}
+	if err := client.Resolver.TrustRegistryOrigin(s.registry); err != nil {
+		return nil, true, err
+	}
+	mapping, err := client.GetDIDFull(ctx, s.registry, registered.ID(), s.key)
+	if err != nil {
+		return nil, true, fmt.Errorf("read the identity's ID statement: %w", err)
+	}
+	if len(mapping.Standing) == 0 {
+		return nil, true, fmt.Errorf("the identity registry supplied no ID statement for %s's current ID certificate", registered.ID())
+	}
+	registryKey, err := client.RegistrySigningKey(ctx, s.registry)
+	if err != nil {
+		return nil, true, err
+	}
+	if _, err := awid.VerifyMemberStanding(mapping.Standing, s.registry, registryKey, digest, memberDID, time.Now()); err != nil {
+		return nil, true, fmt.Errorf("the identity registry's ID statement does not bind the installed ID certificate and key: %w", err)
+	}
+	s.cached = mapping.Standing
+	s.cachedKey = registryKey
+	if !s.usable(s.cached, digest, memberDID) {
+		s.cached = nil
+		return nil, true, fmt.Errorf("the identity registry's ID statement expires within a minute")
+	}
+	return s.cached, true, nil
+}
+
+// registeredCertificate is the installed chain's nearest registered
+// identity, the last did:aw certificate, when it is the holder itself. A
+// seat whose nearest registered identity is another, such as its machine,
+// holds no key that can read that identity's statement.
+func (s *idStatementSource) registeredCertificate() (awid.IDCertificateView, bool, error) {
+	if s.chain == nil {
+		return awid.IDCertificateView{}, false, nil
+	}
+	chain, err := awid.IDChainFromBundle(s.chain)
+	if err != nil {
+		return awid.IDCertificateView{}, false, err
+	}
+	var nearest *awid.IDCertificateView
+	for _, certificate := range chain.Certificates() {
+		if strings.HasPrefix(certificate.ID(), "did:aw:") {
+			certificate := certificate
+			nearest = &certificate
+		}
+	}
+	if nearest == nil {
+		return awid.IDCertificateView{}, false, nil
+	}
+	if nearest.ID() != s.identity.StableID {
+		return awid.IDCertificateView{}, true, fmt.Errorf("this identity's nearest registered identity %s is held by another identity, whose key must read its ID statement", nearest.ID())
+	}
+	return *nearest, true, nil
+}
+
+// usable reports whether raw still verifies for exactly this certificate,
+// key and registry, and is more than a minute from expiry, as the team
+// statement's reuse rule (teamStandingSource).
+func (s *idStatementSource) usable(raw json.RawMessage, digest, memberDID string) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	expiry, err := awid.VerifyMemberStanding(raw, s.registry, s.cachedKey, digest, memberDID, time.Now())
+	return err == nil && time.Now().Add(time.Minute).Before(expiry)
+}
+
+func (s *idStatementSource) Renew() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cached = nil
+}

@@ -27,7 +27,10 @@ import (
 // PostgreSQL, with an authoritative DNS zone for one domain
 // (scripts/test-egress/aweb_fixture.py).
 type realStack struct {
-	RegistryURL       string `json:"registry_url"`
+	RegistryURL string `json:"registry_url"`
+	// TeamRegistryURL is the second registry serving
+	// AW_COMMAND_TEAM_REGISTRY_DOMAIN, when the stack runs one.
+	TeamRegistryURL   string `json:"team_registry_url"`
 	ServerURL         string `json:"server_url"`
 	ServerListenerURL string `json:"server_listener_url"`
 	DNSPort           int    `json:"dns_port"`

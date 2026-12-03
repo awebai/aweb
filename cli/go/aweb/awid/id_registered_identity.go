@@ -39,10 +39,21 @@ func NearestRegisteredIdentity(bundle map[string]any, subject IDChainSubject, ev
 	if err != nil {
 		return RegisteredIdentity{}, false
 	}
-	canonical, err := CanonicalJSONValue(revision.Signed)
+	digest, err := IDCertificateSHA256(revision.Signed)
 	if err != nil {
 		return RegisteredIdentity{}, false
 	}
+	return RegisteredIdentity{ID: id, CertificateSHA256: digest, DIDKey: key}, true
+}
+
+// IDCertificateSHA256 is the digest an ID standing statement binds: the
+// lowercase SHA-256 hex of the complete signed ID certificate's canonical
+// JSON, signature included (docs/awid-sot.md, "Member standing statements").
+func IDCertificateSHA256(signed map[string]any) (string, error) {
+	canonical, err := CanonicalJSONValue(signed)
+	if err != nil {
+		return "", err
+	}
 	digest := sha256.Sum256([]byte(canonical))
-	return RegisteredIdentity{ID: id, CertificateSHA256: hex.EncodeToString(digest[:]), DIDKey: key}, true
+	return hex.EncodeToString(digest[:]), nil
 }
