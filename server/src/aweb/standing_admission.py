@@ -24,7 +24,6 @@ import asyncio
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
 
 from awid.team_certificate import (
     CheckedTeamCertificate,
@@ -33,7 +32,7 @@ from awid.team_certificate import (
 )
 from fastapi import HTTPException
 
-from awid.standing_clock import QualifiedClock
+from awid.standing_clock import QualifiedClock, TimeInterval
 from awid.member_standing import (
     FeedFollower,
     RegistryFeedReader,
@@ -119,7 +118,7 @@ class StandingFeeds:
     def __init__(
         self,
         *,
-        clock: Callable[[], datetime | None],
+        clock: Callable[[], TimeInterval | None],
         reader_for: Callable[[str], object] | None = None,
         pins: Mapping[str, bytes] | None = None,
         poll_interval: float = 5.0,
@@ -183,7 +182,7 @@ class AdmittedStatement:
     # "team" or "ID": names the statement in a refusal.
     role: str
 
-    def recheck(self, now: datetime | None) -> None:
+    def recheck(self, now: TimeInterval | None) -> None:
         try:
             self.view.admit(self.statement, now=now, generation=self.generation)
         except StandingRefusal as refusal:
@@ -288,7 +287,7 @@ def _admit_statement(
         if (
             view.resume_after() is None
             and now is not None
-            and now < statement.expires_at
+            and now.latest < statement.expires_at
         ):
             follower.anchor(statement)
         view.admit(statement, now=now, generation=generation)

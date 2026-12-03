@@ -11,7 +11,7 @@ import (
 )
 
 // The mail text formatters are aw's (cli/go/cmd/aw/format.go:17-88,
-// 252-256, 307-343). aw's reply hint is left out until aweb has mail reply.
+// 252-266, 307-343), with the reply hint naming this client.
 
 func formatVerificationTag(status awid.VerificationStatus) string {
 	if status.Trusted() {
@@ -70,6 +70,98 @@ func preferredIdentityDisplayLabel(alias string, address string, stableID string
 	return strings.TrimSpace(fallback)
 }
 
+// writeMailReplyHint is aw's (cli/go/cmd/aw/format.go:259-266), naming this
+// client: it says once how to reply when any listed message has an id.
+func writeMailReplyHint(sb *strings.Builder, messages []awid.InboxMessage) {
+	for _, msg := range messages {
+		if strings.TrimSpace(msg.MessageID) != "" {
+			sb.WriteString("\nTo reply: aweb mail reply <message-id> --body-file <file>\n")
+			return
+		}
+	}
+}
+
+// inboxContinuation is what aw's inbox continuation line repeats: the
+// selection flags as given, --show-all, and a non-default --limit.
+type inboxContinuation struct {
+	team, identityHome string
+	showAll            bool
+	limit              int
+}
+
+// formatMailInbox is aw's (cli/go/cmd/aw/format.go:193-248), naming this
+// client and the selection flags it has.
+func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) string {
+	if len(resp.Messages) == 0 {
+		return "No messages.\n"
+	}
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("MAILS: %d\n\n", len(resp.Messages)))
+	seenConversations := map[string]bool{}
+	for _, msg := range resp.Messages {
+		conversationID := strings.TrimSpace(msg.ConversationID)
+		if conversationID != "" && !seenConversations[conversationID] {
+			sb.WriteString(fmt.Sprintf("Conversation %s:\n", conversationID))
+			seenConversations[conversationID] = true
+		}
+		subj := termtext.Line(strings.TrimSpace(msg.Subject))
+		if subj != "" {
+			subj = " — " + subj
+		}
+		tags := formatVerificationTag(msg.VerificationStatus) + formatContactTag(msg.IsContact)
+		sb.WriteString(fmt.Sprintf("- %s%s%s: %s\n", termtext.Line(preferredIdentityDisplayLabel(msg.FromAlias, msg.FromAddress, msg.FromStableID, msg.FromDID, "")), subj, tags, messageText(msg.Body, msg.DecryptError)))
+		for _, attachment := range msg.Attachments {
+			sb.WriteString(fmt.Sprintf("  Attachment %s: %s (%s, %d bytes, expires %s)\n", termtext.Line(attachment.ID), termtext.Line(attachment.Filename), termtext.Line(attachment.MediaType), attachment.Size, termtext.Line(attachment.ExpiresAt)))
+		}
+		if msg.ContentMode == awid.ContentModeEncryptedV2 && !msg.AttachmentsAvailable {
+			sb.WriteString("  Attachments unavailable.\n")
+		}
+		writeMailMessageID(&sb, msg.MessageID)
+	}
+	writeMailReplyHint(&sb, resp.Messages)
+	if resp.HasMore {
+		sb.WriteString("\nMore messages are not shown on this page.\n")
+		if cursor := strings.TrimSpace(resp.NextCursor); cursor != "" {
+			sb.WriteString("Continue with: aweb mail inbox")
+			for _, selection := range []struct {
+				name  string
+				value string
+			}{
+				{name: "team", value: continuation.team},
+				{name: "identity-home", value: continuation.identityHome},
+			} {
+				if value := strings.TrimSpace(selection.value); value != "" {
+					sb.WriteString(" --" + selection.name + " " + shellQuoteIfNeeded(value))
+				}
+			}
+			if continuation.showAll {
+				sb.WriteString(" --show-all")
+			}
+			if continuation.limit != 50 {
+				sb.WriteString(fmt.Sprintf(" --limit %d", continuation.limit))
+			}
+			sb.WriteString(" --cursor " + shellQuoteIfNeeded(cursor) + "\n")
+		}
+	}
+	return sb.String()
+}
+
+// shellQuoteIfNeeded is aw's teamUpShellQuoteIfNeeded and teamUpShellQuote
+// (cli/go/cmd/aw/team_up.go:891-917): a value left as it is when every rune
+// is shell-safe, single-quoted otherwise.
+func shellQuoteIfNeeded(s string) string {
+	if s == "" {
+		return "''"
+	}
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || strings.ContainsRune("_@%+=:,./-", r) {
+			continue
+		}
+		return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+	}
+	return s
+}
+
 func writeMailMessageID(sb *strings.Builder, messageID string) {
 	if id := strings.TrimSpace(messageID); id != "" {
 		sb.WriteString("  Message ID: " + termtext.Line(id) + "\n")
@@ -110,6 +202,7 @@ func formatMailShowResponse(resp *awid.InboxResponse, notice string) string {
 		}
 		writeMailMessageID(&sb, msg.MessageID)
 	}
+	writeMailReplyHint(&sb, resp.Messages)
 	return sb.String()
 }
 

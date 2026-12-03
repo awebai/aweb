@@ -303,7 +303,7 @@ async def test_own_delete_retry_is_admitted_at_the_standing_cutover(
         committed[member.alias] = response.json()
 
     monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
-    env.app.state.standing_feeds = StandingFeeds(clock=lambda: datetime.now(UTC))
+    env.app.state.standing_feeds = StandingFeeds(clock=lambda: _exact_now())
 
     retried = await _send_member_request(
         env,
@@ -339,3 +339,11 @@ async def test_own_delete_retry_is_admitted_at_the_standing_cutover(
         path=f"/v1/workspaces/{retiree.workspace}",
     )
     assert refused.status_code == 403, refused.text
+
+
+def _exact_now():
+    """An exact time: the test models zero clock uncertainty explicitly."""
+    from awid.standing_clock import TimeInterval
+
+    moment = datetime.now(UTC)
+    return TimeInterval(moment, moment, "exact test time")

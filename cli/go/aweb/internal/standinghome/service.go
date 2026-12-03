@@ -37,6 +37,8 @@ type Service struct {
 	Team                     string
 	RecordedIdentityRegistry string
 	RecordedTeamRegistry     string
+	// Alias is the home's alias in Team, as its membership records it.
+	Alias string
 }
 
 // LoadService reads, for a request of team (the active team when empty), a
@@ -189,7 +191,8 @@ func readServiceLocked(home Home, team string, signed bool) (SignedService, erro
 		return SignedService{}, fmt.Errorf("the service binding of %s changed while it was read; run the command again", filepath.ToSlash(home.Root))
 	}
 	read.Service = Service{Base: base, Audience: audience, Registry: registry,
-		Team: team, RecordedIdentityRegistry: identity.RegistryURL, RecordedTeamRegistry: selected.RegistryURL}
+		Team: team, RecordedIdentityRegistry: identity.RegistryURL, RecordedTeamRegistry: selected.RegistryURL,
+		Alias: strings.TrimSpace(selected.Alias)}
 	if mismatch != nil {
 		return read, mismatch
 	}
