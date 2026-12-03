@@ -1,5 +1,8 @@
 # Knowledge log
 
+## 2026-12-03
+* **Creation**: decision [the coordinator decides refactor implementation gaps](the-coordinator-decides-refactor-implementation-gaps.md) — harvested from the `servers` coordinator seat; operator direction source-reported through coordinator and protocol-coordination relays, replacing the 2026-12-02 per-change operator approval for new code in the refactor.
+
 ## 2026-11-10
 * **Update**: [operating-continuity](operating-continuity.md) and index — the historical coordinator record (decisions, docs and memory) is named at its location in the private ac repository, under `aweb-team-records/agents/coordinator/`, moved from this repository at `07b554c1f`.
 
