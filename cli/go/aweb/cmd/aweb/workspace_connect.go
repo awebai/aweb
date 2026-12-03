@@ -360,7 +360,7 @@ func readTeamServer(ctx context.Context, home standinghome.Home, resolver awid.T
 	if err != nil {
 		var missing *awid.RegistryError
 		if errors.As(err, &missing) && missing.StatusCode == http.StatusNotFound {
-			return nil, fmt.Errorf("no team server record is published for %s, so no service is verified for it", teamID)
+			return nil, &teamServerRecordMissing{teamID: teamID}
 		}
 		return nil, fmt.Errorf("read team server for %s: %w", teamID, err)
 	}
@@ -384,6 +384,14 @@ func readTeamServer(ctx context.Context, home standinghome.Home, resolver awid.T
 		return nil, fmt.Errorf("team server record for %s does not verify: %w", teamID, err)
 	}
 	return verified, nil
+}
+
+// teamServerRecordMissing is the registry's not-found for a team's server
+// record.
+type teamServerRecordMissing struct{ teamID string }
+
+func (e *teamServerRecordMissing) Error() string {
+	return fmt.Sprintf("no team server record is published for %s, so no service is verified for it", e.teamID)
 }
 
 // postConnect is aw's (init_connect.go:288-322): the request is signed with

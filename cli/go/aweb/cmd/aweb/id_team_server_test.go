@@ -1,10 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
-	"errors"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,54 +43,156 @@ func newServiceOperator(t *testing.T, ctx context.Context) serviceOperator {
 	return serviceOperator{createWorld: world, teamID: awid.BuildTeamID(world.domain, "crew"), origin: strings.TrimSuffix(world.stack.ServerURL, "/api"), base: world.stack.ServerURL}
 }
 
-func (o serviceOperator) request(service string) teamServiceRequest {
-	return teamServiceRequest{Name: "crew", Namespace: o.domain, Service: service, Resolver: o.stack.TXTResolver()}
+// commandRun is one run of the aweb command line.
+type commandRun struct {
+	stdout []byte
+	stderr []byte
+	exit   int
+}
+
+// runCommandLine runs the command line args with --identity-home home and --json, its
+// DNS reads answered by resolver.
+func runCommandLine(t *testing.T, resolver awid.TXTResolver, home string, args ...string) commandRun {
+	t.Helper()
+	previous := teamServiceResolver
+	teamServiceResolver = resolver
+	defer func() { teamServiceResolver = previous }()
+	var stdout, stderr bytes.Buffer
+	exit := runCLI(append(append([]string{"--identity-home", home}, args...), "--json"), &stdout, &stderr)
+	return commandRun{stdout: stdout.Bytes(), stderr: stderr.Bytes(), exit: exit}
+}
+
+func (o serviceOperator) run(t *testing.T, home string, args ...string) commandRun {
+	t.Helper()
+	return runCommandLine(t, o.stack.TXTResolver(), home, args...)
+}
+
+func (o serviceOperator) register(t *testing.T, service string) commandRun {
+	t.Helper()
+	return o.run(t, o.home, "id", "team", "register", "--service", service, "--team", o.teamID)
+}
+
+func (o serviceOperator) setServer(t *testing.T, url string) commandRun {
+	t.Helper()
+	return o.run(t, o.home, "id", "team", "set-server", "--team", "crew", "--namespace", o.domain, "--url", url)
+}
+
+func (o serviceOperator) showServer(t *testing.T, home string) commandRun {
+	t.Helper()
+	return o.run(t, home, "id", "team", "show-server", "--team", "crew", "--namespace", o.domain)
+}
+
+// answer decodes a successful run's one JSON document, and checks it has
+// exactly the keys want, besides the optional keys the contract allows.
+func (r commandRun) answer(t *testing.T, want ...string) map[string]any {
+	t.Helper()
+	if r.exit != 0 {
+		t.Fatalf("exit %d; stdout %s; stderr %s", r.exit, r.stdout, r.stderr)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(r.stdout, &out); err != nil {
+		t.Fatalf("stdout %q: %v", r.stdout, err)
+	}
+	var keys []string
+	for key, value := range out {
+		if steps, ok := value.([]any); key == "next_steps" && ok && len(steps) > 0 {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	sort.Strings(want)
+	if !reflect.DeepEqual(keys, want) {
+		t.Fatalf("answer keys %v; want %v (%s)", keys, want, r.stdout)
+	}
+	return out
+}
+
+// refusal decodes a failed run's error envelope.
+func (r commandRun) refusal(t *testing.T) map[string]any {
+	t.Helper()
+	if r.exit == 0 {
+		t.Fatalf("exit 0; want a refusal; stdout %s", r.stdout)
+	}
+	var out struct {
+		Error map[string]any `json:"error"`
+	}
+	if err := json.Unmarshal(r.stdout, &out); err != nil || out.Error == nil {
+		t.Fatalf("stdout %q is not an error envelope: %v", r.stdout, err)
+	}
+	return out.Error
+}
+
+var (
+	registerKeys = []string{"status", "awid_team_id", "service_url", "dry_run", "timestamp", "controller_did"}
+	serverKeys   = []string{"status", "team_id", "server_url", "audience", "issued_at", "team_did_key", "registry_url"}
+)
+
+func (o serviceOperator) teamKey(t *testing.T) ed25519.PrivateKey {
+	t.Helper()
+	key, err := standinghome.LoadTeamKey(o.home, o.domain, "crew")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+// teamWorld is the operator's team as the team tests' helpers see it.
+func (o serviceOperator) teamWorld(t *testing.T) *teamWorld {
+	t.Helper()
+	registry := awid.NewAWIDRegistryClient(nil, o.stack.TXTResolver())
+	if err := registry.Resolver.TrustRegistryOrigin(o.stack.RegistryURL); err != nil {
+		t.Fatal(err)
+	}
+	return &teamWorld{stack: o.stack, registry: registry, domain: o.domain, team: "crew", teamID: o.teamID, teamKey: o.teamKey(t)}
 }
 
 // member admits a local seat to the team with the operator's team key and
 // returns its standing home, pinned to the team's registry.
 func (o serviceOperator) member(t *testing.T, ctx context.Context) string {
 	t.Helper()
-	teamKey, err := standinghome.LoadTeamKey(o.home, o.domain, "crew")
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry := awid.NewAWIDRegistryClient(nil, o.stack.TXTResolver())
-	if err := registry.Resolver.TrustRegistryOrigin(o.stack.RegistryURL); err != nil {
-		t.Fatal(err)
-	}
-	world := &teamWorld{stack: o.stack, registry: registry, domain: o.domain, team: "crew", teamID: o.teamID, teamKey: teamKey}
 	key := newKey(t)
-	return memberHome(t, o.stack.RegistryURL, o.teamID, "seat", key, world.admit(t, ctx, "seat", key))
+	return memberHome(t, o.stack.RegistryURL, o.teamID, "seat", key, o.teamWorld(t).admit(t, ctx, "seat", key))
 }
 
-// The team's operator registers the team with its service and publishes the
-// team server record naming the service's mounted base, both signed with the
-// team key its home holds; show-server reports the record as connect verifies
-// it, and a member then connects to that base.
+// replaceTeamKey puts key in the operator's team-key file.
+func (o serviceOperator) replaceTeamKey(t *testing.T, key ed25519.PrivateKey) {
+	t.Helper()
+	current := o.teamKey(t)
+	if err := standinghome.RemoveTeamKey(o.home, o.domain, "crew", current.Public().(ed25519.PublicKey)); err != nil {
+		t.Fatal(err)
+	}
+	if key != nil {
+		if err := standinghome.CreateTeamKey(o.home, o.domain, "crew", key); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The team's controller registers the team with its service and publishes
+// the team server record naming the service's mounted base, both signed with
+// the team key its home holds, with the contract's argv and answers;
+// show-server reports the record as connect verifies it, and a member then
+// connects to that base.
 func TestIDTeamServerBindsTheTeamToItsService(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	op := newServiceOperator(t, ctx)
-	home := resolvedHome(t, op.home)
+	teamDID := didOf(op.teamKey(t))
 
-	registered, err := executeTeamRegister(ctx, home, op.request(op.origin))
-	if err != nil {
-		t.Fatalf("register: %v", err)
+	registered := op.register(t, op.origin).answer(t, registerKeys...)
+	if registered["awid_team_id"] != op.teamID || registered["service_url"] != op.origin || registered["dry_run"] != false || registered["controller_did"] != teamDID || registered["timestamp"] == "" {
+		t.Fatalf("register %v; want %s registered at %s under %s", registered, op.teamID, op.origin, teamDID)
 	}
-	if registered.TeamID != op.teamID || registered.ServiceURL != op.origin {
-		t.Fatalf("register %+v; want %s registered at the service's origin", registered, op.teamID)
+	published := op.setServer(t, op.base).answer(t, serverKeys...)
+	shown := op.showServer(t, op.home).answer(t, serverKeys...)
+	for _, out := range []map[string]any{published, shown} {
+		if out["team_id"] != op.teamID || out["server_url"] != op.base || out["team_did_key"] != teamDID || out["registry_url"] != op.pin(t) {
+			t.Fatalf("answer %v; want %s's record naming %s under %s at %s", out, op.teamID, op.base, teamDID, op.pin(t))
+		}
 	}
-	published, err := executeTeamSetServer(ctx, home, op.request(op.base))
-	if err != nil {
-		t.Fatalf("set-server: %v", err)
-	}
-	shown, err := executeTeamShowServer(ctx, home, op.request(""))
-	if err != nil {
-		t.Fatalf("show-server: %v", err)
-	}
-	if published.ServerURL != op.base || shown.ServerURL != op.base || shown.Status != "verified" || shown.TeamDIDKey != published.TeamDIDKey {
-		t.Fatalf("published %+v, shown %+v; want the verified record naming %s", published, shown, op.base)
+	if published["status"] != "published" || shown["status"] != "verified" {
+		t.Fatalf("published %v, shown %v", published, shown)
 	}
 	if _, err := executeWorkspaceConnect(ctx, resolvedHome(t, op.member(t, ctx)), op.base, op.teamID, op.stack.TXTResolver()); err != nil {
 		t.Fatalf("a member's connect to the published base: %v", err)
@@ -90,88 +200,101 @@ func TestIDTeamServerBindsTheTeamToItsService(t *testing.T) {
 }
 
 // The service accepts a registration only for its own origin: a --service on
-// another origin of the same server is refused by the service.
+// another origin of the same server is refused by the service, and its open
+// code is the error's code and reason.
 func TestIDTeamRegisterIsRefusedForAnotherOrigin(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	op := newServiceOperator(t, ctx)
-	other := strings.Replace(op.origin, "//localhost:", "//127.0.0.1:", 1)
-	_, err := executeTeamRegister(ctx, resolvedHome(t, op.home), op.request(other))
-	if err == nil || !strings.Contains(err.Error(), "service_url_mismatch") {
-		t.Fatalf("register at another origin: %v; want the service's service_url_mismatch", err)
+	refused := op.register(t, strings.Replace(op.origin, "//localhost:", "//127.0.0.1:", 1)).refusal(t)
+	if refused["code"] != "service_url_mismatch" || refused["reason"] != "service_url_mismatch" || refused["http_status"] != float64(http.StatusUnprocessableEntity) {
+		t.Fatalf("refusal %v; want the service's service_url_mismatch", refused)
+	}
+}
+
+// The register answer is the signed request's: the service reports its
+// outcome, and a team key it names cannot replace the key that signed. The
+// service is a peer that checks the signed POST under the registry-pinned
+// key and answers with a matching, omitted or different key.
+func TestIDTeamRegisterReportsTheKeyThatSigned(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	op := newServiceOperator(t, ctx)
+	key := op.teamKey(t)
+	pinned := didOf(key)
+	for _, tc := range []struct{ name, responseKey string }{
+		{"matching", pinned}, {"omitted", ""}, {"different", didOf(newKey(t))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var checked atomic.Int32
+			var peer *httptest.Server
+			peer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/teams/service-register" {
+					http.NotFound(w, r)
+					return
+				}
+				var body struct {
+					TeamID    string `json:"awid_team_id"`
+					Service   string `json:"service_url"`
+					DryRun    bool   `json:"dry_run"`
+					Timestamp string `json:"timestamp"`
+					Signature string `json:"controller_signature"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if body.TeamID != op.teamID || body.Service != peer.URL || body.DryRun || body.Timestamp == "" {
+					t.Errorf("wrong signed target: %+v", body)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				payload, err := awid.CanonicalJSONValue(map[string]any{
+					"operation": "team_service_register", "awid_team_id": body.TeamID,
+					"service_url": body.Service, "dry_run": false, "timestamp": body.Timestamp,
+				})
+				if err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				signature, err := base64.RawStdEncoding.DecodeString(body.Signature)
+				if err != nil || !ed25519.Verify(key.Public().(ed25519.PublicKey), []byte(payload), signature) {
+					t.Error("the registration signature does not verify under the registry-pinned team key")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				checked.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": "registered", "team_did_key": tc.responseKey})
+			}))
+			defer peer.Close()
+			out := op.register(t, peer.URL).answer(t, registerKeys...)
+			if checked.Load() != 1 {
+				t.Fatalf("checked signed POSTs %d; want 1", checked.Load())
+			}
+			if out["controller_did"] != pinned || out["status"] != "registered" {
+				t.Fatalf("answer %v; want the registry-pinned signing key %s", out, pinned)
+			}
+		})
 	}
 }
 
 // Only the team key the registry pins signs for the team: a home whose team
-// key is not the current one is refused before anything is sent.
+// key is not the current one is refused before anything is published.
 func TestIDTeamServerRefusesAKeyTheRegistryDoesNotPin(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	op := newServiceOperator(t, ctx)
-	current, err := standinghome.LoadTeamKey(op.home, op.domain, "crew")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := standinghome.RemoveTeamKey(op.home, op.domain, "crew", current.Public().(ed25519.PublicKey)); err != nil {
-		t.Fatal(err)
-	}
-	if err := standinghome.CreateTeamKey(op.home, op.domain, "crew", newKey(t)); err != nil {
-		t.Fatal(err)
-	}
-	home := resolvedHome(t, op.home)
-	for name, run := range map[string]func() error{
-		"register":   func() error { _, err := executeTeamRegister(ctx, home, op.request(op.origin)); return err },
-		"set-server": func() error { _, err := executeTeamSetServer(ctx, home, op.request(op.base)); return err },
-	} {
-		if err := run(); err == nil || !strings.Contains(err.Error(), "is not the team key the registry pins") {
-			t.Fatalf("%s with another team key: %v", name, err)
+	op.replaceTeamKey(t, newKey(t))
+	for name, run := range map[string]commandRun{"register": op.register(t, op.origin), "set-server": op.setServer(t, op.base)} {
+		if refused := run.refusal(t); !strings.Contains(refused["message"].(string), "is not the team key the registry pins") {
+			t.Fatalf("%s with another team key: %v", name, refused)
 		}
 	}
-	if _, err := executeTeamShowServer(ctx, home, op.request("")); err == nil || !strings.Contains(err.Error(), "no team server record") {
-		t.Fatalf("show-server after the refused publish: %v; want no record", err)
-	}
-}
-
-// Without the team key the home refuses team_key_missing and sends nothing.
-func TestIDTeamServerNeedsTheHomesTeamKey(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-	op := newServiceOperator(t, ctx)
-	current, err := standinghome.LoadTeamKey(op.home, op.domain, "crew")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := standinghome.RemoveTeamKey(op.home, op.domain, "crew", current.Public().(ed25519.PublicKey)); err != nil {
-		t.Fatal(err)
-	}
-	home := resolvedHome(t, op.home)
-	for name, run := range map[string]func() error{
-		"register":   func() error { _, err := executeTeamRegister(ctx, home, op.request(op.origin)); return err },
-		"set-server": func() error { _, err := executeTeamSetServer(ctx, home, op.request(op.base)); return err },
-	} {
-		var refused *refusal
-		if err := run(); err == nil || !errors.As(err, &refused) || refused.code != "team_key_missing" {
-			t.Fatalf("%s without the team key: %v; want team_key_missing", name, err)
-		}
-	}
-}
-
-// A record naming another base than the member connects to is not that
-// service's: connect refuses it.
-func TestIDTeamSetServerNamesTheBaseConnectRequires(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-	op := newServiceOperator(t, ctx)
-	home := resolvedHome(t, op.home)
-	if _, err := executeTeamRegister(ctx, home, op.request(op.origin)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := executeTeamSetServer(ctx, home, op.request(op.origin)); err != nil {
-		t.Fatalf("set-server at the origin: %v", err)
-	}
-	_, err := executeWorkspaceConnect(ctx, resolvedHome(t, op.member(t, ctx)), op.base, op.teamID, op.stack.TXTResolver())
-	if err == nil || !strings.Contains(err.Error(), "is not the server") {
-		t.Fatalf("connect to a base the record does not name: %v", err)
+	if refused := op.showServer(t, op.home).refusal(t); refused["classification"] != "team_server_record_missing" {
+		t.Fatalf("show-server after the refused publish: %v; want team_server_record_missing", refused)
 	}
 }
 
@@ -182,30 +305,88 @@ func TestIDTeamServerRefusesAMembersKeyAsTheTeamKey(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	op := newServiceOperator(t, ctx)
-	current, err := standinghome.LoadTeamKey(op.home, op.domain, "crew")
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry := awid.NewAWIDRegistryClient(nil, op.stack.TXTResolver())
-	if err := registry.Resolver.TrustRegistryOrigin(op.stack.RegistryURL); err != nil {
-		t.Fatal(err)
-	}
-	world := &teamWorld{stack: op.stack, registry: registry, domain: op.domain, team: "crew", teamID: op.teamID, teamKey: current}
 	member := newKey(t)
-	world.admit(t, ctx, "seat", member)
-	if err := standinghome.RemoveTeamKey(op.home, op.domain, "crew", current.Public().(ed25519.PublicKey)); err != nil {
+	op.teamWorld(t).admit(t, ctx, "seat", member)
+	op.replaceTeamKey(t, member)
+	for name, run := range map[string]commandRun{"register": op.register(t, op.origin), "set-server": op.setServer(t, op.base)} {
+		if refused := run.refusal(t); !strings.Contains(refused["message"].(string), "is not the team key the registry pins") {
+			t.Fatalf("%s with a member's key: %v", name, refused)
+		}
+	}
+}
+
+// Without the team key the home refuses team_key_missing and sends nothing.
+func TestIDTeamServerNeedsTheHomesTeamKey(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	op := newServiceOperator(t, ctx)
+	op.replaceTeamKey(t, nil)
+	for name, run := range map[string]commandRun{"register": op.register(t, op.origin), "set-server": op.setServer(t, op.base)} {
+		if refused := run.refusal(t); refused["code"] != "team_key_missing" {
+			t.Fatalf("%s without the team key: %v; want team_key_missing", name, refused)
+		}
+	}
+}
+
+// A record naming another base than the member connects to is not that
+// service's: connect refuses it.
+func TestIDTeamSetServerNamesTheBaseConnectRequires(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	op := newServiceOperator(t, ctx)
+	op.register(t, op.origin).answer(t, registerKeys...)
+	op.setServer(t, op.origin).answer(t, serverKeys...)
+	_, err := executeWorkspaceConnect(ctx, resolvedHome(t, op.member(t, ctx)), op.base, op.teamID, op.stack.TXTResolver())
+	if err == nil || !strings.Contains(err.Error(), "is not the server") {
+		t.Fatalf("connect to a base the record does not name: %v", err)
+	}
+}
+
+// awidRecord answers the namespace's _awid record with value, and every other
+// name as the stack's DNS does.
+type awidRecord struct {
+	awid.TXTResolver
+	name, value string
+}
+
+func (r awidRecord) LookupTXT(ctx context.Context, name string) ([]string, error) {
+	if strings.TrimSuffix(name, ".") == strings.TrimSuffix(r.name, ".") {
+		return []string{r.value}, nil
+	}
+	return r.TXTResolver.LookupTXT(ctx, name)
+}
+
+// show-server needs no controller home. A member's home reads the record at
+// its membership's pin and verifies it with its own key's read of the
+// private team. A home that records nothing for the team takes the registry
+// from the namespace's _awid record alone, and is refused when it names none
+// or names one that is not a usable registry origin. (The stack's registry
+// is a loopback http origin, which an _awid record may not name, so the
+// record-named success path is not exercised here.)
+func TestIDTeamShowServerNeedsNoControllerHome(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	op := newServiceOperator(t, ctx)
+	op.setServer(t, op.base).answer(t, serverKeys...)
+
+	shown := op.showServer(t, op.member(t, ctx)).answer(t, serverKeys...)
+	if shown["status"] != "verified" || shown["server_url"] != op.base || shown["registry_url"] != op.pin(t) {
+		t.Fatalf("a member's show-server %v", shown)
+	}
+
+	empty := filepath.Join(canonicalDir(t), "empty")
+	if err := standinghome.WriteMarker(empty); err != nil {
 		t.Fatal(err)
 	}
-	if err := standinghome.CreateTeamKey(op.home, op.domain, "crew", member); err != nil {
-		t.Fatal(err)
-	}
-	home := resolvedHome(t, op.home)
-	for name, run := range map[string]func() error{
-		"register":   func() error { _, err := executeTeamRegister(ctx, home, op.request(op.origin)); return err },
-		"set-server": func() error { _, err := executeTeamSetServer(ctx, home, op.request(op.base)); return err },
+	for name, resolver := range map[string]awid.TXTResolver{
+		"a record naming none": op.stack.TXTResolver(),
+		"a record naming an unusable origin": awidRecord{
+			TXTResolver: op.stack.TXTResolver(), name: awid.AWIDTXTName(op.domain),
+			value: "awid=v1; controller=" + didOf(op.controller) + "; registry=" + op.pin(t) + ";",
+		},
 	} {
-		if err := run(); err == nil || !strings.Contains(err.Error(), "is not the team key the registry pins") {
-			t.Fatalf("%s with a member's key: %v", name, err)
+		if refused := runCommandLine(t, resolver, empty, "id", "team", "show-server", "--team", "crew", "--namespace", op.domain).refusal(t); !strings.Contains(refused["message"].(string), "records no registry") {
+			t.Fatalf("show-server with no recorded registry and %s: %v", name, refused)
 		}
 	}
 }
