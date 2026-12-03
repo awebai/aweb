@@ -25,7 +25,11 @@ results left from an earlier invocation are removed before the stage starts.
 
 The server's public origin is `http://server.localhost:8000`, a network alias
 of the `server` service. A team server record names plain http only on a
-loopback host, and AWID counts every name under `.localhost` as one.
+loopback host, and AWID counts every name under `.localhost` as one. The stack
+serves the real app under `/api` at that origin, as a hosted service mounts
+it: `aweb id team register` reaches the service at its origin, and a team
+server record and `aweb workspace connect` name the mounted base,
+`http://server.localhost:8000/api`.
 
 ## Cases
 
@@ -56,6 +60,12 @@ It returns its evidence, or raises.
 - `aweb/id-create/refused-before-the-record` runs `aweb id create` before the
   record is published: the refusal gives the record to publish, the home's
   files are unchanged and the registry has no namespace.
+- `aweb/id-team/register-and-set-server` creates a team in a prepared
+  namespace, registers it with `aweb id team register --service` at the
+  server's origin, and reads the team back from the server's database under
+  the key the registry pins; it publishes the team's server record naming the
+  mounted base with `aweb id team set-server`, and `aweb id team show-server`
+  reads the same record back, verified.
 - `aweb/id-create/local` creates a seat's key-only identity with
   `aweb id create --local`, checks aw's `identity.yaml` and `signing.key` under
   the standing marker, and checks that a rerun returns the same identity.

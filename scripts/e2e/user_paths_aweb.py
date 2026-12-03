@@ -32,8 +32,12 @@ AWEB = os.environ["AWEB_BIN"]
 SEAT = "/opt/user-paths/user-paths-seat"
 SERVER_PYTHON = "/opt/candidate-browser/server/.venv/bin/python"
 REGISTRY = "http://awid:8010"
-# The server's public origin: a team server record may name it (see the stack).
-SERVICE = "http://server.localhost:8000"
+# The server's public origin, where `aweb id team register` reaches it: a
+# team server record may name it (see the stack). The API is mounted at /api
+# under it, and SERVICE, that mounted base, is what a team server record
+# names and what members connect to.
+SERVICE_ORIGIN = "http://server.localhost:8000"
+SERVICE = SERVICE_ORIGIN + "/api"
 WORK = Path("/work")
 
 
@@ -384,6 +388,117 @@ def id_team_create_in_a_prepared_namespace():
         created=created,
         key_act=act,
         again=again,
+    )
+
+
+def id_team_register_and_set_server():
+    """The team controller's home registers its team with the service at the
+    service's origin and publishes the team's server record naming the
+    mounted base: the service stores the team under the key the registry
+    pins, and show-server reads the same base back, verified."""
+    domain = f"service-{secrets.token_hex(6)}.test"
+    home = str(WORK / "aweb" / "service-controller")
+    flags = ["--json", "--identity-home", home]
+    prepared = answer(
+        aweb(
+            *flags,
+            "id",
+            "namespace",
+            "prepare-controller",
+            "--domain",
+            domain,
+            "--registry",
+            REGISTRY,
+        ),
+        "aweb id namespace prepare-controller",
+    )
+    publish_txt(prepared["dns_name"], prepared["dns_value"])
+    # As for team create's own case: until DNS serves the record, team create
+    # refuses with the record to publish; any other failure fails the case.
+    deadline = time.monotonic() + 30
+    command = ["id", "team", "create", "--name", "crew", "--namespace", domain]
+    while True:
+        result = aweb(*flags, *command)
+        if result.returncode == 0:
+            break
+        refused = refusal(result, "aweb id team create")
+        if prepared["dns_value"] not in refused["message"]:
+            raise AssertionError(
+                f"id team create failed, not awaiting the record: {refused}"
+            )
+        if time.monotonic() > deadline:
+            raise AssertionError(f"DNS never served the record: {refused}")
+        time.sleep(0.5)
+    created = answer(result, "aweb id team create")
+    team_id = created["team_id"]
+    registered = answer(
+        aweb(
+            *flags,
+            "id",
+            "team",
+            "register",
+            "--service",
+            SERVICE_ORIGIN,
+            "--team",
+            team_id,
+        ),
+        "aweb id team register",
+    )
+    if (
+        registered["status"],
+        registered["awid_team_id"],
+        registered["service_url"],
+        registered["controller_did"],
+    ) != ("created", team_id, SERVICE_ORIGIN, created["team_did_key"]):
+        raise AssertionError(f"id team register answered {registered}")
+    # The service names the base it answers at, its mount included.
+    if SERVICE not in json.dumps(registered.get("next_steps")):
+        raise AssertionError(
+            f"the service's next steps do not name {SERVICE}: {registered}"
+        )
+    stored = server_row(
+        "SELECT team_id, team_did_key FROM aweb.teams WHERE team_id = $1",
+        team_id,
+    )
+    if stored != {"team_id": team_id, "team_did_key": created["team_did_key"]}:
+        raise AssertionError(f"the server stores the team as {stored}")
+    published = answer(
+        aweb(
+            *flags,
+            "id",
+            "team",
+            "set-server",
+            "--team",
+            "crew",
+            "--namespace",
+            domain,
+            "--url",
+            SERVICE,
+        ),
+        "aweb id team set-server",
+    )
+    if (
+        published["status"],
+        published["team_id"],
+        published["server_url"],
+        published["team_did_key"],
+        published["registry_url"],
+    ) != ("published", team_id, SERVICE, created["team_did_key"], REGISTRY):
+        raise AssertionError(f"id team set-server answered {published}")
+    shown = answer(
+        aweb(
+            *flags, "id", "team", "show-server", "--team", "crew", "--namespace", domain
+        ),
+        "aweb id team show-server",
+    )
+    if shown != dict(published, status="verified"):
+        raise AssertionError(f"show-server answered {shown}, not {published}")
+    return dict(
+        created=created,
+        registered=registered,
+        stored=stored,
+        published=published,
+        shown=shown,
     )
 
 
@@ -1293,6 +1408,7 @@ CASES = {
     "aweb/id-create/refused-before-the-record": id_create_refused_before_the_record,
     "aweb/id-team-create/in-a-prepared-namespace": id_team_create_in_a_prepared_namespace,
     "aweb/id-team-create/refused-without-the-controller": id_team_create_refused_without_the_controller,
+    "aweb/id-team/register-and-set-server": id_team_register_and_set_server,
     "aweb/id-create/local": id_create_local,
     "aweb/id-create/no-address": id_create_no_address,
     "aweb/init/unsupported-zero-effects": init_unsupported_zero_effects,

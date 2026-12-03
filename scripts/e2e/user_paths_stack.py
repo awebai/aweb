@@ -40,6 +40,19 @@ PILOT_SHA = os.environ.get("USER_PATHS_PILOT_SOURCE_SHA")
 PILOT_AWEB_SHA = os.environ.get("USER_PATHS_PILOT_AWEB_COMMIT")
 LOCAL_IMAGES = {}
 AWEB_BINARY = "/opt/user-paths/aweb"
+MOUNTED_SERVER = """
+from contextlib import asynccontextmanager
+import uvicorn
+from starlette.applications import Starlette
+from starlette.routing import Mount
+from aweb.api import create_app
+api = create_app()
+@asynccontextmanager
+async def lifespan(_):
+    async with api.router.lifespan_context(api):
+        yield
+uvicorn.run(Starlette(routes=[Mount("/api", app=api)], lifespan=lifespan), host="0.0.0.0", port=8000)
+"""
 EMPTY_ZONE = "$ORIGIN test.\n$TTL 1\n@ IN SOA ns.test. hostmaster.test. (1 1 1 1 1)\n@ IN NS ns.test.\nns IN A 127.0.0.1\n"
 
 
@@ -128,13 +141,15 @@ def configuration(dns=None):
         ),
         "server": dict(
             image=LOCAL_IMAGES["runtime"],
+            # The real app under /api, as a hosted service mounts it
+            # (scripts/test-egress/aweb_fixture.py serves it the same way), so
+            # `aweb id team register` reaches the service at its origin and
+            # members connect to the mounted base. A mounted app runs its own
+            # lifespan only when its host runs it (aweb.api.create_app).
             entrypoint=[
-                "/opt/candidate-browser/server/.venv/bin/aweb",
-                "serve",
-                "--host",
-                "0.0.0.0",
-                "--port",
-                "8000",
+                "/opt/candidate-browser/server/.venv/bin/python",
+                "-c",
+                MOUNTED_SERVER,
             ],
             environment=dict(
                 common,
@@ -216,7 +231,7 @@ def wait_ready():
         "-c",
         """
 import json,sys,time,urllib.error,urllib.request
-for origin in ['http://awid:8010','http://server:8000','http://peer:8000']:
+for origin in ['http://awid:8010','http://server:8000/api','http://peer:8000']:
  end=time.monotonic()+75
  while True:
   try:
