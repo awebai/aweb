@@ -1,0 +1,221 @@
+{
+  "contract": "aw-framework",
+  "surface": "framework-bundle-digest",
+  "version": 1,
+  "status": "proposed with the standing-wake-service-v2 amendment (docs/design/aweb-cli.md section 2.8.1): for install and protocol coordination review at one exact head; no consumer relies on it and nothing is implemented from it",
+  "owner": "docs/design/aweb-cli.md section 2.8.1, The bundle digest",
+  "proposal": "aweb-expert-wake-fixes on aweb-adyx.25 and aweb-adzb.11; coordinator f61a52cb-43da-4e60-9634-57d2c3d5aeee and f5bc65c2-4089-4241-a4a8-fbc3416d53c7",
+  "consumers": {
+    "packager": "the release staging tooling (JavaScript), over the stage of each target",
+    "verifier": "the native aweb wake proof (Go), over the installed or extracted bundle"
+  },
+  "stamps": {
+    "rule": "private Go strings in the native aweb's package main, each set with -X main.<name>; an empty or malformed value is no release binding and the proof fails before use; version --json is unchanged",
+    "fields": {
+      "framework.source_revision": {
+        "variable": "frameworkSourceRevision",
+        "form": "full lowercase hexadecimal Git commit id"
+      },
+      "framework.source_tree": {
+        "variable": "frameworkSourceTree",
+        "form": "full lowercase hexadecimal Git tree id"
+      },
+      "framework.component_version": {
+        "variable": "frameworkComponentVersion",
+        "form": "the nonempty version string of framework/oats-package/oats-package.json"
+      },
+      "framework.bundle_sha256": {
+        "variable": "frameworkBundleSHA256",
+        "form": "sha256- followed by 64 lowercase hexadecimal digits"
+      }
+    }
+  },
+  "profile": {
+    "entries": "only directories and regular files, read with lstat; refused before use with wake_service_path: any symbolic link (inside or leaving the tree), any other special entry, an entry named .git at any depth, an empty directory",
+    "paths": "relative to the bundle root, separated by /, no empty, . or .. segment, valid UTF-8 without NUL; hashed as their exact bytes, never rewritten, normalized or case folded",
+    "order": "files sorted by the bytes of the full UTF-8 relative path (not one directory at a time, and not by UTF-16 code units)",
+    "mode": "755 when the owner execute bit is set, otherwise 644; other bits are the ownership rule's, not hashed",
+    "framing": "for each file in order: F, path, mode, decimal byte count, content, each followed by one NUL byte; the digest is sha256- and the lowercase hex SHA-256 of that stream",
+    "reading": "each file opened without following a link; the opened handle must be the preflight entry (same device, inode, size and mode) and is read to exactly that size; a changed or replaced entry is refused, not hashed; the same walk applies the ownership rule to every file and controlling directory",
+    "excluded": "host Node, the archive container and any outer checksum"
+  },
+  "staging_and_extraction": {
+    "stage": "once per target, outside the release checkout; the same staged bytes give the packager's digest, that target's stamp and that target's archive framework/",
+    "archive": "the packager refuses a duplicate archive path",
+    "extraction": "each entry is created exclusively; an entry whose name already exists on the target filesystem is refused, so a case or normalization collision is refused, never merged",
+    "round_trip": "on each supported target filesystem the extracted framework/ digests to the stamped value; the fixture requires packager value = stamp = extracted digest"
+  },
+  "tree": [
+    {
+      "path": "aweb-framework",
+      "content_utf8": "import \"./bin/oats.mjs\";\n",
+      "executable": true
+    },
+    {
+      "path": "bin/oats.mjs",
+      "content_utf8": "console.log(\"oats\");\n",
+      "executable": true
+    },
+    {
+      "path": "a-c",
+      "content_utf8": "dash\n",
+      "executable": false
+    },
+    {
+      "path": "a/b",
+      "content_utf8": "slash\n",
+      "executable": false
+    },
+    {
+      "path": "lib/empty",
+      "content_utf8": "",
+      "executable": false
+    },
+    {
+      "path": "x/｡.txt",
+      "content_utf8": "halfwidth\n",
+      "executable": false
+    },
+    {
+      "path": "x/😀.txt",
+      "content_utf8": "astral\n",
+      "executable": false
+    }
+  ],
+  "expected": "sha256-1a41453604339d2c1151bbba26150908827af468b69fd0802aca532a7cab5158",
+  "order_witness": {
+    "byte_order": [
+      "a-c",
+      "a/b",
+      "aweb-framework",
+      "bin/oats.mjs",
+      "lib/empty",
+      "x/｡.txt",
+      "x/😀.txt"
+    ],
+    "utf16_default_sort_digest": "sha256-054cf055c34603bf3d4c1f25e9a03a2e7c9b250241b2d708e8cc2e88df113d28",
+    "rule": "U+FF61 (EF BD A1) sorts before U+1F600 (F0 9F 98 80) by bytes but after its surrogate D83D by UTF-16; a-c sorts before a/b on the full path; an implementation that produces utf16_default_sort_digest fails"
+  },
+  "controls": [
+    {
+      "name": "one byte added",
+      "set": [
+        {
+          "path": "lib/empty",
+          "content_utf8": "x",
+          "executable": false
+        }
+      ],
+      "expected": "sha256-7c07c76eb3d733030989975add86489acca85948088741f3b92f651d128b31e6"
+    },
+    {
+      "name": "execute bit cleared",
+      "set": [
+        {
+          "path": "aweb-framework",
+          "content_utf8": "import \"./bin/oats.mjs\";\n",
+          "executable": false
+        }
+      ],
+      "expected": "sha256-a0dc32e6b4eb0b18208b1a3eb04ee7096a169f846a4e215204aa14fdca8f92dd"
+    },
+    {
+      "name": "file added",
+      "set": [
+        {
+          "path": "lib/new",
+          "content_utf8": "n\n",
+          "executable": false
+        }
+      ],
+      "expected": "sha256-19dc81e314a1ee8b48b81e63cf695968af2cee17e6b1bc7e910483a486af7733"
+    },
+    {
+      "name": "file renamed",
+      "remove": [
+        "a-c"
+      ],
+      "set": [
+        {
+          "path": "a-d",
+          "content_utf8": "dash\n",
+          "executable": false
+        }
+      ],
+      "expected": "sha256-cdda2f0c8e82cda0e6a83598227c728fd3049eb02fe63635a864054dfcd63819"
+    },
+    {
+      "name": "link inside the tree",
+      "link": {
+        "path": "lib/l",
+        "target": "../bin/oats.mjs"
+      },
+      "expected": "refused"
+    },
+    {
+      "name": "link leaving the tree",
+      "link": {
+        "path": "lib/out",
+        "target": "../../outside"
+      },
+      "expected": "refused"
+    },
+    {
+      "name": ".git below the root",
+      "directory": "lib/.git/",
+      "expected": "refused"
+    },
+    {
+      "name": "empty directory",
+      "directory": "lib/hollow/",
+      "expected": "refused"
+    },
+    {
+      "name": "named pipe",
+      "fifo": "lib/p",
+      "expected": "refused"
+    },
+    {
+      "name": "entry replaced after preflight",
+      "replace": "bin/oats.mjs",
+      "expected": "refused"
+    },
+    {
+      "name": "case pair",
+      "set": [
+        {
+          "path": "A-C",
+          "content_utf8": "upper\n",
+          "executable": false
+        }
+      ],
+      "expected_where_both_names_exist": "sha256-f3870f43cd6ec4fadbd3c7a4051fc2cecce4e749835cbb3f2b6c6a3188f04810",
+      "expected_on_a_case_insensitive_target": "refused at extraction (exclusive create fails)"
+    },
+    {
+      "name": "normalization pair",
+      "set": [
+        {
+          "path": "x/é",
+          "content_utf8": "nfc\n",
+          "executable": false
+        },
+        {
+          "path": "x/é",
+          "content_utf8": "nfd\n",
+          "executable": false
+        }
+      ],
+      "expected_where_both_names_exist": "sha256-a365b957bfcfb5ab33d415f7ac9734d371841017b69fd0ea47b0b374025db565",
+      "expected_on_a_normalization_insensitive_target": "refused at extraction (exclusive create fails)"
+    },
+    {
+      "name": "duplicate archive path",
+      "archive_entries": [
+        "a-c",
+        "a-c"
+      ],
+      "expected": "refused by the packager and at extraction"
+    }
+  ]
+}

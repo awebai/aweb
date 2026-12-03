@@ -205,6 +205,24 @@ what did not; `rules.framework_launcher` holds the layout, the binding's four
 fields, the proof and its controls. See
 [version 2 of the standing wake unit](../design/aweb-cli.md#281-version-2-of-the-standing-wake-unit-the-framework-launcher-proposed-amendment).
 
+### `framework-bundle-digest-v1.json`
+
+The canonical digest of the framework bundle (`framework.bundle_sha256`),
+proposed with `standing-wake-service-v2.json` (aweb-adyx.25, aweb-adzb.11).
+It carries:
+- the four private release stamps and their forms;
+- the link-free profile: entries, paths, byte order, mode, framing and
+  reading;
+- staging and extraction, with exclusive create;
+- a seven-file tree with its expected digest, and the digest that a
+  UTF-16 sort produces instead;
+- the controls, including the case and normalization pairs.
+
+The release staging tooling (JavaScript) and the native wake proof (Go) both
+compute it. See
+[version 2 of the standing wake unit](../design/aweb-cli.md#281-version-2-of-the-standing-wake-unit-the-framework-launcher-proposed-amendment).
+It has no consumer yet.
+
 ### `cli-integration-codes-v1.json`
 
 CLI error codes and classifications, invite cancellation and inspection states, and wake

@@ -208,12 +208,12 @@
           "framework.component_version": "framework/oats-package/oats-package.json version, independent of the product version",
           "framework.bundle_sha256": "digest of the exact packaged, runnable private bundle for that platform: aweb-framework and every byte of the runtime closure it loads"
         },
-        "digest_agreement": "packager and verifier compute bundle_sha256 over the same staged runnable bytes, by one agreed canonical form with a shared vector; an outer installer or archive checksum is separate"
+        "digest_agreement": "packager and verifier compute bundle_sha256 over the same staged runnable bytes, by the form and vector docs/vectors/framework-bundle-digest-v1.json; an outer installer or archive checksum is separate"
       },
       "proof": [
         "the running executable carries a release binding",
         "the bundle exists at the layout or under the absolute --framework-bin, and the launcher is a regular executable file",
-        "the bundle is a regular tree with no link leaving it, and the launcher, runtime files, controlling directories and ABS_NODE pass the ownership rule",
+        "the bundle is link-free (only directories and regular files), and the launcher, runtime files, controlling directories and ABS_NODE pass the ownership rule",
         "the digest of the bundle's bytes, computed without running any of them, equals framework.bundle_sha256",
         "ABS_NODE is absolute, still resolves to its pinned canonical path, is a regular executable passing the ownership rule, and its version is in the supported range"
       ],
@@ -230,12 +230,14 @@
         "AWEB_WAKE_FRAMEWORK_BIN changing install's launcher or appearing in the unit",
         "a failed proof answered after a manager call or a unit or receipt write",
         "a link leaving the bundle tree accepted",
+        "a link inside the bundle tree accepted",
+        "an empty or malformed release binding field accepted",
         "a bundle file or controlling directory writable or replaceable by another user accepted",
         "a dependency altered after install run at the next worker or managed start",
         "an unchanged bundle refused on restart (a managed start or a worker restart)",
         "the proof run on each notification instead of per start"
       ],
-      "shape": "a regular directory tree; a symbolic link is accepted only when its target resolves inside the same tree, and a link leaving the tree is refused before use with wake_service_path; the digest covers the tree as resolved",
+      "shape": "link-free: only directories and regular files; any symbolic link (inside or leaving the tree), any other special entry, .git at any depth and an empty directory are refused before use with wake_service_path, also under a relocated --framework-bin; the digest form is docs/vectors/framework-bundle-digest-v1.json",
       "ownership": "the launcher, every runtime file and every controlling directory (the bundle's and those above it) owned by the operator or root, and not writable by another user, including a directory permission that lets another user replace an entry; the same rule for ABS_NODE; refused before use with wake_service_path; the installation and upgrade path keeps the verified closure at its bound path for the broker's lifetime; not a protection against the installation's owner or root deliberately changing a running release",
       "interpreter": {
         "scope": "host Node, outside the private bundle and outside framework.bundle_sha256",
@@ -813,7 +815,7 @@
     },
     "wake_service_path": {
       "exit": 2,
-      "meaning": "the framework launcher or its interpreter fails its proof (no release binding, missing layout, not a regular executable, a link leaving the tree, unsafe ownership or permissions, digest mismatch, a mixed pair, or an interpreter missing, unusable or outside ^22.13.0 || >=23.4.0 with the E_NODE_UNSUPPORTED reason); names each failed step; also the code of daemon.launch_failure"
+      "meaning": "the framework launcher or its interpreter fails its proof (no release binding, missing layout, not a regular executable, a link or other non-regular entry in the bundle, a malformed binding, unsafe ownership or permissions, digest mismatch, a mixed pair, or an interpreter missing, unusable or outside ^22.13.0 || >=23.4.0 with the E_NODE_UNSUPPORTED reason); names each failed step; also the code of daemon.launch_failure"
     },
     "wake_service_conflict": {
       "exit": 2,
@@ -849,7 +851,8 @@
       "oats on PATH -> the release's bundled launcher framework/aweb-framework, proved against the executable's release binding",
       "node found on the unit's PATH -> --framework-node ABS_NODE: the host interpreter install selected, pinned in the program",
       "codes.wake_service_path covers a failed launcher proof",
-      "wake_service_status gains the optional daemon.launch_failure"
+      "wake_service_status gains the optional daemon.launch_failure",
+      "the bundle is link-free and its digest is the form of docs/vectors/framework-bundle-digest-v1.json"
     ],
     "unchanged": [
       "OATS_INSTANCE_HOME and OATS_HOME: the operator_shell rule exactly as version 1",

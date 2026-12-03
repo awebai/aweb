@@ -1132,11 +1132,50 @@ worker-start times are recorded in the platform proof. A worker uses the
 bound, protected tree for its lifetime, and no notification an existing
 worker serves is rehashed.
 
-**The bundle's shape.** The bundle is a regular directory tree. A symbolic
-link inside it is refused unless its target resolves inside the same tree;
-any link leaving the tree is refused, before use, with `wake_service_path`.
-The digest covers the tree as resolved, so the bytes node later reads are the
-bytes that were verified.
+**The bundle's shape.** The bundle is link-free: it holds only directories
+and regular files. Each of these is refused, before use, with
+`wake_service_path`:
+- any symbolic link, whether its target stays inside the tree or leaves it;
+- any other special entry;
+- an entry named `.git` at any depth;
+- an empty directory.
+
+The same rule applies to a relocated copy under `--framework-bin`. Because
+nothing is resolved, the bytes node later reads are the bytes that were
+verified.
+
+**The bundle digest.** `framework.bundle_sha256` is computed by one form, the
+same in the packager and the verifier:
+- **Paths.** Each path is relative to the bundle root and separated by `/`.
+  It has no empty, `.` or `..` segment, and it is valid UTF-8 with no NUL.
+  It is hashed as its exact bytes: never rewritten, normalized or case
+  folded.
+- **Order.** Files are sorted by the bytes of the full relative path. That
+  is neither one directory at a time nor UTF-16 code-unit order.
+- **Mode.** The mode is `755` when the owner execute bit is set, and `644`
+  otherwise.
+- **Framing.** For each file, in order, the stream holds `F`, the path, the
+  mode, the decimal byte count and the content, each followed by one NUL
+  byte. The digest is `sha256-` followed by the lowercase hex SHA-256 of
+  that stream.
+- **Reading.** Each file is opened without following a link. The opened
+  handle must be the entry the walk saw (same device, inode, size and mode),
+  and it is read to exactly that size. A changed or replaced entry is
+  refused, not hashed. The same walk applies the ownership rule below to
+  every file and controlling directory.
+- **Excluded.** Host Node, the archive container and any outer checksum are
+  outside the digest.
+
+The release stages the bundle once per target. Those same staged bytes give
+three things: the packager's digest, that target's stamp, and that target's
+archive `framework/`. The packager refuses a duplicate archive path.
+Extraction creates each entry exclusively and refuses a name that already
+exists on the target filesystem, so a case or normalization collision is
+refused and never merged. On each supported target filesystem, the extracted
+`framework/` must digest to the stamped value. Each of the four binding
+fields is a private Go string set with `-X`. An empty or malformed field is
+no release binding, so the proof fails at step 1. `version --json` is
+unchanged.
 
 **Ownership and permissions.** The launcher, every runtime file, and every
 directory that controls them must be owned by the operator or by root. None may
@@ -1226,8 +1265,14 @@ evidence, never a source of release trust.
     Node) passes the recheck and is used;
   - the worker and the launcher run by executing `ABS_NODE`, with no
     shebang or `PATH` lookup;
-- the bundle's shape: a symbolic link leaving the tree is refused before
-  use, and a link resolving inside it is accepted;
+- the bundle's shape: a symbolic link leaving the tree, and one resolving
+  inside it, are both refused before use, and so are a special entry, `.git`
+  below the root and an empty directory;
+- the bundle digest: the controls of
+  [`framework-bundle-digest-v1.json`](../vectors/framework-bundle-digest-v1.json),
+  each digest and refusal in both packager and verifier, including the case
+  and normalization pairs refused at extraction where the target cannot hold
+  both names;
 - ownership and permissions: a launcher, runtime file or controlling
   directory (the bundle's or one above it) that is owned by another user, or
   writable by one (a directory that lets another user replace an entry
@@ -1279,15 +1324,18 @@ binding:
   from its npm file set and its two runtime dependencies (`croner`, `yaml`),
   and `framework.bundle_sha256` covers all of those bytes. Host Node is
   outside it, pinned as described above.
-- No Go owner of a directory digest exists in `cli/go/aweb`. The framework's
-  tree digest is `contentDigest` (`framework/lib/remote.mjs`), in JavaScript.
-  The verifier cannot run the candidate's code to digest it, so it needs a Go
-  computation of one agreed canonical form. That form, and a cross-language
-  vector shared by packager and verifier, are the packaging owner's to settle.
+- The canonical form is **The bundle digest** above. It uses
+  `contentDigest`'s framing (`framework/lib/remote.mjs`). The resolver's
+  checkout behaviour stays where it is: the root `.git` skip and alias mode
+  are not part of the bundle form. The packager is JavaScript, in the
+  release staging tooling, and the verifier is Go, in the native wake proof.
+  They agree on
+  [`framework-bundle-digest-v1.json`](../vectors/framework-bundle-digest-v1.json).
 
 **Vector (proposed).**
 [`standing-wake-service-v2.json`](../vectors/standing-wake-service-v2.json),
-beside version 1's.
+beside version 1's, and its digest form
+[`framework-bundle-digest-v1.json`](../vectors/framework-bundle-digest-v1.json).
 
 ## 3. Identity commands for B10
 
