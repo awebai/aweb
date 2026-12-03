@@ -34,7 +34,10 @@ REQUIRED_CASES = [
     "aweb/chat/send",
 ]
 PENDING_THROUGH_AWEB = [
-    "team membership: aweb id team add-member, fetch-cert, install-cert",
+    # add-member and fetch-cert run in every member's provisioning (seat in
+    # user_paths_aweb.py), which qualifies the lane's members, not these
+    # commands' own paths.
+    "team membership: aweb id team add-member, fetch-cert, install-cert as cases of their own",
     "workspace: aweb who, id team list and members",
     "mail: aweb mail send, reply, show --message-id; plain and encrypted; same team, global, cross-server",
     "chat: aweb chat history; encrypted chat",
