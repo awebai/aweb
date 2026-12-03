@@ -111,20 +111,21 @@ func readSeatBindingInput(path string) (seatBindingInput, error) {
 	if err != nil {
 		return seatBindingInput{}, seatBindingInputRefusal("read the expected-binding file: %v", err)
 	}
-	object, err := parseSeatBindingObject(raw)
+	object, err := parseSeatBindingObject(raw, "the expected-binding file")
 	if err != nil {
 		return seatBindingInput{}, err
 	}
 	return seatBindingInputFrom(object)
 }
 
-// parseSeatBindingObject parses raw as one strict JSON object. It is
-// strictjson.ParseStrict (internal/strictjson/strictjson.go:62-153), with
-// three changes for this public input (r4 §3): null is a value, strings may
-// hold any UTF-8 except control characters, and nesting is bounded at 16.
-func parseSeatBindingObject(raw []byte) (map[string]any, error) {
+// parseSeatBindingObject parses raw, the document named name, as one strict
+// JSON object. It is strictjson.ParseStrict
+// (internal/strictjson/strictjson.go:62-153), with three changes for this
+// public input (r4 §3): null is a value, strings may hold any UTF-8 except
+// control characters, and nesting is bounded at 16.
+func parseSeatBindingObject(raw []byte, name string) (map[string]any, error) {
 	if !utf8.Valid(raw) {
-		return nil, seatBindingInputRefusal("the expected-binding file is not UTF-8")
+		return nil, seatBindingInputRefusal("%s is not UTF-8", name)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -133,11 +134,11 @@ func parseSeatBindingObject(raw []byte) (map[string]any, error) {
 		return nil, err
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		return nil, seatBindingInputRefusal("the expected-binding file holds more than one JSON document")
+		return nil, seatBindingInputRefusal("%s holds more than one JSON document", name)
 	}
 	object, ok := value.(map[string]any)
 	if !ok {
-		return nil, seatBindingInputRefusal("the expected-binding file is not one JSON object")
+		return nil, seatBindingInputRefusal("%s is not one JSON object", name)
 	}
 	return object, nil
 }

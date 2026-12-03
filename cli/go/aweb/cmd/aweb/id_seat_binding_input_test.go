@@ -304,9 +304,9 @@ func TestParseSeatBindingObjectBoundsNesting(t *testing.T) {
 	nested := func(depth int) []byte {
 		return []byte(strings.Repeat(`{"a":`, depth-1) + `{}` + strings.Repeat(`}`, depth-1))
 	}
-	if _, err := parseSeatBindingObject(nested(seatBindingMaxDepth)); err != nil {
+	if _, err := parseSeatBindingObject(nested(seatBindingMaxDepth), "the expected-binding file"); err != nil {
 		t.Fatalf("depth %d refused: %v", seatBindingMaxDepth, err)
 	}
-	_, err := parseSeatBindingObject(nested(seatBindingMaxDepth + 1))
+	_, err := parseSeatBindingObject(nested(seatBindingMaxDepth+1), "the expected-binding file")
 	requireSeatBindingInputRefusal(t, err)
 }

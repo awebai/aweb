@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -71,7 +72,18 @@ func newPersonWorld(t *testing.T, ctx context.Context) personWorld {
 	if _, err := registry.RegisterNamespaceAt(ctx, stack.RegistryURL, domain, didOf(namespaceKey), namespaceKey); err != nil {
 		t.Fatalf("register the namespace: %v", err)
 	}
+	return registeredPerson(t, ctx, stack, domain, namespaceKey)
+}
 
+// registeredPerson registers a self-held person, issued by the namespace's
+// key, in a namespace already registered at the stack.
+func registeredPerson(t *testing.T, ctx context.Context, stack realStack, domain string, namespaceKey ed25519.PrivateKey) personWorld {
+	t.Helper()
+	resolver := stack.TXTResolver()
+	registry := awid.NewAWIDRegistryClient(nil, resolver)
+	if err := registry.Resolver.TrustRegistryOrigin(stack.RegistryURL); err != nil {
+		t.Fatal(err)
+	}
 	public, key, err := awid.GenerateKeypair()
 	if err != nil {
 		t.Fatal(err)
