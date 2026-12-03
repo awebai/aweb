@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -95,8 +96,14 @@ func TestTheNamespaceRootEnrolsTheFirstPersonWithNativeAweb(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := registry.GetNamespaceAt(ctx, pin, domain); err == nil {
+		// Only the registry's explicit 404 shows the namespace is absent; any
+		// other error leaves it unknown (as ensureStandaloneNamespace reads it).
+		_, _, err = registry.GetNamespaceAt(ctx, pin, domain)
+		if err == nil {
 			t.Fatalf("%s: the namespace was registered", step)
+		}
+		if code, ok := awid.HTTPStatusCode(err); !ok || code != http.StatusNotFound {
+			t.Fatalf("%s: the registry did not answer that the namespace is absent: %v", step, err)
 		}
 	}
 	refusedBeforeEffects := func(t *testing.T, step string) {
