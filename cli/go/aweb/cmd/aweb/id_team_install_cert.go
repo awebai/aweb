@@ -14,6 +14,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/atomicfile"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
@@ -115,13 +116,29 @@ func newTeamInstallCertCmd() *cobra.Command {
 }
 
 func newTeamFetchCertCmd() *cobra.Command {
-	var namespace, team, certificateID string
+	var namespace, team, certificateID, human, humanDomain, export string
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "fetch-cert",
 		Short: "Fetch and install this home's team certificate from its pinned registry",
-		Args:  cobra.NoArgs,
+		Long: "Fetch and install this home's team certificate from its pinned registry.\n\n" +
+			"With --human DID --human-domain D --export FILE, the self-held person on this\n" +
+			"machine reads their own membership certificate, signing at a terminal, and\n" +
+			"writes it to the new FILE as a membership artifact; nothing is installed." + humanSigningHelp,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("export") || strings.TrimSpace(human) != "" || strings.TrimSpace(humanDomain) != "" {
+				person, err := teamExportSelection(cmd, human, humanDomain, export, force)
+				if err != nil {
+					return err
+				}
+				write := func(path string, data []byte) error { return atomicfile.WriteExclusive(path, data, 0o644) }
+				out, err := executeTeamExportCert(cmd.Context(), person, namespace, team, certificateID, export, &awid.NetTXTResolver{}, write)
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, out, formatTeamExportCert)
+			}
 			home, err := selectedHome(cmd)
 			if err != nil {
 				return err
@@ -137,7 +154,32 @@ func newTeamFetchCertCmd() *cobra.Command {
 	cmd.Flags().StringVar(&team, "team", "", "Team name")
 	cmd.Flags().StringVar(&certificateID, "cert-id", "", "Certificate ID to fetch")
 	cmd.Flags().BoolVar(&force, "force", false, "Overwrite an existing local certificate for the team")
+	cmd.Flags().StringVar(&human, "human", "", "With --export: read as this self-held person (did:aw) on this machine")
+	cmd.Flags().StringVar(&humanDomain, "human-domain", "", "The person's domain, with --human")
+	cmd.Flags().StringVar(&export, "export", "", "Write the person's membership to this new file instead of installing it")
 	return cmd
+}
+
+// teamExportSelection is the person an export reads as, with a file and no
+// home selector, no --force and no stdout, refused before anything is read.
+// executeTeamExportCert requires both person selectors.
+func teamExportSelection(cmd *cobra.Command, human, humanDomain, export string, force bool) (*personSelection, error) {
+	if !cmd.Flags().Changed("export") {
+		return nil, usage("--human and --human-domain select a person only for --export FILE; fetch-cert installs into this home without them")
+	}
+	if flag := cmd.Flag("identity-home"); flag != nil && flag.Changed {
+		return nil, usage("--export reads as the person --human selects; it takes no --identity-home")
+	}
+	if force {
+		return nil, usage("--force does not apply to --export: the export never replaces a file")
+	}
+	if strings.TrimSpace(export) == "" || export == "-" {
+		return nil, usage("--export needs a file to write: the membership is never written to stdout")
+	}
+	return &personSelection{
+		ID: human, Domain: humanDomain, Keychain: awconfig.HumanKeychain{},
+		Prompt: awid.TerminalPassphrasePrompt(), Terminal: humanAtTerminal, Show: cmd.ErrOrStderr(),
+	}, nil
 }
 
 // executeTeamInstallCert installs the certificate file at path into home.

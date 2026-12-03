@@ -34,7 +34,7 @@ func newSeatBindingMembershipWorld(t *testing.T, ctx context.Context) seatBindin
 	t.Setenv("HOME", canonicalDir(t))
 	op := newServiceOperator(t, ctx)
 	op.setServer(t, op.base).answer(t, serverKeys...)
-	person := registeredPerson(t, ctx, op.stack, op.domain, op.controller)
+	person := registeredPerson(t, ctx, op.stack, op.stack.RegistryURL, op.domain, op.controller)
 	machine, machineID, _ := person.machineUnderPerson(t, ctx)
 	added, err := executeTeamAddMember(ctx, resolvedHome(t, op.home), teamAddMemberRequest{
 		Team: "crew", Namespace: op.domain, DID: person.Person.DIDKey, DIDAW: person.Person.StableID, Name: "person", Global: true, Registry: op.pin(t),
