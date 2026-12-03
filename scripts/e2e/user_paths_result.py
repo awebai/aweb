@@ -16,7 +16,11 @@ REQUIRED_CASES = [
     "aweb/id-create/refused-before-the-record",
     "aweb/id-team-create/in-a-prepared-namespace",
     "aweb/id-team-create/refused-without-the-controller",
+    "aweb/id-create/local",
+    "aweb/id-create/no-address",
     "aweb/init/unsupported-zero-effects",
+    "aweb/id-human/init-without-a-terminal",
+    "aweb/id-parent/request-as-a-person-without-a-terminal",
     "aweb/encryption-key/setup",
     "aweb/encryption-key/rotate",
     "aweb/encryption-key/show",
@@ -29,7 +33,6 @@ REQUIRED_CASES = [
     "aweb/chat/send",
 ]
 PENDING_THROUGH_AWEB = [
-    "identity creation: aweb id create --local and --no-address (team-member identities)",
     "team membership: aweb id team add-member, fetch-cert, install-cert",
     "workspace: aweb who, id team list and members",
     "mail: aweb mail send, reply, show --message-id; plain and encrypted; same team, global, cross-server",
@@ -37,6 +40,9 @@ PENDING_THROUGH_AWEB = [
     "delivery policy: same-team, contacts-only and nonresident controls",
     "retirement",
     "human paths: agent-to-human mail by address, human-to-agent mail, human chat refusal, hosted explicit encrypted refusal",
+    # No aweb command makes a chained registered issuer until the person lane;
+    # the person-to-machine head (aweb-adyx.5) adds the case that clears this.
+    "identity exchange: id child, id parent",
 ]
 COVERAGE_SUMMARY = (
     "covers no one-organisation user paths yet; aw's paths are covered by main's gate"

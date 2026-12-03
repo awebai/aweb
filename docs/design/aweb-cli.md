@@ -608,21 +608,21 @@ including `did_key`, `did_aw` and `registry_status`.
 The B10 invocations below carry none of `aw`'s hosted creation, API keys,
 `--org`, `--root-parent`, `--human-parent`, `--resign` or `--as-root`. A
 namespace root or person key held in pilot custody is never acted as by the
-clean client. That scope is B10's alone. O0's first admin still makes a
-subject-side request whose parent is the namespace (`{kind: namespace, id: D}`,
-`id-certificates.md`:1091–1095), and imports the response, with the person's
-own key. Pilot custody relies on that lane (aweb-cloud `725d365`:1853–1860,
-1930). Its flags follow the O0 onboarding contract, not this section, and
-signing as the namespace root stays outside the clean client. `--registry R` sets a fresh home's issuer pin; on a home that
+clean client. That scope is B10's alone. An organisation's first person, on
+its own domain, makes a subject-side request whose parent is the namespace
+(`{kind: namespace, id: D}`, `id-certificates.md`:1091–1095), and imports the
+response with their own key. The organisation does that key work itself
+(pilot custody, section 8.3), and signing as the namespace root stays outside
+the clean client. `--registry R` sets a fresh home's issuer pin; on a home that
 already has one, another origin is refused before any request. A domain whose
 `_awid` record names `api.awid.ai` is frozen, and the clean client refuses it
 rather than treating it as naming no registry.
 
 | Invocation | Result or effect |
 | --- | --- |
-| `aweb --identity-home H id create --no-address --domain D --registry R --json` | Create and register a machine DID with its own key and read back that binding. |
+| `aweb --identity-home H id create --no-address --registry R --json` | Create and register a machine DID with its own key and read back that binding. |
 | `aweb --identity-home H id create --local --json` | Create the local seat key and return its `did_key`. |
-| `aweb id child invite --kind agent [--subject-id DID] [--recipient NOTE] [--expires TTL] --json` | Return `invitation_id`, `parent`, `domain`, `kind` and `expires_at`. A person's invitation for a B10 machine requires `--subject-id`, the machine's registered DID; without it, that lane is refused. Before any file is exchanged, the issuer resolves the DID's current key at the selected registry, and retains the exact DID and key in the private invitation. A request for another ID or key is refused with nothing signed. `--recipient` keeps `aw`'s meaning, a private note that grants nothing and is never exported. On the local-seat path, the first valid request binds under the machine's exact private invitation, as in `aw`. |
+| `aweb id child invite --kind agent --recipient NOTE [--subject-id DID] [--expires TTL] --json` | Return `invitation_id`, `parent`, `domain`, `kind` and `expires_at`. A person's invitation for a B10 machine requires `--subject-id`, the machine's registered DID; without it, that lane is refused. Before any file is exchanged, the issuer resolves the DID's current key at the selected registry, and retains the exact DID and key in the private invitation. A request for another ID or key is refused with nothing signed. `--recipient` is required, as in `aw`, and keeps `aw`'s meaning: a private note that grants nothing and is never exported. On the local-seat path, the first valid request binds under the machine's exact private invitation, as in `aw`. |
 | `aweb id parent request --invitation-id ID --parent DID --domain D --out FILE --json` | Write the signed request to a named file. Stdout is one JSON summary with `request_id`, `invitation_id`, `id`, `kind` and `fingerprint`. Keep the terminal fingerprint available for the independent comparison. |
 | `aweb id child receive FILE --json`, `aweb id child pending --json`, `aweb id child show ID --json` | Use the retained request state with the released command's JSON fields. The receive and show views include `request_id`, `state` and `fingerprint`. |
 | `aweb id child refuse ID` | Record the refusal and return the existing exit status. |

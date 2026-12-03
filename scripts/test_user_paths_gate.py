@@ -93,7 +93,11 @@ class UserPathsAdmission(unittest.TestCase):
                 "aweb/id-create/refused-before-the-record",
                 "aweb/id-team-create/in-a-prepared-namespace",
                 "aweb/id-team-create/refused-without-the-controller",
+                "aweb/id-create/local",
+                "aweb/id-create/no-address",
                 "aweb/init/unsupported-zero-effects",
+                "aweb/id-human/init-without-a-terminal",
+                "aweb/id-parent/request-as-a-person-without-a-terminal",
                 "aweb/encryption-key/setup",
                 "aweb/encryption-key/rotate",
                 "aweb/encryption-key/show",
@@ -698,7 +702,7 @@ class UserPathsAdmission(unittest.TestCase):
                 {"controllers/example.test.key": b"key", "identity.yaml": b"did: x\n"},
             )
             # The encryption-key cases compare a member's files by size and time.
-            files = runner.home_files({"home": str(home)})
+            files = runner.member_file_stats({"home": str(home)})
             self.assertEqual(
                 sorted(files), ["controllers/example.test.key", "identity.yaml"]
             )

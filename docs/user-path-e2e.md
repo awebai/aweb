@@ -56,6 +56,13 @@ It returns its evidence, or raises.
 - `aweb/id-create/refused-before-the-record` runs `aweb id create` before the
   record is published: the refusal gives the record to publish, the home's
   files are unchanged and the registry has no namespace.
+- `aweb/id-create/local` creates a seat's key-only identity with
+  `aweb id create --local`, checks aw's `identity.yaml` and `signing.key` under
+  the standing marker, and checks that a rerun returns the same identity.
+- `aweb/id-create/no-address` creates a machine's registered identity with
+  `aweb id create --no-address --registry`, reads its key back from the
+  registry, and checks that a second create in the same home refuses with
+  `identity_exists`, exit 1, and changes nothing.
 
 A member's standing home comes from `user-paths-seat` (`cli/go/aweb/cmd/user-paths-seat`),
 until aweb can make it itself. The tool registers a namespace, publishing its

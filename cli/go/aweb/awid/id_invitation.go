@@ -26,6 +26,17 @@ type IDInvitation struct {
 	ExpiresAt    string           `json:"expires_at"`
 	Void         bool             `json:"void,omitempty"`
 	Request      *IDRequestRecord `json:"request,omitempty"`
+	// Subject, when set, fixes the one registered ID and key this
+	// invitation is for: a person's invitation for their registered
+	// machine. A request for another ID or key binds nothing.
+	Subject *IDInvitationSubject `json:"subject,omitempty"`
+}
+
+// IDInvitationSubject is the registered ID and current did:key an invitation
+// is fixed to, as the registry mapped them when the invitation was made.
+type IDInvitationSubject struct {
+	ID  string `json:"id"`
+	Key string `json:"key"`
 }
 
 const (
@@ -106,6 +117,9 @@ func ReceiveIDChildRequest(store IDInvitationStore, issuer map[string]any, raw [
 	}
 	if !reflect.DeepEqual(request.Parent().Fields(), inv.Parent) || request.Domain() != inv.Domain || string(request.Kind()) != inv.Kind {
 		return nil, mismatch
+	}
+	if inv.Subject != nil && (request.ID() != inv.Subject.ID || request.SubjectKey() != inv.Subject.Key) {
+		return nil, idCertificateRefusal(IDRefusalSubjectMismatch)
 	}
 	// A request id names one request for the whole issuer, so approve and
 	// refuse by request id are never ambiguous.
