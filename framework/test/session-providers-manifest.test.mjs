@@ -20,8 +20,10 @@ const COMMANDS = { "session-launch": "bin/session.mjs launch", "session-inspect"
 const manifest = (sessionProviders, commands = COMMANDS) => ({ capability: "acme.fake", version: "1.0.0", compatibility: { oats: ">=0.6.2" }, description: "x", commands, sessionProviders });
 const sound = fakeProvider();
 /** The kernel at main before the session-provider contract, from Git (as T10 takes it,
- *  session-provider-older-kernel.test.mjs) → its CLI. */
-const PRE_CONTRACT = "e5b6c5ac4f3eabbb73990d9c2a4c0c3ca14ca422";
+ *  session-provider-older-kernel.test.mjs) → its CLI. That commit is awebai/oats
+ *  e5b6c5ac4f3eabbb73990d9c2a4c0c3ca14ca422, as this repository imported it
+ *  (docs/framework-import/commit-map-15f5441651.txt). */
+const PRE_CONTRACT = "c2f31e45a0cb1ba9d13b43220f58b1533e1ab1a7";
 function preContractKernel(t) {
   const dir = mkdtempSync(join(tmpdir(), "oats-pre-contract-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

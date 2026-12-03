@@ -25,8 +25,9 @@ import { fileURLToPath } from "node:url";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
-/** awebai/oats main before the session-provider contract. */
-const PRE_CONTRACT = "e5b6c5ac4f3eabbb73990d9c2a4c0c3ca14ca422";
+/** awebai/oats main before the session-provider contract: e5b6c5ac4f3eabbb73990d9c2a4c0c3ca14ca422,
+ *  as this repository imported it (docs/framework-import/commit-map-15f5441651.txt). */
+const PRE_CONTRACT = "c2f31e45a0cb1ba9d13b43220f58b1533e1ab1a7";
 /** What a kernel runs from: the directories and files the published package ships (package.json `files`). */
 const KERNEL_PATHS = ["bin", "lib", "share", "skills", "injects", "docs", "package.json", "package-catalog.json", "packages/record", "packages/client", "packages/tui"];
 
