@@ -7,7 +7,6 @@ name: oats
 # The package repositories are ALSO package publishers; what they publish is
 # consumed only through `packages:` below (member and publisher never collapse).
 members:
-  - git:github.com/awebai/oats          # the host is a member too
   - git:github.com/awebai/oats-okf
   - git:github.com/awebai/oats-authoring
   - git:github.com/awebai/oats-jira
