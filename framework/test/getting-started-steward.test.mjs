@@ -284,4 +284,3 @@ test("getting-started: a person with no GitHub account is helped to make one, an
   // The sign-up comes before the device login, which runs unchanged after it.
   assert.ok(flat.indexOf("open GitHub's sign-up page") < flat.indexOf("nohup gh auth login --web"));
 });
-

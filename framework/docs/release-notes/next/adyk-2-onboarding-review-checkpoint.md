@@ -27,3 +27,6 @@
   `/oats-workspace-config` and `/oats-agent-permissions` match. None of
   them substitutes the frozen line's `oats.aweb` provider, `oats aweb`
   commands or `aw` setup (`oats.setup` 2.17.1, `oats.onboarding` 1.3.2).
+- **The README's Start here** describes this limited review setup and links
+  to the in-tree getting-started skill. It no longer leads to the frozen
+  line's install, download or invites.
