@@ -1,0 +1,785 @@
+{
+  "contract": "aw-framework",
+  "edition": "standing",
+  "surface": "standing-wake-service",
+  "version": 2,
+  "status": "proposed amendment of version 1 (docs/design/aweb-cli.md section 2.8.1): a draft for install, protocol coordination and OATS Integration review at one exact head; version 1 and its vector stay exact while it is reviewed; no consumer relies on it and nothing is implemented from it",
+  "owner": "docs/design/aweb-cli.md section 2.8.1, amending section 2.8",
+  "proposal": "aweb-expert-wake-fixes on aweb-adyx.25; consumer needs: oats-integration-coordinator 0acfca1b-1ef4-4be3-a7bc-40e40f5fc347; amendment: coordinator dcb9fa9c-154d-4c25-b312-6d6c87993961 and cd2a97c1-a97d-491f-a241-ac656b1c82e7, release-maintainer 41dfd87d",
+  "source": "frozen behaviour replaced: oats-aweb 0e1b1bb6, docs/wake-service.md and oats-package/capabilities/oats-aweb/lib/wake-service.mjs; foreground entry: one-organisation 5c9e19814d, cli/go/aweb/cmd/aweb/wake_run.go",
+  "type_notation": "as the base edition (docs/vectors/standing-integration-contract-v1.json)",
+  "unchanged": [
+    "version --json: the edition probe's answer gains no field"
+  ],
+  "advertisement": {
+    "carrier": "the surface member of every wake service status --json answer",
+    "value": {
+      "name": "standing-wake-service",
+      "version": 2
+    },
+    "type": {
+      "object": {
+        "required": {
+          "name": {
+            "enum": [
+              "standing-wake-service"
+            ]
+          },
+          "version": {
+            "enum": [
+              2
+            ]
+          }
+        },
+        "optional": {}
+      }
+    },
+    "why": "status is read-only, answers anywhere (inside an instance and with an unusable manager) and changes nothing, so it is the probe; the edition probe stays unchanged"
+  },
+  "consumer_probe": {
+    "argv": [
+      "CLIENT",
+      "wake",
+      "service",
+      "status",
+      "--json"
+    ],
+    "client": "the exact executable the seat is bound to (section 1.2); never a PATH lookup",
+    "acceptance": "before any install or remove, both must hold: the process exits 0, and stdout is exactly one JSON object that carries surface with surface.name exactly standing-wake-service and surface.version exactly the int 2, and matches the whole status answer type below; a start failure, a timeout or an incomplete result never permits a mutation",
+    "exit_status": "required but not sufficient: exit 0 is part of acceptance, since status answers its findings at exit 0; a valid-looking body with exit 1 or 2 is refused; help text with exit 0 is refused by the body; nothing is assumed about how an executable without the surface exits or what it prints",
+    "manager_unavailable": "a valid answer with unit.loaded null and a wake-manager-unavailable warning still advertises the surface; the consumer accepts the surface and reports the manager finding",
+    "controls": [
+      "an install or remove before an accepted probe",
+      "empty stdout accepted",
+      "help text with exit 0 accepted",
+      "a well-shaped status object with exit 1 or 2 accepted",
+      "stdout that is not one JSON object accepted (two documents, an array, a scalar, trailing text)",
+      "an answer without surface accepted",
+      "a surface whose name differs, or whose version is absent, a string, 0, 1, 3 or a float, accepted",
+      "an answer whose surface is valid but whose other keys do not match the status type accepted",
+      "a start failure, a timeout or an incomplete result treated as anything but no surface",
+      "the probe decided by exit status alone",
+      "a valid exit 0 answer under an unusable manager refused as no surface, or its manager finding dropped"
+    ]
+  },
+  "rules": {
+    "operator_shell": {
+      "rule": "install and remove refuse first, before any path is captured, any file written or the manager called, when OATS_INSTANCE_HOME or OATS_HOME is set and not empty: exit 2, wake_service_inside_instance; status answers anywhere",
+      "frozen": "oats-aweb 0e1b1bb6 docs/wake-service.md:23-28, lib/wake-service.mjs:317-319",
+      "controls": [
+        "install or remove proceeding under OATS_INSTANCE_HOME",
+        "install or remove proceeding under OATS_HOME",
+        "a path captured or a file written before the refusal",
+        "status refused inside an instance"
+      ]
+    },
+    "store": {
+      "rule": "the service commands read the default standing store ~/.config/aweb-standing/wake in process, with no child; they take no --state-dir and never read AWEB_STANDING_WAKE_STATE_DIR or AW_WAKE_STATE_DIR; install refuses while AWEB_STANDING_WAKE_STATE_DIR is set (wake_service_state_dir); install with AW_WAKE_STATE_DIR set succeeds with a wake-state-dir-ignored warning (a warning, since the frozen broker on the host may need it; stated, never silent); status answers with wake-state-dir-ignored when either is set",
+      "controls": [
+        "status reporting a store selected by AWEB_STANDING_WAKE_STATE_DIR or AW_WAKE_STATE_DIR",
+        "--state-dir accepted by a service command (it is a usage error, exit 2)",
+        "an install under a set AW_WAKE_STATE_DIR with no wake-state-dir-ignored warning"
+      ]
+    },
+    "unit": {
+      "label": "ai.aweb.standing-wake",
+      "paths": {
+        "systemd": "$XDG_CONFIG_HOME/systemd/user/ai.aweb.standing-wake.service, else ~/.config/systemd/user/ai.aweb.standing-wake.service",
+        "launchd": "~/Library/LaunchAgents/ai.aweb.standing-wake.plist",
+        "launchd_log": "~/Library/Logs/ai.aweb.standing-wake.log"
+      },
+      "marker": "the first line (an XML comment after the doctype in the plist) is Written by aweb wake service install",
+      "program": [
+        "ABS_AWEB",
+        "wake",
+        "run",
+        "--framework-bin",
+        "ABS_FRAMEWORK"
+      ],
+      "program_rule": "ABS_AWEB is the installing executable's own absolute path; its basename and its link target's basename are both aweb; no --state-dir; ABS_FRAMEWORK is the absolute canonical path of the launcher that passed the framework_launcher proof",
+      "environment": {
+        "exactly": [
+          "PATH"
+        ],
+        "never": [
+          "AW_WAKE_STATE_DIR",
+          "AWEB_STANDING_WAKE_STATE_DIR",
+          "AWEB_WAKE_FRAMEWORK_BIN",
+          "AW_WAKE_OATS_BIN",
+          "AWEB_IDENTITY_HOME",
+          "AWEB_STANDING_IDENTITY_HOME",
+          "AWEB_URL",
+          "AWID_REGISTRY_URL"
+        ]
+      },
+      "controls": [
+        "a PATH lookup for ABS_AWEB",
+        "an admitted executable whose basename or link target's basename is not aweb",
+        "a unit environment holding any listed never variable",
+        "a unit environment holding AWEB_WAKE_FRAMEWORK_BIN",
+        "a program naming a framework launcher found on PATH"
+      ]
+    },
+    "recognition": {
+      "rule": "a unit runs the standing broker when its program is followed by wake run and the program's basename or link target's basename is aweb, or the program resolves to the same file as the executable running the command; read from the unit files in the user unit directory (both plist forms), whether or not loaded or running; programs are only read and resolved, never run; a manager entry for our label recorded from another path is foreign",
+      "controls": [
+        "a stopped foreign unit missed",
+        "a unit running the installing executable under another name missed",
+        "a foreign unit's program run",
+        "a frozen aw wake run unit treated as foreign"
+      ]
+    },
+    "ownership": {
+      "rule": "with the file present, the marker decides; a manager entry with no file is ours only when the receipt, read without following a link, names this uid, manager, label and path and the manager's own definition (systemd show -p FragmentPath,ExecStart; launchd print path, program, arguments) gives our path or an empty one and exactly the receipt's argv; otherwise wake_service_conflict before any destructive step, the entry kept",
+      "controls": [
+        "an unrecognised entry with our path replaced, restarted, disabled or booted out",
+        "an unrecognised entry with an empty path replaced, restarted, disabled or booted out",
+        "a stale receipt (argv differs) authorising an action",
+        "an owned removal interrupted after the file went refused instead of completed",
+        "a receipt that is a link, owned by another user or not mode 0600 accepted",
+        "an install with a changed unit against an owned fileless entry rewriting the receipt, writing anything or taking a mutating manager action before refusing, or the manager entry changed",
+        "remove then the changed install failing after that refusal, or an install in that state whose rendered unit has both the receipt's argv and its digest refused"
+      ]
+    },
+    "receipt": {
+      "path": "~/.config/aweb-standing/wake-service/ai.aweb.standing-wake.json",
+      "file": "regular, owned by the user, mode 0600, written atomically; outside the wake store",
+      "written": "by install before every unit-file write, naming the text about to be written",
+      "deleted": "by remove as its last step, after the manager confirms the label gone and the file is gone",
+      "type": {
+        "object": {
+          "required": {
+            "uid": "int",
+            "manager": {
+              "enum": [
+                "launchd",
+                "systemd"
+              ]
+            },
+            "label": "string",
+            "path": "string",
+            "argv": {
+              "array": "string"
+            },
+            "unit_sha256": "string"
+          },
+          "optional": {}
+        }
+      },
+      "accepted": "only when it is a regular file, not a link, owned by the user and mode 0600; any other receipt proves nothing",
+      "private": "implementation evidence of the client (section 1.2): a consumer reads status and typed results, never the receipt",
+      "transition": "while our manager entry has no file and is owned only through the receipt, install proceeds only when its unit text equals the receipt's (same argv and digest), so its receipt write rewrites identical content; a changed unit refuses wake_service_conflict before any write or mutating manager action (only the read-only queries that check the entry run first), the receipt and the manager entry kept, and the recovery is remove (completing by the receipt) then install; with the file present the marker proves ownership, so a receipt rewrite for a changed unit loses nothing",
+      "note": "unchanged purpose: the exact absolute program argument array (now with --framework-bin ABS_FRAMEWORK) and the unit text's digest; ownership evidence only, never a source of release trust"
+    },
+    "failure": {
+      "rule": "effects run in order; a failed step stops there; nothing done is rolled back and no compensating action is taken; the envelope names the step and the known state; the recovery is to rerun the same verb",
+      "launchd_unload": "bootout is followed by a wait of up to about 30 seconds for launchctl print to answer that the job cannot be found; any other failed print is no answer; no bootstrap and no file removal when the wait runs out",
+      "controls": [
+        "a rollback or compensating action after a failed step",
+        "bootstrap before a confirmed unload",
+        "removal reported complete while the manager still knows the label",
+        "a retry after a failed daemon-reload that skips the reload"
+      ]
+    },
+    "framework_names": {
+      "names": [
+        "--framework-bin",
+        "AWEB_WAKE_FRAMEWORK_BIN",
+        "framework/aweb-framework",
+        "OATS_INSTANCE_HOME",
+        "OATS_HOME"
+      ],
+      "rule": "version 2's framework names; OATS_INSTANCE_HOME and OATS_HOME keep their version 1 role as refusal signals only and are never carried into the unit; renaming any name again is a new surface version, approved by both sides"
+    },
+    "framework_launcher": {
+      "layout": "ABS_AWEB resolved to its real path; in that directory the private bundle framework/ and its regular executable framework/aweb-framework; ABS_FRAMEWORK is that launcher's absolute canonical path",
+      "selection": "the layout; or an explicit absolute --framework-bin naming the launcher of a relocated copy of the same complete bundle, under the same proof; never a manifest path field, never a PATH search",
+      "override_scope": "AWEB_WAKE_FRAMEWORK_BIN selects a launcher for a foreground wake run and for tests only; install never reads it, the unit never carries it, and it is never a trust input",
+      "release_binding": {
+        "carrier": "the release metadata of the exact native executable, set by the existing build and release owner as it sets that executable's version and commit; never an adjacent manifest, a caller-supplied path or an environment variable",
+        "fields": {
+          "framework.source_revision": "the full integrated aweb source commit",
+          "framework.source_tree": "that commit's exact framework/ Git tree",
+          "framework.component_version": "framework/oats-package/oats-package.json version, independent of the product version",
+          "framework.bundle_sha256": "digest of the exact packaged, runnable private bundle for that platform: aweb-framework and every byte of the runtime closure it loads"
+        },
+        "digest_agreement": "packager and verifier compute bundle_sha256 over the same staged runnable bytes, by one agreed canonical form with a shared vector; an outer installer or archive checksum is separate"
+      },
+      "proof": [
+        "the running executable carries a release binding",
+        "the bundle exists at the layout or under the absolute --framework-bin, and the launcher is a regular executable file",
+        "the digest of the bundle's bytes, computed without running any of them, equals framework.bundle_sha256"
+      ],
+      "proof_rule": "install and each managed broker start prove the launcher before invoking it; a launcher is run only after its bytes are verified; a version or commit it reports is an additional check after that, never the binding; install refuses a failed proof with wake_service_path, naming the failed step, before any manager call or unit or receipt write; a managed broker refuses to start a worker from a launcher that fails it",
+      "controls": [
+        "a substituted executable that reports the same version and commit accepted",
+        "the bound bundle with altered runtime bytes (a loaded file, not only the launcher) accepted",
+        "a --framework-bin aimed at a bundle other than the bound one accepted",
+        "a missing framework/, a launcher that is not a regular executable, or an executable without a release binding accepted",
+        "a candidate launcher run before its bytes are verified",
+        "the binding established from the launcher's reported version or commit",
+        "the expected digest read from an adjacent manifest, a caller-supplied path or the environment",
+        "a launcher found by a PATH search",
+        "AWEB_WAKE_FRAMEWORK_BIN changing install's launcher or appearing in the unit",
+        "a failed proof answered after a manager call or a unit or receipt write"
+      ]
+    }
+  },
+  "commands": [
+    {
+      "id": "wake_service_install",
+      "argv": [
+        "CLIENT",
+        "wake",
+        "service",
+        "install",
+        "--json"
+      ],
+      "optional_argv": [
+        "--framework-bin",
+        "ABS_FRAMEWORK"
+      ],
+      "network": false,
+      "effects": {
+        "systemd": [
+          "write receipt",
+          "write unit (temporary file renamed into place) when the text differs or is absent",
+          "systemctl --user daemon-reload",
+          "systemctl --user enable PATH",
+          "systemctl --user restart ai.aweb.standing-wake.service",
+          "verify"
+        ],
+        "launchd": [
+          "write receipt",
+          "write unit when the text differs or is absent",
+          "when loaded: launchctl bootout gui/UID/ai.aweb.standing-wake, then the confirmed-unload wait",
+          "launchctl bootstrap gui/UID PATH",
+          "verify"
+        ]
+      },
+      "verify": "for up to about 10 seconds: the daemon runs, its pid is the manager's process for the label (systemd MainPID, launchd pid) or a child of it, and its version and commit equal the running executable's own build",
+      "answer": {
+        "object": {
+          "required": {
+            "unit": {
+              "object": {
+                "required": {
+                  "manager": {
+                    "enum": [
+                      "launchd",
+                      "systemd"
+                    ]
+                  },
+                  "label": "string",
+                  "path": "string",
+                  "written": "bool",
+                  "loaded": "bool"
+                },
+                "optional": {}
+              }
+            },
+            "daemon": {
+              "object": {
+                "required": {
+                  "running": "bool",
+                  "pid": "int",
+                  "version": "string",
+                  "commit": "string"
+                },
+                "optional": {}
+              }
+            },
+            "warnings": {
+              "array": {
+                "object": {
+                  "required": {
+                    "code": {
+                      "enum": [
+                        "wake-linger-off",
+                        "wake-tmux-missing",
+                        "wake-state-dir-ignored",
+                        "wake-manager-unavailable"
+                      ]
+                    },
+                    "message": "string"
+                  },
+                  "optional": {}
+                }
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "refusal": {
+        "object": {
+          "required": {
+            "error": {
+              "object": {
+                "required": {
+                  "code": "string",
+                  "message": "string"
+                },
+                "optional": {
+                  "detail": "string",
+                  "reason": "string"
+                }
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "failure": {
+        "object": {
+          "required": {
+            "error": {
+              "object": {
+                "required": {
+                  "code": "string",
+                  "message": "string",
+                  "step": "string"
+                },
+                "optional": {
+                  "detail": "string",
+                  "output": "string",
+                  "log": "string"
+                }
+              }
+            },
+            "unit": {
+              "object": {
+                "required": {
+                  "manager": {
+                    "enum": [
+                      "launchd",
+                      "systemd"
+                    ]
+                  },
+                  "label": "string",
+                  "path": "string",
+                  "receipt_written": "bool",
+                  "written": "bool",
+                  "loaded": {
+                    "nullable": "bool"
+                  }
+                },
+                "optional": {}
+              }
+            },
+            "daemon": {
+              "nullable": {
+                "object": {
+                  "required": {
+                    "running": "bool",
+                    "pid": {
+                      "nullable": "int"
+                    },
+                    "version": {
+                      "nullable": "string"
+                    },
+                    "commit": {
+                      "nullable": "string"
+                    }
+                  },
+                  "optional": {}
+                }
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "exits": {
+        "0": "the unit is in place and its daemon verified",
+        "1": "a manager step or the verification failed after an effect; the unit is kept",
+        "2": "refused before any effect, or a usage error"
+      },
+      "codes": {
+        "refusal": [
+          "wake_service_inside_instance",
+          "wake_service_unsupported",
+          "wake_service_manager_unavailable",
+          "wake_service_wrong_user",
+          "wake_store_not_standing",
+          "wake_service_state_dir",
+          "wake_service_executable_name",
+          "wake_service_path",
+          "wake_service_conflict",
+          "wake_service_unsupervised"
+        ],
+        "failure": [
+          "wake_service_manager",
+          "wake_service_not_running"
+        ]
+      },
+      "controls": [
+        "exit 0 with a written file whose daemon never verified",
+        "any file written or mutating manager action before a refusal",
+        "the daemon of another process accepted as verified",
+        "an exit 1 envelope after a known unit-file write that omits unit or states written false",
+        "a rerun after a failed step that does not complete from the retained state",
+        "the only ownership witness of a fileless manager entry overwritten by a changed install"
+      ],
+      "failure_relations": [
+        "unit.receipt_written and unit.written state what this call wrote before the failed step; unit.loaded is the manager's last answer, null only when the manager could not be asked",
+        "daemon is the last observation, null when none was acquired"
+      ]
+    },
+    {
+      "id": "wake_service_status",
+      "argv": [
+        "CLIENT",
+        "wake",
+        "service",
+        "status",
+        "--json"
+      ],
+      "network": false,
+      "read_only": true,
+      "answer": {
+        "object": {
+          "required": {
+            "surface": {
+              "object": {
+                "required": {
+                  "name": {
+                    "enum": [
+                      "standing-wake-service"
+                    ]
+                  },
+                  "version": {
+                    "enum": [
+                      1
+                    ]
+                  }
+                },
+                "optional": {}
+              }
+            },
+            "store": {
+              "object": {
+                "required": {
+                  "present": "bool",
+                  "path": "string"
+                },
+                "optional": {}
+              }
+            },
+            "unit": {
+              "object": {
+                "required": {
+                  "manager": {
+                    "nullable": {
+                      "enum": [
+                        "launchd",
+                        "systemd"
+                      ]
+                    }
+                  },
+                  "label": "string",
+                  "present": "bool",
+                  "loaded": {
+                    "nullable": "bool"
+                  },
+                  "path": {
+                    "nullable": "string"
+                  },
+                  "executable": {
+                    "nullable": "string"
+                  },
+                  "executable_current": {
+                    "nullable": "bool"
+                  },
+                  "others": {
+                    "array": {
+                      "object": {
+                        "required": {
+                          "path": "string",
+                          "program": "string"
+                        },
+                        "optional": {
+                          "label": "string"
+                        }
+                      }
+                    }
+                  }
+                },
+                "optional": {}
+              }
+            },
+            "daemon": {
+              "object": {
+                "required": {
+                  "running": "bool",
+                  "pid": {
+                    "nullable": "int"
+                  },
+                  "supervised": "bool",
+                  "version": {
+                    "nullable": "string"
+                  },
+                  "commit": {
+                    "nullable": "string"
+                  }
+                },
+                "optional": {}
+              }
+            },
+            "warnings": {
+              "array": {
+                "object": {
+                  "required": {
+                    "code": {
+                      "enum": [
+                        "wake-linger-off",
+                        "wake-tmux-missing",
+                        "wake-state-dir-ignored",
+                        "wake-manager-unavailable"
+                      ]
+                    },
+                    "message": "string"
+                  },
+                  "optional": {}
+                }
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "exits": {
+        "0": "always, for any finding",
+        "2": "a usage error"
+      },
+      "relations": [
+        "store.path is the default standing store whatever the caller's selectors",
+        "unit.present is the file and unit.loaded the manager's view; null when the manager is unusable or unsupported",
+        "daemon.supervised is true only when the daemon is the unit's process or its child"
+      ],
+      "controls": [
+        "a finding reported as a nonzero exit",
+        "a missing store reported as unit down",
+        "status refused inside an instance or under an unusable manager"
+      ]
+    },
+    {
+      "id": "wake_service_remove",
+      "argv": [
+        "CLIENT",
+        "wake",
+        "service",
+        "remove",
+        "--json"
+      ],
+      "network": false,
+      "effects": {
+        "systemd": [
+          "systemctl --user disable --now ai.aweb.standing-wake.service",
+          "remove the unit file",
+          "systemctl --user daemon-reload",
+          "confirm LoadState=not-found",
+          "delete the receipt"
+        ],
+        "launchd": [
+          "when loaded: launchctl bootout gui/UID/ai.aweb.standing-wake, then the confirmed-unload wait",
+          "remove the unit file",
+          "confirm print not-found",
+          "delete the receipt"
+        ]
+      },
+      "each_step": "runs only while still needed",
+      "answer": {
+        "object": {
+          "required": {
+            "unit": {
+              "object": {
+                "required": {
+                  "manager": {
+                    "enum": [
+                      "launchd",
+                      "systemd"
+                    ]
+                  },
+                  "label": "string",
+                  "path": "string",
+                  "removed": "bool"
+                },
+                "optional": {}
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "refusal": {
+        "object": {
+          "required": {
+            "error": {
+              "object": {
+                "required": {
+                  "code": "string",
+                  "message": "string"
+                },
+                "optional": {
+                  "detail": "string",
+                  "reason": "string"
+                }
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "failure": {
+        "object": {
+          "required": {
+            "error": {
+              "object": {
+                "required": {
+                  "code": "string",
+                  "message": "string",
+                  "step": "string"
+                },
+                "optional": {
+                  "detail": "string",
+                  "output": "string",
+                  "log": "string"
+                }
+              }
+            },
+            "unit": {
+              "object": {
+                "required": {
+                  "manager": {
+                    "enum": [
+                      "launchd",
+                      "systemd"
+                    ]
+                  },
+                  "label": "string",
+                  "path": "string",
+                  "stopped": {
+                    "nullable": "bool"
+                  },
+                  "file_removed": "bool",
+                  "manager_entry": {
+                    "nullable": "bool"
+                  },
+                  "receipt_deleted": "bool"
+                },
+                "optional": {}
+              }
+            }
+          },
+          "optional": {}
+        }
+      },
+      "exits": {
+        "0": "no file, no manager entry and no receipt remain; removed is false when there was nothing to remove",
+        "1": "a manager step failed; what remains is kept",
+        "2": "refused before any effect, or a usage error"
+      },
+      "codes": {
+        "refusal": [
+          "wake_service_inside_instance",
+          "wake_service_wrong_user",
+          "wake_service_unsupported",
+          "wake_service_manager_unavailable",
+          "wake_service_conflict"
+        ],
+        "failure": [
+          "wake_service_manager"
+        ]
+      },
+      "relations": [
+        "registrations and the wake store are untouched",
+        "wake_service_wrong_user here means run as root: root's manager holds no unit of the seats' user; the store's owner is not checked, since remove leaves the store untouched"
+      ],
+      "controls": [
+        "removed:false answered while a manager entry or receipt remains",
+        "a foreign or unproven entry touched",
+        "an exit 1 envelope after a known file removal that omits unit or states file_removed false",
+        "a rerun after a failed daemon-reload that does not complete by the receipt"
+      ],
+      "failure_relations": [
+        "unit.stopped is whether the disable or bootout and its confirmed unload completed, null when not reached",
+        "unit.file_removed and unit.receipt_deleted state what this call removed",
+        "unit.manager_entry is the manager's last answer for the label, null when it could not be asked"
+      ]
+    }
+  ],
+  "codes": {
+    "wake_service_inside_instance": {
+      "exit": 2,
+      "meaning": "install or remove run inside an OATS instance"
+    },
+    "wake_service_unsupported": {
+      "exit": 2,
+      "meaning": "no supported per-user manager, or its command is missing"
+    },
+    "wake_service_manager_unavailable": {
+      "exit": 2,
+      "meaning": "the user's manager domain or bus is not usable"
+    },
+    "wake_service_wrong_user": {
+      "exit": 2,
+      "meaning": "install: run as root, or the standing store belongs to another user; remove: run as root"
+    },
+    "wake_store_not_standing": {
+      "exit": 2,
+      "meaning": "no marked standing store at the default selection; register a home first (the section 2.7 code)"
+    },
+    "wake_service_state_dir": {
+      "exit": 2,
+      "meaning": "AWEB_STANDING_WAKE_STATE_DIR is set, and the unit would not carry it"
+    },
+    "wake_service_executable_name": {
+      "exit": 2,
+      "meaning": "the executable's basename or its link target's is not aweb"
+    },
+    "wake_service_path": {
+      "exit": 2,
+      "meaning": "the framework launcher fails its proof (no release binding, missing layout, not a regular executable, digest mismatch) or node is not found; names each failed step or missing command"
+    },
+    "wake_service_conflict": {
+      "exit": 2,
+      "meaning": "a foreign standing unit, a foreign file at our path, a manager entry recorded from another path, or an entry with no file that the receipt does not prove ours"
+    },
+    "wake_service_unsupervised": {
+      "exit": 2,
+      "meaning": "a standing broker runs outside our unit; names its pid"
+    },
+    "wake_service_manager": {
+      "exit": 1,
+      "meaning": "a manager step failed after an effect; names the step and the manager's output"
+    },
+    "wake_service_not_running": {
+      "exit": 1,
+      "meaning": "the unit is in place but its daemon did not verify; names the log"
+    },
+    "usage": "a usage error (an unknown flag such as --state-dir) is exit 2; its code is not part of this surface and no consumer branches on it"
+  },
+  "warnings": {
+    "wake-linger-off": "Linux: lingering is off, so the service stops with the user's last session",
+    "wake-tmux-missing": "tmux is not on the unit's PATH",
+    "wake-state-dir-ignored": "install: AW_WAKE_STATE_DIR is set and ignored; status: AWEB_STANDING_WAKE_STATE_DIR or AW_WAKE_STATE_DIR is set and ignored",
+    "wake-manager-unavailable": "status: the user's manager is unusable; unit.loaded is null"
+  },
+  "amends": {
+    "version": 1,
+    "vector": "docs/vectors/standing-wake-service-v1.json",
+    "changed": [
+      "advertisement version 1 -> 2",
+      "--oats-bin -> --framework-bin",
+      "AW_WAKE_OATS_BIN -> AWEB_WAKE_FRAMEWORK_BIN (foreground and test scope only)",
+      "oats on PATH -> the release's bundled launcher framework/aweb-framework, proved against the executable's release binding",
+      "codes.wake_service_path covers a failed launcher proof"
+    ],
+    "unchanged": [
+      "OATS_INSTANCE_HOME and OATS_HOME: the operator_shell rule exactly as version 1",
+      "the hooks and their readers",
+      "label, marker, paths, recognition, ownership, receipt, failure, store, manager lifecycle, verification, every other code and every warning"
+    ]
+  }
+}

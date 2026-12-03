@@ -193,6 +193,18 @@ that keeps `aweb wake run` running (aweb-adyx.25). It carries:
 It has no consumer yet: its fixtures land with the lifecycle's
 implementation, once install and protocol coordination pin it.
 
+### `standing-wake-service-v2.json`
+
+A proposed amendment of `standing-wake-service-v1.json` (aweb-adyx.25),
+reviewed while version 1 stays exact. It renames `--oats-bin` to
+`--framework-bin` and `AW_WAKE_OATS_BIN` to `AWEB_WAKE_FRAMEWORK_BIN`
+(foreground and test scope only). It replaces `oats` on `PATH` with the
+release's bundled launcher `framework/aweb-framework`, proved against the
+executable's release binding before it is run. `amends` lists what changed and
+what did not; `rules.framework_launcher` holds the layout, the binding's four
+fields, the proof and its controls. See
+[version 2 of the standing wake unit](../design/aweb-cli.md#281-version-2-of-the-standing-wake-unit-the-framework-launcher-proposed-amendment).
+
 ### `cli-integration-codes-v1.json`
 
 CLI error codes and classifications, invite cancellation and inspection states, and wake
@@ -1048,6 +1060,7 @@ reference duplication are mutation-tested failures.
 | `standing-integration-codes-v1.json` | none yet (requirements; its shape test lands with the clean client) |
 | `standing-wake-delta-v1.json` | none yet (a proposed delta; its fixtures land with the client's wake step 1) |
 | `standing-wake-service-v1.json` | none yet (a proposed surface; its fixtures land with the lifecycle's implementation) |
+| `standing-wake-service-v2.json` | none yet (a proposed amendment; its fixtures land with the launcher proof's implementation) |
 | `atomic-address-claim-conflict-codes-v1.json` | Python AWID `test_atomic_claim_route.py`; Go AWID `atomic_address_claim_test.go` |
 | `atomic-address-claim-v1.json` | Python AWID `test_atomic_claim.py`; Go AWID `atomic_address_claim_test.go` |
 | `dns-txt-v1.json` | Python AWID `test_conformance_vectors.py`; Python aweb `test_identity_conformance_vectors.py`; TypeScript channel-core `registry.test.ts` |

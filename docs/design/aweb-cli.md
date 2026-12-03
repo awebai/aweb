@@ -1008,6 +1008,122 @@ There is no `--plan` dry run: section 1.4's lifecycle proof does not need one,
 and the consumer's packet (OATS Integration `0acfca1b-1ef4-4be3-a7bc-40e40f5fc347`)
 does not ask for one.
 
+### 2.8.1 Version 2 of the standing wake unit: the framework launcher (proposed amendment)
+
+This is the amendment section 2.8 reserves ("Renaming them is an amendment of
+this surface, a new surface version, approved by both sides"). It is a draft
+for review by install, protocol coordination and OATS Integration, at one
+exact head. Version 1 stays exactly as written above, and its vector stays
+byte-exact, while version 2 is reviewed. Nothing is implemented from this
+draft. Sources: coordinator `dcb9fa9c` and `cd2a97c1`; release-maintainer
+`41dfd87d` (three inputs agreed, and the hook environment left out).
+
+**What changes.**
+
+| Version 1 | Version 2 |
+| --- | --- |
+| `--oats-bin PATH` | `--framework-bin PATH`, an absolute path that may relocate only the same complete bundle, under the same proof |
+| `AW_WAKE_OATS_BIN` | `AWEB_WAKE_FRAMEWORK_BIN`, foreground and test scope only: never in the unit, and never a trust input |
+| `oats` from `PATH` | none: the launcher is the release's own bundle, never looked up on `PATH` |
+| program `[ABS_AWEB, wake, run, --oats-bin, ABS_OATS]` | program `[ABS_AWEB, wake, run, --framework-bin, ABS_FRAMEWORK]` |
+| advertisement `{name: standing-wake-service, version: 1}` | `{name: standing-wake-service, version: 2}` |
+
+**What does not change.** `OATS_INSTANCE_HOME` and its historical alias
+`OATS_HOME` keep their version 1 role exactly. `install` and `remove` refuse
+when either is set and not empty (`wake_service_inside_instance`), before
+anything else, and neither is ever carried into the unit. The hooks and their
+readers are not part of this amendment; a wider hook environment change needs
+its own contract review. The label, marker, unit paths, recognition,
+ownership, receipt, manager lifecycle, verification, codes and warnings are
+version 1's, except for the rows below.
+
+**The release layout.** `ABS_AWEB` is resolved to its real path. In that
+directory, the release's private bundle is `framework/`, and its launcher is
+the regular executable `framework/aweb-framework`. `ABS_FRAMEWORK` is that
+launcher's absolute canonical path. No manifest field selects the path, and no
+`PATH` search finds a launcher. An explicit absolute `--framework-bin` names
+the launcher of a relocated copy of the same complete bundle, and goes through
+exactly the same proof.
+
+**The release binding.** The release build, through the existing build and
+release owner, binds the expected framework identity into the release
+metadata of the exact native executable, as it already binds that
+executable's own version and commit. The four fields:
+
+- `framework.source_revision`: the full integrated aweb source commit;
+- `framework.source_tree`: that commit's exact `framework/` Git tree;
+- `framework.component_version`: the `version` of
+  `framework/oats-package/oats-package.json`, independent of the product
+  version;
+- `framework.bundle_sha256`: the digest of the exact packaged, runnable
+  private bundle for that platform: `aweb-framework` and every byte of the
+  runtime closure it loads.
+
+The expected digest comes only from the executable's own release metadata. An
+adjacent manifest, which could be replaced, cannot supply it, and neither can a
+caller-supplied path or `AWEB_WAKE_FRAMEWORK_BIN`. The packager and the
+verifier compute the digest over the same staged runnable bytes. An outer
+installer or archive checksum stays separate from it.
+
+**The proof.** `install`, and each managed broker start, prove the launcher
+before they invoke it:
+
+1. the executable carries a release binding; without one, the proof fails;
+2. the bundle exists at the layout (or under the absolute `--framework-bin`),
+   and the launcher is a regular executable file;
+3. the digest of the bundle's bytes, computed without running any of them,
+   equals `framework.bundle_sha256`.
+
+Only after the bytes are verified may the launcher be run. A version or commit
+it then reports is an additional check, never the binding. `install` refuses
+a failed proof with the existing `wake_service_path` envelope, naming the
+failed step, before any manager call or unit or receipt write. A managed
+broker refuses to start a worker from a launcher that fails the proof.
+
+**The receipt** keeps its version 1 purpose and fields: the exact absolute
+program argument array, now with `--framework-bin ABS_FRAMEWORK`, and the
+digest of the unit text. It is the client's ownership evidence, never a source
+of release trust.
+
+**Proof of the amendment.** Beside version 1's proof:
+
+- the valid bundled launcher is accepted, and the unit carries its absolute
+  canonical path;
+- refused before it is run, and before any manager call or write:
+  - a substituted executable that reports the same version and commit;
+  - the same bundle with altered runtime bytes (a file the launcher loads,
+    not only the launcher);
+  - a `--framework-bin` aimed at a bundle other than the bound one;
+  - a missing `framework/`, a launcher that is not a regular executable,
+    and an executable without a release binding;
+- `AWEB_WAKE_FRAMEWORK_BIN` set during `install` changes neither the
+  launcher nor the unit, and the unit never carries it;
+- the `OATS_INSTANCE_HOME` and `OATS_HOME` refusals exactly as version 1.
+
+**Packaging constraints found while drafting.** None of them prevents this
+layout, but each needs its owner's answer before a release consumes the
+binding:
+
+- The existing release owner (`cli/go/.goreleaser.yaml`) builds `aw` from
+  the frozen `cmd/aw` and `aweb-a2a-gw`. It builds no `aweb`, and its
+  archives carry only `LICENSE*` and `README*`. Version 1 admits only an
+  executable named `aweb`, until the host migration's own amendment. The
+  binding goes into the release metadata of the executable that runs the
+  unit, by the same `-X` mechanism that sets its version and commit.
+- The framework's runtime closure is more than a wrapper. The kernel runs on
+  `node` (`^22.13.0 || >=23.4.0`, a host dependency as in version 1), and its
+  files come from its npm file set and its two runtime dependencies (`croner`,
+  `yaml`). `framework.bundle_sha256` covers all of those bytes.
+- No Go owner of a directory digest exists in `cli/go/aweb`. The framework's
+  tree digest is `contentDigest` (`framework/lib/remote.mjs`), in JavaScript.
+  The verifier cannot run the candidate's code to digest it, so it needs a Go
+  computation of one agreed canonical form. That form, and a cross-language
+  vector shared by packager and verifier, are the packaging owner's to settle.
+
+**Vector (proposed).**
+[`standing-wake-service-v2.json`](../vectors/standing-wake-service-v2.json),
+beside version 1's.
+
 ## 3. Identity commands for B10
 
 B9 owns the command surface. The B10 implementer builds it for the machine
