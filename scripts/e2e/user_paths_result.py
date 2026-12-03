@@ -16,6 +16,7 @@ REQUIRED_CASES = [
     "aweb/id-create/refused-before-the-record",
     "aweb/id-team-create/in-a-prepared-namespace",
     "aweb/id-team-create/refused-without-the-controller",
+    "aweb/id-team/register-and-set-server",
     "aweb/id-create/local",
     "aweb/id-create/no-address",
     "aweb/init/unsupported-zero-effects",
