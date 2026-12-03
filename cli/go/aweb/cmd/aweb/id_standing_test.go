@@ -229,21 +229,27 @@ func TestIDStatementSourceRefusesAStatementForAnotherCertificate(t *testing.T) {
 	world := newCrossIssuerWorld(t, ctx)
 	key := newKey(t)
 	identity, chain := world.registeredMember(t, ctx, key)
-	// The same identity, re-issued by the root but never registered: its
-	// digest is not the registered certificate's.
-	evidence := idexchange.StatusAt(world.identityRegistry, world.stack.TXTResolver(), world.stack.RegistryURL).IDChainEvidence(ctx, chain, awid.IDChainSubject{ID: identity.StableID, DIDKey: identity.DID}, world.idDomain)
-	stale, err := awid.IssueIDChild(awconfig.IDIssuanceFileStore{Dir: filepath.Join(t.TempDir(), "reissue")}, awid.IDChild{
-		ID: identity.StableID, Domain: world.idDomain, Parent: map[string]any{"kind": "namespace", "id": world.idDomain}, Kind: "agent",
-	}, nil, evidence, awid.KeySigner(world.idNamespaceKey), time.Now().Add(time.Second))
-	if err != nil {
-		t.Fatal(err)
-	}
+	stale := world.reissued(t, ctx, identity, chain)
 	source := newIDStatementSource(identity, stale, key, world.stack.RegistryURL, awid.NewAWIDRegistryClient(world.stack.RegistryHTTPClient(t), nil), world.stack.TXTResolver())
 
-	_, _, err = source.Statement(ctx, world.stack.TeamRegistryURL)
+	_, _, err := source.Statement(ctx, world.stack.TeamRegistryURL)
 	if err == nil || !strings.Contains(err.Error(), "does not bind") {
 		t.Fatalf("want a binding refusal, got %v", err)
 	}
+}
+
+// reissued is identity's ID certificate issued again by the root but never
+// registered: its digest is not the registered certificate's.
+func (w *crossIssuerWorld) reissued(t *testing.T, ctx context.Context, identity *awconfig.WorktreeIdentity, chain map[string]any) map[string]any {
+	t.Helper()
+	evidence := idexchange.StatusAt(w.identityRegistry, w.stack.TXTResolver(), w.stack.RegistryURL).IDChainEvidence(ctx, chain, awid.IDChainSubject{ID: identity.StableID, DIDKey: identity.DID}, w.idDomain)
+	stale, err := awid.IssueIDChild(awconfig.IDIssuanceFileStore{Dir: filepath.Join(t.TempDir(), "reissue")}, awid.IDChild{
+		ID: identity.StableID, Domain: w.idDomain, Parent: map[string]any{"kind": "namespace", "id": w.idDomain}, Kind: "agent",
+	}, nil, evidence, awid.KeySigner(w.idNamespaceKey), time.Now().Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stale
 }
 
 // teamRegistryReads counts the holder-authenticated mapping reads at the
@@ -498,4 +504,132 @@ func TestCrossIssuerRecordedHomeConnectsAndCarriesBothStatements(t *testing.T) {
 	if got := world.fullReads(t, member.identity.StableID) - setup; got < 1 {
 		t.Fatalf("%d /full reads at the identity registry", got)
 	}
+}
+
+// The ID statement an ordinary client acquires is kept in the membership's
+// record, so the next client, as the next command would, reuses it: one /full
+// read serves both. What it reuses is checked again, and what it publishes is
+// checked against the selection as it stands under the home's lock.
+func TestCrossIssuerIDStatementIsReusedAcrossClients(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newCrossIssuerWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_SERVER_HOST=localhost", "AW_COMMAND_SERVER_MOUNT=/api")
+	member := world.admitToTeamRegistry(t, ctx, "seat")
+	teamID := world.servedTeam(t, ctx, member)
+	previous := identityPinResolver
+	identityPinResolver = world.stack.TXTResolver()
+	t.Cleanup(func() { identityPinResolver = previous })
+	home := recordedHome(t, member, teamID, world.stack.RegistryURL, world.stack.TeamRegistryURL)
+	if _, err := executeWorkspaceConnect(ctx, home, world.stack.ServerURL, teamID, world.stack.TXTResolver()); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	inbox := func(label string) {
+		t.Helper()
+		c, _, err := newTeamClient(ctx, home, "")
+		if err != nil {
+			t.Fatalf("%s: the ordinary client: %v", label, err)
+		}
+		if _, err := c.Inbox(ctx, awid.InboxParams{Limit: 1}); err != nil {
+			t.Fatalf("%s: an ordinary request: %v", label, err)
+		}
+	}
+	stored := func() *awid.CachedMemberStanding {
+		t.Helper()
+		state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state.Membership(teamID).IdentityStanding
+	}
+	base := world.fullReads(t, member.identity.StableID)
+
+	inbox("first client")
+	inbox("second client")
+	if reads := world.fullReads(t, member.identity.StableID) - base; reads != 1 {
+		t.Fatalf("%d /full reads for two clients; want one", reads)
+	}
+	kept := stored()
+	if kept == nil {
+		t.Fatal("the membership keeps no ID statement")
+	}
+	digest, err := awid.IDCertificateSHA256(member.chain["certificates"].([]any)[0].(map[string]any))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registryKey, err := world.identityRegistry.RegistrySigningKey(ctx, world.stack.RegistryURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept.RegistryKey != registryKey {
+		t.Fatalf("kept registry key %s, want the identity registry's %s", kept.RegistryKey, registryKey)
+	}
+	if _, err := awid.VerifyMemberStanding([]byte(kept.Statement), world.stack.RegistryURL, registryKey, digest, member.identity.DID, time.Now()); err != nil {
+		t.Fatalf("the kept statement does not bind the installed ID certificate and key: %v", err)
+	}
+
+	t.Run("another registry key is not reusable evidence", func(t *testing.T) {
+		state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		poisoned := *kept
+		poisoned.RegistryKey = didOf(newKey(t))
+		state.Membership(teamID).IdentityStanding = &poisoned
+		if err := awconfig.SaveTeamStateToIdentityHome(home.Root, state); err != nil {
+			t.Fatal(err)
+		}
+		before := world.fullReads(t, member.identity.StableID)
+		inbox("over poisoned evidence")
+		if reads := world.fullReads(t, member.identity.StableID) - before; reads != 1 {
+			t.Fatalf("%d /full reads over poisoned evidence; want one", reads)
+		}
+		if again := stored(); again == nil || again.RegistryKey != registryKey {
+			t.Fatalf("kept %+v after renewal; want the identity registry's key", again)
+		}
+	})
+	t.Run("publication rechecks the installed ID certificate", func(t *testing.T) {
+		selected, err := standinghome.LoadSignedService(home, teamID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := awconfig.SaveInstalledIDChain(home.Root, world.reissued(t, ctx, member.identity, member.chain)); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := awconfig.SaveInstalledIDChain(home.Root, member.chain); err != nil {
+				t.Error(err)
+			}
+		}()
+		if err := standinghome.StoreIdentityStanding(home, selected, selected.Membership.IdentityStanding); err == nil {
+			t.Fatal("published a statement over a changed ID certificate")
+		}
+	})
+	t.Run("evidence for another identity is not published", func(t *testing.T) {
+		selected, err := standinghome.LoadSignedService(home, teamID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherKey := newKey(t)
+		other, otherChain := world.registeredMember(t, ctx, otherKey)
+		source := newIDStatementSource(other, otherChain, otherKey, world.stack.RegistryURL, awid.NewAWIDRegistryClient(world.stack.RegistryHTTPClient(t), nil), world.stack.TXTResolver())
+		raw, _, err := source.Statement(ctx, world.stack.TeamRegistryURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := standinghome.StoreIdentityStanding(home, selected, &awid.CachedMemberStanding{Statement: string(raw), RegistryKey: registryKey}); err == nil {
+			t.Fatal("published another identity's statement")
+		}
+	})
+	t.Run("a reinstalled certificate keeps no ID statement", func(t *testing.T) {
+		state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := upsertTeamMembership(home.Root, member.cert, state.Membership(teamID).CertPath, world.stack.TeamRegistryURL); err != nil {
+			t.Fatal(err)
+		}
+		if again := stored(); again != nil {
+			t.Fatalf("a reinstall kept the ID statement %+v", again)
+		}
+	})
 }

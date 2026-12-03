@@ -361,20 +361,35 @@ func Registries(home Home, team string) (string, string, error) {
 // home's own did:aw as its nearest registered identity. A seat under a
 // registered machine is not: the machine's pin is not the seat's to use.
 func ownRegisteredIdentity(home Home, identity *awconfig.WorktreeIdentity) bool {
-	stableID := strings.TrimSpace(identity.StableID)
-	if stableID == "" {
-		return false
-	}
 	bundle, err := LoadInstalledChain(home.Root)
-	if err != nil || bundle == nil {
-		return false
-	}
-	chain, err := awid.IDChainFromBundle(bundle)
 	if err != nil {
 		return false
 	}
+	_, ok, err := RegisteredCertificate(identity, bundle)
+	return ok && err == nil
+}
+
+// RegisteredCertificate is the installed chain's nearest registered
+// certificate when it is identity's own. It reports false, with no error,
+// when the chain names no registered identity, and refuses one held by
+// another identity, such as a local seat's machine, whose key alone can read
+// that identity's ID statement.
+func RegisteredCertificate(identity *awconfig.WorktreeIdentity, bundle map[string]any) (awid.IDCertificateView, bool, error) {
+	if identity == nil || bundle == nil {
+		return awid.IDCertificateView{}, false, nil
+	}
+	chain, err := awid.IDChainFromBundle(bundle)
+	if err != nil {
+		return awid.IDCertificateView{}, false, err
+	}
 	nearest, ok := chain.NearestRegistered()
-	return ok && nearest.ID() == stableID
+	if !ok {
+		return awid.IDCertificateView{}, false, nil
+	}
+	if nearest.ID() != strings.TrimSpace(identity.StableID) {
+		return awid.IDCertificateView{}, true, fmt.Errorf("this identity's nearest registered identity %s is held by another identity, whose key must read its ID statement", nearest.ID())
+	}
+	return nearest, true, nil
 }
 
 // AdmissionRegistry is the registry a certificate for team is admitted from

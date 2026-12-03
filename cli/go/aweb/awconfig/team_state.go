@@ -22,6 +22,10 @@ type TeamMembership struct {
 	RegistryURL string                     `yaml:"registry_url,omitempty"`
 	AwebURL     string                     `yaml:"aweb_url,omitempty"`
 
+	// IdentityStanding is the cross-issuer ID statement, read from the
+	// identity's own registry when that is not the team's.
+	IdentityStanding *awid.CachedMemberStanding `yaml:"identity_standing,omitempty"`
+
 	RegistryOperatorOrigin string `yaml:"registry_operator_origin"`
 	LegacyRegistryOrigin   bool   `yaml:"-"`
 }
@@ -45,6 +49,8 @@ type teamMembershipYAML struct {
 	JoinedAt    string                     `yaml:"joined_at,omitempty"`
 	RegistryURL string                     `yaml:"registry_url,omitempty"`
 	AwebURL     string                     `yaml:"aweb_url,omitempty"`
+
+	IdentityStanding *awid.CachedMemberStanding `yaml:"identity_standing,omitempty"`
 
 	RegistryOperatorOrigin *string `yaml:"registry_operator_origin"`
 }
@@ -243,6 +249,7 @@ func (raw teamStateYAML) normalizedTeamState() TeamState {
 			TeamID:                 membership.TeamID,
 			TeamKey:                membership.TeamKey,
 			Standing:               membership.Standing,
+			IdentityStanding:       membership.IdentityStanding,
 			Alias:                  membership.Alias,
 			CertPath:               membership.CertPath,
 			JoinedAt:               membership.JoinedAt,
@@ -271,6 +278,7 @@ func (s TeamState) MarshalYAML() (any, error) {
 			TeamID:                 membership.TeamID,
 			TeamKey:                membership.TeamKey,
 			Standing:               membership.Standing,
+			IdentityStanding:       membership.IdentityStanding,
 			Alias:                  membership.Alias,
 			CertPath:               membership.CertPath,
 			JoinedAt:               membership.JoinedAt,

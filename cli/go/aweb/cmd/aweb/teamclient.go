@@ -76,7 +76,7 @@ func signedTeamClient(ctx context.Context, home standinghome.Home, team string, 
 	if err := configureStandingClient(c, signed, pins, pinPath); err != nil {
 		return nil, standinghome.SignedService{}, err
 	}
-	identity := newIDStatementSource(signed.Identity, signed.Chain, signingKey, service.IdentityRegistry, nil, identityPinResolver)
+	identity := newKeptIDStatementSource(home, signed, identityPinResolver)
 	c.SetMemberStandingSource(&teamStandingSource{home: home, signed: signed, cached: signed.Membership.Standing, identity: identity})
 	return c, signed, nil
 }

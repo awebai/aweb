@@ -12,6 +12,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // idStatementSource is the holder's ID statement for cross-issuer standing
@@ -42,10 +43,27 @@ type idStatementSource struct {
 	// read from the registry's authenticated signing-key read to verify it.
 	cached    json.RawMessage
 	cachedKey string
+	// selection, when set, is the bound home's reading the statement is kept
+	// for: it seeds cached and receives each newly acquired statement.
+	home      standinghome.Home
+	selection *standinghome.SignedService
 }
 
 func newIDStatementSource(identity *awconfig.WorktreeIdentity, chain map[string]any, key ed25519.PrivateKey, registry string, client *awid.RegistryClient, resolver awid.TXTResolver) *idStatementSource {
 	return &idStatementSource{identity: identity, chain: chain, key: key, registry: registry, client: client, resolver: resolver}
+}
+
+// newKeptIDStatementSource is the source of a bound home's ordinary client:
+// it starts from the statement the selected membership keeps, which is reused
+// only after the same checks as a fresh one, and keeps each statement it
+// acquires (standinghome.StoreIdentityStanding).
+func newKeptIDStatementSource(home standinghome.Home, selection standinghome.SignedService, resolver awid.TXTResolver) *idStatementSource {
+	source := newIDStatementSource(selection.Identity, selection.Chain, selection.SigningKey, selection.Service.IdentityRegistry, nil, resolver)
+	source.home, source.selection = home, &selection
+	if kept := selection.Membership.IdentityStanding; kept != nil {
+		source.cached, source.cachedKey = json.RawMessage(kept.Statement), kept.RegistryKey
+	}
+	return source
 }
 
 // Statement supplies the ID statement when teamRegistry is not the
@@ -101,6 +119,12 @@ func (s *idStatementSource) Statement(ctx context.Context, teamRegistry string) 
 		s.cached = nil
 		return nil, true, fmt.Errorf("the identity registry's ID statement expires within a minute")
 	}
+	if s.selection != nil {
+		if err := standinghome.StoreIdentityStanding(s.home, *s.selection, &awid.CachedMemberStanding{Statement: string(s.cached), RegistryKey: s.cachedKey}); err != nil {
+			s.cached = nil
+			return nil, true, err
+		}
+	}
 	return s.cached, true, nil
 }
 
@@ -109,21 +133,7 @@ func (s *idStatementSource) Statement(ctx context.Context, teamRegistry string) 
 // seat whose nearest registered identity is another, such as its machine,
 // holds no key that can read that identity's statement.
 func (s *idStatementSource) registeredCertificate() (awid.IDCertificateView, bool, error) {
-	if s.chain == nil {
-		return awid.IDCertificateView{}, false, nil
-	}
-	chain, err := awid.IDChainFromBundle(s.chain)
-	if err != nil {
-		return awid.IDCertificateView{}, false, err
-	}
-	nearest, ok := chain.NearestRegistered()
-	if !ok {
-		return awid.IDCertificateView{}, false, nil
-	}
-	if nearest.ID() != s.identity.StableID {
-		return awid.IDCertificateView{}, true, fmt.Errorf("this identity's nearest registered identity %s is held by another identity, whose key must read its ID statement", nearest.ID())
-	}
-	return nearest, true, nil
+	return standinghome.RegisteredCertificate(s.identity, s.chain)
 }
 
 // usable reports whether raw still verifies for exactly this certificate,
