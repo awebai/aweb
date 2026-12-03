@@ -21,6 +21,7 @@ from urllib.parse import quote
 from uuid import uuid4
 
 import asyncpg
+import httpx
 import dns.asyncresolver
 from aweb.config import enforce_team_key_pins, require_registered_certificates
 from aweb.testing import running_server
@@ -132,6 +133,24 @@ def lose_first_grant_revoke_response(app: FastAPI) -> None:
         return response
 
 
+class OriginTransport(httpx.AsyncBaseTransport):
+    """Deliver each registry request to the registry app serving its origin."""
+
+    def __init__(self, by_origin: dict[str, httpx.AsyncBaseTransport]) -> None:
+        self.by_origin = {
+            origin.rstrip("/"): transport for origin, transport in by_origin.items()
+        }
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        origin = f"{request.url.scheme}://{request.url.netloc.decode()}"
+        transport = self.by_origin.get(origin)
+        if transport is None:
+            raise httpx.ConnectError(
+                f"no fixture registry at {origin}", request=request
+            )
+        return await transport.handle_async_request(request)
+
+
 def bind_loopback_listener() -> tuple[socket.socket, str]:
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
@@ -214,6 +233,27 @@ async def main() -> None:
         resources.callback(registry_sock.close)
         if standing:
             registry_url = registry_url.replace("http://127.0.0.1", "https://localhost")
+        # AW_COMMAND_TEAM_REGISTRY_DOMAIN, with standing, serves that domain
+        # from a second real registry, with its own database, issuer origin,
+        # signer and feed, and _awid record naming it; identities stay at the
+        # first. The server follows both feeds (docs/team-auth-envelope-v2.md,
+        # "Ordinary member standing", cross-issuer).
+        team_domain = os.environ.get("AW_COMMAND_TEAM_REGISTRY_DOMAIN", "")
+        if team_domain and not standing:
+            raise RuntimeError("A second team registry needs AW_COMMAND_STANDING=true")
+        team_registry_url = ""
+        if team_domain:
+            team_database = "aw_command_" + uuid4().hex
+            await admin.execute(f'CREATE DATABASE "{team_database}"')
+            resources.push_async_callback(
+                admin.execute, f'DROP DATABASE "{team_database}" WITH (FORCE)'
+            )
+            team_dsn = f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{team_database}"
+            team_registry_sock, team_registry_url = bind_loopback_listener()
+            resources.callback(team_registry_sock.close)
+            team_registry_url = team_registry_url.replace(
+                "http://127.0.0.1", "https://localhost"
+            )
         server_sock, server_url = bind_loopback_listener()
         resources.callback(server_sock.close)
         server_listener_origin = server_url
@@ -238,7 +278,13 @@ async def main() -> None:
         record = f"awid=v1; controller={controller};"
         if dns_registry := os.environ.get("AW_COMMAND_DNS_REGISTRY"):
             record += f" registry={dns_registry};"
-        zone = DnsServer({("_awid." + domain, "TXT"): [f'"{record}"']})
+        answers = {("_awid." + domain, "TXT"): [f'"{record}"']}
+        if team_domain:
+            team_controller = os.environ["AW_COMMAND_TEAM_REGISTRY_CONTROLLER"]
+            answers[("_awid." + team_domain, "TXT")] = [
+                f'"awid=v1; controller={team_controller}; registry={team_registry_url};"'
+            ]
+        zone = DnsServer(answers)
         await zone.start()
         resources.callback(zone.close)
         resolver = dns.asyncresolver.Resolver(configure=False)
@@ -294,11 +340,37 @@ async def main() -> None:
             resources=resources,
             certificates=certificates,
         )
+        awid_transport = registry.transport
+        if team_domain:
+            team_registry = await resources.enter_async_context(
+                running_registry(team_dsn, redis=redis)
+            )
+            team_registry.app.state.rate_limiter = MemoryFixedWindowRateLimiter()
+            team_registry.app.state.awid_public_origins = (team_registry_url,)
+            team_seed, team_verify_key = generate_keypair()
+            team_registry.app.state.standing_signer = StandingSigner(
+                team_registry_url, team_seed, did_key_from_signing_key(team_seed)
+            )
+            if receipts:
+                record_requests(team_registry.app, Path(receipts), "team_registry")
+            await serve_fixture_app(
+                team_registry.app,
+                sock=team_registry_sock,
+                resources=resources,
+                certificates=certificates,
+            )
+            awid_transport = OriginTransport(
+                {
+                    REGISTRY_URL: registry.transport,
+                    registry_url: registry.transport,
+                    team_registry_url: team_registry.transport,
+                }
+            )
         server = await resources.enter_async_context(
             running_server(
                 dsn,
                 redis,
-                awid_transport=registry.transport,
+                awid_transport=awid_transport,
                 public_origin=server_origin,
             )
         )
@@ -322,11 +394,27 @@ async def main() -> None:
             # from the real registry before publishing fixture readiness.
             follower.view.apply(await reader.read_range(0), now=clock())
             feeds.add(follower)
-            feed_task = asyncio.create_task(follower.run(poll_interval=1.0))
+            feed_tasks = [asyncio.create_task(follower.run(poll_interval=1.0))]
+            if team_domain:
+                team_reader = RegistryFeedReader(
+                    application_registry_client(server.app.state), team_registry_url
+                )
+                team_follower = FeedFollower(
+                    issuer=team_registry_url,
+                    reader=team_reader,
+                    clock=clock,
+                    pinned_key=team_verify_key,
+                )
+                team_follower.view.apply(await team_reader.read_range(0), now=clock())
+                feeds.add(team_follower)
+                feed_tasks.append(
+                    asyncio.create_task(team_follower.run(poll_interval=1.0))
+                )
 
             async def stop_feed():
-                feed_task.cancel()
-                await asyncio.gather(feed_task, return_exceptions=True)
+                for task in feed_tasks:
+                    task.cancel()
+                await asyncio.gather(*feed_tasks, return_exceptions=True)
 
             resources.push_async_callback(stop_feed)
         if receipts:
@@ -343,6 +431,7 @@ async def main() -> None:
             json.dumps(
                 {
                     "registry_url": registry_url,
+                    "team_registry_url": team_registry_url,
                     "server_url": server_url,
                     "server_listener_url": server_listener_origin + server_mount,
                     # The authoritative zone, for clients that resolve the
