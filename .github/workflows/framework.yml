@@ -228,6 +228,10 @@ jobs:
     needs: [tests, verify, desktop-standalone, session-inheritance, unsupported-node, provider-lifecycle]
     if: always()
     runs-on: ubuntu-latest
+    # The gate checks out nothing, so it runs where the runner starts, not in framework/.
+    defaults:
+      run:
+        working-directory: .
     steps:
       - name: All shards and gates passed
         run: |
