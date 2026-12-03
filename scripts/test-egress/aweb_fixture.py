@@ -3,8 +3,8 @@
 
 The Go caller owns namespace and team keys and registers all state through
 the real HTTP routes. This process supplies sockets, storage and an
-authoritative DNS zone. One JSON line announces readiness; stdin EOF closes
-the services and drops only this fixture's database.
+authoritative DNS zone. One JSON line announces readiness; stdin EOF, or a
+stop signal, closes the services and drops only this fixture's database.
 """
 
 import asyncio
@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import sys
 import tempfile
@@ -567,12 +568,58 @@ async def main() -> None:
                     # stale-while-revalidate window.
                     "revocation_window_seconds": awid_registry._TEAM_REVOCATIONS_CACHE_TTL_SECONDS
                     * awid_registry._STALE_MULTIPLIER,
+                    # The database this process created and drops when it stops.
+                    "database": database,
                 }
             ),
             flush=True,
         )
-        await asyncio.to_thread(sys.stdin.read)
+        await until_input_closes()
+
+
+async def until_input_closes() -> None:
+    """Return at stdin EOF, reading without a thread a stop could wait on."""
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader()
+    transport, _ = await loop.connect_read_pipe(
+        lambda: asyncio.StreamReaderProtocol(reader), sys.stdin
+    )
+    try:
+        await reader.read()
+    finally:
+        transport.close()
+
+
+# A harness stopping its job (SIGTERM), a closed terminal (SIGHUP) and Ctrl-C
+# (SIGINT) signal the whole process group, and uv forwards each one again.
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+
+
+async def run_until_stopped() -> None:
+    """Run main until stdin closes or the first stop signal cancels it.
+
+    Cancelling unwinds main's exit stack, which drops the database; signals
+    after the first are ignored so that they cannot interrupt that cleanup.
+    """
+    task = asyncio.current_task()
+    stopping = False
+
+    def stop() -> None:
+        nonlocal stopping
+        if not stopping:
+            stopping = True
+            task.cancel()
+
+    loop = asyncio.get_running_loop()
+    for stop_signal in STOP_SIGNALS:
+        loop.add_signal_handler(stop_signal, stop)
+    try:
+        await main()
+    except asyncio.CancelledError:
+        if not stopping:
+            raise
+        task.uncancel()
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(run_until_stopped())
