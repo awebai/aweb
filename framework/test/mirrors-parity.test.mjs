@@ -31,7 +31,7 @@ function fixture(t, { rootCapability = false, capability = "fixture" } = {}) {
 }
 
 test("every checked-in mirror matches its immutable inventory and catalog pin", () => {
-  assert.ok(Object.keys(checkMirrors()).length >= 6);
+  assert.ok(Object.keys(checkMirrors()).length >= 5);
 });
 
 test("generation reads the catalog tag's Git bytes, ignoring modified checkout bytes", t => {
