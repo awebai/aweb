@@ -1455,7 +1455,16 @@ function replacedDialogClaims(prior, ran) {
 function voidedDialogClaims(ran) {
   return ran && Object.fromEntries(Object.keys(ran).map((id) => [id, null]));
 }
-export function runLifecycleHooks(event, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta = {}, extraEnv = {}, assertRoots, finished, onFinished }) {
+/** runLifecycleHooks: the hooks of `event`, run in this call. A hook that runs only asynchronously
+ *  (lifecycleHookSteps) is not one of them: such a call is a kernel fault, never a skipped hook. */
+export function runLifecycleHooks(event, o) {
+  const step = lifecycleHookSteps(event, o).next();
+  if (!step.done) throw new Error(`runLifecycleHooks: a ${event} hook here runs only in an async spawn`);
+  return step.value;
+}
+/** The hooks of `event` in capability order (reversed for retire), each answer taken by
+ *  takeHookAnswer. A generator, as spawnBody is: each hook runs in this call, and nothing is yielded. */
+function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta = {}, extraEnv = {}, assertRoots, finished, onFinished }) {
   const results = { meta: {}, briefs: [], warnings: [], order: [], launch: {}, env: {}, failures: [], contributions: [], volatileEnv: {}, dialogClaims: {} };
   // OATS_SOUL is set for EVERY hook: a caller that does not name the soul (launch,
   // retire) gets the directory the home's spawn recorded.
@@ -5064,7 +5073,7 @@ function* spawnBody(root, agent, o = {}) {
   // no hook, with what its spawn hooks registered outside the home still there. Written only when
   // a spawn hook is about to run whose capability has a retire hook: nothing else is owed yet.
   if (resolvedCfg.capabilities.some((c) => c.hooks?.spawn && c.hooks?.retire)) writeSpawnInProgressMarker("spawn", {});
-  hookRes = runLifecycleHooks("spawn", {
+  hookRes = yield* lifecycleHookSteps("spawn", {
     home, instance, agentName: agent.name, soulDir: homeSoulTarget, soulId: preparedSoulId, contextDir: repoAbs,
     workspaceDir: workspaceOf(root), rootDir: root, resolved: resolvedCfg,
     // OATS_BACKEND: the session backend this instance launches on (`tmux`, or a session provider's
