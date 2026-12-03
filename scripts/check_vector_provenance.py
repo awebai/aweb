@@ -144,6 +144,10 @@ ROOT_CONSUMERS = {
         "id-certificates-v1.json",
         '"../../../../docs/vectors/id-certificates-v1.json"',
     ),
+    PurePosixPath("cli/go/aweb/cmd/aweb/id_parent_person_import_test.go"): _consumer(
+        "id-certificates-v1.json",
+        '"../../../../../docs/vectors/id-certificates-v1.json"',
+    ),
     PurePosixPath("server/tests/trust_web_cases.py"): _consumer(
         "trust-web-cases-v1.json",
         'Path(__file__).resolve().parents[2] / "docs/vectors/trust-web-cases-v1.json"',
