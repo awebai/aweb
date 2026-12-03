@@ -1,5 +1,9 @@
 # Knowledge log
 
+## 2026-12-03
+* **Harvest**: OKF proposal from aweb-expert/aweb-expert-wake-fixes (task aweb-adyx.11.1.1).
+* **Creation**: lesson [fault-inject registry writes inside the fixture, not through a proxy](/aweb-expert/lessons/registry-faults-go-in-the-fixture-not-a-proxy.md).
+
 ## 2026-11-04
 * **Harvest**: OKF proposal from aweb-expert/aweb-expert-fresh-eyes (tasks aweb-acst and aweb-actf).
 * **Update**: [identity and routing review needs the real client](/aweb-expert/lessons/identity-and-routing-review-needs-the-real-client.md) gains that the real client includes the last released binary and that a skipped released-client case is not evidence.
