@@ -644,6 +644,11 @@ the operator in their own shell, as the user who runs the seats.
     keeps the unit apart from the frozen provider, which recognises its own
     broker by the basename `aw` (`lib/wake-service.mjs`:252–256). The final
     rename follows the host migration as its own amendment.
+  - **The framework's names.** This surface also fixes the framework's
+    current names: the `--oats-bin` flag, `oats` on `PATH`, and
+    `OATS_INSTANCE_HOME` and `OATS_HOME`. They are today's framework's names.
+    Renaming them is an amendment of this surface, a new surface version,
+    approved by both sides.
 - **Environment.** Stated in full and built from nothing: `PATH` only. It holds
   the directories of `ABS_AWEB` and its link target, of `ABS_OATS` and its link
   target, of `node` and of `tmux`, then the frozen provider's fallback
@@ -803,7 +808,12 @@ therefore the store the unit runs, whatever the caller's selectors.
 - `install` refuses while `AWEB_STANDING_WAKE_STATE_DIR` is set
   (`wake_service_state_dir`): the operator's registrations would then be in a
   store the unit never serves.
-- `status` answers anyway, with a `wake-state-dir-ignored` warning.
+- `install` with `AW_WAKE_STATE_DIR` set succeeds and carries a
+  `wake-state-dir-ignored` warning. It is a warning, not a refusal, because
+  the frozen broker on the same host may need that variable. Its presence is
+  stated, never silent.
+- `status` answers anyway, with a `wake-state-dir-ignored` warning, when
+  either variable is set.
 
 **`status`.** Read-only:
 
@@ -825,6 +835,9 @@ therefore the store the unit runs, whatever the caller's selectors.
 
 - It refuses before any effect, as `install` does:
   - inside an OATS instance, `wake_service_inside_instance`;
+  - run as root, `wake_service_wrong_user`. Root's manager is not the seats'
+    user's, so it holds no unit of theirs. The store's owner is not checked,
+    because `remove` leaves the store untouched;
   - an unsupported manager is `wake_service_unsupported`, and an unusable one
     `wake_service_manager_unavailable`;
   - `wake_service_conflict` for any of: a foreign file at our path; a manager
@@ -923,8 +936,8 @@ isolated fixtures that B9 owns with the gate owners:
 - a repeated install;
 - status after a manager restart;
 - removal and a repeated removal;
-- `wake_service_wrong_user`, `wake_service_unsupported` and
-  `wake_service_manager_unavailable`;
+- `wake_service_wrong_user` (for `install`, and root for `remove`),
+  `wake_service_unsupported` and `wake_service_manager_unavailable`;
 - each manager failure stage: a failed reload, enable or restart; an
   unconfirmed unload; a failed bootstrap; and a removal whose reload failed.
   Each shows the retained state in the envelope and in `status`, and a rerun
@@ -963,6 +976,8 @@ isolated fixtures that B9 owns with the gate owners:
   `AW_WAKE_STATE_DIR` still reporting the default store, and a service
   command given `--state-dir` refused as a usage error (exit 2), never
   answered;
+- `install` under a set `AW_WAKE_STATE_DIR` succeeding with a
+  `wake-state-dir-ignored` warning, never without it;
 - the frozen `ai.aweb.wake` unit, other services and every identity
   untouched;
 - a written file whose daemon never reports running is
@@ -971,7 +986,9 @@ isolated fixtures that B9 owns with the gate owners:
 A frozen broker unit beside the standing one keeps section 2.7's exactly-once
 proof.
 
-**Open for decision**, each to be settled by install and protocol review:
+**Open for decision.** This surface is a contract the framework consumes, so
+each decision is settled by both sides: install and protocol review on ours,
+and release-maintainer on the framework's:
 
 - the label `ai.aweb.standing-wake`;
 - the verb group `wake service` (install, status, remove);

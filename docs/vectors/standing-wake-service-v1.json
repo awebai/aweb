@@ -3,7 +3,7 @@
   "edition": "standing",
   "surface": "standing-wake-service",
   "version": 1,
-  "status": "proposed: a separately versioned E6.2 surface (docs/design/aweb-cli.md section 1.4 item 2); install and protocol coordination review it with section 2.8; no consumer relies on it and no consumer binding ships until both are pinned",
+  "status": "proposed: a separately versioned E6.2 surface (docs/design/aweb-cli.md section 1.4 item 2); a contract the framework consumes, so each decision is settled by both sides: install and protocol coordination review on ours, release-maintainer on the framework's; no consumer relies on it and no consumer binding ships until both are pinned",
   "owner": "docs/design/aweb-cli.md section 2.8",
   "proposal": "aweb-expert-wake-fixes on aweb-adyx.25; consumer needs: oats-integration-coordinator 0acfca1b-1ef4-4be3-a7bc-40e40f5fc347",
   "source": "frozen behaviour replaced: oats-aweb 0e1b1bb6, docs/wake-service.md and oats-package/capabilities/oats-aweb/lib/wake-service.mjs; foreground entry: one-organisation 5c9e19814d, cli/go/aweb/cmd/aweb/wake_run.go",
@@ -74,10 +74,11 @@
       ]
     },
     "store": {
-      "rule": "the service commands read the default standing store ~/.config/aweb-standing/wake in process, with no child; they take no --state-dir and never read AWEB_STANDING_WAKE_STATE_DIR or AW_WAKE_STATE_DIR; install refuses while AWEB_STANDING_WAKE_STATE_DIR is set (wake_service_state_dir); status answers with wake-state-dir-ignored",
+      "rule": "the service commands read the default standing store ~/.config/aweb-standing/wake in process, with no child; they take no --state-dir and never read AWEB_STANDING_WAKE_STATE_DIR or AW_WAKE_STATE_DIR; install refuses while AWEB_STANDING_WAKE_STATE_DIR is set (wake_service_state_dir); install with AW_WAKE_STATE_DIR set succeeds with a wake-state-dir-ignored warning (a warning, since the frozen broker on the host may need it; stated, never silent); status answers with wake-state-dir-ignored when either is set",
       "controls": [
         "status reporting a store selected by AWEB_STANDING_WAKE_STATE_DIR or AW_WAKE_STATE_DIR",
-        "--state-dir accepted by a service command (it is a usage error, exit 2)"
+        "--state-dir accepted by a service command (it is a usage error, exit 2)",
+        "an install under a set AW_WAKE_STATE_DIR with no wake-state-dir-ignored warning"
       ]
     },
     "unit": {
@@ -175,6 +176,15 @@
         "removal reported complete while the manager still knows the label",
         "a retry after a failed daemon-reload that skips the reload"
       ]
+    },
+    "framework_names": {
+      "names": [
+        "--oats-bin",
+        "oats on PATH",
+        "OATS_INSTANCE_HOME",
+        "OATS_HOME"
+      ],
+      "rule": "today's framework's names, fixed by this surface; renaming any of them is an amendment of this surface, a new surface version, approved by both sides"
     }
   },
   "commands": [
@@ -635,6 +645,7 @@
       "codes": {
         "refusal": [
           "wake_service_inside_instance",
+          "wake_service_wrong_user",
           "wake_service_unsupported",
           "wake_service_manager_unavailable",
           "wake_service_conflict"
@@ -644,7 +655,8 @@
         ]
       },
       "relations": [
-        "registrations and the wake store are untouched"
+        "registrations and the wake store are untouched",
+        "wake_service_wrong_user here means run as root: root's manager holds no unit of the seats' user; the store's owner is not checked, since remove leaves the store untouched"
       ],
       "controls": [
         "removed:false answered while a manager entry or receipt remains",
@@ -674,7 +686,7 @@
     },
     "wake_service_wrong_user": {
       "exit": 2,
-      "meaning": "run as root, or the standing store belongs to another user"
+      "meaning": "install: run as root, or the standing store belongs to another user; remove: run as root"
     },
     "wake_store_not_standing": {
       "exit": 2,
@@ -713,7 +725,7 @@
   "warnings": {
     "wake-linger-off": "Linux: lingering is off, so the service stops with the user's last session",
     "wake-tmux-missing": "tmux is not on the unit's PATH",
-    "wake-state-dir-ignored": "status: AWEB_STANDING_WAKE_STATE_DIR or AW_WAKE_STATE_DIR is set and ignored",
+    "wake-state-dir-ignored": "install: AW_WAKE_STATE_DIR is set and ignored; status: AWEB_STANDING_WAKE_STATE_DIR or AW_WAKE_STATE_DIR is set and ignored",
     "wake-manager-unavailable": "status: the user's manager is unusable; unit.loaded is null"
   }
 }
