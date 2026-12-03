@@ -18,5 +18,5 @@
   reads a provider that declares `launchChoices` as malformed
   (`E_BACKEND_UNKNOWN`), so such a package raises its `compatibility.oats`
   to this release
-  (capabilities.md,
-  desktop-cli-api.md).
+  ([capabilities.md](../capabilities.md#launch-choices-launchchoices),
+  [desktop-cli-api.md](../desktop-cli-api.md#launch-choices-feature-launch-choices)).

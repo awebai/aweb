@@ -12,7 +12,7 @@
   readable and is not carried on. A provider home whose session is lost
   (gone without an OATS stop, or stopped with the host) is still not
   started by a wake: its resume brings it back
-  (schedules.md). Feature
+  ([schedules.md](../schedules.md#kinds)). Feature
   `wake-starts-provider-home` in `oats version --json` says a kernel does
   this; the Desktop's wake form says the new rule under a provider home
   where the kernel lists it, and the earlier one where it does not.

@@ -13,7 +13,7 @@
   allowed without the registry role. Policies that name only source and
   model compile and hash exactly as they did; each new refusal has a
   stable message
-  (egress README).
+  ([egress README](../../container/agent/egress/README.md#deployment-named-external-roles)).
   Team-image CI checks the routes against real public origins with a
   verified TLS handshake on pull requests that change the egress component.
 
