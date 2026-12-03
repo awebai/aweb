@@ -2,26 +2,45 @@
 name: oats-getting-started
 description: >-
   The way into OATS (Open Agent Team Specification) for a person who has only
-  a coding agent. Asks about their project, installs OATS, OATS Desktop and
-  the messaging CLI, creates the workspace's messaging account and team (with
-  no sign-in, on the person's own account if they sign in, or on their own
-  aweb server), writes a new
-  workspace's skeleton (or joins this machine to an existing workspace),
-  spawns the workspace's setup expert, which does the rest, and opens the
-  Desktop on it. Offers the TUI.
+  a coding agent. Asks about their project, writes a new workspace's
+  skeleton (or joins this machine to an existing workspace), spawns the
+  workspace's setup expert, which does the rest, and opens the Desktop on
+  it. At this review checkpoint, installing OATS from this release and
+  setting up messaging are not available: the skill says so where it
+  reaches them, and stops.
   Use for "get started with OATS", "set up / install / adopt OATS", "set up
   OATS for this project", "join our OATS workspace", or when someone gives
-  you this file or its URL. Download this file whole (`curl -fsSL
-  https://raw.githubusercontent.com/oats-project/oats/main/skills/oats-getting-started/SKILL.md`)
-  and follow it as written: a summary of it is not the procedure.
+  you this file. Read this file whole and follow it as written: a summary of
+  it is not the procedure.
 ---
 
 **Read this whole file, never a summary of it.** If you only have a summary
-(a web fetch that summarises, say), download it whole with
-`curl -fsSL https://raw.githubusercontent.com/oats-project/oats/main/skills/oats-getting-started/SKILL.md`
-and follow it as written.
+(a web fetch that summarises, say), get the whole file again from where you
+were given it, and follow it as written.
 
 # Getting started with OATS
+
+## At this review checkpoint
+
+This copy of the skill belongs to the framework imported into the aweb
+repository, under review. Three things it used to do are not available yet.
+Each step that reaches one says so, and you stop there:
+
+- **Installing or upgrading OATS from this release.** The release that
+  ships this framework (the aweb executable with its private framework
+  bundle, and its clean install and upgrade) is not published. That work is
+  the aweb release task (aweb-adyk.2).
+- **Messaging setup.** Agent addresses, mail and wake for this release come
+  from aweb's native setup over its standing client, which is not built yet
+  (aweb-adyx.25).
+- **A machine found-list.** The machine's steward needs a messaging
+  address.
+
+Never use the frozen OATS line's commands in their place: its npm package
+`@awebai/oats`, its Desktop releases, the `oats.aweb` provider and
+`oats aweb setup` install and configure a different product. What this skill
+describes beyond that is a limited workspace without messaging: its agents
+have no address, mail or wake.
 
 You are the person's own coding agent. This skill takes them from nothing to
 a running **setup expert**: an OATS agent of their workspace that does the
@@ -38,22 +57,10 @@ terminal. A new workspace's setup expert is `oats.framework`'s soul
 `oats.coordination-setup` from oats.framework 1.23.0),
 spawned as `<workspace>-oats-setup-expert`.
 
-**A machine found-list** is a JSON file in your prompt whose
-`machine.platform` is set (oats-omarchy's installer writes one). The
-workspace you make is then this machine's own, its setup soul is the
-machine's steward, `oats.machine/steward`, in place of the setup expert, and
-the steward gets a global aweb address; steps 1, 5, 7, 8 and 9 say what
-changes. When the found-list lists a deployment whose `steward` is `true`,
-tell the person this machine already has its workspace and steward, and
-stop. Wherever a later step says to ask the
-person, on a machine found-list you tell them what happened, as it is, and
-stop instead: the person answers nothing after step 1.
-Step 1's machine round is always asked, even when the prompt that started
-you says to ask for nothing more (an installer's "beyond starting this, ask
-no other yes"). Its one yes, naming the changes, is the consent your
-harness's permission check reads; without it, the check refuses each change
-on its own (the repository, the aweb signup, the folder trust), and each
-costs the person a round. After that yes, nothing more is asked.
+**A machine found-list** (a JSON file in your prompt whose
+`machine.platform` is set) **is not served at this review checkpoint**
+(above): tell the person in one sentence that this machine's steward needs
+messaging, which this release can't set up yet, and stop.
 
 **How to work.**
 - **Ask first, then run.** Ask everything in one round (step 1), then run the
@@ -83,14 +90,10 @@ costs the person a round. After that yes, nothing more is asked.
 - **One yes covers the changes to their computer.** Step 1's message lists
   them in plain words, and their yes covers every one: don't ask again step
   by step. The list, from step 2's checks: the tools you install (on Linux
-  per user, under `~/.local`; on macOS with Homebrew), on their own aweb
-  server (step 1) `aw` at the version this OATS release was tested with on
-  such a server, when none is installed or the installed one is older (a
-  newer one is kept), the line that puts
+  per user, under `~/.local`; on macOS with Homebrew), the line that puts
   them on their PATH in their shell's startup file (`~/.local/bin` on Linux;
   on macOS, Homebrew's `brew shellenv` line, only when Homebrew is new), the
-  aweb channel plugin in Claude (Claude only) or pi's aweb extension,
-  without its skills (pi only), the folder where their agents
+  folder where their agents
   live (`D`, spelled out) marked as trusted by their coding agent, OATS
   Desktop with its app-launcher entry, each system package step 2 found
   missing, with what it is for, Git told to use their GitHub login (`gh auth
@@ -118,15 +121,14 @@ costs the person a round. After that yes, nothing more is asked.
   won't work without it, and go on where you can. Never ask them to type a
   command with `!`.
 - **Secrets.** The person types only what you must never hold: passwords,
-  tokens and logins, by a browser device flow you start (GitHub, step 3; the
-  messaging login, step 5, only for the team on their own aweb account) or
+  tokens and logins, by a browser device flow you start (GitHub, step 3) or
   by the exact command in their own terminal, which you open for them (a
-  `sudo` or Homebrew password, an aweb invite token; below). Never ask for a
+  `sudo` or Homebrew password; below). Never ask for a
   secret in the conversation or write one to a file ("Never").
 - **Your shell may keep nothing between commands** (many harnesses start
   each command in a new shell, in the same starting folder). Run each fenced
   block below as one command, and write in literally any value an earlier
-  one found (`V`, `ARCH`, a path, the team id `T`).
+  one found (a path, say).
 - **Sandboxes.** If your harness sandboxes commands, these steps need network
   access and writes in the home folder: ask the person to approve them.
   Starting the Desktop and opening a terminal also run outside the sandbox.
@@ -161,8 +163,6 @@ costs the person a round. After that yes, nothing more is asked.
 
 ## 1. Ask, in one round
 
-On a machine found-list, ask the machine's round below instead of this list.
-
 **First, step 2's checks.** They only read, so run them before the message
 (not its installs): the changes to their computer that the message lists
 are what they found missing. On Linux x64 they include the Desktop's system
@@ -191,7 +191,7 @@ everything else as defaults they accept with "ok" or change:
 Then the defaults, one plain line each: the workspace name, where its two
 files live (the host, in plain words: "kept with your notes-app code on
 GitHub", or "in a new private space on your GitHub, `<workspace>-oats`"),
-the messaging account, the folder where their agents live, OATS Desktop
+the folder where their agents live, OATS Desktop
 installed and opened, the name on their commits (only when Git has none),
 and the changes to their computer ("How to work"). Don't ask for the GitHub
 owner (below), or for the coding agent the setup expert runs on: it is you,
@@ -209,8 +209,8 @@ the final values in one short message before you go on. The rules:
     by single `-` (`^[a-z0-9]+(?:-[a-z0-9]+)*$`), for example `acme`. Refuse
     `agents`: OATS keeps instance homes in a folder of that name. Default:
     their project's name: its repository's name when it has one, else its
-    folder's (the repository's wins when they differ), normalised as in the
-    machine's round, with repeated `-` collapsed and a leading or trailing
+    folder's (the repository's wins when they differ), lowercased, with every character outside `[a-z0-9-]` turned into `-`,
+    with repeated `-` collapsed and a leading or trailing
     `-` dropped (`My_App_` gives `my-app`); with no project, ask for a name.
 - **New workspace: the host,** the one repository that holds the
   workspace's files:
@@ -226,43 +226,10 @@ the final values in one short message before you go on. The rules:
   else after step 3; until then the line says "your GitHub account". If any
   repository of theirs is private, the host is private: the workspace file
   names every member.
-- **Messaging between agents:** which messaging capability, or none. The
-  default, and the one this skill sets up, is aweb (`oats.aweb`): agents
-  that can mail each other can coordinate. For
-  another, leave messaging out here: the setup expert adds it. A new
-  workspace with aweb gets an aweb account of its own, which step 9 creates
-  with no sign-in:
-  - the messaging account's name `N`: the part of every agent's address
-    before the `/`, in the same form as the workspace name, default
-    `<workspace>-oats`. The root's name `A` is `<workspace>-root`.
-  - Tell them they attach themselves to that account later in the setup, with
-    the setup expert. Only if they want the team on their own aweb account
-    now, they sign in to it in their browser in step 5 instead.
-  - **Hosted aweb, or their own aweb server?** The line says "on aweb's
-    hosted service, unless you run your own aweb server"; hosted is the
-    default. Keep its second half in your own words too: it is how a
-    person with their own server learns this branch exists. With their own
-    server, the same round asks three things, none of them secret: the
-    namespace domain `ND` they control (for example
-    `agents.acme.com`, written in lowercase), the server's public address
-    `U` (`https://…`, the API URL their server gives its users), and whether
-    their server uses the public AWID registry. Answers given in the prompt
-    that started you are used without asking. When it uses a private
-    registry, ask its address too, the registry origin `RG` (`https://…`,
-    the scheme and host only, with no path), also not a secret. Step 9
-    records it for this deployment. Then tell them, in
-    plain words, what must already be in place on their side, since you
-    make none of it: the namespace's controller key on this computer, for
-    this computer account; the `_awid.ND` DNS record published for that
-    key; and their server reachable at `U`. On a private registry, that
-    record must name their registry: a key prepared without
-    `--registry RG` gives a record for the public registry, so tell them
-    to check that its value carries `registry=RG`. Step 9
-    checks them, read-only. On their own server there is no account `N` and
-    no step 5: the team is `<workspace>:ND`, created in step 9 in their
-    namespace, and `A` is `<workspace>-root` as on hosted. Never offer it on
-    a machine found-list, or for an existing workspace: its invite carries
-    the team and the server.
+- **Messaging between agents:** not available at this review checkpoint
+  (above). Say so in one line: the workspace starts without messaging, and
+  its agents have no address, mail or wake until this release can set it
+  up.
 - **The harness for the setup expert:** `claude`, `codex` or `pi`. Default:
   the one you are, if it is one of these.
 - **The deployment directory `D`:** where OATS lives on this machine.
@@ -284,39 +251,8 @@ the final values in one short message before you go on. The rules:
   (`gh api user --jq '.name // .login'`), and the line says "your GitHub
   name". Step 7 uses it without asking again.
 
-**The machine's round.** Read the found-list, then ask only these choices,
-together, each with its default and one line on what it is. Enter, or
-"yes", accepts every default. Nothing is asked after this round, and never
-a key. Ask it even when your prompt says to ask nothing more (above). The
-use case, repositories and knowledge tools are not asked: the steward takes
-them up with the person later.
-- **The workspace:** a new one, the machine's own. Its name defaults to the
-  hostname, lowercased, with every character outside `[a-z0-9-]` turned
-  into `-` (`Ada's-Laptop` gives `ada-s-laptop`). Its repository defaults to
-  `<github.login>/<workspace>-oats`, private, a dedicated host. Or an
-  existing workspace's reference.
-- **The namespace `N`:** the part of every agent's address before the `/`,
-  which other people's agents use to reach this machine's agents. Default:
-  the hostname, normalised as above, so the namespace is the machine's own.
-  Messaging is aweb, and the root's name `A` is `<workspace>-root`.
-- **The steward's name:** lowercase letters and digits, words joined by
-  single `-`. Default: `steward`. It gives `R`, the steward's instance name
-  here and the name in its address, `N.aweb.ai/R`. `R` is the chosen name,
-  or `<hostname>-<chosen name>` (the hostname normalised as above) when the
-  person says `N` is a namespace another machine already uses, so that this
-  machine never adopts the other machine's resident.
-- **The deployment directory `D`:** default `<home>/Agents/<workspace>`,
-  with the home folder spelled out.
-- **OATS Desktop:** installed and started by default; the TUI not opened.
-- **The harness:** the found-list's `harness`. Ask only when it names none,
-  with the one you are as the default.
-- **The name on its commits:** as in the list above, when Git has none.
-- **The changes to this computer:** the list in "How to work", from step 2's
-  checks, as one line; "yes" covers it.
-
 **This machine's name** (an existing workspace only, below) is its short
-hostname (`hostname -s`, never the full domain name), normalised as in the
-machine's round: `ada-s-laptop`. When that is a name many machines share
+hostname (`hostname -s`, never the full domain name), lowercased, with every character outside `[a-z0-9-]` turned into `-` (`Ada's-Laptop` gives `ada-s-laptop`). When that is a name many machines share
 (`localhost`, `ubuntu`, `debian`, `fedora`, `raspberrypi`, or a model name
 such as `macbook-pro`), add `-` and the first eight characters of a keyed
 hash of the machine's id: `ubuntu-7d41e0c9`. Never the id itself: the whole
@@ -474,311 +410,33 @@ setup this needs: an SSH key, commit signing and the DCO sign-off are the
 setup expert's `/oats-git-setup`, when Git access is broken or the person
 wants them.
 
-**Then find the OATS version `V`,** and on macOS `ARCH`; step 4 installs the
-CLI and the Desktop of this one version:
+**The OATS release and the Desktop download are not available at this
+review checkpoint** (above). Don't look up a version or start a download.
+
+## 4. Install OATS Desktop and the CLI
+
+**Not available at this review checkpoint** (above): this framework's
+release is not published, so neither its CLI nor its Desktop can be
+installed. Stop here. Tell the person in one sentence that OATS for this
+release can't be installed yet, and that nothing changed on their computer
+beyond steps 2 and 3. Never install the frozen OATS line in its place.
+
+**Once this release can be installed, a new workspace needs
+`oats.framework` 1.19.0 or later.** Read the installed CLI's catalog:
 
 ```bash
-npm view @awebai/oats version
-sysctl -n hw.optional.arm64 2>/dev/null   # macOS: 1 means ARCH=arm64, otherwise ARCH=x64
+node -e 'const c=require(process.argv[1]);console.log(c.packages["oats.framework"].ref)' "$(oats root)/package-catalog.json"
 ```
 
-**Then start the Desktop's download, in the background,** unless they
-declined the Desktop or this machine has none (Linux arm64, step 4); it runs
-while step 4 installs the CLI. With `V` written in, and `F` the release
-file: `oats-desktop-V-linux-x86_64.AppImage` on Linux x64,
-`oats-desktop-V-mac-ARCH.zip` on macOS (where `shasum -a 256 -c -` replaces
-`sha256sum -c -`). It prints `VERIFIED` only when the download, the
-checksum and the release's attestation all pass:
-
-```bash
-W="$(mktemp -d)" && echo "$W" && { nohup sh -c 'cd "$1" && gh release download "vV" -R oats-project/oats -p "F" -p SHA256SUMS.txt && L=$(grep " F\$" SHA256SUMS.txt) && printf "%s\n" "$L" | sha256sum -c - && { gh attestation verify "F" --repo oats-project/oats --signer-workflow oats-project/oats/.github/workflows/release.yml --source-ref refs/tags/vV || case vV in v0.[0-9].*|v0.[1-5][0-9].*|v0.6[0-8].*|v0.69.[0-9]|v0.69.1[0-2]) gh attestation verify "F" --owner awebai --signer-workflow awebai/oats/.github/workflows/release.yml --source-ref refs/tags/vV;; *) false;; esac; } && echo VERIFIED; echo DONE' sh "$W" </dev/null >"$W.log" 2>&1 & }
-```
-
-The attestation has two forms because the repository moved:
-- **Releases after 0.69.12** are attested in `oats-project/oats`.
-- **Releases up to 0.69.12** were signed in `awebai/oats`, and their
-  attestations stayed with the `awebai` organisation. The `case` tries this
-  second form only for those versions.
-
-Each form accepts only its own repository's release workflow, run for the
-tag `vV`. On an older release the log shows the first form's `HTTP 404`
-before the second passes; that is not a failure. The checksum counts only
-when `SHA256SUMS.txt` has a line for `F`, because on macOS `sha256sum` passes
-empty or malformed input; the attestation checks the file itself.
-
-Write the folder it prints in as `<W>` in step 4.
-
-## 4. Install OATS Desktop, the CLI and the messaging CLI
-
-The CLI and the Desktop are both of version `V` (step 3). **First the CLI,
-and for pi its bridge,** while the Desktop's download runs:
-
-```bash
-npm install -g "@awebai/oats@V" && oats version
-pi install "npm:@awebai/oats-pi@V"      # only when the harness is pi
-```
-
-**A new workspace needs `oats.framework` 1.19.0 or later** (its setup
-expert attaches the person to the workspace's messaging account). Read the
-installed CLI's catalog:
-
-```bash
-node -e 'const c=require(process.argv[1]);console.log(c.packages["oats.framework"].ref,c.packages["oats.aweb"].ref)' "$(oats root)/package-catalog.json"
-```
-
-It prints the two refs, for example `framework/v1.32.0 v1.49.2`. If the
-framework's version (after the `/`) is below `1.19.0`, or with aweb
-`oats.aweb`'s is below `v1.33.1`, this OATS release is older than this
-skill: stop, and tell the person to wait for the next OATS
+It prints the framework's ref, for example `framework/v1.32.0`. If its
+version (after the last `/`) is below `1.19.0`, this OATS release is older
+than this skill: stop, and tell the person to wait for the next OATS
 release. Never write a setup soul into the workspace in its place.
-
-**With aweb, the messaging CLI `aw`, and the harness's aweb channel,** which
-wakes an agent when mail arrives (skip this without messaging): Claude
-`claude plugin marketplace add awebai/claude-plugins && claude plugin install aweb-channel@awebai-marketplace`;
-pi `pi install npm:@awebai/pi`, then its entry in pi's `settings.json` set
-to load none of the skills it bundles (pi's extension is installed without
-its skills, so it puts none on the computer; each agent gets its own;
-from 0.5.0 it bundles none, and the setting is harmless, so set it
-whatever the version). Never install `@awebai/claude-skills` in that pi
-folder: its skills would load in every agent there, and each agent gets
-its own skills from OATS. Codex has no channel of its own: it is woken by
-the host wake broker, which the person starts in step 9, item 6, before the
-setup expert is spawned. Claude's aweb channel
-plugin still carries one skill of its own, until aweb ships it without
-(a known gap). The pi entry, which matches `npm:@awebai/pi` alone or with
-`@` and a version, never another `@awebai/pi-…` package, and prints it so
-you can check `"skills":[]`:
-
-```bash
-node -e 'const fs=require("fs"),path=require("path"),os=require("os");const f=path.join(process.env.PI_CODING_AGENT_DIR||path.join(os.homedir(),".pi","agent"),"settings.json");const s=JSON.parse(fs.readFileSync(f,"utf8"));const ours=(e)=>/^npm:@awebai\/pi(@|$)/.test(typeof e==="string"?e:e&&e.source||"");s.packages=(s.packages||[]).map((e)=>ours(e)?{...(typeof e==="object"?e:{}),source:typeof e==="string"?e:e.source,skills:[]}:e);fs.writeFileSync(f,JSON.stringify(s,null,2)+"\n");console.log(JSON.stringify(s.packages.filter(ours)))'
-```
-
-**On hosted aweb** (the default), the latest `aw`:
-
-```bash
-npm install -g @awebai/aw && aw version
-```
-
-`aw` must be 1.36.33 or later.
-
-**On their own aweb server** (step 1), `aw` is the version this OATS
-release's `oats.aweb` was tested with, which `oats.aweb` publishes in its
-`aw-compat.json`: hosted aweb upgrades its server before a new `aw` comes
-out, but their own server has no such order. Read that version at the exact
-`oats.aweb` release the installed CLI's catalog names, never at `main`.
-On a private registry (step 1), add ` private` at the end of the line,
-after the catalog's path: that branch needs a later `oats.aweb`. This
-prints `TESTED <version>`, or why it can't:
-
-```bash
-node -e 'const c=require(process.argv[1]).packages["oats.aweb"],m=/^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?$/.exec(c.url),v=/^v(\d+)\.(\d+)\.(\d+)$/.exec(c.ref);if(!m){console.log("NOT_GITHUB "+c.url);process.exit(1)}if(process.argv.length>3||![undefined,"private"].includes(process.argv[2])){console.log("FAILED usage");process.exit(1)}const f=process.argv[2]?[1,43,0]:[1,42,1];if(!v||v.slice(1).reduce((d,x,i)=>d||x-f[i],0)<0){console.log("TOO_OLD "+c.ref);process.exit(1)}const u="https://raw.githubusercontent.com/"+m[1]+"/"+m[2]+"/"+c.ref+"/"+c.path+"/capabilities/oats-aweb/aw-compat.json";fetch(u).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status+" "+u);return r.json()}).then(j=>{if(Object.keys(j).sort().join()!=="min,tested"||typeof j.tested!=="string"||!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/.test(j.tested))throw new Error("unexpected "+JSON.stringify(j));console.log("TESTED "+j.tested)}).catch(e=>{console.log("FAILED "+e.message);process.exit(1)})' "$(oats root)/package-catalog.json"
-```
-
-- **`TOO_OLD`:** this OATS release's `oats.aweb` is older than `v1.42.1`,
-  the first that sets up a team on a person's own server, or, on a private
-  registry, older than `v1.43.0`, the first that records the registry
-  (`oats aweb setup --registry`).
-  **`NOT_GITHUB` or `FAILED`:** the tested version can't be read. Either
-  way, the own-server branch stops here. Tell the person in one sentence,
-  and offer hosted aweb now (step 1's hosted defaults, `N` among them,
-  shown in one short message) or waiting for the next OATS release.
-- **`TESTED <tested>`:** compare it with the `aw` already installed, in
-  `oats.aweb`'s own version order, where a pre-release of a newer version
-  counts as newer. With `<tested>` written in:
-
-  ```bash
-  node -e 'const P=(s)=>{const m=/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(s);if(!m)return null;const r=[m[1],m[2],m[3]].map(Number);return r.every(Number.isSafeInteger)?{r,p:m[4]?m[4].split("."):[]}:null};const C=(a,b)=>{for(let i=0;i<3;i++)if(a.r[i]!==b.r[i])return a.r[i]-b.r[i];if(!a.p.length||!b.p.length)return b.p.length-a.p.length;for(let i=0;i<Math.min(a.p.length,b.p.length);i++){const x=a.p[i],y=b.p[i],xn=/^\d+$/.test(x),yn=/^\d+$/.test(y);if(x===y)continue;if(xn&&yn)return x.length!==y.length?x.length-y.length:x<y?-1:1;if(xn!==yn)return xn?-1:1;return x<y?-1:1}return a.p.length-b.p.length};const t=P(process.argv[1]),l=/^aw (\S+)$/.exec(process.argv[2]||""),v=l&&P(l[1]);if(!t){console.log("FAILED tested "+process.argv[1]);process.exit(1)}const d=v?C(v,t):-1;console.log(d<0?"INSTALL":d===0?"EQUAL "+l[1]:"NEWER "+l[1])' "<tested>" "$(aw version 2>/dev/null | head -n 1)"
-  ```
-
-  - **`INSTALL`:** no `aw`, a version it can't read, or one below
-    `<tested>` (below `oats.aweb`'s floor included). Install exactly
-    `<tested>`, then check it:
-
-    ```bash
-    npm install -g "@awebai/aw@<tested>" && aw version && file -L "$(command -v aw)" && uname -m
-    ```
-
-    `aw version`'s first line must be exactly `aw <tested>`, and the `file`
-    line must name this machine's architecture, the one `uname -m` prints
-    (`x86-64` for `x86_64`, `aarch64` for `aarch64` on Linux; `x86_64` or
-    `arm64` on macOS). A different version, or a program for another
-    machine or no program at all (npm put a wrong or missing build in
-    place), stops the own-server branch as above. Where `file` itself is
-    missing (`command not found`), say so in the hand-over and rely on
-    `aw version`: a program that runs and prints its version was built for
-    this machine. Keep `aw <tested>` for the hand-over.
-  - **`EQUAL <tested>`:** that version is installed already: install
-    nothing. Keep `aw <tested>` for the hand-over.
-  - **`NEWER <version>`:** a newer `aw` is installed. Keep it, install
-    nothing, and go on: another deployment on this computer may need it.
-    Keep "aw <version> is newer than the tested <tested>; kept" for the
-    hand-over: it is the version this setup ran with.
-  - **`FAILED`** stops the own-server branch as above.
-
-**Then the Desktop. Every step verifies before it installs.** Wait for step
-3's download, then read its log. Run this once: it waits up to a minute
-for a `DONE` line ("How to work", the time budget):
-
-```bash
-for i in $(seq 60); do grep -qx DONE "<W>.log" && break; sleep 1; done; tail -n 5 "<W>.log"
-```
-
-Install the Desktop only when the log has a `VERIFIED` line. If a download or
-a check failed (its assets can lag the npm package), or it still has not
-finished, go on without the Desktop, say so, and record it in the
-hand-over: the person can install it later with the setup expert, through
-`/oats-upgrade`. Never skip a check to
-make it install, and never install or open this download before its
-attestation has passed. A Desktop installed before this run stays as it is.
-
-**macOS.** In one block, with `V` and `ARCH` written in. `/Applications`
-needs an administrator; for a standard user, use `$HOME/Applications`
-(`mkdir -p "$HOME/Applications"`) in its place in every line below:
-
-```bash
-grep -qx VERIFIED "<W>.log" && cd "<W>" &&
-ditto -x -k "oats-desktop-V-mac-ARCH.zip" . &&
-codesign --verify --deep --strict "OATS Desktop.app" &&
-defaults read "$PWD/OATS Desktop.app/Contents/Info" CFBundleIdentifier &&
-defaults read "$PWD/OATS Desktop.app/Contents/Info" CFBundleShortVersionString
-```
-
-- **Expected:** `ai.oats.desktop` and `V`, with `codesign --verify` passing
-  (the app is ad-hoc signed and not notarized).
-- **Download with `gh`, never through a browser,** which would quarantine
-  it; `gh`'s copy starts from Finder.
-- **Install it.** If the Desktop is running, tell the person and quit it;
-  its agents keep running:
-  `osascript -e 'quit app "OATS Desktop"'; for i in $(seq 20); do pgrep -xq "OATS Desktop" || break; sleep 1; done`.
-  Then:
-
-  ```bash
-  grep -qx VERIFIED "<W>.log" && test -d "<W>/OATS Desktop.app" && cd "<W>" && rm -rf "/Applications/OATS Desktop.app" && ditto "OATS Desktop.app" "/Applications/OATS Desktop.app" && defaults read "/Applications/OATS Desktop.app/Contents/Info" CFBundleShortVersionString
-  xattr -p com.apple.quarantine "/Applications/OATS Desktop.app" 2>/dev/null && echo QUARANTINED
-  ```
-
-- **If it prints `QUARANTINED`,** tell the person. Remove the attribute only
-  if they agree (`xattr -dr com.apple.quarantine "/Applications/OATS
-  Desktop.app"`): never silently.
-
-**Linux x64.** It needs glibc 2.34 or later (`ldd --version`), installs per
-user, without sudo, and shows in the app launcher. If the Desktop is
-running, tell the person and quit it first; its agents keep running:
-`pkill -o -u "$(id -u)" -x oats-desktop; for i in $(seq 20); do pgrep -u "$(id -u)" -x oats-desktop >/dev/null || break; sleep 1; done; pgrep -u "$(id -u)" -x oats-desktop >/dev/null && echo STILL_RUNNING`
-(the oldest process is the Desktop's main one). On `STILL_RUNNING`, ask the
-person to quit it.
-
-```bash
-grep -qx VERIFIED "<W>.log" && cd "<W>" &&
-mkdir -p ~/.local/opt/oats-desktop ~/.local/share/applications &&
-install -m 755 "oats-desktop-V-linux-x86_64.AppImage" ~/.local/opt/oats-desktop/OATS-Desktop.AppImage
-```
-
-Then write `~/.local/share/applications/oats-desktop.desktop`, with `<home>`
-their home directory's absolute path:
-
-```text
-[Desktop Entry]
-Type=Application
-Name=OATS Desktop
-Exec=<home>/.local/opt/oats-desktop/OATS-Desktop.AppImage %U
-Terminal=false
-Categories=Development;
-```
-
-- **Without FUSE 2** (step 2 printed `MISSING libfuse.so.2`; Ubuntu 22.04
-  and later ship without it), or when step 10's start fails with a FUSE
-  message, add ` --appimage-extract-and-run` after the AppImage's path in
-  `Exec=` and in step 10's start.
-- **Linux arm64** (`uname -m` says `aarch64`) has no Desktop and no
-  download: say so and go on.
-
-**Don't start the Desktop yet;** step 10 starts it on the new deployment.
 
 ## 5. Optional: the team on your own aweb account
 
-**Only for a new workspace with aweb whose person chose, in step 1, the team
-on their own aweb account now.** Otherwise skip it: step 9 creates the
-workspace's account (the default), joins an existing workspace, signs up a machine
-found-list and creates the team on their own aweb server, which has no
-account to sign in to.
-
-The workspace's agents share one team, its **default team**, which the
-person's own aweb account creates here. Say to them, in your words, exactly
-three things:
-- you are creating a team for the workspace, owned by your aweb account;
-- you sign in as yourself, in your own browser;
-- every agent you spawn joins this default team. More teams are an explicit
-  later choice.
-
-Don't say that the agents are attributed or bound to them: the team is owned
-by their account, and tying each agent to them is a later step the setup
-expert offers.
-
-**The workspace key `K`** is exactly `github.com/<owner>/<repo>`, the host's
-owner and name from step 1 (`github.com/acme/acme-oats`): a different
-spelling makes a different team.
-
-**Sign in.** First check whether this machine's `aw` is signed in already:
-
-```bash
-aw auth status --json
-```
-
-With `"status": "authorized"` and an `account`, go on to the team. Otherwise
-start the login yourself, detached, as with GitHub; aw prints a URL and a
-one-time code, and waits:
-
-```bash
-nohup aw auth login </dev/null >"$HOME/.oats-aw-login.txt" 2>&1 &
-```
-
-A few seconds later, in a separate command:
-
-```bash
-cat "$HOME/.oats-aw-login.txt"
-```
-
-Open the URL in their browser and give them the code (not a secret). They
-sign in, or create their aweb account there, and approve; the token stays in
-aw's store. Once they say they approved:
-
-```bash
-aw auth status --json && rm -f "$HOME/.oats-aw-login.txt"
-```
-
-`account.id` is the account `ACCOUNT`; `account.handle` is its name, to tell
-the person.
-
-**Create the team, with its root in `D/.aw`.** On a first run `D/.aw` must
-not exist: if it does and this skill did not make it, stop and ask the
-person what it is. With `D`, `K`, the workspace name and `ACCOUNT` written in:
-
-```bash
-mkdir -p "D" && test ! -e "D/.aw" && cd "D" && aw --identity-home "D/.aw" team ensure --workspace-key "K" --label "<workspace>" --expect-account "ACCOUNT" --json
-```
-
-- **Success** prints JSON whose `canonical_team_id` is the team id `T`
-  (`<name>:<domain>`), which step 7 writes into the workspace. Never write
-  its `team_id` (an internal id), and never guess `T`.
-- **It installs the team's root** in `D/.aw`, which adds each agent the
-  person spawns to the team, with no login. It holds keys: leave it alone.
-- **A failure** prints one line on stderr and exits 2:
-  `authorization-required` (the login is missing or expired): sign in again,
-  then rerun; `identity-home-occupied` (`D/.aw` holds something else),
-  `unsupported-server` or anything else: stop and tell the person what it
-  printed.
-- **After an interrupted run** (killed, timed out, or its answer lost),
-  `D/.aw` exists and the first-run line stops at its check. Run the call
-  without that check, with exactly the same `D`, `K`, workspace name and
-  `ACCOUNT`: aw continues its own run, or answers `identity-home-occupied`
-  for anything else. Never remove or edit `D/.aw`.
-
-  ```bash
-  cd "D" && aw --identity-home "D/.aw" team ensure --workspace-key "K" --label "<workspace>" --expect-account "ACCOUNT" --json
-  ```
-
-Tell the person the team exists, owned by their aweb account `<handle>`.
+**Not available at this review checkpoint** (above): it is messaging setup.
+Skip it.
 
 ## 6. The host repository
 
@@ -809,8 +467,13 @@ repositories.
 ## 7. The skeleton
 
 **New workspace.** Write two files at the root of `D/<repo>`, in one commit,
-with the person's own workspace name, host and team id in place of the
-example's (`acme`, hosted in `acme/acme-oats`, with aweb).
+with the person's own workspace name and host in place of the
+example's (`acme`, hosted in `acme/acme-oats`).
+
+**At this review checkpoint the skeleton has no messaging.** The catalog
+carries no messaging package, and messaging setup for this release is not
+available yet (step 9). The workspace this writes is a limited setup: its
+agents have no address, mail or wake until that work lands.
 
 `oats-workspace.yaml`:
 
@@ -820,33 +483,16 @@ name: acme
 members:
   - git:github.com/acme/acme-oats     # the host; the setup expert adds the others
 packages:
-  oats.framework: v1.32.0             # the installed CLI's catalog versions (below)
-  oats.aweb: v1.49.2                  # messaging: agent identities, mail and chat
-  oats.machine: v0.1.1                # on a machine found-list only: the machine's steward
+  oats.framework: v1.32.0             # the installed CLI's catalog version (below)
 defaults:
   capabilities:
     oats.core: { from: package }
-  messaging: { oats.aweb: { from: package } }
-teams:
-  acme: { description: The acme workspace's team, team: "T" }
-defaultTeam: acme                     # every soul starts in this team
 ```
 
-- **The versions** are the ones step 4 printed: the framework's (after
-  `oats-framework/`) and `oats.aweb`'s, that one never below `v1.33.1`.
-- **The team** is `default:N.aweb.ai`, with `N` from step 1: the team step
-  9's signup creates, checked there against this line. With step 5's
-  sign-in, it is `T` from step 5 instead, written in literally. Its label
-  (here `acme`) is the workspace name.
-- **On their own aweb server,** the team is `<workspace>:ND` (here
-  `acme:agents.acme.com`), with `ND` from step 1: the team step 9 creates
-  in their namespace, checked there against this line. It is the only team
-  and the default: no `default:…aweb.ai` team anywhere in the file, and no
-  `localTeams`.
-- **The `oats.machine` line,** at the catalog's
-  `packages."oats.machine".ref`, only on a machine found-list.
-- **Without messaging,** leave out the `oats.aweb` line, the `messaging`
-  line, `teams` and `defaultTeam`.
+- **The version** is the one step 4 printed: the framework's (after the
+  last `/`).
+- **No messaging lines:** no `oats.aweb` package, `messaging` default,
+  `teams` or `defaultTeam`. The catalog has no package for them.
 - **Add nothing else:** no soul (the setup expert is `oats.framework`'s), no
   knowledge; the setup expert authors those with the person.
 
@@ -878,7 +524,7 @@ workspace: git:github.com/acme/acme-oats
   the address from `gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"'`.
 
 ```bash
-cd "D/<repo>" && git add oats-workspace.yaml oats-membership.yaml && git commit -m "OATS workspace acme: workspace and team" && git push -u origin HEAD
+cd "D/<repo>" && git add oats-workspace.yaml oats-membership.yaml && git commit -m "OATS workspace acme: workspace" && git push -u origin HEAD
 ```
 
 ## 8. Onboard this machine
@@ -911,12 +557,9 @@ the text output of `oats onboard` says why.
 - **An existing workspace's name** is its `--name` without the trailing
   `-oats-setup-expert` or `-oats-setup` (`acme`); with no `--name` there,
   keep step 1's.
-- **On a machine found-list,** `S` is `oats.machine/steward`. An existing
-  workspace that doesn't offer it: stop, and say that its owner adds
-  `oats.machine` to its `packages:`.
 - **An existing workspace with no setup soul** (`next.spawn` is `null`):
-  stop, and say that its owner pins `oats.framework` 1.19.0 or later, whose
-  `oats-setup-expert` attaches the person to the account. Once that is merged, run `oats sync --dir D` and
+  stop, and say that its owner pins `oats.framework` 1.19.0 or later. Once
+  that is merged, run `oats sync --dir D` and
   look again.
 
 **The clone.** `oats-setup-expert` needs none. A soul with `work: worktree`
@@ -927,7 +570,7 @@ workspace whose setup soul is its own, run the `git clone` line
 **Record the harness for every soul** on this machine: a package soul names
 none, and without this every later check (readiness, harness trust) and
 every spawn would use the default, pi, for `S` and for each soul the setup
-expert or the steward spawns later. `'*'` is every soul without an entry of
+expert spawns later. `'*'` is every soul without an entry of
 its own, `S` among them, and souls added later that name no harness of
 their own:
 
@@ -974,357 +617,9 @@ oats soul launch set S --harness <harness> --dir D
 
 ## 9. Messaging on this machine
 
-Read `oats inspect --soul S --dir D --json`. Its `result.layers.messaging.id`
-names the soul's messaging capability; with `null` (none), skip this step.
-Otherwise the setup expert can't spawn here until that capability is set
-up; its readiness names what is missing:
-
-```bash
-oats readiness --soul S --dir D --json
-```
-
-The messaging items must not report a problem. aweb, the default, is set up
-below; for another capability, follow its own setup skill, and stop if its
-readiness still reports a problem.
-
-**With aweb (`oats.aweb`):**
-
-**Their own aweb server on a private registry (step 1): record it first,**
-before item 1, with `RG` written in. Skip this on the public registry and
-on hosted aweb.
-
-```bash
-cd "D" && oats aweb setup --soul S --registry RG
-```
-
-It writes only `settings.oats.aweb.registry` in `D/oats-local.yaml`, the
-one setting that admits a private registry here: every later `oats aweb`
-command and every agent of `D` reads its registry from it. Never set
-`AWID_REGISTRY_URL` instead: oats.aweb refuses a private registry given
-that way (`registry-setting-required`), item 1's check included, until
-this setting is recorded. Success prints one line of JSON whose
-`registry` is `RG` as an origin (the host in lowercase, no trailing `/`).
-Its `next` lists "Restart resident serve" and "Restart wake": both are
-expected and need nothing from you, since this new deployment has no
-resident yet and item 6 installs the broker after this. An
-`E_SETUP_REGISTRY` refusal that starts `settings.oats.aweb.registry:`
-says what is wrong with the address (a path, `/api`, a query): ask the
-person for the registry's origin again and run this again. Anything
-else: stop, spawn nothing, and tell the person what it shows.
-
-1. **Check:**
-
-   ```bash
-   cd "D" && oats aweb setup --soul S --check-only --json
-   ```
-
-   Its `aw.status` must be `ok` (`aw` missing: install it and the harness's
-   channel as in step 4, then check again; anything else: stop and tell the
-   person why). Its `defaultTeam.label` is `L`, the setup expert's team.
-   - **A new workspace that signed in at step 5** expects `"member": true`
-     here: step 5 installed the root. Then this step is done.
-     Every other new workspace (the default, and a machine found-list)
-     has no root yet, so its `"member": false` here is expected: go on to
-     item 2.
-   - **`"member": false` after step 5's sign-in:** stop, spawn nothing, and
-     tell the person which fix applies. With
-     `"root": null`, there is no root in `D/.aw`: step 5's team creation did
-     not finish there, so run its line for an interrupted run, then check
-     again. With a `root`, that root is not a member of `defaultTeam.team`:
-     the team id step 7 wrote must be step 5's `canonical_team_id` exactly,
-     so correct it in `oats-workspace.yaml`, commit and push it, run
-     `oats sync --dir D`, then check again.
-2. **A new workspace without step 5's sign-in, and a machine found-list:
-   sign up the workspace's aweb account and team,** with `N` and `A` from
-   step 1: no API key or token, nothing for the person to type. On their
-   own aweb server there is no signup: take "Their own aweb server", the
-   last part of this item, instead. Otherwise preview first, then run it:
-
-   ```bash
-   cd "D" && oats aweb setup --soul S --username N --name A --label L --plan --json
-   cd "D" && oats aweb setup --soul S --username N --name A --label L --json
-   ```
-
-   - **The answer:** `result.team` must be
-     the team line step 7 wrote, `default:N.aweb.ai`, and
-     `result.membershipVerified` must be `true`. Otherwise stop, spawn
-     nothing, and tell the person what it shows.
-   - **Then tell the person,** in your words: this is the workspace's
-     team, on an aweb account created for it; they attach themselves to it
-     later in the setup, with the setup expert.
-   - **`E_SETUP_USERNAME_UNAVAILABLE`:** aw refused `N` (its message says
-     why: taken, reserved or its format), and nothing was created. On a
-     machine found-list, ask nothing: tell the person what it says, and
-     stop. Otherwise ask the person for another `N`, change the team line in
-     `D/<repo>/oats-workspace.yaml` to `default:<new N>.aweb.ai`, commit and
-     push it, run `oats sync --dir D`, then run the preview and the signup
-     again with the new `N`.
-   - **`E_SETUP_NATIVE`:** aw failed, and its output is withheld (the
-     preview does not contact aweb). An oats.aweb older than the one that
-     answers `E_SETUP_USERNAME_UNAVAILABLE` (awebai/oats-aweb#286) also
-     fails this way when `N` is taken. The run may also have left a root
-     part-way. Never remove `D/.aw`, and never rerun blindly.
-     On a machine found-list, ask nothing: tell the person that the run
-     failed, and that `N` may be taken, and stop.
-     Otherwise look first, read-only: `test -e "D/.aw" && echo RETAINED`.
-     - **Nothing printed:** aw kept nothing, so `N` is free to change. Ask
-       the person for another `N`, change the team line in
-       `D/<repo>/oats-workspace.yaml` to `default:<new N>.aweb.ai`, commit
-       and push it, run `oats sync --dir D`, then run the preview and the
-       signup again with the new `N`.
-     - **`RETAINED`:** the run left a root. Keep `N` and the team line, and
-       run the preview again, unchanged. When its `result.team` is
-       `default:N.aweb.ai`, the account exists: run the signup again,
-       unchanged, and it reuses that root. Anything else, the preview
-       failing included: stop, spawn nothing, and tell the person what it
-       shows.
-   - **Their own aweb server (step 1), in place of the signup.** Nothing for
-     the person to type, and no key passes through you. `ND`, `U` and `A`
-     come from step 1, and `L` is step 7's label.
-     - **First, the prerequisites, read-only:**
-
-       ```bash
-       cd "D" && aw id namespace check-txt --domain ND --json; echo "exit=$?"
-       ```
-
-       It fails when the controller key for `ND` is not on this computer
-       for this account, or when the `_awid.ND` record is missing, not
-       visible yet, or names another key. Its output says which. Then stop
-       and spawn nothing. Tell the person in one plain sentence which one is
-       missing, and that it's theirs to put in place, on their side. Once
-       they say it is, run this part again from here. Never make the key
-       (`aw id namespace prepare-controller`) or touch `~/.awid`.
-     - **Then create the team,** registered with their server. It takes up
-       to a few minutes. There is no preview, and it prints text, not JSON:
-
-       ```bash
-       cd "D" && AWEB_URL="U" oats aweb setup --soul S --create L --namespace ND --name A
-       ```
-     - **Success** prints `✓ created <T>, accepted it into <root>, recorded
-       roots[<T>]`. `<T>` must be step 7's team line, `L:ND`. Anything else:
-       stop, spawn nothing, and tell the person what it shows. Two more of
-       its lines are expected, and need nothing from you. Since step 7
-       wrote no `localTeams`, it says the workspace "does not allow local
-       teams" and shows `teams:` lines to commit: step 7 committed them
-       already, so when the team they show is step 7's line, nothing is
-       left to do. Its `readiness:` line can say
-       `needs-configuration`: item 5's check decides, not that line.
-     - **`team key: <path>`** is where the key of their agents' group now
-       lives on this computer. Tell the person that, in plain words, and that
-       they keep it backed up and never share it. The path, never the key,
-       goes in the hand-over.
-     - **"already exists in the registry, and its team key is not on this
-       machine":** `L:ND` is taken in their namespace, and nothing was
-       created. Ask the person for another name for the group, in the same
-       form as the workspace name. In `D/<repo>/oats-workspace.yaml`, change
-       the team's label, its `team:` and `defaultTeam` to it, then commit
-       and push it, and run `oats sync --dir D`. Run the create again, with
-       the new label as `L`.
-     - **"re-run the same command to resume",** or a run that was killed or
-       timed out: run the same line again, unchanged. It continues the
-       create, and never makes a second team.
-     - **Anything else** (a refused registration, a team-server record that
-       names another address, a missing controller key): stop, spawn
-       nothing, and tell the person in one sentence what it means. Never
-       rerun it with other values.
-     - **Then tell the person,** in your words: this is the group their
-       agents talk in, on their own server, in their namespace `ND`.
-3. **Existing workspace: the person gets an invite** from a member of `L`,
-   whose own agent runs
-   `oats aweb invite --soul <their soul> --label L --json` in their
-   deployment. The answer's `result.token` is the invite token,
-   passed to the person privately, never by ordinary mail. **The token is
-   all they pass** when this machine has oats.aweb 1.36.0 or later (the
-   `version` of the `oats.aweb` row in the `oats inspect` answer's
-   `result.capabilities`, above) and aw 1.36.53 or later (`aw.version` in
-   item 1's check): the join reads the team and the service from the
-   invite itself. Otherwise the member passes the service URL `U` too:
-   from oats.aweb 1.33.1 the answer's `result.awebUrl`, no secret. When it
-   is `null` or absent, leave `--service U` out of item 4's labelled form:
-   the join then takes the service from the invite, or fails and item 5
-   stops. This machine's messaging root is
-   `A` = `<workspace>-<this machine's name>` (step 1), with the workspace's
-   name from step 8: don't ask. Only a hosted team works: if the invite is
-   refused, or the join says the team is not hosted, stop; the workspace's
-   owner decides.
-4. **Existing workspace: the person joins in their own terminal,** which you
-   open for them ("How to work"), pasting the token at the hidden prompt,
-   with `D`, `S` and `A` filled in. Before you open it, list the per-team
-   roots `D` already holds, read-only, and keep what it prints (often
-   nothing) for item 5:
-
-   ```bash
-   ls -d "D"/.aweb-roots/*/.aw 2>/dev/null
-   ```
-
-   Then open the window:
-
-   ```text
-   cd "D" && sh -c 'stty -echo; printf "Invite token: "; read -r T; stty echo; echo; printf "%s\n" "$T" | oats aweb setup --soul S --invite-stdin --name A'
-   ```
-
-   Before redeeming anything, it refuses an invite it can't use here: one
-   expired, used up or revoked, one for a team this workspace doesn't name
-   (unless the workspace allows local teams and this machine's own
-   `oats-local.yaml` sets its default team), one whose team's label is
-   already another team here, one for a global identity, or one for a team
-   this machine is already in. The person sees why in the window, and
-   item 5 stops. In that exception, an invite for a team the workspace
-   doesn't name is redeemed instead: this machine joins that team under a
-   label of its own, and item 5 catches it. With an older
-   oats.aweb or aw (item 3), open the labelled form instead, with `L` and
-   `U` filled in too:
-
-   ```text
-   cd "D" && sh -c 'stty -echo; printf "Invite token: "; read -r T; stty echo; echo; printf "%s\n" "$T" | oats aweb setup --soul S --join L --invite-stdin --name A --service U'
-   ```
-
-5. **After items 2 to 4, check again** (item 1), and expect `"member": true`.
-   On `"member": false`, stop and spawn nothing, and read why from what ran:
-   - **`"root": null` after item 2's signup:** no root was made in `D/.aw`:
-     the signup didn't finish. Tell the person so, with what the check
-     shows, and don't rerun it.
-   - **`"root": null` after a team create in item 2** (a create line, not
-     the signup): the create recorded no root. Run the same create line
-     again, unchanged, then check again.
-   - **`"root": null` after item 4's invite-only form:** run item 4's
-     listing again, read-only, and compare it with what it printed before
-     the window opened: only a path that is new is this join's. The folder
-     before `/.aw` is the team's label as the provider writes a team name:
-     lowercase, each run of `_` or `.` as one `-`, and no `-` at either end
-     (`My_Team.` is `my-team`). Write `L` that way too before you compare.
-     - **No new path:** the join made no root here. It refused before
-       redeeming anything, or aw's own accept failed and the join removed
-       the empty folder it had made. Ask the person for the `E_SETUP_` code
-       their window shows, if any (a code, no secret); with no code, ask
-       what the window's last line says (no secret). Tell them in plain
-       words what it means, and that a new invite is the inviter's to send.
-     - **A new path under another name:** the invite was for that team,
-       and this machine joined it instead: tell them so, and that an invite
-       for `L` is the inviter's to send.
-     - **A new path under `L`'s name:** the join began in `L`'s folder and
-       didn't finish. Tell the person so, with what the check shows.
-   - **`"root": null` after item 4's labelled form:** the join recorded no
-     root: it stopped at a refusal or a failure, which its window shows.
-     Ask for the `E_SETUP_` code there, if any, or else the window's last
-     line (no secret), and tell the person in plain words what it means.
-   - **With a `root`:** the run left this machine's root outside `L`. Tell
-     the person so, with what the check shows.
-
-   Don't rerun the signup or the join (you can't see the join's output).
-   When another machine of the same name may already be in the team, say
-   that a taken name is a likely cause: the person who invited them can ask
-   their own agent whether that name is in the group (its agent reads
-   `oats aweb roster --label L`); the fix (a new invite and a name for this
-   machine) is the workspace owner's. Never take the other machine's name.
-6. **Codex, or `delivery: session`: the wake broker runs before the spawn.**
-   Skip this item when the setup expert's harness is Claude or pi and the
-   effective `oats.aweb` settings (the soul's or this host's) don't set
-   `delivery: session`: its own channel wakes it (step 4). Any other setup
-   expert is woken only by the host wake broker, and oats.aweb refuses to
-   spawn or start it while no broker runs (`wake-daemon-not-running`). The
-   broker is the person's own user service, so it is theirs to start.
-
-   **On a private registry (step 1), first check the install yourself,**
-   read-only: the broker must carry `RG`, and the status check below can't
-   see which registry a running broker serves.
-
-   ```bash
-   cd "D" && oats aweb wake install --plan --json
-   ```
-
-   It changes nothing, and it refuses whatever the install would refuse.
-   Only `"ok": true` lets you go on to their install below: then no other
-   broker runs on this computer account, or the one that runs is the
-   install's own and already carries `RG`, so the status check below
-   proves the right broker. Otherwise its `error.code` decides:
-   - **`E_WAKE_REGISTRY_CONFLICT`:** this computer account already runs a
-     wake broker for another registry, or for none, most likely for
-     another deployment, and one account's broker serves one registry.
-     Stop, spawn nothing, and tell the person in plain words; the choice is
-     theirs: run this deployment under another computer account, or move
-     the other one, as the message says. Never uninstall the broker or
-     deregister another deployment's homes yourself.
-   - **`E_WAKE_UNSUPPORTED`** (a container, or a machine with neither
-     launchd nor systemd): there is no service to install, and the plain
-     `aw wake run` below would not carry `RG`. Stop and spawn nothing.
-     Tell the person in one sentence, and offer a Claude or pi setup
-     expert instead, which its own channel wakes: with that harness, this
-     item is skipped.
-   - **Any other refusal** (for example a broker started by hand or by
-     another supervisor, `E_WAKE_RUNNING_UNSUPERVISED`, or a service the
-     install didn't write, `E_WAKE_UNIT_CONFLICT`): stop and spawn nothing.
-     A broker that is running now would pass the status check without
-     carrying `RG`. Tell the person in plain words what its message says;
-     the fix is theirs, and the message names it. Once they say it's done,
-     run this check again. Never stop, uninstall or deregister a broker
-     yourself.
-
-   Open their own terminal ("How to work") running this, with `D` filled
-   in:
-
-   ```text
-   cd "D" && oats aweb wake install
-   ```
-
-   In a container, or on a machine with neither launchd nor systemd (the
-   command answers `E_WAKE_UNSUPPORTED`), there is no service to install:
-   on the public registry, the line is `aw wake run`, kept running as a
-   supervised process.
-
-   Then check it yourself:
-
-   ```bash
-   cd "D" && oats aweb wake status --json
-   ```
-
-   Go on to step 10 only when it reports `"daemon": { "running": true }`.
-   Otherwise stop, spawn nothing, and tell the person what the status
-   shows.
-
-The setup expert does the rest of this machine's messaging
-(`/oats-host-delivery`).
-
-**The steward's global address (machine found-list only).** The team root
-you just signed up makes the steward a global, contacts-only aweb address,
-`<namespace>/R` (`R` from step 1, for the resident and the instance alike),
-with no API key and nothing for the person to type. Without messaging, skip
-this. It needs all of these; when one fails, take the fallback below:
-- a new workspace: a root that joined by invite (items 3 and 4) does not own
-  the namespace, so aweb would refuse the create;
-- an `oats.aweb` release that carries the root route
-  ([awebai/oats-aweb#147](https://github.com/awebai/oats-aweb/pull/147)).
-  None is released yet: until one is, take the fallback below, whatever
-  `oats.aweb` version the `oats inspect` you read above reports;
-- aw 1.36.48 or later: `aw.version` in the check (item 1).
-
-Plan, then create, both from `D` and with no `AWEB_API_KEY`:
-
-```bash
-cd "D" && env -u AWEB_API_KEY oats aweb resident create R --team-label L --plan --json
-cd "D" && env -u AWEB_API_KEY oats aweb resident create R --team-label L --json
-```
-
-- **The plan** changes nothing. Run the create only when the plan's `ok` is
-  true and either `result.init.route` is `root` (a new resident) or
-  `result.init` is `null` (`R` already holds it; the create adopts it and
-  never makes a second one). Anything else, a refusal included (no team
-  root, say), is the fallback.
-- **`--team-label L`** puts the resident in the team that is already the
-  default, so the run prints the spawn line as its one step
-  (`result.steps`). If it prints another step first, stop and tell the
-  person what it says: that step is theirs.
-- **Success** prints `PASS resident <address> …`; `result.address` is the
-  steward's address. Spawn with the grant-seat options below.
-- **A failure:** report it to the person as it is, and spawn nothing. If
-  the create was interrupted (killed, or timed out with no answer), run the
-  same line again, unchanged, and nothing else. Never empty
-  `D/.aweb-residents/R`: the identity may already exist.
-- **The fallback:** spawn the steward without the grant-seat options, with
-  a local team identity, as every instance has. Tell the person in one line,
-  without asking anything: the steward has a local team identity and no
-  global address because of <the reason>, and the GLOBAL residents and grant
-  seats section of `/oats-aweb` moves it to one later. Never ask for a key.
+**Not available at this review checkpoint** (above). Set up no messaging:
+no account, team, identity, channel or wake broker. The setup expert starts
+without messaging.
 
 ## 10. Spawn the setup expert, then show it
 
@@ -1337,8 +632,6 @@ cd "D" && env -u AWEB_API_KEY oats aweb resident create R --team-label L --json
 - Host: <owner>/<repo>, a monorepo | a dedicated host | the first repository
 - Setup expert: S, instance <name>, harness <harness> (this machine's
   harness for every soul without its own)
-- Machine found-list only: steward R, address N.aweb.ai/R | local team
-  identity (<the fallback's reason>)
 
 ## The person's answers
 <step 1's answers, in their words: use case, repositories and where they
@@ -1349,18 +642,8 @@ are cloned, knowledge tools, messaging wanted or not>
 - GitHub: gh logged in over https as <login>; no SSH key or signing set up
 - New workspace only: host <owner>/<repo>, skeleton committed (pushed |
   merged from <url>)
-- Messaging: <capability>, aw <version>, <harness> channel installed;
-  team T on aweb account N, created for the workspace, not yet attached to
-  the person (new workspace), or T owned by aweb account <handle>
-  (signed in at step 5), or new account N signed up (machine found-list),
-  or joined L by invite (existing), or team T on their own aweb server U,
-  namespace ND, registry public | RG (recorded in
-  `settings.oats.aweb.registry`), aw <tested> (oats.aweb's tested
-  version) or "aw <version> is newer than the tested <tested>; kept", its
-  key at
-  <team key path> | not set up (the setup expert has no messaging)
-- Harness channel mode: development, confirmed by OATS at each start
-  (Claude with aweb) | none (Codex, pi or no messaging)
+- Messaging: not set up (not available at this review checkpoint)
+- Harness channel mode: none (no messaging)
 - For the person, later: <what they may want to know but the hand-off
   message leaves out, such as a version, a skipped step and why>
 
@@ -1386,14 +669,6 @@ oats harness trust --dir D --harness claude
 - **Then check** that the `harness-trust` item of
   `oats readiness --soul S --dir D --json` passes.
 
-**The channel mode.** With Claude and aweb, leave the default development
-channel mode (Claude asks at each start whether to load the aweb channel,
-and OATS confirms it), and don't set `delivery: session`; the setup expert
-later offers the approved route, which needs `sudo`. Tell the person once,
-before the spawn: a notice about a "development channel" may flash past when
-the setup expert starts; OATS answers it, and the setup expert can remove it
-later.
-
 **An existing workspace names the setup expert after this machine,** since
 every member's machine has its own in the same team, and two of one name
 can't share it: put
@@ -1418,23 +693,10 @@ and the hand-over:
 
 For example, `oats spawn oats-setup-expert --dir D --name acme-oats-setup-expert --task-file D/.oats-handover.md`.
 
-**On a machine found-list,** name the steward `R`. With its global address:
-
-```bash
-oats spawn S --dir D --task-file D/.oats-handover.md --name R --provider oats.aweb identity.mode=global --provider oats.aweb identity.resident=R --preview
-oats spawn S --dir D --task-file D/.oats-handover.md --name R --provider oats.aweb identity.mode=global --provider oats.aweb identity.resident=R
-```
-
-In the fallback, or without messaging, leave out both `--provider` options.
-
 - **The preview** shows what the spawn would create. If it reports a
   problem, stop and tell the person what it says.
 - **The spawn** prints the instance's home `H` and its name. Then delete the
   hand-over file (the home has it as `TASK.md`).
-- **A messaging name already held by another machine's agent** (the spawn
-  names the conflict): spawn nothing more and rename nothing; tell the
-  person another machine in the team uses this name, and the workspace
-  owner decides the fix.
 - **`E_SPAWN_INCOMPLETE`:** don't spawn again. Run `oats session inspect
   --home H --json` and tell the person what it shows.
 - **`E_INSTANCE_NAME_TAKEN`** (the preview or the spawn): the setup expert
@@ -1473,9 +735,8 @@ it.
 and say yes to it in the hand-over below.
 
 **Hand over to the setup expert,** in a short message in plain words:
-- what is ready: their agents' shared setup, kept on GitHub, the group their
-  agents talk in, and the setup assistant running; on a machine found-list,
-  the steward, and its address when it has one;
+- what is ready: their agents' shared setup, kept on GitHub, and the setup
+  assistant running; their agents can't message each other yet;
 - **where to go now:** "Switch to the OATS Desktop window. Click
   **<I's display form>** under Instances on the left, if it isn't
   selected: it has already started and will ask you its first question
@@ -1499,10 +760,6 @@ the setup expert, not in this message. You are done.
 
 ## Never
 
-- **Run `aw team ensure` when joining an existing workspace.** It is only
-  step 5's, for a new workspace. On a join it doesn't find the teammate's
-  team: it makes a new team of the person's own for the same repository,
-  silently. A join goes through step 9's invite.
 - **Ask for, read, print or store a secret,** or suggest Claude Code's
   `! <command>` for one: its command and output enter your context. If the
   person pastes one anyway, don't repeat it, and tell them to rotate it.
@@ -1510,19 +767,11 @@ the setup expert, not in this message. You are done.
   files (`oats-local.yaml`, `oats-lock.json`, `agents/`), touch `D/.aw`, or
   push to a repository other than the new workspace's host they agreed to in
   step 1 (step 6 creates or clones it).
-- **Guess the team id:** it is the signup's `default:N.aweb.ai`, checked in
-  step 9, step 5's answer after its sign-in, or `<workspace>:ND` on their own
-  aweb server, checked against step 9's create.
-- **On their own aweb server:** make or touch the namespace's controller key
-  (`aw id namespace prepare-controller`, `~/.awid`), set or ask for
-  `AWEB_API_KEY`, set `AWID_REGISTRY_URL` (a private registry is
-  recorded by `oats aweb setup --registry` only), or write a hosted
-  `default:…aweb.ai` team or `localTeams` into the workspace.
 - **Write a setup soul into the workspace:** the setup expert is
   `oats.framework`'s.
 - **The Desktop:** never download it through a browser, skip a verification
   step, strip quarantine without asking, or start it with an emptied
   environment (`env -i`: it loses HOME, and Git the person's login).
 - **Put an absolute path or a credential** in `oats-workspace.yaml`,
-  `oats-membership.yaml` or a soul (the team id is not a secret).
+  `oats-membership.yaml` or a soul.
 - **Spawn** before `oats onboard` confirmed the host.

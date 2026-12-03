@@ -48,12 +48,12 @@ test("tailoring: the person ties their agents with one click, never a terminal s
 test("the setup expert's hand-over list matches the getting-started template, and its hand-back is in plain words", () => {
   const expert = flat("oats-package/capabilities/oats-setup/skills/oats-setup-expert/SKILL.md");
   const holds = expert.slice(expert.indexOf("It holds:"), expert.indexOf("It holds no secret"));
-  for (const line of ["the host and its type: a monorepo, a dedicated host or the first repository", "the steward lines", "the harness's channel mode", "what the person may want to know later"]) {
+  for (const line of ["the host and its type: a monorepo, a dedicated host or the first repository", "the harness's channel mode", "what the person may want to know later"]) {
     assert.ok(holds.includes(line), `the list holds: ${line}`);
   }
   // Each of those is a line the template writes.
   const template = flat("skills/oats-getting-started/SKILL.md");
-  for (const line of ["- Host: <owner>/<repo>, a monorepo | a dedicated host | the first repository", "- Machine found-list only: steward R", "- Harness channel mode:", "- For the person, later:"]) {
+  for (const line of ["- Host: <owner>/<repo>, a monorepo | a dedicated host | the first repository", "- Messaging: not set up", "- Harness channel mode:", "- For the person, later:"]) {
     assert.ok(template.includes(line), `the template writes: ${line}`);
   }
   assert.ok(!expert.includes("oats.aweb-tasks"), "the entry skill writes no tasks default");

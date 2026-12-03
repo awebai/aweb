@@ -33,16 +33,12 @@ It holds:
   merged;
 - your soul, instance name and harness (this machine's harness for every
   soul without its own);
-- on a machine found-list, the steward lines: the steward `R` and its
-  address, or its local team identity and why;
 - the use case, the existing repositories and where they are cloned, the
   existing knowledge tools, and whether messaging is wanted;
 - what the entry skill already did: the versions installed, the gh login
-  over https, the Desktop (or why it is not installed), and the workspace's
-  messaging team (with aweb, a team on an aweb account created for the
-  workspace, or on the person's own account when they signed in);
-- the harness's channel mode: development, confirmed by OATS at each start
-  (Claude with aweb), or none;
+  over https, and the Desktop (or why it is not installed); messaging is
+  not set up at this review checkpoint;
+- the harness's channel mode: none, without messaging;
 - what the person may want to know later, which the entry skill's message
   to them left out.
 
