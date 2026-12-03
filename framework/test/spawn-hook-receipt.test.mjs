@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { v2Deployment } from "./helpers/v2-deployment.mjs";
+import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
+import { runFaulted } from "./helpers/fs-gate-preload.mjs";
+import { thisScope } from "../lib/worktree-hooks.mjs";
 
 /** The fixture's publisher: one frame per step, each sent only after the previous ack was read, and
  *  the ledger (outside the home) written only after the `intended` ack. A control file in the
@@ -171,3 +173,94 @@ test("a kernel that cannot read its own process scope refuses a capability that 
   assert.deepEqual(lines(fx, "fds.jsonl"), [], "the hook never ran");
   assert.equal(existsSync(homeOf(fx, "dev-noscope")), false);
 });
+
+// ---- a kernel killed, a sync that fails: what the marker holds, and what retire does with it ----
+
+const markerOf = (fx, name) => join(homeOf(fx, name), ".oats-rollback-incomplete.json");
+const readMarker = (fx, name) => JSON.parse(readFileSync(markerOf(fx, name), "utf8"));
+const retired = (fx, name) => lines(fx, "retire.jsonl").map((l) => JSON.parse(l)).filter((x) => x.instance === name).map((x) => x.meta);
+
+test("the kernel killed with frame 1 durably in the marker and not acknowledged (T10, T10a): the hook dispatches nothing, and retire is handed frame 1", async (t) => {
+  const fx = deployment(t);
+  const r = spawn(fx, "dev-t10", { OATS_TEST_PROVIDER_DIE_AT: "receipt:committed" });
+  assert.equal(r.signal ?? r.status, r.signal ? "SIGKILL" : 137, r.stdout + r.stderr);
+  const marker = readMarker(fx, "dev-t10");
+  assert.deepEqual(marker.cleanup.capabilityMeta, { "test.rcpt": { step: "intended" } });
+  assert.deepEqual(Object.keys(marker.inProgress).filter((k) => k.startsWith("hook")).sort(), ["hookPgid", "hookScope", "hookStart"]);
+  assert.deepEqual(marker.inProgress.hookScope, thisScope(), "the group is recorded with this process scope");
+  const rr = fx.cli(["retire", "dev-t10", "--json"]);
+  assert.equal(rr.status, 0, rr.stdout + rr.stderr);
+  assert.deepEqual(retired(fx, "dev-t10"), [{ step: "intended" }]);
+  assert.deepEqual(lines(fx, "ledger"), [], "an effect no ack permitted was never dispatched");
+  assert.equal(existsSync(homeOf(fx, "dev-t10")), false);
+});
+
+test("the kernel killed once the hook's group is recorded, before any frame is committed (T10a, T14): the hook's ack read meets EOF, and retire is handed {}", async (t) => {
+  const fx = deployment(t);
+  const r = spawn(fx, "dev-t14", { OATS_TEST_PROVIDER_DIE_AT: "receipt:group-recorded" });
+  assert.equal(r.signal ?? r.status, r.signal ? "SIGKILL" : 137, r.stdout + r.stderr);
+  const marker = readMarker(fx, "dev-t14");
+  assert.equal(Object.hasOwn(marker.cleanup.capabilityMeta, "test.rcpt"), false, "no receipt before the first commit");
+  assert.equal(typeof marker.inProgress.hookPgid, "number");
+  const rr = fx.cli(["retire", "dev-t14", "--json"]);
+  assert.equal(rr.status, 0, rr.stdout + rr.stderr);
+  assert.deepEqual(retired(fx, "dev-t14"), [{}]);
+  assert.deepEqual(lines(fx, "ledger"), []);
+});
+
+test("a recorded group from another process scope (a home moved, T21): retire sends no signal, runs no hook, removes nothing, and names the group", async (t) => {
+  const fx = deployment(t);
+  const r = spawn(fx, "dev-t21", { OATS_TEST_PROVIDER_DIE_AT: "receipt:committed" });
+  assert.equal(r.signal ?? r.status, r.signal ? "SIGKILL" : 137, r.stdout + r.stderr);
+  const marker = readMarker(fx, "dev-t21");
+  marker.inProgress.hookScope = { ...marker.inProgress.hookScope, boot: "another-boot" };
+  writeFileSync(markerOf(fx, "dev-t21"), JSON.stringify(marker, null, 2) + "\n");
+  const before = readFileSync(markerOf(fx, "dev-t21"));
+  const rr = fx.cli(["retire", "dev-t21", "--json"]);
+  assert.notEqual(rr.status, 0, rr.stdout + rr.stderr);
+  assert.match(rr.json().error.message, new RegExp(`do not signal process group ${marker.inProgress.hookPgid} here`));
+  assert.deepEqual(retired(fx, "dev-t21"), [], "no retire hook ran");
+  assert.deepEqual(readFileSync(markerOf(fx, "dev-t21")), before, "the marker and its receipt are unchanged");
+});
+
+test("frame 1's file sync fails before its rename (T22b): no ack, no effect, a broken receipt contract naming the sync, and retire is handed what the marker held before, {}", async (t) => {
+  const fx = deployment(t);
+  // In a spawn that launches nothing, the receipt's writes are the kernel's only fsync calls: the
+  // first is frame 1's file sync (an fsync takes a descriptor, so the gate matches every one).
+  const r = runFaulted([CLI, "spawn", "dev", "--name", "dev-t22b", "--no-launch", "--json"], { cwd: fx.dep, env: fx.env, gateDir: join(fx.base, "faults-t22b"),
+    gates: [{ name: "filesync", fn: "fsyncSync", prefix: "", nth: 1, throws: "EIO" }] });
+  assert.deepEqual(r.fired, ["filesync"]);
+  brokeReceipt(fx, "dev-t22b", r, /receipt frame 1 was not committed: the marker's file sync failed \(EIO\), before its rename: the marker is as it was; it was not acknowledged, and its process group was ended/, {});
+  assert.deepEqual(lines(fx, "ledger"), []);
+});
+
+test("frame 2's directory sync fails after its rename (T22c1): no ack, no effect 2; the living kernel's compensation is handed frame 2, what the marker shows", async (t) => {
+  const fx = deployment(t);
+  const r = runFaulted([CLI, "spawn", "dev", "--name", "dev-t22c", "--no-launch", "--json"], { cwd: fx.dep, env: fx.env, gateDir: join(fx.base, "faults-t22c"),
+    gates: [{ name: "dirsync", fn: "fsyncSync", prefix: "", nth: 4, throws: "EIO" }] });
+  assert.deepEqual(r.fired, ["dirsync"]);
+  brokeReceipt(fx, "dev-t22c", r, /receipt frame 2 was not committed: the marker's directory sync failed \(EIO\), after its rename: the marker may hold frame 2 or frame 1; it was not acknowledged/, { step: "done", at: 1 });
+  assert.deepEqual(lines(fx, "ledger"), ["dev-t22c"], "effect 1 only: its ack came before");
+});
+
+for (const [lost, meta] of [[false, { step: "done", at: 1 }], [true, { step: "intended" }]]) {
+  test(`frame 2's directory sync fails and the kernel is killed before anything else (T22c${lost ? "2: the rename lost, the marker holds frame 1" : "1: the marker holds frame 2"}): no retry and no rename back; after the restart retire completes from the marker`, async (t) => {
+    const fx = deployment(t);
+    const name = lost ? "dev-t22c2" : "dev-t22c1";
+    const r = runFaulted([CLI, "spawn", "dev", "--name", name, "--no-launch", "--json"], { cwd: fx.dep, env: { ...fx.env, OATS_TEST_PROVIDER_DIE_AT: "receipt:not-committed" }, gateDir: join(fx.base, `faults-${name}`),
+      gates: [{ name: "dirsync", fn: "fsyncSync", prefix: "", nth: 4, throws: "EIO" }] });
+    assert.deepEqual(r.fired, ["dirsync"]);
+    assert.equal(r.signal, "SIGKILL", r.stdout + r.stderr);
+    const marker = readMarker(fx, name);
+    assert.deepEqual(marker.cleanup.capabilityMeta, { "test.rcpt": { step: "done", at: 1 } }, "the rename was made, once: the marker shows frame 2");
+    if (lost) {
+      // What a host crash may leave of a rename whose directory was never synced: the frame before.
+      marker.cleanup.capabilityMeta["test.rcpt"] = { step: "intended" };
+      writeFileSync(markerOf(fx, name), JSON.stringify(marker, null, 2) + "\n");
+    }
+    const rr = fx.cli(["retire", name, "--json"]);
+    assert.equal(rr.status, 0, rr.stdout + rr.stderr);
+    assert.deepEqual(retired(fx, name), [meta]);
+    assert.deepEqual(lines(fx, "ledger"), [name], "effect 1 only");
+  });
+}
