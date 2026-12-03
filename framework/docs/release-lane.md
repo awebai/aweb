@@ -504,8 +504,9 @@ always records `release.status: pending`.
 The distribution package in `oats-package/` (`oats.core`, `oats.setup`,
 `oats.onboarding`, `oats.coordination-setup`, `oats.support`,
 `oats.knowledge-theory`) is not published
-by `release.yml` or by this lane. A deployment takes it from this repository at the tag
-`oats-framework/v<version>`, through the catalog ref or its workspace pin. A
+by `release.yml` or by this lane. A deployment takes it from the aweb repository at the
+tag `framework/v<version>`, path `framework/oats-package`, through the catalog ref or its
+workspace pin. A
 skill changed under `oats-package/` therefore reaches deployments only when
 that tag moves, whatever kernel version carried the change.
 
@@ -513,7 +514,7 @@ that tag moves, whatever kernel version carried the change.
 framework release with it.** To see whether one is owed:
 
 ```bash
-git diff --stat "$(git describe --tags --abbrev=0 --match 'oats-framework/v*' origin/main)" origin/main -- oats-package
+git diff --stat "$(git describe --tags --abbrev=0 --match 'framework/v*' origin/main)" origin/main -- oats-package
 ```
 
 When the diff is not empty:
@@ -527,7 +528,7 @@ When the diff is not empty:
    not have names the version it starts in. Guidance text alone does not
    raise a capability's `compatibility.oats`.
 2. **The tag.** After the PR merges, put the annotated tag
-   `oats-framework/v<version>` on its merge commit and push it. No workflow
+   `framework/v<version>` on its merge commit and push it. No workflow
    runs on this tag.
 3. **The pin**, in the kernel release-prep PR: `package-catalog.json`
    (`ref`) and `oats-workspace.yaml`; update current documentation and skill

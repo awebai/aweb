@@ -57,7 +57,7 @@ test("the curriculum names no concrete framework version, in the canonical docs 
   assert.match(original, /^ {2}oats\.framework: vX\.Y\.Z /m, "the example pins a placeholder");
   write(canonical, original);
   assert.equal(checkKnowledgeTheoryPackage({ repoRoot: base }).ok, true);
-  for (const pin of ["oats.framework: v1.31.0", "oats.framework v1.31.0", "oats-framework/v1.31.0"]) {
+  for (const pin of ["oats.framework: v1.31.0", "oats.framework v1.31.0", "oats-framework/v1.31.0", "framework/v1.32.0"]) {
     write(canonical, original.replace("oats.framework: vX.Y.Z", pin));
     assert.throws(() => checkKnowledgeTheoryPackage({ repoRoot: base }), /knowledge-capability-authoring\.md names a framework version/, pin);
     syncKnowledgeTheoryReferences(base);

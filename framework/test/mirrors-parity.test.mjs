@@ -228,6 +228,16 @@ test("full framework tag references in prose match the catalog", t => {
   checkCatalogReferences(f.root);
   write(doc, "Use `oats-framework/v1.0.0`.\n");
   assert.throws(() => checkCatalogReferences(f.root), /framework.*pin differs/);
+  // The catalog's prefix is the authority: under a framework/ prefix a current pin passes, and both a
+  // wrong version and a stale oats-framework/ pin are caught.
+  catalog.packages["oats.framework"] = { url: "https://github.com/awebai/aweb.git", ref: "framework/v2.0.0", path: "framework/oats-package" };
+  writeFileSync(file, JSON.stringify(catalog));
+  write(doc, "Use `framework/v2.0.0`.\n");
+  checkCatalogReferences(f.root);
+  for (const stale of ["framework/v1.0.0", "oats-framework/v2.0.0"]) {
+    write(doc, `Use \`${stale}\`.\n`);
+    assert.throws(() => checkCatalogReferences(f.root), /framework.*pin differs/, stale);
+  }
 });
 
 function snapshot(root) {

@@ -293,10 +293,10 @@ esac
 });
 
 // The oats.aweb floors before 1.33.1, as the skill would write them: oats.aweb's
-// refs are bare tags (`v1.33.1`). The framework's are `oats-framework/v…` refs
-// and the skeleton's `oats.framework: v…` pin, so a framework release numbered
-// 1.31.x or 1.32.x is not one of them.
-const OLD_AWEB_LITERAL = /(?<!oats-framework\/|oats\.framework: )v1\.3[12]\.\d/;
+// refs are bare tags (`v1.33.1`). The framework's are prefixed refs (`framework/v…`,
+// or the retired `oats-framework/v…`) and the skeleton's `oats.framework: v…` pin,
+// so a framework release numbered 1.31.x or 1.32.x is not one of them.
+const OLD_AWEB_LITERAL = /(?<!framework\/|oats\.framework: )v1\.3[12]\.\d/;
 
 test("the skill's minimums are framework 1.19.0 and oats.aweb 1.33.1, and the catalog meets the framework's", () => {
   const flat = skill.replace(/\s+/g, " ");
@@ -306,9 +306,10 @@ test("the skill's minimums are framework 1.19.0 and oats.aweb 1.33.1, and the ca
   assert.ok(flat.includes("that one never below `v1.33.1`"));
   assert.doesNotMatch(flat, /1\.18\.0/);
   assert.doesNotMatch(flat, OLD_AWEB_LITERAL);
-  const fw = catalog.packages["oats.framework"].ref.replace(/^oats-framework\/v/, "");
-  // The step 4 example and the skeleton's pins show the catalog's framework version.
-  assert.ok(flat.includes(`for example \`oats-framework/v${fw} v`));
+  const fwRef = catalog.packages["oats.framework"].ref;
+  const fw = fwRef.split("/").at(-1).replace(/^v/, "");
+  // The step 4 example shows the catalog's framework ref, and the skeleton's pins its version.
+  assert.ok(flat.includes(`for example \`${fwRef} v`));
   assert.ok(flat.includes(`oats.framework: v${fw} `));
   assert.ok(atLeast(fw, "1.19.0"), `catalog framework ${fw} is below the skill's minimum`);
 });

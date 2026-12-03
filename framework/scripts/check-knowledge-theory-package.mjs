@@ -123,8 +123,8 @@ export function checkReferenceClosure(skillRoot) {
 // date at the next framework tag, and scripts/check-catalog-references.mjs would make each
 // pin round change oats.knowledge-theory after its tag (#498). Its example uses vX.Y.Z.
 // The pattern covers what that check matches: `oats.framework: vN.N.N`, `oats.framework
-// vN.N.N` and `oats-framework/vN.N.N`.
-export const CONCRETE_FRAMEWORK_VERSION = /\boats\.framework(?::\s*|\s+)v\d+\.\d+\.\d+\b|\boats-framework\/v\d+\.\d+\.\d+\b/;
+// vN.N.N`, and a tag under the catalog's `framework/` prefix or the retired `oats-framework/` one.
+export const CONCRETE_FRAMEWORK_VERSION = /\boats\.framework(?::\s*|\s+)v\d+\.\d+\.\d+\b|\b(?:oats-)?framework\/v\d+\.\d+\.\d+\b/;
 export function checkNoFrameworkVersion(root, files = treeFiles(root)) {
   for (const file of files.filter((f) => f.endsWith(".md"))) {
     const match = CONCRETE_FRAMEWORK_VERSION.exec(readFileSync(join(root, file), "utf8"));

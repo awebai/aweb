@@ -13,6 +13,11 @@ export function checkCatalogReferences(root) {
   const catalog = JSON.parse(readFileSync(join(root, "package-catalog.json"), "utf8")).packages;
   const versionRef = id => catalog[id].ref.split("/").at(-1);
   const workspace = parseConfigData(readFileSync(join(root, "oats-workspace.yaml"), "utf8")).value;
+  // The framework's refs carry a tag prefix: the catalog's own (its ref up to the last "/"), and the
+  // retired oats-framework/ one, so that a stale recommendation is caught rather than left unmatched.
+  const frameworkRef = catalog["oats.framework"]?.ref ?? "";
+  const frameworkPrefix = frameworkRef.slice(0, frameworkRef.lastIndexOf("/") + 1).replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  const frameworkRefs = new RegExp(`\\b(?:oats-framework\\/${frameworkPrefix ? `|${frameworkPrefix}` : ""})v\\d+\\.\\d+\\.\\d+\\b`, "g");
   let examples = 0;
   for (const [id, value] of Object.entries(workspace.packages ?? {})) {
     const pin = catalog[id];
@@ -40,7 +45,7 @@ export function checkCatalogReferences(root) {
       if (!catalog[id]) continue;
       assert.equal(ref, versionRef(id), `${file}: ${id} recommended pin differs from catalog`); examples++;
     }
-    for (const [ref] of text.matchAll(/\boats-framework\/v\d+\.\d+\.\d+\b/g)) {
+    for (const [ref] of text.matchAll(frameworkRefs)) {
       assert.equal(ref, catalog["oats.framework"]?.ref, `${file}: framework recommended pin differs from catalog`); examples++;
     }
     // The authoritative catalog table uses the complete ref (framework has a
