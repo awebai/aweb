@@ -46,10 +46,10 @@ func importRegisteredSubject(ctx context.Context, home standinghome.Home, r *req
 	if err != nil {
 		return idParentImportOutput{}, err
 	}
-	signer := awid.KeySigner(r.key)
-	err = registry.RegisterIdentitySigned(ctx, registryURL, r.record.DID, r.id, signer)
+	signer := r.signer("register its did:aw at " + registryURL)
+	err = registry.RegisterIdentitySigned(ctx, registryURL, r.didKey, r.id, signer)
 	var already *awid.AlreadyRegisteredError
-	if errors.As(err, &already) && already.ExistingDIDKey == r.record.DID {
+	if errors.As(err, &already) && already.ExistingDIDKey == r.didKey {
 		err = nil
 	}
 	if err != nil {
@@ -123,7 +123,7 @@ func readBackRegisteredLeaf(ctx context.Context, r *requester, request awid.IDCe
 	if err != nil {
 		return err
 	}
-	subject := awid.IDChainSubject{ID: r.id, DIDKey: r.record.DID}
+	subject := awid.IDChainSubject{ID: r.id, DIDKey: r.didKey}
 	evidence := status.IDChainEvidence(ctx, chain, subject, r.domain)
 	verdict := awid.VerifyIDChain(chain, subject, evidence, r.domain)
 	if verdict.IdentityValid == nil || !*verdict.IdentityValid {

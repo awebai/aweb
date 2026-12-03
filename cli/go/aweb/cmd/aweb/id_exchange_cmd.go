@@ -154,27 +154,32 @@ func newIDChildCommand() *cobra.Command {
 }
 
 // newIDParentCommand is aw's `id parent` group (cmd/aw/id_parent.go:40-88)
-// for a local seat on the standing home.
+// for the standing home, and, for a request with --human, a person prepared
+// on this machine asking the namespace root for their first certificate.
 func newIDParentCommand() *cobra.Command {
 	parent := &cobra.Command{Use: "parent", Short: "Request and import this identity's certificate from a parent"}
 
-	var invitationID, parentID, requestDomain, out string
+	var invitationID, parentID, requestDomain, out, human, humanDomain string
+	var rootParent bool
 	request := &cobra.Command{
 		Use:   "request",
 		Short: "Write a signed request for your certificate against a parent's invitation",
 		Long: "Write a signed request for this seat's certificate to --out, against the\n" +
 			"invitation your parent fixed, and print its summary. Tell your parent the\n" +
-			"fingerprint through a different trusted channel.",
+			"fingerprint through a different trusted channel.\n\n" +
+			"With --human DID --human-domain D --root-parent, the person prepared on this\n" +
+			"machine by `aweb id human init` asks the namespace root of D for their first\n" +
+			"certificate." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if strings.TrimSpace(out) == "" || out == "-" {
 				return usage("--out is required: the file to write the request to")
 			}
-			home, err := selectedHome(cmd)
+			sel, err := childIssuerSelection(cmd, human, humanDomain)
 			if err != nil {
 				return err
 			}
-			summary, raw, err := executeIDParentRequest(home, idParentRequestInput{InvitationID: invitationID, Parent: parentID, Domain: requestDomain})
+			summary, raw, err := executeIDParentRequest(sel.Home, idParentRequestInput{InvitationID: invitationID, Parent: parentID, Domain: requestDomain, RootParent: rootParent, Person: sel.Person})
 			if err != nil {
 				return err
 			}
@@ -188,6 +193,9 @@ func newIDParentCommand() *cobra.Command {
 	request.Flags().StringVar(&parentID, "parent", "", "did:aw or did:key of the parent identity")
 	request.Flags().StringVar(&requestDomain, "domain", "", "Namespace of the parent's invitation")
 	request.Flags().StringVar(&out, "out", "", "File to write the request to")
+	request.Flags().StringVar(&human, "human", "", "Request as this person (did:aw) prepared on this machine")
+	request.Flags().StringVar(&humanDomain, "human-domain", "", "The person's domain, with --human")
+	request.Flags().BoolVar(&rootParent, "root-parent", false, "With --human: the parent is the namespace root of the person's domain")
 
 	var importDomain, registry string
 	importCmd := &cobra.Command{

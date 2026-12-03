@@ -132,14 +132,7 @@ func selectPersonIssuer(p *personSelection, resolver awid.TXTResolver) (*childIs
 		return nil, err
 	}
 	invitations := awconfig.IDInvitationFileStore{Dir: awconfig.IdentityInvitationsDir(dir)}
-	lock := func(write func() error) error {
-		lock, err := awconfig.LockExclusive(invitations.Dir + ".lock")
-		if err != nil {
-			return fmt.Errorf("lock the issuer's records: %w", err)
-		}
-		defer lock.Close()
-		return write()
-	}
+	lock := humanRecordLock(dir)
 	// The record and chain are selected together under the issuer lock, then
 	// the lock is released for evidence. The lock orders this issuer's own
 	// phases; it does not serialize other writers of the person's record,
@@ -213,6 +206,20 @@ func selectPersonIssuer(p *personSelection, resolver awid.TXTResolver) (*childIs
 		return evidence, nil
 	}
 	return issuer, nil
+}
+
+// humanRecordLock is the person's lock beside their invitations (aw's issuer
+// lock, cmd/aw/id_child.go:696-708), held by each writer of the person's
+// records on this machine.
+func humanRecordLock(dir string) func(write func() error) error {
+	return func(write func() error) error {
+		lock, err := awconfig.LockExclusive(awconfig.IdentityInvitationsDir(dir) + ".lock")
+		if err != nil {
+			return fmt.Errorf("lock the issuer's records: %w", err)
+		}
+		defer lock.Close()
+		return write()
+	}
 }
 
 type humanParent struct {

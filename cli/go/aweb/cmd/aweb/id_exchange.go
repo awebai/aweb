@@ -438,14 +438,28 @@ func subjectStillBound(issuer *childIssuer, requestID string, subject *awid.IDIn
 	return nil
 }
 
-// requester is the standing home asking a parent for its own certificate.
+// requester is aw's requester (cmd/aw/id_parent.go:120-133): who asks a
+// parent for its own certificate. The standing home's identity fills it, or
+// a self-held person prepared on this machine for the request exchange. Every
+// write runs under its lock and first checks unchanged.
 type requester struct {
-	*standingIdentity
-	domain string
+	id        string
+	didKey    string
+	domain    string
+	kind      string
+	dir       string
+	chained   bool
+	resolver  awid.TXTResolver
+	signer    func(description string) awid.IDCertificateSigner
+	lock      func(write func() error) error
+	unchanged func() error
+	close     func()
+	// standing is the standing home's selected identity; nil for a person.
+	standing *standingIdentity
 }
 
 func (r *requester) requests() awconfig.IDRequestFileStore {
-	return awconfig.IDRequestFileStore{Dir: awconfig.IdentityRequestsDir(r.home.Root)}
+	return awconfig.IDRequestFileStore{Dir: awconfig.IdentityRequestsDir(r.dir)}
 }
 
 func selectRequester(home standinghome.Home, domain string, resolver awid.TXTResolver) (*requester, error) {
@@ -457,13 +471,127 @@ func selectRequester(home standinghome.Home, domain string, resolver awid.TXTRes
 	if domain == "" {
 		return nil, usage("--domain is required: the namespace of the parent's invitation")
 	}
-	return &requester{standingIdentity: self, domain: domain}, nil
+	return &requester{
+		id: self.id, didKey: self.record.DID, domain: domain, kind: "agent", dir: home.Root,
+		chained: self.chain != nil, resolver: self.resolver,
+		signer:    func(string) awid.IDCertificateSigner { return awid.KeySigner(self.key) },
+		lock:      func(write func() error) error { return withHomeLock(home, write) },
+		unchanged: self.unchanged,
+		close:     func() {},
+		standing:  self,
+	}, nil
+}
+
+// selectPersonRequester is aw's --human requester (cmd/aw/id_parent.go:171-205):
+// a human prepared on this machine for the request exchange, signing through
+// their keychain at a terminal. The record and chain are selected under the
+// person's lock and rechecked at each write, and after the passphrase prompt
+// before the signature is used.
+func selectPersonRequester(p *personSelection, domainFlag string, resolver awid.TXTResolver) (*requester, error) {
+	domain, err := normalizeIDCreateDomain(p.Domain, false)
+	if err != nil {
+		return nil, err
+	}
+	if flag := strings.TrimSpace(domainFlag); flag != "" && awconfig.NormalizeDomain(flag) != domain {
+		return nil, usage("--domain and --human-domain name different domains; with --human, both name the person's domain")
+	}
+	if err := p.Terminal(); err != nil {
+		return nil, fmt.Errorf("--human signs as %s: %w", p.ID, err)
+	}
+	id := strings.TrimSpace(p.ID)
+	rec, err := awconfig.LoadHumanRecord(domain, id)
+	if err != nil {
+		return nil, err
+	}
+	if rec == nil || rec.Path != awconfig.HumanPathRequest {
+		return nil, usage("no human %s prepared on this machine for a request in %s (prepare it with `aweb id human init --domain %s`)", id, domain, domain)
+	}
+	dir, err := awconfig.HumanRecordDir(domain, rec.StableID)
+	if err != nil {
+		return nil, err
+	}
+	lock := humanRecordLock(dir)
+	var selected *preparedPerson
+	if err := lock(func() error {
+		var err error
+		selected, err = loadPreparedPerson(domain, id, dir)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	show := p.Show
+	if show == nil {
+		show = os.Stderr
+	}
+	session := newHumanSigningSession(selected.record, p.Keychain, p.Prompt, show)
+	session.operation = "aweb id parent"
+	session.watchSignals()
+	r := &requester{
+		id: selected.record.StableID, didKey: selected.record.DIDKey, domain: domain, kind: "human", dir: dir,
+		chained: selected.chain != nil, resolver: resolver, lock: lock, close: session.close,
+		unchanged: func() error {
+			current, err := loadPreparedPerson(domain, id, dir)
+			if err != nil {
+				return fmt.Errorf("human %s changed after it was selected: %w", id, err)
+			}
+			if !reflect.DeepEqual(current, selected) {
+				return fmt.Errorf("human %s changed after it was selected; nothing was signed", id)
+			}
+			return nil
+		},
+	}
+	r.signer = func(description string) awid.IDCertificateSigner {
+		sign := session.certificateSigner(description)
+		return func(payload []byte) (string, []byte, error) {
+			key, signature, err := sign(payload)
+			if err != nil {
+				return "", nil, err
+			}
+			if err := r.unchanged(); err != nil {
+				return "", nil, err
+			}
+			return key, signature, nil
+		}
+	}
+	return r, nil
+}
+
+// preparedPerson is a person's record and installed chain as one selection.
+type preparedPerson struct {
+	record *awconfig.HumanRecord
+	chain  map[string]any
+}
+
+func loadPreparedPerson(domain, id, dir string) (*preparedPerson, error) {
+	rec, err := awconfig.LoadHumanRecord(domain, id)
+	if err != nil {
+		return nil, err
+	}
+	if rec == nil || rec.Path != awconfig.HumanPathRequest {
+		return nil, fmt.Errorf("no human %s prepared on this machine for a request in %s", id, domain)
+	}
+	installed, err := awconfig.LoadInstalledIDChain(dir)
+	if err != nil {
+		return nil, err
+	}
+	selected := &preparedPerson{record: rec}
+	if installed != nil {
+		selected.chain = installed.Bundle
+	}
+	return selected, nil
 }
 
 type idParentRequestInput struct {
 	InvitationID string
 	Parent       string
 	Domain       string
+	// RootParent names the namespace of the person's domain as the parent:
+	// a person's first certificate, issued by the namespace root.
+	RootParent bool
+	// Person selects a self-held person as the requester in place of the
+	// standing home.
+	Person   *personSelection
+	Resolver awid.TXTResolver
 }
 
 type idParentRequestOutput struct {
@@ -475,41 +603,66 @@ type idParentRequestOutput struct {
 }
 
 // executeIDParentRequest is aw's executeIDParentRequest
-// (cmd/aw/id_parent.go:241-320) for an agent subject and an identity parent:
-// a local did:key seat, or a registered machine asking its person.
+// (cmd/aw/id_parent.go:241-320) without adoption: the standing home's agent
+// asks an identity parent (a local did:key seat, or a registered machine
+// asking its person), or a prepared person asks the namespace root of their
+// domain.
 func executeIDParentRequest(home standinghome.Home, in idParentRequestInput) (idParentRequestOutput, []byte, error) {
 	if !invitationIDPattern.MatchString(in.InvitationID) {
 		return idParentRequestOutput{}, nil, usage("--invitation-id is required: the ID of the invitation your parent fixed")
 	}
 	parentID := strings.TrimSpace(in.Parent)
-	if !strings.HasPrefix(parentID, "did:aw:") && !strings.HasPrefix(parentID, "did:key:") {
-		return idParentRequestOutput{}, nil, usage("name the parent: --parent <did:aw|did:key>")
+	var parent map[string]any
+	switch {
+	case in.RootParent && parentID != "":
+		return idParentRequestOutput{}, nil, usage("--parent and --root-parent name different parents; choose one")
+	case in.RootParent && in.Person == nil:
+		return idParentRequestOutput{}, nil, usage("--root-parent asks for a person's first certificate: select the person with --human")
+	case in.RootParent:
+	case strings.HasPrefix(parentID, "did:aw:") || strings.HasPrefix(parentID, "did:key:"):
+		parent = map[string]any{"kind": "identity", "id": parentID}
+	default:
+		return idParentRequestOutput{}, nil, usage("name the parent: --parent <did:aw|did:key> or --root-parent")
 	}
-	r, err := selectRequester(home, in.Domain, nil)
+	var r *requester
+	var err error
+	if in.Person != nil {
+		r, err = selectPersonRequester(in.Person, in.Domain, in.Resolver)
+	} else {
+		r, err = selectRequester(home, in.Domain, nil)
+	}
 	if err != nil {
 		return idParentRequestOutput{}, nil, err
 	}
-	if strings.HasPrefix(r.id, "did:aw:") && strings.TrimSpace(r.record.RegistryURL) == "" {
+	defer r.close()
+	// An unregistered local parent can issue carried local agents, but cannot
+	// parent a human (docs/id-certificates.md §§2-3).
+	if strings.HasPrefix(parentID, "did:key:") && r.kind != "agent" {
+		return idParentRequestOutput{}, nil, usage("a local did:key parent can issue only a local did:key agent; use a registered parent for registered children")
+	}
+	if r.standing != nil && strings.HasPrefix(r.id, "did:aw:") && strings.TrimSpace(r.standing.record.RegistryURL) == "" {
 		return idParentRequestOutput{}, nil, usage("%s records no registry, so its certificate cannot be registered and read back", r.id)
 	}
-	if r.chain != nil {
+	if r.chained {
 		return idParentRequestOutput{}, nil, usage("%s already has an installed ID chain", r.id)
+	}
+	if parent == nil {
+		parent = map[string]any{"kind": "namespace", "id": r.domain}
 	}
 	requestID, err := newInvitationID()
 	if err != nil {
 		return idParentRequestOutput{}, nil, err
 	}
-	parent := map[string]any{"kind": "identity", "id": parentID}
 	request := map[string]any{
 		"v": 1, "type": "aweb.id-certificate-request", "request_id": requestID, "operation": "issue",
-		"id": r.id, "domain": r.domain, "parent": parent, "kind": "agent", "subject_key": r.record.DID,
+		"id": r.id, "domain": r.domain, "parent": parent, "kind": r.kind, "subject_key": r.didKey,
 		"invitation_id": in.InvitationID, "old_certificate": nil,
 	}
-	raw, err := awid.SignIDCertificateRequest(request, awid.KeySigner(r.key))
+	raw, err := awid.SignIDCertificateRequest(request, r.signer("request its certificate from "+fmt.Sprint(parent["id"])))
 	if err != nil {
 		return idParentRequestOutput{}, nil, err
 	}
-	if err := withHomeLock(home, func() error {
+	if err := r.lock(func() error {
 		if err := r.unchanged(); err != nil {
 			return err
 		}
@@ -517,11 +670,11 @@ func executeIDParentRequest(home standinghome.Home, in idParentRequestInput) (id
 	}); err != nil {
 		return idParentRequestOutput{}, nil, err
 	}
-	fingerprint, err := awid.IDKeyFingerprint(r.record.DID)
+	fingerprint, err := awid.IDKeyFingerprint(r.didKey)
 	if err != nil {
 		return idParentRequestOutput{}, nil, err
 	}
-	return idParentRequestOutput{RequestID: requestID, InvitationID: in.InvitationID, ID: r.id, Kind: "agent", Fingerprint: fingerprint}, raw, nil
+	return idParentRequestOutput{RequestID: requestID, InvitationID: in.InvitationID, ID: r.id, Kind: r.kind, Fingerprint: fingerprint}, raw, nil
 }
 
 type idParentImportInput struct {
@@ -540,7 +693,7 @@ type idParentImportOutput struct {
 // importRegistry is the registry import reads status from: the home's pin,
 // or for a fresh home --registry, which import then pins (aweb-cli.md:608).
 func importRegistry(r *requester, flag string) (string, error) {
-	pin := strings.TrimSpace(r.record.RegistryURL)
+	pin := strings.TrimSpace(r.standing.record.RegistryURL)
 	flag = strings.TrimSpace(flag)
 	if flag != "" {
 		origin, err := awid.CanonicalServerOrigin(flag)
@@ -593,7 +746,7 @@ func executeIDParentImport(ctx context.Context, home standinghome.Home, raw []by
 		return idParentImportOutput{}, err
 	}
 	chain := response.Chain().Bundle()
-	subject := awid.IDChainSubject{ID: r.id, DIDKey: r.record.DID}
+	subject := awid.IDChainSubject{ID: r.id, DIDKey: r.didKey}
 	if outgoing.State == awconfig.IDRequestOutstanding {
 		signed, err := awid.DecodeIDCertificateRequest([]byte(outgoing.Request))
 		if err != nil {
@@ -621,8 +774,8 @@ func executeIDParentImport(ctx context.Context, home standinghome.Home, raw []by
 			if err := installChain(home.Root, requestID, raw, imported.Chain); err != nil {
 				return err
 			}
-			if strings.TrimSpace(r.record.RegistryURL) == "" {
-				pinned := *r.record
+			if strings.TrimSpace(r.standing.record.RegistryURL) == "" {
+				pinned := *r.standing.record
 				pinned.RegistryURL = registryURL
 				if err := standinghome.WriteIdentity(home, &pinned, registryURL); err != nil {
 					return err
