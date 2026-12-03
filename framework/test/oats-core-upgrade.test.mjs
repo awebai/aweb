@@ -31,12 +31,19 @@ function treeFiles(dir) {
   walk(dir);
   return files;
 }
+/** Each released framework tag's commit, as this repository imported it: the tags were not imported,
+ *  and docs/framework-import/commit-map-15f5441651.txt maps each awebai/oats commit to its import. */
+const RELEASED = {
+  "oats-framework/v1.4.1": "8cfc0765f18ea9f37af4e4c7905f38b43992d170", // awebai/oats 7254052fce515bdcb7d3f936e517aac8d50d8896
+  "oats-framework/v1.8.0": "c9f8102ef35dba1a458b885b8db5e2ed96920490", // awebai/oats c462501efc1980942ffe3340f9fd1d5c3080543d
+  "oats-framework/v1.14.1": "ac77dfc33dd511109a3efb175f2fed7139317e22", // awebai/oats 2ce04dea1aceb243496ac024db462090f5884786
+};
 /** oats.core as a released framework tag carries it, read from this checkout's history
- *  (CI checks out with every tag); never fetched. */
+ *  (CI checks out the whole history); never fetched. */
 function releasedCore(base, tag) {
   const out = join(base, "released", tag.replaceAll("/", "-"));
   mkdirSync(out, { recursive: true });
-  const archive = execFileSync("git", ["-C", ROOT, "archive", tag, CORE], { maxBuffer: 16 * 1024 * 1024 });
+  const archive = execFileSync("git", ["-C", ROOT, "archive", RELEASED[tag], CORE], { maxBuffer: 16 * 1024 * 1024 });
   execFileSync("tar", ["-x", "-C", out], { input: archive });
   return treeFiles(join(out, CORE));
 }
