@@ -61,6 +61,18 @@ func executeWho(ctx context.Context, home standinghome.Home, registry string, re
 	if err != nil {
 		return whoAnswer{}, err
 	}
+	result, err := verifyOwnIdentity(ctx, identity, bundle, resolver)
+	if err != nil {
+		return whoAnswer{}, err
+	}
+	return whoAnswer{ID: result.ID, Domain: result.Domain, IDChainResult: result.IDChainResult, Chain: result.Chain}, nil
+}
+
+// verifyOwnIdentity verifies an identity's own installed chain, or its
+// enrollment when it has none. Status is read only from its pinned registry,
+// checked against the domain's _awid record; a presentation that needs no
+// evidence is answered offline.
+func verifyOwnIdentity(ctx context.Context, identity *awconfig.WorktreeIdentity, bundle map[string]any, resolver awid.TXTResolver) (idexchange.WhoResult, error) {
 	id := identity.DID
 	if identity.StableID != "" {
 		id = identity.StableID
@@ -81,7 +93,7 @@ func executeWho(ctx context.Context, home standinghome.Home, registry string, re
 	subject := awid.IDChainSubject{ID: id, DIDKey: identity.DID}
 	// A presentation that needs no evidence is answered before DNS or HTTP.
 	if offline := awid.VerifyIDChain(bundle, subject, nil, domain); offline.Reason != "evidence_unavailable" {
-		return whoAnswer{ID: id, Domain: domain, IDChainResult: offline}, nil
+		return idexchange.WhoResult{ID: id, Domain: domain, IDChainResult: offline}, nil
 	}
 	opts := idexchange.WhoOptions{TXTResolver: resolver}
 	if identity.RegistryURL == "" {
@@ -92,7 +104,7 @@ func executeWho(ctx context.Context, home standinghome.Home, registry string, re
 		pin := identity.RegistryURL
 		client, err := registrysel.Client(resolver, pin)
 		if err != nil {
-			return whoAnswer{}, err
+			return idexchange.WhoResult{}, err
 		}
 		enroll := func(ctx context.Context, id, key string) awid.IDTreeEnrollmentResult {
 			resolution, err := client.ResolveKeyAt(ctx, pin, id)
@@ -118,7 +130,7 @@ func executeWho(ctx context.Context, home standinghome.Home, registry string, re
 			// any further registry request, and status reads that record.
 			authority, err := registrysel.CheckPin(ctx, resolver, domain, pin)
 			if err != nil {
-				return whoAnswer{}, err
+				return idexchange.WhoResult{}, err
 			}
 			opts.Status = idexchange.StatusFor(client, domain, authority)
 		}
@@ -131,11 +143,7 @@ func executeWho(ctx context.Context, home standinghome.Home, registry string, re
 			}
 		}
 	}
-	result, err := idexchange.VerifyPresentation(ctx, subject, bundle, domain, opts)
-	if err != nil {
-		return whoAnswer{}, err
-	}
-	return whoAnswer{ID: result.ID, Domain: result.Domain, IDChainResult: result.IDChainResult, Chain: result.Chain}, nil
+	return idexchange.VerifyPresentation(ctx, subject, bundle, domain, opts)
 }
 
 // noStatus is the evidence of a home with no pinned registry: none, so a

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,6 +20,15 @@ import (
 // binds it, in aw's formats: its team membership and workspace.yaml both
 // name service as the team's service.
 func boundMember(t *testing.T, w *teamWorld, alias string, key ed25519.PrivateKey, cert *awid.TeamCertificate, service string) standinghome.Home {
+	return bindMember(t, w, alias, key, cert, service, true)
+}
+
+// The acquisition tests start before any statement has been obtained.
+func boundMemberWithoutStanding(t *testing.T, w *teamWorld, alias string, key ed25519.PrivateKey, cert *awid.TeamCertificate, service string) standinghome.Home {
+	return bindMember(t, w, alias, key, cert, service, false)
+}
+
+func bindMember(t *testing.T, w *teamWorld, alias string, key ed25519.PrivateKey, cert *awid.TeamCertificate, service string, acquire bool) standinghome.Home {
 	t.Helper()
 	root := memberHome(t, w.stack.RegistryURL, w.teamID, alias, key, cert)
 	state, err := awconfig.LoadTeamStateFromIdentityHome(root)
@@ -37,7 +47,29 @@ func boundMember(t *testing.T, w *teamWorld, alias string, key ed25519.PrivateKe
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return resolvedHome(t, root)
+	home := resolvedHome(t, root)
+	if acquire {
+		// Ordinary command fixtures hold evidence obtained from the actual
+		// issuer, rather than needing a statement-free client exception.
+		// Deliberately crossed credentials remain invalid fixtures for the
+		// caller's pre-network refusal checks.
+		selected, err := standinghome.LoadSignedService(home, w.teamID)
+		if err != nil {
+			var mismatch *standinghome.CertificateKeyMismatchError
+			if !errors.As(err, &mismatch) {
+				t.Fatal(err)
+			}
+		}
+		if err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			source := &teamStandingSource{home: home, signed: selected, registry: w.registry}
+			if _, err := source.Statements(ctx); err != nil {
+				t.Fatalf("acquire fixture's real member standing: %v", err)
+			}
+		}
+	}
+	return home
 }
 
 // connectMember makes the request aw's connect makes

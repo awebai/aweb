@@ -145,10 +145,13 @@ CREATE TABLE {{tables.id_certificates}} (
     invitation_id uuid,
     registered_at timestamp with time zone NOT NULL,
     superseded_at timestamp with time zone,
+    standing_handle bytea NOT NULL,
+    standing_handle_ended boolean DEFAULT false NOT NULL,
     CONSTRAINT chk_id_certificates_supersession CHECK (((superseded_at IS NULL) OR (superseded_at > registered_at))),
     CONSTRAINT id_certificates_issuer_key_seq_check CHECK ((issuer_key_seq > 0)),
     CONSTRAINT id_certificates_kind_check CHECK ((kind = ANY (ARRAY['human'::text, 'agent'::text]))),
-    CONSTRAINT id_certificates_parent_kind_check CHECK ((parent_kind = ANY (ARRAY['namespace'::text, 'identity'::text])))
+    CONSTRAINT id_certificates_parent_kind_check CHECK ((parent_kind = ANY (ARRAY['namespace'::text, 'identity'::text]))),
+    CONSTRAINT id_certificates_standing_handle_check CHECK ((octet_length(standing_handle) = 16))
 );
 CREATE TABLE {{tables.id_identities}} (
     id text NOT NULL,
@@ -357,6 +360,8 @@ ALTER TABLE ONLY {{tables.standing_feed_head}}
     ADD CONSTRAINT standing_feed_head_pkey PRIMARY KEY (singleton);
 ALTER TABLE ONLY {{tables.team_certificates}}
     ADD CONSTRAINT team_certificates_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY {{tables.id_certificates}}
+    ADD CONSTRAINT id_certificates_standing_handle_key UNIQUE (standing_handle);
 ALTER TABLE ONLY {{tables.team_certificates}}
     ADD CONSTRAINT team_certificates_standing_handle_key UNIQUE (standing_handle);
 ALTER TABLE ONLY {{tables.team_certificates}}

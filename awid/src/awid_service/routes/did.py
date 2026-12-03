@@ -1,14 +1,20 @@
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from awid_service.deps import get_db as get_db_infra
 from awid_service.id_tree_clock import app_clock, serialization_time
+from awid_service.standing_feed import (
+    MemberStandingStatement,
+    StandingSigner,
+    sign_member_standing,
+)
 from awid.ratelimit import rate_limit_dep
 from awid.did import (
     public_key_from_did,
@@ -142,6 +148,9 @@ class DidFullResponse(BaseModel):
     current_did_key: str
     created_at: datetime
     updated_at: datetime
+    standing: MemberStandingStatement | None = Field(
+        default=None, exclude_if=lambda statement: statement is None
+    )
 
 
 class DidUpdateRequest(BaseModel):
@@ -659,7 +668,10 @@ async def get_head(request: Request, did_aw: str) -> DidHeadResponse:
     dependencies=[Depends(rate_limit_dep("did_full", allow_trusted_service=True))],
 )
 async def get_full(
-    request: Request, did_aw: str, authorization: str | None = Header(default=None)
+    request: Request,
+    response: Response,
+    did_aw: str,
+    authorization: str | None = Header(default=None),
 ):
     try:
         did_aw = validate_stable_id(did_aw)
@@ -678,11 +690,22 @@ async def get_full(
         raise HTTPException(status_code=401, detail=str(exc)) from exc
 
     db = await _db(request)
+    clock = app_clock(request.app)
+    signer: StandingSigner | None = request.app.state.standing_signer
+    observed = clock() if signer is not None else None
+    # The mapping, the identity's current registered ID certificate with its
+    # handle and revocation, and the feed head share one snapshot.
     row = await db.fetch_one(
         """
-        SELECT did_aw, current_did_key, created_at, updated_at
-        FROM {{tables.did_aw_mappings}}
-        WHERE did_aw = $1
+        SELECT m.did_aw, m.current_did_key, m.created_at, m.updated_at,
+               c.signed_json, c.standing_handle, c.standing_handle_ended,
+               i.revoked_at, feed.position AS standing_cut
+        FROM {{tables.did_aw_mappings}} m
+        LEFT JOIN {{tables.id_certificates}} c
+            ON c.id = m.did_aw AND c.superseded_at IS NULL
+        LEFT JOIN {{tables.id_identities}} i ON i.id = m.did_aw
+        LEFT JOIN {{tables.standing_feed_head}} feed ON feed.singleton
+        WHERE m.did_aw = $1
         """,
         did_aw,
     )
@@ -691,11 +714,34 @@ async def get_full(
     if did_key != row["current_did_key"]:
         raise HTTPException(status_code=403, detail="forbidden")
 
+    standing = None
+    if (
+        signer is not None
+        and observed is not None
+        and row["signed_json"] is not None
+        and row["revoked_at"] is None
+        and not row["standing_handle_ended"]
+        and row["standing_cut"] is not None
+    ):
+        standing = sign_member_standing(
+            signer,
+            certificate_sha256=hashlib.sha256(
+                row["signed_json"].encode("utf-8")
+            ).hexdigest(),
+            member_did_key=row["current_did_key"],
+            handle=row["standing_handle"],
+            cut=row["standing_cut"],
+            observed=observed,
+            clock=clock,
+        )
+    if standing is not None:
+        response.headers["Cache-Control"] = "no-store"
     return DidFullResponse(
         did_aw=row["did_aw"],
         current_did_key=row["current_did_key"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        standing=standing,
     )
 
 

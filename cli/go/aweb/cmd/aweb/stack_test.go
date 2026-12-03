@@ -5,14 +5,20 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,8 +30,121 @@ import (
 // (scripts/test-egress/aweb_fixture.py).
 type realStack struct {
 	RegistryURL string `json:"registry_url"`
-	ServerURL   string `json:"server_url"`
-	DNSPort     int    `json:"dns_port"`
+	// TeamRegistryURL is the second registry serving
+	// AW_COMMAND_TEAM_REGISTRY_DOMAIN, when the stack runs one.
+	TeamRegistryURL   string `json:"team_registry_url"`
+	ServerURL         string `json:"server_url"`
+	ServerListenerURL string `json:"server_listener_url"`
+	DNSPort           int    `json:"dns_port"`
+	RegistryCAFile    string `json:"registry_ca_file"`
+}
+
+var registryTLSOnce sync.Once
+var registryTLSDirectory string
+var registryTLSError error
+
+// One test process has one CA: Go reads system roots once. The fixtures share
+// that test-only certificate across listeners and retain it until TestMain's
+// cleanup, rather than replacing process trust between tests.
+func testRegistryTLSDirectory(t *testing.T) string {
+	t.Helper()
+	registryTLSOnce.Do(func() { registryTLSDirectory, registryTLSError = os.MkdirTemp("", "aweb-registry-tls-") })
+	if registryTLSError != nil {
+		t.Fatal(registryTLSError)
+	}
+	return registryTLSDirectory
+}
+
+func TestMain(m *testing.M) {
+	proxy, err := startLoopbackProxy()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	// Set before any client reads it: Go reads the proxy environment once.
+	if err := os.Setenv("HTTPS_PROXY", proxy); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	status := m.Run()
+	if registryTLSDirectory != "" {
+		if err := os.RemoveAll(registryTLSDirectory); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			status = 1
+		}
+	}
+	os.Exit(status)
+}
+
+// RegistryHTTPClient trusts only the throwaway CA selected by this fixture.
+func (s realStack) RegistryHTTPClient(t *testing.T) *http.Client {
+	t.Helper()
+	if s.RegistryCAFile == "" {
+		return nil
+	}
+	pem, err := os.ReadFile(s.RegistryCAFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pem) {
+		t.Fatal("fixture CA is not PEM")
+	}
+	transport := awid.NewAPITransport()
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	return &http.Client{Transport: transport, Timeout: awid.APITimeout()}
+}
+
+// teamRegistryHost is aweb_fixture.py's TEAM_REGISTRY_HOST.
+const teamRegistryHost = "team-registry.test"
+
+// startLoopbackProxy is the HTTPS proxy of this test process and the binaries
+// it runs, so the command's own registry clients (awid.NewAPITransport, which
+// honours HTTPS_PROXY) reach the fixture's second registry: a CONNECT to
+// teamRegistryHost reaches the same port on loopback, and any other host is
+// dialed as named. Go never proxies a loopback request.
+func startLoopbackProxy() (string, error) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go proxyConnect(conn)
+		}
+	}()
+	return "http://" + listener.Addr().String(), nil
+}
+
+func proxyConnect(client net.Conn) {
+	defer client.Close()
+	request, err := http.ReadRequest(bufio.NewReader(client))
+	if err != nil {
+		return
+	}
+	address := request.Host
+	if request.Method != http.MethodConnect {
+		fmt.Fprint(client, "HTTP/1.1 405 Method Not Allowed\r\n\r\n")
+		return
+	}
+	if host, port, err := net.SplitHostPort(address); err == nil && host == teamRegistryHost {
+		address = net.JoinHostPort("127.0.0.1", port)
+	}
+	upstream, err := net.DialTimeout("tcp", address, 10*time.Second)
+	if err != nil {
+		fmt.Fprint(client, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+		return
+	}
+	defer upstream.Close()
+	fmt.Fprint(client, "HTTP/1.1 200 Connection established\r\n\r\n")
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(upstream, client); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(client, upstream); done <- struct{}{} }()
+	<-done
 }
 
 // TXTResolver resolves the stack's zone over real DNS packets.
@@ -102,6 +221,7 @@ func startRealStack(t *testing.T, ctx context.Context, domain, controller, dnsRe
 		"AW_COMMAND_DOMAIN="+domain,
 		"AW_COMMAND_CONTROLLER="+controller,
 		"AW_COMMAND_DNS_REGISTRY="+dnsRegistry,
+		"AW_COMMAND_TLS_DIR="+testRegistryTLSDirectory(t),
 	)
 	command.Env = append(command.Env, env...)
 	command.Stderr = os.Stderr
@@ -158,4 +278,42 @@ func freshDomain(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return fmt.Sprintf("who-%s.test", hex.EncodeToString(suffix))
+}
+
+// With AW_COMMAND_DNS_ZONE_DIR the fixture also writes each of its domains'
+// records as <dir>/<domain>.zone, for a resolver that serves zone files
+// (CoreDNS's file plugin): the zone's own TXT records under a serial above
+// any earlier file's, so a reloading server takes the new one.
+func TestRealStackWritesItsZoneFile(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	directory := t.TempDir()
+	domain := freshDomain(t)
+	serials := make([]int, 0, 2)
+	for i := 0; i < 2; i++ {
+		controller := didOf(newKey(t))
+		stack := startRealStack(t, ctx, domain, controller, "", "AW_COMMAND_DNS_ZONE_DIR="+directory)
+		records, err := stack.TXTResolver().LookupTXT(ctx, "_awid."+domain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zone, err := os.ReadFile(filepath.Join(directory, domain+".zone"))
+		if err != nil {
+			t.Fatalf("stack %d wrote no zone file: %v", i+1, err)
+		}
+		text := string(zone)
+		want := fmt.Sprintf("_awid.%s. 1 IN TXT %q\n", domain, strings.Join(records, ""))
+		if !strings.HasPrefix(text, "$ORIGIN "+domain+".\n") || !strings.Contains(text, want) || !strings.Contains(text, "controller="+controller) {
+			t.Fatalf("stack %d zone file:\n%s\nwant origin %s. and %s", i+1, text, domain, want)
+		}
+		var serial int
+		fields := strings.Fields(text[strings.Index(text, "(")+1:])
+		if serial, err = strconv.Atoi(fields[0]); err != nil {
+			t.Fatalf("stack %d zone serial %q: %v", i+1, fields[0], err)
+		}
+		serials = append(serials, serial)
+	}
+	if serials[1] <= serials[0] {
+		t.Fatalf("serials %v; a rewrite must raise the serial", serials)
+	}
 }

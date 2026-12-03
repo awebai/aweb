@@ -138,11 +138,16 @@ CREATE TABLE {{tables.agents}} (
     standing_identity_issuer text,
     standing_id_chain jsonb,
     standing_id_chain_result jsonb,
+    standing_id_certificate_sha256 text,
+    standing_id_did_key text,
+    standing_id_handle text,
     CONSTRAINT agents_identity_scope_valid CHECK ((identity_scope = ANY (ARRAY['global'::text, 'local'::text]))),
     CONSTRAINT agents_inbound_mode_valid CHECK (((inbound_mode IS NULL) OR (inbound_mode = ANY (ARRAY['open'::text, 'team_and_contacts'::text, 'contacts_only'::text])))),
     CONSTRAINT agents_standing_certificate_sha256_check CHECK ((standing_certificate_sha256 ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT agents_standing_credential_complete CHECK (((standing_certificate_sha256 IS NULL) = (standing_issuer IS NULL))),
     CONSTRAINT agents_standing_identity_bound CHECK (((standing_certificate_sha256 IS NOT NULL) OR ((standing_did_aw IS NULL) AND (standing_address IS NULL) AND (standing_identity_issuer IS NULL) AND (standing_id_chain IS NULL) AND (standing_id_chain_result IS NULL)))),
+    CONSTRAINT agents_standing_id_certificate_sha256_check CHECK ((standing_id_certificate_sha256 ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT agents_standing_id_complete CHECK ((((standing_id_certificate_sha256 IS NULL) = (standing_id_did_key IS NULL)) AND ((standing_id_certificate_sha256 IS NULL) = (standing_id_handle IS NULL)) AND ((standing_id_handle IS NULL) OR (standing_identity_issuer IS NOT NULL)))),
     CONSTRAINT agents_status_check CHECK ((status = ANY (ARRAY['active'::text, 'retired'::text, 'archived'::text, 'deleted'::text])))
 );
 CREATE TABLE {{tables.app_event_subscriptions}} (

@@ -8,29 +8,75 @@ the services and drops only this fixture's database.
 """
 
 import asyncio
+import base64
 from contextlib import AsyncExitStack
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import sys
+import tempfile
+import time
 from urllib.parse import quote
 from uuid import uuid4
 
 import asyncpg
+import httpx
 import dns.asyncresolver
 from aweb.config import enforce_team_key_pins, require_registered_certificates
 from aweb.testing import running_server
-from aweb_naapp_testing.network import DnsServer
+from aweb_naapp_testing.network import Certificates, DnsServer, make_certificates
 from awid import registry as awid_registry
 from awid.ratelimit import MemoryFixedWindowRateLimiter
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
+from awid.did import did_key_from_signing_key, generate_keypair
+from awid.dns_verify import discover_registry_override
+from awid.member_standing import FeedFollower, RegistryFeedReader
+from awid.standing_clock import ClockEvidence, QualifiedClock
+from awid_service.standing_feed import StandingSigner
+from aweb.application_state import application_registry_client
 from redis.asyncio import Redis
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from starlette.applications import Starlette
 from starlette.routing import Mount
 import uvicorn
+
+
+def record_requests(app: FastAPI, destination: Path, service: str) -> None:
+    """Record actual request outcomes, without credentials or request bodies."""
+
+    @app.middleware("http")
+    async def record(request, call_next):
+        response = await call_next(request)
+        event = {
+            "service": service,
+            "method": request.method,
+            "path": request.url.path,
+            "status": response.status_code,
+        }
+        if service == "server":
+            chain = request.headers.get("X-AWID-ID-Chain")
+            if chain:
+                event["id_chain_sha256"] = hashlib.sha256(chain.encode()).hexdigest()
+            encoded = request.headers.get("X-AWEB-Signed-Payload")
+            if encoded:
+                payload = json.loads(
+                    base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+                )
+                standing = payload.get("standing")
+                if isinstance(standing, list):
+                    event["standing_count"] = len(standing)
+                    event["standing_sha256"] = hashlib.sha256(
+                        json.dumps(
+                            standing, sort_keys=True, separators=(",", ":")
+                        ).encode()
+                    ).hexdigest()
+        with destination.open("a") as output:
+            output.write(json.dumps(event) + "\n")
+        return response
 
 
 async def lose_committed_body(body, reason):
@@ -116,6 +162,58 @@ def refuse_first_id_certificate_registration(app: FastAPI) -> None:
         return await call_next(request)
 
 
+def write_zone_files(directory: Path, answers) -> None:
+    """Write each domain's records as <directory>/<domain>.zone.
+
+    The same records the zone answers, in the zone-file form CoreDNS's file
+    plugin serves (as scripts/e2e/user_paths_stack.py's test.zone), for a
+    resolver that cannot be pointed at the zone's ephemeral port
+    (AW_COMMAND_DNS_ZONE_DIR). Each write replaces the file whole and raises
+    its serial above the previous file's, so a reloading server takes it.
+    """
+    domains: dict[str, list[str]] = {}
+    for (name, kind), values in answers.items():
+        domain = name.split(".", 1)[1]
+        domains.setdefault(domain, []).extend(
+            f"{name}. 1 IN {kind} {value}\n" for value in values
+        )
+    for domain, records in domains.items():
+        path = directory / f"{domain}.zone"
+        serial = 1
+        if path.exists():
+            serial = int(re.search(r"\((\d+) ", path.read_text())[1]) + 1
+        staged = path.with_name(path.name + ".tmp")
+        staged.write_text(
+            f"$ORIGIN {domain}.\n$TTL 1\n"
+            f"@ IN SOA ns.{domain}. hostmaster.{domain}. ({serial} 1 1 1 1)\n"
+            f"@ IN NS ns.{domain}.\nns IN A 127.0.0.1\n" + "".join(records)
+        )
+        os.replace(staged, path)
+
+
+# The second registry's host name (AW_COMMAND_TEAM_REGISTRY_DOMAIN), which
+# listens on loopback.
+TEAM_REGISTRY_HOST = "team-registry.test"
+
+
+class OriginTransport(httpx.AsyncBaseTransport):
+    """Deliver each registry request to the registry app serving its origin."""
+
+    def __init__(self, by_origin: dict[str, httpx.AsyncBaseTransport]) -> None:
+        self.by_origin = {
+            origin.rstrip("/"): transport for origin, transport in by_origin.items()
+        }
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        origin = f"{request.url.scheme}://{request.url.netloc.decode()}"
+        transport = self.by_origin.get(origin)
+        if transport is None:
+            raise httpx.ConnectError(
+                f"no fixture registry at {origin}", request=request
+            )
+        return await transport.handle_async_request(request)
+
+
 def bind_loopback_listener() -> tuple[socket.socket, str]:
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
@@ -124,10 +222,18 @@ def bind_loopback_listener() -> tuple[socket.socket, str]:
 
 
 async def serve_fixture_app(
-    app, *, sock: socket.socket, resources: AsyncExitStack
+    app, *, sock: socket.socket, resources: AsyncExitStack, certificates=None
 ) -> None:
+    tls = (
+        {
+            "ssl_certfile": str(certificates.cert_file),
+            "ssl_keyfile": str(certificates.key_file),
+        }
+        if certificates
+        else {}
+    )
     server = uvicorn.Server(
-        uvicorn.Config(app, lifespan="off", log_level="warning", ws="none")
+        uvicorn.Config(app, lifespan="off", log_level="warning", ws="none", **tls)
     )
     task = asyncio.create_task(server.serve(sockets=[sock]))
 
@@ -167,10 +273,61 @@ async def main() -> None:
             admin.execute, f'DROP DATABASE "{database}" WITH (FORCE)'
         )
         dsn = f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{database}"
+        standing = os.environ.get("AW_COMMAND_STANDING") == "true"
+        certificates = None
+        if standing:
+            if selected_tls := os.environ.get("AW_COMMAND_TLS_DIR"):
+                directory = Path(selected_tls)
+                certificates = Certificates(
+                    directory / "ca.pem",
+                    directory / "server.pem",
+                    directory / "server.key",
+                )
+                if not certificates.ca_file.exists():
+                    certificates = make_certificates(
+                        directory, ["localhost", TEAM_REGISTRY_HOST], []
+                    )
+            else:
+                directory = Path(
+                    resources.enter_context(
+                        tempfile.TemporaryDirectory(prefix="aweb-standing-tls-")
+                    )
+                )
+                certificates = make_certificates(
+                    directory, ["localhost", TEAM_REGISTRY_HOST], []
+                )
         registry_sock, registry_url = bind_loopback_listener()
         resources.callback(registry_sock.close)
+        if standing:
+            registry_url = registry_url.replace("http://127.0.0.1", "https://localhost")
+        # AW_COMMAND_TEAM_REGISTRY_DOMAIN, with standing, serves that domain
+        # from a second real registry, with its own database, issuer origin,
+        # signer and feed, and _awid record naming it; identities stay at the
+        # first. The server follows both feeds (docs/team-auth-envelope-v2.md,
+        # "Ordinary member standing", cross-issuer).
+        team_domain = os.environ.get("AW_COMMAND_TEAM_REGISTRY_DOMAIN", "")
+        if team_domain and not standing:
+            raise RuntimeError("A second team registry needs AW_COMMAND_STANDING=true")
+        team_registry_url = ""
+        if team_domain:
+            team_database = "aw_command_" + uuid4().hex
+            await admin.execute(f'CREATE DATABASE "{team_database}"')
+            resources.push_async_callback(
+                admin.execute, f'DROP DATABASE "{team_database}" WITH (FORCE)'
+            )
+            team_dsn = f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{team_database}"
+            team_registry_sock, team_registry_url = bind_loopback_listener()
+            resources.callback(team_registry_sock.close)
+            # A registry's _awid record may not name localhost
+            # (awid.dns_verify), so the second registry has a test host name
+            # its certificate covers. The server reaches it by origin through
+            # OriginTransport; a client dials the name to loopback.
+            team_registry_url = team_registry_url.replace(
+                "http://127.0.0.1", f"https://{TEAM_REGISTRY_HOST}"
+            )
         server_sock, server_url = bind_loopback_listener()
         resources.callback(server_sock.close)
+        server_listener_origin = server_url
         # AW_COMMAND_SERVER_HOST names the server's loopback host (localhost,
         # which a team server record may name in development, where a literal
         # IP is refused), and AW_COMMAND_SERVER_MOUNT serves its API under a
@@ -178,6 +335,8 @@ async def main() -> None:
         server_origin = server_url
         if server_host := os.environ.get("AW_COMMAND_SERVER_HOST"):
             server_origin = server_url.replace("127.0.0.1", server_host, 1)
+        if public_origin := os.environ.get("AW_COMMAND_SERVER_PUBLIC_ORIGIN"):
+            server_origin = public_origin
         server_mount = os.environ.get("AW_COMMAND_SERVER_MOUNT", "")
         server_url = server_origin + server_mount
         domain = os.environ["AW_COMMAND_DOMAIN"]
@@ -204,9 +363,17 @@ async def main() -> None:
             if dns_registry := os.environ.get("AW_COMMAND_DNS_REGISTRY"):
                 record += f" registry={dns_registry};"
             answer = [f'"{record}"']
-        zone = DnsServer({("_awid." + domain, "TXT"): answer})
+        answers = {("_awid." + domain, "TXT"): answer}
+        if team_domain:
+            team_controller = os.environ["AW_COMMAND_TEAM_REGISTRY_CONTROLLER"]
+            answers[("_awid." + team_domain, "TXT")] = [
+                f'"awid=v1; controller={team_controller}; registry={team_registry_url};"'
+            ]
+        zone = DnsServer(answers)
         await zone.start()
         resources.callback(zone.close)
+        if zone_directory := os.environ.get("AW_COMMAND_DNS_ZONE_DIR"):
+            write_zone_files(Path(zone_directory), answers)
         resolver = dns.asyncresolver.Resolver(configure=False)
         resolver.nameservers, resolver.port = ["127.0.0.1"], zone.port
         dns.asyncresolver.default_resolver = resolver
@@ -215,7 +382,7 @@ async def main() -> None:
             AWEB_DATABASE_URL=dsn,
             AWID_DATABASE_URL=dsn,
             AWID_SERVICE_TOKEN=SERVICE_TOKEN,
-            AWID_REGISTRY_URL=REGISTRY_URL,
+            AWID_REGISTRY_URL=registry_url if standing else REGISTRY_URL,
             AWID_PUBLIC_REGISTRY_URL=registry_url,
             AWEB_PUBLIC_ORIGIN=server_origin,
             AWEB_DISCOVERY_ORIGIN=server_origin,
@@ -237,6 +404,15 @@ async def main() -> None:
         )
         registry.app.state.rate_limiter = MemoryFixedWindowRateLimiter()
         registry.app.state.awid_public_origins = (REGISTRY_URL, registry_url)
+        if standing:
+            # The fixture owns its loopback issuer and signing key. Use the
+            # real issuer and feed code; no synthetic statement or deny state.
+            seed, verify_key = generate_keypair()
+            registry.app.state.standing_signer = StandingSigner(
+                registry_url, seed, did_key_from_signing_key(seed)
+            )
+        if receipts := os.environ.get("AW_COMMAND_HTTP_RECEIPTS"):
+            record_requests(registry.app, Path(receipts), "registry")
         if destination := os.environ.get("AW_COMMAND_CERTIFICATE_DESTINATION"):
             fail_after_certificate_registration(
                 registry.app,
@@ -247,15 +423,114 @@ async def main() -> None:
             )
         if os.environ.get("AW_COMMAND_ID_CERTIFICATE_REFUSAL") == "true":
             refuse_first_id_certificate_registration(registry.app)
-        await serve_fixture_app(registry.app, sock=registry_sock, resources=resources)
+        await serve_fixture_app(
+            registry.app,
+            sock=registry_sock,
+            resources=resources,
+            certificates=certificates,
+        )
+        awid_transport = registry.transport
+        domain_registry = None
+        if team_domain:
+            team_registry = await resources.enter_async_context(
+                running_registry(team_dsn, redis=redis)
+            )
+            team_registry.app.state.rate_limiter = MemoryFixedWindowRateLimiter()
+            team_registry.app.state.awid_public_origins = (team_registry_url,)
+            team_seed, team_verify_key = generate_keypair()
+            team_registry.app.state.standing_signer = StandingSigner(
+                team_registry_url, team_seed, did_key_from_signing_key(team_seed)
+            )
+            if receipts:
+                record_requests(team_registry.app, Path(receipts), "team_registry")
+            await serve_fixture_app(
+                team_registry.app,
+                sock=team_registry_sock,
+                resources=resources,
+                certificates=certificates,
+            )
+
+            # Production selects each domain's registry from its _awid record
+            # (awid.registry.RegistryClient._registry_url_for_domain), which
+            # an injected transport turns off. The same discovery, against
+            # this zone, selects the second registry for the team domain.
+            async def domain_registry(domain: str) -> str:
+                return await discover_registry_override(domain) or registry_url
+
+            awid_transport = OriginTransport(
+                {
+                    REGISTRY_URL: registry.transport,
+                    registry_url: registry.transport,
+                    team_registry_url: team_registry.transport,
+                }
+            )
         server = await resources.enter_async_context(
             running_server(
                 dsn,
                 redis,
-                awid_transport=registry.transport,
+                awid_transport=awid_transport,
+                domain_registry_resolver=domain_registry,
                 public_origin=server_origin,
             )
         )
+        if standing:
+            # The test supplies the time owner the deployment has not yet
+            # chosen: the host's wall clock, read together with the elapsed
+            # clock (macOS has no boot-time clock for the default). The
+            # production clock's interval, ceiling and fault checks remain
+            # real.
+            def host_clock_evidence() -> ClockEvidence:
+                return ClockEvidence(
+                    utc_at_acquisition=time.time(),
+                    error_bound=0.05,
+                    acquired_at=time.monotonic(),
+                    drift_bound=0.0001,
+                    provenance="fixture host clock",
+                )
+
+            clock = QualifiedClock(
+                elapsed=time.monotonic, evidence=host_clock_evidence, ceiling=0.5
+            )
+            feeds = server.app.state.standing_feeds
+            feeds.clock = clock
+            reader = RegistryFeedReader(
+                application_registry_client(server.app.state), registry_url
+            )
+            follower = FeedFollower(
+                issuer=registry_url,
+                reader=reader,
+                clock=clock,
+                pinned_key=verify_key,
+            )
+            # A verified complete head can initialize a cold floor. Read it
+            # from the real registry before publishing fixture readiness.
+            follower.view.apply(await reader.read_range(0), now=clock())
+            feeds.add(follower)
+            feed_tasks = [asyncio.create_task(follower.run(poll_interval=1.0))]
+            if team_domain:
+                team_reader = RegistryFeedReader(
+                    application_registry_client(server.app.state), team_registry_url
+                )
+                team_follower = FeedFollower(
+                    issuer=team_registry_url,
+                    reader=team_reader,
+                    clock=clock,
+                    pinned_key=team_verify_key,
+                )
+                team_follower.view.apply(await team_reader.read_range(0), now=clock())
+                feeds.add(team_follower)
+                feed_tasks.append(
+                    asyncio.create_task(team_follower.run(poll_interval=1.0))
+                )
+
+            async def stop_feed():
+                for task in feed_tasks:
+                    task.cancel()
+                await asyncio.gather(*feed_tasks, return_exceptions=True)
+
+            resources.push_async_callback(stop_feed)
+        if receipts:
+            record_requests(server.app, Path(receipts), "server")
         if os.environ.get("AW_COMMAND_GRANT_REVOKE_RESPONSE_LOSS") == "true":
             lose_first_grant_revoke_response(server.app)
         served = server.app
@@ -268,10 +543,15 @@ async def main() -> None:
             json.dumps(
                 {
                     "registry_url": registry_url,
+                    "team_registry_url": team_registry_url,
                     "server_url": server_url,
+                    "server_listener_url": server_listener_origin + server_mount,
                     # The authoritative zone, for clients that resolve the
                     # domain's _awid record themselves.
                     "dns_port": zone.port,
+                    "registry_ca_file": str(certificates.ca_file)
+                    if certificates
+                    else "",
                     # The longest a revocation may take to reach this server:
                     # one fresh window of the cached revocation list plus its
                     # stale-while-revalidate window.

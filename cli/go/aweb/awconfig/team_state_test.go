@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/awebai/aw/aweb/awid"
 )
 
 func canonicalTeamState() *TeamState {
@@ -487,5 +489,34 @@ func TestLoadTeamStateRejectsWhenTeamsYAMLMissing(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "teams.yaml") {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+// A membership keeps its cross-issuer ID statement apart from its team
+// statement, under its own optional key; a membership without one writes
+// neither key, as before.
+func TestTeamStateKeepsTheIdentityStatementApart(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+	want := canonicalTeamState()
+	want.Memberships[0].Standing = &awid.CachedMemberStanding{Statement: `{"team":1}`, RegistryKey: "did:key:zTeam"}
+	want.Memberships[0].IdentityStanding = &awid.CachedMemberStanding{Statement: `{"id":1}`, RegistryKey: "did:key:zID"}
+	if err := SaveTeamState(tmp, want); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(TeamStatePath(tmp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(data), "identity_standing:"); got != 1 {
+		t.Fatalf("teams.yaml has %d identity_standing keys, want one:\n%s", got, data)
+	}
+	got, err := LoadTeamState(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("round-trip mismatch:\n got: %#v\nwant: %#v", got, want)
 	}
 }

@@ -163,7 +163,7 @@ func encryptionKeyBackupWarning(home standinghome.Home) string {
 
 // publishEncryptionKey is aw's publishIdentityEncryptionKey
 // (cli/go/cmd/aw/id_encryption_key.go): an identity with a stable ID
-// publishes at its registry, here the home's pinned registry, unless, when
+// publishes at its registry, here the identity's pinned registry, unless, when
 // ifNeeded, the registry already has this exact key current; and the key is
 // always published to the home's service.
 func (c *messaging) publishEncryptionKey(ctx context.Context, assertion *awid.EncryptionKeyAssertion, ifNeeded bool) ([]string, []string, bool, error) {
@@ -173,15 +173,15 @@ func (c *messaging) publishEncryptionKey(ctx context.Context, assertion *awid.En
 		skipped = append(skipped, "awid: local identity has no did:aw")
 	} else {
 		registry := awid.NewAWIDRegistryClient(nil, nil)
-		if err := registry.Resolver.TrustRegistryOrigin(c.Service.Registry); err != nil {
+		if err := registry.Resolver.TrustRegistryOrigin(c.Service.IdentityRegistry); err != nil {
 			return nil, nil, false, err
 		}
 		if ifNeeded && c.registryHasCurrentEncryptionKey(ctx, registry, stableID, assertion.EncryptionKeyID) {
 			registryCurrent = true
-		} else if err := registry.PublishEncryptionKey(ctx, c.Service.Registry, stableID, assertion); err != nil {
+		} else if err := registry.PublishEncryptionKey(ctx, c.Service.IdentityRegistry, stableID, assertion); err != nil {
 			return nil, nil, false, fmt.Errorf("publish encryption key to awid: %w", err)
 		} else {
-			published = append(published, "awid:"+c.Service.Registry)
+			published = append(published, "awid:"+c.Service.IdentityRegistry)
 		}
 	}
 	if _, err := c.Client.Client.PublishMyEncryptionKey(ctx, assertion); err != nil {
@@ -246,9 +246,9 @@ func (c *messaging) maybeRenewEncryptionKey(ctx context.Context, warnings io.Wri
 }
 
 // registryHasCurrentEncryptionKey is aw's (cli/go/cmd/aw/id_encryption_key.go:
-// 893-901) at the home's pinned registry.
+// 893-901) at the identity's pinned registry.
 func (c *messaging) registryHasCurrentEncryptionKey(ctx context.Context, registry *awid.RegistryClient, stableID, activeKeyID string) bool {
-	resolved, err := registry.ResolveKeyAtOnce(ctx, c.Service.Registry, stableID)
+	resolved, err := registry.ResolveKeyAtOnce(ctx, c.Service.IdentityRegistry, stableID)
 	if err != nil || resolved.DIDAW != stableID || resolved.CurrentDIDKey != c.DID() {
 		return false
 	}

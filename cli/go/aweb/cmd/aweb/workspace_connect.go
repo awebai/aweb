@@ -94,7 +94,10 @@ func newWorkspaceConnectCmd() *cobra.Command {
 // cli/go/cmd/aw/id_team_server.go:234-260; docs/awid-sot.md:993-1011,
 // 1025-1039). A refused candidate receives no request. The service's own
 // discovery is not consulted: it is the candidate's own assertion and cannot
-// show that the team chose it (docs/design/aweb-cli.md §2.1).
+// show that the team chose it (docs/design/aweb-cli.md §2.1). For a home that
+// is its own nearest registered identity in a team another registry serves
+// (standinghome.Registries), connect carries the identity's ID statement
+// alone, read at the identity's own pin (idStatementSource).
 func executeWorkspaceConnect(ctx context.Context, home standinghome.Home, serviceURL, teamID string, resolver awid.TXTResolver) (connectOutput, error) {
 	serviceURL = strings.TrimSpace(serviceURL)
 	if serviceURL == "" {
@@ -120,7 +123,8 @@ func executeWorkspaceConnect(ctx context.Context, home standinghome.Home, servic
 
 	hostname, _ := os.Hostname()
 	cert := selection.cert
-	resp, err := postConnect(ctx, base, signingKey, cert, connectRequest{Hostname: hostname, WorkspacePath: home.Root})
+	identity := newIDStatementSource(selection.identity, selection.chain, signingKey, selection.identityRegistry, nil, resolver)
+	resp, err := postConnect(ctx, base, signingKey, cert, selection.chain, connectRequest{Hostname: hostname, WorkspacePath: home.Root}, identity, selection.registry)
 	if err != nil {
 		return connectOutput{}, err
 	}
@@ -159,11 +163,16 @@ type connectSelection struct {
 	cert                 *awid.TeamCertificate
 	didKey               string
 	registry             string
+	// identityRegistry, identity and chain select the holder's ID statement
+	// for a team another registry serves (standinghome.Registries).
+	identityRegistry string
+	identity         *awconfig.WorktreeIdentity
+	chain            map[string]any
 }
 
 func (s connectSelection) same(other connectSelection) bool {
 	return s.teamID == other.teamID && s.certPath == other.certPath && bytes.Equal(s.certBytes, other.certBytes) &&
-		s.didKey == other.didKey && s.registry == other.registry
+		s.didKey == other.didKey && s.registry == other.registry && s.identityRegistry == other.identityRegistry
 }
 
 // selectConnect reads the home's selection for teamID (the active team when
@@ -222,7 +231,15 @@ func selectConnect(home standinghome.Home, teamID, base string) (connectSelectio
 	if err := checkBinding(filepath.Join(home.Root, "workspace.yaml"), base); err != nil {
 		return connectSelection{}, nil, err
 	}
-	registry, err := standinghome.TeamRegistry(home, teamID)
+	registry, identityRegistry, err := standinghome.Registries(home, teamID)
+	if err != nil {
+		return connectSelection{}, nil, err
+	}
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
+	if err != nil {
+		return connectSelection{}, nil, fmt.Errorf("read the identity of %s: %w", filepath.ToSlash(home.Root), err)
+	}
+	chain, err := standinghome.LoadInstalledChain(home.Root)
 	if err != nil {
 		return connectSelection{}, nil, err
 	}
@@ -230,6 +247,7 @@ func selectConnect(home standinghome.Home, teamID, base string) (connectSelectio
 		teamID: teamID, domain: domain, team: team,
 		certPath: membership.CertPath, certBytes: certBytes, cert: &cert,
 		didKey: didKey, registry: registry,
+		identityRegistry: identityRegistry, identity: identity, chain: chain,
 	}, signingKey, nil
 }
 
@@ -399,12 +417,29 @@ func (e *teamServerRecordMissing) Error() string {
 
 // postConnect is aw's (init_connect.go:288-322): the request is signed with
 // the home's key under its team certificate by awid's certificate client.
-func postConnect(ctx context.Context, base string, signingKey ed25519.PrivateKey, cert *awid.TeamCertificate, body connectRequest) (*connectResponse, error) {
+// When identity supplies an ID statement for teamRegistry, the member's
+// nearest registered identity selects another registry than its team, and
+// connect carries that statement alone as the source of the handle it
+// records (docs/team-auth-envelope-v2.md, "Ordinary member standing"). It
+// carries no team statement: connect's own live check remains its authority.
+func postConnect(ctx context.Context, base string, signingKey ed25519.PrivateKey, cert *awid.TeamCertificate, chain map[string]any, body connectRequest, identity awid.IDStatementSource, teamRegistry string) (*connectResponse, error) {
 	client, err := awid.NewWithCertificate(base, signingKey, cert)
 	if err != nil {
 		return nil, err
 	}
+	// The chain belongs to the identity, never the team, and is carried as on
+	// every ordinary request (configureStandingClient).
+	if err := client.SetIDChain(chain); err != nil {
+		return nil, err
+	}
 	client.SetHTTPClient(&http.Client{Timeout: 30 * time.Second, Transport: awid.NewAPITransport()})
+	if identity != nil {
+		if _, required, err := identity.Statement(ctx, teamRegistry); err != nil {
+			return nil, err
+		} else if required {
+			client.SetConnectIDStandingSource(connectIDStanding{identity: identity, teamRegistry: teamRegistry})
+		}
+	}
 	resp, err := client.DoRaw(ctx, http.MethodPost, "/v1/connect", "application/json", body)
 	if err != nil {
 		return nil, err
