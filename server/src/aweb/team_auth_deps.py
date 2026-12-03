@@ -46,6 +46,7 @@ from awid.identity_observation import IdentityKindObservation
 from aweb.id_chain_auth import (
     authenticate_id_chain,
     read_id_chain_header,
+    selected_id_registry,
     stored_id_chain,
 )
 from aweb.identity_address import AddressResolution, AddressResolutionState
@@ -828,13 +829,30 @@ async def verify_request_certificate(
         cert_info["_identity_evidence_fallback"] = fallback
         cert_info["_identity_evidence_deadline"] = deadline
     else:
+        # An identity whose verified chain selects another registry is read
+        # there: a 404 at this server's own registry does not say it is
+        # unknown or unenrolled (docs/id-certificates.md:965-1011).
+        selected = await selected_id_registry(
+            request,
+            did_key=did_key,
+            did_aw=cert_info.get("member_did_aw", "") or "",
+            live=live,
+        )
         binding = await verify_identity_binding(
             request,
             did_key=did_key,
             did_aw=cert_info.get("member_did_aw", ""),
             address=cert_info.get("member_address", ""),
             fresh=fresh,
+            registry_origin=selected.origin if selected is not None else None,
         )
+        if selected is not None and (
+            binding.id_tree is None
+            or not binding.id_tree.enrolled
+            or binding.id_tree.domain != selected.domain
+        ):
+            # The selected registry's own enrollment must agree with the chain.
+            raise IdentityBindingError(IdentityBindingCode.MISMATCH)
         await authenticate_id_chain(request, binding, live=live)
     cert_info["_identity_evidence"] = identity_evidence
     cert_info["identity_kind"] = getattr(request.state, "identity_kind", None)

@@ -966,9 +966,11 @@ async def _verified_standing_identity(
 ) -> StandingIdentityEvidence | None:
     """The identity evidence this live connect verified, with its covering registry.
 
-    Each fact has its own source: the key comes from the configured registry,
-    the address from its domain's registry, and the chain (enrolled, or one a
-    local seat carries) from its domain's registry. ``issuer`` is set only
+    Each fact has its own source: the key from the registry it was read at
+    (the identity registry a verified chain selects, else the configured
+    one), the address from its domain's registry, and a carried chain from
+    the registry that answered the status this connect verified (enrolled
+    without a chain: its domain's registry). ``issuer`` is set only
     when one registry covers every fact present (docs/awid-sot.md, the commit
     rule); otherwise the row keeps no reusable identity evidence and ordinary
     admission keeps its live identity checks.
@@ -994,9 +996,25 @@ async def _verified_standing_identity(
         domains.append(enrollment.domain)
     fact_issuers: list[str | None] = []
     if did_aw:
-        fact_issuers.append(canonical_server_origin(client.registry_url))
+        # The origin the key and enrollment were read at
+        # (verify_identity_binding).
+        fact_issuers.append(
+            getattr(binding, "registry_origin", None)
+            or canonical_server_origin(client.registry_url)
+        )
+    # The chain's issuer is the origin that answered the status this connect
+    # verified, never a later lookup that a route change could relabel.
+    kind = cert_info.get("identity_kind")
+    chain_origin = (
+        getattr(kind, "registry_origin", None)
+        if isinstance(chain, dict) and getattr(kind, "registered", None) is not None
+        else None
+    )
     try:
-        for domain in domains:
+        for index, domain in enumerate(domains):
+            if chain_origin is not None and index == len(domains) - 1:
+                fact_issuers.append(chain_origin)
+                continue
             fact_issuers.append(
                 await client.registry_audience(domain) if domain else None
             )

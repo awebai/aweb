@@ -15,6 +15,7 @@ from types import MappingProxyType
 from typing import Any, Literal
 
 from awid.did import stable_id_from_did_key
+from awid.log import canonical_server_origin
 from awid.id_certificates import (
     IDCertificateError,
     RegisteredIdentity,
@@ -60,6 +61,9 @@ class IdentityBinding:
     self_derived: bool = False
     did_key: str = ""
     id_tree: IDTreeEnrollment | None = None
+    # The registry origin the key and enrollment were read at, or None when
+    # the reader names none. Provenance only: it changes no comparison.
+    registry_origin: str | None = field(default=None, compare=False)
 
 
 async def observe_identity_binding(
@@ -121,6 +125,7 @@ async def observe_identity_binding(
     except Exception as exc:
         logger.warning("Identity binding registry dependency failed", exc_info=True)
         raise IdentityObservationRefused("identity_binding_unavailable") from exc
+    origin = getattr(client, "registry_url", None)
     return IdentityBinding(
         did_aw,
         address,
@@ -128,6 +133,9 @@ async def observe_identity_binding(
         self_derived=self_derived,
         did_key=did_key,
         id_tree=enrollment,
+        registry_origin=canonical_server_origin(origin)
+        if isinstance(origin, str) and origin.strip()
+        else None,
     )
 
 
@@ -153,6 +161,9 @@ class IdentityKindObservation:
     # which an ID standing statement attests. It changes neither
     # classification nor equality.
     registered: RegisteredIdentity | None = field(default=None, compare=False)
+    # The registry origin that answered the status this observation verified,
+    # set only with ``registered``. Provenance only.
+    registry_origin: str | None = field(default=None, compare=False)
 
     @property
     def kind(self) -> IdentityKind:
@@ -196,6 +207,7 @@ async def observe_identity_kind(
     subject = {"id": binding.did_aw or binding.did_key, "did_key": binding.did_key}
     evidence_age_seconds = None
     registered = None
+    registry_origin = None
     try:
         enrollment = binding.id_tree
         if binding.did_aw and enrollment is None:
@@ -233,6 +245,7 @@ async def observe_identity_kind(
                 registered = nearest_registered_identity(
                     bundle, subject=subject, evidence=evidence, domain=domain
                 )
+                registry_origin = getattr(evidence, "registry_origin", None)
     except IDCertificateError as exc:
         result = unverified_kind(exc.code)
     return IdentityKindObservation(
@@ -241,4 +254,5 @@ async def observe_identity_kind(
         MappingProxyType(result),
         evidence_age_seconds,
         registered,
+        registry_origin,
     )

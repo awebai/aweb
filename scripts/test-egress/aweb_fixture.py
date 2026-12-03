@@ -57,6 +57,9 @@ def record_requests(app: FastAPI, destination: Path, service: str) -> None:
             "status": response.status_code,
         }
         if service == "server":
+            chain = request.headers.get("X-AWID-ID-Chain")
+            if chain:
+                event["id_chain_sha256"] = hashlib.sha256(chain.encode()).hexdigest()
             encoded = request.headers.get("X-AWEB-Signed-Payload")
             if encoded:
                 payload = json.loads(

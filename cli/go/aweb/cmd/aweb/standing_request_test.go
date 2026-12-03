@@ -25,6 +25,7 @@ type standingReceipt struct {
 	Status  int    `json:"status"`
 	Count   int    `json:"standing_count"`
 	Digest  string `json:"standing_sha256"`
+	IDChain string `json:"id_chain_sha256"`
 }
 
 func readStandingReceipts(t *testing.T, path string) []standingReceipt {

@@ -13,7 +13,7 @@ import inspect
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Awaitable, Callable
 
@@ -370,6 +370,10 @@ class IDChainEvidence:
     status: dict[str, Any]
     namespace_authority: dict[str, Any]
     age_seconds: float | None
+    # The registry origin that answered the status. It is provenance, not
+    # authority: the verifier still requires the namespace authority and the
+    # status to agree. None when the answering origin is not known.
+    registry_origin: str | None = field(default=None, compare=False)
 
 
 def status_cache_mode(age_seconds: float | None) -> str:

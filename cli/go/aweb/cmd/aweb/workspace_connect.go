@@ -124,7 +124,7 @@ func executeWorkspaceConnect(ctx context.Context, home standinghome.Home, servic
 	hostname, _ := os.Hostname()
 	cert := selection.cert
 	identity := newIDStatementSource(selection.identity, selection.chain, signingKey, selection.identityRegistry, nil, resolver)
-	resp, err := postConnect(ctx, base, signingKey, cert, connectRequest{Hostname: hostname, WorkspacePath: home.Root}, identity, selection.registry)
+	resp, err := postConnect(ctx, base, signingKey, cert, selection.chain, connectRequest{Hostname: hostname, WorkspacePath: home.Root}, identity, selection.registry)
 	if err != nil {
 		return connectOutput{}, err
 	}
@@ -401,9 +401,14 @@ func verifyTeamServer(ctx context.Context, home standinghome.Home, resolver awid
 // connect carries that statement alone as the source of the handle it
 // records (docs/team-auth-envelope-v2.md, "Ordinary member standing"). It
 // carries no team statement: connect's own live check remains its authority.
-func postConnect(ctx context.Context, base string, signingKey ed25519.PrivateKey, cert *awid.TeamCertificate, body connectRequest, identity awid.IDStatementSource, teamRegistry string) (*connectResponse, error) {
+func postConnect(ctx context.Context, base string, signingKey ed25519.PrivateKey, cert *awid.TeamCertificate, chain map[string]any, body connectRequest, identity awid.IDStatementSource, teamRegistry string) (*connectResponse, error) {
 	client, err := awid.NewWithCertificate(base, signingKey, cert)
 	if err != nil {
+		return nil, err
+	}
+	// The chain belongs to the identity, never the team, and is carried as on
+	// every ordinary request (configureStandingClient).
+	if err := client.SetIDChain(chain); err != nil {
 		return nil, err
 	}
 	client.SetHTTPClient(&http.Client{Timeout: 30 * time.Second, Transport: awid.NewAPITransport()})
