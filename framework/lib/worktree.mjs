@@ -41,7 +41,7 @@ import {
   refuseBesideRetire, retirePendingMarkerPath, stableSoulId, workspaceOf,
 } from "./core.mjs";
 import {
-  endOwnGroupSync, interruptExitStatus, isStartToken, processStartToken, runWorktreeHooks, scrubRemoteUrl, selfIdentity, signalGuard, terminateRecordedGroup, thisScope, treeStillThere,
+  endOwnGroupSync, interruptExitStatus, isStartToken, outOfScopeGroupRemedy, processStartToken, recordedOutOfScope, runWorktreeHooks, scrubRemoteUrl, selfIdentity, signalGuard, terminateRecordedGroup, thisScope, treeStillThere,
   processLiveness, unknownGroupNote, unverifiedGroupWarning, verifiedAlive, worktreeHooksOf,
 } from "./worktree-hooks.mjs";
 
@@ -125,15 +125,17 @@ function endRecordedGit(holder, at, otherwise = `remove ${at}`) {
   const rec = { hookPgid: holder.gitPid, hookStart: holder.gitStart, hookScope: holder.gitScope };
   const ended = terminateRecordedGroup(rec);
   if (ended === "survived") return { owed: `git process group ${holder.gitPid}, left running by a killed oats worktree command, survived SIGKILL`, remedy: "end that process, then retry" };
-  if (ended === "unknown") return { owed: unknownGroupNote(rec, "git"), remedy: unknownGroupRemedy(holder.gitPid, "git", otherwise) };
+  if (ended === "unknown") return { owed: unknownGroupNote(rec, "git"), remedy: unknownGroupRemedy(rec, "git", otherwise) };
   if (ended === "unverified") return { warning: unverifiedGroupWarning(holder.gitPid, "git") };
   if (ended === "terminated" || ended === "killed") return { ended: `git process group ${holder.gitPid}, left running by a killed oats worktree command, was ended` };
   return {};
 }
 
-/** The way out of an "unknown" group: an existing one, by hand. */
-const unknownGroupRemedy = (pgid, what, otherwise) =>
-  `check process group ${pgid} by hand: if it is that ${what}, end it (kill -TERM -- -${pgid}) and retry; if it is not, ${otherwise} and retry`;
+/** The way out of an "unknown" group (`rec` its record): out of scope, the group is checked where it
+ *  ran and `otherwise` follows; else an existing one, by hand. */
+const unknownGroupRemedy = (rec, what, otherwise) => recordedOutOfScope(rec)
+  ? outOfScopeGroupRemedy(rec.hookPgid, what, `${otherwise} and retry`)
+  : `check process group ${rec.hookPgid} by hand: if it is that ${what}, end it (kill -TERM -- -${rec.hookPgid}) and retry; if it is not, ${otherwise} and retry`;
 
 /** What a record of an add whose state cannot be settled leaves to remove by hand. */
 const leftoverRemedy = (recPath, tree, rec) =>
@@ -323,7 +325,7 @@ async function rollbackTreeOf(home, rec, { track }) {
     if (ended === "survived") owed.push(`hook process group ${rec.hookPgid} survived SIGKILL`);
     if (ended === "unverified") warnings.push(unverifiedGroupWarning(rec.hookPgid));
     // A hook that may still run in the tree: nothing is touched, and the record is kept.
-    if (ended === "unknown") return { owed: [`${unknownGroupNote(rec)}; nothing was rolled back — ${unknownGroupRemedy(rec.hookPgid, "hook", otherwise)}`], warnings, branchDeleted: false };
+    if (ended === "unknown") return { owed: [`${unknownGroupNote(rec)}; nothing was rolled back — ${unknownGroupRemedy(rec, "hook", otherwise)}`], warnings, branchDeleted: false };
   }
   // A git step the killed adder left running is ended before anything is touched; one that cannot be
   // ended, or whose state cannot be read, stops the rollback, since it may still change the tree or the branch.

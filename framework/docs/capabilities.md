@@ -1187,8 +1187,12 @@ cwd the home); this one differs:
   host's own scope cannot be read (a restricted `/proc`, a macOS without the
   boot session id). Such a recovery refuses with `E_LIFECYCLE_BUSY`, keeps
   the record, and says the group "was not recorded in this boot and process
-  scope": end the group by hand where it ran, then follow the way out the
-  refusal names. A group whose
+  scope". Never signal that id here, where a process with it is not shown to
+  be the group; check where it ran that it no longer runs (ending it there if
+  it does), and only then take the way out the refusal names: `oats retire
+  <name> --force` for a spawn's hook, the record and what the add left for an
+  extra tree's hook or git step, the claim's removal for a claim's git step.
+  A group whose
   leader has exited is never signalled, because its id may already belong to
   another group. The recovery reports it in a warning, and any leftover
   processes are ended by hand. A group that still has members while its
@@ -2298,8 +2302,10 @@ retires the home, and a provider's call must never be one of them.
   being sent, up to its timeout, before it asks you to `stop`. That group is
   recorded with its boot and process scope, and a later command ends it only
   in that same scope: a group recorded in another boot or PID namespace, or
-  with no scope, is never signalled, and the call is reported as not ended
-  until it is cleared by hand. **Run your helpers inside that group and never detach
+  with no scope, is never signalled, and the call is reported as not ended.
+  Once you have checked where it ran that it no longer runs, remove both of
+  the call's records the report names (the call's `.json` and its `.group`)
+  and the next command goes on. **Run your helpers inside that group and never detach
   them** (no `setsid`, no daemon): a helper that escapes it can start a
   session OATS has no record of.
 - stderr is never read.

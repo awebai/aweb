@@ -2305,7 +2305,9 @@ when the hook or git step was recorded in another boot or process scope (a
 reboot, a home moved to another host, another PID namespace) or by an older
 kernel that recorded none: it is never signalled, whatever runs here under
 its ids, and the refusal says it "was not recorded in this boot and process
-scope" ([capabilities.md](capabilities.md)). An `add` that is interrupted (SIGINT, SIGTERM, SIGHUP) while its hooks
+scope". Check where it ran that it no longer runs, never by its id here, and
+only then remove the record or claim the refusal names and retry
+([capabilities.md](capabilities.md)). An `add` that is interrupted (SIGINT, SIGTERM, SIGHUP) while its hooks
 run ends the running hook, rolls back and exits 128 + the signal number
 (`E_INTERRUPTED`); one killed outright leaves the `creating` record for the
 next `add` or `remove`. A killed `add` can simply be run again. A required

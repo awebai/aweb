@@ -54,7 +54,7 @@ import { AGENT_PANE_OPTION, inspectSessionTarget, inputSessionTarget, resolveAge
 import { RETIRE_HOOK_WARNING_KIND, appendEvent, incarnationOf, recordStartBoundary, retireRefusedReason } from "./instance-events.mjs";
 import { killGroup } from "./process-group.mjs";
 import { NAMING_CALLS, NAMING_TIMEOUT_MS, suggestInstanceName } from "./instance-naming.mjs";
-import { interruptExitStatus, isStartToken, originRemoteOf, runWorktreeHooks, sameScope, selfIdentity, processLiveness, processStartToken, signalGuard, terminateRecordedGroup, thisScope, treeStillThere, unknownGroupNote, unverifiedGroupWarning, worktreeHooksOf } from "./worktree-hooks.mjs";
+import { interruptExitStatus, isStartToken, originRemoteOf, outOfScopeGroupRemedy, recordedOutOfScope, runWorktreeHooks, sameScope, selfIdentity, processLiveness, processStartToken, signalGuard, terminateRecordedGroup, thisScope, treeStillThere, unknownGroupNote, unverifiedGroupWarning, worktreeHooksOf } from "./worktree-hooks.mjs";
 import { CLAIM_WAIT_MS, acquireClaim, claimUnavailable, claimUnheld, claimWrite, readClaim, recordInClaim, releaseClaim, removeGoneClaim, shownHolder, unwritableCode } from "./claim.mjs";
 import { captureLoginEnvironment } from "./login-environment.mjs";
 import { kernelNode } from "./stable-node.mjs";
@@ -7568,7 +7568,7 @@ function endProviderCall(call) {
   if (group.void !== true) {
     // A group recorded in another boot or PID namespace, or in none, is nothing this process can
     // see or signal: never ended here, and never judged by this namespace's /proc either.
-    if (!sameScope(group.scope, thisScope())) return `${said} could not be ended (process group ${group.pid} was not recorded in this boot and process scope, so no process here can be shown to be it); end its processes yourself where it ran, then remove ${call.path}`;
+    if (!sameScope(group.scope, thisScope())) return `${said} could not be ended (process group ${group.pid} was not recorded in this boot and process scope, so no process here can be shown to be it); ${outOfScopeGroupRemedy(group.pid, `${call.verb} command`, `remove ${call.path} and ${groupFile}`)}`;
     // "foreign": the leader's pid is another process's now, so that group is gone.
     const ended = terminateRecordedGroup({ hookPgid: group.pid, hookStart: group.processStart, hookScope: group.scope }, 0);
     // (Members that are all zombies can act no more: they wait for a parent that does not reap
@@ -11390,7 +11390,8 @@ function retireSteps(root, name, o, found, at) {
     if (ended === "unknown") {
       const note = unknownGroupNote(p);
       if (!o.force) throw lifecycleBusy("unknown", `${name}: the worktree hook ${note}; nothing was retired`,
-        `check process group ${p.hookPgid} by hand: if it is that hook, end it (kill -TERM -- -${p.hookPgid}) and retire again; if it is not, run \`oats retire ${name} --force\``, { hookPgid: p.hookPgid, hookStart: p.hookStart ?? null, remedy: `oats retire ${name} --force` });
+        recordedOutOfScope(p) ? outOfScopeGroupRemedy(p.hookPgid, "hook", `run \`oats retire ${name} --force\``)
+          : `check process group ${p.hookPgid} by hand: if it is that hook, end it (kill -TERM -- -${p.hookPgid}) and retire again; if it is not, run \`oats retire ${name} --force\``, { hookPgid: p.hookPgid, hookStart: p.hookStart ?? null, remedy: `oats retire ${name} --force` });
       inProgressUnverified = true;
       spawnGroupWarnings.push(`retired with --force although the worktree ${note}; its branch is kept`);
     }

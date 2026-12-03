@@ -14,7 +14,10 @@
   one with no scope (written by an earlier kernel), or one read where this
   host's scope cannot be read, is never signalled: the recovery refuses
   with `E_LIFECYCLE_BUSY`, keeps the record, and says the group "was not
-  recorded in this boot and process scope"; end it by hand where it ran.
+  recorded in this boot and process scope". The refusal says not to signal
+  that id here: check where the group ran that it no longer runs, and only
+  then take the way out it names (`oats retire <name> --force`, the record's
+  or the claim's removal, or a provider call's two record files).
   A home left by a killed spawn or worktree add under an earlier kernel
   therefore needs that check by hand once
   ([capabilities.md](../capabilities.md)).

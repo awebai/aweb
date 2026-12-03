@@ -102,6 +102,17 @@ export function unknownGroupNote(rec, what = "hook", { scope = thisScope() } = {
   return `${named} still has members, and its leader's start cannot be read (${reason}), so whether it is still that ${what} cannot be told and it was not signalled`;
 }
 
+/** Whether a recorded group is outside this process's scope: another boot or PID namespace, none
+ *  recorded, or this process's own unreadable. terminateRecordedGroup answers "unknown" for it
+ *  before it reads anything here, so no step taken here can change that answer. */
+export const recordedOutOfScope = (rec, { scope = thisScope() } = {}) => !sameScope(rec?.hookScope, scope);
+
+/** The way out of a group recorded outside this scope (recordedOutOfScope): a process here with its
+ *  id is not shown to be it, so it is never signalled here; the operator checks where it ran that it
+ *  has stopped, and only then takes `resolution`, the existing step that ends the refusal. */
+export const outOfScopeGroupRemedy = (pgid, what, resolution) =>
+  `do not signal process group ${pgid} here, where a process with that id is not shown to be that ${what}; check where the ${what} ran (its host, boot and PID namespace) that it no longer runs, ending it there if it does, and only then ${resolution}`;
+
 /** End the group of a hook this process is running, synchronously, once its leader has
  *  closed after a timeout or an interrupt (runOne). The group was this process's when
  *  it was signalled with the leader alive, and is probed without a gap from then on:

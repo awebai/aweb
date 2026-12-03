@@ -10,7 +10,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inputInstanceSession, inspectInstanceSession, restartInstanceSession, startInstanceSession, stopInstanceSession } from "../lib/core.mjs";
@@ -663,7 +663,7 @@ test("a launch whose kernel was killed is ended with its process group before th
   assert.deepEqual([existsSync(late), existsSync(join(fx.fake, "threads"))], [false, false], "the launch never completed");
 });
 
-test("a provider command's group recorded in another process scope, or in none, is never signalled: nothing is stopped and its record is kept", async (t) => {
+test("a provider command's group recorded in another process scope, or in none, is never signalled: nothing is stopped and its records are kept, and the way out it names lets the stop run", async (t) => {
   const here = thisScope();
   for (const [name, scope] of [["kb", { ...here, boot: `${here.boot}-another` }], ["kn", undefined]]) {
     const fx = providerDeployment(t);
@@ -680,11 +680,18 @@ test("a provider command's group recorded in another process scope, or in none, 
     // its scope, names it: its leader and start are exactly what runs here.
     writeFileSync(groupFile, `${JSON.stringify(scope === undefined ? group : { ...group, scope })}\n`);
     fx.clearCalls();
-    const answer = await answerOf(fx, "stop", home);
-    assert.notEqual(answer, "stopped", "the home is not settled over a call that may still act");
+    const refused = await fx.inEnv(() => stopInstanceSession(home, {})).then(() => assert.fail("the stop did not refuse"), (e) => e);
+    const callFile = groupFile.slice(0, -".group".length);
+    // The way out: the command's group is checked where it ran, never signalled here, and only then both records.
+    assert.ok(refused.message.includes("was not recorded in this boot and process scope") && refused.message.includes(`do not signal process group ${group.pid} here`) && refused.message.includes(`only then remove ${callFile} and ${groupFile}`), refused.message);
     assert.doesNotThrow(() => process.kill(-group.pid, 0), "the group was not signalled");
     assert.deepEqual(callsOf(fx).filter((c) => c.startsWith("stop")), [], "the provider's stop was never sent");
-    assert.ok(existsSync(groupFile), "the call's records are kept");
+    assert.ok(existsSync(callFile) && existsSync(groupFile), "the call's records are kept");
+    // That way out, followed; the group here is a coincident decoy, left alone.
+    rmSync(callFile);
+    rmSync(groupFile);
+    assert.equal(await answerOf(fx, "stop", home), "stopped", "the stop runs");
+    assert.doesNotThrow(() => process.kill(-group.pid, 0), "the decoy is still untouched");
   }
 });
 

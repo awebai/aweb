@@ -341,7 +341,7 @@ test("a claim that every pass found held again by a process that is gone has a r
   }
 });
 
-test("a dead holder's git step recorded in another process scope, or in none, is never signalled: the takeover refuses and keeps the claim", async (t) => {
+test("a dead holder's git step recorded in another process scope, or in none, is never signalled: the takeover refuses and keeps the claim, and the way out it names lets the claim be taken", async (t) => {
   const gone = exitedPid();
   const here = thisScope();
   for (const [what, gitScope] of [["another boot", { ...here, boot: `${here.boot}-another` }], ["another PID namespace", { ...here, pidns: "pid:[1]" }], ["no scope", undefined]]) {
@@ -353,8 +353,14 @@ test("a dead holder's git step recorded in another process scope, or in none, is
     const e = await withClaim(c.lock, () => assert.fail("the claim was taken"), { busy: purposeClaimBusy("p", c.lock), waitMs: 0 }).then(() => assert.fail("it did not throw"), (err) => err);
     assert.equal(e.code, "E_LIFECYCLE_BUSY", `${what}: ${e.message}`);
     assert.ok(e.message.includes(`git process group ${step} (leader pid ${step}, recorded start `) && e.message.includes("was not recorded in this boot and process scope"), `${what}: ${e.message}`);
+    // The way out: the step's group is checked where it ran, never signalled here, and only then the claim's removal.
+    assert.ok(e.message.includes(`do not signal process group ${step} here`) && e.message.includes(`only then remove ${c.lock} and retry`), `${what}: ${e.message}`);
     assert.equal(alive(step), true, `${what}: the step was not signalled`);
     assert.deepEqual(readClaim(c.lock), record, `${what}: the claim is kept as it was`);
+    // That way out, followed; the group here is a coincident decoy, left alone.
+    rmSync(c.lock);
+    assert.equal(await withClaim(c.lock, () => "ran", { busy: purposeClaimBusy("p", c.lock), waitMs: 0 }), "ran", `${what}: the claim is taken`);
+    assert.equal(alive(step), true, `${what}: the decoy is still untouched`);
   }
 });
 
