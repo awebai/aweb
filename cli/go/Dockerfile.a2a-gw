@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 ARG GO_IMAGE=golang:1.26.11-bookworm
-ARG RUNTIME_IMAGE=alpine:3.22
+ARG RUNTIME_IMAGE=alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 
 FROM ${GO_IMAGE} AS builder
 
@@ -28,8 +28,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 
 FROM ${RUNTIME_IMAGE} AS runtime
 
-RUN apk add --no-cache ca-certificates \
-    && addgroup -S -g 1001 aweb \
+RUN addgroup -S -g 1001 aweb \
     && adduser -S -D -H -u 1001 -G aweb aweb
 
 COPY --from=builder /out/aweb-a2a-gw /usr/local/bin/aweb-a2a-gw
