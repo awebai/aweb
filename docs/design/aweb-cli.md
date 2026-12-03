@@ -836,14 +836,35 @@ floor does not apply. Two pins:
   1.2). `status` reports the running daemon's actual native version and
   commit.
 - This lifecycle is its own surface, `standing-wake-service`, version 1. That
-  is what section 1.4 item 2 means by separately versioned. Its machine form
-  is a vector, `docs/vectors/standing-wake-service-v1.json`, beside the
-  section 2.7 delta: the argv, the answers, the codes and the warnings above.
-  How an executable advertises that it offers the surface is still open: a
-  field of `version --json`, or something else. Protocol coordination decides
-  it with the vector, before any implementation. Until both are pinned, no
-  consumer relies on the surface. The v1 marker and the `wake run` ACK do not
-  qualify it.
+  is what section 1.4 item 2 means by separately versioned. The v1 marker and
+  the `wake run` ACK do not qualify it.
+- **Advertisement (proposed).** The surface advertises itself in its own
+  answer, and the `version --json` answer is unchanged:
+  - every `wake service status --json` answer carries
+    `"surface": {"name": "standing-wake-service", "version": 1}`;
+  - `status` is the read-only verb that answers anywhere (inside an instance
+    too) and makes no manager change, so it is the probe;
+  - an executable without the surface refuses `wake service status` as an
+    unknown command: exit 2, with the usage envelope;
+  - a consumer accepts exactly version 1, and refuses an absent, malformed,
+    other or higher value before calling `install` or `remove`. This is the
+    rule section 1.2 sets for the edition marker.
+
+  It costs no new command and no new field outside the surface.
+- **Vector (proposed).** `docs/vectors/standing-wake-service-v1.json`, beside
+  the section 2.7 delta. It holds:
+  - the argv of each verb;
+  - the advertisement;
+  - each answer's keys and types: `store`, `unit`, `daemon`, `warnings` and
+    the install and remove answers;
+  - the code list, each code with its exit status: the
+    `wake_service_*` codes, `wake_store_not_standing` and the usage error;
+  - the warnings;
+  - the receipt's fields.
+- Protocol coordination and this proposal settle the advertisement and the
+  vector together, in this same docs review, before any implementation. Until
+  both are pinned, no consumer relies on the surface, and no consumer binding
+  ships.
 
 **Proof (section 1.4 item 2).** Run against the real per-user managers in
 isolated fixtures that B9 owns with the gate owners:
@@ -891,7 +912,7 @@ proof.
 - the wrong-user rule (here, root, or a store owned by another uid);
 - the refusal spellings above;
 - the receipt's path and fields (Ownership without the file);
-- the surface's advertisement and its vector (Compatibility).
+- the advertisement and the vector's contents (Compatibility).
 
 There is no `--plan` dry run: section 1.4's lifecycle proof does not need one,
 and the consumer's packet (OATS Integration `0acfca1b-1ef4-4be3-a7bc-40e40f5fc347`)
