@@ -29,6 +29,7 @@ type crossIssuerWorld struct {
 	teamNamespaceKey ed25519.PrivateKey
 	receipts         string
 	identityRegistry *awid.RegistryClient
+	teamNamespaced   bool
 }
 
 func newCrossIssuerWorld(t *testing.T, ctx context.Context, env ...string) *crossIssuerWorld {
@@ -72,22 +73,49 @@ func newCrossIssuerWorld(t *testing.T, ctx context.Context, env ...string) *cros
 // record and installed chain its home would hold.
 func (w *crossIssuerWorld) registeredMember(t *testing.T, ctx context.Context, key ed25519.PrivateKey) (*awconfig.WorktreeIdentity, map[string]any) {
 	t.Helper()
+	return w.registeredMemberAt(t, ctx, key, w.stack.RegistryURL, w.idDomain, w.idNamespaceKey)
+}
+
+// registeredMemberAt is registeredMember in domain at registry, under the
+// domain's namespace key.
+func (w *crossIssuerWorld) registeredMemberAt(t *testing.T, ctx context.Context, key ed25519.PrivateKey, registry, domain string, namespaceKey ed25519.PrivateKey) (*awconfig.WorktreeIdentity, map[string]any) {
+	t.Helper()
+	client := awid.NewAWIDRegistryClient(w.stack.RegistryHTTPClient(t), w.stack.TXTResolver())
+	if err := client.Resolver.TrustRegistryOrigin(registry); err != nil {
+		t.Fatal(err)
+	}
 	didKey := didOf(key)
 	didAW := awid.ComputeStableID(key.Public().(ed25519.PublicKey))
-	if _, err := w.identityRegistry.RegisterIdentity(ctx, w.stack.RegistryURL, didKey, didAW, key); err != nil {
+	if _, err := client.RegisterIdentity(ctx, registry, didKey, didAW, key); err != nil {
 		t.Fatalf("member genesis: %v", err)
 	}
-	evidence := idexchange.StatusAt(w.identityRegistry, w.stack.TXTResolver(), w.stack.RegistryURL).IDChainEvidence(ctx, nil, awid.IDChainSubject{ID: didAW, DIDKey: didKey}, w.idDomain)
+	evidence := idexchange.StatusAt(client, w.stack.TXTResolver(), registry).IDChainEvidence(ctx, nil, awid.IDChainSubject{ID: didAW, DIDKey: didKey}, domain)
 	bundle, err := awid.IssueIDChild(awconfig.IDIssuanceFileStore{Dir: filepath.Join(t.TempDir(), "root-issuance")}, awid.IDChild{
-		ID: didAW, Domain: w.idDomain, Parent: map[string]any{"kind": "namespace", "id": w.idDomain}, Kind: "agent",
-	}, nil, evidence, awid.KeySigner(w.idNamespaceKey), time.Now())
+		ID: didAW, Domain: domain, Parent: map[string]any{"kind": "namespace", "id": domain}, Kind: "agent",
+	}, nil, evidence, awid.KeySigner(namespaceKey), time.Now())
 	if err != nil {
 		t.Fatalf("the root issues the member: %v", err)
 	}
-	if _, err := w.identityRegistry.RegisterIDCertificateAt(ctx, w.stack.RegistryURL, bundle, awid.KeySigner(key), nil, nil); err != nil {
+	if _, err := client.RegisterIDCertificateAt(ctx, registry, bundle, awid.KeySigner(key), nil, nil); err != nil {
 		t.Fatalf("register the member's ID certificate: %v", err)
 	}
-	return &awconfig.WorktreeIdentity{DID: didKey, StableID: didAW, RegistryURL: w.stack.RegistryURL}, bundle
+	return &awconfig.WorktreeIdentity{DID: didKey, StableID: didAW, RegistryURL: registry}, bundle
+}
+
+// teamNamespace registers the team domain at the team registry, once.
+func (w *crossIssuerWorld) teamNamespace(t *testing.T, ctx context.Context) {
+	t.Helper()
+	if w.teamNamespaced {
+		return
+	}
+	teams := awid.NewAWIDRegistryClient(w.stack.RegistryHTTPClient(t), w.stack.TXTResolver())
+	if err := teams.Resolver.TrustRegistryOrigin(w.stack.TeamRegistryURL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := teams.RegisterNamespaceAt(ctx, w.stack.TeamRegistryURL, w.teamDomain, didOf(w.teamNamespaceKey), w.teamNamespaceKey); err != nil {
+		t.Fatalf("register the team namespace at the team registry: %v", err)
+	}
+	w.teamNamespaced = true
 }
 
 // fullReads counts the holder-authenticated mapping reads at the identity
@@ -112,7 +140,7 @@ func TestIDStatementSourceAcquiresFromTheIdentityRegistry(t *testing.T) {
 	world := newCrossIssuerWorld(t, ctx)
 	key := newKey(t)
 	identity, chain := world.registeredMember(t, ctx, key)
-	source := newIDStatementSource(identity, chain, key, world.stack.RegistryURL, awid.NewAWIDRegistryClient(world.stack.RegistryHTTPClient(t), nil))
+	source := newIDStatementSource(identity, chain, key, world.stack.RegistryURL, awid.NewAWIDRegistryClient(world.stack.RegistryHTTPClient(t), nil), world.stack.TXTResolver())
 	setup := world.fullReads(t, identity.StableID)
 
 	first, required, err := source.Statement(ctx, world.stack.TeamRegistryURL)
@@ -156,7 +184,7 @@ func TestIDStatementSourceIsSilentForTheSameIssuer(t *testing.T) {
 	world := newCrossIssuerWorld(t, ctx)
 	key := newKey(t)
 	identity, chain := world.registeredMember(t, ctx, key)
-	source := newIDStatementSource(identity, chain, key, world.stack.RegistryURL, awid.NewAWIDRegistryClient(world.stack.RegistryHTTPClient(t), nil))
+	source := newIDStatementSource(identity, chain, key, world.stack.RegistryURL, awid.NewAWIDRegistryClient(world.stack.RegistryHTTPClient(t), nil), world.stack.TXTResolver())
 	setup := world.fullReads(t, identity.StableID)
 
 	raw, required, err := source.Statement(ctx, world.stack.RegistryURL)
@@ -180,7 +208,7 @@ func TestIDStatementSourceRefusesASeatUnderARegisteredParent(t *testing.T) {
 	_, machineChain := world.registeredMember(t, ctx, machineKey)
 	seatKey := newKey(t)
 	seat := &awconfig.WorktreeIdentity{DID: didOf(seatKey), RegistryURL: world.stack.RegistryURL}
-	source := newIDStatementSource(seat, machineChain, seatKey, world.stack.RegistryURL, awid.NewAWIDRegistryClient(world.stack.RegistryHTTPClient(t), nil))
+	source := newIDStatementSource(seat, machineChain, seatKey, world.stack.RegistryURL, awid.NewAWIDRegistryClient(world.stack.RegistryHTTPClient(t), nil), world.stack.TXTResolver())
 	machine := awid.ComputeStableID(machineKey.Public().(ed25519.PublicKey))
 	setup := world.fullReads(t, machine)
 
@@ -210,11 +238,59 @@ func TestIDStatementSourceRefusesAStatementForAnotherCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := newIDStatementSource(identity, stale, key, world.stack.RegistryURL, awid.NewAWIDRegistryClient(world.stack.RegistryHTTPClient(t), nil))
+	source := newIDStatementSource(identity, stale, key, world.stack.RegistryURL, awid.NewAWIDRegistryClient(world.stack.RegistryHTTPClient(t), nil), world.stack.TXTResolver())
 
 	_, _, err = source.Statement(ctx, world.stack.TeamRegistryURL)
 	if err == nil || !strings.Contains(err.Error(), "does not bind") {
 		t.Fatalf("want a binding refusal, got %v", err)
+	}
+}
+
+// teamRegistryReads counts the holder-authenticated mapping reads at the
+// team registry.
+func (w *crossIssuerWorld) teamRegistryReads(t *testing.T, didAW string) int {
+	t.Helper()
+	count := 0
+	for _, r := range readStandingReceipts(t, w.receipts) {
+		if r.Service == "team_registry" && r.Method == http.MethodGet && r.Path == "/v1/did/"+didAW+"/full" {
+			count++
+		}
+	}
+	return count
+}
+
+// The identity's pin is used only as its domain's _awid record allows: an
+// identity registered in the team domain, whose record names the team
+// registry, is refused before any /full read when its home pins the other
+// registry, and acquires from the pin the record names.
+func TestIDStatementSourceRefusesAPinItsDomainDoesNotName(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newCrossIssuerWorld(t, ctx)
+	world.teamNamespace(t, ctx)
+	key := newKey(t)
+	identity, chain := world.registeredMemberAt(t, ctx, key, world.stack.TeamRegistryURL, world.teamDomain, world.teamNamespaceKey)
+	client := awid.NewAWIDRegistryClient(world.stack.RegistryHTTPClient(t), nil)
+	setup := world.fullReads(t, identity.StableID) + world.teamRegistryReads(t, identity.StableID)
+
+	// The substituted pin is the first registry, and the team is served
+	// by the second, so the pins differ and the statement is required.
+	substituted := newIDStatementSource(identity, chain, key, world.stack.RegistryURL, client, world.stack.TXTResolver())
+	_, required, err := substituted.Statement(ctx, world.stack.TeamRegistryURL)
+	if err == nil || !required || !strings.Contains(err.Error(), "not this home's pinned registry") {
+		t.Fatalf("a pin the identity's domain does not name: required=%v err=%v", required, err)
+	}
+	if reads := world.fullReads(t, identity.StableID) + world.teamRegistryReads(t, identity.StableID) - setup; reads != 0 {
+		t.Fatalf("%d /full reads under a refused pin", reads)
+	}
+
+	// The pin the record names, with the team served by the first registry.
+	pinned := newIDStatementSource(identity, chain, key, world.stack.TeamRegistryURL, client, world.stack.TXTResolver())
+	if _, required, err := pinned.Statement(ctx, world.stack.RegistryURL); err != nil || !required {
+		t.Fatalf("the pin the record names: required=%v err=%v", required, err)
+	}
+	if reads := world.teamRegistryReads(t, identity.StableID) - setup; reads != 1 {
+		t.Fatalf("%d /full reads at the named registry; want one", reads)
 	}
 }
 
@@ -225,6 +301,7 @@ type crossIssuerMember struct {
 	identity *awconfig.WorktreeIdentity
 	chain    map[string]any
 	cert     *awid.TeamCertificate
+	teamKey  ed25519.PrivateKey
 }
 
 func (w *crossIssuerWorld) admitToTeamRegistry(t *testing.T, ctx context.Context, alias string) crossIssuerMember {
@@ -233,9 +310,7 @@ func (w *crossIssuerWorld) admitToTeamRegistry(t *testing.T, ctx context.Context
 	if err := teams.Resolver.TrustRegistryOrigin(w.stack.TeamRegistryURL); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := teams.RegisterNamespaceAt(ctx, w.stack.TeamRegistryURL, w.teamDomain, didOf(w.teamNamespaceKey), w.teamNamespaceKey); err != nil {
-		t.Fatalf("register the team namespace at the team registry: %v", err)
-	}
+	w.teamNamespace(t, ctx)
 	teamKey := newKey(t)
 	if _, err := standingregistry.CreateTeam(ctx, w.stack.TXTResolver(), w.stack.TeamRegistryURL, w.teamDomain, "crew", "Crew", didOf(teamKey), w.teamNamespaceKey); err != nil {
 		t.Fatalf("create the team at the team registry: %v", err)
@@ -259,7 +334,7 @@ func (w *crossIssuerWorld) admitToTeamRegistry(t *testing.T, ctx context.Context
 	if err := teams.RegisterCertificate(ctx, w.stack.TeamRegistryURL, w.teamDomain, "crew", cert, teamKey); err != nil {
 		t.Fatalf("register %s's certificate at the team registry: %v", alias, err)
 	}
-	return crossIssuerMember{key: key, identity: identity, chain: chain, cert: cert}
+	return crossIssuerMember{key: key, identity: identity, chain: chain, cert: cert, teamKey: teamKey}
 }
 
 // ordinaryClient is the aweb team client's request path, its source composed
@@ -314,7 +389,7 @@ func TestCrossIssuerConnectRecordsTheIDHandle(t *testing.T) {
 	defer cancel()
 	world := newCrossIssuerWorld(t, ctx, "AWEB_MEMBER_STANDING=true")
 	member := world.admitToTeamRegistry(t, ctx, "seat")
-	source := newIDStatementSource(member.identity, member.chain, member.key, world.stack.RegistryURL, awid.NewAWIDRegistryClient(world.stack.RegistryHTTPClient(t), nil))
+	source := newIDStatementSource(member.identity, member.chain, member.key, world.stack.RegistryURL, awid.NewAWIDRegistryClient(world.stack.RegistryHTTPClient(t), nil), world.stack.TXTResolver())
 	body := connectRequest{Hostname: "test-host", WorkspacePath: t.TempDir()}
 
 	if _, err := postConnect(ctx, world.stack.ServerURL, member.key, member.cert, body, nil, world.stack.TeamRegistryURL); err != nil {
@@ -342,5 +417,85 @@ func TestCrossIssuerConnectRecordsTheIDHandle(t *testing.T) {
 	reads := world.serverReceipts(t, http.MethodGet, "/v1/workspaces/team")
 	if last := reads[len(reads)-1]; last.Status != http.StatusOK || last.Count != 2 {
 		t.Fatalf("ordinary receipt %+v; want 200 carrying the team and ID statements", last)
+	}
+}
+
+// servedTeam registers the cross-issuer team with the mounted service and
+// publishes its server record at the team registry.
+func (w *crossIssuerWorld) servedTeam(t *testing.T, ctx context.Context, member crossIssuerMember) string {
+	t.Helper()
+	teamID := awid.BuildTeamID(w.teamDomain, "crew")
+	registerTeamService(t, w.stack.ServerURL, teamID, member.teamKey)
+	teams := awid.NewAWIDRegistryClient(w.stack.RegistryHTTPClient(t), w.stack.TXTResolver())
+	if err := teams.Resolver.TrustRegistryOrigin(w.stack.TeamRegistryURL); err != nil {
+		t.Fatal(err)
+	}
+	record := awid.NewTeamServerRecord(teamID, didOf(member.teamKey), w.stack.ServerURL, time.Now())
+	signature, err := awid.SignTeamServerRecord(member.teamKey, record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := teams.PublishTeamServerRecord(ctx, w.stack.TeamRegistryURL, w.teamDomain, "crew", record, signature); err != nil {
+		t.Fatalf("publish the team server record at the team registry: %v", err)
+	}
+	return teamID
+}
+
+// recordedHome is the member's standing home as its records stand once
+// admitted: identity.yaml names its did:aw at identity, the installed chain is
+// its own registered ID certificate, and the team membership pins team. The
+// files are written here: no supported first install yet records a team pin
+// that differs from the identity's (standinghome.AdmissionRegistry), so this
+// home is a precondition, not evidence of how one is produced.
+func recordedHome(t *testing.T, member crossIssuerMember, teamID, identity, team string) standinghome.Home {
+	t.Helper()
+	root := memberHome(t, team, teamID, member.cert.Alias, member.key, member.cert)
+	writeIdentity(t, root, awconfig.WorktreeIdentity{DID: member.identity.DID, StableID: member.identity.StableID, RegistryURL: identity})
+	if err := awconfig.SaveInstalledIDChain(root, member.chain); err != nil {
+		t.Fatal(err)
+	}
+	return resolvedHome(t, root)
+}
+
+// A member that is its own nearest registered identity, in a team another
+// registry serves, connects with its ID statement alone, and its ordinary
+// command client then carries [team, ID]: each statement read from its own
+// pin, the team's from the membership's and the ID's from the identity's.
+func TestCrossIssuerRecordedHomeConnectsAndCarriesBothStatements(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newCrossIssuerWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_SERVER_HOST=localhost", "AW_COMMAND_SERVER_MOUNT=/api")
+	member := world.admitToTeamRegistry(t, ctx, "seat")
+	teamID := world.servedTeam(t, ctx, member)
+	previous := identityPinResolver
+	identityPinResolver = world.stack.TXTResolver()
+	t.Cleanup(func() { identityPinResolver = previous })
+	home := recordedHome(t, member, teamID, world.stack.RegistryURL, world.stack.TeamRegistryURL)
+	setup := world.fullReads(t, member.identity.StableID)
+
+	if _, err := executeWorkspaceConnect(ctx, home, world.stack.ServerURL, teamID, world.stack.TXTResolver()); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	connects := world.serverReceipts(t, http.MethodPost, "/api/v1/connect")
+	if len(connects) != 1 || connects[0].Count != 1 || connects[0].Status != http.StatusOK {
+		t.Fatalf("connect receipts %+v; want one admitted connect carrying the ID statement alone", connects)
+	}
+
+	c, service, err := newTeamClient(ctx, home, "")
+	if err != nil {
+		t.Fatalf("the ordinary client: %v", err)
+	}
+	if service.Registry != world.stack.TeamRegistryURL || service.IdentityRegistry != world.stack.RegistryURL {
+		t.Fatalf("service %+v; want the team's pin and the identity's pin", service)
+	}
+	if _, err := c.Inbox(ctx, awid.InboxParams{Limit: 1}); err != nil {
+		t.Fatalf("an ordinary request: %v", err)
+	}
+	reads := world.serverReceipts(t, http.MethodGet, "/api/v1/messages/inbox")
+	if len(reads) != 1 || reads[0].Status != http.StatusOK || reads[0].Count != 2 {
+		t.Fatalf("ordinary receipts %+v; want one admitted request carrying the team and ID statements", reads)
+	}
+	if got := world.fullReads(t, member.identity.StableID) - setup; got < 1 {
+		t.Fatalf("%d /full reads at the identity registry", got)
 	}
 }

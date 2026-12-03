@@ -11,6 +11,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
 // idStatementSource is the holder's ID statement for cross-issuer standing
@@ -21,7 +22,8 @@ import (
 // (awid.IDStatementSource).
 //
 // The holder reads it from the existing holder-authenticated
-// GET /v1/did/{did_aw}/full at the identity's registry and checks it against
+// GET /v1/did/{did_aw}/full at the identity's registry, once that identity's
+// domain's _awid record allows the pin (registrysel.CheckPin), and checks it against
 // its own signed ID certificate, as installed, and its own key: the statement
 // must bind exactly that certificate's digest, that key and that registry.
 // Only the server's applied feed decides current standing, and connect
@@ -35,14 +37,15 @@ type idStatementSource struct {
 	// a response.
 	registry string
 	client   *awid.RegistryClient
+	resolver awid.TXTResolver
 	// cached is the last verified statement and cachedKey the registry key
 	// read from the registry's authenticated signing-key read to verify it.
 	cached    json.RawMessage
 	cachedKey string
 }
 
-func newIDStatementSource(identity *awconfig.WorktreeIdentity, chain map[string]any, key ed25519.PrivateKey, registry string, client *awid.RegistryClient) *idStatementSource {
-	return &idStatementSource{identity: identity, chain: chain, key: key, registry: registry, client: client}
+func newIDStatementSource(identity *awconfig.WorktreeIdentity, chain map[string]any, key ed25519.PrivateKey, registry string, client *awid.RegistryClient, resolver awid.TXTResolver) *idStatementSource {
+	return &idStatementSource{identity: identity, chain: chain, key: key, registry: registry, client: client, resolver: resolver}
 }
 
 // Statement supplies the ID statement when teamRegistry is not the
@@ -68,6 +71,9 @@ func (s *idStatementSource) Statement(ctx context.Context, teamRegistry string) 
 		return s.cached, true, nil
 	}
 	s.cached = nil
+	if _, err := registrysel.CheckPin(ctx, s.resolver, registered.Domain(), s.registry); err != nil {
+		return nil, true, fmt.Errorf("the identity's pinned registry: %w", err)
+	}
 	client := s.client
 	if client == nil {
 		client = awid.NewAWIDRegistryClient(nil, nil)
@@ -110,20 +116,14 @@ func (s *idStatementSource) registeredCertificate() (awid.IDCertificateView, boo
 	if err != nil {
 		return awid.IDCertificateView{}, false, err
 	}
-	var nearest *awid.IDCertificateView
-	for _, certificate := range chain.Certificates() {
-		if strings.HasPrefix(certificate.ID(), "did:aw:") {
-			certificate := certificate
-			nearest = &certificate
-		}
-	}
-	if nearest == nil {
+	nearest, ok := chain.NearestRegistered()
+	if !ok {
 		return awid.IDCertificateView{}, false, nil
 	}
 	if nearest.ID() != s.identity.StableID {
 		return awid.IDCertificateView{}, true, fmt.Errorf("this identity's nearest registered identity %s is held by another identity, whose key must read its ID statement", nearest.ID())
 	}
-	return *nearest, true, nil
+	return nearest, true, nil
 }
 
 // usable reports whether raw still verifies for exactly this certificate,

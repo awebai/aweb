@@ -101,3 +101,38 @@ func TestTheNearestRegisteredIdentityOfAVerifiedChain(t *testing.T) {
 		t.Fatalf("vectors must cover a registered member and a local seat under one: %d checked, %v", checked, subjects)
 	}
 }
+
+// The installed chain's nearest registered certificate, read offline, is the
+// one the verifier names from evidence, for every valid vector chain.
+func TestTheNearestRegisteredCertificateOfAnInstalledChain(t *testing.T) {
+	v := loadStatusVectors(t)
+	checked := map[bool]int{}
+	for _, test := range v.Cases {
+		if test.Expected.IdentityValid == nil || !*test.Expected.IdentityValid || len(test.Chain) == 0 {
+			continue
+		}
+		certificates := make([]any, 0, len(test.Chain))
+		for _, name := range test.Chain {
+			certificates = append(certificates, v.Certificates[name].Signed)
+		}
+		chain, err := IDChainFromBundle(map[string]any{"v": 1, "type": "aweb.id-chain", "certificates": certificates})
+		if err != nil {
+			continue
+		}
+		want, wantOK := expectedRegistered(t, v, test.Chain, test.Status)
+		got, gotOK := chain.NearestRegistered()
+		if gotOK != wantOK {
+			t.Fatalf("%s: registered %v, want %v", test.Name, gotOK, wantOK)
+		}
+		if wantOK {
+			digest, err := IDCertificateSHA256(got.Signed())
+			if err != nil || got.ID() != want.ID || digest != want.CertificateSHA256 {
+				t.Fatalf("%s: got %s %s, want %s %s", test.Name, got.ID(), digest, want.ID, want.CertificateSHA256)
+			}
+		}
+		checked[wantOK]++
+	}
+	if checked[true] == 0 || checked[false] == 0 {
+		t.Fatalf("vectors exercised %v; want chains with and without a registered identity", checked)
+	}
+}

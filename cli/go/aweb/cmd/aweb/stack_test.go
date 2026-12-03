@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -54,6 +55,16 @@ func testRegistryTLSDirectory(t *testing.T) string {
 }
 
 func TestMain(m *testing.M) {
+	proxy, err := startLoopbackProxy()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	// Set before any client reads it: Go reads the proxy environment once.
+	if err := os.Setenv("HTTPS_PROXY", proxy); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	status := m.Run()
 	if registryTLSDirectory != "" {
 		if err := os.RemoveAll(registryTLSDirectory); err != nil {
@@ -80,19 +91,60 @@ func (s realStack) RegistryHTTPClient(t *testing.T) *http.Client {
 	}
 	transport := awid.NewAPITransport()
 	transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
-	// The fixture's second registry has a test host name on loopback.
-	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		if host, port, err := net.SplitHostPort(address); err == nil && host == teamRegistryHost {
-			address = net.JoinHostPort("127.0.0.1", port)
-		}
-		var dialer net.Dialer
-		return dialer.DialContext(ctx, network, address)
-	}
 	return &http.Client{Transport: transport, Timeout: awid.APITimeout()}
 }
 
 // teamRegistryHost is aweb_fixture.py's TEAM_REGISTRY_HOST.
 const teamRegistryHost = "team-registry.test"
+
+// startLoopbackProxy is the HTTPS proxy of this test process and the binaries
+// it runs, so the command's own registry clients (awid.NewAPITransport, which
+// honours HTTPS_PROXY) reach the fixture's second registry: a CONNECT to
+// teamRegistryHost reaches the same port on loopback, and any other host is
+// dialed as named. Go never proxies a loopback request.
+func startLoopbackProxy() (string, error) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go proxyConnect(conn)
+		}
+	}()
+	return "http://" + listener.Addr().String(), nil
+}
+
+func proxyConnect(client net.Conn) {
+	defer client.Close()
+	request, err := http.ReadRequest(bufio.NewReader(client))
+	if err != nil {
+		return
+	}
+	address := request.Host
+	if request.Method != http.MethodConnect {
+		fmt.Fprint(client, "HTTP/1.1 405 Method Not Allowed\r\n\r\n")
+		return
+	}
+	if host, port, err := net.SplitHostPort(address); err == nil && host == teamRegistryHost {
+		address = net.JoinHostPort("127.0.0.1", port)
+	}
+	upstream, err := net.DialTimeout("tcp", address, 10*time.Second)
+	if err != nil {
+		fmt.Fprint(client, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+		return
+	}
+	defer upstream.Close()
+	fmt.Fprint(client, "HTTP/1.1 200 Connection established\r\n\r\n")
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(upstream, client); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(client, upstream); done <- struct{}{} }()
+	<-done
+}
 
 // TXTResolver resolves the stack's zone over real DNS packets.
 func (s realStack) TXTResolver() awid.TXTResolver {
