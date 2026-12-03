@@ -113,6 +113,11 @@ export function manifestContract(m) {
     if (!known && problems.length === sound) warnings.push({ code: "hook-event-unsupported", pointer: at, message: `capability ${id} declares hook "${event}", which this kernel does not run; it is ignored (this kernel runs ${[...APPROVED_HOOKS].join(", ")})` });
   }
 
+  if (m.spawnReceipt !== undefined) {
+    if (typeof m.spawnReceipt !== "boolean") bad("/spawnReceipt", "manifest spawnReceipt must be a boolean");
+    else if (m.spawnReceipt && !(isObject(m.hooks) && m.hooks.spawn !== undefined)) bad("/spawnReceipt", "manifest spawnReceipt is the spawn hook's receipt, and it declares no spawn hook");
+  }
+
   if (m.retirement !== undefined) {
     if (!isObject(m.retirement) || !isObject(m.retirement.disposable)) bad("/retirement", "manifest retirement must contain a disposable map");
     else {

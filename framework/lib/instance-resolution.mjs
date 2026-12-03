@@ -689,7 +689,7 @@ export function toCapabilityRows(resolution, home, { moduleDirs = {} } = {}) {
       // Member capabilities are trusted by membership (decision 2); package
       // capabilities by their declaration in the workspace's packages: (human
       // decision 2026-09-24: declaring a package is the trust decision).
-      hooks: hookCommandsOf(manifest, dir), requiredHooks: requiredHooksOf(manifest),
+      hooks: hookCommandsOf(manifest, dir), requiredHooks: requiredHooksOf(manifest), spawnReceipt: manifest.spawnReceipt === true,
       environment: [...(manifest.environment || [])], environmentNamespaces: [...(manifest.environmentNamespaces || [])],
       missingRequires: [], compatibility: kernelCompatibility({ ...manifest, capability: m.name }), trust: { trusted: true, reason: m.from.kind === "package" ? "declared workspace package" : "workspace member" },
       executable: !!manifest.commands && Object.keys(manifest.commands).length > 0,

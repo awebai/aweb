@@ -2,7 +2,8 @@
  *  recovery reads. Dependency-free; the caller (lib/core.mjs for a spawn,
  *  lib/worktree.mjs for `oats worktree add`) builds each hook's environment.
  *
- *  Only this event runs this way. Every other hook keeps `runLifecycleHooks`
+ *  This event runs this way, and so does a spawn hook that publishes its receipt
+ *  (runHookGroup's `receipt`). Every other hook keeps `runLifecycleHooks`
  *  (execSync, buffered, 120 s, cwd the home). A `worktree` hook installs
  *  dependencies, so it may run for minutes and print a lot:
  *    - its cwd is the new tree; stdin is /dev/null; it has no terminal;
@@ -17,6 +18,7 @@
  *  is a test seam, not a setting. */
 import { spawn as spawnProcess, execFileSync } from "node:child_process";
 import { closeSync, fchmodSync, mkdirSync, openSync, realpathSync, writeSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { terminateGroup, watchGroup, TERM_GRACE_MS } from "./process-group.mjs";
 import { moduleCopyProblem, providerHomeTrust, trustedCapability } from "./home-integrity.mjs";
@@ -259,37 +261,75 @@ export async function runWorktreeHooks(hooks, { envFor, cwd, home, purpose, stre
 }
 
 function runOne(hook, { env, cwd, log, sink, closed, guard, onStart, timeoutMs }) {
+  return runHookGroup(hook, { env, cwd, log, sink, closed, guard, onStart, timeoutMs, label: `${hook.id} worktree hook` }).then((run) => {
+    const { warnings } = run;
+    const facts = { exitCode: run.code ?? null, ...(run.signal ? { signal: run.signal } : {}), ...(run.timedOut ? { timedOut: true } : {}) };
+    if (run.signalled) facts.signal = run.signalled;
+    let answer = {};
+    const last = run.stdout.split("\n").map((l) => l.trim()).filter(Boolean).pop();
+    if (last) { try { const o = JSON.parse(last); if (o && typeof o === "object" && !Array.isArray(o)) answer = o; } catch { /* non-JSON output is fine */ } }
+    if (typeof answer.warning === "string" && answer.warning.trim()) warnings.push(`${hook.id} worktree hook: ${answer.warning.trim()}`);
+    if (run.spawnError) return { ok: false, message: `could not start: ${run.spawnError.message}`, facts, warnings };
+    if (run.signalled) return { ok: false, message: `interrupted by ${run.signalled}; its process group was ended`, facts, warnings };
+    if (run.timedOut) return { ok: false, message: `timed out after ${Math.round(timeoutMs / 1000)} s; its process group was ended`, facts, warnings };
+    if (run.code !== 0) return { ok: false, message: `${typeof answer.warning === "string" && answer.warning.trim() ? `${answer.warning.trim()} — ` : ""}exited ${run.code ?? run.signal}`, facts, warnings };
+    if (answer.env !== undefined) return { ok: false, message: `returned env, which a worktree hook may not (only spawn and launch hooks hand environment back)`, facts: { ...facts, contract: "environment" }, warnings };
+    return { ok: true, facts, warnings };
+  });
+}
+
+/** The longest receipt frame, its envelope included and its newline not. */
+export const RECEIPT_FRAME_MAX_BYTES = 16 * 1024;
+
+/** Run one hook command in a process group of its own and wait for it: the runner of the worktree
+ *  hooks and of a spawn hook that publishes its receipt.
+ *  - `log`: a file for its stdout and stderr (0600, truncated), or none;
+ *  - `sink`/`closed`: the caller's stderr copy (runWorktreeHooks), or none;
+ *  - `guard`, `onStart`, `timeoutMs`: as runWorktreeHooks says;
+ *  - `label`: how a warning names the hook ("<capability> worktree hook");
+ *  - `receipt`: `{ commit(seq, receipt) }` for a hook that publishes its receipt. It is handed fd 3,
+ *    on which it writes frames (one line `{"seq": n, "receipt": {…}}`, `seq` from 1 up by one, at most
+ *    RECEIPT_FRAME_MAX_BYTES), and fd 4, on which it reads `{"seq": n}` for each frame once `commit`
+ *    has returned. A frame that is malformed, repeats or skips a `seq`, or is over length, is
+ *    refused: no commit, no ack, and the group is ended; so is any frame once `commit` has thrown.
+ *    The receipt is about the hook's whole group: one that still has members after the hook exited
+ *    is ended too, and both are `receiptFailure`.
+ *  → { code, signal, signalled, timedOut, spawnError, stdout, stderr, warnings, receiptFailure }:
+ *    `stdout` and `stderr` are their last 64 KiB; `receiptFailure` a message, or null. */
+export function runHookGroup(hook, { env, cwd, log, sink, closed, guard, onStart, timeoutMs, label, receipt }) {
   return new Promise((resolve) => {
     const warnings = [];
     let fd = null, logBroken = false;
-    try {
-      mkdirSync(dirname(log), { recursive: true, mode: 0o700 });
-      fd = openSync(log, "w", 0o600);
-      fchmodSync(fd, 0o600); // a log left by an earlier run keeps its old mode otherwise
-    } catch (e) { logBroken = true; warnings.push(`${hook.id} worktree hook: its log ${log} could not be opened (${e.code || e.message}); the hook ran without it`); }
+    if (log) {
+      try {
+        mkdirSync(dirname(log), { recursive: true, mode: 0o700 });
+        fd = openSync(log, "w", 0o600);
+        fchmodSync(fd, 0o600); // a log left by an earlier run keeps its old mode otherwise
+      } catch (e) { logBroken = true; warnings.push(`${label}: its log ${log} could not be opened (${e.code || e.message}); the hook ran without it`); }
+    }
     const toLog = (chunk) => {
       if (fd === null || logBroken) return;
       try { writeSync(fd, chunk); }
-      catch (e) { logBroken = true; warnings.push(`${hook.id} worktree hook: writing its log ${log} failed (${e.code || e.message}); the hook kept running, the rest of its output is not in the log`); }
+      catch (e) { logBroken = true; warnings.push(`${label}: writing its log ${log} failed (${e.code || e.message}); the hook kept running, the rest of its output is not in the log`); }
     };
-    let stdoutTail = "";
+    let stdoutTail = "", stderrTail = "";
     let child;
     try {
-      child = spawnProcess(hook.command, { cwd, env, shell: true, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+      child = spawnProcess(hook.command, { cwd, env, shell: true, detached: true, stdio: receipt ? ["ignore", "pipe", "pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"] });
     } catch (e) {
       if (fd !== null) closeSync(fd);
-      resolve({ ok: false, message: `could not start: ${e.message}`, facts: {}, warnings });
+      resolve({ code: null, signal: null, signalled: null, timedOut: false, spawnError: e, stdout: "", stderr: "", warnings, receiptFailure: null });
       return;
     }
     watchGroup(child);
-    let timedOut = false, signalled = null, settled = false, drain = null;
+    let timedOut = false, signalled = null, settled = false, drain = null, receiptFailure = null;
     const end = () => terminateGroup(child);
     const timer = setTimeout(() => { timedOut = true; end(); }, timeoutMs);
     const unwatch = guard ? guard.onSignal((sig) => { signalled = sig; end(); }) : () => {};
     const hookStart = child.pid ? processStartToken(child.pid) : null;
     if (child.pid) onStart?.({ capability: hook.id, pgid: child.pid, hookStart });
     const toCaller = (chunk) => {
-      if (!sink.open) return;
+      if (!sink?.open) return;
       if (process.stderr.destroyed || process.stderr.writableEnded) return closed({ code: "ERR_STREAM_DESTROYED" });
       try { process.stderr.write(chunk); } catch (e) { closed(e); }
     };
@@ -298,26 +338,56 @@ function runOne(hook, { env, cwd, log, sink, closed, guard, onStart, timeoutMs }
       toCaller(chunk);
       stdoutTail = (stdoutTail + chunk.toString("utf8")).slice(-65536);
     });
-    child.stderr.on("data", (chunk) => { toLog(chunk); toCaller(chunk); });
+    child.stderr.on("data", (chunk) => {
+      toLog(chunk);
+      toCaller(chunk);
+      stderrTail = (stderrTail + chunk.toString("utf8")).slice(-65536);
+    });
+    const channels = receipt ? [child.stdio[3], child.stdio[4]] : [];
+    if (receipt) {
+      const [frames, acks] = channels;
+      // A hook that is gone, or that closed its end, is no error of the kernel's: what it missed is its own.
+      for (const c of channels) c.on("error", () => {});
+      let pending = Buffer.alloc(0), lastSeq = 0;
+      const fail = (message) => { if (receiptFailure) return; receiptFailure = message; end(); };
+      const refuse = (why, bytes) => fail(`refused a receipt frame (${why}; sha256 ${createHash("sha256").update(bytes).digest("hex")}): nothing of it was written or acknowledged, and its process group was ended`);
+      const take = (line) => {
+        if (line.length > RECEIPT_FRAME_MAX_BYTES) return refuse(`over ${RECEIPT_FRAME_MAX_BYTES} bytes`, line);
+        let frame;
+        try { frame = JSON.parse(line.toString("utf8")); } catch { return refuse("not JSON", line); }
+        const plain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+        if (!plain(frame) || Object.keys(frame).sort().join(",") !== "receipt,seq" || !Number.isSafeInteger(frame.seq) || frame.seq < 1 || !plain(frame.receipt)) return refuse("not {\"seq\": n, \"receipt\": {…}}", line);
+        if (frame.seq <= lastSeq) return refuse(`seq ${frame.seq} again, after ${lastSeq}`, line);
+        if (frame.seq !== lastSeq + 1) return refuse(`seq ${frame.seq} out of order, after ${lastSeq}`, line);
+        try { receipt.commit(frame.seq, frame.receipt); } catch (e) { return fail(`receipt frame ${frame.seq} was not committed: ${e.message}; it was not acknowledged, and its process group was ended`); }
+        lastSeq = frame.seq;
+        acks.write(`${JSON.stringify({ seq: frame.seq })}\n`);
+      };
+      frames.on("data", (chunk) => {
+        if (receiptFailure) return;
+        pending = Buffer.concat([pending, chunk]);
+        for (let i = pending.indexOf(10); i !== -1 && !receiptFailure; i = pending.indexOf(10)) {
+          const line = pending.subarray(0, i);
+          pending = pending.subarray(i + 1);
+          take(line);
+        }
+        if (!receiptFailure && pending.length > RECEIPT_FRAME_MAX_BYTES) refuse(`over ${RECEIPT_FRAME_MAX_BYTES} bytes`, pending);
+      });
+    }
     const finish = (code, signal, spawnError) => {
       if (settled) return; settled = true;
       clearTimeout(timer); clearTimeout(drain); unwatch();
+      // A receipt's hook ends with its group: a member left behind is a failure, and is ended here.
+      if (receipt && !receiptFailure && !timedOut && !signalled && child.pid && groupHasMembers(child.pid)) {
+        receiptFailure = "its process group still had members after it exited; the group was ended";
+        endOwnGroupSync(child.pid);
+      }
       // An ended hook's group is ended for certain before the answer: terminateGroup's SIGKILL is a timer the
       // process may exit before, and a member that ignores SIGTERM would outlive it.
-      if ((timedOut || signalled) && child.pid) endOwnGroupSync(child.pid);
+      if ((timedOut || signalled || receiptFailure) && child.pid) endOwnGroupSync(child.pid);
+      for (const c of channels) c.destroy();
       if (fd !== null) { try { closeSync(fd); } catch { /* closed */ } }
-      const facts = { exitCode: code ?? null, ...(signal ? { signal } : {}), ...(timedOut ? { timedOut: true } : {}) };
-      if (signalled) facts.signal = signalled;
-      let answer = {};
-      const last = stdoutTail.split("\n").map((l) => l.trim()).filter(Boolean).pop();
-      if (last) { try { const o = JSON.parse(last); if (o && typeof o === "object" && !Array.isArray(o)) answer = o; } catch { /* non-JSON output is fine */ } }
-      if (typeof answer.warning === "string" && answer.warning.trim()) warnings.push(`${hook.id} worktree hook: ${answer.warning.trim()}`);
-      if (spawnError) return resolve({ ok: false, message: `could not start: ${spawnError.message}`, facts, warnings });
-      if (signalled) return resolve({ ok: false, message: `interrupted by ${signalled}; its process group was ended`, facts, warnings });
-      if (timedOut) return resolve({ ok: false, message: `timed out after ${Math.round(timeoutMs / 1000)} s; its process group was ended`, facts, warnings });
-      if (code !== 0) return resolve({ ok: false, message: `${typeof answer.warning === "string" && answer.warning.trim() ? `${answer.warning.trim()} — ` : ""}exited ${code ?? signal}`, facts, warnings });
-      if (answer.env !== undefined) return resolve({ ok: false, message: `returned env, which a worktree hook may not (only spawn and launch hooks hand environment back)`, facts: { ...facts, contract: "environment" }, warnings });
-      resolve({ ok: true, facts, warnings });
+      resolve({ code: code ?? null, signal: signal ?? null, signalled, timedOut, spawnError: spawnError ?? null, stdout: stdoutTail, stderr: stderrTail, warnings, receiptFailure });
     };
     child.on("error", (e) => finish(null, null, e));
     child.on("close", (code, signal) => finish(code, signal));
@@ -327,7 +397,8 @@ function runOne(hook, { env, cwd, log, sink, closed, guard, onStart, timeoutMs }
     child.on("exit", (code, signal) => {
       drain = setTimeout(() => {
         if (settled) return;
-        warnings.push(`${hook.id} worktree hook: it exited, but a process it started still holds its output; that process was left running`);
+        // (A receipt's hook whose group holds it is ended by finish, which says so; only an escaped process is left.)
+        if (!(receipt && child.pid && groupHasMembers(child.pid))) warnings.push(`${label}: it exited, but a process it started still holds its output; that process was left running`);
         child.stdout.destroy(); child.stderr.destroy();
         finish(code, signal);
       }, OUTPUT_DRAIN_MS);
