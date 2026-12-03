@@ -629,10 +629,12 @@ the operator in their own shell, as the user who runs the seats.
     path, as `wake run` names itself for its workers). It is never a PATH
     lookup.
   - The unit runs the default standing store: no `--state-dir`.
-  - While the frozen provider serves the host, neither `ABS_AWEB`'s basename
-    nor its link target's basename may be `aw`, because the frozen provider
-    recognises its own broker by that basename (`lib/wake-service.mjs`:252–256).
-    The final rename follows the host migration as its own amendment.
+  - `ABS_AWEB`'s basename, and its link target's basename, must both be
+    `aweb`. That is the name the standing unit is recognised by (below), so
+    every executable `install` admits is one a later scan recognises. It also
+    keeps the unit apart from the frozen provider, which recognises its own
+    broker by the basename `aw` (`lib/wake-service.mjs`:252–256). The final
+    rename follows the host migration as its own amendment.
 - **Environment.** Stated in full and built from nothing: `PATH` only. It holds
   the directories of `ABS_AWEB` and its link target, of `ABS_OATS` and its link
   target, of `node` and of `tmux`, then the frozen provider's fallback
@@ -653,11 +655,22 @@ the operator in their own shell, as the user who runs the seats.
 
 **Which unit is ours, and which is foreign.**
 
-- A unit runs the standing broker when its program, or its program's link
-  target, has the basename `aweb` and is followed by `wake run`.
-- Every such unit in the user unit directory other than ours is foreign, and so
-  is a file at our path without the marker. `install` and `remove` never
-  change, adopt or remove a foreign unit.
+- A unit runs the standing broker when its program is followed by `wake run`
+  and either:
+  - the program's basename, or its link target's basename, is `aweb`; or
+  - the program resolves to the same file as the executable running the
+    command.
+- Recognition reads the unit files in the user unit directory, in both plist
+  forms launchd accepts, as the frozen provider does. It does not depend on
+  whether the unit is loaded or running, so a stopped foreign unit is found
+  too. A unit's program is only read and resolved with `realpath`, never run.
+- Every such unit other than ours is foreign, and so is a file at our path
+  without the marker. `install` and `remove` never change, adopt or remove a
+  foreign unit.
+- The manager can also know our label from a file elsewhere: a systemd unit in
+  another search path, or a launchd job loaded from another plist. When its
+  recorded path (systemd `FragmentPath`, launchd `path`) is neither our path
+  nor empty, it is foreign too.
 - A frozen `aw wake run` unit is not foreign here, and a standing unit is not
   foreign to the frozen provider. Each broker serves its own store, and one
   identity is never delivered by both (section 2.7).
@@ -666,53 +679,123 @@ the operator in their own shell, as the user who runs the seats.
 
 | Check | Refusal |
 | --- | --- |
-| A supported per-user manager is present (macOS launchd, Linux systemd `--user`) | `wake_service_unsupported` |
+| A supported per-user manager is present: macOS launchd or Linux systemd `--user`, with its command on `PATH` | `wake_service_unsupported` |
+| The user's manager is usable: `launchctl print gui/<uid>` answers (an ssh session on macOS has no such domain), or `systemctl --user show-environment` reaches the user bus | `wake_service_manager_unavailable` |
 | Not run as root, and the user owns the standing store | `wake_service_wrong_user` |
 | A marked standing store exists at the default selection, since only `wake register` creates one; `AWEB_STANDING_WAKE_STATE_DIR` unset, because the unit would not carry it | `wake_store_not_standing` (message: register a home first); `wake_service_state_dir` |
-| The executable's basename and its link target's are not `aw` | `wake_service_executable_name` |
+| The executable's basename and its link target's are both `aweb` | `wake_service_executable_name` |
 | `oats` (`--oats-bin`, else on `PATH`) and `node` are found | `wake_service_path`, naming each missing command |
 | No foreign standing unit | `wake_service_conflict`, naming each unit's path and its retire steps |
 | No standing broker running outside our unit: the store's lock owner is our unit's process or its child | `wake_service_unsupervised`, naming the pid |
 
-- Then it writes the unit when the text differs, or there is none, and starts
-  or restarts it with the frozen provider's manager commands for its own label.
-- It then verifies by reading `wake status --json` for up to about 10 seconds.
-  It passes when:
-  - `daemon_running` is true;
-  - `daemon_pid` is the unit's process or its child;
-  - `daemon_version` and `daemon_commit` equal the exact executable's own
-    `version --json` answer (section 1.2).
+- Then the effects, in order. A failed step stops there. Nothing already done
+  is rolled back, and no compensating action is taken:
+  1. **Write.** When the text differs, or there is no file, the unit is
+     written to a private temporary file beside it and renamed into place. So
+     the file is always either the old text or the new one.
+  2. **systemd.** `daemon-reload`, `enable <path>`, then `restart`. All three
+     run on every install, whether or not the text changed. So a retry after
+     a failed reload still makes the manager read the file on disk.
+  3. **launchd.** When the job is loaded, `bootout`, then a wait of up to
+     about 30 seconds for `launchctl print` to answer that it cannot find the
+     job. Any other failed print is no answer. Only then `bootstrap`. If the
+     wait runs out, it does not bootstrap. When the job is not loaded,
+     `bootstrap` alone. A restart is never `kickstart -k`.
+  4. **Verify.** For up to about 10 seconds, it reads the default store's
+     status in process, as `status` does. It passes when:
+     - the daemon runs;
+     - its pid is the manager's process for the label (systemd `MainPID`,
+       launchd `pid`) or a child of it;
+     - its version and commit equal the running executable's own build
+       (section 1.2).
+- A failure after the first effect is exit 1, with one envelope:
+  - `wake_service_manager` names the failed step and the manager's output;
+  - `wake_service_not_running` names the log.
 
-  Otherwise it is `wake_service_not_running`: the unit is kept, and the
-  message names the log.
-- A manager command that fails is `wake_service_manager`, with the command's
-  output. `wake-linger-off` (Linux) and `wake-tmux-missing` are warnings, not
+  The envelope also gives what is known: `unit.written`, `unit.loaded` and
+  the daemon as last read. The written unit is kept. A launchd job left
+  stopped by a `bootout` whose unload was confirmed, or that was never
+  confirmed, stays as it is. The recovery is to rerun `install`; there is no
+  other repair verb:
+  - the rerun finds its own unit (unchanged text, so `written: false`);
+  - systemd reloads, enables and restarts it;
+  - launchd bootstraps it if it is unloaded, or else boots it out and waits
+    again.
+- `wake-linger-off` (Linux) and `wake-tmux-missing` are warnings, not
   refusals.
-- The answer is `{unit: {manager, label, path, written}, daemon: {running, pid,
-  version, commit}, warnings: [...]}`. A rerun restarts the broker, which is
-  how an upgraded executable is picked up.
+- The answer is `{unit: {manager, label, path, written, loaded}, daemon:
+  {running, pid, version, commit}, warnings: [...]}`. Every rerun restarts the
+  broker, which is how an upgraded executable is picked up.
+
+**Which store the service commands read.** The unit serves the default
+standing store, `~/.config/aweb-standing/wake`. `install`, `status` and
+`remove` read that store in process, as `wake status` reads a store, and start
+no child for it. They take no `--state-dir`, and never read
+`AWEB_STANDING_WAKE_STATE_DIR` or `AW_WAKE_STATE_DIR`. What they observe is
+therefore the store the unit runs, whatever the caller's selectors.
+- `install` refuses while `AWEB_STANDING_WAKE_STATE_DIR` is set
+  (`wake_service_state_dir`): the operator's registrations would then be in a
+  store the unit never serves.
+- `status` answers anyway, with a `wake-state-dir-ignored` warning.
 
 **`status`.** Read-only:
 
-- `store: {present}`, so "no store yet" stays distinct from "unit down";
-- `unit: {manager, label, present, path, executable, executable_current,
-  others}`. `executable` is the program the unit names. `executable_current`
-  says whether it is the executable answering, and `others` lists the foreign
-  standing units;
+- `store: {present, path}`, so "no store yet" stays distinct from "unit
+  down";
+- `unit: {manager, label, present, loaded, path, executable,
+  executable_current, others}`:
+  - `present` is the file and `loaded` is the manager's view, so a partial
+    install or removal shows;
+  - `executable` is the program the unit names, and `executable_current` says
+    whether it is the executable answering;
+  - `others` lists the foreign standing units;
 - `daemon: {running, pid, supervised, version, commit}`. `supervised` says
   whether the daemon is the unit's process.
+- An unusable manager is the finding `unit.loaded: null` with a
+  `wake-manager-unavailable` warning, not an error.
 
 **`remove`.**
 
-- It removes only our unit. systemd: `disable --now`, then remove the file,
-  then `daemon-reload`. launchd: `bootout` when loaded, then remove the file.
-- A foreign file at our path is `wake_service_conflict`.
-- With no unit it answers `{unit: {..., removed: false}}`, exit 0, so a
-  repeated removal is a no-op. Registrations and the store are untouched.
+- It refuses before any effect, as `install` does:
+  - an unsupported manager is `wake_service_unsupported`, and an unusable one
+    `wake_service_manager_unavailable`;
+  - a foreign file at our path, or a manager entry for our label recorded
+    from another path, is `wake_service_conflict`.
+- Removal is complete only when both are true: the manager no longer knows
+  the label, and the file is gone. The manager's answer is the evidence:
+  - systemd: `show` gives `LoadState=not-found`;
+  - launchd: `print` answers that it cannot find the job.
+- Its effects, in order, each run only when still needed. A failed step stops
+  there, keeps what remains and rolls nothing back:
+  - systemd: `disable --now`, remove the file, `daemon-reload`;
+  - launchd: `bootout`, the same confirmed-unload wait as `install` (with no
+    removal if it runs out), then remove the file.
+- The answer is `{unit: {..., removed}}`:
+  - `removed` is true when this call did any step;
+  - with neither a file nor a manager entry, it is `removed: false`, exit 0,
+    so a repeated removal is a no-op.
+- A removal whose reload failed after the file went still has a manager
+  entry. Its rerun therefore runs `daemon-reload` and confirms, rather than
+  answering the no-op.
+- A failure is exit 1 with `wake_service_manager`, the failed step and what
+  remains. The recovery is to rerun `remove`. Registrations and the store are
+  untouched.
 
-**Compatibility.** There is no `aw` version floor. The pin is the exact
-executable's edition probe, and `status` reports the running daemon's actual
-native version and commit. The provider's frozen floor does not apply.
+**Compatibility.** There is no `aw` version floor; the provider's frozen
+floor does not apply. Two pins:
+
+- The executable is pinned by the exact executable's edition probe (section
+  1.2). `status` reports the running daemon's actual native version and
+  commit.
+- This lifecycle is its own surface, `standing-wake-service`, version 1. That
+  is what section 1.4 item 2 means by separately versioned. Its machine form
+  is a vector, `docs/vectors/standing-wake-service-v1.json`, beside the
+  section 2.7 delta: the argv, the answers, the codes and the warnings above.
+  How an executable advertises that it offers the surface is still open: a
+  field of `version --json`, or something else. Protocol coordination decides
+  it with the vector, before any implementation. Until both are pinned, no
+  consumer relies on the surface. The v1 marker and the `wake run` ACK do not
+  qualify it.
 
 **Proof (section 1.4 item 2).** Run against the real per-user managers in
 isolated fixtures that B9 owns with the gate owners:
@@ -721,7 +804,16 @@ isolated fixtures that B9 owns with the gate owners:
 - a repeated install;
 - status after a manager restart;
 - removal and a repeated removal;
-- `wake_service_wrong_user` and `wake_service_unsupported`;
+- `wake_service_wrong_user`, `wake_service_unsupported` and
+  `wake_service_manager_unavailable`;
+- each manager failure stage: a failed reload, enable or restart; an
+  unconfirmed unload; a failed bootstrap; and a removal whose reload failed.
+  Each shows the retained state in the envelope and in `status`, and a rerun
+  that completes;
+- a stopped foreign unit, including one that runs the installing executable
+  under another name, refused before any write;
+- `status` under a set `AWEB_STANDING_WAKE_STATE_DIR` and `--state-dir`
+  still reporting the default store;
 - the frozen `ai.aweb.wake` unit, other services and every identity
   untouched;
 - a written file whose daemon never reports running is
@@ -734,10 +826,14 @@ proof.
 
 - the label `ai.aweb.standing-wake`;
 - the verb group `wake service` (install, status, remove);
-- whether a `--plan` dry run is carried;
 - whether a custom store is served (here, the default store only);
 - the wrong-user rule (here, root, or a store owned by another uid);
-- the refusal spellings above.
+- the refusal spellings above;
+- the surface's advertisement and its vector (Compatibility).
+
+There is no `--plan` dry run: section 1.4's lifecycle proof does not need one,
+and the consumer's packet (OATS Integration `0acfca1b-1ef4-4be3-a7bc-40e40f5fc347`)
+does not ask for one.
 
 ## 3. Identity commands for B10
 
