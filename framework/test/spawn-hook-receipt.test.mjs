@@ -280,3 +280,48 @@ test("a home on a session provider refuses a capability that publishes its spawn
   assert.deepEqual(fx.hooks("spawn"), [], "no spawn hook ran");
   assert.equal(existsSync(homeOf(fx, "dev-t23")), false);
 });
+
+/** One hook in both modes: with fd 3 and fd 4 it publishes its receipt and its last line repeats
+ *  it; without, its last line answers it. Every other answer is the same in both. */
+const BOTH = `import { fstatSync, readSync, writeSync } from "node:fs";
+const receipt = { instance: process.env.OATS_INSTANCE, step: "done" };
+let published = false;
+try { published = fstatSync(3).isSocket() && fstatSync(4).isSocket(); } catch { /* legacy */ }
+if (published) {
+  writeSync(3, JSON.stringify({ seq: 1, receipt }) + "\\n");
+  let s = ""; const b = Buffer.alloc(1);
+  while (!s.endsWith("\\n")) { if (readSync(4, b, 0, 1, null) === 0) process.exit(9); s += b.toString("utf8"); }
+}
+console.log(JSON.stringify({ meta: receipt, env: { TEST_X: "1" }, brief: "configured", warning: "a warning", launch: { claude: "--x" }, dialogClaims: "none" }));
+`;
+
+test("the same capability with and without spawnReceipt answers the same (T1), and each home has only its own receipt (T18)", async (t) => {
+  const outcome = async (spawnReceipt) => {
+    const manifest = { environment: ["TEST_X"], hooks: { spawn: { command: "both.mjs", required: true } }, ...(spawnReceipt ? { spawnReceipt: true } : {}) };
+    const fx = v2Deployment({ souls: { dev: { soul: { work: "directory", capabilities: { "test.rcpt": { from: "here" } } } } },
+      capabilities: { "test.rcpt": { manifest, files: { "both.mjs": BOTH } } }, t });
+    const answers = ["dev-one", "dev-two"].map((name) => {
+      const r = spawn(fx, name);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      return r.json().result;
+    });
+    const rec = (name) => record(fx, name);
+    for (const name of ["dev-one", "dev-two"]) assert.deepEqual(rec(name).capabilityMeta, { "test.rcpt": { instance: name, step: "done" } }, `${name} has its own receipt only`);
+    // What a spawn of this capability decides, without what names the run (paths, times, ids).
+    const pick = (o) => ({ capabilityMeta: o.capabilityMeta, dialogClaims: o.dialogClaims, hooks: o.launch?.hooks });
+    const strip = (v) => JSON.parse(JSON.stringify(v).replaceAll(fx.base, "<base>"));
+    const brief = readFileSync(join(homeOf(fx, "dev-one"), "TASK.md"), "utf8").split("\n").filter((l) => l.includes("configured"));
+    return strip({ warnings: answers[0].warnings, brief, record: pick(rec("dev-one")), hooks: readFileSync(join(homeOf(fx, "dev-one"), ".oats-events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((e) => e.kind === "spawned").map((e) => e.data.hooks) });
+  };
+  const legacy = await outcome(false), published = await outcome(true);
+  assert.deepEqual(published, legacy);
+  // None of what is compared is vacuous: each answer of the hook is there in both.
+  assert.ok(legacy.warnings.some((w) => w.includes("a warning")), JSON.stringify(legacy.warnings));
+  assert.deepEqual(legacy.brief, ["- configured"]);
+  assert.deepEqual(legacy.record.capabilityMeta, { "test.rcpt": { instance: "dev-one", step: "done" } });
+  assert.deepEqual(legacy.record.dialogClaims, { "test.rcpt": "none" });
+  assert.deepEqual(legacy.record.hooks.launch, { claude: "--x" });
+  assert.deepEqual(legacy.record.hooks.env, { TEST_X: "1" });
+  assert.equal(legacy.record.hooks.contributions.length, 1);
+  assert.equal(legacy.hooks.flat().length, 1);
+});
