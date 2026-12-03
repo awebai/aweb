@@ -116,7 +116,7 @@ func newTeamShowServerCmd() *cobra.Command {
 		Short: "Show the team's published service, verified against the team's current key",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			home, err := selectedHome(cmd)
+			home, err := inspectingHome(cmd)
 			if err != nil {
 				return err
 			}
@@ -347,7 +347,7 @@ func executeTeamSetServer(ctx context.Context, home standinghome.Home, nameFlag,
 }
 
 // executeTeamShowServer reports the server record of domain's team name as
-// connect verifies it. The registry is the one this home records for the
+// connect verifies it, in any home: a fresh one reads anonymously. The registry is the one this home records for the
 // team, checked against the namespace's _awid record as connect checks it;
 // a home that records none reads it from that record alone, which must name
 // it.
@@ -385,7 +385,11 @@ func executeTeamShowServer(ctx context.Context, home standinghome.Home, nameFlag
 
 // recordedTeamPin is the registry this home records for teamID: its
 // membership's, else the pin of the namespace controller it holds, else "".
+// A fresh home records none.
 func recordedTeamPin(home standinghome.Home, teamID, domain string) (string, error) {
+	if home.State != standinghome.StateStanding {
+		return "", nil
+	}
 	state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("load team state: %w", err)

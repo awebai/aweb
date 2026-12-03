@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -356,13 +358,15 @@ func (r awidRecord) LookupTXT(ctx context.Context, name string) ([]string, error
 	return r.TXTResolver.LookupTXT(ctx, name)
 }
 
-// show-server needs no controller home. A member's home reads the record at
-// its membership's pin and verifies it with its own key's read of the
-// private team. A home that records nothing for the team takes the registry
-// from the namespace's _awid record alone, and is refused when it names none
-// or names one that is not a usable registry origin. (The stack's registry
-// is a loopback http origin, which an _awid record may not name, so the
-// record-named success path is not exercised here.)
+// show-server needs no selector or authority. A member's home reads the
+// record at its membership's pin and verifies it with its own key's read of
+// the private team. A fresh home, neither created nor marked, takes the
+// registry from the namespace's _awid record alone, is refused when it names
+// none or names one that is not a usable registry origin, and is left as it
+// was. A home that records the team's registry but holds no key reads
+// anonymously, and the private team refuses it. (The stack's registry is a
+// loopback http origin, which an _awid record may not name, so a fresh
+// home's read at a record-named registry is not exercised here.)
 func TestIDTeamShowServerNeedsNoControllerHome(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -374,10 +378,7 @@ func TestIDTeamShowServerNeedsNoControllerHome(t *testing.T) {
 		t.Fatalf("a member's show-server %v", shown)
 	}
 
-	empty := filepath.Join(canonicalDir(t), "empty")
-	if err := standinghome.WriteMarker(empty); err != nil {
-		t.Fatal(err)
-	}
+	fresh := filepath.Join(canonicalDir(t), "fresh")
 	for name, resolver := range map[string]awid.TXTResolver{
 		"a record naming none": op.stack.TXTResolver(),
 		"a record naming an unusable origin": awidRecord{
@@ -385,8 +386,24 @@ func TestIDTeamShowServerNeedsNoControllerHome(t *testing.T) {
 			value: "awid=v1; controller=" + didOf(op.controller) + "; registry=" + op.pin(t) + ";",
 		},
 	} {
-		if refused := runCommandLine(t, resolver, empty, "id", "team", "show-server", "--team", "crew", "--namespace", op.domain).refusal(t); !strings.Contains(refused["message"].(string), "records no registry") {
-			t.Fatalf("show-server with no recorded registry and %s: %v", name, refused)
+		if refused := runCommandLine(t, resolver, fresh, "id", "team", "show-server", "--team", "crew", "--namespace", op.domain).refusal(t); !strings.Contains(refused["message"].(string), "records no registry") {
+			t.Fatalf("a fresh home's show-server with %s: %v", name, refused)
 		}
+	}
+	if _, err := os.Stat(fresh); !os.IsNotExist(err) {
+		t.Fatalf("show-server wrote the fresh home %s: %v", fresh, err)
+	}
+
+	keyless := filepath.Join(canonicalDir(t), "keyless")
+	if err := standinghome.WriteMarker(keyless); err != nil {
+		t.Fatal(err)
+	}
+	if err := standinghome.SaveControllerMeta(keyless, op.domain, &awconfig.ControllerMeta{
+		Domain: op.domain, ControllerDID: didOf(op.controller), RegistryURL: op.pin(t), CreatedAt: "2026-11-30T00:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if refused := op.showServer(t, keyless).refusal(t); !strings.Contains(refused["message"].(string), "is private") {
+		t.Fatalf("an anonymous show-server of the private team: %v", refused)
 	}
 }

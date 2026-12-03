@@ -364,9 +364,12 @@ func readTeamServer(ctx context.Context, home standinghome.Home, resolver awid.T
 		}
 		return nil, fmt.Errorf("read team server for %s: %w", teamID, err)
 	}
-	signers, err := teamReadSigners(home.Root, domain, team)
-	if err != nil {
-		return nil, err
+	// A fresh home holds no key: its read of the team is anonymous.
+	var signers []ed25519.PrivateKey
+	if home.State == standinghome.StateStanding {
+		if signers, err = teamReadSigners(home.Root, domain, team); err != nil {
+			return nil, err
+		}
 	}
 	var current *awid.RegistryTeam
 	if err := readSignedTeamState(signers, func(key ed25519.PrivateKey) error {
