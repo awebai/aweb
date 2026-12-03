@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
 import { hostProcessState, zombieSync } from "./helpers/host-fixture.mjs";
 import { listInstances, retireInstance } from "../lib/core.mjs";
+import { thisScope } from "../lib/worktree-hooks.mjs";
 
 /** The hook: appends one JSON line of facts to <OATS_ROOT>/hook-runs.jsonl, then acts on files in
  *  <OATS_ROOT>: `hook-fail` (exit 3), `hook-sleep` (sleep N s, writing its pid first), `hook-env`
@@ -323,6 +324,7 @@ test("killed parent, add: SIGTERM mid-hook rolls back and exits 143; SIGKILL lea
   const rec = JSON.parse(readFileSync(join(home, ".oats", "trees", "gone.json"), "utf8"));
   assert.equal(rec.state, "creating");
   assert.equal(rec.hookPgid, pgidOf(orphan), "the record names the hook's group");
+  assert.deepEqual(rec.hookScope, thisScope(), "and the process scope it runs in");
   assert.equal(alive(orphan), true, "the hook outlived its parent");
   assert.ok(existsSync(join(home, ".work-gone")));
   // The next add of that purpose finishes the rollback (ending the orphan) and proceeds fresh.
@@ -332,6 +334,36 @@ test("killed parent, add: SIGTERM mid-hook rolls back and exits 143; SIGKILL lea
   assert.equal(alive(orphan), false, "the orphaned hook group was ended");
   assert.equal(again.json().result.state, "ready");
   assert.equal(again.json().result.resumed, false);
+});
+
+test("killed parent, add: a hook group recorded in another process scope, or in none, is never signalled: the next add refuses and keeps the record", async (t) => {
+  const fx = deployment(t);
+  const { home } = await fx.spawn("dev", { instance: "dev-sc", work: "checkout" });
+  const here = thisScope();
+  // The record of a killed add, as a home moved from another host or kept across a reboot (another
+  // boot), or one an older kernel wrote (no scope), would carry it. The group it names runs here,
+  // with exactly the recorded leader and start: only the scope tells.
+  for (const [purpose, scope] of [["boot", { ...here, boot: `${here.boot}-another` }], ["none", undefined]]) {
+    writeFileSync(join(fx.root, "hook-sleep"), "60");
+    rmSync(join(fx.root, "hook-sleeping"), { force: true });
+    const kill = cliChild(fx, ["worktree", "add", "--purpose", purpose, "--branch", `agents/${purpose}`, "--base", "main", "--json"], { cwd: home, env: { OATS_INSTANCE_HOME: home } });
+    assert.ok(await waitFor(() => existsSync(join(fx.root, "hook-sleeping"))), "the hook started");
+    const orphan = Number(readFileSync(join(fx.root, "hook-sleeping"), "utf8"));
+    endGroupAfter(fx, pgidOf(orphan), orphan);
+    kill.child.kill("SIGKILL");
+    await kill.done;
+    const recPath = join(home, ".oats", "trees", `${purpose}.json`);
+    const { hookScope, ...rec } = JSON.parse(readFileSync(recPath, "utf8"));
+    assert.deepEqual(hookScope, here, "fixture premise: the record names this scope");
+    writeFileSync(recPath, JSON.stringify(scope === undefined ? rec : { ...rec, hookScope: scope }));
+    const again = add(fx, home, purpose);
+    assert.notEqual(again.status, 0, again.stdout);
+    const { error } = again.json();
+    assert.equal(error.code, "E_LIFECYCLE_BUSY", error.message);
+    assert.ok(error.message.includes(`hook process group ${rec.hookPgid} (leader pid ${rec.hookPgid}, recorded start `) && error.message.includes("was not recorded in this boot and process scope"), error.message);
+    assert.equal(alive(orphan), true, "the group was not signalled");
+    assert.ok(existsSync(recPath), "the record is kept");
+  }
 });
 
 test("killed parent, add: remove completes an interrupted add instead", async (t) => {
@@ -699,6 +731,7 @@ test("killed parent, spawn: while alive the home reads as a spawn in progress an
   const marker = JSON.parse(readFileSync(join(home, ".oats-rollback-incomplete.json"), "utf8"));
   assert.equal(marker.inProgress.pid, sp.child.pid);
   assert.equal(marker.inProgress.hookPgid, pgidOf(orphan));
+  assert.deepEqual(marker.inProgress.hookScope, thisScope(), "the marker names the process scope the hook group runs in");
   assert.deepEqual(marker.cleanup.outstanding, { hooks: ["test.setup"], git: ["worktree", "branch"] });
   const rowOf = async () => (await fx.inEnv(() => listInstances(fx.root, "oats-test-nosuch"))).flatMap((a) => a.instances).find((i) => i.instance === "dev-sk");
   const live = await rowOf();
@@ -721,6 +754,31 @@ test("killed parent, spawn: while alive the home reads as a spawn in progress an
   assert.equal(tipOf(fx, "agents/dev-sk"), null, "the branch, still at its creation commit, is deleted");
   assert.equal(r.branchDeleted, false, "the receipt's own branchDeleted keeps meaning a retire's --delete-branch");
   assert.deepEqual(r.spawnCompensation, { branch: "agents/dev-sk", branchDeleted: true });
+});
+
+test("killed parent, spawn: a hook group recorded in another process scope, or in none, is never signalled: retire refuses and keeps the home", async (t) => {
+  const fx = deployment(t, { work: "worktree", lifecycle: true });
+  const here = thisScope();
+  for (const [name, scope] of [["dev-sb", { ...here, boot: `${here.boot}-another` }], ["dev-sn", undefined]]) {
+    writeFileSync(join(fx.root, "hook-sleep"), "60");
+    rmSync(join(fx.root, "hook-sleeping"), { force: true });
+    const sp = cliChild(fx, spawnArgs(name), { cwd: fx.dep });
+    assert.ok(await waitFor(() => existsSync(join(fx.root, "hook-sleeping"))), "the hook started");
+    const orphan = Number(readFileSync(join(fx.root, "hook-sleeping"), "utf8"));
+    endGroupAfter(fx, pgidOf(orphan), orphan);
+    sp.child.kill("SIGKILL");
+    await sp.done;
+    const home = join(fx.root, "dev", "instances", name);
+    const markerPath = join(home, ".oats-rollback-incomplete.json");
+    const marker = JSON.parse(readFileSync(markerPath, "utf8"));
+    const { hookScope, ...inProgress } = marker.inProgress;
+    assert.deepEqual(hookScope, here, "fixture premise: the marker names this scope");
+    writeFileSync(markerPath, JSON.stringify({ ...marker, inProgress: scope === undefined ? inProgress : { ...inProgress, hookScope: scope } }, null, 2) + "\n");
+    await assert.rejects(fx.inEnv(() => retireInstance(fx.root, name, { tmuxSession: "oats-test-nosuch" })),
+      (e) => e.code === "E_LIFECYCLE_BUSY" && e.message.includes("was not recorded in this boot and process scope") && e.message.includes("nothing was retired"));
+    assert.equal(alive(orphan), true, "the group was not signalled");
+    assert.ok(existsSync(markerPath), "the home and its marker are kept");
+  }
 });
 
 /** A spawn SIGKILLed mid-hook: → { home, orphan }. */

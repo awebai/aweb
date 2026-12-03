@@ -54,7 +54,7 @@ import { AGENT_PANE_OPTION, inspectSessionTarget, inputSessionTarget, resolveAge
 import { RETIRE_HOOK_WARNING_KIND, appendEvent, incarnationOf, recordStartBoundary, retireRefusedReason } from "./instance-events.mjs";
 import { killGroup } from "./process-group.mjs";
 import { NAMING_CALLS, NAMING_TIMEOUT_MS, suggestInstanceName } from "./instance-naming.mjs";
-import { interruptExitStatus, isStartToken, originRemoteOf, runWorktreeHooks, selfIdentity, processLiveness, processStartToken, signalGuard, terminateRecordedGroup, treeStillThere, unknownGroupNote, unverifiedGroupWarning, worktreeHooksOf } from "./worktree-hooks.mjs";
+import { interruptExitStatus, isStartToken, originRemoteOf, runWorktreeHooks, sameScope, selfIdentity, processLiveness, processStartToken, signalGuard, terminateRecordedGroup, thisScope, treeStillThere, unknownGroupNote, unverifiedGroupWarning, worktreeHooksOf } from "./worktree-hooks.mjs";
 import { CLAIM_WAIT_MS, acquireClaim, claimUnavailable, claimUnheld, claimWrite, readClaim, recordInClaim, releaseClaim, removeGoneClaim, shownHolder, unwritableCode } from "./claim.mjs";
 import { captureLoginEnvironment } from "./login-environment.mjs";
 import { kernelNode } from "./stable-node.mjs";
@@ -5320,7 +5320,7 @@ function* spawnBody(root, agent, o = {}) {
       worktreeRun = yield () => runWorktreeHooks(treeHooks, {
         envFor: (cap) => lifecycleHookEnv("worktree", cap, { home, instance, agentName: agent.name, soulDir: homeSoulTarget, soulId: preparedSoulId, contextDir: repoAbs, workspaceDir: workspaceOf(root), rootDir: root, resolved: resolvedCfg, priorMeta: hookRes.meta || {}, extraEnv: treeEnv }),
         cwd: tree, home, purpose: "", guard: treeGuard,
-        onStart: ({ pgid, hookStart }) => writeSpawnInProgressMarker("worktree", { hookPgid: pgid, hookStart }),
+        onStart: ({ pgid, hookStart }) => writeSpawnInProgressMarker("worktree", { hookPgid: pgid, hookStart, hookScope: thisScope() }),
       });
       warnings.push(...worktreeRun.warnings);
       if (worktreeRun.interrupted) {
@@ -7566,8 +7566,11 @@ function endProviderCall(call) {
     catch (read) { return `${said} could not be ended (its process group's record cannot be read: ${read?.code ?? read?.message ?? read})`; }
   }
   if (group.void !== true) {
+    // A group recorded in another boot or PID namespace, or in none, is nothing this process can
+    // see or signal: never ended here, and never judged by this namespace's /proc either.
+    if (!sameScope(group.scope, thisScope())) return `${said} could not be ended (process group ${group.pid} was not recorded in this boot and process scope, so no process here can be shown to be it); end its processes yourself where it ran, then remove ${call.path}`;
     // "foreign": the leader's pid is another process's now, so that group is gone.
-    const ended = terminateRecordedGroup({ hookPgid: group.pid, hookStart: group.processStart }, 0);
+    const ended = terminateRecordedGroup({ hookPgid: group.pid, hookStart: group.processStart, hookScope: group.scope }, 0);
     // (Members that are all zombies can act no more: they wait for a parent that does not reap
     // them, as under a container whose first process is no init.)
     if (!["none", "terminated", "killed", "foreign"].includes(ended) && groupCanAct(group.pid) !== false) return `${said} could not be ended (process group ${group.pid}: ${ended}); end its processes yourself`;

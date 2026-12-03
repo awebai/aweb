@@ -280,9 +280,12 @@ A self-contained package has an `oats.json`:
 
   Once that process is gone (killed with SIGKILL, or its rollback cut
   short), `oats retire` finishes the spawn's own compensation, in order:
-  1. it ends the hook process group the spawn left, only when the group's
-     leader runs with its recorded start time. A group whose leader has
-     exited is not signalled, and a warning names it;
+  1. it ends the hook process group the spawn left, only when the group
+     was recorded in this boot and process scope (`inProgress.hookScope`)
+     and its leader runs with its recorded start time. A group recorded
+     elsewhere, or with no scope, is not signalled and the retire refuses
+     (see below). A group whose leader has exited is not signalled, and a
+     warning names it;
   2. it runs the owed retire hooks;
   3. it removes the worktree and verifies the removal;
   4. only then, it deletes `inProgress.branch` with an atomic
@@ -1172,7 +1175,20 @@ cwd the home); this one differs:
   (the next `oats worktree add` or `remove` of that purpose rolls it back), or
   the spawn's [in-progress marker](#manifest) for a spawn (`oats retire`).
   That recovery signals the hook process group the killed parent left only
-  while the group's leader runs with its recorded start time. A group whose
+  when the record was made in this boot and process scope, and only while
+  the group's leader runs with its recorded start time. A pid and a start
+  time name a process only in the boot and PID namespace that read them, so
+  every record of a group carries that scope (`hookScope`, `gitScope`): on
+  Linux the kernel's boot id and the PID namespace, on macOS the boot
+  session id (`sysctl kern.bootsessionuuid`). A record made in another boot
+  (a reboot), on another host (a home moved or restored there), in another
+  PID namespace, or by an older kernel that recorded no scope is never
+  signalled, whatever runs here under its ids; nor is any record where this
+  host's own scope cannot be read (a restricted `/proc`, a macOS without the
+  boot session id). Such a recovery refuses with `E_LIFECYCLE_BUSY`, keeps
+  the record, and says the group "was not recorded in this boot and process
+  scope": end the group by hand where it ran, then follow the way out the
+  refusal names. A group whose
   leader has exited is never signalled, because its id may already belong to
   another group. The recovery reports it in a warning, and any leftover
   processes are ended by hand. A group that still has members while its
@@ -2279,7 +2295,11 @@ retires the home, and a provider's call must never be one of them.
   command that ran a `launch`, an `input` or a `stop` was itself killed
   while it waited (the next stop, start, input or retire of the home does
   it, before it calls you again). A stop also waits for an `input` that is
-  being sent, up to its timeout, before it asks you to `stop`. **Run your helpers inside that group and never detach
+  being sent, up to its timeout, before it asks you to `stop`. That group is
+  recorded with its boot and process scope, and a later command ends it only
+  in that same scope: a group recorded in another boot or PID namespace, or
+  with no scope, is never signalled, and the call is reported as not ended
+  until it is cleared by hand. **Run your helpers inside that group and never detach
   them** (no `setsid`, no daemon): a helper that escapes it can start a
   session OATS has no record of.
 - stderr is never read.

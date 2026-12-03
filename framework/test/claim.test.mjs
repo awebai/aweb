@@ -15,7 +15,7 @@ import { CLAIM_UNWRITABLE_CODES, CLAIM_WAIT_MS, acquireClaim, claimUnheld, readC
 import { BUSY_HOLDERS, defectOf } from "../lib/errors.mjs";
 import { READ_CLAIM_WHEN_UNWRITABLE, claimHomeFor, lifecycleClaimRefusals, releaseHomeClaim, retireClaimPath, retireClaimRefusals } from "../lib/core.mjs";
 import { purposeClaimBusy, withClaim, worktreeClaimRefusals } from "../lib/worktree.mjs";
-import { processStartToken, selfIdentity } from "../lib/worktree-hooks.mjs";
+import { processStartToken, selfIdentity, thisScope } from "../lib/worktree-hooks.mjs";
 import { hostProcessState, zombieSync } from "./helpers/host-fixture.mjs";
 
 const N1 = "a".repeat(32), N2 = "b".repeat(32);
@@ -341,12 +341,29 @@ test("a claim that every pass found held again by a process that is gone has a r
   }
 });
 
+test("a dead holder's git step recorded in another process scope, or in none, is never signalled: the takeover refuses and keeps the claim", async (t) => {
+  const gone = exitedPid();
+  const here = thisScope();
+  for (const [what, gitScope] of [["another boot", { ...here, boot: `${here.boot}-another` }], ["another PID namespace", { ...here, pidns: "pid:[1]" }], ["no scope", undefined]]) {
+    const c = claimDir(t);
+    // The step runs here with exactly the recorded leader and start: only the scope tells it apart.
+    const step = runningStep(t);
+    const record = { pid: gone, processStart: "proc:gone", nonce: N1, gitPid: step, gitStart: processStartToken(step), ...(gitScope ? { gitScope } : {}) };
+    writeFileSync(c.lock, JSON.stringify(record) + "\n");
+    const e = await withClaim(c.lock, () => assert.fail("the claim was taken"), { busy: purposeClaimBusy("p", c.lock), waitMs: 0 }).then(() => assert.fail("it did not throw"), (err) => err);
+    assert.equal(e.code, "E_LIFECYCLE_BUSY", `${what}: ${e.message}`);
+    assert.ok(e.message.includes(`git process group ${step} (leader pid ${step}, recorded start `) && e.message.includes("was not recorded in this boot and process scope"), `${what}: ${e.message}`);
+    assert.equal(alive(step), true, `${what}: the step was not signalled`);
+    assert.deepEqual(readClaim(c.lock), record, `${what}: the claim is kept as it was`);
+  }
+});
+
 test("a takeover that cannot remove the gone holder's claim after it ended that holder's step says so: the step was ended and the claim is kept, never that nothing was done", async (t) => {
   const c = claimDir(t);
   const gone = exitedPid();
   // The step a dead holder recorded: a group of its own, still running.
   const step = runningStep(t);
-  const record = { pid: gone, processStart: "proc:gone", nonce: N1, gitPid: step, gitStart: processStartToken(step) };
+  const record = { pid: gone, processStart: "proc:gone", nonce: N1, gitPid: step, gitStart: processStartToken(step), gitScope: thisScope() };
   writeFileSync(c.lock, JSON.stringify(record) + "\n");
   // The system refuses the removal of that claim, and of that claim only.
   wrapFs(t, "unlinkSync", (unlinkSync) => function (path) {
@@ -402,7 +419,7 @@ test("an acquisition whose takeover ended the dead holder's step and that is the
    *  `then(lock, n)` does (the nth one, from 1) in place of taking it. → { c, step, error }. */
   const refusedAfterEnding = async (st, then, busyOf = (c) => purposeClaimBusy("p", c.lock)) => {
     const c = claimDir(st), step = runningStep(st);
-    writeFileSync(c.lock, JSON.stringify({ pid: gone, processStart: "proc:gone", nonce: N1, gitPid: step, gitStart: processStartToken(step) }) + "\n");
+    writeFileSync(c.lock, JSON.stringify({ pid: gone, processStart: "proc:gone", nonce: N1, gitPid: step, gitStart: processStartToken(step), gitScope: thisScope() }) + "\n");
     let links = 0;
     wrapFs(st, "linkSync", (linkSync) => function (from, to) {
       if (to !== c.lock) return linkSync.call(this, from, to);

@@ -4,7 +4,7 @@
  *
  *    node provider-call-child.mjs <group file | -> <provider script> [arguments…]
  *
- *  - With a group file, it records who it is there first (`{ pid, processStart }`, created
+ *  - With a group file, it records who it is there first (`{ pid, processStart, scope }`, created
  *    exclusively), outside the home, and only then runs the provider. A kernel that finds the call
  *    of a kernel that was killed ends this group by that record before it settles anything the
  *    call may still do (lib/core.mjs endProviderCall). A file that is already there is that
@@ -20,7 +20,7 @@
  *  nothing was run. 126: the script could not be started. */
 import { spawn } from "node:child_process";
 import { existsSync, linkSync, rmSync, writeFileSync } from "node:fs";
-import { processStartToken } from "../packages/record/lib/process-identity.mjs";
+import { processStartToken, thisScope } from "../packages/record/lib/process-identity.mjs";
 
 const [groupFile, script, ...args] = process.argv.slice(2);
 const endGroup = () => process.kill(0, "SIGKILL");
@@ -38,7 +38,7 @@ if (groupFile !== "-") {
   // written, whenever this process ends (lib/core.mjs publishExclusive, the same rule).
   const own = `${groupFile}.${process.pid}.tmp`;
   try {
-    writeFileSync(own, `${JSON.stringify({ pid: process.pid, processStart })}\n`, { flag: "wx", mode: 0o600 });
+    writeFileSync(own, `${JSON.stringify({ pid: process.pid, processStart, scope: thisScope() })}\n`, { flag: "wx", mode: 0o600 });
     linkSync(own, groupFile);
   } catch { rmSync(own, { force: true }); process.exit(125); } // already there (void), or not writable: nothing is run
   rmSync(own, { force: true });

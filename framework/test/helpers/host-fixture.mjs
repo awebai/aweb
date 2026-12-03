@@ -94,7 +94,7 @@ function schedulerStubs(base) {
   return bin;
 }
 /** The system directory a fixture's kernel takes its systemd-run, env and true from
- *  (OATS_TEST_SYSTEM_TOOL_DIRS, lib/system-tools.mjs): the host's env and true, and a systemd-run that
+ *  (OATS_TEST_SYSTEM_TOOL_DIRS, lib/system-tools.mjs): the host's env, true and sysctl (where it has one), and a systemd-run that
  *  runs what follows `--` in its own process, as a scope runs it, and asks no service manager. A
  *  fixture's kernel judges itself on the unified hierarchy (FIXTURE_CGROUP), so it probes for and
  *  launches each agent's harness in a scope of its own (lib/tmux-server-scope.mjs agentScope): through
@@ -105,6 +105,11 @@ function systemToolStubs(base) {
   // The system's own, as the kernel's lookup takes them (lib/system-tools.mjs): a fixture may already
   // have narrowed PATH to its own directory.
   for (const name of ["env", "true"]) if (!existsSync(join(dir, name))) symlinkSync(SYSTEM_TOOL_DIRS.map((d) => join(d, name)).find((f) => existsSync(f)) ?? executable(name), join(dir, name));
+  // And the system's sysctl where it has one (macOS): the kernel reads its process scope with it
+  // (packages/record/lib/process-identity.mjs processScope), and without that scope no recorded
+  // process group is ever signalled. Linux reads its scope from /proc and has no need of it.
+  const sysctl = SYSTEM_TOOL_DIRS.map((d) => join(d, "sysctl")).find((f) => existsSync(f));
+  if (sysctl && !existsSync(join(dir, "sysctl"))) symlinkSync(sysctl, join(dir, "sysctl"));
   if (!existsSync(join(dir, "systemd-run"))) { // never rewritten under a child that may be running it
     writeFileSync(join(dir, "systemd-run"), '#!/bin/sh\nwhile [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done\n[ "$#" -gt 1 ] || exit 1\nshift\nexec "$@"\n');
     chmodSync(join(dir, "systemd-run"), 0o755);

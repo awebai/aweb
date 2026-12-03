@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inputInstanceSession, inspectInstanceSession, restartInstanceSession, startInstanceSession, stopInstanceSession } from "../lib/core.mjs";
 import { FAKE_CAPABILITY, FAKE_SERVER, LOST, fakeFiles, fakeManifest, fakeProvider, providerDeployment } from "./helpers/session-provider-fixture.mjs";
+import { thisScope } from "../packages/record/lib/process-identity.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI = join(HERE, "..", "bin", "oats.mjs");
@@ -652,6 +653,7 @@ test("a launch whose kernel was killed is ended with its process group before th
   const records = readdirSync(calls);
   assert.deepEqual(records.map((name) => name.replace(/^launch-\d+-[0-9a-f-]+/, "launch")).sort(), ["launch.json", "launch.json.group"]);
   const group = readJson(join(calls, records.find((name) => name.endsWith(".group"))));
+  assert.deepEqual(group.scope, thisScope(), "the group's record names the process scope it runs in");
   assert.doesNotThrow(() => process.kill(group.pid, 0), "the provider's command is still running");
   fx.clearCalls();
   assert.equal(await answerOf(fx, "stop", home), "stopped");
@@ -659,6 +661,31 @@ test("a launch whose kernel was killed is ended with its process group before th
   assert.deepEqual([callsOf(fx), stateOf(home), existsSync(calls)], [["stop:null"], "planned", false]);
   await new Promise((r) => setTimeout(r, 3000));
   assert.deepEqual([existsSync(late), existsSync(join(fx.fake, "threads"))], [false, false], "the launch never completed");
+});
+
+test("a provider command's group recorded in another process scope, or in none, is never signalled: nothing is stopped and its record is kept", async (t) => {
+  const here = thisScope();
+  for (const [name, scope] of [["kb", { ...here, boot: `${here.boot}-another` }], ["kn", undefined]]) {
+    const fx = providerDeployment(t);
+    const late = join(fx.fake, "late-launch");
+    fx.control({ [name]: { launch: { sleepMs: 2500, late } } });
+    await killedDuring(fx, SPAWN(name), name, "launch");
+    const home = homeOf(fx, name);
+    const calls = join(dirname(home), ".oats-retirement", "provider-calls", name);
+    const groupFile = join(calls, readdirSync(calls).find((n) => n.endsWith(".group")));
+    const { scope: recorded, ...group } = readJson(groupFile);
+    assert.deepEqual(recorded, here, "fixture premise: the record names this scope");
+    t.after(() => { try { process.kill(-group.pid, "SIGKILL"); } catch { /* gone */ } });
+    // The same group, as a record from another boot or host, or from a kernel that did not record
+    // its scope, names it: its leader and start are exactly what runs here.
+    writeFileSync(groupFile, `${JSON.stringify(scope === undefined ? group : { ...group, scope })}\n`);
+    fx.clearCalls();
+    const answer = await answerOf(fx, "stop", home);
+    assert.notEqual(answer, "stopped", "the home is not settled over a call that may still act");
+    assert.doesNotThrow(() => process.kill(-group.pid, 0), "the group was not signalled");
+    assert.deepEqual(callsOf(fx).filter((c) => c.startsWith("stop")), [], "the provider's stop was never sent");
+    assert.ok(existsSync(groupFile), "the call's records are kept");
+  }
 });
 
 test("an input whose kernel was killed is ended with its process group before a retire's stop: it restarts nothing after the home is gone", async (t) => {

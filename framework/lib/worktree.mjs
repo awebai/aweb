@@ -41,7 +41,7 @@ import {
   refuseBesideRetire, retirePendingMarkerPath, stableSoulId, workspaceOf,
 } from "./core.mjs";
 import {
-  endOwnGroupSync, interruptExitStatus, isStartToken, processStartToken, runWorktreeHooks, scrubRemoteUrl, selfIdentity, signalGuard, terminateRecordedGroup, treeStillThere,
+  endOwnGroupSync, interruptExitStatus, isStartToken, processStartToken, runWorktreeHooks, scrubRemoteUrl, selfIdentity, signalGuard, terminateRecordedGroup, thisScope, treeStillThere,
   processLiveness, unknownGroupNote, unverifiedGroupWarning, verifiedAlive, worktreeHooksOf,
 } from "./worktree-hooks.mjs";
 
@@ -74,7 +74,7 @@ function git(argv, { timeout = 120_000, env = {}, input } = {}) {
  *  → Promise<{ ok, out, err, status }>. A parent killed outright does not take its git with it, and
  *  a recovery that went ahead while that git still ran could see it finish late, on the tree or
  *  branch the recovery just made. So the step starts in its own process group, held in
- *  `read` before git exists; `track({ gitPid, gitStart })` records it (in the purpose's claim or
+ *  `read` before git exists; `track({ gitPid, gitStart, gitScope })` records it (in the purpose's claim or
  *  the tree record) and only then is it released to `exec git`. A parent killed before that
  *  closes the step's stdin, and git never runs. A recovery ends a recorded git that still runs
  *  (endRecordedGit) before it acts. `track(null)` clears it once git has exited and, after a
@@ -95,7 +95,7 @@ export function trackedGit(argv, { track, timeout = 120_000 }) {
     child.on("error", (e) => done({ ok: false, out, err: `git could not be started: ${e.message}`, status: null }));
     const gitStart = child.pid ? processStartToken(child.pid) : null;
     let trackError = null;
-    if (gitStart) { try { track({ gitPid: child.pid, gitStart }); tracked = true; } catch (e) { trackError = e; } }
+    if (gitStart) { try { track({ gitPid: child.pid, gitStart, gitScope: thisScope() }); tracked = true; } catch (e) { trackError = e; } }
     child.stdin.end(tracked ? "\n" : "");
     const timer = setTimeout(() => { timedOut = true; terminateGroup(child); }, timeout);
     child.on("close", (code, signal) => {
@@ -114,15 +114,15 @@ export function trackedGit(argv, { track, timeout = 120_000 }) {
   });
 }
 
-/** End the git step a dead holder recorded (`{ gitPid, gitStart }`), only when its leader runs with
- *  the recorded start time (terminateRecordedGroup): SIGTERM, which git answers by removing its lock
+/** End the git step a dead holder recorded (`{ gitPid, gitStart, gitScope }`), only when it was recorded in
+ *  this process scope and its leader runs with the recorded start time (terminateRecordedGroup): SIGTERM, which git answers by removing its lock
  *  files, then SIGKILL. → { owed?, remedy?, warning?, ended? }: `owed` stops the caller, which keeps `at` (the
  *  claim or record naming the step); `remedy` is the way out; `ended` says that the step was signalled and
  *  is gone, for a caller that then fails (lib/claim.mjs takeOver). A step whose leader's start cannot be
  *  read is owed, never a warning: it may still be that git, about to change the tree or the branch. */
 function endRecordedGit(holder, at, otherwise = `remove ${at}`) {
   if (!holder?.gitPid) return {};
-  const rec = { hookPgid: holder.gitPid, hookStart: holder.gitStart };
+  const rec = { hookPgid: holder.gitPid, hookStart: holder.gitStart, hookScope: holder.gitScope };
   const ended = terminateRecordedGroup(rec);
   if (ended === "survived") return { owed: `git process group ${holder.gitPid}, left running by a killed oats worktree command, survived SIGKILL`, remedy: "end that process, then retry" };
   if (ended === "unknown") return { owed: unknownGroupNote(rec, "git"), remedy: unknownGroupRemedy(holder.gitPid, "git", otherwise) };
@@ -576,7 +576,7 @@ async function worktreeAddOf(homeArg, o) {
   const { recoveryWarnings } = claimed;
   // This add's own git steps are recorded in its record (trackedGit), for a recovery after a SIGKILL.
   const track = (gitStep) => {
-    const { gitPid: _gp, gitStart: _gs, ...rest } = rec;
+    const { gitPid: _gp, gitStart: _gs, gitScope: _gc, ...rest } = rec;
     rec = gitStep ? { ...rest, ...gitStep } : rest;
     writeRecord(recPath, rec);
   };
@@ -628,7 +628,7 @@ async function worktreeAddOf(homeArg, o) {
       run = await runWorktreeHooks(hooks, {
         envFor: (cap) => lifecycleHookEnv("worktree", cap, { ...ctx, extraEnv: env }),
         cwd: treeReal, home, purpose, stream: o.stream !== false, guard,
-        onStart: ({ pgid, hookStart }) => { rec = { ...rec, hookPgid: pgid, hookStart }; writeRecord(recPath, rec); },
+        onStart: ({ pgid, hookStart }) => { rec = { ...rec, hookPgid: pgid, hookStart, hookScope: thisScope() }; writeRecord(recPath, rec); },
       });
       warnings.push(...run.warnings);
       if (run.interrupted) {
@@ -652,7 +652,7 @@ async function worktreeAddOf(homeArg, o) {
       guard.restore();
     }
   }
-  const { pid: _pid, processStart: _ps, hookPgid: _pg, hookStart: _hs, branchCreated: _bc, gitPid: _gp, gitStart: _gs, ...kept } = rec;
+  const { pid: _pid, processStart: _ps, hookPgid: _pg, hookStart: _hs, hookScope: _hc, branchCreated: _bc, gitPid: _gp, gitStart: _gs, gitScope: _gc, ...kept } = rec;
   rec = { ...kept, state: "ready", hooks: run.receipt, readyAt: new Date().toISOString() };
   writeRecord(recPath, rec);
   appendEvent(home, { kind: "worktree-added", data: { purpose, path: tree, branch, base, baseOid: oid, remote, member: member || null, hooks: run.receipt } });

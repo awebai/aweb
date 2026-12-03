@@ -6,7 +6,7 @@
  *  (systemTool: `ps`, `sysctl`). The kernel reads all of them from here (lib/system-tools.mjs,
  *  lib/worktree-hooks.mjs, lib/session-seen.mjs), and so do this package's locks. Dependency-free. */
 import { execFileSync, spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
 // ---------- system tools: programs run from the system's own directories ----------
@@ -218,12 +218,13 @@ export function processLiveness(record) {
 
 // ---------- the boot a record was taken in ----------
 
-/** macOS's boot time, from the system's sysctl (systemTool), never one the caller's PATH names: a
- *  PATH without /usr/sbin, or with another sysctl first, must not change or lose the boot id. */
-function systemSysctl() {
+/** A macOS kernel value (`name`, by default the boot time), from the system's sysctl (systemTool),
+ *  never one the caller's PATH names: a PATH without /usr/sbin, or with another sysctl first, must
+ *  not change or lose the boot id. */
+function systemSysctl(name = "kern.boottime") {
   const tool = systemTool("sysctl");
   if (!tool.file) throw new Error(tool.reason);
-  return execFileSync(tool.file, ["-n", "kern.boottime"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+  return execFileSync(tool.file, ["-n", name], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
 }
 /** This boot's identity, or null where the kernel cannot read one. A boot is what ends every
  *  process the kernel may have recorded: the sessions, their terminal server, a sweep.
@@ -256,6 +257,44 @@ export const sameBoot = (a, b) => typeof a === "string" && a !== "" && typeof b 
 /** Whether the two known identities establish another kernel boot. Without either boot the
  *  reader must judge the process itself; a missing/unreadable start remains unknown, never gone. */
 export const takenInAnotherBoot = (boot) => (holder) => Boolean(boot) && typeof holder.bootId === "string" && holder.bootId !== "" && !sameBoot(holder.bootId, boot);
+
+// ---------- the process scope a group record was taken in ----------
+
+/** The scope in which a pid names one process: what a record of a process group must carry before
+ *  any process here is signalled on its strength (terminateRecordedGroup). A boot alone is not
+ *  one: on Linux every PID namespace of a kernel shares its boot id, and macOS's boot id here
+ *  (bootId) is a timestamp.
+ *   - Linux: `{ boot, pidns }`, the kernel's boot id and this process's PID namespace
+ *     (`/proc/self/ns/pid`, as `pid:[<inode>]`).
+ *   - macOS: `{ boot }`, the boot session id (`sysctl -n kern.bootsessionuuid`), a random id
+ *     the kernel makes at each boot; macOS has one PID namespace.
+ *  → the scope, or null where any part of it cannot be read (a restricted /proc, a macOS without
+ *  the boot session id, another platform): never half of one. Read from the kernel without
+ *  privileges and written only into the records that name a group. */
+export function processScope({ platform = process.platform, read = (p) => readFileSync(p, "utf8"), readlink = readlinkSync, sysctl = systemSysctl } = {}) {
+  try {
+    if (platform === "linux") {
+      const boot = bootId({ platform, read });
+      const pidns = String(readlink("/proc/self/ns/pid")).trim();
+      return boot && pidns ? { boot, pidns } : null;
+    }
+    if (platform === "darwin") {
+      const boot = String(sysctl("kern.bootsessionuuid")).trim();
+      return boot ? { boot } : null;
+    }
+  } catch { /* unknown */ }
+  return null;
+}
+let ownScope;
+/** processScope, read once per process: a process keeps its boot and its PID namespace. */
+export const thisScope = () => (ownScope === undefined ? (ownScope = processScope()) : ownScope);
+const scopeParts = (scope) => scope !== null && typeof scope === "object" && !Array.isArray(scope) ? Object.entries(scope) : null;
+/** True only for two known scopes with the same parts, each a non-empty string and equal. */
+export function sameScope(a, b) {
+  const pa = scopeParts(a), pb = scopeParts(b);
+  if (!pa || !pb || !pa.length || pa.length !== pb.length) return false;
+  return pa.every(([k, v]) => typeof v === "string" && v !== "" && Object.hasOwn(b, k) && b[k] === v);
+}
 
 /** Whether a lock record names the boot it was taken in or its holder's start (`bootId`,
  *  `processStart`), whatever their values. */

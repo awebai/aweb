@@ -21,9 +21,9 @@ import { dirname, join } from "node:path";
 import { terminateGroup, watchGroup, TERM_GRACE_MS } from "./process-group.mjs";
 import { moduleCopyProblem, providerHomeTrust, trustedCapability } from "./home-integrity.mjs";
 import { PROVIDER_TREE_GIT } from "./instance-git.mjs";
-import { isStartToken, processLiveness, processStart, processStartToken } from "../packages/record/lib/process-identity.mjs";
+import { isStartToken, processLiveness, processStart, processStartToken, sameScope, thisScope } from "../packages/record/lib/process-identity.mjs";
 
-export { PS_ENV, isStartToken, processLiveness, processStart, processStartToken, runPs } from "../packages/record/lib/process-identity.mjs";
+export { PS_ENV, isStartToken, processLiveness, processScope, processStart, processStartToken, runPs, sameScope, thisScope } from "../packages/record/lib/process-identity.mjs";
 
 export const WORKTREE_HOOK_TIMEOUT_MS = 30 * 60 * 1000;
 /** The fixed timeout, or the test seam's value (a positive integer of milliseconds). */
@@ -50,9 +50,15 @@ export const verifiedAlive = (record) => processLiveness(record).state === "aliv
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const groupHasMembers = (pgid) => { try { process.kill(-pgid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
 
-/** End a hook process group a killed parent left behind (`{ hookPgid, hookStart }`
+/** End a hook process group a killed parent left behind (`{ hookPgid, hookStart, hookScope }`
  *  from its record), synchronously: SIGTERM, then SIGKILL after `graceMs`.
- *  The group is signalled only when its leader (pid = pgid) is alive with the
+ *  A pid and a start token name a process only in the boot and PID namespace that read them
+ *  (processScope): the record's `hookScope` must be this process's own (`scope`) before anything
+ *  else is read. A record from another scope (a home moved to another host, a record left before a
+ *  reboot, another PID namespace), or one with none (written by a kernel that did not record it),
+ *  is "unknown" and never signalled, whatever runs here under its ids; so is any record where this
+ *  process's own scope cannot be read.
+ *  Within the scope, the group is signalled only when its leader (pid = pgid) is alive with the
  *  recorded start token: that alone proves the pgid is still this run's. A
  *  group whose leader is gone is never signalled, members or not — the record
  *  may have outlived the group and its id been reused by an unrelated one
@@ -63,10 +69,13 @@ const groupHasMembers = (pgid) => { try { process.kill(-pgid, 0); return true; }
  *  "none", whatever its leader reads as: the kernel answers that, not procfs or ps.
  *  → "none" (nothing to end) | "terminated" | "killed" | "survived"
  *    | "foreign" (the leader is someone else) | "unverified" (leader gone, members left: not signalled)
- *    | "unknown" (members left, the leader's start unreadable: not signalled). */
-export function terminateRecordedGroup(rec, graceMs = TERM_GRACE_MS) {
+ *    | "unknown" (recorded in another scope or in none, or members left and the leader's start
+ *      unreadable: not signalled). */
+export function terminateRecordedGroup(rec, graceMs = TERM_GRACE_MS, { scope = thisScope() } = {}) {
   const pgid = rec?.hookPgid;
-  if (!Number.isSafeInteger(pgid) || pgid <= 1 || !groupHasMembers(pgid)) return "none";
+  if (!Number.isSafeInteger(pgid) || pgid <= 1) return "none";
+  if (!sameScope(rec.hookScope, scope)) return "unknown";
+  if (!groupHasMembers(pgid)) return "none";
   const leader = processStart(pgid);
   if (leader.state === "unknown") return "unknown";
   if (leader.state === "gone") return groupHasMembers(pgid) ? "unverified" : "none";
@@ -79,14 +88,18 @@ export const unverifiedGroupWarning = (pgid, what = "hook") =>
   `${what} process group ${pgid} was not signalled: its leader exited, so the group cannot be proven to be this run's; end any leftover processes yourself`;
 
 /** What a refusal says of an "unknown" group (terminateRecordedGroup): its id, the recorded start
- *  of its leader and why that start cannot be read now. The caller adds what it kept and the way out.
+ *  of its leader, and why it is unknown: it was not recorded in this boot and process scope, or its
+ *  leader's start cannot be read now. The caller adds what it kept and the way out. The recorded
+ *  scope itself is never printed: it is read from the same file.
  *  The recorded start is printed only when it is a token of the kernel's (isStartToken), else as
  *  `none`: `rec` is read from a file (a claim, a tree record, a spawn's marker). The id is an
  *  integer whenever a group is "unknown". */
-export function unknownGroupNote(rec, what = "hook") {
+export function unknownGroupNote(rec, what = "hook", { scope = thisScope() } = {}) {
+  const named = `${what} process group ${rec.hookPgid} (leader pid ${rec.hookPgid}, recorded start ${isStartToken(rec.hookStart) ? rec.hookStart : "none"})`;
+  if (!sameScope(rec.hookScope, scope)) return `${named} was not recorded in this boot and process scope (${scope ? "its record names another boot or PID namespace, or none" : "this host's own cannot be read"}), so no process here can be shown to be that ${what} and it was not signalled`;
   const s = processStart(rec.hookPgid);
   const reason = s.state === "unknown" ? s.reason : "its leader's start time could not be read";
-  return `${what} process group ${rec.hookPgid} (leader pid ${rec.hookPgid}, recorded start ${isStartToken(rec.hookStart) ? rec.hookStart : "none"}) still has members, and its leader's start cannot be read (${reason}), so whether it is still that ${what} cannot be told and it was not signalled`;
+  return `${named} still has members, and its leader's start cannot be read (${reason}), so whether it is still that ${what} cannot be told and it was not signalled`;
 }
 
 /** End the group of a hook this process is running, synchronously, once its leader has

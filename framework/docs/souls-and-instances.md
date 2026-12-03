@@ -2300,7 +2300,12 @@ you have checked it: the record `.oats/trees/<p>.json`, or the claim
 `.oats/trees/<p>.lock`. The same holds for a hook or git step the killed
 command left running: when its leader's start cannot be read, it is not
 signalled, nothing is rolled back, and the refusal names its process group
-and the way out (`kill -TERM -- -<pgid>` once checked, then retry). An `add` that is interrupted (SIGINT, SIGTERM, SIGHUP) while its hooks
+and the way out (`kill -TERM -- -<pgid>` once checked, then retry). So too
+when the hook or git step was recorded in another boot or process scope (a
+reboot, a home moved to another host, another PID namespace) or by an older
+kernel that recorded none: it is never signalled, whatever runs here under
+its ids, and the refusal says it "was not recorded in this boot and process
+scope" ([capabilities.md](capabilities.md)). An `add` that is interrupted (SIGINT, SIGTERM, SIGHUP) while its hooks
 run ends the running hook, rolls back and exits 128 + the signal number
 (`E_INTERRUPTED`); one killed outright leaves the `creating` record for the
 next `add` or `remove`. A killed `add` can simply be run again. A required

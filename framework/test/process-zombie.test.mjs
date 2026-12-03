@@ -14,7 +14,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { processLiveness, processStart, runPs, terminateRecordedGroup, verifiedAlive } from "../lib/worktree-hooks.mjs";
+import { processLiveness, processStart, runPs, terminateRecordedGroup, thisScope, verifiedAlive } from "../lib/worktree-hooks.mjs";
 import { hostProcessState, zombieSync } from "./helpers/host-fixture.mjs";
 
 const SEAM = "OATS_TEST_PROCESS_START_PS";
@@ -213,12 +213,12 @@ test("a recorded group whose leader is a zombie and that still has members is pr
     assert.equal(identity.state, "alive", `${reader}: a zombie leader still proves whose group it is: ${JSON.stringify(identity)}`);
     assert.equal(identity.zombie, true, reader);
     // Another run's record: the group is not this record's, and is not signalled.
-    assert.equal(reading(reader, () => terminateRecordedGroup({ hookPgid: pgid, hookStart: "proc:another-run" }, 500)), "foreign", reader);
+    assert.equal(reading(reader, () => terminateRecordedGroup({ hookPgid: pgid, hookStart: "proc:another-run", hookScope: thisScope() }, 500)), "foreign", reader);
     assert.equal(alive(member), true, `${reader}: a foreign group is not signalled`);
   }
   const reader = READERS[0];
   const hookStart = reading(reader, () => processStart(pgid)).token;
-  const ended = reading(reader, () => terminateRecordedGroup({ hookPgid: pgid, hookStart }, 500));
+  const ended = reading(reader, () => terminateRecordedGroup({ hookPgid: pgid, hookStart, hookScope: thisScope() }, 500));
   // The regression this pins: were a zombie leader "gone" for identity, the group would be
   // "unverified" and its member left running.
   assert.notEqual(ended, "unverified");

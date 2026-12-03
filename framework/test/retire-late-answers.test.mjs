@@ -32,7 +32,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSy
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as errors from "../lib/errors.mjs";
-import { processStartToken } from "../lib/worktree-hooks.mjs";
+import { processStartToken, thisScope } from "../lib/worktree-hooks.mjs";
 import { hostProcessState, killAndReap, waitUntil, zombieSync } from "./helpers/host-fixture.mjs";
 import { startGated } from "./helpers/fs-gate-preload.mjs";
 import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
@@ -249,7 +249,7 @@ test("a retire that signals the worktree hook group an interrupted spawn left, a
   groups.add(pgid);
   const hookStart = processStartToken(pgid);
   assert.equal(typeof hookStart, "string", "fixture premise: the start of the group's leader can be read");
-  writeFileSync(markerPath, JSON.stringify({ ...marker, inProgress: { ...marker.inProgress, hookPgid: pgid, hookStart } }, null, 2) + "\n");
+  writeFileSync(markerPath, JSON.stringify({ ...marker, inProgress: { ...marker.inProgress, hookPgid: pgid, hookStart, hookScope: thisScope() } }, null, 2) + "\n");
   const before = snapshot(home);
 
   // Nothing is awaited from here to the assertion on the leader's state: this process reaps its
