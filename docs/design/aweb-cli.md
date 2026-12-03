@@ -598,7 +598,7 @@ This is section 1.4 item 2's lifecycle for the wake service: the per-user unit
 that keeps `aweb wake run` running. It is a separately versioned E6.2 surface,
 and a framework consumer relies on it only once it is pinned. It replaces, as
 behaviour, the frozen provider's `oats aweb wake install | status | uninstall`
-(oats-aweb `0e1b1bb6`, `docs/wake-service.md` and `lib/wake-service.mjs`),
+(oats-aweb `0e1b1bb6`, `oats-aweb:docs/wake-service.md` and `lib/wake-service.mjs`),
 which keeps serving frozen seats unchanged. The custody unit is not in this
 proposal.
 
@@ -617,7 +617,7 @@ the operator in their own shell, as the user who runs the seats.
   `wake_service_inside_instance`. This check comes first, before any path is
   captured, any file is written or the manager is called. An agent's shell
   carries a session's `PATH`, which the unit would record. The frozen provider
-  has the same rule (oats-aweb `0e1b1bb6`, `docs/wake-service.md`:23–28,
+  has the same rule (oats-aweb `0e1b1bb6`, `oats-aweb:docs/wake-service.md`:23–28,
   `lib/wake-service.mjs`:317–319). `status` stays read-only and answers
   anywhere.
 
