@@ -12,6 +12,10 @@ HARNESS_CASES = ["aweb/version/head-build"]
 REQUIRED_CASES = [
     *HARNESS_CASES,
     "aweb/workspace/connect-and-status",
+    "aweb/id-create/in-a-prepared-namespace",
+    "aweb/id-create/refused-before-the-record",
+    "aweb/id-team-create/in-a-prepared-namespace",
+    "aweb/id-team-create/refused-without-the-controller",
     "aweb/init/unsupported-zero-effects",
     "aweb/encryption-key/setup",
     "aweb/encryption-key/rotate",
@@ -25,9 +29,8 @@ REQUIRED_CASES = [
     "aweb/chat/send",
 ]
 PENDING_THROUGH_AWEB = [
-    "identity creation: aweb id create, global and team-member identities",
-    "namespace controller: aweb id namespace prepare-controller",
-    "team creation and membership: aweb id team create, add-member, fetch-cert, install-cert",
+    "identity creation: aweb id create --local and --no-address (team-member identities)",
+    "team membership: aweb id team add-member, fetch-cert, install-cert",
     "workspace: aweb who, id team list and members",
     "mail: aweb mail send, reply, show --message-id; plain and encrypted; same team, global, cross-server",
     "chat: aweb chat history; encrypted chat",

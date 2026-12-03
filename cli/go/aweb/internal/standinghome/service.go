@@ -335,6 +335,17 @@ func AdmissionRegistry(home Home, team string) (string, error) {
 	return pinnedRegistry(home, team, identity.RegistryURL)
 }
 
+// IdentityRegistry is the home's identity pin, identity.yaml's registry_url,
+// under TeamRegistry's origin checks: canonical, set, and not the frozen
+// registry. No flag, environment or discovery supplies it.
+func IdentityRegistry(home Home) (string, error) {
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
+	if err != nil {
+		return "", fmt.Errorf("read the identity of %s: %w", filepath.ToSlash(home.Root), err)
+	}
+	return pinnedRegistry(home, "", identity.RegistryURL)
+}
+
 // pinnedRegistry is the one registry origin the recorded values name for
 // team: each canonical, all agreeing, at least one, and not the frozen
 // registry. Refusals name the field, never a value that may carry
