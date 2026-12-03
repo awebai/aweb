@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "error": {
+    "code": "E_TEAM_DEFAULT",
+    "message": "messaging:leave: E_TEAM_DEFAULT: default is the workspace's default team and cannot be left",
+    "details": {
+      "exit": 1,
+      "envelope": {
+        "schemaVersion": 1,
+        "ok": false,
+        "error": {
+          "code": "E_TEAM_DEFAULT",
+          "message": "E_TEAM_DEFAULT: default is the workspace's default team and cannot be left"
+        }
+      }
+    }
+  }
+}

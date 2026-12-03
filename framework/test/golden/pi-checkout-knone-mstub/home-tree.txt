@@ -1,0 +1,25 @@
+.agents/
+.agents/skills/
+.agents/skills/golden-messaging/
+.agents/skills/golden-messaging/SKILL.md
+.claude/
+.claude/skills -> ../.agents/skills
+.oats/
+.oats/bin/
+.oats/bin/oats -> <kernel>/bin/oats.mjs
+.oats/modules/
+.oats/modules/golden.messaging/
+.oats/modules/golden.messaging/hooks/
+.oats/modules/golden.messaging/hooks/retire.mjs
+.oats/modules/golden.messaging/hooks/spawn.mjs
+.oats/modules/golden.messaging/inject.md
+.oats/modules/golden.messaging/oats.json
+.oats/modules/golden.messaging/skills/
+.oats/modules/golden.messaging/skills/golden-messaging/
+.oats/modules/golden.messaging/skills/golden-messaging/SKILL.md
+.oats-events.jsonl
+AGENTS.md
+CLAUDE.md -> AGENTS.md
+TASK.md
+instance.json
+work -> <base>/deployment/ws

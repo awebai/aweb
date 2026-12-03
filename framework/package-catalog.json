@@ -1,0 +1,96 @@
+{
+  "policy": "docs/official-catalog.md",
+  "packages": {
+    "oats.okf": {
+      "url": "https://github.com/awebai/oats-okf.git",
+      "ref": "v6.3.0",
+      "path": "oats-package"
+    },
+    "oats.aweb": {
+      "url": "https://github.com/awebai/oats-aweb.git",
+      "ref": "v1.49.2",
+      "path": "oats-package"
+    },
+    "oats.jira": {
+      "url": "https://github.com/awebai/oats-jira.git",
+      "ref": "v1.0.1",
+      "path": "oats-package"
+    },
+    "oats.linear": {
+      "url": "https://github.com/awebai/oats-linear.git",
+      "ref": "v1.0.1",
+      "path": "oats-package"
+    },
+    "oats.authoring": {
+      "url": "https://github.com/awebai/oats-authoring.git",
+      "ref": "v1.0.3",
+      "path": "oats-package"
+    },
+    "oats.engineering": {
+      "url": "https://github.com/awebai/oats-engineering.git",
+      "ref": "v1.18.0",
+      "path": "oats-package"
+    },
+    "oats.cloning": {
+      "url": "https://github.com/awebai/oats-cloning.git",
+      "ref": "v1.1.0",
+      "path": "oats-package"
+    },
+    "oats.apps": {
+      "url": "https://github.com/awebai/oats-apps.git",
+      "ref": "v1.0.0",
+      "path": "oats-package"
+    },
+    "oats.bb": {
+      "url": "https://github.com/oats-project/oats-bb.git",
+      "ref": "v0.8.0",
+      "path": "oats-package"
+    },
+    "oats.machine": {
+      "url": "https://github.com/awebai/oats-machine.git",
+      "ref": "v0.1.1",
+      "path": "oats-package"
+    },
+    "oats.framework": {
+      "url": "https://github.com/awebai/oats.git",
+      "ref": "oats-framework/v1.31.0",
+      "path": "oats-package"
+    }
+  },
+  "capabilities": {
+    "oas.okf": {
+      "package": "oats.okf",
+      "capability": "oats.okf"
+    },
+    "oas.aweb": {
+      "package": "oats.aweb",
+      "capability": "oats.aweb"
+    },
+    "oas.jira": {
+      "package": "oats.jira",
+      "capability": "oats.jira"
+    },
+    "oas.linear": {
+      "package": "oats.linear",
+      "capability": "oats.linear"
+    },
+    "oas.authoring": {
+      "package": "oats.authoring",
+      "capability": "oats.authoring"
+    },
+    "oats.knowledge-theory": "oats.framework",
+    "oats.core": "oats.framework",
+    "oats.setup": "oats.framework",
+    "oats.onboarding": "oats.framework",
+    "oats.okf-harvest": "oats.okf",
+    "oats.okf-maintenance": "oats.okf",
+    "oats.aweb-tasks": "oats.aweb",
+    "oats.engineering-expert": "oats.engineering",
+    "oats.developer": "oats.engineering",
+    "oats.code-review": "oats.engineering",
+    "oats.maintainer": "oats.engineering",
+    "oats.folio": "oats.apps",
+    "oats.library": "oats.apps",
+    "oats.machine-care": "oats.machine"
+  }
+}

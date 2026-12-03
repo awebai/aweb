@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://oats.dev/schemas/workspace-v2.json",
+  "title": "Workspace declaration v2 (oats-workspace.yaml)",
+  "description": "Data shape only. Members carry NO revision (a member is always its latest state); `external` sources REQUIRE a full 40-hex commit; absolute filesystem paths are refused anywhere in this file (host paths belong in oats-local.yaml). Reciprocal membership is observed over Git remotes, not declared here.",
+  "type": "object",
+  "required": ["schemaVersion", "name"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "const": 2 },
+    "name": { "$ref": "#/$defs/slug" },
+    "members": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/memberRef" },
+      "description": "Repo refs without revision. Each becomes a member only when its oats-membership.yaml names this workspace back."
+    },
+    "packages": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/packageId" },
+      "additionalProperties": { "$ref": "#/$defs/packageVersion" },
+      "description": "The ONLY versioned things: <package-id>: <version | git ref with @revision>."
+    },
+    "teams": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/label" },
+      "additionalProperties": { "$ref": "#/$defs/team" },
+      "description": "SHARED teams: <label>: { description?, team? }. `team` is the messaging provider's team id, the same for everyone; without it the team is declared but not yet created (readiness team-unmapped). The default team and which teams each soul may join are defaultTeam and souls: below; a deployment's local teams live in its oats-local.yaml where localTeams allows them. A label never gates, restricts or partitions anything."
+    },
+    "defaultTeam": {
+      "$ref": "#/$defs/label",
+      "description": "The workspace's fallback default team, a label of teams: in this file: a soul's souls: default wins over it, and so does a deployment's local defaultTeam where localTeams: true."
+    },
+    "localTeams": {
+      "type": "boolean",
+      "description": "Whether deployments may declare their own teams and defaultTeam in oats-local.yaml (every soul may join a local team). Absent: false; then local teams and a local defaultTeam are refused (E_WORKSPACE_SCHEMA reason local-teams-closed)."
+    },
+    "souls": {
+      "type": "object",
+      "propertyNames": { "type": "string", "pattern": "^(?:\\*|[a-z0-9][a-z0-9._-]*/(?:\\*|[a-z0-9]+(?:-[a-z0-9]+)*))$" },
+      "additionalProperties": { "$ref": "#/$defs/soulTeams" },
+      "description": "Per soul pattern (\"*\", <member|package>/* or <member|package>/<soul>), the soul's default team and the other teams it may join. The most specific key gives the soul's teams outright (lists never merge); the most specific key that sets a default gives its default. A soul no key matches has its default only. Every label is a label of teams: in this file."
+    },
+    "defaults": { "$ref": "#/$defs/defaults" },
+    "stores": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/slug" },
+      "additionalProperties": { "$ref": "#/$defs/memberRef" },
+      "description": "Knowledge stores, declared once: <name>: <repo ref>."
+    },
+    "messaging": {
+      "type": "object",
+      "description": "Opaque provider payload consumed by the messaging core capability. A team's provider id is teams.<label>.team."
+    },
+    "tasks": {
+      "type": "object",
+      "description": "Opaque provider payload consumed by the capability that fills the tasks slot, merged at the same layer as messaging: (above the manifest's defaults, below a soul's tasks: payload). Kernels before the workspace-tasks-payload feature refuse this key."
+    },
+    "external": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/external" },
+      "description": "Souls adopted by reference from repos that are NOT members; pinned to a full commit."
+    }
+  },
+  "$defs": {
+    "slug": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
+    "label": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$", "maxLength": 64, "description": "A team label: at most 64 characters (0.44.0), the length the Desktop shows." },
+    "capabilityName": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+    "packageId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+    "packageVersion": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?:v?\\d+(?:\\.\\d+)*(?:[-+][0-9A-Za-z.-]+)?|git:(?:git@[^@\\s/:]+:)?[^@\\s]+@(?:[0-9a-f]{40}|(?!-)(?!.*(?:\\.\\.|@\\{|\\^|~|:|\\?|\\*|\\[|\\\\|\\.lock$|\\.$|/$|^/))[!-?A-~]+))$",
+      "description": "Exactly two forms: a bare version (v2.1.3) resolved through the catalog, or git:<repo>@<ref> (a direct package ref). lib/packages.mjs#classifyPackageValue is the full grammar."
+    },
+    "memberRef": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?:git@[^@\\s]+|ssh:/{2}[A-Za-z0-9._~][A-Za-z0-9._~-]*@[^@\\s]+|[^@\\s]+)$",
+      "description": "A repo ref (git:<host>/<path>, https://…, git@host:path.git, ssh://<user>@<host>[:<port>]/<path> with no password, file:///…) with NO @revision."
+    },
+    "pinnedRef": {
+      "type": "string",
+      "pattern": "^(?:git@[^@\\s]+|ssh:/{2}[A-Za-z0-9._~][A-Za-z0-9._~-]*@[^@\\s]+|[^@\\s]+)@[0-9a-f]{40}$",
+      "description": "<repo ref>@<full 40-hex commit OID>."
+    },
+    "repoKey": {
+      "type": "string",
+      "pattern": "^[^\\s@/][^\\s@]*/[^\\s@]+$",
+      "description": "Canonical repo identity <host>/<path> (or local/<abs-path> for file remotes), as produced by parseRepoRef(...).key."
+    },
+    "fromLocation": {
+      "anyOf": [
+        { "const": "package" },
+        { "const": "here" },
+        { "$ref": "#/$defs/repoKey" }
+      ],
+      "description": "WHERE a capability comes from — a location, never a version."
+    },
+    "capabilityRef": {
+      "type": "object",
+      "required": ["from"],
+      "additionalProperties": false,
+      "properties": { "from": { "$ref": "#/$defs/fromLocation" } }
+    },
+    "capabilityChoice": { "anyOf": [{ "$ref": "#/$defs/capabilityRef" }, { "const": "off" }] },
+    "capabilityMap": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/capabilityName" },
+      "additionalProperties": { "$ref": "#/$defs/capabilityChoice" }
+    },
+    "slotDefault": {
+      "anyOf": [
+        { "const": "none" },
+        {
+          "type": "object",
+          "maxProperties": 1,
+          "propertyNames": { "$ref": "#/$defs/capabilityName" },
+          "additionalProperties": { "$ref": "#/$defs/capabilityRef" }
+        }
+      ],
+      "description": "At most one capability fills a slot; `none` leaves it empty."
+    },
+    "team": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "description": { "type": "string" },
+        "team": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$", "description": "The messaging provider's team id (for oats.aweb, <team>:<namespace>). Absent: declared, not yet created. The kernel's safety rule: never '-'-led, no whitespace or control characters, at most 256 characters; the provider validates its own shape." }
+      }
+    },
+    "soulTeams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default": { "$ref": "#/$defs/label", "description": "The soul's default team: a label of teams: in this file." },
+        "teams": {
+          "anyOf": [
+            { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/label" } },
+            { "const": "any" }
+          ],
+          "description": "The other teams the soul may join: labels of teams: in this file, or \"any\" for every one. [] (or no teams) is default only."
+        }
+      }
+    },
+    "defaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "capabilities": { "$ref": "#/$defs/capabilityMap" },
+        "knowledge": { "$ref": "#/$defs/slotDefault" },
+        "messaging": { "$ref": "#/$defs/slotDefault" },
+        "tasks": { "$ref": "#/$defs/slotDefault" }
+      }
+    },
+    "external": {
+      "type": "object",
+      "required": ["source", "soul"],
+      "additionalProperties": false,
+      "properties": {
+        "source": { "$ref": "#/$defs/pinnedRef" },
+        "soul": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?![A-Za-z]:)(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))[^/\\\\\u0000]+(?:/[^/\\\\\u0000]+)*$",
+          "description": "Repository-relative directory holding the soul's soul.yaml."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "retired": "dev-pi-worktree-kstub-mstub-modellist",
+  "agent": "dev",
+  "retention": {
+    "worktree": "retained",
+    "movedTo": "<base>/deployment/.agents/worktrees/ws/agents-dev-pi-worktree-kstub-mstub-modellist",
+    "branch": "agents/dev-pi-worktree-kstub-mstub-modellist",
+    "detachedAt": null,
+    "recordedBranch": "agents/dev-pi-worktree-kstub-mstub-modellist"
+  },
+  "worktreeRemoved": false,
+  "branchDeleted": false,
+  "removedDir": true,
+  "capabilityMeta": {
+    "golden.messaging": {
+      "retired": true,
+      "ran": "retire",
+      "alias": "dev-pi-worktree-kstub-mstub-modellist"
+    }
+  }
+}

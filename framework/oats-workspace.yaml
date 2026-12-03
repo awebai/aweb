@@ -1,0 +1,67 @@
+schemaVersion: 2
+name: oats
+
+# The official OATS development workspace (workspace model v2). Every framework
+# repository is a member: it backlinks here with its own oats-membership.yaml, and
+# its souls/ and capabilities/ are discovered at its latest default-branch state.
+# The package repositories are ALSO package publishers; what they publish is
+# consumed only through `packages:` below (member and publisher never collapse).
+members:
+  - git:github.com/awebai/oats          # the host is a member too
+  - git:github.com/awebai/oats-okf
+  - git:github.com/awebai/oats-aweb
+  - git:github.com/awebai/oats-authoring
+  - git:github.com/awebai/oats-jira
+  - git:github.com/awebai/oats-linear
+  - git:github.com/awebai/oats-cloning
+  - git:github.com/awebai/oats-apps
+
+# The only versioned things. Bare versions resolve through the official catalog
+# (package-catalog.json in this repository). Declaring a package here is the
+# decision to trust it; oats-lock.json records its commit and integrity.
+# Coordination is not pinned: this repository's souls compose its own copy of
+# the engineering template (capabilities/, TEMPLATE-RELEASE).
+packages:
+  oats.framework: v1.31.0
+  oats.okf: v6.3.0
+  oats.aweb: v1.49.2
+  oats.jira: v1.0.1
+  oats.linear: v1.0.1
+  oats.authoring: v1.0.3
+  oats.bb: git:github.com/oats-project/oats-bb@v0.8.0   # the bb session provider and its plugin; a RELEASE pin, never a commit (the plugin reads its version)
+  oats.apps: git:github.com/awebai/oats-apps@v1.0.0   # bare version once every deployment's CLI carries the catalog entry
+
+# Shared teams: the same provider team for everyone.
+teams:
+  oats: { description: The OATS framework team, team: "default:oats.aweb.ai" }
+
+# Team model 3 (OATS 0.38; 0.36.1 and 0.37.x accept these keys without applying
+# them). Deployments keep their own personal teams and default team in
+# oats-local.yaml (localTeams: true); every soul may join the shared oats team.
+localTeams: true
+souls:
+  "*": { teams: [oats] }
+
+# The framework's own souls consume the official core, knowledge and messaging
+# providers as packages, exactly as an adopter does. Every soul gets messaging:
+# review asks and coordination arrive by mail. A soul opts out with
+# `messaging: none` in its soul.yaml.
+defaults:
+  capabilities:
+    oats.core: { from: package }
+    oats.bb: { from: package }   # every soul can be spawned on bb; a tmux home is untouched by it
+  knowledge: { oats.okf: { from: package } }
+  messaging: { oats.aweb: { from: package } }
+  tasks: none
+
+# Knowledge stores. The provider does not read this block; each machine binds
+# the bases in its knowledge bindings file. The store names below are also the
+# BASE ALIASES the souls' okf.json files commit to ("oats/<node>",
+# "aweb/<node>"), so every machine must bind them under exactly these names:
+#   oats → the OATS central base   (root knowledge/, accepted branch main, id oats-knowledge)
+#   aweb → the aweb project's base, read-only (root knowledge/, accepted branch main, id aweb-oss-knowledge)
+# Each binding's "id" is the base's own: it must equal the id in that base's
+# knowledge/okf-base.json (above), or every read of the base fails with E_BASE.
+stores:
+  oats: git:github.com/oats-project/oats-knowledge
+  aweb: git:github.com/awebai/aweb

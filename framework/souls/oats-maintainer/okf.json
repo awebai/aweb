@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "subjects": [
+    "workstream/oats-direction",
+    "workstream/coordination",
+    "system/oats-kernel",
+    "system/oats-desktop",
+    "workstream/provider-integration",
+    "workstream/operations",
+    "workstream/positioning",
+    "workstream/workspace-administration"
+  ]
+}

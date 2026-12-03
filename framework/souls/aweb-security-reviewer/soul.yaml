@@ -1,0 +1,10 @@
+schemaVersion: 2
+name: aweb-security-reviewer
+description: The aweb app's security reviewer. A fresh agent reads one change to the aweb app at one commit against the app's UI threat model, read-only, reports PASS or FAIL with each finding by severity and what it checked, then retires itself.
+work: directory
+# Stateless across changes: no knowledge slot, nothing to promote.
+knowledge: none
+# oats.core and messaging come from the workspace defaults.
+capabilities:
+  oats.aweb-design: { from: here }             # the aweb-ui-threat-model skill, and the aweb voice
+launch: { harness: pi, model: github-copilot/gpt-6.2-astra }   # the role's preference: another model family than the app's builders; each machine may override it
