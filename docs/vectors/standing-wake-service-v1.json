@@ -133,8 +133,8 @@
         "a stale receipt (argv differs) authorising an action",
         "an owned removal interrupted after the file went refused instead of completed",
         "a receipt that is a link, owned by another user or not mode 0600 accepted",
-        "an install with a changed unit against an owned fileless entry rewriting the receipt, writing anything or calling the manager before refusing, or the manager entry changed",
-        "remove then the changed install failing after that refusal, or an install with the receipt's own argv in that state refused"
+        "an install with a changed unit against an owned fileless entry rewriting the receipt, writing anything or taking a mutating manager action before refusing, or the manager entry changed",
+        "remove then the changed install failing after that refusal, or an install in that state whose rendered unit has both the receipt's argv and its digest refused"
       ]
     },
     "receipt": {
@@ -164,7 +164,7 @@
       },
       "accepted": "only when it is a regular file, not a link, owned by the user and mode 0600; any other receipt proves nothing",
       "private": "implementation evidence of the client (section 1.2): a consumer reads status and typed results, never the receipt",
-      "transition": "while our manager entry has no file and is owned only through the receipt, install proceeds only when its unit text equals the receipt's (same argv and digest), so its receipt write rewrites identical content; a changed unit refuses wake_service_conflict before any write or manager call, the receipt and the manager entry kept, and the recovery is remove (completing by the receipt) then install; with the file present the marker proves ownership, so a receipt rewrite for a changed unit loses nothing"
+      "transition": "while our manager entry has no file and is owned only through the receipt, install proceeds only when its unit text equals the receipt's (same argv and digest), so its receipt write rewrites identical content; a changed unit refuses wake_service_conflict before any write or mutating manager action (only the read-only queries that check the entry run first), the receipt and the manager entry kept, and the recovery is remove (completing by the receipt) then install; with the file present the marker proves ownership, so a receipt rewrite for a changed unit loses nothing"
     },
     "failure": {
       "rule": "effects run in order; a failed step stops there; nothing done is rolled back and no compensating action is taken; the envelope names the step and the known state; the recovery is to rerun the same verb",
@@ -367,7 +367,7 @@
       },
       "controls": [
         "exit 0 with a written file whose daemon never verified",
-        "any file written or manager call before a refusal",
+        "any file written or mutating manager action before a refusal",
         "the daemon of another process accepted as verified",
         "an exit 1 envelope after a known unit-file write that omits unit or states written false",
         "a rerun after a failed step that does not complete from the retained state",

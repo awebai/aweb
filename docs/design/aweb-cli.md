@@ -723,8 +723,9 @@ so ownership then needs a receipt.
   and digest). Its receipt write then rewrites identical content, and the
   entry's proof survives any later failure.
   - An `install` with a changed unit, a different `--oats-bin` for example,
-    refuses with `wake_service_conflict` before any write or manager call,
-    keeping the receipt and the manager entry. The message directs the
+    refuses with `wake_service_conflict` before any write or mutating
+    manager action, keeping the receipt and the manager entry. Only the
+    read-only manager queries that check the entry run before it. The message directs the
     operator to finish the interrupted removal first.
   - The recovery is `remove`, which completes by the receipt, then the
     changed `install`.
@@ -939,11 +940,14 @@ isolated fixtures that B9 owns with the gate owners:
   - refused likewise: the same entry with a stale receipt whose argument
     array differs, or with a receipt that is a link, owned by another user
     or not mode 0600;
-  - the replacement transition. An `install` with a changed `--oats-bin`
-    against an owned fileless entry refuses before any write or manager call,
-    and its receipt and manager entry are unchanged. Then `remove` completes by that receipt, and the
-    changed `install` succeeds. An `install` with the receipt's own
-    arguments in that state completes;
+  - the replacement transition:
+    - an `install` with a changed `--oats-bin` against an owned fileless
+      entry refuses before any write or mutating manager action, and its
+      receipt and manager entry are unchanged;
+    - then `remove` completes by that receipt, and the changed `install`
+      succeeds;
+    - an `install` in that state whose rendered unit has both the receipt's
+      argument array and its digest completes;
 - the retained result:
   - an exit 1 envelope after a known unit-file write, or a known file
     removal, that carries only `error` is malformed;
