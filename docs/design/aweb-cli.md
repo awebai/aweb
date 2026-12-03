@@ -606,6 +606,15 @@ own build's version and commit. It serves only standing bindings.
 **Commands.** `aweb wake service install | status | remove [--json]`, run by
 the operator in their own shell, as the user who runs the seats.
 
+- `install` and `remove` refuse inside an OATS instance: when
+  `OATS_INSTANCE_HOME` or `OATS_HOME` is set and not empty, they exit 2 with
+  `wake_service_inside_instance`. This check comes first, before any path is
+  captured, any file is written or the manager is called. An agent's shell
+  carries a session's `PATH`, which the unit would record. The frozen provider
+  has the same rule (oats-aweb `0e1b1bb6`, `docs/wake-service.md`:23–28,
+  `lib/wake-service.mjs`:317–319). `status` stays read-only and answers
+  anywhere.
+
 - They act only on this user's per-user manager: launchd's `gui/<uid>` domain
   on macOS, `systemctl --user` on Linux.
 - They are separate from `wake register`, readiness and grant revocation.
@@ -671,6 +680,39 @@ the operator in their own shell, as the user who runs the seats.
   another search path, or a launchd job loaded from another plist. When its
   recorded path (systemd `FragmentPath`, launchd `path`) is neither our path
   nor empty, it is foreign too.
+
+**Ownership without the file.** While the file is present, its marker decides
+ownership. A manager entry for our label with no file at our path has no
+marker to check. Its label, recorded path, pid or version alone prove nothing,
+so ownership then needs a receipt.
+
+- **The receipt.** `install` writes it before it writes the unit file:
+  `~/.config/aweb-standing/wake-service/ai.aweb.standing-wake.json`, a regular
+  file owned by the user with mode 0600, written atomically. It sits outside
+  the wake store, whose layout this surface leaves unchanged. It records:
+  - the uid and the manager;
+  - the label and the unit path;
+  - the unit's exact program argument array;
+  - the SHA-256 of the unit text being written.
+  Every write of the unit file is preceded by a receipt for that text.
+- **When it proves ownership.** A manager entry with no file is ours only when
+  all of these hold:
+  - a receipt exists, read without following a link;
+  - it names this uid, manager, label and path;
+  - the manager's own definition of the entry matches the receipt. systemd
+    `show -p FragmentPath,ExecStart`, or launchd `print`'s path, program and
+    arguments, must give our path, or an empty path, and exactly the
+    receipt's argument array.
+
+  A stale receipt, one whose argument array or path differs from the entry,
+  authorises nothing.
+- **Without that evidence.** `install` and `remove` refuse with
+  `wake_service_conflict` before any destructive step, whether the entry's
+  path is our path or empty. The entry is left in place for the operator.
+- **When the receipt goes.** `remove` deletes it as its last step: only after
+  the manager confirms the label gone and the file is removed. A removal
+  interrupted after the file went therefore still holds its witness for the
+  rerun.
 - A frozen `aw wake run` unit is not foreign here, and a standing unit is not
   foreign to the frozen provider. Each broker serves its own store, and one
   identity is never delivered by both (section 2.7).
@@ -679,13 +721,14 @@ the operator in their own shell, as the user who runs the seats.
 
 | Check | Refusal |
 | --- | --- |
+| Not inside an OATS instance (`OATS_INSTANCE_HOME`, `OATS_HOME`) | `wake_service_inside_instance` |
 | A supported per-user manager is present: macOS launchd or Linux systemd `--user`, with its command on `PATH` | `wake_service_unsupported` |
 | The user's manager is usable: `launchctl print gui/<uid>` answers (an ssh session on macOS has no such domain), or `systemctl --user show-environment` reaches the user bus | `wake_service_manager_unavailable` |
 | Not run as root, and the user owns the standing store | `wake_service_wrong_user` |
 | A marked standing store exists at the default selection, since only `wake register` creates one; `AWEB_STANDING_WAKE_STATE_DIR` unset, because the unit would not carry it | `wake_store_not_standing` (message: register a home first); `wake_service_state_dir` |
 | The executable's basename and its link target's are both `aweb` | `wake_service_executable_name` |
 | `oats` (`--oats-bin`, else on `PATH`) and `node` are found | `wake_service_path`, naming each missing command |
-| No foreign standing unit | `wake_service_conflict`, naming each unit's path and its retire steps |
+| No foreign standing unit, and no manager entry for our label without a file unless the receipt proves it ours | `wake_service_conflict`, naming each unit's path and its retire steps |
 | No standing broker running outside our unit: the store's lock owner is our unit's process or its child | `wake_service_unsupervised`, naming the pid |
 
 - Then the effects, in order. A failed step stops there. Nothing already done
@@ -757,10 +800,12 @@ therefore the store the unit runs, whatever the caller's selectors.
 **`remove`.**
 
 - It refuses before any effect, as `install` does:
+  - inside an OATS instance, `wake_service_inside_instance`;
   - an unsupported manager is `wake_service_unsupported`, and an unusable one
     `wake_service_manager_unavailable`;
-  - a foreign file at our path, or a manager entry for our label recorded
-    from another path, is `wake_service_conflict`.
+  - `wake_service_conflict` for any of: a foreign file at our path; a manager
+    entry for our label recorded from another path; a manager entry with no
+    file that the receipt does not prove ours.
 - Removal is complete only when both are true: the manager no longer knows
   the label, and the file is gone. The manager's answer is the evidence:
   - systemd: `show` gives `LoadState=not-found`;
@@ -769,14 +814,17 @@ therefore the store the unit runs, whatever the caller's selectors.
   there, keeps what remains and rolls nothing back:
   - systemd: `disable --now`, remove the file, `daemon-reload`;
   - launchd: `bootout`, the same confirmed-unload wait as `install` (with no
-    removal if it runs out), then remove the file.
+    removal if it runs out), then remove the file;
+  - both: once the manager confirms the label gone and the file is gone,
+    delete the receipt.
 - The answer is `{unit: {..., removed}}`:
   - `removed` is true when this call did any step;
-  - with neither a file nor a manager entry, it is `removed: false`, exit 0,
-    so a repeated removal is a no-op.
+  - with no file, no manager entry and no receipt, it is `removed: false`,
+    exit 0, so a repeated removal is a no-op.
 - A removal whose reload failed after the file went still has a manager
-  entry. Its rerun therefore runs `daemon-reload` and confirms, rather than
-  answering the no-op.
+  entry and its receipt. Its rerun proves the entry ours by the receipt, runs
+  `daemon-reload`, confirms and deletes the receipt, rather than answering the
+  no-op.
 - A failure is exit 1 with `wake_service_manager`, the failed step and what
   remains. The recovery is to rerun `remove`. Registrations and the store are
   untouched.
@@ -812,6 +860,17 @@ isolated fixtures that B9 owns with the gate owners:
   that completes;
 - a stopped foreign unit, including one that runs the installing executable
   under another name, refused before any write;
+- ownership without the file:
+  - the positive control: a removal interrupted after the file went (a
+    failed `daemon-reload`) completes on rerun by its receipt;
+  - refused before any destructive step, by both `install` and `remove`: a
+    manager entry for our label with no file and no receipt, with our path
+    recorded and with an empty path;
+  - refused likewise: the same entry with a stale receipt whose argument
+    array differs;
+- `wake_service_inside_instance` for `install` and `remove` under
+  `OATS_INSTANCE_HOME` and under `OATS_HOME`, before any write or manager
+  call, while `status` still answers;
 - `status` under a set `AWEB_STANDING_WAKE_STATE_DIR` and a set
   `AW_WAKE_STATE_DIR` still reporting the default store, and a service
   command given `--state-dir` refused as a usage error (exit 2), never
@@ -831,6 +890,7 @@ proof.
 - whether a custom store is served (here, the default store only);
 - the wrong-user rule (here, root, or a store owned by another uid);
 - the refusal spellings above;
+- the receipt's path and fields (Ownership without the file);
 - the surface's advertisement and its vector (Compatibility).
 
 There is no `--plan` dry run: section 1.4's lifecycle proof does not need one,
