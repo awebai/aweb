@@ -717,6 +717,18 @@ so ownership then needs a receipt.
   the manager confirms the label gone and the file is removed. A removal
   interrupted after the file went therefore still holds its witness for the
   rerun.
+- **A replacement never spends the only witness.** While our manager entry
+  has no file and is owned only through the receipt, `install` goes ahead
+  only when its unit text is exactly the receipt's (the same argument array
+  and digest). Its receipt write then rewrites identical content, and the
+  entry's proof survives any later failure.
+  - An `install` with a changed unit, a different `--oats-bin` for example,
+    refuses with `wake_service_conflict` before any write, keeping the
+    receipt. The message names the interrupted removal.
+  - The recovery is `remove`, which completes by the receipt, then the
+    changed `install`.
+  - While the file is present its marker proves ownership, so there a
+    receipt rewrite for a changed unit loses nothing.
 - A frozen `aw wake run` unit is not foreign here, and a standing unit is not
   foreign to the frozen provider. Each broker serves its own store, and one
   identity is never delivered by both (section 2.7).
@@ -926,6 +938,11 @@ isolated fixtures that B9 owns with the gate owners:
   - refused likewise: the same entry with a stale receipt whose argument
     array differs, or with a receipt that is a link, owned by another user
     or not mode 0600;
+  - the replacement transition. An `install` with a changed `--oats-bin`
+    against an owned fileless entry refuses before any write, and its
+    receipt is unchanged. Then `remove` completes by that receipt, and the
+    changed `install` succeeds. An `install` with the receipt's own
+    arguments in that state completes;
 - the retained result:
   - an exit 1 envelope after a known unit-file write, or a known file
     removal, that carries only `error` is malformed;
