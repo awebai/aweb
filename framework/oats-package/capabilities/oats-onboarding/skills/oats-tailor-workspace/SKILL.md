@@ -90,14 +90,11 @@ findings and its starting point:
   what is worth keeping (decisions, rejected alternatives, discoveries,
   lessons; never descriptions of the code), and that agents consult it before
   they act.
-- **Tasks**, by the tasks default the getting-started skill wrote
-  (`defaults.tasks` in `oats-workspace.yaml`, and the hand-over's Tasks
-  line). One rule per case:
-  - **aweb's task list by default** (no tracker found): with
-    `oats.aweb-tasks`, keep it unless the person switches. Author no
-    tasks capability.
-  - **Beside a tracker** (`tasks: none`: GitHub issues, or another tasks
-    tool): offer to make a tasks capability for their use case. Look first
+- **Tasks.** The getting-started skill writes no tasks default, and the
+  framework ships no tasks provider of its own. One rule per case:
+  - **No tracker:** author no tasks capability, and leave `defaults.tasks`
+    out.
+  - **Beside a tracker** (GitHub issues, or another tasks tool): offer to make a tasks capability for their use case. Look first
     at how they work: their labels and states, who files issues and who
     closes them, and what agents may do there. Build it with the person, as
     this workspace's own capability (over `gh issue` for GitHub issues).
@@ -106,9 +103,9 @@ findings and its starting point:
     (the installed kernel's `docs/capabilities.md`). For a tool the catalog has a provider for (`oats.jira`, `oats.linear`),
     copy that provider as the starting point, as above. It must expose what
     agents can operate, and say what stays with humans. On their yes, it
-    replaces `none` as the tasks default. Don't leave `none` without asking,
-    and don't pin a generic provider in its place. On their no, `none`
-    stays, and step 6 says so.
+    becomes the tasks default (`defaults.tasks`). Don't leave the tracker
+    unconnected without asking, and don't pin a generic provider in its
+    place. On their no, there is no tasks default, and step 6 says so.
 
   Never name a second tasks provider in a soul's `capabilities:` beside a
   default (`E_SLOT_CONFLICT`): the workspace's tasks capability goes in

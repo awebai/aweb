@@ -132,8 +132,8 @@ package; the two never merge (`from: <repo>` reads its latest `capabilities/`,
 
 **Capabilities** are bundles of skills, an instruction inject, commands and
 hooks. Three are **core capabilities** with exactly one slot each per soul:
-knowledge (`oats.okf`), messaging (`oats.aweb`) and tasks (`oats.aweb-tasks`,
-`oats.jira`, `oats.linear`), because an agent needs one memory, one address and one task
+knowledge (`oats.okf`), messaging (`oats.aweb`) and tasks (`oats.jira`,
+`oats.linear`, or a workspace's own), because an agent needs one memory, one address and one task
 list. Everything else is additive; `oats.core` (operating inside OATS) is a
 default almost every soul has. A capability comes `from: package`, `from:
 <member repo key>` or, in a soul, `from: here` (its own repo or package). A

@@ -43,9 +43,6 @@ It holds:
   workspace, or on the person's own account when they signed in);
 - the harness's channel mode: development, confirmed by OATS at each start
   (Claude with aweb), or none;
-- Tasks (a new workspace with aweb): `oats.aweb-tasks`, or `none` beside a
-  tracker the agents use, for you to connect with the person
-  (`/oats-tailor-workspace`);
 - what the person may want to know later, which the entry skill's message
   to them left out.
 
@@ -107,9 +104,7 @@ only the secrets, the logins and the installs that capture their shell.
    login over https is enough for these reads. A new workspace has the host
    as its only member repository, `oats.framework` pinned, `oats.core` as a
    default and you as its setup soul; the entry skill may also have added
-   `oats.aweb` with a team and a tasks default (`defaults.tasks`:
-   `oats.aweb-tasks`, or `none` beside a tracker, as the hand-over's Tasks
-   line says), and an older entry skill a first developer soul:
+   `oats.aweb` with a team, and an older entry skill a first developer soul:
 
    ```bash
    oats workspace status --dir D --json

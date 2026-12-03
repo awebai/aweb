@@ -322,34 +322,24 @@ test("a common hostname gets a keyed hash of the machine id, never the id itself
   assert.doesNotMatch(flat, /first eight characters of `\/etc\/machine-id`|IOPlatformUUID` on macOS, lowercased/);
 });
 
-test("a new workspace with aweb defaults to aweb tasks, and to `tasks: none` only beside a tracker it found", () => {
+test("getting-started writes no tasks default, and no live skill or reference teaches the retired aweb tasks provider", () => {
   const flat = skill.replace(/\s+/g, " ");
-  // The skeleton carries the tasks default; the rule says when it is `none`.
-  assert.match(skill, /\n  tasks: \{ oats\.aweb-tasks: \{ from: package \} \}\s+# or `tasks: none` \(step 1\)\n/);
-  assert.ok(flat.includes("The default is aweb's task list (`oats.aweb-tasks`). It gives way only to a tracker the person already uses, which you find, never ask about"));
-  // Issues switched on are GitHub's default, so only a used issue list is a tracker.
-  assert.ok(flat.includes("`gh issue list -R <owner>/<repo> --state all --limit 1 --json number --jq length --search "));
-  assert.ok(flat.includes("Issues switched on but unused are no tracker"));
-  assert.ok(flat.includes("step 7 writes `tasks: none`"));
-  assert.ok(flat.includes("Ask only when unsure, as the final-values message's one open line, prefilled with the answer you'd pick: ticket keys the person didn't name"));
-  assert.doesNotMatch(flat, /no `tasks:` default/);
-  // Onboarding does not edit the team's instructions: the first task opts the team in.
+  // The framework ships no tasks provider: the skeleton has no tasks line, the hand-over no Tasks line.
+  assert.doesNotMatch(skill, /\n  tasks: /);
+  assert.doesNotMatch(flat, /- Tasks \(new workspace/);
+  // Onboarding does not edit the team's instructions.
   assert.doesNotMatch(skill, /AWEB_TASKS_LINE|aw instructions set/);
-  // Beside a tracker, the hand-off keeps aweb's list empty.
-  assert.ok(flat.includes("Leave aweb's task list empty: one task there opts your whole group in to it. To use aweb's task list instead, ask the setup assistant."));
-  // Every path reaches item 6, the hand-over records the choice, and the found-list and no-messaging skeletons carry no tasks line.
-  assert.ok(flat.includes("- Tasks (new workspace with aweb): oats.aweb-tasks | none: the agents use"));
-  assert.ok(flat.includes("`tasks: none` with one. On a machine found-list, leave it out."));
-  assert.ok(flat.includes("leave out the `oats.aweb` line, the `messaging` line, the `tasks` line, `teams` and `defaultTeam`"));
-  // The issues check is pinned to recent, human issues, and a non-GitHub project is a question, not a default.
-  assert.ok(flat.includes(`--search "updated:>=<date 180 days ago> -author:app/renovate -author:app/dependabot"`));
-  assert.ok(flat.includes("a project kept somewhere other than GitHub (its issues can't be read)"));
-  assert.ok(flat.includes("Now run step 1's GitHub-issues check if it waited for this login"));
-  assert.ok(flat.includes("ask now in one line, prefilled with their GitHub issues (`tasks: none`)"));
-  // The setup expert's tailor skill keeps the default rather than adding a second tasks provider.
+  assert.ok(flat.includes("leave out the `oats.aweb` line, the `messaging` line, `teams` and `defaultTeam`"));
   const tailor = read("oats-package/capabilities/oats-onboarding/skills/oats-tailor-workspace/SKILL.md").replace(/\s+/g, " ");
-  assert.ok(tailor.includes("with `oats.aweb-tasks`, keep it unless the person switches"));
+  assert.ok(tailor.includes("The getting-started skill writes no tasks default, and the framework ships no tasks provider of its own."));
+  assert.ok(tailor.includes("**No tracker:** author no tasks capability, and leave `defaults.tasks` out."));
+  // A soul never holds two tasks providers.
   assert.ok(tailor.includes("(`E_SLOT_CONFLICT`)"));
+  for (const file of ["skills/oats-getting-started/SKILL.md", "oats-package/capabilities/oats-onboarding/skills/oats-tailor-workspace/SKILL.md",
+    "oats-package/capabilities/oats-setup/skills/oats-setup-expert/SKILL.md", "oats-package/capabilities/oats-setup/skills/oats-setup-model/SKILL.md",
+    "docs/integrations.md", "docs/layers.md"]) {
+    assert.ok(!read(file).includes("oats.aweb-tasks"), `${file} names no retired aweb tasks provider`);
+  }
 });
 
 test("pi's aweb extension is installed without its bundled skills", () => {
@@ -478,24 +468,22 @@ test("getting-started: the Desktop's system libraries are among step 2's checks,
   assert.ok(flat.includes("**ALSA missing:** the Desktop needs it, so step 1's list names its package, to install with the other system packages"));
 });
 
-test("tailoring: tasks has one rule per case, aweb's list kept by default and an offer beside a tracker", () => {
+test("tailoring: tasks has one rule per case, no tasks capability without a tracker and an offer beside one", () => {
   const tailor = read("oats-package/capabilities/oats-onboarding/skills/oats-tailor-workspace/SKILL.md").replace(/\s+/g, " ");
   assert.ok(tailor.includes("Author coordination and knowledge, and tasks when its rule below says so"));
   assert.ok(!tailor.includes("Author coordination, knowledge and tasks as plain capabilities"), "tasks is not authored in every case");
-  assert.ok(tailor.includes("**aweb's task list by default** (no tracker found): with `oats.aweb-tasks`, keep it unless the person switches. Author no tasks capability."));
-  assert.ok(tailor.includes("**Beside a tracker** (`tasks: none`: GitHub issues, or another tasks tool): offer to make a tasks capability for their use case."));
+  assert.ok(tailor.includes("**No tracker:** author no tasks capability, and leave `defaults.tasks` out."));
+  assert.ok(tailor.includes("**Beside a tracker** (GitHub issues, or another tasks tool): offer to make a tasks capability for their use case."));
   assert.ok(tailor.includes("their labels and states, who files issues and who closes them, and what agents may do there"));
   assert.ok(tailor.includes("as this workspace's own capability (over `gh issue` for GitHub issues)"));
-  assert.ok(tailor.includes("Don't leave `none` without asking, and don't pin a generic provider in its place."));
+  assert.ok(tailor.includes("Don't leave the tracker unconnected without asking, and don't pin a generic provider in its place."));
   assert.ok(tailor.includes("default (`E_SLOT_CONFLICT`): the workspace's tasks capability goes in `defaults.tasks`."));
   assert.ok(!tailor.includes("the tracker's capability replaces `none`"), "the old rule that pinned a provider beside a tracker");
   assert.ok(read("docs/integrations.md").replace(/\s+/g, " ").includes("The setup expert then offers to make a tasks capability of the workspace's own for that tracker"));
   // The conversation is the setup expert's own; a sub-agent writes the files; the manifest fills the tasks slot.
   assert.ok(tailor.includes("You hold that conversation with the person yourself; a sub-agent only writes the files after it. Its manifest declares `\"layer\": \"tasks\"`"));
-  // getting-started promises an offer, not a connection.
+  // getting-started promises no connection.
   const gs = skill.replace(/\s+/g, " ");
-  assert.ok(gs.includes("the setup assistant offers to connect them\") and step 7 writes `tasks: none`; the setup expert offers to connect the tracker with the person later."));
-  assert.ok(gs.includes("Your agents use your <GitHub issues | tracker>; the setup assistant offers to connect them."));
   assert.ok(!/setup assistant connects them|setup expert connects the tracker/.test(gs));
 });
 

@@ -193,8 +193,7 @@ files live (the host, in plain words: "kept with your notes-app code on
 GitHub", or "in a new private space on your GitHub, `<workspace>-oats`"),
 the messaging account, the folder where their agents live, OATS Desktop
 installed and opened, the name on their commits (only when Git has none),
-where their agents keep track of work (tasks, below), and the changes to
-their computer ("How to work"). Don't ask for the GitHub
+and the changes to their computer ("How to work"). Don't ask for the GitHub
 owner (below), or for the coding agent the setup expert runs on: it is you,
 when you are `claude`, `codex` or `pi`. When an answer changes a default (a
 name, a host, a fresh start or a join), derive every default again and show
@@ -284,37 +283,6 @@ the final values in one short message before you go on. The rules:
   (`Ubuntu` for `ubuntu`), their GitHub profile name, found after step 3
   (`gh api user --jq '.name // .login'`), and the line says "your GitHub
   name". Step 7 uses it without asking again.
-- **Tasks, a new workspace with aweb only:** where the agents track work.
-  The default is aweb's task list (`oats.aweb-tasks`). It gives way only to
-  a tracker the person already uses, which you find, never ask about. The
-  first message can't know their projects yet, so its line says "aweb's
-  task list, unless your projects already use a tracker"; once they have
-  named them, look, and the final-values message (above) gives the result.
-  A tracker is:
-  - **GitHub issues:** a project's GitHub repository with an issue, open or
-    closed, updated in the last 180 days and not opened by a bot:
-    `gh issue list -R <owner>/<repo> --state all --limit 1 --json number --jq length --search "updated:>=<date 180 days ago> -author:app/renovate -author:app/dependabot"`
-    prints `1`. Issues switched on but unused are no tracker, and so is a
-    repository with issues switched off (the command says they are
-    disabled). If gh isn't logged in yet, step 3 runs this check after its
-    login.
-  - **Jira, Linear or another tracker:** the person named it in their
-    answers, or ticket keys are in the project's recent branch names or
-    commit subjects (`git -C <dir> log -50 --format=%s`,
-    `git -C <dir> branch -a --format='%(refname:short)'`): one prefix
-    matching `[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*` with two different numbers,
-    other than `UTF`, `SHA`, `ISO`, `RFC`, `CVE`, `ES`, `HTTP`, `TLS`,
-    `PEP` and `GPT`.
-
-  With a tracker, the agents keep using it: the line says so ("your agents
-  use your GitHub issues; the setup assistant offers to connect them") and
-  step 7 writes `tasks: none`; the setup expert offers to connect the
-  tracker with the person later. Without one, the line says "aweb's task list, shared by your
-  agents". Ask only when unsure, as the final-values message's one open
-  line, prefilled with the answer you'd pick: ticket keys the person didn't
-  name, a project kept somewhere other than GitHub (its issues can't be
-  read), or a `gh issue list` that failed for another reason. An existing
-  workspace or a machine found-list has no tasks line: its owner decided.
 
 **The machine's round.** Read the found-list, then ask only these choices,
 together, each with its default and one line on what it is. Enter, or
@@ -501,12 +469,7 @@ cat "$HOME/.oats-gh-login.txt"
 gh auth status && gh auth setup-git && rm -f "$HOME/.oats-gh-login.txt"
 ```
 
-The token stays in gh's store and never reaches you. Now run step 1's
-GitHub-issues check if it waited for this login; a tracker it finds changes
-the tasks line, so tell the person in one sentence. If the check fails for
-another reason (access refused, say), ask now in one line, prefilled with
-their GitHub issues (`tasks: none`): never aweb's task list beside a
-tracker you couldn't rule out. That is all the Git
+The token stays in gh's store and never reaches you. That is all the Git
 setup this needs: an SSH key, commit signing and the DCO sign-off are the
 setup expert's `/oats-git-setup`, when Git access is broken or the person
 wants them.
@@ -864,7 +827,6 @@ defaults:
   capabilities:
     oats.core: { from: package }
   messaging: { oats.aweb: { from: package } }
-  tasks: { oats.aweb-tasks: { from: package } }   # or `tasks: none` (step 1)
 teams:
   acme: { description: The acme workspace's team, team: "T" }
 defaultTeam: acme                     # every soul starts in this team
@@ -883,10 +845,8 @@ defaultTeam: acme                     # every soul starts in this team
   `localTeams`.
 - **The `oats.machine` line,** at the catalog's
   `packages."oats.machine".ref`, only on a machine found-list.
-- **The `tasks` line** is step 1's tasks answer: `oats.aweb-tasks` without
-  a tracker, `tasks: none` with one. On a machine found-list, leave it out.
 - **Without messaging,** leave out the `oats.aweb` line, the `messaging`
-  line, the `tasks` line, `teams` and `defaultTeam`.
+  line, `teams` and `defaultTeam`.
 - **Add nothing else:** no soul (the setup expert is `oats.framework`'s), no
   knowledge; the setup expert authors those with the person.
 
@@ -1401,10 +1361,6 @@ are cloned, knowledge tools, messaging wanted or not>
   <team key path> | not set up (the setup expert has no messaging)
 - Harness channel mode: development, confirmed by OATS at each start
   (Claude with aweb) | none (Codex, pi or no messaging)
-- Tasks (new workspace with aweb): oats.aweb-tasks | none: the agents use
-  <GitHub issues in <repo> | <tracker the person named> | ticket keys
-  <PREFIX>-n>, for you to connect with the person; aweb's task list stays
-  empty
 - For the person, later: <what they may want to know but the hand-off
   message leaves out, such as a version, a skipped step and why>
 
@@ -1532,14 +1488,7 @@ and say yes to it in the hand-over below.
   installed, shows it;
 - what the setup assistant does next, in one line: it learns how they work,
   then sets up their projects and their first agents with them, and it
-  opens a small hidden prompt when they need to type a password or a key;
-- a new workspace with aweb only, where their agents track work, in one
-  line, with how to change it: "Your agents share aweb's task list; to use
-  another tracker later, ask the setup assistant to switch." With a
-  tracker: "Your agents use your <GitHub issues | tracker>; the setup
-  assistant offers to connect them. Leave aweb's task list empty: one task there
-  opts your whole group in to it. To use aweb's task list instead, ask the
-  setup assistant."
+  opens a small hidden prompt when they need to type a password or a key.
 
 Keep this message in plain words. Don't list homes, paths or commands, and
 name no versions (Git's, OATS's or any other), no package sources (a PPA,

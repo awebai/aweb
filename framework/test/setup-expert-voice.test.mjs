@@ -48,15 +48,15 @@ test("tailoring: the person ties their agents with one click, never a terminal s
 test("the setup expert's hand-over list matches the getting-started template, and its hand-back is in plain words", () => {
   const expert = flat("oats-package/capabilities/oats-setup/skills/oats-setup-expert/SKILL.md");
   const holds = expert.slice(expert.indexOf("It holds:"), expert.indexOf("It holds no secret"));
-  for (const line of ["the host and its type: a monorepo, a dedicated host or the first repository", "the steward lines", "the harness's channel mode", "Tasks (a new workspace with aweb): `oats.aweb-tasks`, or `none` beside a tracker", "what the person may want to know later"]) {
+  for (const line of ["the host and its type: a monorepo, a dedicated host or the first repository", "the steward lines", "the harness's channel mode", "what the person may want to know later"]) {
     assert.ok(holds.includes(line), `the list holds: ${line}`);
   }
   // Each of those is a line the template writes.
   const template = flat("skills/oats-getting-started/SKILL.md");
-  for (const line of ["- Host: <owner>/<repo>, a monorepo | a dedicated host | the first repository", "- Machine found-list only: steward R", "- Harness channel mode:", "- Tasks (new workspace with aweb):", "- For the person, later:"]) {
+  for (const line of ["- Host: <owner>/<repo>, a monorepo | a dedicated host | the first repository", "- Machine found-list only: steward R", "- Harness channel mode:", "- For the person, later:"]) {
     assert.ok(template.includes(line), `the template writes: ${line}`);
   }
-  assert.ok(expert.includes("a tasks default (`defaults.tasks`: `oats.aweb-tasks`, or `none` beside a tracker, as the hand-over's Tasks line says)"));
+  assert.ok(!expert.includes("oats.aweb-tasks"), "the entry skill writes no tasks default");
   const handBack = expert.slice(expert.indexOf("8. **Hand back to the person**"), expert.indexOf("These steps need oats.framework"));
   assert.ok(handBack.includes("in everyday words"));
   assert.ok(handBack.includes("with no versions"));
@@ -82,7 +82,7 @@ test("the setup expert's hand-over list matches the getting-started template, an
 
 test("the setup model names the framework's setup soul as onboard picks it, and every tasks provider", () => {
   const model = flat("oats-package/capabilities/oats-setup/skills/oats-setup-model/SKILL.md");
-  assert.ok(model.includes("tasks (`oats.aweb-tasks`, `oats.jira`, `oats.linear`)"));
+  assert.ok(model.includes("tasks (`oats.jira`, `oats.linear`, or a workspace's own)"));
   assert.ok(!model.includes("a soul of its own that holds `oats.setup`"));
   assert.ok(model.includes("among the souls that declare `oats.setup`, the workspace's own soul named `<workspace>-oats-setup-expert`, else `oats.framework`'s `oats-setup-expert`, else the first by name"));
   // The order and the names are the kernel's, pinned by behaviour in test/onboard.test.mjs ("#1665 D1: next.spawn takes the workspace's own setup soul, ...").
