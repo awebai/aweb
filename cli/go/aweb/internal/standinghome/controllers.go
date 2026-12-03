@@ -51,6 +51,26 @@ func controllersDir(root string, create bool) error {
 	return nil
 }
 
+// ControllerInvitationsDir and ControllerIssuanceDir are the namespace
+// root's invitations and issuance log, beside its key as aw keeps them
+// (awconfig.ControllerInvitationsDir and ControllerIssuanceDir at
+// 8a93651be7: controllers/<domain>.invitations and <domain>.id-issuance).
+func ControllerInvitationsDir(root, domain string) (string, error) {
+	key, _, err := controllerFiles(root, domain)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(key, ".key") + ".invitations", nil
+}
+
+func ControllerIssuanceDir(root, domain string) (string, error) {
+	key, _, err := controllerFiles(root, domain)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(key, ".key") + ".id-issuance", nil
+}
+
 // ControllerKeyPath is the controller key's path in the home.
 func ControllerKeyPath(root, domain string) (string, error) {
 	key, _, err := controllerFiles(root, domain)

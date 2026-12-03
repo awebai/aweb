@@ -20,13 +20,37 @@ func newIDChildCommand() *cobra.Command {
 		Long: "Issue certificates to children of this standing home's identity, or, with\n" +
 			"--human DID --human-domain D, as that self-held person on this machine:\n" +
 			"a person invites their registered machine with --subject-id and approves\n" +
-			"it at a terminal, confirming its fingerprint." + humanSigningHelp,
+			"it at a terminal, confirming its fingerprint.\n\n" +
+			"With --as-root --domain D, as the namespace root of D, with the controller\n" +
+			"this home holds (`aweb id namespace prepare-controller`): the root invites\n" +
+			"a person (--kind human) or an agent, and approves a person at a terminal,\n" +
+			"confirming the fingerprint the person told it." + humanSigningHelp,
 	}
-	var human, humanDomain string
+	var human, humanDomain, rootDomain, rootRegistry string
+	var asRoot bool
 	child.PersistentFlags().StringVar(&human, "human", "", "Issue as this self-held person (did:aw) on this machine")
 	child.PersistentFlags().StringVar(&humanDomain, "human-domain", "", "The person's domain, with --human")
+	child.PersistentFlags().BoolVar(&asRoot, "as-root", false, "Issue as the namespace root of --domain, with the controller this home holds")
+	child.PersistentFlags().StringVar(&rootDomain, "domain", "", "The namespace, with --as-root")
+	child.PersistentFlags().StringVar(&rootRegistry, "registry", "", "With --as-root: the controller's pinned registry origin, when you name it")
 	issuer := func(cmd *cobra.Command) (issuerSelection, error) {
-		return childIssuerSelection(cmd, human, humanDomain)
+		if !asRoot {
+			if strings.TrimSpace(rootDomain) != "" || strings.TrimSpace(rootRegistry) != "" {
+				return issuerSelection{}, usage("--domain and --registry name the namespace root; use them with --as-root")
+			}
+			return childIssuerSelection(cmd, human, humanDomain)
+		}
+		if strings.TrimSpace(human) != "" || strings.TrimSpace(humanDomain) != "" {
+			return issuerSelection{}, usage("--as-root and --human name different issuers; choose one")
+		}
+		home, err := selectedHome(cmd)
+		if err != nil {
+			return issuerSelection{}, err
+		}
+		return issuerSelection{Home: home, Root: &rootSelection{
+			Domain: rootDomain, Registry: rootRegistry, Terminal: humanAtTerminal,
+			Confirm: awid.TerminalConfirmPrompt(), Show: cmd.ErrOrStderr(),
+		}}, nil
 	}
 
 	var kind, recipient, subjectID string
@@ -51,7 +75,7 @@ func newIDChildCommand() *cobra.Command {
 			return printOutput(cmd, out, formatIDChildInvite)
 		},
 	}
-	invite.Flags().StringVar(&kind, "kind", "", "Kind of the child: agent")
+	invite.Flags().StringVar(&kind, "kind", "", "Kind of the child: agent, or, with --as-root, human or agent")
 	invite.Flags().StringVar(&recipient, "recipient", "", "Your private note of who the invitation is for")
 	invite.Flags().DurationVar(&expires, "expires", 7*24*time.Hour, "How long the invitation stays open")
 	invite.Flags().StringVar(&subjectID, "subject-id", "", "With --human: the registered did:aw of the machine this person signs for")

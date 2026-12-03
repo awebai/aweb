@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
@@ -18,11 +19,25 @@ import (
 )
 
 // issuerSelection names who issues in the ID-child exchange: the selected
-// standing home's own identity, or, with --human, a self-held person on this
-// machine.
+// standing home's own identity; with --human, a self-held person on this
+// machine; or, with --as-root, the namespace root whose controller the
+// selected home holds.
 type issuerSelection struct {
 	Home   standinghome.Home
 	Person *personSelection
+	Root   *rootSelection
+}
+
+// rootSelection is aw's --as-root --domain D selector (cmd/aw/id_child.go:
+// 89-103), on the home that holds D's controller, with the terminal at which
+// the root confirms a person's fingerprint. Registry is aw's --registry: it
+// must name the controller's pinned registry.
+type rootSelection struct {
+	Domain   string
+	Registry string
+	Terminal func() error
+	Confirm  awid.ConfirmPrompt
+	Show     io.Writer
 }
 
 // personSelection is aw's --human DID --human-domain D selector, with the
@@ -37,12 +52,13 @@ type personSelection struct {
 	Show     io.Writer
 }
 
-// childIssuer is aw's issuer (cmd/aw/id_child.go:155-288) for the two
+// childIssuer is aw's issuer (cmd/aw/id_child.go:155-288) for the three
 // issuers this client carries: an agent on the standing home, which issues
-// only under its own installed chain, and a self-held person, who signs
-// through their keychain at a terminal. Every write runs under lock and
-// first checks unchanged, so nothing is written for, or signed by, an
-// issuer other than the one selected.
+// only under its own installed chain; a self-held person, who signs through
+// their keychain at a terminal; and the namespace root, which signs with the
+// controller its home holds. Every write runs under lock and first checks
+// unchanged, so nothing is written for, or signed by, an issuer other than
+// the one selected.
 type childIssuer struct {
 	id          string
 	parent      map[string]any
@@ -52,21 +68,102 @@ type childIssuer struct {
 	resolver    awid.TXTResolver
 	invitations awconfig.IDInvitationFileStore
 	issuance    awconfig.IDIssuanceFileStore
-	// evidence is the issuer's own current chain evidence, read from its pin
-	// without the lock.
-	evidence  func(ctx context.Context) (*awid.IDChainEvidence, error)
+	// evidence is the current chain evidence for issuing the child with
+	// this ID and key, read from the issuer's pin without the lock. An agent
+	// or a person presents its own chain; the root's status is read for the
+	// child, since the namespace's open epoch decides the issuing key.
+	evidence  func(ctx context.Context, childID, childKey string) (*awid.IDChainEvidence, error)
 	signer    func(description string) awid.IDCertificateSigner
 	lock      func(write func() error) error
 	unchanged func() error
 	person    *personSelection
+	root      *rootSelection
 	close     func()
 }
 
 func selectChildIssuer(sel issuerSelection, resolver awid.TXTResolver) (*childIssuer, error) {
-	if sel.Person != nil {
+	switch {
+	case sel.Root != nil && sel.Person != nil:
+		return nil, usage("--as-root and --human name different issuers; choose one")
+	case sel.Root != nil:
+		return selectRootIssuer(sel.Home, sel.Root, resolver)
+	case sel.Person != nil:
 		return selectPersonIssuer(sel.Person, resolver)
 	}
 	return selectAgentIssuer(sel.Home, resolver)
+}
+
+// selectRootIssuer is aw's root issuer (cmd/aw/id_create_parent.go:117-165,
+// id_child.go:163-188) on the home that holds the namespace's controller, as
+// team create holds it (docs/design/aweb-cli.md §3.1): the controller key
+// and its pinned registry are read from the home, and, when a resolver is
+// given, the namespace's record must name them before anything is written.
+// The root's invitations and issuance log are beside its key, and each write
+// runs under the home lock after checking the home still holds the
+// controller and pin selected.
+func selectRootIssuer(home standinghome.Home, root *rootSelection, resolver awid.TXTResolver) (*childIssuer, error) {
+	domain, err := normalizeNamespaceDomain(root.Domain)
+	if err != nil {
+		return nil, usage("%v", err)
+	}
+	key, err := standinghome.LoadControllerKey(home.Root, domain)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, refuse("controller_key_missing", "this home holds no controller for %s; run `aweb --identity-home %s id namespace prepare-controller --domain %s` and publish its record first", domain, home.Root, domain)
+	}
+	if err != nil {
+		return nil, refuse("controller_key_missing", "read the controller for %s: %v", domain, err)
+	}
+	controllerDID := awid.ComputeDIDKey(key.Public().(ed25519.PublicKey))
+	pin, err := idCreatePin(home, domain, root.Registry)
+	if err != nil {
+		return nil, err
+	}
+	invitations, err := standinghome.ControllerInvitationsDir(home.Root, domain)
+	if err != nil {
+		return nil, err
+	}
+	issuance, err := standinghome.ControllerIssuanceDir(home.Root, domain)
+	if err != nil {
+		return nil, err
+	}
+	checkRecord := func(ctx context.Context) error {
+		if err := verifyIDCreateRecord(ctx, resolver, domain, controllerDID, pin); err != nil {
+			return fmt.Errorf("the _awid record for %s does not name this home's controller and pin: %w; nothing was written or signed", domain, err)
+		}
+		return nil
+	}
+	if resolver != nil {
+		if err := checkRecord(context.Background()); err != nil {
+			return nil, err
+		}
+	}
+	binding := controllerBinding{home: home, domain: domain, registry: root.Registry, controllerDID: controllerDID, pin: pin, operation: "the root's issue"}
+	return &childIssuer{
+		id:          domain,
+		parent:      map[string]any{"kind": "namespace", "id": domain},
+		domain:      domain,
+		pin:         pin,
+		resolver:    resolver,
+		invitations: awconfig.IDInvitationFileStore{Dir: invitations},
+		issuance:    awconfig.IDIssuanceFileStore{Dir: issuance},
+		// The record is read again after any wait, here just before the
+		// signature, and the home's binding under the lock that signs.
+		evidence: func(ctx context.Context, childID, childKey string) (*awid.IDChainEvidence, error) {
+			if err := checkRecord(ctx); err != nil {
+				return nil, err
+			}
+			status, err := pinnedStatus(ctx, resolver, domain, pin)
+			if err != nil {
+				return nil, err
+			}
+			return status.IDChainEvidence(ctx, nil, awid.IDChainSubject{ID: childID, DIDKey: childKey}, domain), nil
+		},
+		signer:    func(string) awid.IDCertificateSigner { return awid.KeySigner(key) },
+		lock:      func(write func() error) error { return withHomeLock(home, write) },
+		unchanged: binding.recheck,
+		root:      root,
+		close:     func() {},
+	}, nil
 }
 
 func selectAgentIssuer(home standinghome.Home, resolver awid.TXTResolver) (*childIssuer, error) {
@@ -98,7 +195,7 @@ func selectAgentIssuer(home standinghome.Home, resolver awid.TXTResolver) (*chil
 		unchanged:   self.unchanged,
 		close:       func() {},
 	}
-	issuer.evidence = func(ctx context.Context) (*awid.IDChainEvidence, error) {
+	issuer.evidence = func(ctx context.Context, _, _ string) (*awid.IDChainEvidence, error) {
 		status, err := pinnedStatus(ctx, resolver, issuer.domain, issuer.pin)
 		if err != nil {
 			return nil, err
@@ -193,7 +290,7 @@ func selectPersonIssuer(p *personSelection, resolver awid.TXTResolver) (*childIs
 			return key, signature, nil
 		}
 	}
-	issuer.evidence = func(ctx context.Context) (*awid.IDChainEvidence, error) {
+	issuer.evidence = func(ctx context.Context, _, _ string) (*awid.IDChainEvidence, error) {
 		status, err := pinnedStatus(ctx, resolver, domain, issuer.pin)
 		if err != nil {
 			return nil, err

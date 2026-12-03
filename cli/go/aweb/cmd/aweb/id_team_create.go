@@ -103,7 +103,7 @@ func executeIDTeamCreate(ctx context.Context, home standinghome.Home, req idTeam
 	if err != nil {
 		return idTeamCreateOutput{}, err
 	}
-	binding := teamCreateBinding{home: home, domain: domain, registry: req.Registry, controllerDID: controllerDID, pin: pin}
+	binding := controllerBinding{home: home, domain: domain, registry: req.Registry, controllerDID: controllerDID, pin: pin, operation: "the team create"}
 
 	if _, err := ensureStandaloneNamespace(ctx, registry, &idCreatePlan{Domain: domain, RegistryURL: pin, ControllerDID: controllerDID}, controllerKey, nil); err != nil {
 		return idTeamCreateOutput{}, fmt.Errorf("ensure namespace at registry: %w", err)
@@ -148,7 +148,7 @@ func executeIDTeamCreate(ctx context.Context, home standinghome.Home, req idTeam
 // team's refusal of the read signed with that key, or a pin to another key,
 // is team_name_taken and removes a key this run created; a read that fails
 // otherwise is team_name_unconfirmed and sets that key aside.
-func teamCreateConflict(ctx context.Context, binding teamCreateBinding, registry *awid.RegistryClient, name string, teamKey ed25519.PrivateKey, created bool, err error) error {
+func teamCreateConflict(ctx context.Context, binding controllerBinding, registry *awid.RegistryClient, name string, teamKey ed25519.PrivateKey, created bool, err error) error {
 	root, domain, pin := binding.home.Root, binding.domain, binding.pin
 	createErr := fmt.Errorf("create team at registry: %w", err)
 	if code, ok := awid.HTTPStatusCode(err); !ok || code != http.StatusConflict {
@@ -193,7 +193,7 @@ func teamCreateConflict(ctx context.Context, binding teamCreateBinding, registry
 // set aside is restored when the registry pins exactly that key and removed,
 // refusing the name as taken, when it pins another; a read that fails
 // otherwise leaves it set aside and refuses team_name_unconfirmed.
-func settleUnconfirmedTeamKey(ctx context.Context, binding teamCreateBinding, registry *awid.RegistryClient, name string) error {
+func settleUnconfirmedTeamKey(ctx context.Context, binding controllerBinding, registry *awid.RegistryClient, name string) error {
 	root, domain, pin := binding.home.Root, binding.domain, binding.pin
 	key, aside, err := standinghome.LoadUnconfirmedTeamKey(root, domain, name)
 	if err != nil || key == nil {
@@ -229,20 +229,22 @@ func settleUnconfirmedTeamKey(ctx context.Context, binding teamCreateBinding, re
 // set-aside key; a test sets it to act as a competing command.
 var afterUnconfirmedTeamKeyRead func() error
 
-// teamCreateBinding is the controller and pin this run read from the home
-// and verified against the namespace's record. Each local write after a
+// controllerBinding is the controller and pin a run read from the home and
+// verified against the namespace's record. Each local write after a
 // registry request rechecks it under the home lock (docs/design/aweb-cli.md
 // §3.1, one writer at a time and never across the network), so a run never
 // writes for a controller or pin the home no longer holds.
-type teamCreateBinding struct {
+type controllerBinding struct {
 	home          standinghome.Home
 	domain        string
 	registry      string
 	controllerDID string
 	pin           string
+	// operation names the run in a refusal, such as "the team create".
+	operation string
 }
 
-func (b teamCreateBinding) locked(write func() error) error {
+func (b controllerBinding) locked(write func() error) error {
 	return withHomeLock(b.home, func() error {
 		if err := b.recheck(); err != nil {
 			return err
@@ -251,20 +253,20 @@ func (b teamCreateBinding) locked(write func() error) error {
 	})
 }
 
-func (b teamCreateBinding) recheck() error {
+func (b controllerBinding) recheck() error {
 	key, err := standinghome.LoadControllerKey(b.home.Root, b.domain)
 	if err != nil {
-		return fmt.Errorf("this home's controller for %s changed during the team create: %w; nothing more was written, so run the command again", b.domain, err)
+		return fmt.Errorf("this home's controller for %s changed during %s: %w; nothing more was written, so run the command again", b.domain, b.operation, err)
 	}
 	if did := awid.ComputeDIDKey(key.Public().(ed25519.PublicKey)); did != b.controllerDID {
-		return fmt.Errorf("this home's controller for %s changed during the team create, from %s to %s; nothing more was written, so run the command again", b.domain, b.controllerDID, did)
+		return fmt.Errorf("this home's controller for %s changed during %s, from %s to %s; nothing more was written, so run the command again", b.domain, b.operation, b.controllerDID, did)
 	}
 	pin, err := idCreatePin(b.home, b.domain, b.registry)
 	if err != nil {
-		return fmt.Errorf("this home's registry pin for %s changed during the team create: %w; nothing more was written, so run the command again", b.domain, err)
+		return fmt.Errorf("this home's registry pin for %s changed during %s: %w; nothing more was written, so run the command again", b.domain, b.operation, err)
 	}
 	if pin != b.pin {
-		return fmt.Errorf("this home's registry pin for %s changed during the team create, from %s to %s; nothing more was written, so run the command again", b.domain, b.pin, pin)
+		return fmt.Errorf("this home's registry pin for %s changed during %s, from %s to %s; nothing more was written, so run the command again", b.domain, b.operation, b.pin, pin)
 	}
 	return nil
 }

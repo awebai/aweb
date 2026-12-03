@@ -611,9 +611,10 @@ namespace root or person key held in pilot custody is never acted as by the
 clean client. That scope is B10's alone. An organisation's first person, on
 its own domain, makes a subject-side request whose parent is the namespace
 (`{kind: namespace, id: D}`, `id-certificates.md`:1091–1095), and imports the
-response with their own key. The organisation does that key work itself
-(pilot custody, section 8.3), and signing as the namespace root stays outside
-the clean client. `--registry R` sets a fresh home's issuer pin; on a home that
+response with their own key. The organisation does that key work itself. Its
+namespace root signs the request with the same client, from the separate home
+that holds the namespace's controller (`id child --as-root`, below), never
+with a key held in pilot custody. `--registry R` sets a fresh home's issuer pin; on a home that
 already has one, another origin is refused before any request. A domain whose
 `_awid` record names `api.awid.ai` is frozen, and the clean client refuses it
 rather than treating it as naming no registry.
@@ -627,6 +628,7 @@ rather than treating it as naming no registry.
 | `aweb id child receive FILE --json`, `aweb id child pending --json`, `aweb id child show ID --json` | Use the retained request state with the released command's JSON fields. The receive and show views include `request_id`, `state` and `fingerprint`. |
 | `aweb id child refuse ID` | Record the refusal and return the existing exit status. |
 | `aweb id child approve ID --out FILE` | Issue the bound child certificate and write the existing signed response to the file. For a person approving a B10 machine, the person's own ID must already be registered and valid (`id-certificates.md`:1127–1129). The person then confirms, at an interactive terminal, the exact retained request and the fingerprint obtained independently from the machine's terminal. This is B10's scoped machine confirmation, not a general rule for agent issuance (B10 §3 step 4 and §3.1; `id-certificates.md`:1238–1242, 1248–1255). A machine signs its local seat under its own current verified chain (:1331–1348). |
+| `aweb --identity-home H id child --as-root --domain D [--registry R] invite --kind human\|agent --recipient NOTE [--expires TTL] --json`, and `receive`, `pending`, `show`, `refuse` and `approve` with the same selector | `aw`'s `id child --as-root` (`cli/go/cmd/aw/id_child.go`:163–188, `id_create_parent.go`:117–165 at `584ca030e6`), from the home that holds D's controller (§3.1 `controllers/`), refused `controller_key_missing` when it holds none. The pin is found as for team create. D's `_awid` record must name the controller and the pin before anything is written, and again just before a signature, after any wait. The parent is `{kind: namespace, id: D}`. Only the root invites a person (`--kind human`), and never with `--subject-id`. Approving a person needs the root at an interactive terminal, confirming the retained request's fingerprint that the person told it (`aw` :640–656); a no signs nothing. An agent child needs no confirmation. Status is read for the child, since the namespace's open epoch decides the issuing key. The controller and pin are rechecked under the home lock before each write and signature. `--as-root` excludes `--human`; `--domain` and `--registry` need `--as-root`. |
 | `aweb id parent import FILE --domain D [--registry R] --json` | Verify the response against the retained request. For a registered subject, register the byte-identical leaf with its own key (`awid-sot.md`:1300–1305). Report registered success only when the current head is registered and valid for the exact subject, key and person parent, and the registry's current certificate ID equals the ID of the exact issued leaf. A valid head with a different leaf does not settle this attempt (B10 §3 steps 5–6). For a local seat, install its carried chain. Keep `request_id`, `id`, `registration` and the existing optional registration and installation fields. |
 | `aweb who --json [--registry R]` | Verify the selected identity's own chain. Keep `id`, `domain`, `outcome`, `human_id`, `identity_valid`, `kind`, `reason` and the optional verified `chain` of `{id, kind}` links. |
 
@@ -637,8 +639,8 @@ checks that the retained recipient DID and key match the request and its
 current registry mapping before signing. A machine issuer requires its recorded
 chain to be present and valid before issuing a local seat certificate.
 
-These are B10's identity commands. Received-sender `who` belongs with mail
-and chat. Namespace-root signing and hosted setup are outside this slice.
+These are B10's identity commands, with the namespace root's. Received-sender
+`who` belongs with mail and chat. Hosted setup is outside this slice.
 A registered B10 import always completes the registration and read-back path.
 Neither the request file nor the response file adds fields to the existing
 certificate exchange in [`id-certificates.md` §6](../id-certificates.md#self-custodial-child-requests-and-re-sign-transport).
@@ -677,7 +679,7 @@ existing `awconfig` and `awid` record types are reused where they fit.
 | `credential-update.lock` | `aw`'s credential update lock | the same |
 | `credential-reader.lock` | `aw`'s credential reader lease | the same |
 | `retirements/` | `aw`'s retirement receipts, one per retired workspace, `<workspace UUID>.json`, each beside its `.json.lock`, in `aw`'s format: the team, certificate, member key, registry pin, whether revoked, and the delete's result | `workspace delete --retire-member`, as `aw` writes them, under each receipt's own lock and not the home's |
-| `controllers/` | The namespace controller keys this home holds, in `aw`'s format and layout: `<domain>.key` (mode 0600) and its metadata `<domain>.yaml`, whose `registry_url` is the pin the controller was prepared with. `aw` keeps them at `~/.awid/controllers/`; here they live in the home. The key is written exclusively and both are read only through the link-safe record reader | `id namespace prepare-controller` |
+| `controllers/` | The namespace controller keys this home holds, in `aw`'s format and layout: `<domain>.key` (mode 0600) and its metadata `<domain>.yaml`, whose `registry_url` is the pin the controller was prepared with. `aw` keeps them at `~/.awid/controllers/`; here they live in the home. The key is written exclusively and both are read only through the link-safe record reader The namespace root's invitations and issuance log are beside the key, as `aw` keeps them: `<domain>.invitations/` and `<domain>.id-issuance/`, whose records are read only through the link-safe record reader | `id namespace prepare-controller`; the stores, `id child --as-root` |
 | `id-create.json` | `aw`'s retained plan of an addressed create in progress, in its format: the plan, the operator's `--registry`, and how far the registry writes got. It is removed when the create completes | `id create --name --domain`, as `aw` writes it |
 | `id-create.lock` | `aw`'s lock that serializes addressed creates in one home | the same |
 | `encryption.yaml` | `aw`'s X25519 keyring state, `awconfig.EncryptionKeyState`: the active key and the archived ones | `aweb id encryption-key setup` and `rotate`, and the key setup, re-signing and renewal before an encrypted send or a mail or chat command, as `aw` writes them (section 2.4) |

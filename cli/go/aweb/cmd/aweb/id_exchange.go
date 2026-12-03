@@ -148,12 +148,14 @@ func executeIDChildInvite(ctx context.Context, sel issuerSelection, req idChildI
 		return idChildInviteOutput{}, err
 	}
 	defer issuer.close()
-	if req.Kind == "human" {
-		return idChildInviteOutput{}, usage("this client issues only agents")
+	if req.Kind == "human" && issuer.root == nil {
+		return idChildInviteOutput{}, usage("only the namespace root (--as-root) invites a person; this issuer invites agents")
 	}
 	subjectID := strings.TrimSpace(req.SubjectID)
 	var subject *awid.IDInvitationSubject
 	switch {
+	case issuer.root != nil && subjectID != "":
+		return idChildInviteOutput{}, usage("--subject-id names a person's registered machine; the namespace root invites without it")
 	case issuer.person != nil && subjectID == "":
 		return idChildInviteOutput{}, usage("--subject-id is required: the registered DID of the machine this person signs for")
 	case issuer.person == nil && subjectID != "":
@@ -326,10 +328,14 @@ func executeIDChildRefuse(sel issuerSelection, requestID string) error {
 }
 
 // executeIDChildApprove is aw's executeIDChildApprove
-// (cmd/aw/id_child.go:620-697) for the two issuers this client carries.
+// (cmd/aw/id_child.go:620-697) for the three issuers this client carries.
 // Evidence is read, and a person asked, before the lock; under it the issuer's
 // selection is checked again and the library rereads the request and signs
 // only that one.
+//
+// The namespace root approving a person confirms, at an interactive
+// terminal, the fingerprint the person told it (aw :640-656); the root's
+// status, and its record, are read after that wait.
 //
 // A person approving their registered machine (an invitation with a subject)
 // does it at an interactive terminal, confirming the fingerprint they were
@@ -360,7 +366,12 @@ func executeIDChildApprove(ctx context.Context, sel issuerSelection, requestID s
 	var subjectKey string
 	approval := awid.IDHumanApproval{}
 	if pending {
-		if evidence, err = issuer.evidence(ctx); err != nil {
+		if issuer.root != nil && string(child.Kind()) == "human" {
+			if approval, err = confirmFingerprint(issuer.root.Terminal, issuer.root.Confirm, issuer.root.Show, inv, "approving a person needs the namespace root at the terminal"); err != nil {
+				return nil, err
+			}
+		}
+		if evidence, err = issuer.evidence(ctx, childID, child.SubjectKey()); err != nil {
 			return nil, err
 		}
 		if inv.Subject != nil {
@@ -397,17 +408,25 @@ func confirmMachineApproval(person *personSelection, inv *awid.IDInvitation) (aw
 	if person == nil {
 		return awid.IDHumanApproval{}, usage("only a person approves a registered machine")
 	}
-	if err := person.Terminal(); err != nil {
-		return awid.IDHumanApproval{}, fmt.Errorf("approving a registered machine needs its person at the terminal: %w", err)
+	return confirmFingerprint(person.Terminal, person.Confirm, person.Show, inv, "approving a registered machine needs its person at the terminal")
+}
+
+// confirmFingerprint is aw's confirmation at the terminal (cmd/aw/id_child.go:
+// 640-656): the issuer sees the exact retained request and confirms the
+// fingerprint of its key. needs is the refusal when no one is at the
+// terminal; a no signs nothing.
+func confirmFingerprint(terminal func() error, confirm awid.ConfirmPrompt, show io.Writer, inv *awid.IDInvitation, needs string) (awid.IDHumanApproval, error) {
+	if err := terminal(); err != nil {
+		return awid.IDHumanApproval{}, fmt.Errorf("%s: %w", needs, err)
 	}
 	out, err := requestOutput(inv)
 	if err != nil {
 		return awid.IDHumanApproval{}, err
 	}
-	if person.Show != nil {
-		_, _ = fmt.Fprint(person.Show, formatIDChildRequest(out))
+	if show != nil {
+		_, _ = fmt.Fprint(show, formatIDChildRequest(out))
 	}
-	confirmed, err := person.Confirm(fmt.Sprintf("Fingerprint %s. Does it match what %s told you? [y/N] ", out.Fingerprint, out.Recipient))
+	confirmed, err := confirm(fmt.Sprintf("Fingerprint %s. Does it match what %s told you? [y/N] ", out.Fingerprint, out.Recipient))
 	if err != nil {
 		return awid.IDHumanApproval{}, err
 	}
