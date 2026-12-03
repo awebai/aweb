@@ -1107,6 +1107,84 @@ copies; start is allowed with a warning naming that retry.
 Undo uses the hook of the version being restored, so it requires that version
 to support adoption too. The event must never declare `required: true`.
 
+### The spawn receipt
+
+A spawn hook that makes something outside the home before it answers (a
+registration, an issued credential) can leave it with no record if the
+kernel dies first: its last line is never read, and the retire hook is
+handed nothing to undo. A capability whose manifest declares
+`"spawnReceipt": true` (beside `hooks`, never inside it; it needs a spawn
+hook) publishes its receipt while its spawn hook runs instead (feature
+`hook-receipt`). It sets its `compatibility.oats` floor to the first kernel
+that lists that feature, so an older kernel refuses it with
+`E_CAPABILITY_INCOMPATIBLE` before any hook. Only the spawn hook changes; its
+other hooks, and every other capability's, run as above.
+
+- **How it runs.** The hook runs, cwd the home, in a process group of its own,
+  within the time limit of every spawn hook (120 s). It is handed **fd 3**,
+  on which it writes frames, and **fd 4**, on which it reads the kernel's
+  acks. A legacy hook has neither. Nothing in the environment, the marker or
+  the record grants a write.
+- **A frame** is one line, `{"seq": n, "receipt": {…}}`, at most 16 KiB
+  without its newline: `receipt` a JSON object, `seq` from 1 up by one. For
+  each frame the kernel replaces the capability's meta whole with `receipt`,
+  writes it into the home's marker (`.oats-rollback-incomplete.json`)
+  durably, and only then writes `{"seq": n}` on fd 4. **Durably**: the
+  marker's private file is fsynced, renamed over the marker, and the home's
+  directory fsynced, through Node's `fsyncSync` (on Linux `fsync(2)`; on
+  macOS libuv tries `F_FULLFSYNC`, then `F_BARRIERFSYNC`, an ordering barrier
+  that is no flush to media, then `fsync`, so there a fallback promises less
+  against a host crash). Before its first ack a capability has no receipt:
+  its retire hook is handed `OATS_META` `{}`.
+- **Refused.** A frame that is not that object, repeats or skips a `seq`, or is
+  over length is never written and never acknowledged; so is any frame whose
+  write fails. The spawn fails with `E_REQUIRED_HOOK_FAILED`, the hook a
+  required failure with `contract: "receipt"`, its group ended, and the
+  failure names the frame's sha256, or which sync failed. A failed file sync
+  leaves the marker as it was. A failed directory sync leaves the frame in
+  the marker, unacknowledged: the kernel neither retries the sync nor renames
+  back, and the marker may hold that frame or the one before it.
+- **The hook's end is its group's end.** At the time limit, and when a
+  process of its group is still there once the hook has exited, the group
+  is ended and that too is a required receipt failure. A process that leaves
+  the group (`setsid`) is outside what the kernel can see: the contract
+  forbids it.
+- **The last line** is taken as any spawn hook's (`env`, `brief`, `warning`,
+  `launch`, `dialogClaims`), except `meta`: left out, the committed receipt
+  stands; the same JSON value (in any key order) changes nothing; any other
+  is a required receipt failure, and the committed receipt is kept. A hook
+  that fails as it declared is a failed hook as before, its retire hook
+  handed the committed receipt.
+- **The publisher's rules.** The kernel holds that the marker shows a whole
+  receipt that is the last acknowledged one or exactly one frame ahead of
+  it, provided the publisher waits: it sends frame n only once it has read
+  the ack for frame n-1, and starts nothing between a frame and its ack. One
+  process publishes for the whole run, and every other child closes fd 3 and
+  fd 4. The kernel cannot tell a frame sent early, or two writers taking
+  turns, from a correct stream. An effect starts only after the ack of the
+  frame that records it as `intended`; EOF or an error on fd 3 or fd 4 means
+  the kernel is gone, and nothing more is started.
+- **Recovery.** A spawn killed while the hook runs leaves the marker with the
+  hook's group (`inProgress`: `hookPgid`, `hookStart` and `hookScope`, the
+  boot and, on Linux, the PID namespace it ran in). `oats retire` ends that
+  group, only in that same scope, before any retire hook, and hands the retire
+  hook the receipt the marker holds. A step recorded `intended` with no result
+  is **unknown**, never not done: the retire hook finds out at the far end
+  whether it happened, and never repeats it blind. One that cannot leaves the
+  home quarantined.
+- **Where it may run.** A kernel that cannot read its own process scope (on
+  Linux the boot id or `/proc/self/ns/pid`, on macOS `kern.bootsessionuuid`),
+  and a home on a session provider, refuse such a capability by name with
+  `E_CAPABILITY_INCOMPATIBLE`, before any hook.
+- **Moving a home.** Resolve a quarantined home on the host and boot where its
+  spawn ran before moving it. Elsewhere, a recorded group is refused by name
+  and never signalled; a kernel older than `hook-receipt` has no such check,
+  so a home whose spawn was killed must not be handed to one on another host.
+- **Secrets.** A receipt is read and copied: into the marker, the record,
+  quarantine and recovery copies. The kernel does not filter it: a
+  capability never puts a key or a token in it, and its own tests search
+  those files for the actual secret values.
+
 ### The worktree event
 
 `OATS_EVENT=worktree` (OATS 0.49.0) lets a capability set up a Git tree the

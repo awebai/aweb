@@ -835,6 +835,13 @@ operator:
   is confirmed gone, spawn with `identity.takeOver=true`, which clears the lock
   with a warning, or remove the lock file the refusal names.
 
+A home is resolved where it ran. A spawn killed while a capability's spawn
+hook published its receipt leaves a quarantined home that names the hook's
+process group by its host's boot and PID namespace
+([The spawn receipt](capabilities.md#the-spawn-receipt)): retire it on that
+host, in that boot, before the volume moves. Elsewhere the retire is refused
+by name and nothing is signalled.
+
 Retiring never revokes the member's certificate: on a server that is not the
 hosted service, whoever holds the controller key removes a member
 (`aw id team remove-member`). A seat's spawn that fails or is killed never
