@@ -251,6 +251,16 @@ async def serve_fixture_app(
 
 
 async def main() -> None:
+    # A live record file's answers change as its test publishes, and zone
+    # files hold the records written at start, so the two are refused
+    # together before any service is touched.
+    record_file = os.environ.get("AW_COMMAND_DNS_RECORD_FILE", "")
+    zone_directory = os.environ.get("AW_COMMAND_DNS_ZONE_DIR", "")
+    if record_file and zone_directory:
+        raise SystemExit(
+            "AW_COMMAND_DNS_RECORD_FILE and AW_COMMAND_DNS_ZONE_DIR cannot be set together: "
+            "zone files are written once at start and cannot follow a live record file"
+        )
     # The isolated runner owns these services. Never fall back to a host DB.
     host, redis_url = os.environ["PGHOST"], os.environ["REDIS_URL"]
     database = "aw_command_" + uuid4().hex
@@ -348,7 +358,7 @@ async def main() -> None:
         # empty. Otherwise the record is fixed at start: AW_COMMAND_CONTROLLER,
         # and AW_COMMAND_DNS_REGISTRY, when set, as its explicit registry
         # field; unset, the record names none.
-        if record_file := os.environ.get("AW_COMMAND_DNS_RECORD_FILE"):
+        if record_file:
 
             def published(_queries: int) -> list[str]:
                 try:
@@ -372,7 +382,7 @@ async def main() -> None:
         zone = DnsServer(answers)
         await zone.start()
         resources.callback(zone.close)
-        if zone_directory := os.environ.get("AW_COMMAND_DNS_ZONE_DIR"):
+        if zone_directory:
             write_zone_files(Path(zone_directory), answers)
         resolver = dns.asyncresolver.Resolver(configure=False)
         resolver.nameservers, resolver.port = ["127.0.0.1"], zone.port
