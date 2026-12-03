@@ -9,6 +9,7 @@ import { editClaudeTrust } from './harness-trust-json.mjs';
 import { editCodexTrust } from './harness-trust-toml.mjs';
 import { CONFIG_DIR_VAR, claudeTrusts, codexTrustsRoot, codexTrustedDirs, launchConfigFolder } from './harness-trust.mjs';
 import { launchEnvironment, unestablishedNote } from './core.mjs';
+import { syncDirectory } from './write-through-private-file.mjs';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const error = (code, message, details) => Object.assign(new Error(message), { code, details });
 const broken = (refusal) => Object.assign(error('E_CONFIG_BROKEN', 'Native trust configuration is unreadable, unsafe, invalid, or outside the supported format; inspect the selected file before retrying.'), { refusal });
@@ -107,7 +108,6 @@ function validAudit(file, metadataProbe) {
   }
   return observed;
 }
-function syncDirectory(path) { const fd = fs.openSync(path, 'r'); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } }
 function ensureDirectory(path) {
   if (stat(path)) { if (!fs.lstatSync(path).isDirectory() || fs.realpathSync.native(path) !== path) throw broken(); return; }
   ensureDirectory(dirname(path)); fs.mkdirSync(path, { mode: 0o700 }); syncDirectory(dirname(path));

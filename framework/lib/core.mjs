@@ -27,6 +27,7 @@
  *   work (worktree|checkout|attached|workspace|directory), harness (pi|claude|codex), model (pi model pattern, optional)
  *   (attached as soul default is for service agents — spawn must supply workDir)
  */
+import { isDeepStrictEqual } from "node:util";
 import { hookCleanupComplete } from "./hook-outcome.mjs";
 import { WORK_MODES, QUARANTINE_CLEANUP_VERSION, QUARANTINE_GIT_DEBT, capturedHomeCapabilities, identifiedHomeRecord, nonEmptyString, retireCleanupAdmission } from "./retire-admission.mjs";
 export { WORK_MODES, QUARANTINE_CLEANUP_VERSION, QUARANTINE_GIT_DEBT, capturedHomeCapabilities, identifiedHomeRecord } from "./retire-admission.mjs";
@@ -54,7 +55,7 @@ import { AGENT_PANE_OPTION, inspectSessionTarget, inputSessionTarget, resolveAge
 import { RETIRE_HOOK_WARNING_KIND, appendEvent, incarnationOf, recordStartBoundary, retireRefusedReason } from "./instance-events.mjs";
 import { killGroup } from "./process-group.mjs";
 import { NAMING_CALLS, NAMING_TIMEOUT_MS, suggestInstanceName } from "./instance-naming.mjs";
-import { interruptExitStatus, isStartToken, originRemoteOf, outOfScopeGroupRemedy, recordedOutOfScope, runWorktreeHooks, sameScope, selfIdentity, processLiveness, processStartToken, signalGuard, terminateRecordedGroup, thisScope, treeStillThere, unknownGroupNote, unverifiedGroupWarning, worktreeHooksOf } from "./worktree-hooks.mjs";
+import { interruptExitStatus, isStartToken, originRemoteOf, outOfScopeGroupRemedy, recordedOutOfScope, runHookGroup, runWorktreeHooks, sameScope, selfIdentity, processLiveness, processStartToken, signalGuard, terminateRecordedGroup, thisScope, treeStillThere, unknownGroupNote, unverifiedGroupWarning, worktreeHooksOf } from "./worktree-hooks.mjs";
 import { CLAIM_WAIT_MS, acquireClaim, claimUnavailable, claimUnheld, claimWrite, readClaim, recordInClaim, releaseClaim, removeGoneClaim, shownHolder, unwritableCode } from "./claim.mjs";
 import { captureLoginEnvironment } from "./login-environment.mjs";
 import { kernelNode } from "./stable-node.mjs";
@@ -1359,6 +1360,9 @@ export function safeHarnessSourceRef(ref) {
  * same rollback transaction as a required spawn hook.
  */
 class HookEnvironmentContractError extends Error {}
+/** A spawn hook that publishes its receipt broke its contract: a frame refused or not committed, its
+ *  group outliving it or its time, or a final meta that is not the committed receipt. */
+class HookReceiptContractError extends Error {}
 
 function validateHookEnvironment(capabilityID, value, owners, declarations) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -1455,6 +1459,49 @@ function replacedDialogClaims(prior, ran) {
 function voidedDialogClaims(ran) {
   return ran && Object.fromEntries(Object.keys(ran).map((id) => [id, null]));
 }
+/** A lifecycle hook's time limit. */
+const SPAWN_HOOK_TIMEOUT_MS = 120_000;
+/** The time limit of a spawn hook that publishes its receipt: SPAWN_HOOK_TIMEOUT_MS, or the test
+ *  seam's value (a positive integer of milliseconds) when there is one. */
+function receiptHookTimeoutMs(env = process.env) {
+  const seam = Number(env.OATS_TEST_RECEIPT_HOOK_TIMEOUT_MS);
+  return Number.isSafeInteger(seam) && seam > 0 ? seam : SPAWN_HOOK_TIMEOUT_MS;
+}
+/** Run a spawn hook that publishes its receipt (`spawnReceipt`), in a process group of its own
+ *  (lib/worktree-hooks.mjs runHookGroup), cwd the home, with the limit of every spawn hook. Each
+ *  frame it sends is committed, then acknowledged: `receipts.commit` writes the marker, durably,
+ *  with the hooks' meta and this receipt for the capability, and only then is that receipt the
+ *  capability's in `results.meta`. A write that renamed the marker and failed after (its directory
+ *  sync) leaves the receipt there, so it is the capability's too: it is what the marker shows.
+ *  `receipts.onStart` records the hook's group, `{ hookPgid, hookStart, hookScope }`, before it can
+ *  do anything long.
+ *  → what takeHookAnswer takes (`receipt: true`), with `receiptFailure` for a broken contract. */
+async function runReceiptHook(cap, command, { home, env, results, receipts }) {
+  const commit = (seq, receipt) => {
+    try { receipts.commit({ ...results.meta, [cap.id]: receipt }); }
+    catch (e) {
+      if (e.renamed) results.meta[cap.id] = receipt;
+      const why = e.code || e.message;
+      throw new Error(e.sync === "file" ? `the marker's file sync failed (${why}), before its rename: the marker is as it was`
+        : e.sync === "directory" ? `the marker's directory sync failed (${why}), after its rename: the marker may hold frame ${seq} or frame ${seq - 1}`
+        : `the marker could not be written (${why})`);
+    }
+    results.meta[cap.id] = receipt;
+  };
+  const timeoutMs = receiptHookTimeoutMs();
+  const run = await runHookGroup({ id: cap.id, command }, {
+    env, cwd: home, label: `${cap.id} spawn hook`, timeoutMs, receipt: { commit },
+    onStart: ({ pgid, hookStart }) => receipts.onStart({ hookPgid: pgid, hookStart, hookScope: thisScope() }),
+  });
+  results.warnings.push(...run.warnings);
+  const stdout = run.stdout.trim();
+  if (run.timedOut) return { receipt: true, receiptFailure: `timed out after ${Math.round(timeoutMs / 1000)} s; its process group was ended`, stdout };
+  if (run.receiptFailure) return { receipt: true, receiptFailure: run.receiptFailure, stdout };
+  if (run.spawnError) return { receipt: true, error: Object.assign(new Error(`could not start: ${run.spawnError.message}`), { stdout: "" }) };
+  if (run.code !== 0) return { receipt: true, error: Object.assign(new Error(`Command failed: ${command}${run.stderr.trim() ? `\n${run.stderr.trim()}` : ""}`), { stdout }) };
+  return { receipt: true, stdout };
+}
+
 /** runLifecycleHooks: the hooks of `event`, run in this call. A hook that runs only asynchronously
  *  (lifecycleHookSteps) is not one of them: such a call is a kernel fault, never a skipped hook. */
 export function runLifecycleHooks(event, o) {
@@ -1463,8 +1510,11 @@ export function runLifecycleHooks(event, o) {
   return step.value;
 }
 /** The hooks of `event` in capability order (reversed for retire), each answer taken by
- *  takeHookAnswer. A generator, as spawnBody is: each hook runs in this call, and nothing is yielded. */
-function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta = {}, extraEnv = {}, assertRoots, finished, onFinished }) {
+ *  takeHookAnswer. A generator, as spawnBody is: each hook runs in this call, except the spawn hook
+ *  of a capability that publishes its receipt (`spawnReceipt`), which it yields for (runReceiptHook).
+ *  `receipts` (the spawn's): `{ commit(meta), onStart(group) }`, the marker's writer for each
+ *  frame, handed the hooks' meta with that frame's receipt in it, and for the hook's group. */
+function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta = {}, extraEnv = {}, assertRoots, finished, onFinished, receipts }) {
   const results = { meta: {}, briefs: [], warnings: [], order: [], launch: {}, env: {}, failures: [], contributions: [], volatileEnv: {}, dialogClaims: {} };
   // OATS_SOUL is set for EVERY hook: a caller that does not name the soul (launch,
   // retire) gets the directory the home's spawn recorded.
@@ -1504,14 +1554,19 @@ function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId
     assertRoots?.();
     results.order.push(cap.id);
     if (event === "spawn" || event === "launch") results.dialogClaims[cap.id] = null;
-    let ran;
-    try {
-      ran = { stdout: execSync(cmd, {
-        cwd: home, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000,
-        env: lifecycleHookEnv(event, cap, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta, extraEnv }),
-      }).trim() };
-    } catch (e) {
-      ran = { error: e };
+    let ran, env;
+    // (A hook whose environment cannot be made has failed, as one that ran and failed.)
+    try { env = lifecycleHookEnv(event, cap, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta, extraEnv }); }
+    catch (e) { ran = { error: e }; }
+    if (!ran && event === "spawn" && cap.spawnReceipt === true) {
+      if (!receipts) throw new Error(`lifecycleHookSteps: ${cap.id}'s spawn hook publishes its receipt, and this spawn has no marker for it`);
+      ran = yield () => runReceiptHook(cap, cmd, { home, env, results, receipts });
+    } else if (!ran) {
+      try {
+        ran = { stdout: execSync(cmd, { cwd: home, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: SPAWN_HOOK_TIMEOUT_MS, env }).trim() };
+      } catch (e) {
+        ran = { error: e };
+      }
     }
     let step;
     try {
@@ -1527,15 +1582,22 @@ function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId
 /** One finished hook's answer, taken into `results` (runLifecycleHooks's shape), the same for every
  *  way a hook is run. `ran`: `{ stdout }` (its output, trimmed) for a hook that exited 0, or
  *  `{ error }` for one that failed, `error.stdout` its output and `error.message` what failed.
- *  → "stop" when a spawn must stop here (a hook broke the environment contract), else undefined. */
+ *  A hook that published its receipt (`ran.receipt`, runReceiptHook) has its meta already: the
+ *  receipt last committed, which its last line's `meta` may only repeat (the same JSON value, in
+ *  any key order) or leave out; any other is a broken receipt contract, as is `ran.receiptFailure`.
+ *  → "stop" when a spawn must stop here (a hook broke the environment or receipt contract), else undefined. */
 function takeHookAnswer(results, cap, event, ran, { envOwners, envDeclarations, onFinished }) {
+  const committed = () => results.meta[cap.id] ?? {};
+  const conflicting = "its last line answered a meta that is not its committed receipt, which is kept";
   try {
+    if (ran.receiptFailure) throw new HookReceiptContractError(ran.receiptFailure);
     if (ran.error) throw ran.error;
     const stdout = ran.stdout;
     const lastLine = stdout.split("\n").filter(Boolean).pop() || "{}";
     let o = {};
     try { o = JSON.parse(lastLine); } catch { /* non-JSON hook output is fine */ }
-    if (o.meta) results.meta[cap.id] = o.meta;
+    if (ran.receipt) { if (o.meta !== undefined && !isDeepStrictEqual(o.meta, committed())) throw new HookReceiptContractError(conflicting); }
+    else if (o.meta) results.meta[cap.id] = o.meta;
     // A launch hook's answer as given; prepareLaunchHooks validates it.
     if (event === "launch" && o.volatileEnv !== undefined) results.volatileEnv[cap.id] = o.volatileEnv;
     if (o.brief) results.briefs.push(`- ${o.brief}`);
@@ -1561,6 +1623,12 @@ function takeHookAnswer(results, cap, event, ran, { envOwners, envDeclarations, 
     // The hook ended and its answer is taken: the caller is told, with the meta it answered.
     onFinished?.(cap.id, o.meta || undefined);
   } catch (e) {
+    if (e instanceof HookReceiptContractError) {
+      const detail = String(e.message || e).slice(0, 500);
+      results.warnings.push(`${cap.id} ${event} hook receipt contract failed: ${detail}`);
+      results.failures.push({ capability: cap.id, event, message: detail, required: true, contract: "receipt" });
+      return "stop";
+    }
     if (e instanceof HookEnvironmentContractError) {
       const detail = String(e.message || e).slice(0, 200);
       results.warnings.push(`${cap.id} ${event} hook environment contract failed: ${detail}`);
@@ -1577,12 +1645,13 @@ function takeHookAnswer(results, cap, event, ran, { envOwners, envDeclarations, 
     // handing that back, so parse it exactly as the success path does —
     // discarding it strands whatever the hook created, because compensation
     // would call retire with no metadata to act on (reviewer-bb40fa8).
-    let reported;
+    let reported, conflict = false;
     try {
       const failed = String(e.stdout ?? "").trim().split("\n").filter(Boolean).pop() || "{}";
       const o = JSON.parse(failed);
       if (o && typeof o === "object") {
-        if (o.meta) results.meta[cap.id] = o.meta;
+        if (ran.receipt) conflict = o.meta !== undefined && !isDeepStrictEqual(o.meta, committed());
+        else if (o.meta) results.meta[cap.id] = o.meta;
         // The hook's OWN diagnosis — "run `oats aweb setup`", "set team.id" —
         // is the actionable part. Without it the caller sees only
         // "Command failed: node …", which tells an operator nothing about
@@ -1591,6 +1660,12 @@ function takeHookAnswer(results, cap, event, ran, { envOwners, envDeclarations, 
       }
     } catch { /* non-JSON output from a failed hook is fine */ }
     const detail = reported || String(e.message || e).slice(0, 200);
+    if (conflict) {
+      const message = `${detail}; ${conflicting}`.slice(0, 500);
+      results.warnings.push(`${cap.id} ${event} hook receipt contract failed: ${message}`);
+      results.failures.push({ capability: cap.id, event, message, required: true, contract: "receipt" });
+      return "stop";
+    }
     results.warnings.push(`${cap.id} ${event} hook failed (continuing): ${detail}`);
     // Structured failure record — compensation/rollback callers must be able
     // to DETECT hook failures, not just print them (warnings are advisory).
@@ -5016,8 +5091,10 @@ function* spawnBody(root, agent, o = {}) {
   const inProgressStartedAt = new Date().toISOString();
   /** `event`: the hooks the spawn is about to run, or runs, when it writes the marker ("spawn",
    *  "worktree"). Until the spawn hooks have answered, each capability with a spawn hook may have
-   *  started: the retire hook of every one of them is owed, and there is no receipt of theirs yet. */
-  const writeSpawnInProgressMarker = (event, hook) => {
+   *  started: the retire hook of every one of them is owed, and there is no receipt of theirs yet,
+   *  but the one a hook has published (`meta`, the hooks' meta with it: runReceiptHook), which is
+   *  written `durable`. */
+  const writeSpawnInProgressMarker = (event, hook, { meta, durable = false } = {}) => {
     const attempted = hookRes ? hookRes.order || [] : resolvedCfg.capabilities.filter((c) => c.hooks?.spawn).map((c) => c.id);
     const retireOwed = new Set(attempted.filter((id) => resolvedCfg.capabilities.find((c) => c.id === id)?.hooks?.retire));
     // Never through a home a hook put in its place.
@@ -5027,10 +5104,10 @@ function* spawnBody(root, agent, o = {}) {
       incomplete: [event === "worktree" ? "the spawn is running its worktree hooks; until its process is gone this home is a spawn in progress" : "the spawn has not written its record; until its process is gone this home is a spawn in progress"],
       failed: [{ capability: "oats.kernel", event }],
       outstandingHooks: retireOwed, outstandingGit: new Set(work !== "worktree" ? [] : branch ? ["worktree", "branch"] : ["worktree"]),
-      repoAbs, work, branch, resolvedCfg, hookMeta: hookRes?.meta || {}, launched: false, tmux: { session, window: instance },
+      repoAbs, work, branch, resolvedCfg, hookMeta: meta ?? hookRes?.meta ?? {}, launched: false, tmux: { session, window: instance },
       reason: event === "worktree" ? "spawn interrupted while its worktree hooks ran" : "spawn interrupted before its record was written",
       workspaceRecord,
-    }), { inProgress: { ...selfIdentity(), startedAt: inProgressStartedAt, branch, baseOid: plannedBase?.oid, ...hook } }, work === "directory" ? 0o600 : undefined);
+    }), { inProgress: { ...selfIdentity(), startedAt: inProgressStartedAt, branch, baseOid: plannedBase?.oid, ...hook } }, work === "directory" ? 0o600 : undefined, { durable });
     inProgressMarker = true;
   };
   // The spawn's commit point for the marker: the final instance.json is written. The marker goes
@@ -5060,6 +5137,16 @@ function* spawnBody(root, agent, o = {}) {
     // last, once the spawn's own warnings are all known: relayedCheckWarnings).
     else checkWarned = warned;
   }
+  // A capability that publishes its spawn receipt (`spawnReceipt`) does so to the kernel that runs
+  // its hook, in a process scope that kernel can name: no home on a session provider, and no
+  // kernel that cannot read its own scope (the group record a retire fences by). Refused here,
+  // before any hook.
+  const receiptCaps = resolvedCfg.capabilities.filter((c) => c.spawnReceipt === true && c.hooks?.spawn).map((c) => c.id);
+  if (receiptCaps.length && !refusedBeforeHooks) {
+    const named = receiptCaps.join(", ");
+    if (provider) refusedBeforeHooks = Object.assign(oatsError("E_CAPABILITY_INCOMPATIBLE", `${named} publishes its spawn receipt to the kernel that runs its spawn hook in its own process tree; a home on session provider ${provider.capability} is not run so`), { details: { capability: receiptCaps[0], why: "placement", backend } });
+    else if (!thisScope()) refusedBeforeHooks = Object.assign(oatsError("E_CAPABILITY_INCOMPATIBLE", `${named} publishes its spawn receipt, and this kernel cannot read its own process scope (on Linux the boot id and /proc/self/ns/pid, on macOS kern.bootsessionuuid), which the record of its hook's process group needs`), { details: { capability: receiptCaps[0], why: "process-scope" } });
+  }
   dieAt("spawn:hooks");
   if (refusedBeforeHooks) {
     // No hook runs for a spawn its backend refused: the spawn is undone below as one whose hooks
@@ -5073,7 +5160,15 @@ function* spawnBody(root, agent, o = {}) {
   // no hook, with what its spawn hooks registered outside the home still there. Written only when
   // a spawn hook is about to run whose capability has a retire hook: nothing else is owed yet.
   if (resolvedCfg.capabilities.some((c) => c.hooks?.spawn && c.hooks?.retire)) writeSpawnInProgressMarker("spawn", {});
+  // A hook that publishes its receipt: its group, recorded before it can do anything long, stays
+  // in every marker written while it runs; each frame is in the marker, durably, before its ack.
+  let receiptGroup = {};
+  const receipts = {
+    onStart: (group) => { receiptGroup = group; writeSpawnInProgressMarker("spawn", receiptGroup); },
+    commit: (meta) => { writeSpawnInProgressMarker("spawn", receiptGroup, { meta, durable: true }); dieAt("receipt:committed"); },
+  };
   hookRes = yield* lifecycleHookSteps("spawn", {
+    receipts,
     home, instance, agentName: agent.name, soulDir: homeSoulTarget, soulId: preparedSoulId, contextDir: repoAbs,
     workspaceDir: workspaceOf(root), rootDir: root, resolved: resolvedCfg,
     // OATS_BACKEND: the session backend this instance launches on (`tmux`, or a session provider's
@@ -5318,14 +5413,14 @@ function* spawnBody(root, agent, o = {}) {
   try {
     if (refusedBeforeHooks) throw refusedBeforeHooks;
     if (requiredFailures.length) {
-      const detail = requiredFailures.map((f) => `  ${f.capability} ${f.event} ${f.contract === "environment" ? "environment contract" : "hook (declared required)"}: ${f.message}`).join("\n");
+      const detail = requiredFailures.map((f) => `  ${f.capability} ${f.event} ${f.contract === "environment" ? "environment contract" : f.contract === "receipt" ? "receipt contract" : "hook (declared required)"}: ${f.message}`).join("\n");
       const code = requiredFailures.some((f) => f.contract === "environment") ? "E_HOOK_ENVIRONMENT_CONTRACT" : "E_REQUIRED_HOOK_FAILED";
       // The spawn hooks that ran, in the worktree receipt's shape. A spawn hook keeps no log (`log: null`),
       // and nothing of its output is carried here.
       const hooks = (hookRes.order || []).map((id) => {
         const f = (hookRes.failures || []).find((x) => x.capability === id);
         const cap = resolvedCfg.capabilities.find((c) => c.id === id);
-        return { capability: id, ok: !f, required: (cap?.requiredHooks || []).includes("spawn") || f?.contract === "environment", log: null, ...(f?.contract ? { contract: f.contract } : {}) };
+        return { capability: id, ok: !f, required: (cap?.requiredHooks || []).includes("spawn") || f?.contract === "environment" || f?.contract === "receipt", log: null, ...(f?.contract ? { contract: f.contract } : {}) };
       });
       throw Object.assign(oatsError(code, `a capability this soul activates could not configure itself:\n${detail}\n\nThe instance would have started with an invalid or missing capability configuration`), { details: { hooks } });
     }
@@ -5967,8 +6062,8 @@ function buildQuarantineMarker({ instance, agent, soulDir, soulId, incomplete, f
 /** Write a quarantine marker by rename, so a marker that replaces another (a spawn's
  *  compensation over its in-progress marker) never leaves two files or a moment with none.
  *  `extra` adds top-level fields (`inProgress`). */
-function writeQuarantineMarker(home, marker, extra = {}, mode) {
-  writeJsonAtomic(join(home, ".oats-rollback-incomplete.json"), { ...marker, ...extra }, mode);
+function writeQuarantineMarker(home, marker, extra = {}, mode, { durable = false } = {}) {
+  writeJsonAtomic(join(home, ".oats-rollback-incomplete.json"), { ...marker, ...extra }, mode, { durable });
 }
 function quarantineInstanceHome({ home, instance, agent, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, session = null, recordRetirementBaseline = false, reason, directoryPreservation = false, orphanedWork = false, directoryHome = realPathOrNearest(home) }) {
   const marker = buildQuarantineMarker({ instance, agent, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, reason, directoryPreservation, orphanedWork });
@@ -7706,8 +7801,8 @@ export function withLaunchModel(command, model) {
  *  over it, by the kernel's one such writer (lib/write-through-private-file.mjs): when the write or
  *  the rename fails the private file is removed and the error thrown is that failure's
  *  (awebai/oats#963, #1076). */
-function writeJsonAtomic(path, value, mode) {
-  writeThroughPrivateFile(path, `${path}.tmp-${process.pid}`, JSON.stringify(value, null, 2) + "\n", mode);
+function writeJsonAtomic(path, value, mode, { durable = false } = {}) {
+  writeThroughPrivateFile(path, `${path}.tmp-${process.pid}`, JSON.stringify(value, null, 2) + "\n", mode, { durable });
 }
 /** The kernel's write of a home's record, the record of a live session's home among them: a status,
  *  a listing or a start that reads it meets the record before or after, never part of one (#1659,

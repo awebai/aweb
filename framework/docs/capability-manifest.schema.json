@@ -341,6 +341,7 @@
         }
       }
     },
+    "spawnReceipt": {"type": "boolean", "description": "true: the spawn hook publishes its receipt while it runs, as frames on fd 3, each answered by the kernel on fd 4 once it is durably in the home's marker (docs/capabilities.md, Commands and hooks). Needs a spawn hook, and the kernel feature hook-receipt."},
     "hooks": {
       "type": "object",
       "properties": {

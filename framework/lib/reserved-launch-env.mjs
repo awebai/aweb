@@ -16,6 +16,8 @@ export const RESERVED_LAUNCH_ENV = new Set(["OATS_INSTANCE", "OATS_INSTANCE_HOME
   // `oats worktree add` (lib/worktree-hooks.mjs, lib/worktree.mjs), and the `ps` path of a
   // process's start time on a host with procfs, and the `ps` it runs (lib/worktree-hooks.mjs processStart).
   "OATS_TEST_WORKTREE_HOOK_TIMEOUT_MS", "OATS_TEST_WORKTREE_FETCH_TIMEOUT_MS", "OATS_TEST_PROCESS_START_PS",
+  // The test seam of a spawn hook that publishes its receipt: its fixed time limit (lib/core.mjs receiptHookTimeoutMs).
+  "OATS_TEST_RECEIPT_HOOK_TIMEOUT_MS",
   // The test seams of #915 and #1559: the cgroup the kernel judges itself in, whether the host was
   // booted with systemd, and the directories its systemd-run comes from (lib/tmux-server-scope.mjs,
   // lib/system-tools.mjs).
