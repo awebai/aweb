@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/url"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -485,9 +484,10 @@ func seatBindingFrom(value any, where string, candidate bool) (seatBinding, erro
 		}
 	}
 	if team.err == nil {
-		origin, ok := seatBindingServiceOrigin(b.Team.APIBase)
-		if !ok {
-			team.refuse("api_base", "must be an https URL with no credentials, query or fragment")
+		// The rule set-server signs a team's server_url with.
+		serverURL, origin, err := awid.CanonicalTeamServerURL(b.Team.APIBase)
+		if err != nil || serverURL != b.Team.APIBase {
+			team.refuse("api_base", "must be a canonical team server URL: https, or http on a loopback host, with no credentials, query, fragment or trailing slash")
 		} else if origin != b.Team.ServiceOrigin {
 			team.refuse("service_origin", "must be the origin of api_base")
 		}
@@ -516,14 +516,4 @@ func seatBindingFrom(value any, where string, candidate bool) (seatBinding, erro
 	soul := newSeatBindingFields(f.object["soul"], where+".soul", "id", "resolution_revision")
 	b.Soul = seatBindingSoul{ID: soul.text("id", seatBindingMaxIDBytes), ResolutionRevision: soul.text("resolution_revision", seatBindingMaxRevision)}
 	return b, soul.err
-}
-
-// seatBindingServiceOrigin is the origin of an api_base that names no
-// credentials, query or fragment.
-func seatBindingServiceOrigin(apiBase string) (string, bool) {
-	u, err := url.Parse(apiBase)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return "", false
-	}
-	return u.Scheme + "://" + u.Host, true
 }

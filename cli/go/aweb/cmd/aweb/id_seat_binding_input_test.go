@@ -310,3 +310,28 @@ func TestParseSeatBindingObjectBoundsNesting(t *testing.T) {
 	_, err := parseSeatBindingObject(nested(seatBindingMaxDepth+1), "the expected-binding file")
 	requireSeatBindingInputRefusal(t, err)
 }
+
+// api_base follows the team server URL rule set-server signs with
+// (awid.CanonicalTeamServerURL): https, or plain http on a loopback host.
+func TestReadSeatBindingInputHoldsAPIBaseToTheTeamServerURLRule(t *testing.T) {
+	withAPIBase := func(t *testing.T, apiBase, origin string) string {
+		value := seatBindingTestCreate(t)
+		team := value["binding"].(map[string]any)["team"].(map[string]any)
+		team["api_base"], team["service_origin"] = apiBase, origin
+		return writeSeatBindingJSON(t, value)
+	}
+	input, err := readSeatBindingInput(withAPIBase(t, "http://127.0.0.1:8123/api", "http://127.0.0.1:8123"))
+	if err != nil || input.binding.Team.APIBase != "http://127.0.0.1:8123/api" {
+		t.Fatalf("a loopback http api_base: %+v (%v)", input.binding.Team, err)
+	}
+	for name, base := range map[string][2]string{
+		"plain http off loopback": {"http://app.new.example/api", "http://app.new.example"},
+		"a trailing slash":        {"https://app.new.example/api/", "https://app.new.example"},
+		"a default port":          {"https://app.new.example:443/api", "https://app.new.example"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := readSeatBindingInput(withAPIBase(t, base[0], base[1]))
+			requireSeatBindingInputRefusal(t, err)
+		})
+	}
+}
