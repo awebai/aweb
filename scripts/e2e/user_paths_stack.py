@@ -5,7 +5,6 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import signal
 import subprocess
@@ -35,9 +34,6 @@ START = time.monotonic()
 RUNTIME_REF = os.environ.get("USER_PATHS_RUNTIME_IMAGE") or os.environ.get(
     "CANDIDATE_GATE_IMAGE"
 )
-PILOT_REF = os.environ.get("USER_PATHS_PILOT_IMAGE")
-PILOT_SHA = os.environ.get("USER_PATHS_PILOT_SOURCE_SHA")
-PILOT_AWEB_SHA = os.environ.get("USER_PATHS_PILOT_AWEB_COMMIT")
 LOCAL_IMAGES = {}
 AWEB_BINARY = "/opt/user-paths/aweb"
 EMPTY_ZONE = "$ORIGIN test.\n$TTL 1\n@ IN SOA ns.test. hostmaster.test. (1 1 1 1 1)\n@ IN NS ns.test.\nns IN A 127.0.0.1\n"
@@ -170,34 +166,10 @@ def configuration(dns=None):
             volumes=[f"{WORK}:/work", "identities:/identities"],
         ),
     }
-    if PILOT_REF:
-        database = "postgresql://aweb:disposable@postgres:5432/pilot"
-        services["pilot-migrate"] = dict(
-            image=LOCAL_IMAGES["pilot"],
-            entrypoint=["aweb-cloud"],
-            command=["migrate"],
-            environment=dict(AWEB_CLOUD_DATABASE_URL=database),
-        )
-        services["pilot"] = dict(
-            image=LOCAL_IMAGES["pilot"],
-            # Keep Dockerfile.release's ordinary serving command.
-            environment=dict(
-                AWEB_CLOUD_DATABASE_URL=database,
-                AWEB_CLOUD_ENVIRONMENT="development",
-                AWEB_CLOUD_REDIS_URL="redis://redis:6379/2",
-                AWEB_CLOUD_AWID_REGISTRY_URL="http://awid:8010",
-                AWEB_CLOUD_AWID_SERVICE_TOKEN=token,
-                AWEB_CLOUD_PUBLIC_ORIGIN="http://pilot.localhost:8000",
-                AWEB_CLOUD_RUN_STARTUP_MIGRATIONS="false",
-                AWEB_CLOUD_DATABASE_POOL_MIN="1",
-                AWEB_CLOUD_DATABASE_POOL_MAX="5",
-            ),
-            networks={"default": {"aliases": ["pilot.localhost"]}},
-        )
     for service in services.values():
         service.update(mem_limit="1g", pids_limit=256)
-    for name in ("awid", "server", "peer", "cli", "pilot", "pilot-migrate"):
-        if dns and name in services:
+    for name in ("awid", "server", "peer", "cli"):
+        if dns:
             services[name]["dns"] = [dns]
     return dict(
         services=services,
@@ -215,7 +187,7 @@ def wait_ready():
         "python3",
         "-c",
         """
-import json,sys,time,urllib.error,urllib.request
+import time,urllib.request
 for origin in ['http://awid:8010','http://server:8000','http://peer:8000']:
  end=time.monotonic()+75
  while True:
@@ -225,37 +197,7 @@ for origin in ['http://awid:8010','http://server:8000','http://peer:8000']:
   except OSError:pass
   assert time.monotonic()<end,origin
   time.sleep(.1)
-if sys.argv[1]:
- base='http://pilot.localhost:8000'
- observed={}
- for path in ['/ready','/health','/api/health']:
-  end=time.monotonic()+75
-  while True:
-   try:
-    with urllib.request.urlopen(base+path,timeout=1) as r:
-     assert r.status==200
-     body=json.load(r)
-    break
-   except OSError:pass
-   assert time.monotonic()<end,path
-   time.sleep(.1)
-  observed[path]=body
-  if path in ['/ready','/health']:
-   assert body['git_sha']==sys.argv[1],body
-   assert body['aweb_commit']==sys.argv[2],body
-  if path=='/health':
-   assert body['database']==body['redis']=='ok',body
-   assert body['migrations_pending']==0,body
- try:
-  urllib.request.urlopen(base+'/api/v1/agents',timeout=1)
- except urllib.error.HTTPError as error:
-  error.close()
-  assert error.code==401,error.code
- else:raise AssertionError('pilot authenticated route accepted no credentials')
- print(json.dumps(dict(pilot=observed,mounted_health=200,unauthenticated_route=401)))
 """,
-        PILOT_SHA or "",
-        PILOT_AWEB_SHA or "",
     )
 
 
@@ -273,38 +215,7 @@ def start_stack():
     ).stdout.strip()
     COMPOSE.write_text(json.dumps(configuration(dns)))
     compose("up", "--pull", "never", "-d", "--wait", "postgres")
-    if PILOT_REF:
-        for name in ("before", "after"):
-            report = json.loads(
-                compose(
-                    "run",
-                    "--rm",
-                    "--no-deps",
-                    "--pull",
-                    "never",
-                    "pilot-migrate",
-                    "migrations",
-                    "pending",
-                    "--json",
-                    capture=True,
-                ).stdout
-            )
-            (EVIDENCE / f"pilot-migrations-{name}.json").write_text(
-                json.dumps(report, indent=2) + "\n"
-            )
-            assert report["git_sha"] == PILOT_SHA and report["read_only"] is True, (
-                report
-            )
-            assert report["pending"] == (4 if name == "before" else 0), report
-            assert all(
-                not m["modified"] and not m["unknown"]
-                for m in report["modules"].values()
-            ), report
-            if name == "before":
-                compose("run", "--rm", "--no-deps", "--pull", "never", "pilot-migrate")
     compose("up", "--pull", "never", "-d", "awid", "server", "peer", "cli")
-    if PILOT_REF:
-        compose("up", "--pull", "never", "-d", "pilot")
     # The public CLI owns each identity. Only the empty parent needs chown.
     compose(
         "run",
@@ -332,7 +243,6 @@ def prepare_container_inputs() -> None:
     (WORK / "dns/test.zone").write_text(EMPTY_ZONE)
     (WORK / "init.sql").write_text(
         "CREATE EXTENSION pgcrypto WITH SCHEMA public;\nCREATE DATABASE peer;\n\\connect peer\nCREATE EXTENSION pgcrypto WITH SCHEMA public;\n"
-        + ("CREATE DATABASE pilot;\n" if PILOT_REF else "")
     )
     # These public fixtures are read by Postgres/CoreDNS, not CLIENT_USER.
     for relative in ("init.sql", "dns/Corefile", "dns/test.zone"):
@@ -388,14 +298,6 @@ def main():
     signal.signal(signal.SIGINT, interrupted)
     try:
         with phase("local-images"):
-            if any((PILOT_REF, PILOT_SHA, PILOT_AWEB_SHA)) and not (
-                PILOT_REF
-                and re.fullmatch(r"[0-9a-f]{40}", PILOT_SHA or "")
-                and re.fullmatch(r"[0-9a-f]{40}", PILOT_AWEB_SHA or "")
-            ):
-                raise RuntimeError(
-                    "pilot needs USER_PATHS_PILOT_IMAGE, full USER_PATHS_PILOT_SOURCE_SHA and USER_PATHS_PILOT_AWEB_COMMIT"
-                )
             if not RUNTIME_REF:
                 raise RuntimeError(
                     "infrastructure: USER_PATHS_RUNTIME_IMAGE/CANDIDATE_GATE_IMAGE is missing; prepare the candidate image before running user-paths"
@@ -404,20 +306,10 @@ def main():
                 ("runtime", RUNTIME_REF),
                 ("postgres", "postgres:17"),
                 ("redis", "redis:7"),
-            ] + ([("pilot", PILOT_REF)] if PILOT_REF else []):
+            ]:
                 inspected = run("docker", "image", "inspect", reference, capture=True)
                 record = json.loads(inspected.stdout)[0]
                 LOCAL_IMAGES[role] = record["Id"]
-                if (
-                    role == "pilot"
-                    and (record["Config"].get("Labels") or {}).get(
-                        "org.opencontainers.image.revision"
-                    )
-                    != PILOT_SHA
-                ):
-                    raise RuntimeError(
-                        "pilot image revision differs from USER_PATHS_PILOT_SOURCE_SHA"
-                    )
                 if role == "runtime":
                     labels = record["Config"].get("Labels") or {}
                     tree = run(
