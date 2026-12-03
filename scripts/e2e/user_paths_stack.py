@@ -83,6 +83,23 @@ def compose(*args, **kwargs):
     return run("docker", "compose", "-p", PROJECT, "-f", str(COMPOSE), *args, **kwargs)
 
 
+# The registry with its own real standing signer, as the in-process fixture
+# gives it one (scripts/test-egress/aweb_fixture.py): a disposable seed for
+# the lane's own issuer, its origin. The service's configured signer accepts
+# only an HTTPS issuer, and the lane's registry is plain HTTP inside the
+# isolated stack; the feed, signing key and statements are the real code's.
+REGISTRY_SERVER = """
+import uvicorn
+from awid.did import did_key_from_signing_key, generate_keypair
+from awid_service.main import create_app
+from awid_service.standing_feed import StandingSigner
+app = create_app()
+seed, _ = generate_keypair()
+app.state.standing_signer = StandingSigner("http://awid:8010", seed, did_key_from_signing_key(seed))
+uvicorn.run(app, host="0.0.0.0", port=8010)
+"""
+
+
 def configuration(dns=None):
     token = "disposable-user-path-service-token-32-bytes"
     awid = dict(
@@ -131,11 +148,9 @@ def configuration(dns=None):
         "awid": dict(
             image=LOCAL_IMAGES["runtime"],
             entrypoint=[
-                "/opt/candidate-browser/server/.venv/bin/awid",
-                "--host",
-                "0.0.0.0",
-                "--port",
-                "8010",
+                "/opt/candidate-browser/server/.venv/bin/python",
+                "-c",
+                REGISTRY_SERVER,
             ],
             environment=awid,
         ),
