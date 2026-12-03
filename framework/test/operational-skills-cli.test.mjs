@@ -92,7 +92,8 @@ function skillFiles(dir) {
 }
 test("no published skill teaches a removed verb", () => {
   assert.ok(removedVerbs.includes("install") && removedVerbs.includes("trust"), "REMOVED_VERBS parsed");
-  const soulSkills = readdirSync(join(ROOT, "souls"), { withFileTypes: true })
+  // This repository keeps no souls of its own; the scan covers any it carries again.
+  const soulSkills = (existsSync(join(ROOT, "souls")) ? readdirSync(join(ROOT, "souls"), { withFileTypes: true }) : [])
     .filter((d) => d.isDirectory() && existsSync(join(ROOT, "souls", d.name, "skills")))
     .flatMap((d) => skillFiles(join("souls", d.name, "skills")));
   // This repository's capabilities and its first-party package mirrors
