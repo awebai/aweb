@@ -21,8 +21,7 @@ import (
 )
 
 // The team's binding to its service, in the standing contract's
-// team_register, team_set_server and team_show_server
-// (docs/vectors/standing-integration-contract-v1.json). register is aw's id
+// team_register, team_set_server and team_show_server. register is aw's id
 // team register (cli/go/cmd/aw/id_team.go executeTeamRegisterWithTarget at
 // 8a93651be7), and set-server and show-server are aw's
 // (cli/go/cmd/aw/id_team_server.go), on the home. register and set-server
