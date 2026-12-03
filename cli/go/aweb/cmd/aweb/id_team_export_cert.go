@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/pathpreflight"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
@@ -140,11 +142,53 @@ func executeTeamExportCert(ctx context.Context, p *personSelection, domain, team
 
 	sum := sha256.Sum256([]byte(header))
 	handback := awid.MembershipHandback{RegistryURL: pin, TeamID: teamID, CertificateID: certificateID, CertificateSHA256: hex.EncodeToString(sum[:]), Certificate: header}
-	raw := encodeMembershipHandback(handback)
+	raw, err := exportArtifact(handback)
+	if err != nil {
+		return teamExportCertOutput{}, err
+	}
+	// The passphrase prompt and the registry read lie between the file's
+	// first check and its write, so it is checked again.
+	if err := checkExportPath(path); err != nil {
+		return teamExportCertOutput{}, err
+	}
 	if err := write(path, raw); err != nil {
 		return teamExportCertOutput{}, exportWriteRefusal(path, raw, err)
 	}
 	return teamExportCertOutput{Status: "exported", TeamID: teamID, CertificateID: certificateID, CertificateSHA256: handback.CertificateSHA256, ExportPath: path}, nil
+}
+
+// exportArtifact is the membership artifact the export writes, only if its
+// own preflight reads it: the certificate field, kept as the registry
+// returned it, at most awid.MaxTeamCertificateHeaderBytes, the whole at most
+// membershipHandbackMaxBytes with its LF, and parsed by the preflight's
+// reader.
+func exportArtifact(h awid.MembershipHandback) ([]byte, error) {
+	if len(h.Certificate) > awid.MaxTeamCertificateHeaderBytes {
+		return nil, refuse("export_too_large", "the certificate field is %d bytes, more than %d", len(h.Certificate), awid.MaxTeamCertificateHeaderBytes)
+	}
+	raw := encodeMembershipHandback(h)
+	if len(raw) > membershipHandbackMaxBytes {
+		return nil, refuse("export_too_large", "the membership artifact is %d bytes, more than %d", len(raw), membershipHandbackMaxBytes)
+	}
+	if _, err := parseMembershipHandback(raw); err != nil {
+		return nil, refuse("export_invalid", "the membership artifact is not one its preflight reads: %v", err)
+	}
+	return raw, nil
+}
+
+// checkExportPath requires the export's file to be one the exclusive writer
+// may create without following a link: no existing component of its path a
+// link, and the file itself absent or a regular file, as the existing checked
+// output paths require (pathpreflight).
+func checkExportPath(path string) error {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return refuse("export_path", "--export %s: %v", path, err)
+	}
+	if err := pathpreflight.PreflightFile(absolute, "--export file", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
+		return refuse("export_path", "%v", err)
+	}
+	return nil
 }
 
 // exportWriteRefusal classifies a failed exclusive write of raw to path. An

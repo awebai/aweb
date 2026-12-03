@@ -3,8 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -257,6 +264,32 @@ func TestTeamExportCertWriteFaults(t *testing.T) {
 		requireNoFile(t, path)
 	})
 
+	t.Run("a parent replaced by a link while the person signs", func(t *testing.T) {
+		parent := filepath.Join(canonicalDir(t), "exports")
+		if err := os.Mkdir(parent, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		outside := canonicalDir(t)
+		path := filepath.Join(parent, "membership.json")
+		selected := w.person.personAtTerminal(true, nil).Person
+		selected.Prompt = func(string) ([]byte, error) {
+			if err := os.Rename(parent, parent+".moved"); err != nil {
+				return nil, err
+			}
+			if err := os.Symlink(outside, parent); err != nil {
+				return nil, err
+			}
+			return []byte(personPassphrase), nil
+		}
+		out, err := executeTeamExportCert(ctx, selected, w.op.domain, "crew", w.handback.CertificateID, path, resolver, exportWrite)
+		var refused *refusal
+		if !errors.As(err, &refused) || refused.code != "export_path" || out != (teamExportCertOutput{}) {
+			t.Fatalf("got %+v, %v; want an export_path refusal", out, err)
+		}
+		requireNoFile(t, filepath.Join(outside, "membership.json"))
+		requireNoFile(t, filepath.Join(parent+".moved", "membership.json"))
+	})
+
 	t.Run("a linked write whose directory sync fails", func(t *testing.T) {
 		dir := canonicalDir(t)
 		path := filepath.Join(dir, "membership.json")
@@ -304,6 +337,9 @@ func TestTeamFetchCertExportSelectorGuards(t *testing.T) {
 		refuse string
 	}{
 		"a person without --export":          {[]string{"--human", person, "--human-domain", "person.example"}, "only for --export FILE"},
+		"empty person selectors":             {[]string{"--human", "", "--human-domain", ""}, "only for --export FILE"},
+		"an empty --human":                   {[]string{"--human", ""}, "only for --export FILE"},
+		"an empty --human-domain":            {[]string{"--human-domain", ""}, "only for --export FILE"},
 		"--export without a person":          {[]string{"--export", path}, "needs both --human and --human-domain"},
 		"--export with --human alone":        {[]string{"--export", path, "--human", person}, "needs both --human and --human-domain"},
 		"--export with --human-domain alone": {[]string{"--export", path, "--human-domain", "person.example"}, "needs both --human and --human-domain"},
@@ -332,6 +368,191 @@ func TestTeamFetchCertExportSelectorGuards(t *testing.T) {
 	})
 	if !reflect.DeepEqual(treeOf(t, decoy), before) {
 		t.Fatal("the export guards changed the ambient standing home")
+	}
+}
+
+// The export's file is checked as the existing checked output paths are
+// (pathpreflight): under a parent that is a link it is refused before
+// anything is read, where the exclusive writer would follow the link (Install's
+// G5 e59dc2d5 review witnesses, kept as controls). An ordinary parent passes.
+func TestTeamExportCertRefusesALinkedOutputPath(t *testing.T) {
+	_, person := seatBindingTestDIDKey(t)
+	outside := canonicalDir(t)
+	link := filepath.Join(canonicalDir(t), "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(link, "membership.json")
+	selection := func(path string) error {
+		cmd := newTeamFetchCertCmd()
+		if err := cmd.ParseFlags([]string{"--export", path, "--human", person, "--human-domain", "person.example"}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := teamExportSelection(cmd, person, "person.example", path, false)
+		return err
+	}
+
+	var refused *refusal
+	if err := selection(linked); !errors.As(err, &refused) || refused.code != "export_path" || refused.exit != 2 {
+		t.Fatalf("a linked parent: %v; want an export_path refusal", err)
+	}
+	if err := selection(filepath.Join(canonicalDir(t), "membership.json")); err != nil {
+		t.Fatalf("an ordinary parent: %v", err)
+	}
+	if err := selection(filepath.Join(canonicalDir(t), "absent", "membership.json")); err != nil {
+		t.Fatalf("an ordinary parent not yet made: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	exit := runCLI([]string{"id", "team", "fetch-cert", "--team", "crew", "--namespace", "new.example", "--cert-id", "c1",
+		"--export", linked, "--human", person, "--human-domain", "person.example", "--json"}, &stdout, &stderr)
+	if exit != 2 || !strings.Contains(stdout.String(), `"code":"export_path"`) {
+		t.Fatalf("exit %d, stdout %s, stderr %s; want an export_path refusal", exit, stdout.String(), stderr.String())
+	}
+	requireNoFile(t, filepath.Join(outside, "membership.json"))
+}
+
+// exportArtifactAt is a handback whose artifact is exactly size bytes, with
+// its certificate field within its bound and readable by the preflight:
+// each U+2028 is three bytes in the field and six, escaped, in the artifact.
+func exportArtifactAt(t *testing.T, size int) awid.MembershipHandback {
+	t.Helper()
+	h := awid.MembershipHandback{RegistryURL: "https://registry.example", TeamID: "crew:team.example", CertificateID: "c1", CertificateSHA256: strings.Repeat("a", 64)}
+	rest := size - len(encodeMembershipHandback(h))
+	escaped := rest/6 - 10
+	h.Certificate = strings.Repeat("a", rest-6*escaped) + strings.Repeat(" ", escaped)
+	if raw := encodeMembershipHandback(h); len(raw) != size || len(h.Certificate) > awid.MaxTeamCertificateHeaderBytes {
+		t.Fatalf("built %d bytes with a %d-byte field", len(raw), len(h.Certificate))
+	}
+	return h
+}
+
+// The artifact the export writes is one its own preflight reads: the
+// certificate field at most 8192 bytes, the whole at most 16384 with its LF,
+// each bound exact, and then read back by the preflight's reader.
+func TestTeamExportArtifactBounds(t *testing.T) {
+	h := awid.MembershipHandback{RegistryURL: "https://registry.example", TeamID: "crew:team.example", CertificateID: "c1", CertificateSHA256: strings.Repeat("a", 64)}
+	with := func(certificate string) awid.MembershipHandback { h := h; h.Certificate = certificate; return h }
+	for name, c := range map[string]struct {
+		h    awid.MembershipHandback
+		code string
+	}{
+		"a field of 8192 bytes":                  {with(strings.Repeat("a", 8192)), ""},
+		"a field of 8193 bytes":                  {with(strings.Repeat("a", 8193)), "export_too_large"},
+		"an artifact of 16384 bytes":             {exportArtifactAt(t, 16384), ""},
+		"an artifact of 16385 bytes":             {exportArtifactAt(t, 16385), "export_too_large"},
+		"a field the preflight's reader refuses": {with("a\vb"), "export_invalid"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw, err := exportArtifact(c.h)
+			if c.code == "" {
+				if err != nil || !bytes.Equal(raw, encodeMembershipHandback(c.h)) {
+					t.Fatalf("refused (%v) within the bounds", err)
+				}
+				if _, err := parseMembershipHandback(raw); err != nil {
+					t.Fatalf("the preflight's reader refuses what the export accepts: %v", err)
+				}
+				return
+			}
+			var refused *refusal
+			if raw != nil || !errors.As(err, &refused) || refused.code != c.code || refused.exit != 2 {
+				t.Fatalf("got %d bytes, %v; want a %s refusal", len(raw), err, c.code)
+			}
+		})
+	}
+}
+
+// A registry answer whose certificate field is padded with whitespace still
+// verifies, since the certificate is decoded trimmed, but the field is kept
+// as returned. A field past its bound, an artifact past its bound with the
+// field within, and a field the preflight's reader refuses within both are
+// refused with no file; a field at its bound is written
+// (Protocol's G5 e59dc2d5 review detector, kept as a control: a proxy that
+// forwards every real request and answer and pads the one certificate field).
+func TestTeamExportCertRefusesAnOversizedMembership(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newSeatBindingMembershipWorld(t, ctx)
+	target, err := url.Parse(w.op.pin(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	field := len(w.handback.Certificate)
+	for name, c := range map[string]struct {
+		pad    string
+		code   string
+		reason string
+	}{
+		"a field at its bound":                          {strings.Repeat(" ", awid.MaxTeamCertificateHeaderBytes-field), "", ""},
+		"a field one byte past its bound":               {strings.Repeat(" ", awid.MaxTeamCertificateHeaderBytes-field+1), "export_too_large", "certificate field"},
+		"a field far past its bound":                    {strings.Repeat(" ", 17000), "export_too_large", "certificate field"},
+		"an artifact past its bound, field within":      {strings.Repeat("\v", awid.MaxTeamCertificateHeaderBytes-field), "export_too_large", "membership artifact"},
+		"a field within both bounds the reader refuses": {strings.Repeat("\v", 10), "export_invalid", "control character"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rewritten := 0
+			proxy := httputil.NewSingleHostReverseProxy(target)
+			proxy.Transport = awid.NewAPITransport()
+			if client := w.op.stack.RegistryHTTPClient(t); client != nil {
+				proxy.Transport = client.Transport
+			}
+			proxy.ModifyResponse = func(res *http.Response) error {
+				if res.Request.Method != http.MethodGet || !strings.Contains(res.Request.URL.Path, "/certificates/") || strings.HasSuffix(res.Request.URL.Path, "/status") || res.StatusCode != http.StatusOK {
+					return nil
+				}
+				raw, err := io.ReadAll(res.Body)
+				res.Body.Close()
+				if err != nil {
+					return err
+				}
+				var object map[string]any
+				if err := json.Unmarshal(raw, &object); err != nil {
+					return err
+				}
+				certificate, ok := object["certificate"].(string)
+				if !ok {
+					return fmt.Errorf("no certificate field in %s", raw)
+				}
+				object["certificate"] = c.pad + certificate
+				rewritten++
+				if raw, err = json.Marshal(object); err != nil {
+					return err
+				}
+				res.Body = io.NopCloser(bytes.NewReader(raw))
+				res.ContentLength = int64(len(raw))
+				res.Header.Del("Content-Length")
+				return nil
+			}
+			peer := httptest.NewServer(proxy)
+			defer peer.Close()
+			// The team namespace's _awid record names no registry, so the
+			// person's recorded pin, here the proxy, stands.
+			record := *w.person.Person
+			record.RegistryURL, record.RegistryOperatorOrigin = peer.URL, peer.URL
+			if err := awconfig.SaveHumanRecord(&record); err != nil {
+				t.Fatal(err)
+			}
+			path, out, err := w.export(t, ctx, w.person.personAtTerminal(true, nil).Person, w.op.stack.TXTResolver())
+			if rewritten != 1 {
+				t.Fatalf("the certificate answer was rewritten %d times (%v)", rewritten, err)
+			}
+			if c.code == "" {
+				raw, readErr := os.ReadFile(path)
+				if err != nil || readErr != nil || out.ExportPath != path {
+					t.Fatalf("a field at its bound: %v (%v)", err, readErr)
+				}
+				parsed, err := parseMembershipHandback(raw)
+				if err != nil || len(parsed.Certificate) != awid.MaxTeamCertificateHeaderBytes {
+					t.Fatalf("the written field: %d bytes, %v", len(parsed.Certificate), err)
+				}
+				return
+			}
+			var refused *refusal
+			if !errors.As(err, &refused) || refused.code != c.code || !strings.Contains(refused.message, c.reason) || out != (teamExportCertOutput{}) {
+				t.Fatalf("got %+v, %v; want a %s refusal naming the %s", out, err, c.code, c.reason)
+			}
+			requireNoFile(t, path)
+		})
 	}
 }
 

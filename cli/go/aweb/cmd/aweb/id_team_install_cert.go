@@ -127,7 +127,7 @@ func newTeamFetchCertCmd() *cobra.Command {
 			"writes it to the new FILE as a membership artifact; nothing is installed." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if cmd.Flags().Changed("export") || strings.TrimSpace(human) != "" || strings.TrimSpace(humanDomain) != "" {
+			if cmd.Flags().Changed("export") || cmd.Flags().Changed("human") || cmd.Flags().Changed("human-domain") {
 				person, err := teamExportSelection(cmd, human, humanDomain, export, force)
 				if err != nil {
 					return err
@@ -160,8 +160,9 @@ func newTeamFetchCertCmd() *cobra.Command {
 	return cmd
 }
 
-// teamExportSelection is the person an export reads as, with a file and no
-// home selector, no --force and no stdout, refused before anything is read.
+// teamExportSelection is the person an export reads as, with a checked file
+// and no home selector, no --force and no stdout, refused before anything is
+// read. Either person selector given, even empty, selects the export.
 // executeTeamExportCert requires both person selectors.
 func teamExportSelection(cmd *cobra.Command, human, humanDomain, export string, force bool) (*personSelection, error) {
 	if !cmd.Flags().Changed("export") {
@@ -175,6 +176,9 @@ func teamExportSelection(cmd *cobra.Command, human, humanDomain, export string, 
 	}
 	if strings.TrimSpace(export) == "" || export == "-" {
 		return nil, usage("--export needs a file to write: the membership is never written to stdout")
+	}
+	if err := checkExportPath(export); err != nil {
+		return nil, err
 	}
 	return &personSelection{
 		ID: human, Domain: humanDomain, Keychain: awconfig.HumanKeychain{},
