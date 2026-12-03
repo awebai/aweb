@@ -186,7 +186,9 @@ func TestWakeRunHoldsTheLockAnswersStatusAndStops(t *testing.T) {
 // notice prints, run unchanged through a shell in the instance's session
 // environment, is the same binary's chat pending listing the held chat. After
 // delivery the home is still standing, the delivered IDs are in the wake
-// store, and the worker never read or wrote aw's pin store.
+// store, and the worker never read or wrote aw's pin store. A broker
+// restarted beside the stale lock of a killed save starts, and its writer
+// reclaims the lock and persists the next delivery.
 func TestWakeRunPresentsAHeldChatWhoseRecoveryRunsThroughTheShell(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -318,4 +320,52 @@ func TestWakeRunPresentsAHeldChatWhoseRecoveryRunsThroughTheShell(t *testing.T) 
 		t.Fatalf("the held chat is not the listed unreadable preview: %s", pending.stdout)
 	}
 	broker.stop(t)
+
+	// A save killed while it held its lock leaves the lock directory beside
+	// the delivered IDs. The restarted broker starts with it present, and its
+	// worker's writer reclaims the stale lock and persists the next delivery.
+	stored, _ := filepath.Glob(filepath.Join(userHome, ".config", "aweb-standing", "wake", "delivered", "*.json"))
+	if len(stored) != 1 {
+		t.Fatalf("delivered IDs before the restart: %v", stored)
+	}
+	deliveredIDs := stored[0]
+	before, err := os.ReadFile(deliveredIDs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleLock := deliveredIDs + ".lock"
+	if err := os.Mkdir(staleLock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().Add(-65 * time.Second)
+	if err := os.Chtimes(staleLock, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	restarted := startWakeRun(t, ctx, bin, instance, env, "--oats-bin", writeTerminalOATS(t, instance, typed))
+	restarted.waitForSocket(t, wakeSocketPath(filepath.Join(userHome, ".config", "aweb-standing", "wake")))
+	next, err := bob.ChatCreateSession(ctx, &awid.ChatCreateSessionRequest{ToAliases: []string{"alice"}, Message: "after the restart", EncryptE2EE: true})
+	if err != nil {
+		t.Fatalf("bob chats after the restart: %v", err)
+	}
+	for {
+		data, _ := os.ReadFile(typed)
+		persisted, _ := os.ReadFile(deliveredIDs)
+		_, lockErr := os.Stat(staleLock)
+		if strings.Contains(string(data), "after the restart") && os.IsNotExist(lockErr) && strings.Contains(string(persisted), next.MessageID) {
+			break
+		}
+		if time.Now().After(deadline.Add(time.Minute)) {
+			t.Fatalf("after the restart: typed has the chat=%t, lock: %v, delivered IDs before %s, now %s\nbroker stderr:\n%s",
+				strings.Contains(string(data), "after the restart"), lockErr, before, persisted, restarted.stderr)
+		}
+		select {
+		case err := <-restarted.done:
+			t.Fatalf("the restarted broker exited: %v\nstderr:\n%s", err, restarted.stderr)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if found, _ := filepath.Glob(filepath.Join(alice.Root, "*delivered*")); len(found) != 0 {
+		t.Fatalf("the restarted delivery wrote into the identity home: %v", found)
+	}
+	restarted.stop(t)
 }

@@ -284,11 +284,25 @@ var (
 	stateFiles = []string{"daemon.lock", "daemon.lock.pid", "status.json", "control.sock"}
 )
 
+// deliveryLockName is the lock the delivery worker's writer (channel-core
+// DeliveryStore.save, through proper-lockfile) holds on a delivered IDs file:
+// an empty directory named for the file, whose name is the SHA-256 hex the
+// wake runner gives a binding. It stays while a save runs, and after a killed
+// save until a later save reclaims it as stale.
+var deliveryLockName = regexp.MustCompile(`^[0-9a-f]{64}\.json\.lock$`)
+
+// afterStateDirRead runs once Fence has listed a state directory; a test sets
+// it to change the directory there.
+var afterStateDirRead func(dir string)
+
 // Fence checks the state entries under a standing store before the shared
 // wake operations use it: each state directory, when present, is a real
-// directory holding only regular files, each state file, when present, is
-// not a symbolic link, and no state file is hard-linked from anywhere else. socketPath is the control socket the store will use, which
-// may live outside the store when its path is shortened.
+// directory holding only regular files, besides delivered/'s empty delivery
+// locks, each state file, when present, is not a symbolic link, and no state
+// file is hard-linked from anywhere else. An entry removed while it is
+// inspected is gone, not refused: the writer releases its lock and renames
+// its staged file at any time. socketPath is the control socket the store
+// will use, which may live outside the store when its path is shortened.
 func Fence(path, socketPath string) error {
 	for _, name := range stateDirs {
 		dir := filepath.Join(path, name)
@@ -306,11 +320,30 @@ func Fence(path, socketPath string) error {
 		if err != nil {
 			return err
 		}
+		if afterStateDirRead != nil {
+			afterStateDirRead(dir)
+		}
 		for _, entry := range entries {
+			if name == "delivered" && entry.Type().IsDir() && deliveryLockName.MatchString(entry.Name()) {
+				held, err := os.ReadDir(filepath.Join(dir, entry.Name()))
+				if errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if len(held) != 0 {
+					return &Refusal{Code: CodeNotStanding, Path: path, Detail: filepath.Join(name, entry.Name()) + " is a delivery lock that is not empty"}
+				}
+				continue
+			}
 			if !entry.Type().IsRegular() {
 				return &Refusal{Code: CodeNotStanding, Path: path, Detail: filepath.Join(name, entry.Name()) + " is not a regular file"}
 			}
 			info, err := entry.Info()
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
 			if err != nil {
 				return err
 			}

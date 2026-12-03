@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // canonicalTempDir resolves the platform's ambient temp symlinks (macOS
@@ -355,6 +356,28 @@ func TestFenceRefusesLinkedStateEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"linked delivery lock": func(t *testing.T, store, elsewhere string) {
+			if err := os.Mkdir(filepath.Join(store, "delivered"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(elsewhere, filepath.Join(store, "delivered", deliveryLock)); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"delivery lock holding an entry": func(t *testing.T, store, elsewhere string) {
+			lock := filepath.Join(store, "delivered", deliveryLock)
+			if err := os.MkdirAll(lock, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(lock, "x"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"directory under delivered that is no delivery lock": func(t *testing.T, store, elsewhere string) {
+			if err := os.MkdirAll(filepath.Join(store, "delivered", "other.lock"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		},
 		"linked lock": func(t *testing.T, store, elsewhere string) {
 			if err := os.Symlink(filepath.Join(elsewhere, "daemon.lock"), filepath.Join(store, "daemon.lock")); err != nil {
 				t.Fatal(err)
@@ -409,7 +432,42 @@ func TestFenceRefusesLinkedStateEntries(t *testing.T) {
 			t.Fatalf("an ordinary store was fenced: %v", err)
 		}
 	})
+	// The delivery worker's writer (channel-core DeliveryStore.save) locks a
+	// delivered IDs file with proper-lockfile: an empty directory beside it,
+	// held while a save runs and left behind, aged, when a save is killed. Its
+	// atomic write stages a temporary file and a corrupt file is quarantined
+	// beside it. That layout is the store's own.
+	for name, age := range map[string]time.Duration{"active save": 0, "interrupted save": time.Minute} {
+		t.Run(name, func(t *testing.T) {
+			store := filepath.Join(canonicalTempDir(t), "store")
+			if err := Initialize(store); err != nil {
+				t.Fatal(err)
+			}
+			delivered := filepath.Join(store, "delivered")
+			lock := filepath.Join(delivered, deliveryLock)
+			if err := os.MkdirAll(lock, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			stem := strings.TrimSuffix(deliveryLock, ".lock")
+			for _, file := range []string{stem, stem + ".tmp-1-2-3", stem + ".corrupt-1-2-3"} {
+				if err := os.WriteFile(filepath.Join(delivered, file), []byte("{}"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			aged := time.Now().Add(-age)
+			if err := os.Chtimes(lock, aged, aged); err != nil {
+				t.Fatal(err)
+			}
+			if err := Fence(store, filepath.Join(store, "control.sock")); err != nil {
+				t.Fatalf("the delivery writer's own layout was fenced: %v", err)
+			}
+		})
+	}
 }
+
+// deliveryLock is a delivered IDs file's lock, as the wake runner names
+// the file (a SHA-256 hex) and proper-lockfile names its lock.
+const deliveryLock = "0000000000000000000000000000000000000000000000000000000000000000.json.lock"
 
 // hardLinkState plants name in the store as a hard link to a file of the
 // same name in another store.
@@ -428,5 +486,34 @@ func hardLinkState(name string) func(t *testing.T, store, elsewhere string) {
 		if err := os.Link(other, filepath.Join(store, name)); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// The writer releases its lock and renames its staged file while the fence
+// inspects the store: an entry that is gone by the time it is inspected is
+// not refused.
+func TestFenceToleratesTheWriterRemovingItsEntriesDuringInspection(t *testing.T) {
+	store := filepath.Join(canonicalTempDir(t), "store")
+	if err := Initialize(store); err != nil {
+		t.Fatal(err)
+	}
+	delivered := filepath.Join(store, "delivered")
+	lock := filepath.Join(delivered, deliveryLock)
+	staged := filepath.Join(delivered, strings.TrimSuffix(deliveryLock, ".lock")+".tmp-1-2-3")
+	if err := os.MkdirAll(lock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staged, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	afterStateDirRead = func(dir string) {
+		if dir == delivered {
+			_ = os.Remove(lock)
+			_ = os.Remove(staged)
+		}
+	}
+	t.Cleanup(func() { afterStateDirRead = nil })
+	if err := Fence(store, filepath.Join(store, "control.sock")); err != nil {
+		t.Fatalf("entries the writer removed during inspection were refused: %v", err)
 	}
 }
