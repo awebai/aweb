@@ -97,3 +97,24 @@ func (s *teamStandingSource) Renew() {
 		s.identity.Renew()
 	}
 }
+
+// connectIDStanding is the separately configured cross-issuer connect source
+// (awid.Client.SetConnectIDStandingSource): the holder's ID statement alone,
+// from the same IDStatementSource the ordinary source carries second.
+type connectIDStanding struct {
+	identity     awid.IDStatementSource
+	teamRegistry string
+}
+
+func (c connectIDStanding) Statements(ctx context.Context) ([]json.RawMessage, error) {
+	raw, required, err := c.identity.Statement(ctx, c.teamRegistry)
+	if err != nil {
+		return nil, err
+	}
+	if !required || len(raw) == 0 {
+		return nil, fmt.Errorf("the identity issuer supplied no ID statement for this cross-issuer connect")
+	}
+	return []json.RawMessage{raw}, nil
+}
+
+func (c connectIDStanding) Renew() { c.identity.Renew() }

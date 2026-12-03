@@ -120,7 +120,7 @@ func executeWorkspaceConnect(ctx context.Context, home standinghome.Home, servic
 
 	hostname, _ := os.Hostname()
 	cert := selection.cert
-	resp, err := postConnect(ctx, base, signingKey, cert, connectRequest{Hostname: hostname, WorkspacePath: home.Root})
+	resp, err := postConnect(ctx, base, signingKey, cert, connectRequest{Hostname: hostname, WorkspacePath: home.Root}, nil, selection.registry)
 	if err != nil {
 		return connectOutput{}, err
 	}
@@ -378,12 +378,24 @@ func verifyTeamServer(ctx context.Context, home standinghome.Home, resolver awid
 
 // postConnect is aw's (init_connect.go:288-322): the request is signed with
 // the home's key under its team certificate by awid's certificate client.
-func postConnect(ctx context.Context, base string, signingKey ed25519.PrivateKey, cert *awid.TeamCertificate, body connectRequest) (*connectResponse, error) {
+// When identity supplies an ID statement for teamRegistry, the member's
+// nearest registered identity selects another registry than its team, and
+// connect carries that statement alone as the source of the handle it
+// records (docs/team-auth-envelope-v2.md, "Ordinary member standing"). It
+// carries no team statement: connect's own live check remains its authority.
+func postConnect(ctx context.Context, base string, signingKey ed25519.PrivateKey, cert *awid.TeamCertificate, body connectRequest, identity awid.IDStatementSource, teamRegistry string) (*connectResponse, error) {
 	client, err := awid.NewWithCertificate(base, signingKey, cert)
 	if err != nil {
 		return nil, err
 	}
 	client.SetHTTPClient(&http.Client{Timeout: 30 * time.Second, Transport: awid.NewAPITransport()})
+	if identity != nil {
+		if _, required, err := identity.Statement(ctx, teamRegistry); err != nil {
+			return nil, err
+		} else if required {
+			client.SetConnectIDStandingSource(connectIDStanding{identity: identity, teamRegistry: teamRegistry})
+		}
+	}
 	resp, err := client.DoRaw(ctx, http.MethodPost, "/v1/connect", "application/json", body)
 	if err != nil {
 		return nil, err

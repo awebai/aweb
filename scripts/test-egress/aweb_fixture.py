@@ -31,6 +31,7 @@ from awid import registry as awid_registry
 from awid.ratelimit import MemoryFixedWindowRateLimiter
 from awid_service.testing import REGISTRY_URL, SERVICE_TOKEN, running_registry
 from awid.did import did_key_from_signing_key, generate_keypair
+from awid.dns_verify import discover_registry_override
 from awid.member_standing import FeedFollower, RegistryFeedReader
 from awid.standing_clock import ClockEvidence, QualifiedClock
 from awid_service.standing_feed import StandingSigner
@@ -134,6 +135,11 @@ def lose_first_grant_revoke_response(app: FastAPI) -> None:
         return response
 
 
+# The second registry's host name (AW_COMMAND_TEAM_REGISTRY_DOMAIN), which
+# listens on loopback.
+TEAM_REGISTRY_HOST = "team-registry.test"
+
+
 class OriginTransport(httpx.AsyncBaseTransport):
     """Deliver each registry request to the registry app serving its origin."""
 
@@ -222,14 +228,18 @@ async def main() -> None:
                     directory / "server.key",
                 )
                 if not certificates.ca_file.exists():
-                    certificates = make_certificates(directory, ["localhost"], [])
+                    certificates = make_certificates(
+                        directory, ["localhost", TEAM_REGISTRY_HOST], []
+                    )
             else:
                 directory = Path(
                     resources.enter_context(
                         tempfile.TemporaryDirectory(prefix="aweb-standing-tls-")
                     )
                 )
-                certificates = make_certificates(directory, ["localhost"], [])
+                certificates = make_certificates(
+                    directory, ["localhost", TEAM_REGISTRY_HOST], []
+                )
         registry_sock, registry_url = bind_loopback_listener()
         resources.callback(registry_sock.close)
         if standing:
@@ -252,8 +262,12 @@ async def main() -> None:
             team_dsn = f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{team_database}"
             team_registry_sock, team_registry_url = bind_loopback_listener()
             resources.callback(team_registry_sock.close)
+            # A registry's _awid record may not name localhost
+            # (awid.dns_verify), so the second registry has a test host name
+            # its certificate covers. The server reaches it by origin through
+            # OriginTransport; a client dials the name to loopback.
             team_registry_url = team_registry_url.replace(
-                "http://127.0.0.1", "https://localhost"
+                "http://127.0.0.1", f"https://{TEAM_REGISTRY_HOST}"
             )
         server_sock, server_url = bind_loopback_listener()
         resources.callback(server_sock.close)
@@ -342,6 +356,7 @@ async def main() -> None:
             certificates=certificates,
         )
         awid_transport = registry.transport
+        domain_registry = None
         if team_domain:
             team_registry = await resources.enter_async_context(
                 running_registry(team_dsn, redis=redis)
@@ -360,6 +375,14 @@ async def main() -> None:
                 resources=resources,
                 certificates=certificates,
             )
+
+            # Production selects each domain's registry from its _awid record
+            # (awid.registry.RegistryClient._registry_url_for_domain), which
+            # an injected transport turns off. The same discovery, against
+            # this zone, selects the second registry for the team domain.
+            async def domain_registry(domain: str) -> str:
+                return await discover_registry_override(domain) or registry_url
+
             awid_transport = OriginTransport(
                 {
                     REGISTRY_URL: registry.transport,
@@ -372,6 +395,7 @@ async def main() -> None:
                 dsn,
                 redis,
                 awid_transport=awid_transport,
+                domain_registry_resolver=domain_registry,
                 public_origin=server_origin,
             )
         )

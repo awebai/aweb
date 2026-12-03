@@ -80,8 +80,19 @@ func (s realStack) RegistryHTTPClient(t *testing.T) *http.Client {
 	}
 	transport := awid.NewAPITransport()
 	transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	// The fixture's second registry has a test host name on loopback.
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if host, port, err := net.SplitHostPort(address); err == nil && host == teamRegistryHost {
+			address = net.JoinHostPort("127.0.0.1", port)
+		}
+		var dialer net.Dialer
+		return dialer.DialContext(ctx, network, address)
+	}
 	return &http.Client{Transport: transport, Timeout: awid.APITimeout()}
 }
+
+// teamRegistryHost is aweb_fixture.py's TEAM_REGISTRY_HOST.
+const teamRegistryHost = "team-registry.test"
 
 // TXTResolver resolves the stack's zone over real DNS packets.
 func (s realStack) TXTResolver() awid.TXTResolver {

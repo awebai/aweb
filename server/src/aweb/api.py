@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import httpx
 from awid.dns_verify import DomainVerifier
+from awid.registry import DomainRegistryResolver
 from awid.external_authority import SystemTXTOutcomeResolver
 from awid.federation_errors import FederationAuthorityError
 from awid.log import canonical_server_origin
@@ -207,6 +208,7 @@ class _RegistryClientOptions(TypedDict):
     member_signing_keys: dict[str, bytes]
     transport: httpx.AsyncBaseTransport | None
     domain_verifier: DomainVerifier | None
+    domain_registry_resolver: DomainRegistryResolver | None
 
 
 def _build_awid_registry_client(
@@ -214,6 +216,7 @@ def _build_awid_registry_client(
     redis: Redis | None,
     transport: httpx.AsyncBaseTransport | None = None,
     domain_verifier: DomainVerifier | None = None,
+    domain_registry_resolver: DomainRegistryResolver | None = None,
 ) -> RegistryClient:
     settings = get_settings()
     registry_url = settings.awid_registry_url
@@ -224,6 +227,7 @@ def _build_awid_registry_client(
         "member_signing_keys": settings.awid_member_signing_keys,
         "transport": transport,
         "domain_verifier": domain_verifier,
+        "domain_registry_resolver": domain_registry_resolver,
     }
     if redis is not None:
         return CachedRegistryClient(redis_client=redis, **client_kwargs)
@@ -286,6 +290,7 @@ def _make_library_lifespan(
     redis: Redis,
     awid_transport: httpx.AsyncBaseTransport | None,
     domain_verifier: DomainVerifier | None,
+    domain_registry_resolver: DomainRegistryResolver | None = None,
     *,
     host_runs_outbox_recovery: bool = False,
 ):
@@ -304,7 +309,7 @@ def _make_library_lifespan(
         logger.info("Starting aweb coordination server (library mode)")
         async with AsyncExitStack() as cleanup:
             registry = _build_awid_registry_client(
-                app, redis, awid_transport, domain_verifier
+                app, redis, awid_transport, domain_verifier, domain_registry_resolver
             )
             cleanup.push_async_callback(registry.aclose)
             async with start_native_resources(
@@ -331,6 +336,7 @@ def create_app(
     public_origin: str | None = None,
     awid_transport: httpx.AsyncBaseTransport | None = None,
     domain_verifier: DomainVerifier | None = None,
+    domain_registry_resolver: DomainRegistryResolver | None = None,
     host_runs_outbox_recovery: bool = False,
     proxy_verification: ProxyVerificationConfig | None = None,
 ) -> FastAPI:
@@ -350,6 +356,10 @@ def create_app(
         domain_verifier: The `_awid` DNS lookup the AWID registry client uses
                         for namespace authority (library mode only), such as
                         a host's in-process AWID's own; real DNS otherwise.
+        domain_registry_resolver: The registry the AWID registry client reads
+                        each domain from (library mode only), for a host whose
+                        awid_transport serves more than one registry; the
+                        configured registry otherwise.
         host_runs_outbox_recovery: The host runs aweb.outbox_recovery's
                         recover_outboxes on its own scheduler. Otherwise an app
                         that receives no lifespan (a mount) starts the recovery
@@ -399,6 +409,8 @@ def create_app(
         raise ValueError("awid_transport is available in library mode only")
     if domain_verifier is not None and not library_mode:
         raise ValueError("domain_verifier is available in library mode only")
+    if domain_registry_resolver is not None and not library_mode:
+        raise ValueError("domain_registry_resolver is available in library mode only")
 
     # Validate db_infra is initialized in library mode
     if library_mode:
@@ -414,6 +426,7 @@ def create_app(
             redis,
             awid_transport,
             domain_verifier,
+            domain_registry_resolver,
             host_runs_outbox_recovery=host_runs_outbox_recovery,
         )
     else:
