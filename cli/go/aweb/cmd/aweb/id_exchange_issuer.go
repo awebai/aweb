@@ -156,6 +156,12 @@ func selectRootIssuer(home standinghome.Home, root *rootSelection, resolver awid
 			if err != nil {
 				return nil, err
 			}
+			// A local agent's did:key is never submitted: the root's
+			// evidence for it is the namespace's alone, the request with
+			// no registered ID (docs/id-certificates.md §4).
+			if strings.HasPrefix(childID, "did:key:") {
+				return status.NamespaceEvidence(ctx, domain), nil
+			}
 			return status.IDChainEvidence(ctx, nil, awid.IDChainSubject{ID: childID, DIDKey: childKey}, domain), nil
 		},
 		signer:    func(string) awid.IDCertificateSigner { return awid.KeySigner(key) },

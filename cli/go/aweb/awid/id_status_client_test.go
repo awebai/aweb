@@ -77,6 +77,7 @@ type statusEnv struct {
 	gate               map[string]chan struct{}
 
 	requests   []string
+	bodies     []string
 	dnsLookups []string
 	client     *IDStatusClient
 }
@@ -140,6 +141,7 @@ func (env *statusEnv) RoundTrip(r *http.Request) (*http.Response, error) {
 	_ = json.Unmarshal(body, &request)
 	env.mu.Lock()
 	env.requests = append(env.requests, request.Domain)
+	env.bodies = append(env.bodies, string(body))
 	gate := env.gate[request.Domain]
 	delay, status, raw, advance, broken := env.httpDelay, env.httpStatus, env.rawBody, env.advanceDuringFetch, env.brokenBody
 	answer := env.status[request.Domain]
@@ -239,6 +241,26 @@ func TestStatusClientAFirstReadObservesStatusAndAuthorityTogether(t *testing.T) 
 	}
 	if r, d := env.counts(); r != 1 || d != 1 {
 		t.Fatalf("requests=%d dns=%d", r, d)
+	}
+}
+
+// The namespace root's evidence for a local agent is the namespace's alone:
+// the request names no registered ID and no did:key, and the answer comes
+// with its DNS authority, as a chain's evidence does. A malformed domain asks
+// nothing.
+func TestStatusClientNamespaceEvidenceAsksForNoRegisteredID(t *testing.T) {
+	env := newStatusEnv(t)
+	e := env.client.NamespaceEvidence(context.Background(), "example.com")
+	if len(env.bodies) != 1 || env.bodies[0] != `{"domain":"example.com","ids":[],"v":1}` {
+		t.Fatalf("status requests %q, want the namespace alone", env.bodies)
+	}
+	want := map[string]any{"domain": "example.com", "dns_name": "_awid.example.com", "inherited": false, "controller_key": env.ctrl["example.com"]}
+	if !reflect.DeepEqual(e.NamespaceAuthority, want) || ageOf(e) != 0.0 || e.Status["domain"] != "example.com" {
+		t.Fatalf("evidence %+v", e)
+	}
+	none := env.client.NamespaceEvidence(context.Background(), "not a domain")
+	if r, d := env.counts(); r != 1 || d != 1 || none.AgeSeconds != nil || len(none.Status) != 0 {
+		t.Fatalf("a malformed domain: requests=%d dns=%d evidence %+v", r, d, none)
 	}
 }
 
