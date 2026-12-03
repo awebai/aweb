@@ -13,11 +13,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/awebai/aw/aweb/internal/atomicfile"
+	"github.com/awebai/aw/aweb/internal/childenv"
 )
 
 //go:embed channel_stdio_bundle.mjs
@@ -41,25 +40,6 @@ type Init struct {
 	// ServiceBase exactly.
 	IdentityRegistry string `json:"identity_registry"`
 	TeamRegistry     string `json:"team_registry"`
-}
-
-// frozenSelectors are the frozen client's environment selectors. channel-core
-// reads some of them (AWID_REGISTRY_URL before the identity's registry,
-// AWEB_IDENTITY_HOME, AW_BIN), so node never inherits them.
-var frozenSelectors = []string{"AWEB_URL", "AWID_REGISTRY_URL", "AWEB_IDENTITY_HOME", "AW_BIN", "AW_WAKE_STATE_DIR"}
-
-// childEnvironment is the environment node runs with: the inherited one,
-// without the frozen selectors.
-func childEnvironment(inherited []string) []string {
-	out := make([]string, 0, len(inherited))
-	for _, entry := range inherited {
-		name, _, _ := strings.Cut(entry, "=")
-		if slices.Contains(frozenSelectors, name) {
-			continue
-		}
-		out = append(out, entry)
-	}
-	return out
 }
 
 // Run stages the embedded bundle in a private directory and runs it with the
@@ -89,7 +69,7 @@ func Run(ctx context.Context, init Init, stdin io.Reader, stdout, stderr io.Writ
 	}
 	cmd := exec.CommandContext(ctx, node, bundle, string(data))
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
-	cmd.Env = childEnvironment(os.Environ())
+	cmd.Env = childenv.WithoutFrozenSelectors(os.Environ())
 	// When the channel is stopped, node gets an interrupt and a moment to
 	// close its stream before it is killed.
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
