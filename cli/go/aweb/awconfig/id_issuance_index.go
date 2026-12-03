@@ -3,7 +3,6 @@ package awconfig
 import (
 	"errors"
 	"io/fs"
-	"os"
 
 	"github.com/awebai/aw/aweb/awid"
 )
@@ -97,5 +96,5 @@ func (index issuanceRequestIndex) put(entry *awid.IDIssuanceEntry) error {
 // EntryForRequest finds only the named re-sign record. The common derived
 // request index detects released atomic writers, preserving older store bytes.
 func (store IDIssuanceFileStore) EntryForRequest(requestID string) (*awid.IDIssuanceEntry, error) {
-	return (issuanceRequestIndex{store: store, files: os.DirFS(store.Dir)}).lookup(requestID)
+	return (issuanceRequestIndex{store: store, files: store.files()}).lookup(requestID)
 }
