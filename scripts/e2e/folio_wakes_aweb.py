@@ -133,7 +133,8 @@ def app_tables():
 
 def publish_lane_name():
     """The services' name in the lane's zone: CoreDNS serves test. itself, so
-    folio-wakes.test resolves for the native client only once it is listed."""
+    folio-wakes.test resolves for the native client only once it is listed.
+    Returns the address it names, aweb's."""
     container = compose("ps", "-q", "aweb").strip()
     address = run(
         [
@@ -154,7 +155,7 @@ def publish_lane_name():
     while True:
         try:
             if socket.gethostbyname("folio-wakes.test") == address:
-                return
+                return address
         except OSError:
             pass
         if time.monotonic() > deadline:
@@ -234,7 +235,12 @@ def deploy_folio(origin=FOLIO):
         os.environ["FOLIO_WAKES_ORIGIN"] = FOLIO
 
 
-def deploy_tasks():
+def deploy_tasks(aweb_address):
+    # Tasks reads each team's grant from its team server, which here is inside
+    # the lane's network: the operator names that origin and the one network
+    # it is reached in (naapp-lib runtime/operator_egress.py
+    # OperatorNetworkSettings), as compose.tasks.yaml leaves to the deployment.
+    os.environ["FOLIO_WAKES_TASKS_INTERNAL_CIDR"] = aweb_address + "/32"
     return deploy(
         "tasks",
         TASKS_IMAGE,
@@ -366,9 +372,9 @@ def check_install(member, installed, served, app_id, origin, granted):
 
 
 def main():
-    publish_lane_name()
+    aweb_address = publish_lane_name()
     folio_manifest = deploy_folio()
-    tasks_manifest = deploy_tasks()
+    tasks_manifest = deploy_tasks(aweb_address)
     print(
         "PASS Folio and Tasks serve their manifests at the lane's origins", flush=True
     )
@@ -577,7 +583,56 @@ def main():
         flush=True,
     )
 
+    dispatch_cases(resident, as_resident, seat_home)
     rebind_cases(work, resident, as_resident, minted["grant_id"])
+
+
+def dispatch_cases(resident, as_resident, seat_home):
+    """Installed app dispatch (cmd/aweb/app_dispatch.go), against the real
+    Tasks image: a signed tool from the resident's home, a root command that
+    wins over an app of its name, and a grant seat refused. Tasks declares no
+    unsigned tool, so no unsigned call is made here."""
+    # A signed read: the resident's team-auth request, answered by Tasks for
+    # the team's installation (its granted tasks.read scope).
+    listed = answer(aweb(*as_resident, "tasks", "list"), "aweb tasks list")
+    assert isinstance(listed, (list, dict)), listed
+    print(
+        "PASS aweb tasks list is answered by Tasks as the resident's signed request",
+        flush=True,
+    )
+
+    # A root command is never dispatched to an app: with an app installed
+    # under the name mail, `aweb mail --help` is still the mail command.
+    plugins = Path(resident["home"]) / "plugins"
+    shadow = plugins / "mail"
+    shadow.mkdir(mode=0o700)
+    try:
+        (shadow / "manifest.json").write_bytes(
+            (plugins / "tasks" / "manifest.json").read_bytes()
+        )
+        os.chown(shadow, MEMBER_UID, MEMBER_UID)
+        os.chown(shadow / "manifest.json", MEMBER_UID, MEMBER_UID)
+        result = aweb("--identity-home", resident["home"], "mail", "--help")
+        assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
+        assert "Mail for the selected home's team" in result.stdout, result.stdout
+        assert "Available verbs:" not in result.stdout, result.stdout
+    finally:
+        (shadow / "manifest.json").unlink(missing_ok=True)
+        shadow.rmdir()
+    print("PASS a root command wins over an installed app of its name", flush=True)
+
+    # A grant seat dispatches nothing: it is refused as every resident command
+    # refuses a seat, while the seat's custody service does not exist.
+    refused = refusal(
+        aweb("--json", "--identity-home", str(seat_home), "tasks", "list"),
+        "app dispatch from a grant seat",
+    )
+    assert refused["code"] == "error", refused
+    assert (
+        "this is a grant seat; run from the resident's own standing home"
+        in refused["message"]
+    ), refused
+    print("PASS a grant seat is refused an app dispatch", flush=True)
 
 
 BARRIER = Path("/barrier")

@@ -1,9 +1,9 @@
 # Disposable real Folio/AWID/aweb acceptance stack. Run with --project-directory repository root.
 # The released Folio (folio-v0.1.0, awebai/naapp revision ee3666aa).
 x-folio-image: &folio-image ghcr.io/awebai/folio@sha256:760aef35a57ea750aa027ea9adb01e78644d5f307242199aae5bfaa5bf44d230
-# The released Tasks (tasks-v0.1.0, awebai/naapp revision 85a8cbd9), a fixture
-# for the native client's install, approval and grant mint only.
-x-tasks-image: &tasks-image ghcr.io/awebai/tasks@sha256:dbbaf66856b4e89b2fd2e058a4ab5b38a69cdd76e9d8ea60aeaf96f63f1afe57
+# The released Tasks (tasks-v0.1.1, awebai/naapp revision fc42873b): the native
+# client's install, approval, grant mint and app dispatch.
+x-tasks-image: &tasks-image ghcr.io/awebai/tasks@sha256:529a8e44fe812c5ac354995526f10207fd139d87fec7361086d362b1344f44fe
 services:
   # The lane's test. zone, as the user-path lane serves it: the native client
   # checks each namespace's _awid record, which its seat fixture publishes here.
@@ -173,6 +173,12 @@ services:
       TASKS_AWID_SERVICE_TOKEN: library-e2e-service-token-with-at-least-32-bytes
       TASKS_PUBLIC_ORIGIN: https://folio-wakes.test:8766
       TASKS_APP_EVENTS_ORIGIN: https://folio-wakes.test:38000
+      # The team server is inside the lane's network: its origin, and that
+      # network as the native runner finds aweb's address (deploy_tasks).
+      TASKS_TEAM_SERVER_INTERNAL_ORIGINS: '["https://folio-wakes.test:38000"]'
+      TASKS_HOOK_INTERNAL_DESTINATIONS: allowed
+      TASKS_HOOK_INTERNAL_CIDR: ${FOLIO_WAKES_TASKS_INTERNAL_CIDR:-}
+      TASKS_HOOK_CA_FILE: /fixture/tls/ca.pem
       TASKS_APP_KEY_FILES: '{"tasks:emit-1": "/fixture/tls/tasks-emit.key", "tasks:grant-read-1": "/fixture/tls/grant-read.key"}'
       SSL_CERT_FILE: /fixture/tls/ca.pem
       PORT: '8766'
