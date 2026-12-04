@@ -25,20 +25,21 @@ from folio_wakes_barrier import holding, release
 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = os.environ.get("FOLIO_WAKES_PROJECT", "abrm-folio")
-FOLIO_IMAGE = os.environ["FOLIO_WAKES_FOLIO_IMAGE"]
-TASKS_IMAGE = os.environ["FOLIO_WAKES_TASKS_IMAGE"]
 REGISTRY = "http://awid:8010"
 SERVER = "https://folio-wakes.test:38000"
-FOLIO = "https://folio-wakes.test:8765"
-TASKS = "https://folio-wakes.test:8766"
-# The released Tasks at the lane's origin is a deployment of its own: it serves
-# its manifest under its own app id (naapp-lib runtime/app.py
+# The released apps, each at its own origin on the team server's address.
+# Each is a deployment of its own at the lane's origin: it serves its manifest
+# under its own app id (naapp-lib runtime/app.py
 # _refuse_the_hosted_app_id_elsewhere).
+TASKS = "https://folio-wakes.test:8766"
 TASKS_APP_ID = "lane-tasks"
-# Where the runner puts the Tasks deployment's secret files and TLS, which the
-# tasks service mounts read-only (folio-wakes-tasks.compose.yml).
+FOLIO = "https://folio-wakes.test:8767"
+FOLIO_APP_ID = "lane-folio"
+# Where the runner puts the apps' secret files and TLS, which their services
+# mount read-only (folio-wakes-apps.compose.yml).
 TASKS_SECRETS = Path("/tasks-secrets")
-TASKS_TLS = Path("/tasks-tls")
+FOLIO_SECRETS = Path("/folio-secrets")
+APPS_TLS = Path("/apps-tls")
 ZONE = Path("/zones/test.zone")
 WORK = Path(tempfile.mkdtemp(prefix="awfn-", dir="/tmp"))
 COMPOSE = [
@@ -51,17 +52,18 @@ COMPOSE = [
     "-f",
     str(ROOT / "scripts/e2e/folio-wakes.compose.yml"),
 ]
-# The compose file's own inputs, as the wakes runner sets them.
-os.environ.setdefault("FOLIO_WAKES_ORIGIN", FOLIO)
+# The compose file's own inputs, as the wakes runner sets them, for the frozen
+# client's Folio fixture, which this runner neither starts nor uses.
+os.environ.setdefault("FOLIO_WAKES_ORIGIN", "https://folio-wakes.test:8765")
 os.environ.setdefault("FOLIO_WAKES_APP_KEY_FILES", "{}")
 
 
-# The released Tasks service definition (folio-wakes-tasks.compose.yml) names
-# deployment values that exist only once the runner has made the resident's
-# team, so only the runner's own commands for it load that file.
-TASKS_COMPOSE = COMPOSE + [
+# The released apps' services (folio-wakes-apps.compose.yml) name deployment
+# values that exist only once the runner has made the resident's team, so only
+# the runner's own commands for them load that file.
+APPS_COMPOSE = COMPOSE + [
     "-f",
-    str(ROOT / "scripts/e2e/folio-wakes-tasks.compose.yml"),
+    str(ROOT / "scripts/e2e/folio-wakes-apps.compose.yml"),
 ]
 
 
@@ -197,99 +199,55 @@ def served_manifest(origin):
     return urllib.request.urlopen(origin + variant["url"]).read()
 
 
-def deploy(service, image, script, manifest_path, origin, environment, *script_args):
-    """Write the deployment's manifest from the app's own committed one, start
-    the app on it and return the bytes it serves."""
-    arguments = [
-        "docker",
-        "run",
-        "--rm",
-        "--entrypoint",
-        "/app/.venv/bin/python",
-        "-v",
-        PROJECT + "-fixture:/fixture:ro",
-    ]
-    for name in environment:
-        arguments += ["-e", name]
-    manifest = run(arguments + [image, "/fixture/e2e/" + script, *script_args])
-    Path(manifest_path).write_text(manifest.strip(), encoding="utf-8")
-    compose("up", "--no-build", "--no-deps", "-d", "--force-recreate", service)
-    deadline = time.monotonic() + 90
-    while True:
-        try:
-            served = served_manifest(origin)
-            if (
-                json.loads(served)["app"]["origin"]
-                == json.loads(manifest)["app"]["origin"]
-            ):
-                return served
-        except (
-            urllib.error.URLError,
-            ConnectionError,
-            TimeoutError,
-            ValueError,
-            KeyError,
-        ):
-            pass
-        if time.monotonic() > deadline:
-            logs = run(COMPOSE + ["logs", "--no-color", "--tail", "80", service])
-            raise AssertionError(f"{service} did not serve its manifest\n{logs}")
-        time.sleep(0.5)
-
-
-def deploy_folio(origin=FOLIO):
-    os.environ["FOLIO_WAKES_ORIGIN"] = origin
-    try:
-        return deploy(
-            "folio",
-            FOLIO_IMAGE,
-            "folio_wakes_manifest.py",
-            os.environ["FOLIO_WAKES_MANIFEST"],
-            FOLIO,
-            ["FOLIO_WAKES_ORIGIN"],
-            "0.1.0",
-            "true",
-            "1",
-        )
-    finally:
-        os.environ["FOLIO_WAKES_ORIGIN"] = FOLIO
-
-
-def deploy_tasks(work, resident, aweb_address):
-    """The released Tasks, deployed as compose.tasks.yaml defines it for the
-    resident's team: an ordinary member of that team, admitted through the
-    same native commands as every member, whose own key and certificate files
-    are its AWID credential, beside its own app keys. It serves the manifest
-    its runtime fills for this deployment's app id and origin, which this
-    returns."""
-    member = admitted(resident["team"], "tasks", work / "resident-tasks")
-    home = Path(member["home"])
-    TASKS_SECRETS.chmod(0o700)
-    for name, source in (
-        ("awid-member-key", home / "signing.key"),
-        ("awid-member-certificate", home / member["cert_path"]),
-        ("emit", Path("/fixture/tls/tasks-emit.key")),
-        ("grant-read", Path("/fixture/tls/grant-read.key")),
+def released_apps(work, resident, aweb_address):
+    """The released Tasks and Folio for the resident's team, configured as
+    their releases define them: each an ordinary member of that team, admitted
+    through the same native commands as every member, whose own key and
+    certificate files are its AWID credential, beside its own app keys. Tasks
+    starts here; Folio starts with start_folio."""
+    tasks_keys = {
+        "emit": Path("/fixture/tls/tasks-emit.key").read_bytes(),
+        "grant-read": Path("/fixture/tls/grant-read.key").read_bytes(),
+        "database-url": b"postgresql://aweb:aweb@postgres:5432/tasks",
+    }
+    # Fresh key seeds for the kids Folio's template declares.
+    folio_keys = {
+        "emit": (secrets.token_hex(32) + "\n").encode(),
+        "grant-read": (secrets.token_hex(32) + "\n").encode(),
+    }
+    for alias, directory, files in (
+        ("tasks", TASKS_SECRETS, tasks_keys),
+        ("folio", FOLIO_SECRETS, folio_keys),
     ):
-        (TASKS_SECRETS / name).write_bytes(source.read_bytes())
-    (TASKS_SECRETS / "database-url").write_text(
-        "postgresql://aweb:aweb@postgres:5432/tasks"
-    )
+        member = admitted(resident["team"], alias, work / f"resident-{alias}")
+        home = Path(member["home"])
+        files = dict(
+            files,
+            **{
+                "awid-member-key": (home / "signing.key").read_bytes(),
+                "awid-member-certificate": (home / member["cert_path"]).read_bytes(),
+            },
+        )
+        for name, content in files.items():
+            (directory / name).write_bytes(content)
     for name in ("ca.pem", "server.pem", "server.key"):
-        (TASKS_TLS / name).write_bytes((Path("/fixture/tls") / name).read_bytes())
-    for directory in (TASKS_SECRETS, TASKS_TLS):
+        (APPS_TLS / name).write_bytes((Path("/fixture/tls") / name).read_bytes())
+    for directory in (TASKS_SECRETS, FOLIO_SECRETS, APPS_TLS):
         for path in directory.iterdir():
             os.chown(path, MEMBER_UID, MEMBER_UID)
             path.chmod(0o400)
         os.chown(directory, MEMBER_UID, MEMBER_UID)
         directory.chmod(0o500)
     os.environ.update(
-        TASKS_APP_ID=TASKS_APP_ID,
-        TASKS_PUBLIC_ORIGIN=TASKS,
         TEAM_ID=resident["team_id"],
         AWID_REGISTRY_URL=REGISTRY,
+        TASKS_APP_ID=TASKS_APP_ID,
+        TASKS_PUBLIC_ORIGIN=TASKS,
         TASKS_APP_EVENTS_ORIGIN=SERVER,
-        # Tasks reads each team's grant from its team server, which here is
+        FOLIO_APP_ID=FOLIO_APP_ID,
+        FOLIO_PUBLIC_ORIGIN=FOLIO,
+        FOLIO_APP_EVENTS_ORIGIN=SERVER,
+        # Each app reads each team's grant from its team server, which here is
         # inside the lane's network: the operator names that origin and the
         # one network it is reached in (naapp-lib runtime/operator_egress.py
         # OperatorNetworkSettings), as compose.tasks.yaml leaves to the
@@ -298,16 +256,33 @@ def deploy_tasks(work, resident, aweb_address):
         TASKS_HOOK_INTERNAL_DESTINATIONS="allowed",
         TASKS_HOOK_INTERNAL_CIDR=aweb_address + "/32",
         TASKS_HOOK_CA_FILE="/runtime/tls/ca.pem",
+        FOLIO_TEAM_SERVER_INTERNAL_ORIGINS=json.dumps([SERVER]),
+        FOLIO_HOOK_INTERNAL_CIDR=aweb_address + "/32",
     )
-    run(TASKS_COMPOSE + ["up", "--no-build", "--no-deps", "-d", "tasks"])
+    return started("tasks", TASKS, TASKS_APP_ID, TASKS)
+
+
+def start_folio(claimed=FOLIO):
+    """The released Folio started at its origin, configured to claim the
+    public origin claimed: its own unless a case misconfigures it."""
+    os.environ["FOLIO_PUBLIC_ORIGIN"] = claimed
+    return started("released-folio", FOLIO, FOLIO_APP_ID, claimed)
+
+
+def started(service, origin, app_id, claimed):
+    """Start service and return the manifest it serves at origin once it
+    serves app_id's, claiming claimed as its origin."""
+    run(
+        APPS_COMPOSE
+        + ["up", "--no-build", "--no-deps", "-d", "--force-recreate", service]
+    )
     deadline = time.monotonic() + 90
     while True:
         try:
-            served = served_manifest(TASKS)
+            served = served_manifest(origin)
             app = json.loads(served)["app"]
-            if (app["id"], app["origin"]) == (TASKS_APP_ID, TASKS):
+            if (app["id"], app["origin"]) == (app_id, claimed):
                 return served
-            raise AssertionError(f"Tasks serves the manifest of another app: {app}")
         except (
             urllib.error.URLError,
             ConnectionError,
@@ -315,8 +290,8 @@ def deploy_tasks(work, resident, aweb_address):
         ):
             pass
         if time.monotonic() > deadline:
-            logs = run(TASKS_COMPOSE + ["logs", "--no-color", "--tail", "80", "tasks"])
-            raise AssertionError(f"tasks did not serve its manifest\n{logs}")
+            logs = run(APPS_COMPOSE + ["logs", "--no-color", "--tail", "80", service])
+            raise AssertionError(f"{service} did not serve {app_id}'s manifest\n{logs}")
         time.sleep(0.5)
 
 
@@ -611,24 +586,25 @@ def main():
     try:
         app_cases(work, resident, outsider, aweb_address)
     finally:
-        # The tasks service is outside the stack's own compose file, whose
-        # logs the lane keeps: its log goes into this run's output.
-        print("--- tasks service log ---", flush=True)
-        print(
-            subprocess.run(
-                TASKS_COMPOSE + ["logs", "--no-color", "tasks"],
-                text=True,
-                capture_output=True,
-            ).stdout,
-            flush=True,
-        )
+        # The apps' services are outside the stack's own compose file, whose
+        # logs the lane keeps: their logs go into this run's output.
+        for service in ("tasks", "released-folio"):
+            print(f"--- {service} service log ---", flush=True)
+            print(
+                subprocess.run(
+                    APPS_COMPOSE + ["logs", "--no-color", service],
+                    text=True,
+                    capture_output=True,
+                ).stdout,
+                flush=True,
+            )
 
 
 def app_cases(work, resident, outsider, aweb_address):
-    """The released Tasks for the resident's team: install refused without
-    install-admin, then installed, read back and dispatched; then the lane's
-    Folio fixture beside it for list, refusals, mint, dispatch and rebind."""
-    tasks_manifest = deploy_tasks(work, resident, aweb_address)
+    """The released Tasks and Folio for the resident's team: install refused
+    without install-admin; each installed, read back and exercised through
+    dispatch; then list, refusals, mint, dispatch and rebind with both."""
+    tasks_manifest = released_apps(work, resident, aweb_address)
     print(
         f"PASS the released Tasks serves its own manifest as {TASKS_APP_ID} at {TASKS},"
         " an ordinary member of the resident's team",
@@ -687,18 +663,21 @@ def app_cases(work, resident, outsider, aweb_address):
 
     tasks_dispatch(as_resident)
 
-    # Folio here is the lane's fixture deployment (a rewritten manifest and a
-    # registry service token), not a released configuration: it is the second
-    # installed app for list, refusals, mint and rebind, not a real-app proof.
-    folio_manifest = deploy_folio()
+    folio_manifest = start_folio()
+    print(
+        f"PASS the released Folio serves its own manifest as {FOLIO_APP_ID} at {FOLIO},"
+        " an ordinary member of the resident's team",
+        flush=True,
+    )
     installed = answer(
         aweb(*as_resident, "plugin", "install", FOLIO), "aweb plugin install Folio"
     )
+    assert json.loads(folio_manifest)["app"]["id"] == FOLIO_APP_ID, folio_manifest
     folio = check_install(
         resident,
         installed,
         folio_manifest,
-        "folio",
+        FOLIO_APP_ID,
         FOLIO,
         requested_scopes(folio_manifest),
     )
@@ -706,15 +685,16 @@ def app_cases(work, resident, outsider, aweb_address):
         "PASS Folio installs, is approved for the resident, and reads back as one installation",
         flush=True,
     )
+    folio_dispatch(as_resident)
 
     # The signed list approves an app only when the resident's binding names the
     # team's current active installation at the installed origin
     # (cmd/aweb/app_installation.go annotateInstallationApprovals).
     listed = answer(aweb(*as_resident, "plugin", "list"), "aweb plugin list")
     by_name = {item["name"]: item for item in listed["plugins"]}
-    assert set(by_name) == {"folio", TASKS_APP_ID}, listed
+    assert set(by_name) == {FOLIO_APP_ID, TASKS_APP_ID}, listed
     for name, origin, server in (
-        ("folio", FOLIO, folio),
+        (FOLIO_APP_ID, FOLIO, folio),
         (TASKS_APP_ID, TASKS, tasks),
     ):
         item = by_name[name]
@@ -749,18 +729,20 @@ def app_cases(work, resident, outsider, aweb_address):
         "install for a team the home is not in",
     )
     refusals.append(("another team", refused["code"]))
-    deploy_folio(origin=TASKS)
+    # A deployment misconfigured to claim another origin: Folio serves the
+    # manifest its runtime fills for that origin.
+    start_folio(claimed=TASKS)
     refused = refusal(
         aweb(*as_resident, "plugin", "install", FOLIO),
         "install of a manifest claiming another origin",
     )
     assert refused["code"] == "origin_verification_required", refused
     refusals.append(("manifest claiming another origin", refused["code"]))
-    assert deploy_folio() == folio_manifest
+    assert start_folio() == folio_manifest
     assert (tree(resident["home"]), app_tables()) == before, (
         "a refused install changed state"
     )
-    assert installation(resident["team_id"], "folio") == folio
+    assert installation(resident["team_id"], FOLIO_APP_ID) == folio
     print(f"PASS install refusals change nothing: {refusals}", flush=True)
 
     # Mint binds every approved app's signed agent tools, and the resident's
@@ -783,9 +765,9 @@ def app_cases(work, resident, outsider, aweb_address):
     )
     assert minted["skipped_apps"] == [], minted
     bound = {item["app_id"]: item for item in minted["apps"]}
-    assert set(bound) == {"folio", TASKS_APP_ID}, minted
+    assert set(bound) == {FOLIO_APP_ID, TASKS_APP_ID}, minted
     for app_id, origin, server in (
-        ("folio", FOLIO, folio),
+        (FOLIO_APP_ID, FOLIO, folio),
         (TASKS_APP_ID, TASKS, tasks),
     ):
         assert bound[app_id]["origin"] == origin, bound[app_id]
@@ -861,6 +843,35 @@ def tasks_dispatch(as_resident):
     assert isinstance(listed, (list, dict)), listed
     print(
         f"PASS aweb {TASKS_APP_ID} list is answered by Tasks as the resident's signed request",
+        flush=True,
+    )
+
+
+def folio_dispatch(as_resident):
+    """The released Folio exercised through installed app dispatch: a signed
+    write creates a document for the resident's team, and a signed read lists
+    it back."""
+    slug = f"lane-{secrets.token_hex(4)}"
+    created = answer(
+        aweb(
+            *as_resident,
+            FOLIO_APP_ID,
+            "create",
+            "--slug",
+            slug,
+            "--title",
+            "Lane document",
+            "--body",
+            "Written through the native aweb.",
+        ),
+        f"aweb {FOLIO_APP_ID} create",
+    )
+    listed = answer(
+        aweb(*as_resident, FOLIO_APP_ID, "list"), f"aweb {FOLIO_APP_ID} list"
+    )
+    assert slug in json.dumps(listed), (created, listed)
+    print(
+        f"PASS aweb {FOLIO_APP_ID} create and list are answered by Folio as the resident's signed requests",
         flush=True,
     )
 
@@ -977,7 +988,7 @@ def rebind_cases(work, resident, as_resident, earlier_grant):
         FOLIO,
     ]
     with aweb_held("POST /v1/apps/install", install) as process:
-        committed = installation(installer["team_id"], "folio")
+        committed = installation(installer["team_id"], FOLIO_APP_ID)
         assert committed is not None and committed["state"] == "active", committed
         replaced = rebind(installer["home"], stranger["home"])
         out, err = release(process, BARRIER)
@@ -985,7 +996,7 @@ def rebind_cases(work, resident, as_resident, earlier_grant):
     refused = json.loads(out)["error"]
     assert refused["code"] == "identity_changed", refused
     assert (
-        f"this command registered installation {committed['installation_id']} of folio for team {installer['team_id']} "
+        f"this command registered installation {committed['installation_id']} of {FOLIO_APP_ID} for team {installer['team_id']} "
         f"(generation {committed['generation']})" in refused["message"]
     ), refused
     for name in ("app-approvals.json", "plugins"):
@@ -993,7 +1004,7 @@ def rebind_cases(work, resident, as_resident, earlier_grant):
             f"{name} was written into the rebound home"
         )
     kept(installer["home"], replaced)
-    assert installation(installer["team_id"], "folio") == committed
+    assert installation(installer["team_id"], FOLIO_APP_ID) == committed
     print(
         "PASS an install whose home is rebound while the server answers names the committed installation and writes nothing",
         flush=True,

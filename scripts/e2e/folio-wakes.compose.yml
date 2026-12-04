@@ -3,7 +3,7 @@
 x-folio-image: &folio-image ghcr.io/awebai/folio@sha256:760aef35a57ea750aa027ea9adb01e78644d5f307242199aae5bfaa5bf44d230
 # The released Tasks (tasks-v0.1.1, awebai/naapp revision fc42873b): the native
 # client's install, approval, grant mint and app dispatch. Its service is in
-# folio-wakes-tasks.compose.yml.
+# folio-wakes-apps.compose.yml.
 x-tasks-image: &tasks-image ghcr.io/awebai/tasks@sha256:529a8e44fe812c5ac354995526f10207fd139d87fec7361086d362b1344f44fe
 services:
   # The lane's test. zone, as the user-path lane serves it: the native client
@@ -171,17 +171,16 @@ services:
       FOLIO_WAKES_PROJECT: ${FOLIO_WAKES_PROJECT:-abrm-folio}
       FOLIO_WAKES_FOLIO_IMAGE: *folio-image
       FOLIO_WAKES_TASKS_IMAGE: *tasks-image
-      FOLIO_WAKES_MANIFEST: /folio-template/aweb-app.json
       SSL_CERT_FILE: /fixture/tls/ca.pem
     volumes:
       - fixture:/fixture:ro
       - zones:/zones
       - barrier:/barrier
-      - folio-source:/folio-template
-      # The released Tasks' secret files and TLS, which the runner writes for
-      # the tasks service (folio-wakes-tasks.compose.yml).
+      # The released apps' secret files and TLS, which the runner writes for
+      # their services (folio-wakes-apps.compose.yml).
       - tasks-secrets:/tasks-secrets
-      - tasks-tls:/tasks-tls
+      - folio-secrets:/folio-secrets
+      - apps-tls:/apps-tls
       - /var/run/docker.sock:/var/run/docker.sock
 
   client:
@@ -215,5 +214,7 @@ volumes:
   folio-source:
   tasks-secrets:
     name: ${FOLIO_WAKES_PROJECT:-abrm-folio}-tasks-secrets
-  tasks-tls:
-    name: ${FOLIO_WAKES_PROJECT:-abrm-folio}-tasks-tls
+  folio-secrets:
+    name: ${FOLIO_WAKES_PROJECT:-abrm-folio}-folio-secrets
+  apps-tls:
+    name: ${FOLIO_WAKES_PROJECT:-abrm-folio}-apps-tls

@@ -94,6 +94,7 @@ class FolioGateTests(unittest.TestCase):
                 [
                     "CREATE DATABASE library OWNER aweb",
                     "CREATE DATABASE tasks OWNER aweb",
+                    "CREATE DATABASE folio OWNER aweb",
                 ],
             )
             runs = [args[3] for args in compose if args[:1] == ["run"]]

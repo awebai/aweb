@@ -66,7 +66,7 @@ FOLIO_WAKES_DNS_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.I
   "$("${COMPOSE[@]}" ps -q dns)")"
 export FOLIO_WAKES_DNS_IP
 "${COMPOSE[@]}" up --no-build -d --wait postgres redis awid aweb
-for database in library tasks; do
+for database in library tasks folio; do
   "${COMPOSE[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -U aweb -d aweb \
     -c "CREATE DATABASE $database OWNER aweb"
 done
