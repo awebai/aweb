@@ -10,9 +10,11 @@ from unittest.mock import patch
 
 from vm_gate import project
 from vm_gate.cli import main
+from vm_gate.errors import Infrastructure
 from test_config import hashes
 from test_release import CloudFixture, commit
 from test_source import git
+from oci_fixture import cloud_archive
 
 # Cloud's gate takes the image index; the launcher resolves its amd64 member.
 INDEX = "ghcr.io/awebai/ac@sha256:" + "a" * 64
@@ -584,6 +586,7 @@ class ProjectJob(CloudFixture, unittest.TestCase):
         steps=None,
         registry=True,
         root=None,
+        images=None,
         **source,
     ):
         """A reviewed spec over a real servers bundle: one step, as D has it."""
@@ -623,6 +626,8 @@ class ProjectJob(CloudFixture, unittest.TestCase):
         }
         if root is not None:
             spec["root"] = root
+        if images is not None:
+            spec["images"] = images
         if registry:
             spec["registry"] = {
                 "name": "registry",
@@ -716,6 +721,87 @@ class ProjectJob(CloudFixture, unittest.TestCase):
         # The guest gets the reviewed bytes and checks their digest itself.
         self.assertEqual(servers["spec_bytes"], spec.read_bytes())
         self.assertIn(f"--spec-sha256 {digest(spec.read_bytes())} ", call["command"])
+
+    def cloud_image(self, **changes):
+        archive = self.root / "retained/cloud-oci.tar"
+        archive.parent.mkdir(exist_ok=True)
+        built = cloud_archive(archive, "2" * 40)
+        entry = {
+            "index": "ghcr.io/awebai/awebai-org@" + built["index"],
+            "manifest": built["manifest"],
+            "config": built["config"],
+            "platform": "linux/amd64",
+            "revision": "2" * 40,
+            "archive": str(archive),
+            "archive_sha256": digest(archive.read_bytes()),
+        }
+        entry.update(changes)
+        return entry
+
+    def test_servers_images_are_staged_shipped_recorded_and_their_copies_removed(self):
+        spec = self.servers_spec(images={"cloud": self.cloud_image()})
+        self.servers_evidence()
+        seen = []
+        runtime = self.runtime
+
+        def staged_runtime(**kwargs):
+            staged = kwargs["executor_factory"].keywords["servers"]["images"]["cloud"][
+                "staged"
+            ]
+            seen.append(Path(staged).read_bytes())
+            (kwargs["directory"] / "image-cloud.stdout").write_text(
+                json.dumps({"name": "cloud", "id": "sha256:" + "9" * 64, "error": None})
+            )
+            return runtime(**kwargs)
+
+        self.runtime = staged_runtime
+        code, receipt = self.invoke_servers(spec)
+        self.assertEqual(code, 0, receipt)
+        archive = self.root / "retained/cloud-oci.tar"
+        self.assertEqual(seen, [archive.read_bytes()])
+        cloud = receipt["images"]["cloud"]
+        self.assertEqual(cloud["archive_sha256"], digest(archive.read_bytes()))
+        self.assertEqual(len(cloud["graph"]["other_manifests"]), 2)
+        self.assertEqual(cloud["guest"]["id"], "sha256:" + "9" * 64)
+        directory = Path(receipt["evidence"]).parent
+        self.assertFalse((directory / "images").exists())
+        self.assertTrue(archive.exists())
+
+    def test_a_servers_run_that_fails_before_its_machine_still_removes_the_copies(self):
+        spec = self.servers_spec(images={"cloud": self.cloud_image()})
+
+        def failing_runtime(**kwargs):
+            self.calls.append(kwargs)
+            raise Infrastructure("no machine")
+
+        self.runtime = failing_runtime
+        code, receipt = self.invoke_servers(spec)
+        self.assertEqual(
+            receipt["vm_gate"]["infrastructure"], "infrastructure", receipt
+        )
+        directory = self.root / "state/runs" / receipt["run_id"]
+        self.assertTrue(directory.exists())
+        self.assertFalse((directory / "images").exists())
+        self.assertTrue((self.root / "retained/cloud-oci.tar").exists())
+
+    def test_servers_without_images_records_none(self):
+        spec = self.servers_spec()
+        self.servers_evidence()
+        code, receipt = self.invoke_servers(spec)
+        self.assertEqual(code, 0, receipt)
+        self.assertEqual(receipt["images"], {})
+
+    def test_a_servers_image_that_is_not_its_graph_starts_no_machine(self):
+        spec = self.servers_spec(
+            images={"cloud": self.cloud_image(config="sha256:" + "3" * 64)}
+        )
+        code, receipt = self.invoke_servers(spec)
+        self.assertEqual(code, 2, receipt)
+        self.assertEqual(receipt["vm_gate"]["infrastructure"], "refused")
+        self.assertIn("config is", receipt["vm_gate"]["error"])
+        self.assertEqual(self.calls, [])
+        runs = list((self.root / "state/runs").iterdir())
+        self.assertTrue(all(not (run / "images").exists() for run in runs))
 
     def test_servers_is_red_unless_every_step_passed_and_the_registry_is_gone(self):
         spec = self.servers_spec()

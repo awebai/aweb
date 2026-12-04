@@ -39,7 +39,7 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import release, servers
+from . import images, release, servers
 from .config import load, select_manifest, select_target
 from .errors import Infrastructure, Refused
 from .executor import LOGS, Executor
@@ -251,6 +251,7 @@ def project_job(args, *, factory=None, out=None):
         "evidence": None,
         "vm_gate": {"exit": None, "infrastructure": None, "error": None},
     }
+    directory = None
     try:
         admit(args)
         if not args.config:
@@ -283,7 +284,11 @@ def project_job(args, *, factory=None, out=None):
             record.update(files=prefixed(files), command="make candidate-gate")
         elif args.project == "servers":
             spec = servers.admit(
-                args.steps, repo, args.sha, config.get("servers_root_specs", [])
+                args.steps,
+                repo,
+                args.sha,
+                config.get("servers_root_specs", []),
+                config.get("state_root"),
             )
             record.update(
                 command=servers.command(spec["spec_sha256"], spec["root"]),
@@ -310,6 +315,9 @@ def project_job(args, *, factory=None, out=None):
         record["run_id"] = run_id
         directory = Path(config["state_root"]) / "runs" / run_id
         directory.mkdir(parents=True, mode=0o700)
+        if args.project == "servers":
+            # Each image's run-owned copy is frozen and read back before any machine exists.
+            record["images"] = images.stage(spec["images"], directory)
         if backend != "native":
             target = SimpleNamespace(
                 target=backend,
@@ -397,6 +405,8 @@ def project_job(args, *, factory=None, out=None):
             architecture.read_text().split() if architecture.exists() else None
         )
         if args.project == "servers":
+            for name, image in record["images"].items():
+                image["guest"] = images.guest_record(directory, name)
             record["result"], record["suite_exit"] = servers.result(evidence)
             record["result_error"] = servers.infrastructure(record)
             if record["result"]:
@@ -441,6 +451,10 @@ def project_job(args, *, factory=None, out=None):
         record["vm_gate"].update(
             infrastructure=exc.classification, error=str(exc), exit=int(exc.exit_code)
         )
+    finally:
+        # The run's image copies go on every path; the retained originals stay.
+        if directory is not None:
+            images.unstage(directory)
     code = exit_code(record)
     record["exit"] = code
     Path(args.receipt).write_text(json.dumps(record, indent=2) + "\n")

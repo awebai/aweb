@@ -20,6 +20,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from . import images
 from .admission import validate_command
 from .errors import Refused
 from .executor import LOGS, REMOTE, Executor
@@ -33,6 +34,8 @@ GUEST_BUNDLES = REMOTE + "/bundles"
 GUEST_SOURCES = REMOTE + "/sources"
 GUEST_RUNS = REMOTE + "/runs"
 GUEST_OUT = LOGS + "/servers"
+GUEST_IMAGES = REMOTE + "/images"
+GUEST_IMAGE_LOGS = LOGS + "/images"
 # A root spec's run starts here: root's alone, so nothing the gate user wrote
 # is on the path Python loads the supervisor and runner from.
 ROOT_RUN = REMOTE + "/root-run"
@@ -137,13 +140,17 @@ def admit_step(step, seen, sources, root=False):
             )
 
 
-def admit(spec_path, repo, sha, approved_root_specs=()):
+def admit(spec_path, repo, sha, approved_root_specs=(), state_root=None):
     """The reviewed spec, its digest and the sources to ship, or a refusal before boot.
 
     A spec marked "root": true runs every step as the guest's root. It runs
     only when its sha256 is one the operator approved, in the operator
     config's servers_root_specs, so any change to its commands, sources or
-    inputs is refused before boot; the flag alone grants nothing."""
+    inputs is refused before boot; the flag alone grants nothing.
+
+    The optional images member names the images the guest loads before its
+    steps (images.py); a registry image's qualifying run is found under
+    state_root."""
     try:
         text = Path(spec_path).read_bytes()
         spec = json.loads(text)
@@ -190,6 +197,7 @@ def admit(spec_path, repo, sha, approved_root_specs=()):
             or type(registry.get("port")) is not int
         ):
             raise Refused("the registry needs a name and a port")
+    admitted_images = images.admit(spec.get("images"), state_root, green)
     steps = spec.get("steps")
     if not isinstance(steps, list) or not steps:
         raise Refused("the spec has at least one step")
@@ -211,6 +219,7 @@ def admit(spec_path, repo, sha, approved_root_specs=()):
         # The guest gets the reviewed bytes themselves, read once here.
         "spec_bytes": text,
         "bundles": shipped,
+        "images": admitted_images,
         "sources": {
             name: {
                 "ref": source["ref"],
@@ -304,6 +313,29 @@ exit "$status"
             local = Path(self.directory) / f"{name}.bundle"
             shutil.copyfile(bundle, local)
             self.upload(local, f"{GUEST_BUNDLES}/{name}.bundle", mode="0444")
+        self.load_images()
+
+    def load_images(self):
+        """Root loads each admitted image and proves it before any step; a failure ends the run here.
+
+        The steps read what was loaded from GUEST_IMAGES/<name>.json."""
+        admitted = self.servers.get("images") or {}
+        if not admitted:
+            return
+        self.run(
+            f"install -d -m 0755 -o root -g root {GUEST_IMAGES} {GUEST_IMAGE_LOGS}",
+            "image-directories",
+        )
+        for name, image in admitted.items():
+            archive = f"{GUEST_IMAGES}/{name}.oci.tar"
+            self.upload(image["staged"], archive, mode="0444")
+            self.run(
+                self.env(root=True)
+                + f"python3 {REMOTE}/operator/vm_gate/image_load.py {GUEST_SPEC} "
+                f"{self.servers['spec_sha256']} {name} {archive} "
+                f"{GUEST_IMAGES}/{name}.json {GUEST_IMAGE_LOGS}/{name}.json",
+                "image-" + name,
+            )
 
     def protect_root_path(self):
         """A root run's working directory is root's alone, and its launcher is the one the controller wrote.
