@@ -45,7 +45,7 @@ fi
 "${COMPOSE[@]}" build --builder "$BUILDER" ${BUILT[@]+"${BUILT[@]}"} >"$EVIDENCE/build.log" 2>&1
 # Named volumes and Docker API copies also work when this runner is a container;
 # bind paths in that container would otherwise be resolved on the daemon's host.
-"${COMPOSE[@]}" create --no-build folio tasks
+"${COMPOSE[@]}" create --no-build folio
 docker create --name "$SEED" --user 0 --entrypoint /app/.venv/bin/python \
   -v "$FOLIO_WAKES_PROJECT-fixture:/fixture" -v "$FOLIO_WAKES_PROJECT-zones:/zones" \
   -v "$FOLIO_WAKES_PROJECT-barrier:/barrier" \

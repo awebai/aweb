@@ -1,0 +1,37 @@
+# The released Tasks on the folio-wakes lane, loaded with folio-wakes.compose.yml
+# by the native runner only, once it has made the resident's team: the
+# deployment values compose.tasks.yaml requires (TEAM_ID, TASKS_APP_ID, ...)
+# exist only then.
+#
+# released-compose.tasks.yaml is naapp's naapp/tasks/compose.tasks.yaml at
+# fc42873b (tasks-v0.1.1), byte for byte (git blob 8432b3a9). The lane adds
+# only what that file leaves to a deployment: the image, its secrets and TLS
+# mounts, its network, and TLS at the app's own origin, which the lane has no
+# front to terminate. The member credential is an ordinary member of the
+# resident's team, made through the native aweb's own commands; there is no
+# registry service token and no manifest of the lane's: the runtime serves the
+# manifest it fills for TASKS_APP_ID and TASKS_PUBLIC_ORIGIN.
+services:
+  tasks:
+    extends: {file: scripts/e2e/released-compose.tasks.yaml, service: tasks}
+    image: ${FOLIO_WAKES_TASKS_IMAGE:?set by the native runner}
+    restart: "no"
+    command:
+      - sh
+      - -c
+      - >-
+        exec /app/.venv/bin/uvicorn aweb_tasks.app:serve --factory --host 0.0.0.0 --port 8766
+        --ssl-keyfile /runtime/tls/server.key --ssl-certfile /runtime/tls/server.pem
+    # A second app on the team server's address, as Folio is, on its own port.
+    network_mode: service:aweb
+    mem_limit: "1g"
+    pids_limit: 512
+    environment:
+      # The lane's team domains name its http registry (naapp-lib discovery
+      # accepts one only in development).
+      APP_ENV: development
+      SSL_CERT_FILE: /runtime/tls/ca.pem
+      PORT: "8766"
+    volumes:
+      - tasks-secrets:/run/secrets/tasks:ro
+      - tasks-tls:/runtime/tls:ro

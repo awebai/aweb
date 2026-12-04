@@ -83,7 +83,7 @@ class FolioGateTests(unittest.TestCase):
             self.assertIn("lane-folio-barrier:/barrier", seed)
             compose = [args[7:] for args in calls if args[0] == "compose"]
             created = next(args for args in compose if args[:1] == ["create"])
-            self.assertEqual(created, ["create", "--no-build", "folio", "tasks"])
+            self.assertEqual(created, ["create", "--no-build", "folio"])
             order = [tuple(args[:5]) for args in compose]
             dns = order.index(("up", "--no-build", "-d", "dns"))
             services = order.index(("up", "--no-build", "-d", "--wait", "postgres"))

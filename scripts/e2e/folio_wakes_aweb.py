@@ -31,6 +31,14 @@ REGISTRY = "http://awid:8010"
 SERVER = "https://folio-wakes.test:38000"
 FOLIO = "https://folio-wakes.test:8765"
 TASKS = "https://folio-wakes.test:8766"
+# The released Tasks at the lane's origin is a deployment of its own: it serves
+# its manifest under its own app id (naapp-lib runtime/app.py
+# _refuse_the_hosted_app_id_elsewhere).
+TASKS_APP_ID = "lane-tasks"
+# Where the runner puts the Tasks deployment's secret files and TLS, which the
+# tasks service mounts read-only (folio-wakes-tasks.compose.yml).
+TASKS_SECRETS = Path("/tasks-secrets")
+TASKS_TLS = Path("/tasks-tls")
 ZONE = Path("/zones/test.zone")
 WORK = Path(tempfile.mkdtemp(prefix="awfn-", dir="/tmp"))
 COMPOSE = [
@@ -46,7 +54,15 @@ COMPOSE = [
 # The compose file's own inputs, as the wakes runner sets them.
 os.environ.setdefault("FOLIO_WAKES_ORIGIN", FOLIO)
 os.environ.setdefault("FOLIO_WAKES_APP_KEY_FILES", "{}")
-os.environ["TASKS_WAKES_ORIGIN"] = TASKS
+
+
+# The released Tasks service definition (folio-wakes-tasks.compose.yml) names
+# deployment values that exist only once the runner has made the resident's
+# team, so only the runner's own commands for it load that file.
+TASKS_COMPOSE = COMPOSE + [
+    "-f",
+    str(ROOT / "scripts/e2e/folio-wakes-tasks.compose.yml"),
+]
 
 
 def run(args, **kw):
@@ -239,36 +255,87 @@ def deploy_folio(origin=FOLIO):
         os.environ["FOLIO_WAKES_ORIGIN"] = FOLIO
 
 
-def deploy_tasks(aweb_address):
-    # Tasks reads each team's grant from its team server, which here is inside
-    # the lane's network: the operator names that origin and the one network
-    # it is reached in (naapp-lib runtime/operator_egress.py
-    # OperatorNetworkSettings), as compose.tasks.yaml leaves to the deployment.
-    os.environ["FOLIO_WAKES_TASKS_INTERNAL_CIDR"] = aweb_address + "/32"
-    return deploy(
-        "tasks",
-        TASKS_IMAGE,
-        "tasks_wakes_manifest.py",
-        os.environ["TASKS_WAKES_MANIFEST"],
-        TASKS,
-        ["TASKS_WAKES_ORIGIN"],
+def deploy_tasks(work, resident, aweb_address):
+    """The released Tasks, deployed as compose.tasks.yaml defines it for the
+    resident's team: an ordinary member of that team, admitted through the
+    same native commands as every member, whose own key and certificate files
+    are its AWID credential, beside its own app keys. It serves the manifest
+    its runtime fills for this deployment's app id and origin, which this
+    returns."""
+    member = admitted(resident["team"], "tasks", work / "resident-tasks")
+    home = Path(member["home"])
+    TASKS_SECRETS.chmod(0o700)
+    for name, source in (
+        ("awid-member-key", home / "signing.key"),
+        ("awid-member-certificate", home / member["cert_path"]),
+        ("emit", Path("/fixture/tls/tasks-emit.key")),
+        ("grant-read", Path("/fixture/tls/grant-read.key")),
+    ):
+        (TASKS_SECRETS / name).write_bytes(source.read_bytes())
+    (TASKS_SECRETS / "database-url").write_text(
+        "postgresql://aweb:aweb@postgres:5432/tasks"
     )
+    for name in ("ca.pem", "server.pem", "server.key"):
+        (TASKS_TLS / name).write_bytes((Path("/fixture/tls") / name).read_bytes())
+    for directory in (TASKS_SECRETS, TASKS_TLS):
+        for path in directory.iterdir():
+            os.chown(path, MEMBER_UID, MEMBER_UID)
+            path.chmod(0o400)
+        os.chown(directory, MEMBER_UID, MEMBER_UID)
+        directory.chmod(0o500)
+    os.environ.update(
+        TASKS_APP_ID=TASKS_APP_ID,
+        TASKS_PUBLIC_ORIGIN=TASKS,
+        TEAM_ID=resident["team_id"],
+        AWID_REGISTRY_URL=REGISTRY,
+        TASKS_APP_EVENTS_ORIGIN=SERVER,
+        # Tasks reads each team's grant from its team server, which here is
+        # inside the lane's network: the operator names that origin and the
+        # one network it is reached in (naapp-lib runtime/operator_egress.py
+        # OperatorNetworkSettings), as compose.tasks.yaml leaves to the
+        # deployment.
+        TASKS_TEAM_SERVER_INTERNAL_ORIGINS=json.dumps([SERVER]),
+        TASKS_HOOK_INTERNAL_DESTINATIONS="allowed",
+        TASKS_HOOK_INTERNAL_CIDR=aweb_address + "/32",
+        TASKS_HOOK_CA_FILE="/runtime/tls/ca.pem",
+    )
+    run(TASKS_COMPOSE + ["up", "--no-build", "--no-deps", "-d", "tasks"])
+    deadline = time.monotonic() + 90
+    while True:
+        try:
+            served = served_manifest(TASKS)
+            app = json.loads(served)["app"]
+            if (app["id"], app["origin"]) == (TASKS_APP_ID, TASKS):
+                return served
+            raise AssertionError(f"Tasks serves the manifest of another app: {app}")
+        except (
+            urllib.error.URLError,
+            ConnectionError,
+            TimeoutError,
+        ):
+            pass
+        if time.monotonic() > deadline:
+            logs = run(TASKS_COMPOSE + ["logs", "--no-color", "--tail", "80", "tasks"])
+            raise AssertionError(f"tasks did not serve its manifest\n{logs}")
+        time.sleep(0.5)
 
 
 def seat(work, name):
     """A member's standing home on this stack, made through the built aweb,
-    as the user-path lane makes one (user_paths_aweb.py seat()).
+    as the user-path lane makes one (user_paths_aweb.py seat()): its own team,
+    which a team owner's home makes, and the member admitted to it."""
+    team = owned_team(work, name)
+    return dict(admitted(team, name, work / name), team=team)
 
-    A team owner's home prepares a namespace's controller, whose _awid record
+
+def owned_team(work, name):
+    """Team crew of a fresh namespace, owned by its own home under work.
+
+    The owner's home prepares the namespace's controller, whose _awid record
     the lane's zone then publishes, creates team crew, registers it with the
-    server and publishes the server as the team's. The member creates its own
-    local did:key, asks the namespace root for its certificate against the
-    root's agent invitation and imports the response, which pins its
-    registry; the team key's owner then admits that exact key, and the member
-    fetches its team certificate. Every home belongs to the member's user."""
+    server and publishes the server as the team's."""
     domain = f"seat-{secrets.token_hex(6)}.test"
     owner = ["--json", "--identity-home", str(work / f"{name}-team-owner")]
-    root = [*owner, "id", "child", "--as-root", "--domain", domain]
     team_id = team_created(owner, domain)["team_id"]
     answer(
         aweb(*owner, "id", "team", "register", "--service", SERVER, "--team", team_id),
@@ -289,7 +356,19 @@ def seat(work, name):
         ),
         "aweb id team set-server",
     )
-    home = str(work / name)
+    return dict(owner=owner, domain=domain, team_id=team_id)
+
+
+def admitted(team, name, home):
+    """A member admitted to team under alias name, with its standing home at
+    home. The member creates its own local did:key, asks the namespace root
+    for its certificate against the root's agent invitation and imports the
+    response, which pins its registry; the team key's owner then admits that
+    exact key, and the member fetches its team certificate. Every home
+    belongs to the member's user."""
+    owner, domain, team_id = team["owner"], team["domain"], team["team_id"]
+    root = [*owner, "id", "child", "--as-root", "--domain", domain]
+    home = str(home)
     flags = ["--json", "--identity-home", home]
     did = answer(aweb(*flags, "id", "create", "--local"), "aweb id create --local")[
         "did_key"
@@ -382,7 +461,14 @@ def seat(work, name):
         name,
     ):
         raise AssertionError(f"fetch-cert answered {fetched}")
-    return dict(home=home, alias=name, did=did, domain=domain, team_id=team_id)
+    return dict(
+        home=home,
+        alias=name,
+        did=did,
+        domain=domain,
+        team_id=team_id,
+        cert_path=fetched["cert_path"],
+    )
 
 
 def team_created(flags, domain):
@@ -515,12 +601,6 @@ def check_install(member, installed, served, app_id, origin, granted):
 
 def main():
     aweb_address = publish_lane_name()
-    folio_manifest = deploy_folio()
-    tasks_manifest = deploy_tasks(aweb_address)
-    print(
-        "PASS Folio and Tasks serve their manifests at the lane's origins", flush=True
-    )
-
     work = WORK
     work.chmod(0o755)
     os.chown(work, MEMBER_UID, MEMBER_UID)
@@ -528,6 +608,32 @@ def main():
     outsider = seat(work, "outsider")
     for member in (resident, outsider):
         connect(member["home"], member["team_id"])
+    try:
+        app_cases(work, resident, outsider, aweb_address)
+    finally:
+        # The tasks service is outside the stack's own compose file, whose
+        # logs the lane keeps: its log goes into this run's output.
+        print("--- tasks service log ---", flush=True)
+        print(
+            subprocess.run(
+                TASKS_COMPOSE + ["logs", "--no-color", "tasks"],
+                text=True,
+                capture_output=True,
+            ).stdout,
+            flush=True,
+        )
+
+
+def app_cases(work, resident, outsider, aweb_address):
+    """The released Tasks for the resident's team: install refused without
+    install-admin, then installed, read back and dispatched; then the lane's
+    Folio fixture beside it for list, refusals, mint, dispatch and rebind."""
+    tasks_manifest = deploy_tasks(work, resident, aweb_address)
+    print(
+        f"PASS the released Tasks serves its own manifest as {TASKS_APP_ID} at {TASKS},"
+        " an ordinary member of the resident's team",
+        flush=True,
+    )
     as_resident = [
         "--json",
         "--identity-home",
@@ -543,7 +649,7 @@ def main():
     # same install succeeds once the resident is an install-admin, below.
     before = (tree(resident["home"]), app_tables())
     refused = refusal(
-        aweb(*as_resident, "plugin", "install", FOLIO), "install without install-admin"
+        aweb(*as_resident, "plugin", "install", TASKS), "install without install-admin"
     )
     assert (refused["code"], refused.get("http_status"), refused.get("reason")) == (
         "http_error",
@@ -559,6 +665,32 @@ def main():
     )
 
     grant_install_admin(resident["team_id"], resident["did"])
+    tasks_scopes = requested_scopes(tasks_manifest)
+    narrowed = [scope for scope in tasks_scopes if scope.endswith(".read")]
+    assert narrowed and narrowed != tasks_scopes, tasks_scopes
+    installed = answer(
+        aweb(
+            *as_resident,
+            "plugin",
+            "install",
+            TASKS,
+            "--grant-scope",
+            ",".join(narrowed),
+        ),
+        "aweb plugin install Tasks",
+    )
+    assert json.loads(tasks_manifest)["app"]["id"] == TASKS_APP_ID, tasks_manifest
+    tasks = check_install(
+        resident, installed, tasks_manifest, TASKS_APP_ID, TASKS, narrowed
+    )
+    print(f"PASS Tasks installs with only the selected scopes {narrowed}", flush=True)
+
+    tasks_dispatch(as_resident)
+
+    # Folio here is the lane's fixture deployment (a rewritten manifest and a
+    # registry service token), not a released configuration: it is the second
+    # installed app for list, refusals, mint and rebind, not a real-app proof.
+    folio_manifest = deploy_folio()
     installed = answer(
         aweb(*as_resident, "plugin", "install", FOLIO), "aweb plugin install Folio"
     )
@@ -575,30 +707,16 @@ def main():
         flush=True,
     )
 
-    tasks_scopes = requested_scopes(tasks_manifest)
-    narrowed = [scope for scope in tasks_scopes if scope.endswith(".read")]
-    assert narrowed and narrowed != tasks_scopes, tasks_scopes
-    installed = answer(
-        aweb(
-            *as_resident,
-            "plugin",
-            "install",
-            TASKS,
-            "--grant-scope",
-            ",".join(narrowed),
-        ),
-        "aweb plugin install Tasks",
-    )
-    tasks = check_install(resident, installed, tasks_manifest, "tasks", TASKS, narrowed)
-    print(f"PASS Tasks installs with only the selected scopes {narrowed}", flush=True)
-
     # The signed list approves an app only when the resident's binding names the
     # team's current active installation at the installed origin
     # (cmd/aweb/app_installation.go annotateInstallationApprovals).
     listed = answer(aweb(*as_resident, "plugin", "list"), "aweb plugin list")
     by_name = {item["name"]: item for item in listed["plugins"]}
-    assert set(by_name) == {"folio", "tasks"}, listed
-    for name, origin, server in (("folio", FOLIO, folio), ("tasks", TASKS, tasks)):
+    assert set(by_name) == {"folio", TASKS_APP_ID}, listed
+    for name, origin, server in (
+        ("folio", FOLIO, folio),
+        (TASKS_APP_ID, TASKS, tasks),
+    ):
         item = by_name[name]
         assert item["approval_status"] == "approved", item
         assert "approval_code" not in item, item
@@ -665,8 +783,11 @@ def main():
     )
     assert minted["skipped_apps"] == [], minted
     bound = {item["app_id"]: item for item in minted["apps"]}
-    assert set(bound) == {"folio", "tasks"}, minted
-    for app_id, origin, server in (("folio", FOLIO, folio), ("tasks", TASKS, tasks)):
+    assert set(bound) == {"folio", TASKS_APP_ID}, minted
+    for app_id, origin, server in (
+        ("folio", FOLIO, folio),
+        (TASKS_APP_ID, TASKS, tasks),
+    ):
         assert bound[app_id]["origin"] == origin, bound[app_id]
         assert bound[app_id]["manifest_sha256"] == server["digest"], (
             bound[app_id],
@@ -729,19 +850,25 @@ def main():
     rebind_cases(work, resident, as_resident, minted["grant_id"])
 
 
-def dispatch_cases(resident, as_resident, seat_home):
-    """Installed app dispatch (cmd/aweb/app_dispatch.go), against the real
-    Tasks image: a signed tool from the resident's home, a root command that
-    wins over an app of its name, and a grant seat refused. Tasks declares no
-    unsigned tool, so no unsigned call is made here."""
-    # A signed read: the resident's team-auth request, answered by Tasks for
-    # the team's installation (its granted tasks.read scope).
-    listed = answer(aweb(*as_resident, "tasks", "list"), "aweb tasks list")
+def tasks_dispatch(as_resident):
+    """Installed app dispatch (cmd/aweb/app_dispatch.go) of a signed tool from
+    the resident's home: the resident's team-auth request, answered by the
+    released Tasks for the team's installation (its granted tasks.read
+    scope). Tasks declares no unsigned tool, so no unsigned call is made."""
+    listed = answer(
+        aweb(*as_resident, TASKS_APP_ID, "list"), f"aweb {TASKS_APP_ID} list"
+    )
     assert isinstance(listed, (list, dict)), listed
     print(
-        "PASS aweb tasks list is answered by Tasks as the resident's signed request",
+        f"PASS aweb {TASKS_APP_ID} list is answered by Tasks as the resident's signed request",
         flush=True,
     )
+
+
+def dispatch_cases(resident, as_resident, seat_home):
+    """Installed app dispatch (cmd/aweb/app_dispatch.go) beyond the signed
+    read: a root command that wins over an app of its name, and a grant seat
+    refused."""
 
     # A root command is never dispatched to an app: with an app installed
     # under the name mail, `aweb mail --help` is still the mail command.
@@ -750,7 +877,7 @@ def dispatch_cases(resident, as_resident, seat_home):
     shadow.mkdir(mode=0o700)
     try:
         (shadow / "manifest.json").write_bytes(
-            (plugins / "tasks" / "manifest.json").read_bytes()
+            (plugins / TASKS_APP_ID / "manifest.json").read_bytes()
         )
         os.chown(shadow, MEMBER_UID, MEMBER_UID)
         os.chown(shadow / "manifest.json", MEMBER_UID, MEMBER_UID)
@@ -766,7 +893,7 @@ def dispatch_cases(resident, as_resident, seat_home):
     # A grant seat dispatches nothing: it is refused as every resident command
     # refuses a seat, while the seat's custody service does not exist.
     refused = refusal(
-        aweb("--json", "--identity-home", str(seat_home), "tasks", "list"),
+        aweb("--json", "--identity-home", str(seat_home), TASKS_APP_ID, "list"),
         "app dispatch from a grant seat",
     )
     assert refused["code"] == "error", refused

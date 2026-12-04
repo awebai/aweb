@@ -2,7 +2,8 @@
 # The released Folio (folio-v0.1.0, awebai/naapp revision ee3666aa).
 x-folio-image: &folio-image ghcr.io/awebai/folio@sha256:760aef35a57ea750aa027ea9adb01e78644d5f307242199aae5bfaa5bf44d230
 # The released Tasks (tasks-v0.1.1, awebai/naapp revision fc42873b): the native
-# client's install, approval, grant mint and app dispatch.
+# client's install, approval, grant mint and app dispatch. Its service is in
+# folio-wakes-tasks.compose.yml.
 x-tasks-image: &tasks-image ghcr.io/awebai/tasks@sha256:529a8e44fe812c5ac354995526f10207fd139d87fec7361086d362b1344f44fe
 services:
   # The lane's test. zone, as the user-path lane serves it: the native client
@@ -155,41 +156,6 @@ services:
       aweb:
         condition: service_healthy
 
-  tasks:
-    # A second app on the team server's address, as Folio is, on its own port.
-    command:
-      - sh
-      - -c
-      - >-
-        exec /app/.venv/bin/uvicorn aweb_tasks.app:serve --factory --host 0.0.0.0 --port 8766
-        --ssl-keyfile /fixture/tls/server.key --ssl-certfile /fixture/tls/server.pem
-    network_mode: service:aweb
-    mem_limit: "1g"
-    pids_limit: 512
-    image: *tasks-image
-    environment:
-      TASKS_DATABASE_URL: postgresql://aweb:aweb@postgres:5432/tasks
-      TASKS_AWID_REGISTRY_URL: http://awid:8010
-      TASKS_AWID_SERVICE_TOKEN: library-e2e-service-token-with-at-least-32-bytes
-      TASKS_PUBLIC_ORIGIN: https://folio-wakes.test:8766
-      TASKS_APP_EVENTS_ORIGIN: https://folio-wakes.test:38000
-      # The team server is inside the lane's network: its origin, and that
-      # network as the native runner finds aweb's address (deploy_tasks).
-      TASKS_TEAM_SERVER_INTERNAL_ORIGINS: '["https://folio-wakes.test:38000"]'
-      TASKS_HOOK_INTERNAL_DESTINATIONS: allowed
-      TASKS_HOOK_INTERNAL_CIDR: ${FOLIO_WAKES_TASKS_INTERNAL_CIDR:-}
-      TASKS_HOOK_CA_FILE: /fixture/tls/ca.pem
-      TASKS_APP_KEY_FILES: '{"tasks:emit-1": "/fixture/tls/tasks-emit.key", "tasks:grant-read-1": "/fixture/tls/grant-read.key"}'
-      SSL_CERT_FILE: /fixture/tls/ca.pem
-      PORT: '8766'
-    # This deployment's manifest; the native runner writes it before Tasks starts.
-    volumes:
-      - tasks-source:/app/naapp/tasks/src/aweb_tasks
-      - fixture:/fixture:ro
-    depends_on:
-      aweb:
-        condition: service_healthy
-
   # The native aweb client, from this checkout, which makes its members with
   # its own identity commands. It resolves through the lane's zone, and
   # reaches the services by their compose names.
@@ -206,14 +172,16 @@ services:
       FOLIO_WAKES_FOLIO_IMAGE: *folio-image
       FOLIO_WAKES_TASKS_IMAGE: *tasks-image
       FOLIO_WAKES_MANIFEST: /folio-template/aweb-app.json
-      TASKS_WAKES_MANIFEST: /tasks-template/aweb-app.json
       SSL_CERT_FILE: /fixture/tls/ca.pem
     volumes:
       - fixture:/fixture:ro
       - zones:/zones
       - barrier:/barrier
       - folio-source:/folio-template
-      - tasks-source:/tasks-template
+      # The released Tasks' secret files and TLS, which the runner writes for
+      # the tasks service (folio-wakes-tasks.compose.yml).
+      - tasks-secrets:/tasks-secrets
+      - tasks-tls:/tasks-tls
       - /var/run/docker.sock:/var/run/docker.sock
 
   client:
@@ -245,4 +213,7 @@ volumes:
   barrier:
     name: ${FOLIO_WAKES_PROJECT:-abrm-folio}-barrier
   folio-source:
-  tasks-source:
+  tasks-secrets:
+    name: ${FOLIO_WAKES_PROJECT:-abrm-folio}-tasks-secrets
+  tasks-tls:
+    name: ${FOLIO_WAKES_PROJECT:-abrm-folio}-tasks-tls
