@@ -1,5 +1,10 @@
 # Knowledge log
 
+## 2026-12-03
+* **Harvest**: OKF proposal from aweb-expert/aweb-expert-naapp-egress (task aweb-adyx.11.4).
+* **Creation**: decision [a real-app proof runs the app as released](/aweb-expert/decisions/a-real-app-proof-runs-the-app-as-released.md).
+* **Creation**: lesson [runtime-only compose values need their own file](/aweb-expert/lessons/runtime-only-compose-values-need-their-own-file.md).
+
 ## 2026-11-04
 * **Harvest**: OKF proposal from aweb-expert/aweb-expert-fresh-eyes (tasks aweb-acst and aweb-actf).
 * **Update**: [identity and routing review needs the real client](/aweb-expert/lessons/identity-and-routing-review-needs-the-real-client.md) gains that the real client includes the last released binary and that a skipped released-client case is not evidence.
