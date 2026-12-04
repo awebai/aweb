@@ -113,10 +113,16 @@ class NativeProfileTests(unittest.TestCase):
         )
         # The operator's network is exactly the team server's own address,
         # read when it starts; the server builds its own manifest fetcher.
-        # Compose prints the command with its $$ escape.
-        self.assertIn(
-            'AWEB_APP_INTERNAL_CIDR="$$(getent hosts folio-wakes.test',
-            aweb["command"][-1],
+        # The server starts through the one script that derives it, which the
+        # runner's operator commands use too.
+        self.assertEqual(
+            aweb["command"],
+            [
+                "sh",
+                "/fixture/e2e/folio_wakes_internal_network.sh",
+                "/app/.venv/bin/python",
+                "/fixture/e2e/folio_wakes_server.py",
+            ],
         )
 
     def test_the_native_runner_takes_the_app_selection(self):

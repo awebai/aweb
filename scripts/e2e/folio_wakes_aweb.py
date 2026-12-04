@@ -630,21 +630,43 @@ def connect(home, team_id):
     )
 
 
-def grant_install_admin(team_id, did):
-    compose(
-        "exec",
-        "-T",
-        "aweb",
-        "aweb",
-        "install-admin",
-        "grant",
-        "--team-id",
-        team_id,
-        "--principal-did",
-        did,
-        "--role",
-        "owner",
+def grant_install_admin(team_id, did, aweb_address):
+    """The server's own operator CLI grants install-admin, loading the server's
+    configuration: it runs through the script the server starts through
+    (folio_wakes_internal_network.sh), so it holds the server's app internal
+    origins and network, which must be the server's own address."""
+    granted = subprocess.run(
+        COMPOSE
+        + [
+            "exec",
+            "-T",
+            "aweb",
+            "sh",
+            "/fixture/e2e/folio_wakes_internal_network.sh",
+            "aweb",
+            "install-admin",
+            "grant",
+            "--team-id",
+            team_id,
+            "--principal-did",
+            did,
+            "--role",
+            "owner",
+        ],
+        text=True,
+        capture_output=True,
     )
+    if granted.returncode:
+        raise AssertionError(
+            f"aweb install-admin grant failed: {granted.stderr}\n{granted.stdout}"
+        )
+    network = next(
+        line
+        for line in granted.stderr.splitlines()
+        if line.startswith("app internal network: ")
+    )
+    assert network.endswith(f" AWEB_APP_INTERNAL_CIDR={aweb_address}/32"), network
+    print(f"--- operator {network} ---", flush=True)
 
 
 def installation(team_id, app_id):
@@ -796,7 +818,7 @@ def app_cases(work, resident, outsider, aweb_address, registry_key):
         flush=True,
     )
 
-    grant_install_admin(resident["team_id"], resident["did"])
+    grant_install_admin(resident["team_id"], resident["did"], aweb_address)
     tasks_scopes = requested_scopes(tasks_manifest)
     narrowed = [scope for scope in tasks_scopes if scope.endswith(".read")]
     assert narrowed and narrowed != tasks_scopes, tasks_scopes
@@ -964,7 +986,7 @@ def app_cases(work, resident, outsider, aweb_address, registry_key):
     )
 
     dispatch_cases(resident, as_resident, seat_home)
-    rebind_cases(work, resident, as_resident, minted["grant_id"])
+    rebind_cases(work, resident, as_resident, minted["grant_id"], aweb_address)
 
 
 def tasks_dispatch(as_resident):
@@ -1135,14 +1157,14 @@ def kept(home, replaced):
         )
 
 
-def rebind_cases(work, resident, as_resident, earlier_grant):
+def rebind_cases(work, resident, as_resident, earlier_grant, aweb_address):
     """The install and the mint each carry the resident they started with
     through the server's answer: a home rebound while that answer is held gets
     nothing, and the command reports what the server holds."""
     stranger = seat(work, "stranger")
     installer = seat(work, "installer")
     connect(installer["home"], installer["team_id"])
-    grant_install_admin(installer["team_id"], installer["did"])
+    grant_install_admin(installer["team_id"], installer["did"], aweb_address)
     last_id, last_origin = LAST
 
     install = [

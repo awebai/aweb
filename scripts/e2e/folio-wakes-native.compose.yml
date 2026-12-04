@@ -67,13 +67,14 @@ services:
     # The released apps are internal destinations as an operator lists them:
     # their exact origins, and the one network they are reached in, the team
     # server's own address, which it reads from the lane's resolver as it
-    # starts. With them the server fetches manifests with its own fetcher.
+    # starts (folio_wakes_internal_network.sh, which the runner's operator
+    # commands use too). With them the server fetches manifests with its own
+    # fetcher.
     command:
       - sh
-      - -c
-      - >-
-        export AWEB_APP_INTERNAL_CIDR="$$(getent hosts folio-wakes.test | cut -d' ' -f1)/32" &&
-        exec /app/.venv/bin/python /fixture/e2e/folio_wakes_server.py
+      - /fixture/e2e/folio_wakes_internal_network.sh
+      - /app/.venv/bin/python
+      - /fixture/e2e/folio_wakes_server.py
     environment: !override
       AWEB_DATABASE_URL: postgresql://aweb:aweb@postgres:5432/aweb
       AWEB_REDIS_URL: redis://redis:6379/0
