@@ -207,7 +207,12 @@ func executeIDNamespaceRegister(ctx context.Context, home standinghome.Home, req
 	if err != nil {
 		return idNamespaceRegisterOutput{}, err
 	}
-	outcome, err := ensureStandaloneNamespace(ctx, registry, &idCreatePlan{Domain: domain, RegistryURL: pin, ControllerDID: controllerDID}, controllerKey, nil)
+	// The controller and pin this run read own the registry write it signs:
+	// just before that write, they are checked again under the home lock,
+	// which is released before the request (controllerBinding).
+	binding := controllerBinding{home: home, domain: domain, registry: req.Registry, controllerDID: controllerDID, pin: pin, operation: "the namespace register"}
+	beforeWrite := func() error { return binding.locked(func() error { return nil }) }
+	outcome, err := ensureStandaloneNamespace(ctx, registry, &idCreatePlan{Domain: domain, RegistryURL: pin, ControllerDID: controllerDID}, controllerKey, beforeWrite)
 	if err != nil {
 		return idNamespaceRegisterOutput{}, fmt.Errorf("register namespace %s at %s: %w", domain, pin, err)
 	}

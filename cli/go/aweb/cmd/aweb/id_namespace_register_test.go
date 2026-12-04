@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -164,4 +165,99 @@ func TestIDNamespaceRegisterThroughTheBinaryNeedsAnExplicitHome(t *testing.T) {
 		t.Fatalf("exit %d\nstdout: %s\nstderr: %s", run.exit, run.stdout, run.stderr)
 	}
 	wantUnchanged(t, root, before)
+}
+
+// When another command changes the home's controller or its pin after the
+// register read them, the register refuses before the registry write, so
+// the namespace is not registered under the former binding, and the other
+// command's change stands.
+func TestIDNamespaceRegisterRefusesWhenTheHomesBindingChangesUnderIt(t *testing.T) {
+	for _, change := range []string{"pin", "controller"} {
+		t.Run(change, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			defer cancel()
+			stack := startPublishedRecordStack(t, ctx)
+			domain := stack.domain
+			pin, err := awid.CanonicalRegistryServerOrigin(stack.RegistryURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root := filepath.Join(canonicalDir(t), "root")
+			prepared, err := executeIDNamespacePrepareController(resolvedHome(t, root), domain, stack.RegistryURL)
+			if err != nil {
+				t.Fatalf("prepare-controller: %v", err)
+			}
+			stack.publish(t, ctx, "awid=v1; controller="+prepared.ControllerDID+";")
+			home := resolvedHome(t, root)
+			replacement := newKey(t)
+			write := func() error {
+				return withHomeLock(home, func() error {
+					if change == "pin" {
+						meta, err := standinghome.LoadControllerMeta(root, domain)
+						if err != nil {
+							return err
+						}
+						meta.RegistryURL = "https://other-registry.example"
+						return standinghome.SaveControllerMeta(root, domain, meta)
+					}
+					keyPath, err := standinghome.ControllerKeyPath(root, domain)
+					if err != nil {
+						return err
+					}
+					if err := os.Remove(keyPath); err != nil {
+						return err
+					}
+					return standinghome.SaveControllerKey(root, domain, replacement)
+				})
+			}
+			calls := 0
+			_, err = executeIDNamespaceRegister(ctx, home, idNamespaceRegisterRequest{Domain: domain, Resolver: competingWriter{stack.TXTResolver(), write, &calls}})
+			if err == nil || !strings.Contains(err.Error(), "changed during the namespace register") {
+				t.Fatalf("the register under the former binding: %v, want it refused", err)
+			}
+			if controller := namespaceAt(t, ctx, stack.TXTResolver(), pin, domain); controller != "" {
+				t.Fatalf("the namespace was registered to %s under the former binding", controller)
+			}
+			if change == "pin" {
+				meta, err := standinghome.LoadControllerMeta(root, domain)
+				if err != nil || meta.RegistryURL != "https://other-registry.example" {
+					t.Fatalf("the competing pin was not kept: %+v, %v", meta, err)
+				}
+			} else {
+				key, err := standinghome.LoadControllerKey(root, domain)
+				if err != nil || !key.Equal(replacement) {
+					t.Fatalf("the competing controller was not kept: %v", err)
+				}
+			}
+		})
+	}
+}
+
+// The recheck before the registry write is a write in the home: while
+// another writer holds the home, the register is refused before the write
+// and the namespace stays unregistered.
+func TestIDNamespaceRegisterRefusesABusyHome(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	stack := startPublishedRecordStack(t, ctx)
+	domain := stack.domain
+	pin, err := awid.CanonicalRegistryServerOrigin(stack.RegistryURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(canonicalDir(t), "root")
+	prepared, err := executeIDNamespacePrepareController(resolvedHome(t, root), domain, stack.RegistryURL)
+	if err != nil {
+		t.Fatalf("prepare-controller: %v", err)
+	}
+	stack.publish(t, ctx, "awid=v1; controller="+prepared.ControllerDID+";")
+	home := resolvedHome(t, root)
+	release := holdHomeLock(t, root)
+	defer release()
+	if _, err := executeIDNamespaceRegister(ctx, home, idNamespaceRegisterRequest{Domain: domain, Resolver: stack.TXTResolver()}); err == nil {
+		t.Fatal("the register went ahead while another writer held the home")
+	}
+	if controller := namespaceAt(t, ctx, stack.TXTResolver(), pin, domain); controller != "" {
+		t.Fatalf("the namespace was registered to %s while another writer held the home", controller)
+	}
 }
