@@ -12,6 +12,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -970,13 +971,45 @@ def tasks_dispatch(as_resident):
     """Installed app dispatch (cmd/aweb/app_dispatch.go) of a signed tool from
     the resident's home: the resident's team-auth request, answered by the
     released Tasks for the team's installation (its granted tasks.read
-    scope). Tasks declares no unsigned tool, so no unsigned call is made."""
+    scope). Tasks declares no unsigned tool, so no unsigned call is made.
+
+    Tasks declares list as GET /v1/tasks, answering a JSON array of task
+    objects (naapp tasks aweb-app.json, app.py list_tasks); a fresh
+    installation may hold none. The released Tasks container's own access log
+    records exactly one GET /v1/tasks answered 200 for this command."""
+
+    def answered():
+        return len(
+            re.findall(
+                r'"GET /v1/tasks(?:\?[^ "]*)? HTTP/1\.1" 200',
+                run(APPS_COMPOSE + ["logs", "--no-color", "tasks"]),
+            )
+        )
+
+    seen = answered()
     listed = answer(
         aweb(*as_resident, TASKS_APP_ID, "list"), f"aweb {TASKS_APP_ID} list"
     )
-    assert isinstance(listed, (list, dict)), listed
+    assert isinstance(listed, list) and all(
+        isinstance(task, dict) for task in listed
+    ), (
+        f"aweb {TASKS_APP_ID} list answered {type(listed).__name__}, not an array of tasks"
+    )
+    # The container's log reaches Docker's collector just after the answer.
+    deadline = time.monotonic() + 10
+    while answered() < seen + 1 and time.monotonic() < deadline:
+        time.sleep(0.5)
+    logged = answered() - seen
+    assert logged == 1, (
+        f"the Tasks container logged {logged} GET /v1/tasks 200 for the command"
+    )
+    digest = hashlib.sha256(
+        json.dumps(listed, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
     print(
-        f"PASS aweb {TASKS_APP_ID} list is answered by Tasks as the resident's signed request",
+        f"PASS aweb {TASKS_APP_ID} list is answered by Tasks as the resident's signed request:"
+        f" an array of {len(listed)} task(s), sha256 {digest}, and Tasks logged its"
+        " GET /v1/tasks 200",
         flush=True,
     )
 
