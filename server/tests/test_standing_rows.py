@@ -152,5 +152,48 @@ def test_reuse_needs_the_team_issuer_for_every_fact_including_a_local_chain(
 ):
     from aweb.team_auth_deps import _reusable_identity
 
-    evidence = _reusable_identity(row, {"member_did_aw": cert_did_aw})
+    evidence = _reusable_identity(
+        row, {"member_did_aw": cert_did_aw}, _admitted(TEAM_ISSUER)
+    )
+    assert (evidence is not None) is reusable
+
+
+def _admitted(team_issuer, identity_issuer=None):
+    from datetime import datetime, timezone
+
+    from awid.member_standing import Statement
+    from aweb.standing_admission import AdmittedStanding, AdmittedStatement
+
+    def receipt(issuer, role):
+        statement = Statement(
+            certificate_sha256="c" * 64,
+            member_did_key="did:key:z6Mk",
+            issuer=issuer,
+            cut=0,
+            handle="A" * 22,
+            expires_at=datetime(2026, 11, 30, tzinfo=timezone.utc),
+        )
+        return AdmittedStatement(statement, None, 0, role)
+
+    return AdmittedStanding(
+        None,
+        receipt(team_issuer, "team"),
+        None if identity_issuer is None else receipt(identity_issuer, "ID"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("identity_issuer", "reusable"),
+    [(OTHER, True), (None, False), ("https://third.example", False)],
+)
+def test_another_registrys_facts_are_reused_only_under_its_admitted_id_statement(
+    identity_issuer, reusable
+):
+    from aweb.team_auth_deps import _reusable_identity
+
+    evidence = _reusable_identity(
+        _row(standing_identity_issuer=OTHER),
+        {"member_did_aw": "did:aw:member"},
+        _admitted(TEAM_ISSUER, identity_issuer),
+    )
     assert (evidence is not None) is reusable

@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -216,7 +217,7 @@ func TestARootCommandIsNeverDispatchedToAnInstalledApp(t *testing.T) {
 	if err := os.WriteFile(manifestPluginManifestPath(home.Root, "mail"), helpManifest(server.URL), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	root := newRootCommand()
+	root := newRootCommand(io.Discard, io.Discard)
 	var out bytes.Buffer
 	if _, dispatched, _ := dispatchInstalledApp(root, []string{"--identity-home", home.Root, "mail", "list"}, &out); dispatched {
 		t.Fatal("the mail root command was dispatched to an installed app")
@@ -237,7 +238,7 @@ func TestAGrantSeatIsRefusedAnAppDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	_, dispatched, err := dispatchInstalledApp(newRootCommand(), []string{"--identity-home", root, "folio", "list"}, &out)
+	_, dispatched, err := dispatchInstalledApp(newRootCommand(io.Discard, io.Discard), []string{"--identity-home", root, "folio", "list"}, &out)
 	if !dispatched || err == nil || !strings.Contains(err.Error(), "this is a grant seat; run from the resident's own standing home") {
 		t.Fatalf("dispatched=%v err=%v", dispatched, err)
 	}

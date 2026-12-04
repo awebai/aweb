@@ -11,7 +11,7 @@ import (
 // selectedHome resolves the standing home through the one resolver, passing
 // --identity-home by presence so an empty value is refused, not ignored.
 func selectedHome(cmd *cobra.Command) (standinghome.Home, error) {
-	home, err := resolveSelectedHome(cmd)
+	home, err := resolveHome(cmd)
 	if err != nil {
 		return standinghome.Home{}, err
 	}
@@ -26,9 +26,44 @@ func selectedHome(cmd *cobra.Command) (standinghome.Home, error) {
 	return home, nil
 }
 
-// resolveSelectedHome is the one resolver's answer for the selection, a
-// grant seat included, for a caller that refuses a seat with its own code.
-func resolveSelectedHome(cmd *cobra.Command) (standinghome.Home, error) {
+// inspectingHome is selectedHome for a public read that needs no identity: it
+// also accepts a fresh home, which records nothing and holds no key, and
+// writes nothing to it.
+func inspectingHome(cmd *cobra.Command) (standinghome.Home, error) {
+	home, err := resolveHome(cmd)
+	if err != nil {
+		return standinghome.Home{}, err
+	}
+	if home.State != standinghome.StateFresh && home.State != standinghome.StateStanding {
+		return standinghome.Home{}, fmt.Errorf("no standing identity at %s", home.Root)
+	}
+	return home, nil
+}
+
+// creatableHome is selectedHome for a command that may make the home's first
+// record: it also accepts a fresh home, but only one named explicitly with
+// --identity-home, as aw requires of identity creation, never one inherited
+// from the environment or the working directory.
+func creatableHome(cmd *cobra.Command) (standinghome.Home, error) {
+	home, err := resolveHome(cmd)
+	if err != nil {
+		return standinghome.Home{}, err
+	}
+	if home.State == standinghome.StateFresh {
+		if flag := cmd.Flag("identity-home"); flag == nil || !flag.Changed {
+			return standinghome.Home{}, fmt.Errorf("no standing identity at %s; name a fresh home explicitly with --identity-home", home.Root)
+		}
+		return home, nil
+	}
+	if home.State != standinghome.StateStanding {
+		return standinghome.Home{}, fmt.Errorf("no standing identity at %s", home.Root)
+	}
+	return home, nil
+}
+
+// resolveHome runs the one resolver, passing --identity-home by presence so
+// an empty value is refused, not ignored.
+func resolveHome(cmd *cobra.Command) (standinghome.Home, error) {
 	var explicit *string
 	if flag := cmd.Flag("identity-home"); flag != nil && flag.Changed {
 		value := flag.Value.String()

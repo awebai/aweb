@@ -30,7 +30,7 @@ func (snapshot *runnerSnapshot) close() error {
 	}
 	removeErr := os.RemoveAll(snapshot.directory)
 	if err := errors.Join(closeErr, removeErr); err != nil {
-		return fmt.Errorf("remove private runner snapshot %s: %w. Check temporary-directory permissions before retrying aw wake.", snapshot.directory, err)
+		return fmt.Errorf("remove private runner snapshot %s: %w. Check temporary-directory permissions before retrying aweb wake.", snapshot.directory, err)
 	}
 	snapshot.directory = ""
 	return nil
@@ -41,7 +41,7 @@ func (snapshot *runnerSnapshot) close() error {
 func (runner *ChannelCoreRunner) invalidateLegacyRunnerStamp() error {
 	stamp := filepath.Join(runner.store.Dir(), "channel-core", "runner.sha256")
 	if err := os.Remove(stamp); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("remove legacy runner stamp %s: %w. Restore write access to %s and retry aw wake.", stamp, err, filepath.Dir(stamp))
+		return fmt.Errorf("remove legacy runner stamp %s: %w. Restore write access to %s and retry aweb wake.", stamp, err, filepath.Dir(stamp))
 	}
 	return nil
 }
@@ -58,12 +58,12 @@ func (runner *ChannelCoreRunner) executableSnapshot() (snapshot runnerSnapshot, 
 	}
 	runner.snapshotCleanup.Do(func() {
 		if err := removeStaleRunnerSnapshots(root, time.Now().Add(-24*time.Hour)); err != nil {
-			log.Printf("Warning: stale runner snapshot cleanup: %v. Review temporary-directory access and retry aw wake.", err)
+			log.Printf("Warning: stale runner snapshot cleanup: %v. Review temporary-directory access and retry aweb wake.", err)
 		}
 	})
 	directory, err := os.MkdirTemp(root, "aw-wake-runner-")
 	if err != nil {
-		return snapshot, fmt.Errorf("create private runner snapshot in %s: %w. Check system temporary-directory access and retry aw wake.", root, err)
+		return snapshot, fmt.Errorf("create private runner snapshot in %s: %w. Check system temporary-directory access and retry aweb wake.", root, err)
 	}
 	snapshot = runnerSnapshot{directory: directory, Path: filepath.Join(directory, "runner.mjs")}
 	defer func() {
@@ -76,7 +76,7 @@ func (runner *ChannelCoreRunner) executableSnapshot() (snapshot runnerSnapshot, 
 	}
 	held, err := awconfig.TryLockExclusive(filepath.Join(directory, "in-use.lock"))
 	if err != nil {
-		return snapshot, fmt.Errorf("lock private runner snapshot %s: %w. Check temporary-directory access and retry aw wake.", directory, err)
+		return snapshot, fmt.Errorf("lock private runner snapshot %s: %w. Check temporary-directory access and retry aweb wake.", directory, err)
 	}
 	snapshot.held = held
 	content, err := channelCoreRunnerFS.ReadFile("channel_core_runner_bundle.mjs")
@@ -84,7 +84,7 @@ func (runner *ChannelCoreRunner) executableSnapshot() (snapshot runnerSnapshot, 
 		return snapshot, err
 	}
 	if err := atomicfile.WriteExclusive(snapshot.Path, content, 0o600); err != nil {
-		return snapshot, fmt.Errorf("stage private runner snapshot %s: %w. Check system temporary-directory access and retry aw wake.", snapshot.Path, err)
+		return snapshot, fmt.Errorf("stage private runner snapshot %s: %w. Check system temporary-directory access and retry aweb wake.", snapshot.Path, err)
 	}
 	return snapshot, nil
 }

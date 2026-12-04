@@ -18,7 +18,7 @@ type invitationRequestIndex struct {
 // writers atomically replace invitation files and invalidate the index's saved
 // directory timestamp, causing one rebuild rather than hiding their requests.
 func (store IDInvitationFileStore) InvitationForRequest(requestID string) (*awid.IDInvitation, error) {
-	return (invitationRequestIndex{store: store, files: os.DirFS(store.Dir)}).lookup(requestID)
+	return (invitationRequestIndex{store: store, files: store.files()}).lookup(requestID)
 }
 
 func (index invitationRequestIndex) fileIndex() requestFileIndex {
@@ -73,6 +73,9 @@ func (index invitationRequestIndex) put(inv *awid.IDInvitation) error {
 	}
 	if inv.Request == nil && !exists {
 		return index.store.writeInvitation(inv)
+	}
+	if err := preflightIdentityDir(index.store.Dir, "invitation directory"); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(index.store.Dir, 0700); err != nil {
 		return err

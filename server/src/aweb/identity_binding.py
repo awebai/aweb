@@ -80,14 +80,31 @@ class _FallbackObservation:
 class _BindingRegistry:
     """Adapt two exact lookups while the SDK owns the binding comparison."""
 
-    def __init__(self, client, *, require_registered_did: bool):
+    def __init__(
+        self,
+        client,
+        *,
+        require_registered_did: bool,
+        registry_origin: str | None = None,
+    ):
         self._client = client
         self._require_registered_did = require_registered_did
+        self._registry_origin = registry_origin
         self.current_did_key: str | None = None
+
+    @property
+    def registry_url(self) -> str | None:
+        """The origin the key is read at: the selected one, else the client's."""
+        return self._registry_origin or getattr(self._client, "registry_url", None)
 
     async def resolve_key_fresh(self, did_aw: str):
         try:
-            resolved = await self._client.resolve_key_fresh(did_aw)
+            if self._registry_origin is None:
+                resolved = await self._client.resolve_key_fresh(did_aw)
+            else:
+                resolved = await self._client.resolve_key_fresh(
+                    did_aw, registry_url=self._registry_origin
+                )
         except RegistryError as exc:
             if self._require_registered_did and exc.status_code == 404:
                 raise IdentityObservationRefused("identity_binding_mismatch") from exc
@@ -149,8 +166,13 @@ async def verify_identity_binding(
     registry_client=None,
     require_registered_did: bool = False,
     fallback_deadline: float | None = None,
+    registry_origin: str | None = None,
 ) -> IdentityBinding:
-    """Verify the claimed stable identity and address against the supplied registry evidence."""
+    """Verify the claimed stable identity and address against the supplied registry evidence.
+
+    ``registry_origin`` reads the key and its enrollment at that origin: the
+    identity registry selected by its verified chain (selected_id_origin).
+    """
     did_aw, address = (did_aw or "").strip(), (address or "").strip()
     if not did_aw and not address:
         return IdentityBinding(did_key=did_key)
@@ -180,6 +202,8 @@ async def verify_identity_binding(
     key: tuple[str, ...] = (did_aw, did_key, address)
     if registry_client is not None:
         key += (getattr(registry_client, "registry_url", "federation"),)
+    if registry_origin is not None:
+        key += ("identity_registry", registry_origin)
     observations = getattr(request.state, "identity_binding_observations", None)
     if observations is None:
         observations = {}
@@ -207,6 +231,7 @@ async def verify_identity_binding(
         started,
         require_registered_did=require_registered_did,
         fallback_deadline=fallback_deadline,
+        registry_origin=registry_origin,
     )
     observations[key] = binding
     return binding
@@ -253,6 +278,7 @@ async def _observe_into_cache(
     *,
     require_registered_did: bool = False,
     fallback_deadline: float | None = None,
+    registry_origin: str | None = None,
 ) -> IdentityBinding:
     did_aw, did_key, address = key[:3]
     previous = cache.get(key, (0.0, None))[1]
@@ -269,7 +295,11 @@ async def _observe_into_cache(
         else:
             pending = _PendingBinding()
             _store_binding_entry(cache, key, 0.0, pending)
-    registry = _BindingRegistry(client, require_registered_did=require_registered_did)
+    registry = _BindingRegistry(
+        client,
+        require_registered_did=require_registered_did,
+        registry_origin=registry_origin,
+    )
     try:
         async with asyncio.timeout_at(fallback_deadline):
             binding = await observe_identity_binding(

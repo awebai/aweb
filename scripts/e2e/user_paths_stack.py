@@ -36,6 +36,19 @@ RUNTIME_REF = os.environ.get("USER_PATHS_RUNTIME_IMAGE") or os.environ.get(
 )
 LOCAL_IMAGES = {}
 AWEB_BINARY = "/opt/user-paths/aweb"
+MOUNTED_SERVER = """
+from contextlib import asynccontextmanager
+import uvicorn
+from starlette.applications import Starlette
+from starlette.routing import Mount
+from aweb.api import create_app
+api = create_app()
+@asynccontextmanager
+async def lifespan(_):
+    async with api.router.lifespan_context(api):
+        yield
+uvicorn.run(Starlette(routes=[Mount("/api", app=api)], lifespan=lifespan), host="0.0.0.0", port=8000)
+"""
 EMPTY_ZONE = "$ORIGIN test.\n$TTL 1\n@ IN SOA ns.test. hostmaster.test. (1 1 1 1 1)\n@ IN NS ns.test.\nns IN A 127.0.0.1\n"
 
 
@@ -64,6 +77,23 @@ def run(*args, capture=False, timeout=None):
 
 def compose(*args, **kwargs):
     return run("docker", "compose", "-p", PROJECT, "-f", str(COMPOSE), *args, **kwargs)
+
+
+# The registry with its own real standing signer, as the in-process fixture
+# gives it one (scripts/test-egress/aweb_fixture.py): a disposable seed for
+# the lane's own issuer, its origin. The service's configured signer accepts
+# only an HTTPS issuer, and the lane's registry is plain HTTP inside the
+# isolated stack; the feed, signing key and statements are the real code's.
+REGISTRY_SERVER = """
+import uvicorn
+from awid.did import did_key_from_signing_key, generate_keypair
+from awid_service.main import create_app
+from awid_service.standing_feed import StandingSigner
+app = create_app()
+seed, _ = generate_keypair()
+app.state.standing_signer = StandingSigner("http://awid:8010", seed, did_key_from_signing_key(seed))
+uvicorn.run(app, host="0.0.0.0", port=8010)
+"""
 
 
 def configuration(dns=None):
@@ -114,23 +144,23 @@ def configuration(dns=None):
         "awid": dict(
             image=LOCAL_IMAGES["runtime"],
             entrypoint=[
-                "/opt/candidate-browser/server/.venv/bin/awid",
-                "--host",
-                "0.0.0.0",
-                "--port",
-                "8010",
+                "/opt/candidate-browser/server/.venv/bin/python",
+                "-c",
+                REGISTRY_SERVER,
             ],
             environment=awid,
         ),
         "server": dict(
             image=LOCAL_IMAGES["runtime"],
+            # The real app under /api, as a hosted service mounts it
+            # (scripts/test-egress/aweb_fixture.py serves it the same way), so
+            # `aweb id team register` reaches the service at its origin and
+            # members connect to the mounted base. A mounted app runs its own
+            # lifespan only when its host runs it (aweb.api.create_app).
             entrypoint=[
-                "/opt/candidate-browser/server/.venv/bin/aweb",
-                "serve",
-                "--host",
-                "0.0.0.0",
-                "--port",
-                "8000",
+                "/opt/candidate-browser/server/.venv/bin/python",
+                "-c",
+                MOUNTED_SERVER,
             ],
             environment=dict(
                 common,
@@ -188,7 +218,7 @@ def wait_ready():
         "-c",
         """
 import time,urllib.request
-for origin in ['http://awid:8010','http://server:8000','http://peer:8000']:
+for origin in ['http://awid:8010','http://server:8000/api','http://peer:8000']:
  end=time.monotonic()+75
  while True:
   try:

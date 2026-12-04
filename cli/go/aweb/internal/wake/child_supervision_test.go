@@ -131,13 +131,13 @@ func TestBundledStopFinishesAcceptedInputAndDeliveryMark(t *testing.T) {
 	server := mailServer(t, "finish accepted input")
 	grantHome := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read"})
 	reg := Registration{Home: root, IdentityHome: grantHome, Delivery: DeliverySession}
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running })
 	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-1"})
 	waitForFileContains(t, inputPath, "finish accepted input")
 	child.Stop()
-	data, err := os.ReadFile(filepath.Join(grantHome, "channel-delivered-ids-backend_acme.com.json"))
+	data, err := os.ReadFile(deliveredIDsPath(t, store, reg))
 	if err != nil || !strings.Contains(string(data), "mail-1") {
 		t.Fatalf("stop lost accepted input delivery mark: %v %s", err, data)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -56,16 +57,17 @@ type RegistryCertificate struct {
 }
 
 type registryCertificateFetchResponse struct {
-	CertificateID string `json:"certificate_id"`
-	TeamID        string `json:"team_id"`
-	MemberDIDKey  string `json:"member_did_key"`
-	MemberDIDAW   string `json:"member_did_aw,omitempty"`
-	MemberAddress string `json:"member_address,omitempty"`
-	Alias         string `json:"alias"`
-	IdentityScope string `json:"identity_scope"`
-	IssuedAt      string `json:"issued_at"`
-	RevokedAt     string `json:"revoked_at,omitempty"`
-	Certificate   string `json:"certificate"`
+	CertificateID string          `json:"certificate_id"`
+	TeamID        string          `json:"team_id"`
+	MemberDIDKey  string          `json:"member_did_key"`
+	MemberDIDAW   string          `json:"member_did_aw,omitempty"`
+	MemberAddress string          `json:"member_address,omitempty"`
+	Alias         string          `json:"alias"`
+	IdentityScope string          `json:"identity_scope"`
+	IssuedAt      string          `json:"issued_at"`
+	RevokedAt     string          `json:"revoked_at,omitempty"`
+	Certificate   string          `json:"certificate"`
+	Standing      json.RawMessage `json:"standing,omitempty"`
 }
 
 type CertificateAlreadyRegisteredError struct {
@@ -358,20 +360,45 @@ func (c *RegistryClient) FetchTeamCertificate(
 // FetchTeamCertificateWithSigner preserves member-signed registry authentication
 // while allowing the member key to remain in interactive custody.
 func (c *RegistryClient) FetchTeamCertificateWithSigner(ctx context.Context, registryURL, domain, name, certificateID, did string, sign InteractiveSigner) (*TeamCertificate, error) {
+	cert, _, _, err := c.fetchTeamCertificateStanding(ctx, registryURL, domain, name, certificateID, did, sign)
+	return cert, err
+}
+
+// FetchTeamCertificateHeaderWithSigner is FetchTeamCertificateWithSigner that
+// also returns the certificate exactly as the registry served it: the
+// registered bytes a holder hands on, which the parsed certificate cannot
+// reproduce.
+func (c *RegistryClient) FetchTeamCertificateHeaderWithSigner(ctx context.Context, registryURL, domain, name, certificateID, did string, sign InteractiveSigner) (*TeamCertificate, string, error) {
+	cert, header, _, err := c.fetchTeamCertificateStanding(ctx, registryURL, domain, name, certificateID, did, sign)
+	return cert, header, err
+}
+
+// FetchTeamCertificateStanding keeps the optional statement from the same
+// holder-authenticated read that fetches and verifies the exact certificate.
+func (c *RegistryClient) FetchTeamCertificateStanding(ctx context.Context, registryURL, domain, name, certificateID string, key ed25519.PrivateKey) (*TeamCertificate, json.RawMessage, error) {
+	if len(key) != ed25519.PrivateKeySize {
+		return nil, nil, fmt.Errorf("signing key is required")
+	}
+	did := ComputeDIDKey(key.Public().(ed25519.PublicKey))
+	cert, _, standing, err := c.fetchTeamCertificateStanding(ctx, registryURL, domain, name, certificateID, did, func(payload []byte, _ string) (string, []byte, error) { return KeySigner(key)(payload) })
+	return cert, standing, err
+}
+
+func (c *RegistryClient) fetchTeamCertificateStanding(ctx context.Context, registryURL, domain, name, certificateID, did string, sign InteractiveSigner) (*TeamCertificate, string, json.RawMessage, error) {
 	domain = canonicalizeDomain(domain)
 	name = strings.TrimSpace(name)
 	certificateID = strings.TrimSpace(certificateID)
 	if domain == "" {
-		return nil, fmt.Errorf("domain is required")
+		return nil, "", nil, fmt.Errorf("domain is required")
 	}
 	if name == "" {
-		return nil, fmt.Errorf("team name is required")
+		return nil, "", nil, fmt.Errorf("team name is required")
 	}
 	if certificateID == "" {
-		return nil, fmt.Errorf("certificate_id is required")
+		return nil, "", nil, fmt.Errorf("certificate_id is required")
 	}
 	if sign == nil {
-		return nil, fmt.Errorf("signer is required")
+		return nil, "", nil, fmt.Errorf("signer is required")
 	}
 
 	path := "/v1/namespaces/" + urlPathEscape(domain) + "/teams/" + urlPathEscape(name) + "/certificates/" + urlPathEscape(certificateID)
@@ -379,35 +406,35 @@ func (c *RegistryClient) FetchTeamCertificateWithSigner(ctx context.Context, reg
 	timestamp := time.Now().UTC().Format(time.RFC3339)
 	signature, err := checkedInteractiveSignature(did, sign, []byte(timestamp+"\nGET\n"+path), "fetch team certificate "+domain+"/"+name+" "+certificateID)
 	if err != nil {
-		return nil, err
+		return nil, "", nil, err
 	}
 	headers := map[string]string{"Authorization": fmt.Sprintf("DIDKey %s %s", did, signature), "X-AWEB-Timestamp": timestamp}
 	if err := c.requestJSON(ctx, http.MethodGet, registryURL, path, headers, nil, &out); err != nil {
-		return nil, err
+		return nil, "", nil, err
 	}
 	cert, err := DecodeTeamCertificateHeader(strings.TrimSpace(out.Certificate))
 	if err != nil {
-		return nil, fmt.Errorf("decode fetched certificate: %w", err)
+		return nil, "", nil, fmt.Errorf("decode fetched certificate: %w", err)
 	}
 	if strings.TrimSpace(cert.CertificateID) != certificateID {
-		return nil, fmt.Errorf("fetched certificate_id %q does not match requested %q", cert.CertificateID, certificateID)
+		return nil, "", nil, fmt.Errorf("fetched certificate_id %q does not match requested %q", cert.CertificateID, certificateID)
 	}
 	if strings.TrimSpace(out.TeamID) != "" && strings.TrimSpace(cert.Team) != strings.TrimSpace(out.TeamID) {
-		return nil, fmt.Errorf("fetched certificate team_id %q does not match response team_id %q", cert.Team, out.TeamID)
+		return nil, "", nil, fmt.Errorf("fetched certificate team_id %q does not match response team_id %q", cert.Team, out.TeamID)
 	}
 	if strings.TrimSpace(cert.MemberDIDKey) != did {
-		return nil, fmt.Errorf("fetched certificate member_did_key %q does not match local signing key %q", cert.MemberDIDKey, did)
+		return nil, "", nil, fmt.Errorf("fetched certificate member_did_key %q does not match local signing key %q", cert.MemberDIDKey, did)
 	}
 	if _, err := ExtractPublicKey(strings.TrimSpace(cert.TeamDIDKey)); err != nil {
-		return nil, fmt.Errorf("decode fetched certificate team_did_key: %w", err)
+		return nil, "", nil, fmt.Errorf("decode fetched certificate team_did_key: %w", err)
 	}
 	if cert.Team != BuildTeamID(domain, name) {
-		return nil, fmt.Errorf("fetched certificate names another team; retry with the intended team")
+		return nil, "", nil, fmt.Errorf("fetched certificate names another team; retry with the intended team")
 	}
 	if err := c.CheckCurrentTeamCertificate(ctx, CurrentTeamCertificateCheck{RegistryURL: registryURL, Certificate: cert}); err != nil {
-		return nil, fmt.Errorf("verify current fetched certificate: %w; ask the team controller for a current certificate", err)
+		return nil, "", nil, fmt.Errorf("verify current fetched certificate: %w; ask the team controller for a current certificate", err)
 	}
-	return cert, nil
+	return cert, out.Certificate, out.Standing, nil
 }
 
 // ListCertificates lists every certificate for a team, following the registry's

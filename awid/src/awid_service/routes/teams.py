@@ -1896,7 +1896,13 @@ def _fetched_member_standing(
     ):
         return None
     return sign_member_standing(
-        signer, checked, handle=handle, cut=cut, observed=observed, clock=clock
+        signer,
+        certificate_sha256=checked.fingerprint,
+        member_did_key=checked.claims["member_did_key"],
+        handle=handle,
+        cut=cut,
+        observed=observed,
+        clock=clock,
     )
 
 

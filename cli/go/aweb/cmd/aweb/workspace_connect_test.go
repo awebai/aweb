@@ -35,11 +35,20 @@ func newServiceTeam(t *testing.T, ctx context.Context) *serviceTeam {
 	if !strings.HasSuffix(world.stack.ServerURL, "/api") || !strings.Contains(world.stack.ServerURL, "//localhost:") {
 		t.Fatalf("server %s is not the mounted localhost base", world.stack.ServerURL)
 	}
-	origin := strings.TrimSuffix(world.stack.ServerURL, "/api")
+	registerTeamService(t, world.stack.ServerURL, world.teamID, world.teamKey)
+	world.publishServer(t, ctx, world.stack.ServerURL)
+	return &serviceTeam{teamWorld: world}
+}
+
+// registerTeamService registers teamID with the service at the mounted
+// serverURL, signed by the team key as aw's id team register signs it.
+func registerTeamService(t *testing.T, serverURL, teamID string, teamKey ed25519.PrivateKey) {
+	t.Helper()
+	origin := strings.TrimSuffix(serverURL, "/api")
 	timestamp := time.Now().UTC().Format(time.RFC3339)
 	payload := map[string]any{
 		"operation":    "team_service_register",
-		"awid_team_id": world.teamID,
+		"awid_team_id": teamID,
 		"service_url":  origin,
 		"dry_run":      false,
 		"timestamp":    timestamp,
@@ -49,16 +58,16 @@ func newServiceTeam(t *testing.T, ctx context.Context) *serviceTeam {
 		t.Fatal(err)
 	}
 	body, err := json.Marshal(map[string]any{
-		"awid_team_id":         world.teamID,
+		"awid_team_id":         teamID,
 		"service_url":          origin,
 		"dry_run":              false,
 		"timestamp":            timestamp,
-		"controller_signature": signaturewire.SignStd(world.teamKey, []byte(canonical)),
+		"controller_signature": signaturewire.SignStd(teamKey, []byte(canonical)),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := http.Post(world.stack.ServerURL+"/v1/teams/service-register", "application/json", bytes.NewReader(body))
+	resp, err := http.Post(serverURL+"/v1/teams/service-register", "application/json", bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("register the team with the service: %v", err)
 	}
@@ -68,8 +77,6 @@ func newServiceTeam(t *testing.T, ctx context.Context) *serviceTeam {
 		_, _ = detail.ReadFrom(resp.Body)
 		t.Fatalf("register the team with the service: %d %s", resp.StatusCode, detail.String())
 	}
-	world.publishServer(t, ctx, world.stack.ServerURL)
-	return &serviceTeam{teamWorld: world}
 }
 
 // publishServer publishes the team's server record, signed by the team key,

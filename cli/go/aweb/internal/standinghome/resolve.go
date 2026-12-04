@@ -65,6 +65,9 @@ var entries = map[string]bool{
 	"invitations":                true,
 	"id-issuance":                true,
 	"retirements":                true,
+	"controllers":                true,
+	"id-create.json":             true,
+	"id-create.lock":             true,
 	// aw's app store, held per standing home: the resident's app approvals,
 	// the installed manifests and their provenance, and each grant's app-tool
 	// snapshot (docs/design/aweb-cli.md section 3.1).

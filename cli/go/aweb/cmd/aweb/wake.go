@@ -587,7 +587,9 @@ func newWakeCommand() *cobra.Command {
 	status.Flags().StringVar(&minimumVersion, "min-daemon-version", "", "Required daemon release version for the readiness verdict")
 	stateDirFlag(status)
 
-	for _, c := range []*cobra.Command{register, deregister, pause, resume, status} {
+	runCmd := newWakeRunCommand(&stateDir, stateDirFlag, noArgs)
+
+	for _, c := range []*cobra.Command{register, deregister, pause, resume, status, runCmd} {
 		run := c.RunE
 		c.RunE = func(c *cobra.Command, args []string) error {
 			err := run(c, args)
@@ -599,6 +601,6 @@ func newWakeCommand() *cobra.Command {
 			return &refusal{code: "error", message: err.Error(), exit: 1}
 		}
 	}
-	cmd.AddCommand(register, deregister, pause, resume, status)
+	cmd.AddCommand(register, deregister, pause, resume, status, runCmd)
 	return cmd
 }

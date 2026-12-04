@@ -306,6 +306,8 @@ func (m *agentMeta) namesPin(pinKey string, pin *Pin) bool {
 // - the `aw` CLI
 // - higher-level coordination products built on the same transport
 type Client struct {
+	standingSource          MemberStandingSource
+	standingOnConnect       bool
 	idChainHeader           string // optional adjacent public proof, outside signed message formats
 	baseURL                 string
 	httpClient              *http.Client
@@ -1850,6 +1852,7 @@ func (c *Client) DoRawWithHeaders(ctx context.Context, method, path, accept stri
 	}
 
 	certificateRefreshed := false
+	standingRenewed := false
 	for attempt := 0; ; attempt++ {
 		req, err := buildRequest()
 		if err != nil {
@@ -1885,6 +1888,18 @@ func (c *Client) DoRawWithHeaders(ctx context.Context, method, path, accept stri
 			}
 			if refreshed {
 				certificateRefreshed = true
+				_ = resp.Body.Close()
+				continue
+			}
+		}
+		if !standingRenewed {
+			retry, err := c.refreshMemberStanding(req, resp)
+			if err != nil {
+				_ = resp.Body.Close()
+				return nil, err
+			}
+			if retry {
+				standingRenewed = true
 				_ = resp.Body.Close()
 				continue
 			}
@@ -2202,12 +2217,27 @@ func (c *Client) signRequest(req *http.Request, body []byte) error {
 	}
 	var didKey, signature, canonical string
 	var err error
+	var custom map[string]any
+	if source := c.standingSourceForRequest(req); teamCertHeader != "" && source != nil {
+		statements, sourceErr := source.Statements(req.Context())
+		if sourceErr != nil {
+			return &MemberStandingError{Err: sourceErr}
+		}
+		claims, claimsErr := standingClaims(statements)
+		if claimsErr != nil {
+			return &MemberStandingError{Err: claimsErr}
+		}
+		custom = map[string]any{"standing": claims}
+	}
+	// Acquisition can wait on the registry; timestamp the request at signing,
+	// without changing the statement's original producer expiry.
+	timestamp = time.Now().UTC().Format(time.RFC3339)
 	if c.interactiveSigner != nil {
 		didKey = c.did
 		description := c.interactiveMailContext + "; " + req.Method + " " + req.URL.String()
-		signature, canonical, err = SignRequestCredentialWithSigner(c.did, c.interactiveSigner, req.Method, req.URL, claim, value, timestamp, body, nil, description)
+		signature, canonical, err = SignRequestCredentialWithSigner(c.did, c.interactiveSigner, req.Method, req.URL, claim, value, timestamp, body, custom, description)
 	} else {
-		didKey, signature, canonical, err = SignRequestCredential(c.signingKey, req.Method, req.URL, claim, value, timestamp, body, nil)
+		didKey, signature, canonical, err = SignRequestCredential(c.signingKey, req.Method, req.URL, claim, value, timestamp, body, custom)
 	}
 	if err != nil {
 		return err

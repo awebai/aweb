@@ -33,9 +33,11 @@ domain's root, through the person who added the machine. Its readers report
 
 ## 2. Roles
 
-- **Person.** A registered human did:aw. Its issuer is the domain root
-  (awebai.org for our people). The person is the parent of each machine they
-  add, and answers for everything beneath it.
+- **Person.** A registered human did:aw. An own domain's first person is
+  issued by that namespace's root, through O0's first-human exchange. Every
+  later person this design describes enters through O1 at sign-in, under the
+  aweb.ai issuer. The person is the parent of each machine they add, and
+  answers for everything beneath it.
 - **Machine identity.** One **registered did:aw**, kind `agent`, per machine.
   The person who added the machine signs its certificate once.
   - Its key is created and kept by its client in the machine's own OATS
@@ -108,9 +110,10 @@ Nothing new is built for this case beyond B9's commands.
 ### 3.2 The service holds the person's key
 
 For a person with no key of their own, such as a host-managed invitation, the
-pilot's custody signs with the person key. This is **one closed lane**,
-beside custody §3.4's existing exception for a person's own hosted agent
-(aweb-cloud 10b2696, row cfc3126). It is the same rule: whoever creates an
+pilot's custody signs with the person key. This is **one closed lane**:
+custody §3.4 names it as its second exception, beside the first, for a
+person's own hosted agent, and §8.5 describes the machine identity
+(aweb-cloud 9e4556a). It is the same rule: whoever creates an
 agent signs for it (spec §13).
 
 - **The effect:** the parent signature for this person's own machine
@@ -259,16 +262,25 @@ All of these are existing contract mechanisms (id-certificates.md:640-686).
   legacy chainless children, keep their current behaviour. That path is
   untouched.
 
-## 7. The OATS provider change
+## 7. The OATS seat path in the framework code
 
-oats-aweb gains a machine-identity path:
+The machine-seat path lives in the new client and in the framework code in
+the aweb repository. It does not depend on `oats-aweb`, which is not changed.
+The framework code gains:
 - one machine identity home per deployment, created by §3;
-- the seat path of §4, run with the pinned client;
+- the seat path of §4, run with the exact pinned client executable;
 - the recorded person from the machine's local file (spec Appendix D).
 
+The cases above stay as they are:
+- the machine's request and import (§3), with the creator chain from the
+  domain's root through the person (§1);
+- the exact executable, and the seat's admission as its own ordinary O4 step;
+- the verification of the person and the seat (§8).
+
 It is selected per seat by the integration contract. The existing path for
-released `aw` stays as it is. The change is reviewed on the OATS side under its
-own task.
+released `aw` stays as it is, in the released `oats-aweb` provider, unchanged
+(§6, the frozen path). The framework code is reviewed in the aweb repository,
+with its consumer contract agreed by both sides.
 
 ## 8. Witness: the acceptance test
 
@@ -344,7 +356,9 @@ admission and real mail. Nothing is stubbed.
    - the identity commands: genesis, `id parent request` and `import`, the
      person's receive and approve, leaf registration, and local child signing;
    - the per-seat binding resolver.
-5. **B10 then implements §4 to §8:** first the oats-aweb machine path,
-   test-first, then the witness on the pilot.
+5. **B10 then implements §4 to §8:** first the machine-seat path in the
+   framework code in the aweb repository, on the new client's identity
+   commands, test-first, then the witness on the pilot. No `oats-aweb`
+   change is part of it.
 
 Implementation does not start before steps 1 to 4.

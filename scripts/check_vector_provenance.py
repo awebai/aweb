@@ -144,6 +144,10 @@ ROOT_CONSUMERS = {
         "id-certificates-v1.json",
         '"../../../../docs/vectors/id-certificates-v1.json"',
     ),
+    PurePosixPath("cli/go/aweb/cmd/aweb/id_parent_person_import_test.go"): _consumer(
+        "id-certificates-v1.json",
+        '"../../../../../docs/vectors/id-certificates-v1.json"',
+    ),
     PurePosixPath("server/tests/trust_web_cases.py"): _consumer(
         "trust-web-cases-v1.json",
         'Path(__file__).resolve().parents[2] / "docs/vectors/trust-web-cases-v1.json"',
@@ -797,10 +801,11 @@ NON_CONSUMING_CODE_REFERENCES = {
         "docs/vectors/human-channels-profile-v1.json",
     ),
 }
-# aweb's own copy of the Go packages it shares with the frozen aw
-# (scripts/copy-aweb-go-packages.py) sits under cli/go/aweb/, one directory
-# deeper than its source. A tracked copy is classified as its source is, with
-# each repository-root path one directory deeper.
+# aweb's own copy of the Go packages it shares with the frozen aw (made by
+# scripts/copy-aweb-go-packages.py, retained in commit c4d727c2f3) sits under
+# cli/go/aweb/, one directory deeper than its source. A tracked copy is
+# classified as its source is, with each repository-root path one directory
+# deeper.
 AWEB_COPY_ROOT = PurePosixPath("cli/go/aweb")
 GO_ROOT = PurePosixPath("cli/go")
 

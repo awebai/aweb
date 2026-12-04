@@ -12,7 +12,7 @@ from aweb.member_team_key import current_member_sql
 import json
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
 
@@ -38,6 +38,13 @@ from aweb.identity_scope import normalize_identity_scope
 from aweb.inbound_modes import effective_inbound_mode
 from aweb.service_errors import ServiceError, ValidationError
 from aweb.team_admission import admit_team
+from aweb.standing_admission import (
+    AdmittedStatement,
+    StandingFeeds,
+    admit_connect_id_statement,
+    cross_issuer_identity_registry,
+    standing_unavailable,
+)
 from aweb.team_auth_deps import get_team_identity, verify_request_certificate
 from aweb.id_chain_auth import SUPERSEDED_ID_CHAIN_RECOVERY
 
@@ -232,6 +239,33 @@ class StandingIdentityEvidence:
     issuer: str | None
     id_chain: Any
     id_chain_result: dict | None
+    id_standing: IDStanding | None = None
+
+
+@dataclass(frozen=True)
+class IDStanding:
+    """The cross-issuer ID statement this live connect verified.
+
+    Its handle is the identity issuer's handle for the binding of the
+    member's nearest registered identity, whose exact certificate digest and
+    key ordinary admission matches the ID statement against
+    (docs/team-auth-envelope-v2.md, "Ordinary member standing"). The receipt
+    keeps the statement's original expiry and feed decision, so the write
+    that records the handle can re-decide it after its lock waits.
+    """
+
+    certificate_sha256: str
+    did_key: str
+    receipt: AdmittedStatement
+    feeds: StandingFeeds
+
+    @property
+    def handle(self) -> str:
+        return self.receipt.statement.handle
+
+    def recheck(self) -> None:
+        """Re-decide the statement against its applied feed; no registry I/O."""
+        self.receipt.recheck(self.feeds.clock())
 
 
 @dataclass(frozen=True)
@@ -241,12 +275,25 @@ class _StandingRow:
     identity: StandingIdentityEvidence | None
 
 
+def _recheck_id_standing(standing: _StandingRow | None) -> None:
+    """Refuse the write if the carried ID statement no longer admits.
+
+    Called after the member-row lock and immediately before the write that
+    records the handle: a statement that expired, or whose handle a feed
+    deny reached, while this connect waited is not recorded.
+    """
+    identity = None if standing is None else standing.identity
+    if identity is not None and identity.id_standing is not None:
+        identity.id_standing.recheck()
+
+
 def _standing_columns(standing: _StandingRow | None) -> tuple:
     if standing is None:
-        return (None,) * 7
+        return (None,) * 10
     identity = standing.identity or StandingIdentityEvidence(
         None, None, None, None, None
     )
+    id_standing = identity.id_standing
     return (
         standing.fingerprint,
         standing.issuer,
@@ -257,6 +304,9 @@ def _standing_columns(standing: _StandingRow | None) -> tuple:
         None
         if identity.id_chain_result is None
         else json.dumps(identity.id_chain_result),
+        None if id_standing is None else id_standing.certificate_sha256,
+        None if id_standing is None else id_standing.did_key,
+        None if id_standing is None else id_standing.handle,
     )
 
 
@@ -311,6 +361,7 @@ async def _ensure_agent(
         else:
             effective_name = human_name
             effective_type, effective_human_key = agent_type, human_verified_key
+        _recheck_id_standing(standing_credential)
         await db.execute(
             """
             UPDATE {{tables.agents}}
@@ -319,7 +370,9 @@ async def _ensure_agent(
                 accepted_team_did_key = $10, standing_certificate_sha256 = $11,
                 standing_issuer = $12, standing_did_aw = $13, standing_address = $14,
                 standing_identity_issuer = $15, standing_id_chain = $16::jsonb,
-                standing_id_chain_result = $17::jsonb
+                standing_id_chain_result = $17::jsonb,
+                standing_id_certificate_sha256 = $18, standing_id_did_key = $19,
+                standing_id_handle = $20
             WHERE agent_id = $6
             """,
             did_aw or None,
@@ -367,6 +420,7 @@ async def _ensure_agent(
             db, did_aw, for_share=True, default="open"
         )
     agent_id = planned_agent_id or uuid.uuid4()
+    _recheck_id_standing(standing_credential)
     try:
         async with db.transaction() as insert_tx:
             await insert_tx.execute(
@@ -377,9 +431,12 @@ async def _ensure_agent(
                      certificate_id, did_aw_verified_key, human_verified_key, accepted_team_did_key,
                      name_prefix, standing_certificate_sha256, standing_issuer,
                      standing_did_aw, standing_address, standing_identity_issuer,
-                     standing_id_chain, standing_id_chain_result)
+                     standing_id_chain, standing_id_chain_result,
+                     standing_id_certificate_sha256, standing_id_did_key,
+                     standing_id_handle)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $12, $10, $11, $13, $14,
-                        $15, $16, $17, $18, $19, $20, $21::jsonb, $22::jsonb)
+                        $15, $16, $17, $18, $19, $20, $21::jsonb, $22::jsonb,
+                        $23, $24, $25)
                 ON CONFLICT (team_id, did_key) WHERE deleted_at IS NULL DO NOTHING
                 """,
                 agent_id,
@@ -909,12 +966,14 @@ async def _verified_standing_identity(
 ) -> StandingIdentityEvidence | None:
     """The identity evidence this live connect verified, with its covering registry.
 
-    Each fact has its own source: the key comes from the configured registry,
-    the address from its domain's registry, and the chain (enrolled, or one a
-    local seat carries) from its domain's registry. ``issuer`` is set only
-    when one registry covers every fact present (docs/awid-sot.md, the commit
-    rule); otherwise the row keeps no reusable identity evidence and ordinary
-    admission keeps its live identity checks.
+    Each fact has its own source: the key from the registry it was read at
+    (the identity registry a verified chain selects, else the configured
+    one), the address from the registry that answered its fresh read, and a
+    carried chain from the registry that answered the status this connect
+    verified (enrolled without a chain: its domain's registry). ``issuer`` is
+    set only when one registry covers every fact present (docs/awid-sot.md,
+    the commit rule); otherwise the row keeps no reusable identity evidence
+    and ordinary admission keeps its live identity checks.
     """
     binding = cert_info.get("identity_binding")
     result = getattr(request.state, "id_chain_result", None)
@@ -924,8 +983,6 @@ async def _verified_standing_identity(
     enrollment = getattr(binding, "id_tree", None)
     client = application_registry_client(request.app.state)
     domains: list[str] = []
-    if address:
-        domains.append(address.split("/", 1)[0])
     if isinstance(chain, dict):
         try:
             domains.append(chain["certificates"][0]["certificate"]["domain"])
@@ -936,10 +993,30 @@ async def _verified_standing_identity(
     elif did_aw and enrollment is not None and getattr(enrollment, "enrolled", False):
         domains.append(enrollment.domain)
     fact_issuers: list[str | None] = []
+    if address:
+        # The origin that answered the binding's fresh address read; a later
+        # route for the address's domain cannot relabel it.
+        fact_issuers.append(getattr(binding, "address_registry_origin", None))
     if did_aw:
-        fact_issuers.append(canonical_server_origin(client.registry_url))
+        # The origin the key and enrollment were read at
+        # (verify_identity_binding).
+        fact_issuers.append(
+            getattr(binding, "registry_origin", None)
+            or canonical_server_origin(client.registry_url)
+        )
+    # The chain's issuer is the origin that answered the status this connect
+    # verified, never a later lookup that a route change could relabel.
+    kind = cert_info.get("identity_kind")
+    chain_origin = (
+        getattr(kind, "registry_origin", None)
+        if isinstance(chain, dict) and getattr(kind, "registered", None) is not None
+        else None
+    )
     try:
         for domain in domains:
+            if chain_origin is not None:
+                fact_issuers.append(chain_origin)
+                continue
             fact_issuers.append(
                 await client.registry_audience(domain) if domain else None
             )
@@ -953,6 +1030,55 @@ async def _verified_standing_identity(
     issuer = covering_issuer(fact_issuers) if fact_issuers else None
     return StandingIdentityEvidence(
         did_aw or None, address or None, issuer, chain, result
+    )
+
+
+def _with_id_standing(
+    request: Request,
+    cert_info: dict,
+    *,
+    team_issuer: str | None,
+    identity: StandingIdentityEvidence | None,
+) -> StandingIdentityEvidence | None:
+    """Add the handle a cross-issuer connect's ID statement names.
+
+    docs/team-auth-envelope-v2.md, "Ordinary member standing": when the
+    member's nearest registered identity selects another registry than its
+    team, connect carries [ID statement] only as the source of the handle it
+    records. Without one the row records no handle and ordinary admission
+    refuses until a live connect records it. A same-issuer connect records
+    none.
+    """
+    if identity is None:
+        return None
+    identity_issuer = cross_issuer_identity_registry(
+        team_issuer=team_issuer,
+        identity_issuer=identity.issuer,
+        id_chain_result=identity.id_chain_result,
+    )
+    standing = cert_info.get("signed_standing")
+    if identity_issuer is None or standing is None:
+        return identity
+    registered = getattr(cert_info.get("identity_kind"), "registered", None)
+    if registered is None:
+        raise standing_unavailable(
+            "this connect's identity evidence names no registered certificate"
+        )
+    feeds = getattr(request.app.state, "standing_feeds", None)
+    if feeds is None:
+        raise standing_unavailable("this server is not following a standing feed")
+    receipt = admit_connect_id_statement(
+        feeds,
+        standing,
+        issuer=identity_issuer,
+        certificate_fingerprint=registered.certificate_sha256,
+        member_did_key=registered.did_key,
+    )
+    return replace(
+        identity,
+        id_standing=IDStanding(
+            registered.certificate_sha256, registered.did_key, receipt, feeds
+        ),
     )
 
 
@@ -1001,7 +1127,12 @@ async def connect_endpoint(
     # Use the registry-resolved team key (verified by verify_request_certificate)
     team_did_key = cert_info.get("verified_team_did_key", "")
     standing_issuer = await _selected_registry_origin(request, cert_info["team_id"])
-    standing_identity = await _verified_standing_identity(request, cert_info)
+    standing_identity = _with_id_standing(
+        request,
+        cert_info,
+        team_issuer=standing_issuer,
+        identity=await _verified_standing_identity(request, cert_info),
+    )
 
     try:
         result = await connect_agent(

@@ -30,6 +30,9 @@ type IDIssuanceFileStore struct {
 	Dir string
 }
 
+// files is the store's directory, read as the home's records are read.
+func (s IDIssuanceFileStore) files() fs.FS { return recordDir(s.Dir) }
+
 func (s IDIssuanceFileStore) path(certificateID string) (string, error) {
 	m := idIssuanceFileName.FindStringSubmatch(certificateID)
 	if m == nil {
@@ -65,7 +68,7 @@ func (s IDIssuanceFileStore) directory(create bool) (bool, error) {
 }
 
 func (s IDIssuanceFileStore) Entry(certificateID string) (*awid.IDIssuanceEntry, error) {
-	return s.readEntry(os.DirFS(s.Dir), certificateID)
+	return s.readEntry(s.files(), certificateID)
 }
 
 func (s IDIssuanceFileStore) readEntry(files fs.FS, certificateID string) (*awid.IDIssuanceEntry, error) {
@@ -121,7 +124,7 @@ func (s IDIssuanceFileStore) filter(match func(*awid.IDIssuanceEntry) bool, firs
 	if exists, err := s.directory(false); err != nil || !exists {
 		return nil, err
 	}
-	names, err := os.ReadDir(s.Dir)
+	names, err := fs.ReadDir(s.files(), ".")
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +151,7 @@ func (s IDIssuanceFileStore) filter(match func(*awid.IDIssuanceEntry) bool, firs
 // Put durably replaces the entry: the file and the directory that names it
 // are both synced before Put returns.
 func (s IDIssuanceFileStore) Put(entry *awid.IDIssuanceEntry) error {
-	return (issuanceRequestIndex{store: s, files: os.DirFS(s.Dir)}).put(entry)
+	return (issuanceRequestIndex{store: s, files: s.files()}).put(entry)
 }
 
 func (s IDIssuanceFileStore) writeEntry(entry *awid.IDIssuanceEntry) error {

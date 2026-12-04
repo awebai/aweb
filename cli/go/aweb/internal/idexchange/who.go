@@ -39,12 +39,15 @@ type WhoLink struct {
 }
 
 // WhoResult is a verified presentation: the shared verifier's result, and
-// the chain only when it verifies.
+// the chain and nearest registered identity only when it verifies.
 type WhoResult struct {
 	ID     string
 	Domain string
 	awid.IDChainResult
 	Chain []WhoLink
+	// Registered is the chain's nearest registered identity, read from the
+	// same evidence the verifier accepted; nil when the chain has none.
+	Registered *awid.RegisteredIdentity
 }
 
 // VerifyPresentation verifies subject's presented chain on current status.
@@ -93,6 +96,11 @@ func VerifyPresentation(ctx context.Context, subject awid.IDChainSubject, bundle
 	}
 	evidence := reader.IDChainEvidence(ctx, bundle, subject, domain)
 	out.IDChainResult = awid.VerifyIDChain(bundle, subject, evidence, domain)
+	if out.IdentityValid != nil && *out.IdentityValid {
+		if registered, ok := awid.NearestRegisteredIdentity(bundle, subject, evidence, domain); ok {
+			out.Registered = &registered
+		}
+	}
 	if out.IdentityValid != nil && *out.IdentityValid && bundle != nil {
 		for _, c := range bundle["certificates"].([]any) {
 			certificate := c.(map[string]any)["certificate"].(map[string]any)

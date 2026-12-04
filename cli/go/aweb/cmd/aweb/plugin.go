@@ -117,7 +117,7 @@ func isManifestInstallSource(source string) bool {
 // seat: a grant cannot install, update or remove apps, as in aw
 // (cli/go/cmd/aw/app_approvals.go:123-128).
 func residentHome(cmd *cobra.Command) (standinghome.Home, error) {
-	home, err := resolveSelectedHome(cmd)
+	home, err := resolveHome(cmd)
 	if err == nil && home.State == standinghome.StateGrantSeat {
 		return home, refuse("app_management_denied", "app_management_denied: grant seats cannot install, update or remove apps. Ask the resident owner to repeat this command with --identity-home <resident standing home>. Keep the same resident identity; do not copy keys into the grant seat")
 	}

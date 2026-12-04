@@ -127,7 +127,7 @@ func TestQuietHomeUsesConfiguredOATSAndPersistsStartupLiveness(t *testing.T) {
 			} else {
 				t.Setenv(session.OatsBinEnv, filepath.Join(root, "wrong-oats"))
 			}
-			broker, cancel := liveBroker(t, Config{Store: store, Session: client, ChannelCore: NewChannelCoreRunner(store)})
+			broker, cancel := liveBroker(t, Config{Store: store, Session: client, ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t)})
 			defer cancel()
 			if err := broker.Register(Registration{Home: root, IdentityHome: grantHome, Delivery: DeliverySession}); err != nil {
 				t.Fatal(err)
@@ -190,7 +190,7 @@ func TestQuietStartupDistinguishesPresentStoppedFromNeverLaunched(t *testing.T) 
 			}
 			server := mailServer(t, "no event offered")
 			grantHome := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read"})
-			broker, cancel := liveBroker(t, Config{Store: store, Session: &session.ExecClient{Bin: oats}, ChannelCore: NewChannelCoreRunner(store)})
+			broker, cancel := liveBroker(t, Config{Store: store, Session: &session.ExecClient{Bin: oats}, ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t)})
 			defer cancel()
 			if err := broker.Register(Registration{Home: root, IdentityHome: grantHome, Delivery: DeliverySession}); err != nil {
 				t.Fatal(err)

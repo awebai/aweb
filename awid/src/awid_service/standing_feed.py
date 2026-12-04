@@ -10,7 +10,6 @@ from awid.did import did_key_from_signing_key
 from awid.external_authority import canonical_registry_origin
 from awid.signature_wire import sign_bytes
 from awid.signing import canonical_json_bytes, load_signing_key_pem
-from awid.team_certificate import CheckedTeamCertificate
 from pydantic import BaseModel
 
 from awid_service.id_tree_clock import Clock, system_clock
@@ -95,8 +94,9 @@ def _base64url(raw: bytes) -> str:
 
 def sign_member_standing(
     signer: StandingSigner,
-    certificate: CheckedTeamCertificate,
     *,
+    certificate_sha256: str,
+    member_did_key: str,
     handle: bytes,
     cut: int,
     observed: datetime,
@@ -111,8 +111,8 @@ def sign_member_standing(
         deadline = observed.astimezone(timezone.utc).replace(microsecond=0)
         deadline += _MEMBER_LIFETIME
         claims = {
-            "certificate_sha256": certificate.fingerprint,
-            "member_did_key": certificate.claims["member_did_key"],
+            "certificate_sha256": certificate_sha256,
+            "member_did_key": member_did_key,
             "issuer": signer.issuer,
             "cut": str(cut),
             "handle": _base64url(handle),

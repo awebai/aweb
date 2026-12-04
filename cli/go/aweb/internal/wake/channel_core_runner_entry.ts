@@ -31,7 +31,7 @@ interface BindingConfig {
   identity_home: string;
   team_id: string;
   delivery_store_path: string;
-  pin_store_path?: string;
+  pin_store_path: string;
 }
 
 type InputLine = InitLine
@@ -145,7 +145,10 @@ async function observeStartupPresence(observer: StartupPresenceObserver): Promis
 async function start(init: InitLine): Promise<void> {
   paused = Boolean(init.paused);
   const oatsBin = init.oatsBin || process.env.AW_WAKE_OATS_BIN || "oats";
-  const awCommand = init.awCommand || "aw";
+  // The runner runs only the exact aw executable the broker names, never
+  // one found on PATH.
+  if (!init.awCommand) throw new Error("the init line names no aw executable, and the runner runs no other");
+  const awCommand = init.awCommand;
   let confirmedLive = false;
   let receiverObserved = false;
   let pendingInspection: Promise<TerminalInspection> | undefined;
@@ -197,7 +200,9 @@ async function start(init: InitLine): Promise<void> {
     },
   };
   const onInactive = (state: ReturnType<typeof normalizeTerminalReadiness>) => { inactive = state; status({ inactive: state }); };
-  const handler = createTerminalAwakeningHandler({ home: init.home, session, signal: abort.signal, isPaused: () => paused });
+  // Every notice teaches the exact executable this runner was bound to; aweb
+  // has no room reader, so a room notice teaches none.
+  const handler = createTerminalAwakeningHandler({ home: init.home, session, signal: abort.signal, isPaused: () => paused, awCommand, roomReader: "" });
   const onAwakening = async (awakening: Parameters<typeof handler>[0], receivingIdentityHome?: string) => {
     await handler(awakening, receivingIdentityHome);
     handlerStatus = handler.status();
@@ -205,18 +210,22 @@ async function start(init: InitLine): Promise<void> {
   };
 
   for (const binding of init.bindings) {
+    // Each binding names its pin store; the runner reads and writes no
+    // default one.
+    if (!binding.pin_store_path) throw new Error(`binding ${binding.binding_id} names no pin store, and the runner uses no other`);
     const queue = new EventQueue();
     queues.set(binding.binding_id, queue);
     const config = await resolveConfig(init.home, { identityHome: binding.identity_home, teamID: binding.team_id });
     const grantScopes = new Set(config.grantScopes || []);
     bindingCapabilities.set(binding.binding_id, { grant: config.authMode === "grant", scopes: grantScopes });
     const client = createChannelClient(config);
-    const pinStore = binding.pin_store_path ? await loadPinStore(binding.pin_store_path) : await loadPinStore();
+    const pinStore = await loadPinStore(binding.pin_store_path);
     const trust = new SenderTrustManager(client, createRegistryResolver(config), config.teamID, config.did, config.stableID);
     const deliveryStore = await DeliveryStore.load(binding.delivery_store_path);
     consumers.push(consumeAgentEvents({
       client,
       pinStore,
+      pinStorePath: binding.pin_store_path,
       pinStoreWriter: createLocalAWPinStoreWriter({ workdir: init.home, awCommand }),
       trust,
       self: { alias: config.alias, address: config.address, did: config.did, stableID: config.stableID },
@@ -227,6 +236,7 @@ async function start(init: InitLine): Promise<void> {
       teamID: config.teamID,
       workdir: init.home,
       awCommand,
+      roomReader: "",
       onAwakening: (awakening) => onAwakening(awakening, init.bindings.length > 1 ? binding.identity_home : undefined),
       mailAcknowledgment: config.authMode === "grant" && !grantScopes.has("mail.send") ? "manual" : "delivery",
       onTrace: (entry) => traceStatus(binding.binding_id, entry),

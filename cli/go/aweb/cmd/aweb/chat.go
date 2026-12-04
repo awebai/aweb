@@ -5,17 +5,43 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/chat"
 	"github.com/spf13/cobra"
 )
 
 func newChatCommand() *cobra.Command {
 	chatCmd := &cobra.Command{Use: "chat", Short: "Chat for the selected home's team"}
+	chatCmd.AddCommand(newChatPendingCmd())
 	chatCmd.AddCommand(newChatHistoryCmd())
 	chatCmd.AddCommand(newChatSendAndWaitCmd())
 	chatCmd.AddCommand(newChatSendAndLeaveCmd())
 	chatCmd.AddCommand(newChatSendCmd())
 	return chatCmd
+}
+
+// newChatPendingCmd is aw's `chat pending` (cli/go/cmd/aw/chat.go:401-421):
+// the selected home's pending sessions, read with the team client and its
+// own keys. A preview this home cannot decrypt is kept, blank with its own
+// error, so the rest of the list is still shown.
+func newChatPendingCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "pending",
+		Short: "List pending chat sessions",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx := commandContext(cmd)
+			c, err := newMessagingClient(ctx, cmd, keysForReading)
+			if err != nil {
+				return err
+			}
+			result, err := chat.PendingWithParams(ctx, c.Client.Client, awid.ChatPendingParams{KeepUndecryptable: true})
+			if err != nil {
+				return err
+			}
+			return printOutput(cmd, result, formatChatPending)
+		},
+	}
 }
 
 // newChatHistoryCmd is aw's `chat history --session-id`

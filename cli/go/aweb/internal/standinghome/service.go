@@ -20,11 +20,17 @@ const maxWorkspaceBytes = 64 * 1024
 
 // Service is where a standing home's signed requests go: the exact API base
 // its workspace binding names, mount included, that base's origin as the v2
-// audience, and the registry the home is pinned to.
+// audience, and the registry the home is pinned to for Team.
+//
+// IdentityRegistry is the identity's own pin, where its ID statement is read
+// (docs/team-auth-envelope-v2.md, "Ordinary member standing"). It is Registry
+// unless the home is its own nearest registered identity and its team is
+// served by another registry (TeamRegistry).
 type Service struct {
-	Base     string
-	Audience string
-	Registry string
+	Base             string
+	Audience         string
+	Registry         string
+	IdentityRegistry string
 	// Team is the team the binding was checked for. RecordedIdentityRegistry
 	// and RecordedTeamRegistry are identity.yaml's and that team membership's
 	// registry_url as recorded ("" when none is): spellings that passed
@@ -54,7 +60,9 @@ type Service struct {
 //   - a team the home is not in, or whose membership records no service or
 //     another one;
 //   - a registry value that is not a canonical registry origin;
-//   - registries that disagree, no registry, or the frozen registry.
+//   - registries that disagree, unless the home is its own nearest
+//     registered identity (TeamRegistry), no registry, or the frozen
+//     registry.
 func LoadService(home Home, team string) (Service, error) {
 	read, err := readService(home, team, false)
 	return read.Service, err
@@ -131,6 +139,12 @@ func readService(home Home, team string, signed bool) (SignedService, error) {
 		return SignedService{}, err
 	}
 	defer lock.Close()
+	return readServiceLocked(home, team, signed)
+}
+
+// readServiceLocked is the coherent reader shared by ordinary readers and
+// writers rechecking their selection under the home's exclusive lock.
+func readServiceLocked(home Home, team string, signed bool) (SignedService, error) {
 	before, err := publishedCredentials(home)
 	if err != nil {
 		return SignedService{}, err
@@ -169,7 +183,7 @@ func readService(home Home, team string, signed bool) (SignedService, error) {
 		return SignedService{}, fmt.Errorf("the service binding of %s: team %s records another service than workspace.yaml, or none", filepath.ToSlash(home.Root), team)
 	}
 
-	registry, err := TeamRegistry(home, team)
+	registry, identityRegistry, err := Registries(home, team)
 	if err != nil {
 		return SignedService{}, err
 	}
@@ -208,7 +222,7 @@ func readService(home Home, team string, signed bool) (SignedService, error) {
 		return SignedService{}, fmt.Errorf("the service binding of %s changed while it was read; run the command again", filepath.ToSlash(home.Root))
 	}
 	read.Credentials = before.Projection
-	read.Service = Service{Base: base, Audience: audience, Registry: registry,
+	read.Service = Service{Base: base, Audience: audience, Registry: registry, IdentityRegistry: identityRegistry,
 		Team: team, RecordedIdentityRegistry: identity.RegistryURL, RecordedTeamRegistry: selected.RegistryURL,
 		Alias: strings.TrimSpace(selected.Alias)}
 	if mismatch != nil {
@@ -320,23 +334,86 @@ var afterServiceRead func()
 // never a value that may carry credentials. The service binding's reader
 // (LoadService) and the command that writes it (workspace connect) both use
 // this one rule.
+//
+// The two pins may differ only for a home that is its own nearest registered
+// identity, as its installed chain shows: the identity's pin then selects
+// where its ID statement is read, and the membership's pin, which the team's
+// own certificate checks recorded, is the team's registry. A domain string or
+// a second URL alone never makes the pins two authorities.
 func TeamRegistry(home Home, team string) (string, error) {
+	registry, _, err := Registries(home, team)
+	return registry, err
+}
+
+// Registries is TeamRegistry's team pin and the identity's own pin, which
+// are the same pin unless TeamRegistry allows them to differ.
+func Registries(home Home, team string) (string, string, error) {
 	teams, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
 	if err != nil {
-		return "", fmt.Errorf("read the teams of %s: %w", filepath.ToSlash(home.Root), err)
+		return "", "", fmt.Errorf("read the teams of %s: %w", filepath.ToSlash(home.Root), err)
 	}
 	if team = strings.TrimSpace(team); team == "" {
 		team = strings.TrimSpace(teams.ActiveTeam)
 	}
 	selected := selectedMembership(teams, team)
 	if team == "" || selected == nil {
-		return "", fmt.Errorf("%s is not a member of team %q", filepath.ToSlash(home.Root), team)
+		return "", "", fmt.Errorf("%s is not a member of team %q", filepath.ToSlash(home.Root), team)
 	}
 	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
 	if err != nil {
-		return "", fmt.Errorf("read the identity of %s: %w", filepath.ToSlash(home.Root), err)
+		return "", "", fmt.Errorf("read the identity of %s: %w", filepath.ToSlash(home.Root), err)
 	}
-	return pinnedRegistry(home, team, identity.RegistryURL, selected.RegistryURL)
+	registry, err := pinnedRegistry(home, team, identity.RegistryURL, selected.RegistryURL)
+	var crossed *crossedRegistryError
+	if !errors.As(err, &crossed) {
+		return registry, registry, err
+	}
+	if !ownRegisteredIdentity(home, identity) {
+		return "", "", err
+	}
+	identityRegistry, err := pinnedRegistry(home, team, identity.RegistryURL)
+	if err != nil {
+		return "", "", err
+	}
+	if registry, err = pinnedRegistry(home, team, selected.RegistryURL); err != nil {
+		return "", "", err
+	}
+	return registry, identityRegistry, nil
+}
+
+// ownRegisteredIdentity reports whether the home's installed chain names the
+// home's own did:aw as its nearest registered identity. A seat under a
+// registered machine is not: the machine's pin is not the seat's to use.
+func ownRegisteredIdentity(home Home, identity *awconfig.WorktreeIdentity) bool {
+	bundle, err := LoadInstalledChain(home.Root)
+	if err != nil {
+		return false
+	}
+	_, ok, err := RegisteredCertificate(identity, bundle)
+	return ok && err == nil
+}
+
+// RegisteredCertificate is the installed chain's nearest registered
+// certificate when it is identity's own. It reports false, with no error,
+// when the chain names no registered identity, and refuses one held by
+// another identity, such as a local seat's machine, whose key alone can read
+// that identity's ID statement.
+func RegisteredCertificate(identity *awconfig.WorktreeIdentity, bundle map[string]any) (awid.IDCertificateView, bool, error) {
+	if identity == nil || bundle == nil {
+		return awid.IDCertificateView{}, false, nil
+	}
+	chain, err := awid.IDChainFromBundle(bundle)
+	if err != nil {
+		return awid.IDCertificateView{}, false, err
+	}
+	nearest, ok := chain.NearestRegistered()
+	if !ok {
+		return awid.IDCertificateView{}, false, nil
+	}
+	if nearest.ID() != strings.TrimSpace(identity.StableID) {
+		return awid.IDCertificateView{}, true, fmt.Errorf("this identity's nearest registered identity %s is held by another identity, whose key must read its ID statement", nearest.ID())
+	}
+	return nearest, true, nil
 }
 
 // AdmissionRegistry is the registry a certificate for team is admitted from
@@ -359,6 +436,17 @@ func AdmissionRegistry(home Home, team string) (string, error) {
 	return pinnedRegistry(home, team, identity.RegistryURL)
 }
 
+// IdentityRegistry is the home's identity pin, identity.yaml's registry_url,
+// under TeamRegistry's origin checks: canonical, set, and not the frozen
+// registry. No flag, environment or discovery supplies it.
+func IdentityRegistry(home Home) (string, error) {
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
+	if err != nil {
+		return "", fmt.Errorf("read the identity of %s: %w", filepath.ToSlash(home.Root), err)
+	}
+	return pinnedRegistry(home, "", identity.RegistryURL)
+}
+
 // pinnedRegistry is the one registry origin the recorded values name for
 // team: each canonical, all agreeing, at least one, and not the frozen
 // registry. Refusals name the field, never a value that may carry
@@ -378,7 +466,7 @@ func pinnedRegistry(home Home, team string, recorded ...string) (string, error) 
 		if registry == "" {
 			registry = origin
 		} else if !awid.SameRegistryOrigin(registry, origin) {
-			return "", fmt.Errorf("the registry of %s is crossed: team %s names %s, not %s", filepath.ToSlash(home.Root), team, origin, registry)
+			return "", &crossedRegistryError{root: home.Root, team: team, named: origin, pinned: registry}
 		}
 	}
 	if registry == "" {
@@ -388,6 +476,13 @@ func pinnedRegistry(home Home, team string, recorded ...string) (string, error) 
 		return "", fmt.Errorf("%s is pinned to the frozen registry %s, which a standing identity never uses", filepath.ToSlash(home.Root), registry)
 	}
 	return registry, nil
+}
+
+// crossedRegistryError is two recorded registries that disagree.
+type crossedRegistryError struct{ root, team, named, pinned string }
+
+func (e *crossedRegistryError) Error() string {
+	return fmt.Sprintf("the registry of %s is crossed: team %s names %s, not %s", filepath.ToSlash(e.root), e.team, e.named, e.pinned)
 }
 
 // storedAwebURL reads workspace.yaml's aweb_url scalar as stored, through the

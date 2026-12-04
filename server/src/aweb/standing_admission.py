@@ -1,11 +1,13 @@
-"""Admit an ordinary member request by its standing statement (aeal.5.4).
+"""Admit an ordinary member request by its standing statements (aeal.5.4).
 
 At the standing cutover every ordinary team-certificate request carries the
-registry-signed statement in its v2 payload (docs/team-auth-envelope-v2.md,
-"Ordinary member standing"). Admission makes no registry call: the
-certificate is checked with the accepted team key of the member's
-live-connect row, the statement with the row's issuer and this process's
-applied feed (docs/aweb-sot.md, "Local membership evidence for standing").
+registry-signed team statement in its v2 payload, followed by the ID
+statement when the member's nearest registered identity selects another
+registry (docs/team-auth-envelope-v2.md, "Ordinary member standing").
+Admission makes no registry call: the certificate is checked with the
+accepted team key of the member's live-connect row, and each statement with
+its own registry, recorded on the row, and this process's applied feed for
+that registry (docs/aweb-sot.md, "Local membership evidence for standing").
 
 The refusals use the existing error shape:
 - 401 standing_required: the payload carries no statement;
@@ -41,6 +43,7 @@ from awid.member_standing import (
     verify_statement,
 )
 from aweb.config import member_standing_key_pins
+from aweb.id_chain_auth import stored_id_chain
 from aweb.team_auth import certificate_refusal
 
 
@@ -100,12 +103,13 @@ def _unavailable(detail: str) -> HTTPException:
     )
 
 
-def _statement_refusal(refusal: StandingRefusal) -> HTTPException:
+def _statement_refusal(refusal: StandingRefusal, role: str) -> HTTPException:
+    detail = f"{role} statement: {refusal.detail}"
     if refusal.reason is StandingRefusalReason.DENIED:
-        return _denied(refusal.detail)
+        return _denied(detail)
     if refusal.reason in _UNAVAILABLE:
-        return _unavailable(refusal.detail)
-    return _invalid(refusal.detail)
+        return _unavailable(detail)
+    return _invalid(detail)
 
 
 class StandingFeeds:
@@ -167,15 +171,35 @@ def _checked_certificate(
 
 
 @dataclass(frozen=True)
-class AdmittedStanding:
-    """The request's checked certificate and the statement that admitted it."""
+class AdmittedStatement:
+    """One registry's statement and the applied view that admitted it."""
 
-    certificate: CheckedTeamCertificate
     statement: Statement
     view: FeedView
     # The key generation the statement was verified under; a later key
     # change refuses this receipt.
     generation: int
+    # "team" or "ID": names the statement in a refusal.
+    role: str
+
+    def recheck(self, now: TimeInterval | None) -> None:
+        try:
+            self.view.admit(self.statement, now=now, generation=self.generation)
+        except StandingRefusal as refusal:
+            raise _statement_refusal(refusal, self.role) from None
+
+
+@dataclass(frozen=True)
+class AdmittedStanding:
+    """The request's checked certificate and the statements that admitted it.
+
+    ``identity`` is the ID statement, present when the member's nearest
+    registered identity selects another registry than its team.
+    """
+
+    certificate: CheckedTeamCertificate
+    team: AdmittedStatement
+    identity: AdmittedStatement | None
 
 
 def standing_unavailable(detail: str) -> HTTPException:
@@ -185,33 +209,101 @@ def standing_unavailable(detail: str) -> HTTPException:
 async def require_bound_row(db, *, agent_id, admitted: AdmittedStanding) -> None:
     """Refuse unless the member's row still binds this request's credential.
 
-    A same-key replacement or a cleared binding committed while this request
-    waited moves the row to another credential: refuse with no write.
+    A same-key replacement, a cleared binding or a new identity handle
+    committed while this request waited moves the row to another credential:
+    refuse with no write.
     """
     row = await db.fetch_one(
         """
-        SELECT standing_certificate_sha256, standing_issuer
+        SELECT standing_certificate_sha256, standing_issuer, standing_id_handle
         FROM {{tables.agents}}
         WHERE agent_id = $1 AND deleted_at IS NULL
         """,
         agent_id,
     )
+    identity_handle = (
+        None if admitted.identity is None else admitted.identity.statement.handle
+    )
     if (
         row is None
         or row["standing_certificate_sha256"] != admitted.certificate.fingerprint
-        or row["standing_issuer"] != admitted.statement.issuer
+        or row["standing_issuer"] != admitted.team.statement.issuer
+        or row["standing_id_handle"] != identity_handle
     ):
         raise _denied("the connected row no longer binds this credential")
 
 
 def recheck_member_standing(feeds: StandingFeeds, admitted: AdmittedStanding) -> None:
-    """Re-decide admission against the applied view, e.g. after a lock wait."""
+    """Re-decide admission against the applied views, e.g. after a lock wait."""
+    now = feeds.clock()
+    admitted.team.recheck(now)
+    if admitted.identity is not None:
+        admitted.identity.recheck(now)
+
+
+def cross_issuer_identity_registry(
+    *, team_issuer: str | None, identity_issuer: str | None, id_chain_result
+) -> str | None:
+    """The identity registry whose ID statement the member also carries, or None.
+
+    docs/team-auth-envelope-v2.md, "Ordinary member standing": two statements
+    when the member's nearest registered identity in its verified chain
+    selects a registry other than its team's. A verified chain names that
+    identity; ``identity_issuer`` is the registry covering it.
+    """
+    if not team_issuer or not identity_issuer or identity_issuer == team_issuer:
+        return None
+    if not isinstance(id_chain_result, Mapping):
+        return None
+    if id_chain_result.get("identity_valid") is not True:
+        return None
+    return identity_issuer
+
+
+def _admit_statement(
+    feeds: StandingFeeds,
+    raw: object,
+    *,
+    role: str,
+    issuer: str,
+    certificate_fingerprint: str,
+    member_did_key: str,
+) -> AdmittedStatement:
+    """Admit one registry's statement against that registry's applied feed."""
+    follower = feeds.follower(issuer)
+    if follower is None or follower.registry_key is None or follower.view is None:
+        raise _unavailable(f"{role} statement: the registry key is not known yet")
+    view = follower.view
+    registry_key, generation = view.key_generation()
     try:
-        admitted.view.admit(
-            admitted.statement, now=feeds.clock(), generation=admitted.generation
+        statement = verify_statement(
+            raw,
+            issuer=issuer,
+            registry_key=registry_key,
+            certificate_fingerprint=certificate_fingerprint,
+            member_did_key=member_did_key,
         )
+        now = feeds.clock()
+        if (
+            view.resume_after() is None
+            and now is not None
+            and now.latest < statement.expires_at
+        ):
+            follower.anchor(statement)
+        view.admit(statement, now=now, generation=generation)
     except StandingRefusal as refusal:
-        raise _statement_refusal(refusal) from None
+        if (
+            refusal.reason is StandingRefusalReason.BAD_SIGNATURE
+            and not follower.pinned
+        ):
+            # The registry key may have changed: the background loop re-reads
+            # it at its bounded rate. This request does no registry I/O.
+            follower.request_key_refresh()
+            raise _unavailable(
+                f"{role} statement: the registry key is being re-read"
+            ) from None
+        raise _statement_refusal(refusal, role) from None
+    return AdmittedStatement(statement, view, generation, role)
 
 
 async def admit_member_standing(
@@ -231,44 +323,71 @@ async def admit_member_standing(
     standing = payload.get("standing")
     if standing is None:
         raise standing_required()
-    # The cohort carries exactly [team_statement]
-    # (docs/team-auth-envelope-v2.md, "Ordinary member standing").
-    if not isinstance(standing, list) or len(standing) != 1:
-        raise _invalid("standing must be an array of one team statement")
-    raw = standing[0]
-    issuer = row["standing_issuer"]
-    follower = feeds.follower(issuer)
-    if follower is None or follower.registry_key is None or follower.view is None:
-        raise _unavailable("the registry key is not known yet")
-    view = follower.view
-    registry_key, generation = view.key_generation()
-    try:
-        statement = verify_statement(
-            raw,
-            issuer=issuer,
-            registry_key=registry_key,
-            certificate_fingerprint=checked.fingerprint,
-            member_did_key=did_key,
+    identity_issuer = cross_issuer_identity_registry(
+        team_issuer=row["standing_issuer"],
+        identity_issuer=row.get("standing_identity_issuer"),
+        id_chain_result=stored_id_chain(row.get("standing_id_chain_result")),
+    )
+    # [team statement], or [team statement, ID statement] when the identity's
+    # registry is not the team's (docs/team-auth-envelope-v2.md, "Ordinary
+    # member standing").
+    if identity_issuer is None:
+        if not isinstance(standing, list) or len(standing) != 1:
+            raise _invalid("standing must be an array of one team statement")
+    elif not isinstance(standing, list) or len(standing) != 2:
+        raise _invalid("standing must be an array of the team and ID statements")
+    team = _admit_statement(
+        feeds,
+        standing[0],
+        role="team",
+        issuer=row["standing_issuer"],
+        certificate_fingerprint=checked.fingerprint,
+        member_did_key=did_key,
+    )
+    identity = None
+    if identity_issuer is not None:
+        if not row.get("standing_id_handle"):
+            raise _denied("no live connect recorded this identity's standing handle")
+        identity = _admit_statement(
+            feeds,
+            standing[1],
+            role="ID",
+            issuer=identity_issuer,
+            certificate_fingerprint=row["standing_id_certificate_sha256"],
+            member_did_key=row["standing_id_did_key"],
         )
-        now = feeds.clock()
-        if (
-            view.resume_after() is None
-            and now is not None
-            and now.latest < statement.expires_at
-        ):
-            follower.anchor(statement)
-        view.admit(statement, now=now, generation=generation)
-    except StandingRefusal as refusal:
-        if (
-            refusal.reason is StandingRefusalReason.BAD_SIGNATURE
-            and not follower.pinned
-        ):
-            # The registry key may have changed: the background loop re-reads
-            # it at its bounded rate. This request does no registry I/O.
-            follower.request_key_refresh()
-            raise _unavailable("the registry key is being re-read") from None
-        raise _statement_refusal(refusal) from None
-    return AdmittedStanding(checked, statement, view, generation)
+        if identity.statement.handle != row["standing_id_handle"]:
+            raise _denied("the identity's standing handle changed since connect")
+    return AdmittedStanding(checked, team, identity)
+
+
+def admit_connect_id_statement(
+    feeds: StandingFeeds,
+    standing: object,
+    *,
+    issuer: str,
+    certificate_fingerprint: str,
+    member_did_key: str,
+) -> AdmittedStatement:
+    """The ID statement a cross-issuer connect carries as its handle's source.
+
+    docs/team-auth-envelope-v2.md, "Ordinary member standing": verified under
+    the identity registry's independently trusted key, matched to the nearest
+    registered identity's exact certificate and key, with no applied deny for
+    its handle at or after its cut. The live check remains connect's
+    authority. The caller re-decides the returned receipt after its storage
+    lock waits, before it records the handle.
+    """
+    if not isinstance(standing, list) or len(standing) != 1:
+        raise _invalid("a cross-issuer connect carries an array of one ID statement")
+    return _admit_statement(
+        feeds,
+        standing[0],
+        role="ID",
+        issuer=issuer,
+        certificate_fingerprint=certificate_fingerprint,
+        member_did_key=member_did_key,
+    )
 
 
 def build_standing_feeds(registry_client) -> StandingFeeds:

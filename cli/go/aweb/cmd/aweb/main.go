@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -32,14 +33,22 @@ func main() {
 }
 
 func run() int {
-	root := newRootCommand()
+	return runCLI(os.Args[1:], os.Stdout, os.Stderr)
+}
+
+// runCLI runs the command args name, writing to stdout and stderr, and
+// returns its exit status. An installed app's tool is dispatched before
+// cobra parses args.
+func runCLI(args []string, out, errOut io.Writer) int {
+	root := newRootCommand(out, errOut)
+	root.SetArgs(args)
 	// newRootCommand sets the root's output to its tracked stdout.
 	stdout := root.OutOrStdout().(*trackedWriter)
-	if code, dispatched, err := dispatchInstalledApp(root, os.Args[1:], stdout); dispatched {
+	if code, dispatched, err := dispatchInstalledApp(root, args, stdout); dispatched {
 		if err == nil {
 			return code
 		}
-		globals, _ := parseDispatchGlobals(os.Args[1:])
+		globals, _ := parseDispatchGlobals(args)
 		return reportCommandError(root, stdout, err, globals.json)
 	}
 	if err := root.Execute(); err != nil {
@@ -49,8 +58,9 @@ func run() int {
 	return 0
 }
 
-// newRootCommand is aweb's root command and its subcommands.
-func newRootCommand() *cobra.Command {
+// newRootCommand is aweb's root command and its subcommands, writing to out
+// and errOut.
+func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	var jsonOutput bool
 	root := &cobra.Command{
 		Use:           "aweb",
@@ -58,8 +68,9 @@ func newRootCommand() *cobra.Command {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
-	stdout := &trackedWriter{w: os.Stdout}
+	stdout := &trackedWriter{w: out}
 	root.SetOut(stdout)
+	root.SetErr(errOut)
 	root.PersistentFlags().BoolVar(&jsonOutput, "json", false, "Output as JSON")
 	root.PersistentFlags().String("identity-home", "", "Use this absolute identity directory for commands that select an identity")
 	root.PersistentFlags().String("team", "", "Canonical AWID team id for team requests; defaults to the home's active team")

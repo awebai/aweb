@@ -143,7 +143,7 @@ func TestRunnerTemporaryParentMustProtectPrivateEntries(t *testing.T) {
 	if err := os.Chmod(parent, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkRunnerSnapshotParent(parent); err == nil || !strings.Contains(err.Error(), "Ask the system administrator") || !strings.Contains(err.Error(), "retry aw wake") {
+	if err := checkRunnerSnapshotParent(parent); err == nil || !strings.Contains(err.Error(), "Ask the system administrator") || !strings.Contains(err.Error(), "retry aweb wake") {
 		t.Fatalf("unprotected temporary parent: %v", err)
 	}
 	if err := os.Chmod(parent, 0o777|os.ModeSticky); err != nil {
@@ -156,7 +156,7 @@ func TestRunnerTemporaryParentMustProtectPrivateEntries(t *testing.T) {
 	if err := os.Chmod(snapshot, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkRunnerSnapshotDirectory(snapshot); err == nil || !strings.Contains(err.Error(), "chmod go-w") || !strings.Contains(err.Error(), "retry aw wake") {
+	if err := checkRunnerSnapshotDirectory(snapshot); err == nil || !strings.Contains(err.Error(), "chmod go-w") || !strings.Contains(err.Error(), "retry aweb wake") {
 		t.Fatalf("writable execution directory: %v", err)
 	}
 }
@@ -217,7 +217,7 @@ func TestReadOnlyCacheDoesNotBlockPrivateExecution(t *testing.T) {
 	if err != nil || string(cached) != "tampered read-only shared cache" {
 		t.Fatalf("read-only cache was changed: %v", err)
 	}
-	if !strings.Contains(warning.String(), "runner.sha256") || !strings.Contains(warning.String(), "retry aw wake") {
+	if !strings.Contains(warning.String(), "runner.sha256") || !strings.Contains(warning.String(), "retry aweb wake") {
 		t.Fatalf("missing cache recovery warning: %s", warning.String())
 	}
 }
