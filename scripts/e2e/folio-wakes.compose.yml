@@ -6,7 +6,7 @@ x-folio-image: &folio-image ghcr.io/awebai/folio@sha256:760aef35a57ea750aa027ea9
 x-tasks-image: &tasks-image ghcr.io/awebai/tasks@sha256:529a8e44fe812c5ac354995526f10207fd139d87fec7361086d362b1344f44fe
 services:
   # The lane's test. zone, as the user-path lane serves it: the native client
-  # checks each namespace's _awid record, which its seat fixture publishes here.
+  # checks each namespace's _awid record, which its runner publishes here.
   dns:
     mem_limit: "256m"
     pids_limit: 128
@@ -190,9 +190,9 @@ services:
       aweb:
         condition: service_healthy
 
-  # The native aweb client, from this checkout, with the seat fixture that makes
-  # its members until aweb creates identities itself (aweb-aedb). It resolves
-  # through the lane's zone, and reaches the services by their compose names.
+  # The native aweb client, from this checkout, which makes its members with
+  # its own identity commands. It resolves through the lane's zone, and
+  # reaches the services by their compose names.
   native:
     mem_limit: "1g"
     pids_limit: 512

@@ -36,7 +36,13 @@ if [[ -z "${BUILDX_BUILDER:-}" ]]; then
     --driver-opt memory=2g >/dev/null
   OWN_BUILDER=1
 fi
-"${COMPOSE[@]}" build --builder "$BUILDER" >"$EVIDENCE/build.log" 2>&1
+# FOLIO_WAKES_NATIVE_ONLY=1 builds and runs only the native aweb client beside
+# the services: the frozen aw client is neither built nor run.
+BUILT=()
+if [[ "${FOLIO_WAKES_NATIVE_ONLY:-0}" == 1 ]]; then
+  BUILT=(awid aweb native)
+fi
+"${COMPOSE[@]}" build --builder "$BUILDER" ${BUILT[@]+"${BUILT[@]}"} >"$EVIDENCE/build.log" 2>&1
 # Named volumes and Docker API copies also work when this runner is a container;
 # bind paths in that container would otherwise be resolved on the daemon's host.
 "${COMPOSE[@]}" create --no-build folio tasks
@@ -65,7 +71,9 @@ for database in library tasks; do
     -c "CREATE DATABASE $database OWNER aweb"
 done
 git -C "$ROOT" rev-parse HEAD >"$EVIDENCE/source-sha.txt"
-"${COMPOSE[@]}" run --rm --no-deps client 2>&1 | tee "$EVIDENCE/acceptance.log"
+if [[ "${FOLIO_WAKES_NATIVE_ONLY:-0}" != 1 ]]; then
+  "${COMPOSE[@]}" run --rm --no-deps client 2>&1 | tee "$EVIDENCE/acceptance.log"
+fi
 # The native aweb client, on the same services: install and approval of Folio
 # and Tasks, their refusals, and grant mint binding their tools.
 "${COMPOSE[@]}" run --rm --no-deps native 2>&1 | tee "$EVIDENCE/native.log"

@@ -99,6 +99,21 @@ class FolioGateTests(unittest.TestCase):
             runs = [args[3] for args in compose if args[:1] == ["run"]]
             self.assertEqual(runs, ["client", "native"])
 
+    def test_the_native_selection_builds_and_runs_no_frozen_client(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result, calls = self.run_harness(
+                Path(directory),
+                FOLIO_WAKES_PROJECT="native-folio",
+                FOLIO_WAKES_NATIVE_ONLY="1",
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            compose = [args[7:] for args in calls if args[0] == "compose"]
+            build = next(args for args in compose if args[:1] == ["build"])
+            self.assertEqual(build[3:], ["awid", "aweb", "native"])
+            self.assertNotIn("client", build)
+            runs = [args[3] for args in compose if args[:1] == ["run"]]
+            self.assertEqual(runs, ["native"])
+
     def test_standalone_owns_its_builder_and_refuses_an_existing_project(self):
         with tempfile.TemporaryDirectory() as directory:
             result, calls = self.run_harness(
