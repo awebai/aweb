@@ -9,11 +9,31 @@ EVIDENCE="${EVIDENCE:-$(mktemp -d /tmp/folio-wakes-evidence.XXXXXX)}"
 mkdir -p "$EVIDENCE"
 export FOLIO_WAKES_PROJECT="${FOLIO_WAKES_PROJECT:-${AWEB_CANDIDATE_RESOURCE_LABEL:-abrm}-folio}"
 COMPOSE=(docker compose -p "$FOLIO_WAKES_PROJECT" --project-directory "$ROOT" -f "$ROOT/scripts/e2e/folio-wakes.compose.yml")
+# FOLIO_WAKES_NATIVE_ONLY=1 builds and runs only the native aweb client beside
+# the services, on the normal registry profile (folio-wakes-native.compose.yml):
+# the frozen aw client is neither built nor run. Otherwise the lane runs the
+# frozen client alone.
+NATIVE_ONLY=0
+if [[ "${FOLIO_WAKES_NATIVE_ONLY:-0}" == 1 ]]; then
+  NATIVE_ONLY=1
+  COMPOSE+=(-f "$ROOT/scripts/e2e/folio-wakes-native.compose.yml")
+  # The registry's and its paired server's operator credential, fresh for this
+  # run and held by those two services only.
+  FOLIO_WAKES_AWID_SERVICE_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+  export FOLIO_WAKES_AWID_SERVICE_TOKEN
+fi
 BUILDER="${BUILDX_BUILDER:-$FOLIO_WAKES_PROJECT-builder-$$}"
 OWN_BUILDER=0
 SEED="$FOLIO_WAKES_PROJECT-seed-$$"
 export FOLIO_WAKES_ORIGIN=https://folio-wakes.test:8765
 export FOLIO_WAKES_APP_KEY_FILES='{}'
+# The commands that build, start and run the lane, as launched.
+launched() {
+  local step=$1
+  shift
+  printf '%s: %s\n' "$step" "$*" >>"$EVIDENCE/commands.txt"
+  "$@"
+}
 cleanup() {
   status=$?
   "${COMPOSE[@]}" unpause aweb >/dev/null 2>&1 || true
@@ -36,16 +56,18 @@ if [[ -z "${BUILDX_BUILDER:-}" ]]; then
     --driver-opt memory=2g >/dev/null
   OWN_BUILDER=1
 fi
-# FOLIO_WAKES_NATIVE_ONLY=1 builds and runs only the native aweb client beside
-# the services: the frozen aw client is neither built nor run.
 BUILT=()
-if [[ "${FOLIO_WAKES_NATIVE_ONLY:-0}" == 1 ]]; then
+STARTED=(postgres redis awid aweb)
+if [[ "$NATIVE_ONLY" == 1 ]]; then
   BUILT=(awid aweb native)
+  STARTED+=(front)
 fi
-"${COMPOSE[@]}" build --builder "$BUILDER" ${BUILT[@]+"${BUILT[@]}"} >"$EVIDENCE/build.log" 2>&1
+launched build "${COMPOSE[@]}" build --builder "$BUILDER" ${BUILT[@]+"${BUILT[@]}"} >"$EVIDENCE/build.log" 2>&1
 # Named volumes and Docker API copies also work when this runner is a container;
 # bind paths in that container would otherwise be resolved on the daemon's host.
-"${COMPOSE[@]}" create --no-build folio
+if [[ "$NATIVE_ONLY" != 1 ]]; then
+  "${COMPOSE[@]}" create --no-build folio
+fi
 docker create --name "$SEED" --user 0 --entrypoint /app/.venv/bin/python \
   -v "$FOLIO_WAKES_PROJECT-fixture:/fixture" -v "$FOLIO_WAKES_PROJECT-zones:/zones" \
   -v "$FOLIO_WAKES_PROJECT-barrier:/barrier" \
@@ -65,15 +87,23 @@ docker container rm "$SEED" >/dev/null
 FOLIO_WAKES_DNS_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' \
   "$("${COMPOSE[@]}" ps -q dns)")"
 export FOLIO_WAKES_DNS_IP
-"${COMPOSE[@]}" up --no-build -d --wait postgres redis awid aweb
+if [[ "$NATIVE_ONLY" == 1 ]]; then
+  # The configuration that starts, checked as the normal registry profile and
+  # kept with the operator token redacted.
+  "${COMPOSE[@]}" config --format json |
+    python3 "$ROOT/scripts/e2e/folio_wakes_profile.py" FOLIO_WAKES_AWID_SERVICE_TOKEN \
+      >"$EVIDENCE/native-profile.json"
+fi
+launched up "${COMPOSE[@]}" up --no-build -d --wait "${STARTED[@]}"
 for database in library tasks folio; do
   "${COMPOSE[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -U aweb -d aweb \
     -c "CREATE DATABASE $database OWNER aweb"
 done
 git -C "$ROOT" rev-parse HEAD >"$EVIDENCE/source-sha.txt"
-if [[ "${FOLIO_WAKES_NATIVE_ONLY:-0}" != 1 ]]; then
-  "${COMPOSE[@]}" run --rm --no-deps client 2>&1 | tee "$EVIDENCE/acceptance.log"
+if [[ "$NATIVE_ONLY" == 1 ]]; then
+  # The native aweb client: install and approval of the released Tasks and
+  # Folio, their refusals, and grant mint binding their tools.
+  launched run "${COMPOSE[@]}" run --rm --no-deps native 2>&1 | tee "$EVIDENCE/native.log"
+else
+  launched run "${COMPOSE[@]}" run --rm --no-deps client 2>&1 | tee "$EVIDENCE/acceptance.log"
 fi
-# The native aweb client, on the same services: install and approval of Folio
-# and Tasks, their refusals, and grant mint binding their tools.
-"${COMPOSE[@]}" run --rm --no-deps native 2>&1 | tee "$EVIDENCE/native.log"

@@ -1,0 +1,92 @@
+# The native folio-wakes selection on the normal registry profile, loaded over
+# folio-wakes.compose.yml by e2e-folio-wakes.sh (FOLIO_WAKES_NATIVE_ONLY=1)
+# and by the native runner. It follows the Antares B7 registry world: the
+# registry is reached only at its https origin, through a Caddy TLS front with
+# the lane's own certificate and CA, proxied to the registry's ordinary
+# listener; AWID, the team server, the released apps and the native client
+# resolve through the lane's own CoreDNS, where each namespace's _awid record
+# names that https registry; and AWID verifies those records. No service runs
+# a development or test environment, skips DNS verification or allows an
+# insecure delivery origin (folio_wakes_profile.py checks the effective
+# configuration before anything starts). The registry and its paired team
+# server share a fresh operator token for the run; nothing else holds it.
+configs:
+  registry-front:
+    content: |
+      {
+        auto_https off
+        servers {
+          strict_sni_host on
+        }
+      }
+      registry.folio-wakes.test:443 {
+        tls /fixture/tls/server.pem /fixture/tls/server.key
+        reverse_proxy awid:8010
+      }
+
+services:
+  front:
+    mem_limit: "256m"
+    pids_limit: 128
+    image: caddy:2.10-alpine
+    configs:
+      - source: registry-front
+        target: /etc/caddy/Caddyfile
+    volumes:
+      - fixture:/fixture:ro
+    networks:
+      default:
+        aliases: [registry.folio-wakes.test]
+    depends_on:
+      awid:
+        condition: service_healthy
+
+  awid:
+    dns: ["${FOLIO_WAKES_DNS_IP:-127.0.0.11}"]
+    environment: !override
+      AWID_DATABASE_URL: postgresql://aweb:aweb@postgres:5432/aweb
+      AWID_REDIS_URL: redis://redis:6379/0
+      AWID_HOST: 0.0.0.0
+      AWID_PORT: 8010
+      AWID_PUBLIC_ORIGINS: https://registry.folio-wakes.test
+      AWID_DB_SCHEMA: awid
+      AWID_LOG_JSON: "false"
+      AWID_RATE_LIMIT_BACKEND: redis
+      AWID_RATE_LIMIT_DISABLED: "true"
+      # Empty only where the runner reads this file, which never starts awid.
+      AWID_SERVICE_TOKEN: ${FOLIO_WAKES_AWID_SERVICE_TOKEN:-}
+
+  aweb:
+    dns: ["${FOLIO_WAKES_DNS_IP:-127.0.0.11}"]
+    # The released apps are internal destinations as an operator lists them:
+    # their exact origins, and the one network they are reached in, the team
+    # server's own address, which it reads from the lane's resolver as it
+    # starts. With them the server fetches manifests with its own fetcher.
+    command:
+      - sh
+      - -c
+      - >-
+        export AWEB_APP_INTERNAL_CIDR="$$(getent hosts folio-wakes.test | cut -d' ' -f1)/32" &&
+        exec /app/.venv/bin/python /fixture/e2e/folio_wakes_server.py
+    environment: !override
+      AWEB_DATABASE_URL: postgresql://aweb:aweb@postgres:5432/aweb
+      AWEB_REDIS_URL: redis://redis:6379/0
+      AWEB_HOST: 0.0.0.0
+      AWEB_PORT: 38000
+      AWEB_PUBLIC_ORIGIN: https://folio-wakes.test:38000
+      AWEB_LOG_JSON: "false"
+      AWID_REGISTRY_URL: https://registry.folio-wakes.test
+      AWID_PUBLIC_REGISTRY_URL: https://registry.folio-wakes.test
+      # Empty only where the runner reads this file, which never starts aweb.
+      AWID_SERVICE_TOKEN: ${FOLIO_WAKES_AWID_SERVICE_TOKEN:-}
+      SSL_CERT_FILE: /fixture/tls/ca.pem
+      AWEB_APP_INTERNAL_ORIGINS: '["https://folio-wakes.test:8766", "https://folio-wakes.test:8767"]'
+    depends_on:
+      front:
+        condition: service_started
+
+  # The frozen client and its Folio fixture belong to the default selection.
+  folio:
+    profiles: [frozen-client]
+  client:
+    profiles: [frozen-client]

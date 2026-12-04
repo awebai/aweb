@@ -8,7 +8,7 @@
 # commands, under its own app id and origin, serving the manifest its runtime
 # fills. The lane adds only what a release leaves to a deployment: the image,
 # its secret and TLS mounts, its network, and TLS at the app's own origin,
-# which the lane has no front to terminate. There is no registry service token
+# which the lane's registry front does not serve. There is no registry service token
 # and no manifest of the lane's.
 services:
   # released-compose.tasks.yaml is naapp's naapp/tasks/compose.tasks.yaml at
@@ -28,9 +28,6 @@ services:
     mem_limit: "1g"
     pids_limit: 512
     environment:
-      # The lane's team domains name its http registry (naapp-lib discovery
-      # accepts one only in development).
-      APP_ENV: development
       SSL_CERT_FILE: /runtime/tls/ca.pem
       PORT: "8766"
     volumes:
@@ -60,7 +57,6 @@ services:
     mem_limit: "1g"
     pids_limit: 512
     environment:
-      APP_ENV: development
       SSL_CERT_FILE: /runtime/tls/ca.pem
       PORT: "8767"
       FOLIO_DATABASE_URL: postgresql://aweb:aweb@postgres:5432/folio

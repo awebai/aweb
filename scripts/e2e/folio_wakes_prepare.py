@@ -8,7 +8,8 @@ from aweb_naapp_testing.network import make_certificates
 
 certificates = Path("/fixture/tls")
 certificates.mkdir(parents=True, exist_ok=True)
-make_certificates(certificates, ["folio-wakes.test"], [])
+# The team server and its apps, and the native selection's registry front.
+make_certificates(certificates, ["folio-wakes.test", "registry.folio-wakes.test"], [])
 for name, byte in (("emit-other", "02"), ("grant-read", "03"), ("tasks-emit", "04")):
     path = certificates / (name + ".key")
     path.write_text(byte * 32 + "\n")
@@ -22,9 +23,12 @@ barrier.chmod(0o777)
 
 # The native client's zone: CoreDNS serves test. from it and forwards the rest
 # to Docker's resolver; the seat fixture adds each namespace's _awid record.
+# The lane's own hosts (the team server and the registry front) are the
+# network's names, which Docker's resolver answers.
 zones = Path("/zones")
 zones.mkdir(exist_ok=True)
 (zones / "Corefile").write_text(
+    "folio-wakes.test:53 {\n forward . 127.0.0.11\n}\n"
     "test:53 {\n file /zones/test.zone { reload 1s }\n}\n.:53 {\n forward . 127.0.0.11\n}\n"
 )
 (zones / "test.zone").write_text(

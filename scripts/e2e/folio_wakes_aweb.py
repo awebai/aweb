@@ -22,10 +22,10 @@ import urllib.request
 from pathlib import Path
 
 from folio_wakes_barrier import holding, release
+from folio_wakes_profile import REGISTRY, checked_profile
 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = os.environ.get("FOLIO_WAKES_PROJECT", "abrm-folio")
-REGISTRY = "http://awid:8010"
 SERVER = "https://folio-wakes.test:38000"
 # The released apps, each at its own origin on the team server's address.
 # Each is a deployment of its own at the lane's origin: it serves its manifest
@@ -51,6 +51,8 @@ COMPOSE = [
     str(ROOT),
     "-f",
     str(ROOT / "scripts/e2e/folio-wakes.compose.yml"),
+    "-f",
+    str(ROOT / "scripts/e2e/folio-wakes-native.compose.yml"),
 ]
 # The compose file's own inputs, as the wakes runner sets them, for the frozen
 # client's Folio fixture, which this runner neither starts nor uses.
@@ -158,10 +160,10 @@ def publish_record(record):
     ZONE.write_text(f"{head}({int(serial) + 1} {tail}{record}\n")
 
 
-def publish_lane_name():
-    """The services' name in the lane's zone: CoreDNS serves test. itself, so
-    folio-wakes.test resolves for the native client only once it is listed.
-    Returns the address it names, aweb's."""
+def lane_address():
+    """aweb's address, which folio-wakes.test names through the lane's
+    CoreDNS (the network's own name, which it forwards to Docker's
+    resolver)."""
     container = compose("ps", "-q", "aweb").strip()
     address = run(
         [
@@ -172,7 +174,6 @@ def publish_lane_name():
             container,
         ]
     ).strip()
-    publish_record(f"folio-wakes.test. 1 IN A {address}")
     deadline = time.monotonic() + 30
     while True:
         try:
@@ -181,7 +182,9 @@ def publish_lane_name():
         except OSError:
             pass
         if time.monotonic() > deadline:
-            raise AssertionError("the lane's zone never answered for folio-wakes.test")
+            raise AssertionError(
+                "the lane's resolver never answered for folio-wakes.test"
+            )
         time.sleep(0.2)
 
 
@@ -259,6 +262,16 @@ def released_apps(work, resident, aweb_address):
         FOLIO_TEAM_SERVER_INTERNAL_ORIGINS=json.dumps([SERVER]),
         FOLIO_HOOK_INTERNAL_CIDR=aweb_address + "/32",
     )
+    # The apps' effective configuration, on the lane's registry profile.
+    profile = checked_profile(
+        json.loads(run(APPS_COMPOSE + ["config", "--format", "json"])), ""
+    )
+    for service in ("tasks", "released-folio"):
+        print(
+            f"--- {service} effective configuration ---\n"
+            + json.dumps(profile["services"][service], indent=2, sort_keys=True),
+            flush=True,
+        )
     return started("tasks", TASKS, TASKS_APP_ID, TASKS)
 
 
@@ -575,7 +588,7 @@ def check_install(member, installed, served, app_id, origin, granted):
 
 
 def main():
-    aweb_address = publish_lane_name()
+    aweb_address = lane_address()
     work = WORK
     work.chmod(0o755)
     os.chown(work, MEMBER_UID, MEMBER_UID)

@@ -4,6 +4,7 @@
 import asyncio
 import json
 import os
+import shutil
 import sys
 import threading
 import time
@@ -18,16 +19,21 @@ ROOT = Path(__file__).resolve().parents[1]
 class FolioGateTests(unittest.TestCase):
     def run_harness(self, root, **changes):
         docker = root / "docker"
+        # Compose resolves the lane's configuration for real; nothing else
+        # reaches Docker.
         docker.write_text(
             "#!/usr/bin/env python3\nimport json, os, sys\n"
             'with open(os.environ["CALLS"], "a") as f: f.write(json.dumps(sys.argv[1:])+"\\n")\n'
             'if sys.argv[1] == "ps" and os.environ.get("EXISTING_PROJECT"): print("existing")\n'
+            'if sys.argv[1] == "compose" and "config" in sys.argv:\n'
+            '    os.execv(os.environ["REAL_DOCKER"], ["docker", *sys.argv[1:]])\n'
         )
         docker.chmod(0o755)
         env = dict(
             os.environ,
             PATH=f"{root}:{os.environ['PATH']}",
             CALLS=str(root / "calls"),
+            REAL_DOCKER=shutil.which("docker"),
             FOLIO_WAKE_EVIDENCE=str(root / "evidence"),
         )
         for key in (
@@ -72,7 +78,7 @@ class FolioGateTests(unittest.TestCase):
                 self.assertIn(project + "-aweb", seed)
                 self.assertIn("label=com.docker.compose.project=" + project, calls[0])
 
-    def test_the_native_client_runs_after_the_frozen_one_on_the_lane_s_zone(self):
+    def test_the_lane_s_zone_and_databases_precede_its_client(self):
         with tempfile.TemporaryDirectory() as directory:
             result, calls = self.run_harness(
                 Path(directory), FOLIO_WAKES_PROJECT="lane-folio"
@@ -97,8 +103,6 @@ class FolioGateTests(unittest.TestCase):
                     "CREATE DATABASE folio OWNER aweb",
                 ],
             )
-            runs = [args[3] for args in compose if args[:1] == ["run"]]
-            self.assertEqual(runs, ["client", "native"])
 
     def test_the_native_selection_builds_and_runs_no_frozen_client(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -108,12 +112,67 @@ class FolioGateTests(unittest.TestCase):
                 FOLIO_WAKES_NATIVE_ONLY="1",
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            compose = [args[7:] for args in calls if args[0] == "compose"]
-            build = next(args for args in compose if args[:1] == ["build"])
+            compose = [args for args in calls if args[0] == "compose"]
+            files = [
+                args[index + 1]
+                for args in compose
+                for index, arg in enumerate(args)
+                if arg == "-f"
+            ]
+            self.assertTrue(
+                all(
+                    args.count("-f") == 2
+                    and args[args.index("-f", 7) + 1].endswith(
+                        "scripts/e2e/folio-wakes-native.compose.yml"
+                    )
+                    for args in compose
+                ),
+                files,
+            )
+            commands = [args[9:] for args in compose]
+            build = next(args for args in commands if args[:1] == ["build"])
             self.assertEqual(build[3:], ["awid", "aweb", "native"])
-            self.assertNotIn("client", build)
-            runs = [args[3] for args in compose if args[:1] == ["run"]]
+            started = next(
+                args
+                for args in commands
+                if args[:5] == ["up", "--no-build", "-d", "--wait", "postgres"]
+            )
+            self.assertIn("front", started)
+            runs = [args[3] for args in commands if args[:1] == ["run"]]
             self.assertEqual(runs, ["native"])
+            self.assertFalse(any(args[:1] == ["create"] for args in commands))
+            # The effective configuration is checked before anything starts,
+            # and kept with the token redacted.
+            checked = next(i for i, args in enumerate(commands) if "config" in args)
+            self.assertLess(checked, commands.index(started))
+            evidence = Path(directory) / "evidence"
+            profile = json.loads((evidence / "native-profile.json").read_text())
+            self.assertEqual(
+                profile["services"]["awid"]["environment"]["AWID_SERVICE_TOKEN"],
+                "[redacted]",
+            )
+            launched = (evidence / "commands.txt").read_text().splitlines()
+            self.assertEqual(
+                [line.split(": ", 1)[0] for line in launched], ["build", "up", "run"]
+            )
+            self.assertIn("folio-wakes-native.compose.yml", launched[0])
+
+    def test_the_default_selection_runs_only_the_frozen_client(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result, calls = self.run_harness(
+                Path(directory), FOLIO_WAKES_PROJECT="default-folio"
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            compose = [args[7:] for args in calls if args[0] == "compose"]
+            self.assertFalse(
+                any(
+                    "folio-wakes-native.compose.yml" in arg
+                    for args in compose
+                    for arg in args
+                )
+            )
+            runs = [args[3] for args in compose if args[:1] == ["run"]]
+            self.assertEqual(runs, ["client"])
 
     def test_standalone_owns_its_builder_and_refuses_an_existing_project(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -1,14 +1,18 @@
 """Wakes server using the real guard on the compose network's TLS origin.
 
 The lane's apps are internal destinations as an operator lists them
-(AWEB_APP_INTERNAL_ORIGINS with their network): Folio and Tasks, on the
-server's own address, which is the network.
+(AWEB_APP_INTERNAL_ORIGINS with their network, AWEB_APP_INTERNAL_CIDR), on
+the server's own address, which is the network. When the operator lists them
+(the native selection, folio-wakes-native.compose.yml) the server fetches
+manifests with its own fetcher; otherwise this script gives it the frozen
+selection's: the Folio fixture and Tasks, with the fixture CA.
 
 The native runner can hold one request's answer through the barrier
 (folio_wakes_barrier.py), in /barrier.
 """
 
 import ipaddress
+import os
 import socket
 from pathlib import Path
 
@@ -20,21 +24,22 @@ from aweb_naapp.egress import AddressPolicy, DnsResolver, Egress, InternalDestin
 from folio_wakes_barrier import HeldAnswer
 
 host = "folio-wakes.test"
-address = socket.gethostbyname(host)
-internal = AppInternalOrigins(
-    origins=frozenset({f"https://{host}:8765", f"https://{host}:8766"}),
-    cidr=ipaddress.ip_network(address + "/32"),
-)
 app = create_app()
-app.state.manifest_fetcher = ManifestFetcher(
-    egress=Egress(
-        addresses=AddressPolicy(internal_destinations=InternalDestinations.ALLOWED),
-        resolver=DnsResolver(),
-        user_agent="folio-wakes-test/1",
-        ca_file="/fixture/tls/ca.pem",
-    ),
-    internal=internal,
-)
+if not os.environ.get("AWEB_APP_INTERNAL_ORIGINS"):
+    address = socket.gethostbyname(host)
+    internal = AppInternalOrigins(
+        origins=frozenset({f"https://{host}:8765", f"https://{host}:8766"}),
+        cidr=ipaddress.ip_network(address + "/32"),
+    )
+    app.state.manifest_fetcher = ManifestFetcher(
+        egress=Egress(
+            addresses=AddressPolicy(internal_destinations=InternalDestinations.ALLOWED),
+            resolver=DnsResolver(),
+            user_agent="folio-wakes-test/1",
+            ca_file="/fixture/tls/ca.pem",
+        ),
+        internal=internal,
+    )
 uvicorn.run(
     HeldAnswer(app, Path("/barrier")),
     host="0.0.0.0",
