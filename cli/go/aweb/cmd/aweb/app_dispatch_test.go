@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
@@ -47,6 +48,45 @@ func signingResident(t *testing.T, origin string) (standinghome.Home, ed25519.Pr
 	bindHome(t, root, dispatchTeam, "alice", "https://aweb.example")
 	installForTest(t, root, helpManifest(origin), "", "")
 	return resolvedHome(t, root), key
+}
+
+// standingResident is signingResident holding a registry-signed member
+// statement for its exact certificate, as the home keeps one acquired from
+// its registry, and that statement.
+func standingResident(t *testing.T, origin string) (standinghome.Home, ed25519.PrivateKey, string) {
+	t.Helper()
+	home, key := signingResident(t, origin)
+	signed, err := standinghome.LoadSignedService(home, dispatchTeam)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fingerprint, err := awid.TeamCertificateFingerprint(signed.Certificate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registryKey := newKey(t)
+	claims := map[string]any{
+		"certificate_sha256": fingerprint,
+		"member_did_key":     signed.Certificate.MemberDIDKey,
+		"issuer":             signed.Registry,
+		"cut":                "0",
+		"handle":             "AAAAAAAAAAAAAAAAAAAAAA",
+		"expires_at":         time.Now().UTC().Add(30 * time.Minute).Truncate(time.Second).Format(time.RFC3339),
+	}
+	canonical, err := awid.CanonicalJSONValue(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims["signature"] = base64.RawURLEncoding.EncodeToString(ed25519.Sign(registryKey, []byte("aweb.member-standing/1\n"+canonical)))
+	statement, err := json.Marshal(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := &awid.CachedMemberStanding{Statement: string(statement), RegistryKey: didOf(registryKey)}
+	if err := standinghome.StoreMemberStanding(home, signed, evidence); err != nil {
+		t.Fatal(err)
+	}
+	return home, key, string(statement)
 }
 
 func helpHome(t *testing.T, origin string) standinghome.Home {
@@ -142,7 +182,7 @@ func TestInstalledAppDispatchSignsAsTheResident(t *testing.T) {
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer server.Close()
-	home, key := signingResident(t, server.URL)
+	home, key, statement := standingResident(t, server.URL)
 
 	result, exists, err := executeInstalledApp(home, "", nil, "folio", []string{"present", "--slug", "pitch", "--ttl_seconds", "3600", "--editable", "true"})
 	if err != nil || !exists {
@@ -171,6 +211,19 @@ func TestInstalledAppDispatchSignsAsTheResident(t *testing.T) {
 	}
 	if signed["team_id"] != dispatchTeam || signed["method"] != "POST" || signed["path"] != "/v1/present" {
 		t.Fatalf("signed payload %s", payload)
+	}
+	// An ordinary team request: the resident's one team statement is signed
+	// into the envelope (team-auth-envelope-v2, ordinary member standing).
+	standing, _ := signed["standing"].([]any)
+	if len(standing) != 1 {
+		t.Fatalf("signed payload carries %d standing statements, not the resident's one: %s", len(standing), payload)
+	}
+	var kept any
+	if err := json.Unmarshal([]byte(statement), &kept); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := json.Marshal(standing[0]); string(got) != string(mustJSON(t, kept)) {
+		t.Fatalf("signed standing %s, not the resident's statement %s", got, statement)
 	}
 	parts := strings.Fields(seen.Header.Get("Authorization"))
 	if len(parts) != 3 || parts[0] != "DIDKey" || parts[1] != didOf(key) {
@@ -270,4 +323,13 @@ func TestExecuteInstalledAppBoundsTheResponse(t *testing.T) {
 	if _, _, err := executeInstalledApp(home, "", nil, "folio", []string{"list"}); err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("oversize response err=%v", err)
 	}
+}
+
+func mustJSON(t *testing.T, value any) []byte {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }

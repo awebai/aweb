@@ -112,6 +112,20 @@ func liveAuthorityOperation(method, path string) bool {
 	return false
 }
 
+// StandingClaims is the shared signer's custom claims for an ordinary team
+// request: the source's complete ordered statement array under "standing".
+func StandingClaims(ctx context.Context, source MemberStandingSource) (map[string]any, error) {
+	statements, err := source.Statements(ctx)
+	if err != nil {
+		return nil, &MemberStandingError{Err: err}
+	}
+	claims, err := standingClaims(statements)
+	if err != nil {
+		return nil, &MemberStandingError{Err: err}
+	}
+	return map[string]any{"standing": claims}, nil
+}
+
 func standingClaims(statements []json.RawMessage) ([]any, error) {
 	if len(statements) < 1 || len(statements) > 2 {
 		return nil, fmt.Errorf("standing source must supply one or two statements")

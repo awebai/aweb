@@ -397,7 +397,13 @@ func executeInstalledApp(home standinghome.Home, team string, reserved map[strin
 	if err != nil {
 		return nil, true, err
 	}
-	if err := signResidentRequestHeaders(headers, spec.Method, parsedURL, signed, spec.Body, time.Now().UTC().Format(time.RFC3339)); err != nil {
+	// An installed app's tool call is an ordinary team request: it carries the
+	// resident's standing as the team client's requests do.
+	standing, err := awid.StandingClaims(context.Background(), ordinaryStandingSource(home, signed))
+	if err != nil {
+		return nil, true, err
+	}
+	if err := signResidentRequestHeaders(headers, spec.Method, parsedURL, signed, spec.Body, time.Now().UTC().Format(time.RFC3339), standing); err != nil {
 		return nil, true, err
 	}
 	result, err := executeUnsignedManifestRequest(spec.Method, parsedURL, spec.Body, headers)
@@ -409,8 +415,9 @@ func executeInstalledApp(home standinghome.Home, team string, reserved map[strin
 
 // signResidentRequestHeaders is aw's signIDRequestHeaders (id_request.go:242-296)
 // for a team-auth request, with teamRequestCertificate's checks (:371-403), from
-// the resident's one locked reading instead of aw's selected identity.
-func signResidentRequestHeaders(headers http.Header, method string, parsedURL *url.URL, signed standinghome.SignedService, bodyBytes []byte, timestamp string) error {
+// the resident's one locked reading instead of aw's selected identity. custom
+// is the shared signer's standing claims (awid.StandingClaims).
+func signResidentRequestHeaders(headers http.Header, method string, parsedURL *url.URL, signed standinghome.SignedService, bodyBytes []byte, timestamp string, custom map[string]any) error {
 	if len(signed.SigningKey) != ed25519.PrivateKeySize || signed.Certificate == nil || signed.Identity == nil {
 		return fmt.Errorf("the resident's signing identity is required")
 	}
@@ -428,7 +435,7 @@ func signResidentRequestHeaders(headers http.Header, method string, parsedURL *u
 		return fmt.Errorf("encode team certificate header: %w", err)
 	}
 	headers.Set("X-AWID-Team-Certificate", certHeader)
-	didKey, signature, canonical, err := awid.SignRequestCredential(signed.SigningKey, method, parsedURL, "team_id", teamID, timestamp, bodyBytes, nil)
+	didKey, signature, canonical, err := awid.SignRequestCredential(signed.SigningKey, method, parsedURL, "team_id", teamID, timestamp, bodyBytes, custom)
 	if err != nil {
 		return err
 	}

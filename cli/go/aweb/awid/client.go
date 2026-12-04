@@ -2219,15 +2219,9 @@ func (c *Client) signRequest(req *http.Request, body []byte) error {
 	var err error
 	var custom map[string]any
 	if source := c.standingSourceForRequest(req); teamCertHeader != "" && source != nil {
-		statements, sourceErr := source.Statements(req.Context())
-		if sourceErr != nil {
-			return &MemberStandingError{Err: sourceErr}
+		if custom, err = StandingClaims(req.Context(), source); err != nil {
+			return err
 		}
-		claims, claimsErr := standingClaims(statements)
-		if claimsErr != nil {
-			return &MemberStandingError{Err: claimsErr}
-		}
-		custom = map[string]any{"standing": claims}
 	}
 	// Acquisition can wait on the registry; timestamp the request at signing,
 	// without changing the statement's original producer expiry.

@@ -76,9 +76,16 @@ func signedTeamClient(ctx context.Context, home standinghome.Home, team string, 
 	if err := configureStandingClient(c, signed, pins, pinPath); err != nil {
 		return nil, standinghome.SignedService{}, err
 	}
-	identity := newKeptIDStatementSource(home, signed, identityPinResolver)
-	c.SetMemberStandingSource(&teamStandingSource{home: home, signed: signed, cached: signed.Membership.Standing, identity: identity})
+	c.SetMemberStandingSource(ordinaryStandingSource(home, signed))
 	return c, signed, nil
+}
+
+// ordinaryStandingSource is the resident's ordinary member evidence for the
+// selection the request is signed with: its kept team statement, and its ID
+// statement when its identity's registry is not the team's.
+func ordinaryStandingSource(home standinghome.Home, signed standinghome.SignedService) *teamStandingSource {
+	identity := newKeptIDStatementSource(home, signed, identityPinResolver)
+	return &teamStandingSource{home: home, signed: signed, cached: signed.Membership.Standing, identity: identity}
 }
 
 // identityPinResolver reads the _awid record that allows the identity's pin
