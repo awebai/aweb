@@ -160,7 +160,7 @@ func TestIDNamespaceRegisterThroughTheBinaryNeedsAnExplicitHome(t *testing.T) {
 	before := homeFiles(t, root)
 	run := runAweb(t, ctx, bin, dir, "https://unused.example", []string{standinghome.EnvVar + "=" + root},
 		"id", "namespace", "register", "--domain", "example.com", "--json")
-	if run.exit != 2 || !strings.Contains(string(run.stderr)+string(run.stdout), "--identity-home") {
+	if run.exit != 2 || !strings.Contains(string(run.stderr)+string(run.stdout), "requires an explicit --identity-home") {
 		t.Fatalf("exit %d\nstdout: %s\nstderr: %s", run.exit, run.stdout, run.stderr)
 	}
 	wantUnchanged(t, root, before)
