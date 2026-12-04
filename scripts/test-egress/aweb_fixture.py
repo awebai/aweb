@@ -3,8 +3,8 @@
 
 The Go caller owns namespace and team keys and registers all state through
 the real HTTP routes. This process supplies sockets, storage and an
-authoritative DNS zone. One JSON line announces readiness; stdin EOF closes
-the services and drops only this fixture's database.
+authoritative DNS zone. One JSON line announces readiness; stdin EOF, or a
+stop signal, closes the services and drops only this fixture's database.
 """
 
 import asyncio
@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import sys
 import tempfile
@@ -250,7 +251,19 @@ async def serve_fixture_app(
             await asyncio.sleep(0.01)
 
 
-async def main() -> None:
+async def create_owned_database(admin, name: str, resources: AsyncExitStack) -> None:
+    """Create a database this process owns, with its drop registered first.
+
+    A CREATE that commits without its answer reaching this process is still
+    dropped; the drop names only this database and tolerates its absence.
+    """
+    resources.push_async_callback(
+        admin.execute, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'
+    )
+    await admin.execute(f'CREATE DATABASE "{name}"')
+
+
+async def main(stop: asyncio.Event) -> None:
     # A live record file's answers change as its test publishes, and zone
     # files hold the records written at start, so the two are refused
     # together before any service is touched.
@@ -278,10 +291,7 @@ async def main() -> None:
             database=os.environ.get("PGDATABASE", "postgres"),
         )
         resources.push_async_callback(admin.close)
-        await admin.execute(f'CREATE DATABASE "{database}"')
-        resources.push_async_callback(
-            admin.execute, f'DROP DATABASE "{database}" WITH (FORCE)'
-        )
+        await create_owned_database(admin, database, resources)
         dsn = f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{database}"
         standing = os.environ.get("AW_COMMAND_STANDING") == "true"
         certificates = None
@@ -319,12 +329,10 @@ async def main() -> None:
         if team_domain and not standing:
             raise RuntimeError("A second team registry needs AW_COMMAND_STANDING=true")
         team_registry_url = ""
+        team_database = ""
         if team_domain:
             team_database = "aw_command_" + uuid4().hex
-            await admin.execute(f'CREATE DATABASE "{team_database}"')
-            resources.push_async_callback(
-                admin.execute, f'DROP DATABASE "{team_database}" WITH (FORCE)'
-            )
+            await create_owned_database(admin, team_database, resources)
             team_dsn = f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{team_database}"
             team_registry_sock, team_registry_url = bind_loopback_listener()
             resources.callback(team_registry_sock.close)
@@ -567,12 +575,54 @@ async def main() -> None:
                     # stale-while-revalidate window.
                     "revocation_window_seconds": awid_registry._TEAM_REVOCATIONS_CACHE_TTL_SECONDS
                     * awid_registry._STALE_MULTIPLIER,
+                    # The databases this process created and drops when it
+                    # stops; the second only with a second team registry.
+                    "database": database,
+                    "team_database": team_database,
                 }
             ),
             flush=True,
         )
-        await asyncio.to_thread(sys.stdin.read)
+        await until_input_closes_or(stop)
+
+
+async def until_input_closes_or(stop: asyncio.Event) -> None:
+    """Return at stdin EOF or once stop is set, reading stdin without a
+    thread that shutdown would wait on."""
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader()
+    transport, _ = await loop.connect_read_pipe(
+        lambda: asyncio.StreamReaderProtocol(reader), sys.stdin
+    )
+    waits = {asyncio.create_task(reader.read()), asyncio.create_task(stop.wait())}
+    try:
+        await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for wait in waits:
+            wait.cancel()
+        await asyncio.gather(*waits, return_exceptions=True)
+        transport.close()
+
+
+# A harness stopping its job (SIGTERM), a closed terminal (SIGHUP) and Ctrl-C
+# (SIGINT) signal the whole process group, and uv forwards each one again.
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+
+
+async def run_until_stopped() -> None:
+    """Run main with every stop signal turned into a stop request.
+
+    A signal never cancels main: it sets stop, which main reads once its
+    services are up. Each owned acquisition therefore completes and is
+    registered, and the exit stack unwinds in order and uninterrupted,
+    whether it unwinds at EOF, on a failure or on a stop.
+    """
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for stop_signal in STOP_SIGNALS:
+        loop.add_signal_handler(stop_signal, stop.set)
+    await main(stop)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(run_until_stopped())

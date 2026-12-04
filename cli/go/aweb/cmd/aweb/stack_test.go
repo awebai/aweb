@@ -38,6 +38,9 @@ type realStack struct {
 	ServerListenerURL string `json:"server_listener_url"`
 	DNSPort           int    `json:"dns_port"`
 	RegistryCAFile    string `json:"registry_ca_file"`
+	// Database is the PostgreSQL database the stack created, and drops when
+	// it stops.
+	Database string `json:"database"`
 }
 
 var registryTLSOnce sync.Once
