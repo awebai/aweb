@@ -82,22 +82,9 @@ func executeIDTeamCreate(ctx context.Context, home standinghome.Home, req idTeam
 		return idTeamCreateOutput{}, err
 	}
 
-	// Read-only first: the home's controller and its pin, and that the
-	// namespace's record names them, before anything is written or sent.
-	controllerKey, err := standinghome.LoadControllerKey(home.Root, domain)
-	if errors.Is(err, os.ErrNotExist) {
-		return idTeamCreateOutput{}, refuse("controller_key_missing", "this home holds no controller for %s; run `aweb --identity-home %s id namespace prepare-controller --domain %s` and publish its record first", domain, home.Root, domain)
-	}
-	if err != nil {
-		return idTeamCreateOutput{}, refuse("controller_key_missing", "read the controller for %s: %v", domain, err)
-	}
-	controllerDID := awid.ComputeDIDKey(controllerKey.Public().(ed25519.PublicKey))
-	pin, err := idCreatePin(home, domain, req.Registry)
+	controllerKey, controllerDID, pin, err := checkedNamespaceController(ctx, home, domain, req.Registry, req.Resolver)
 	if err != nil {
 		return idTeamCreateOutput{}, err
-	}
-	if err := verifyIDCreateRecord(ctx, req.Resolver, domain, controllerDID, pin); err != nil {
-		return idTeamCreateOutput{}, fmt.Errorf("the _awid record for %s does not name this controller and pin (%v). Publish this DNS TXT record, then rerun:\n  Name:  %s\n  Value: awid=v1; controller=%s; registry=%s;", domain, err, awid.AWIDTXTName(domain), controllerDID, pin)
 	}
 	registry, err := registrysel.Client(req.Resolver, pin)
 	if err != nil {

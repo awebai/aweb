@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
@@ -45,6 +46,7 @@ var controllerNow = time.Now
 func newIDNamespaceCommand() *cobra.Command {
 	namespace := &cobra.Command{Use: "namespace", Short: "Namespaces this home controls"}
 	namespace.AddCommand(newIDNamespacePrepareControllerCmd())
+	namespace.AddCommand(newIDNamespaceRegisterCmd())
 	return namespace
 }
 
@@ -137,6 +139,117 @@ func executeIDNamespacePrepareController(home standinghome.Home, domain, registr
 		DNSName:        awid.AWIDTXTName(domain),
 		DNSValue:       fmt.Sprintf("awid=v1; controller=%s; registry=%s;", controllerDID, pin),
 	}, nil
+}
+
+// id namespace register is the namespace registration that id create and
+// team create perform first (ensureStandaloneNamespace), on its own: the
+// controller this home prepared registers its namespace at the controller's
+// pin, after the same read-only checks of the controller, the pin and the
+// _awid record, and nothing else is created or written.
+
+type idNamespaceRegisterOutput struct {
+	Status        string `json:"status"`
+	Domain        string `json:"domain"`
+	ControllerDID string `json:"controller_did"`
+	RegistryURL   string `json:"registry_url"`
+}
+
+type idNamespaceRegisterRequest struct {
+	Domain   string
+	Registry string
+	Resolver awid.TXTResolver
+}
+
+func newIDNamespaceRegisterCmd() *cobra.Command {
+	var request idNamespaceRegisterRequest
+	cmd := &cobra.Command{
+		Use:   "register",
+		Short: "Register a namespace this home controls at its controller's registry",
+		Long: "Register --domain at the registry this home's controller for it is pinned to\n" +
+			"(prepared with `aweb id namespace prepare-controller`), once the domain's\n" +
+			"_awid record names that controller. It creates no identity, claims no\n" +
+			"address and creates no team. A namespace already registered to this\n" +
+			"controller is reported as existing; one registered to another controller\n" +
+			"is refused.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if flag := cmd.Flag("identity-home"); flag == nil || !flag.Changed {
+				return usage("namespace registration requires an explicit --identity-home: the home that holds the namespace controller")
+			}
+			home, err := selectedHome(cmd)
+			if err != nil {
+				return err
+			}
+			request.Resolver = &awid.NetTXTResolver{}
+			out, err := executeIDNamespaceRegister(cmd.Context(), home, request)
+			if err != nil {
+				return err
+			}
+			return printOutput(cmd, out, formatIDNamespaceRegister)
+		},
+	}
+	cmd.Flags().StringVar(&request.Domain, "domain", "", "Namespace domain whose controller this home holds")
+	cmd.Flags().StringVar(&request.Registry, "registry", "", "The controller's pinned registry origin, when you name it")
+	return cmd
+}
+
+// executeIDNamespaceRegister registers req's namespace with home's controller.
+func executeIDNamespaceRegister(ctx context.Context, home standinghome.Home, req idNamespaceRegisterRequest) (idNamespaceRegisterOutput, error) {
+	domain, err := normalizeNamespaceDomain(req.Domain)
+	if err != nil {
+		return idNamespaceRegisterOutput{}, err
+	}
+	controllerKey, controllerDID, pin, err := checkedNamespaceController(ctx, home, domain, req.Registry, req.Resolver)
+	if err != nil {
+		return idNamespaceRegisterOutput{}, err
+	}
+	registry, err := registrysel.Client(req.Resolver, pin)
+	if err != nil {
+		return idNamespaceRegisterOutput{}, err
+	}
+	outcome, err := ensureStandaloneNamespace(ctx, registry, &idCreatePlan{Domain: domain, RegistryURL: pin, ControllerDID: controllerDID}, controllerKey, nil)
+	if err != nil {
+		return idNamespaceRegisterOutput{}, fmt.Errorf("register namespace %s at %s: %w", domain, pin, err)
+	}
+	status := "existing"
+	if outcome == namespaceCreated {
+		status = "registered"
+	}
+	return idNamespaceRegisterOutput{Status: status, Domain: domain, ControllerDID: controllerDID, RegistryURL: pin}, nil
+}
+
+// checkedNamespaceController is what a run with home's namespace controller
+// reads before anything is written or sent: the controller key for domain,
+// its pin (idCreatePin), and that the namespace's _awid record names them
+// (verifyIDCreateRecord). A missing record is refused with the record to
+// publish.
+func checkedNamespaceController(ctx context.Context, home standinghome.Home, domain, registry string, resolver awid.TXTResolver) (ed25519.PrivateKey, string, string, error) {
+	controllerKey, err := standinghome.LoadControllerKey(home.Root, domain)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, "", "", refuse("controller_key_missing", "this home holds no controller for %s; run `aweb --identity-home %s id namespace prepare-controller --domain %s` and publish its record first", domain, home.Root, domain)
+	}
+	if err != nil {
+		return nil, "", "", refuse("controller_key_missing", "read the controller for %s: %v", domain, err)
+	}
+	controllerDID := awid.ComputeDIDKey(controllerKey.Public().(ed25519.PublicKey))
+	pin, err := idCreatePin(home, domain, registry)
+	if err != nil {
+		return nil, "", "", err
+	}
+	if err := verifyIDCreateRecord(ctx, resolver, domain, controllerDID, pin); err != nil {
+		return nil, "", "", fmt.Errorf("the _awid record for %s does not name this controller and pin (%v). Publish this DNS TXT record, then rerun:\n  Name:  %s\n  Value: awid=v1; controller=%s; registry=%s;", domain, err, awid.AWIDTXTName(domain), controllerDID, pin)
+	}
+	return controllerKey, controllerDID, pin, nil
+}
+
+func formatIDNamespaceRegister(v any) string {
+	out := v.(idNamespaceRegisterOutput)
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("Status:      %s\n", out.Status))
+	sb.WriteString(fmt.Sprintf("Domain:      %s\n", out.Domain))
+	sb.WriteString(fmt.Sprintf("Controller:  %s\n", out.ControllerDID))
+	sb.WriteString(fmt.Sprintf("Registry:    %s\n", out.RegistryURL))
+	return sb.String()
 }
 
 // controllerRegistry is the pin a namespace controller in home names (aweb

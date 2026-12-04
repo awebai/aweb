@@ -54,11 +54,11 @@ func (s publishedRecordStack) publish(t *testing.T, ctx context.Context, value s
 // The organisation's first person enrols with native aweb alone, the
 // namespace root and the person in separate homes with separate keys: the
 // root prepares its controller, the operator publishes the record it
-// prints, the root creates the team (registering the namespace), invites the
+// prints, the root registers the namespace and nothing else, invites the
 // person, and approves their request at its terminal; the person prepares
-// their key, requests and imports. A withheld or substituted record refuses
-// before any effect. Prompts here are hooks: component evidence, not the
-// attended run.
+// their key, requests and imports. Only then does the root create the
+// organisation's team. A withheld or substituted record refuses before any
+// effect. Prompts here are hooks: component evidence, not the attended run.
 func TestTheNamespaceRootEnrolsTheFirstPersonWithNativeAweb(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -108,6 +108,9 @@ func TestTheNamespaceRootEnrolsTheFirstPersonWithNativeAweb(t *testing.T) {
 	}
 	refusedBeforeEffects := func(t *testing.T, step string) {
 		t.Helper()
+		if _, err := executeIDNamespaceRegister(ctx, rootHome, idNamespaceRegisterRequest{Domain: domain, Resolver: resolver}); err == nil {
+			t.Fatalf("%s: the namespace register went ahead", step)
+		}
 		if _, err := executeIDTeamCreate(ctx, rootHome, idTeamCreateRequest{Name: "backend", Namespace: domain, Resolver: resolver}); err == nil {
 			t.Fatalf("%s: team create went ahead", step)
 		}
@@ -130,9 +133,14 @@ func TestTheNamespaceRootEnrolsTheFirstPersonWithNativeAweb(t *testing.T) {
 	}
 	stack.publish(t, ctx, "awid=v1; controller="+prepared.ControllerDID+";")
 
-	team, err := executeIDTeamCreate(ctx, rootHome, idTeamCreateRequest{Name: "backend", Namespace: domain, Resolver: resolver})
-	if err != nil || team.Status != "created" {
-		t.Fatalf("team create: %+v (%v)", team, err)
+	registered, err := executeIDNamespaceRegister(ctx, rootHome, idNamespaceRegisterRequest{Domain: domain, Resolver: resolver})
+	if err != nil || registered.Status != "registered" || registered.ControllerDID != prepared.ControllerDID || registered.RegistryURL != pin {
+		t.Fatalf("namespace register: %+v (%v)", registered, err)
+	}
+	// Registering the namespace made no team: the root's home holds no team
+	// key until the team is created after the person's enrolment.
+	if _, err := os.Lstat(filepath.Join(rootRoot, "team-keys")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the namespace register wrote team keys: %v", err)
 	}
 
 	keychain := &memoryKeychain{}
@@ -217,6 +225,13 @@ func TestTheNamespaceRootEnrolsTheFirstPersonWithNativeAweb(t *testing.T) {
 	}
 	if key, err := currentSubjectKey(ctx, resolver, pin, person.ID); err != nil || key != person.DIDKey {
 		t.Fatalf("the registry's key for %s is %s (%v), want the person's original %s", person.ID, key, err, person.DIDKey)
+	}
+
+	// The organisation's team comes after its first person, in the namespace
+	// already registered.
+	team, err := executeIDTeamCreate(ctx, rootHome, idTeamCreateRequest{Name: "backend", Namespace: domain, Resolver: resolver})
+	if err != nil || team.Status != "created" || team.TeamID != awid.BuildTeamID(domain, "backend") {
+		t.Fatalf("team create: %+v (%v)", team, err)
 	}
 
 	// The root acted only from its own home: nothing in the person's HOME is
