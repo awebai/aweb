@@ -61,8 +61,11 @@ func newTeamRegisterCmd() *cobra.Command {
 		Use:   "register",
 		Short: "Register the team with its service, signed by the team key this home holds",
 		Long: "Register the team --team names (canonical team id) with the aweb service at\n" +
-			"--service, the service's public origin (no path). The request is signed with\n" +
-			"the team key this home holds, which must be the key the team's registry pins.",
+			"--service, the service's API base with its mount (for example\n" +
+			"https://example.com/api, or https://example.com for a service served at its\n" +
+			"origin's root), as set-server and workspace connect name it. The request is\n" +
+			"signed, naming the service's public origin, with the team key this home\n" +
+			"holds, which must be the key the team's registry pins.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			home, err := selectedHome(cmd)
@@ -76,7 +79,7 @@ func newTeamRegisterCmd() *cobra.Command {
 			return printOutput(cmd, out, formatTeamRegister)
 		},
 	}
-	cmd.Flags().StringVar(&service, "service", "", "The service's public origin, as it signs registrations (no path)")
+	cmd.Flags().StringVar(&service, "service", "", "The service's API base, with its mount")
 	return cmd
 }
 
@@ -196,11 +199,11 @@ func pinnedTeamKey(ctx context.Context, home standinghome.Home, team controlledT
 	return key, nil
 }
 
-// executeTeamRegister registers teamID with the service at service, its
-// origin, as aw signs the registration: the canonical team_service_register
-// payload under the pinned team key, posted to the origin's
-// /api/v1/teams/service-register. The answer reports the signed request; the
-// service supplies only its outcome.
+// executeTeamRegister registers teamID with the service at service, its API
+// base, as aw signs the registration: the canonical team_service_register
+// payload naming the base's origin, under the pinned team key, posted to the
+// base's /v1/teams/service-register. The answer reports the signed request;
+// the service supplies only its outcome.
 func executeTeamRegister(ctx context.Context, home standinghome.Home, teamID, service string, resolver awid.TXTResolver) (teamRegisterOutput, error) {
 	if strings.TrimSpace(teamID) == "" {
 		return teamRegisterOutput{}, usage("--team is required")
@@ -212,7 +215,8 @@ func executeTeamRegister(ctx context.Context, home standinghome.Home, teamID, se
 	if strings.TrimSpace(service) == "" {
 		return teamRegisterOutput{}, usage("--service is required")
 	}
-	origin, err := awid.CanonicalServerOrigin(service)
+	// The base's origin is its audience: scheme, host and non-default port.
+	base, origin, err := awid.CanonicalTeamServerURL(strings.TrimSpace(service))
 	if err != nil {
 		return teamRegisterOutput{}, usage("--service: %v", err)
 	}
@@ -249,7 +253,7 @@ func executeTeamRegister(ctx context.Context, home standinghome.Home, teamID, se
 		Status    string          `json:"status"`
 		NextSteps json.RawMessage `json:"next_steps"`
 	}
-	if err := postServiceRegister(ctx, origin+"/api", body, &answer); err != nil {
+	if err := postServiceRegister(ctx, base, body, &answer); err != nil {
 		return teamRegisterOutput{}, err
 	}
 	out := teamRegisterOutput{

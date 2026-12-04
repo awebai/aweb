@@ -92,8 +92,7 @@ func TestTheNamespaceRootSignsALocalSeatThroughTheExchange(t *testing.T) {
 		t.Fatalf("team create: %v", err)
 	}
 	teamID := awid.BuildTeamID(w.domain, "crew")
-	origin := strings.TrimSuffix(w.stack.ServerURL, "/api")
-	if run := runCommandLine(t, resolver, w.home, "id", "team", "register", "--service", origin, "--team", teamID); run.exit != 0 {
+	if run := runCommandLine(t, resolver, w.home, "id", "team", "register", "--service", w.stack.ServerURL, "--team", teamID); run.exit != 0 {
 		t.Fatalf("team register: exit %d %s %s", run.exit, run.stdout, run.stderr)
 	}
 	if run := runCommandLine(t, resolver, w.home, "id", "team", "set-server", "--team", "crew", "--namespace", w.domain, "--url", w.stack.ServerURL); run.exit != 0 {

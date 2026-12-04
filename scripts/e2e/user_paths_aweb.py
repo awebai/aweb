@@ -28,10 +28,10 @@ import urllib.request
 AWEB = os.environ["AWEB_BIN"]
 SERVER_PYTHON = "/opt/candidate-browser/server/.venv/bin/python"
 REGISTRY = "http://awid:8010"
-# The server's public origin, where `aweb id team register` reaches it: a
-# team server record may name it (see the stack). The API is mounted at /api
-# under it, and SERVICE, that mounted base, is what a team server record
-# names and what members connect to.
+# The server's public origin, which a team registration signs: a team server
+# record may name it (see the stack). The API is mounted at /api under it, and
+# SERVICE, that mounted base, is where `aweb id team register` reaches it,
+# what a team server record names and what members connect to.
 SERVICE_ORIGIN = "http://server.localhost:8000"
 SERVICE = SERVICE_ORIGIN + "/api"
 WORK = Path("/work")
@@ -79,7 +79,7 @@ def seat(name, teammates=()):
             "team",
             "register",
             "--service",
-            SERVICE_ORIGIN,
+            SERVICE,
             "--team",
             team_id,
         ),
@@ -568,7 +568,7 @@ def id_team_register_and_set_server():
             "team",
             "register",
             "--service",
-            SERVICE_ORIGIN,
+            SERVICE,
             "--team",
             team_id,
         ),
