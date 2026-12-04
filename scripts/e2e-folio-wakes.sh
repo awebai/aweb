@@ -35,12 +35,24 @@ launched() {
   printf '%s: %s\n' "$step" "$*" >>"$EVIDENCE/commands.txt"
   "$@"
 }
+# A cleanup step that fails is reported, and fails a run that had not failed.
+cleanup_failed() {
+  echo "cleanup: $1 failed" >&2
+  if [[ "$status" == 0 ]]; then
+    status=1
+  fi
+}
 cleanup() {
   status=$?
   "${COMPOSE[@]}" unpause aweb >/dev/null 2>&1 || true
   "${COMPOSE[@]}" logs --no-color >"$EVIDENCE/services.log" 2>&1 || true
-  "${COMPOSE[@]}" down -v --rmi local --remove-orphans || status=1
-  docker container rm -f "$SEED" >/dev/null 2>&1 || true
+  # The seed mounts project volumes (in the native selection, the registry's
+  # key): it goes first, so that down -v can remove them.
+  if docker container inspect "$SEED" >/dev/null 2>&1 &&
+    ! docker container rm -f "$SEED" >/dev/null; then
+    cleanup_failed "removing seed $SEED"
+  fi
+  "${COMPOSE[@]}" down -v --rmi local --remove-orphans || cleanup_failed "compose down"
   if [[ "$OWN_BUILDER" == 1 ]]; then
     docker buildx rm "$BUILDER" >/dev/null 2>&1 || true
   fi

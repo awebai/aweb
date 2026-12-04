@@ -27,6 +27,8 @@ class FolioGateTests(unittest.TestCase):
             'if sys.argv[1] == "ps" and os.environ.get("EXISTING_PROJECT"): print("existing")\n'
             'if sys.argv[1] == "compose" and "config" in sys.argv:\n'
             '    os.execv(os.environ["REAL_DOCKER"], ["docker", *sys.argv[1:]])\n'
+            'if sys.argv[1] == "start" and os.environ.get("SEED_FAILS"): sys.exit(3)\n'
+            'if sys.argv[1:4] == ["container", "rm", "-f"] and os.environ.get("SEED_STAYS"): sys.exit(1)\n'
         )
         docker.chmod(0o755)
         env = dict(
@@ -77,6 +79,49 @@ class FolioGateTests(unittest.TestCase):
                 self.assertIn(project + "-fixture:/fixture", seed)
                 self.assertIn(project + "-aweb", seed)
                 self.assertIn("label=com.docker.compose.project=" + project, calls[0])
+
+    def test_the_seed_is_removed_before_the_project_s_volumes(self):
+        # The native seed mounts the registry's key volume: removing the
+        # project's volumes while it exists would leave that volume behind.
+        # A seed that cannot be removed is reported, and fails a run that
+        # had not failed; a run that had failed keeps its own status.
+        for name, changes, code, reported in (
+            ("normal stop", {}, 0, False),
+            ("failed preparation", {"SEED_FAILS": "1"}, 3, False),
+            ("seed kept after a normal run", {"SEED_STAYS": "1"}, 1, True),
+            (
+                "seed kept after failed preparation",
+                {"SEED_FAILS": "1", "SEED_STAYS": "1"},
+                3,
+                True,
+            ),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                result, calls = self.run_harness(
+                    Path(directory),
+                    FOLIO_WAKES_PROJECT="native-folio",
+                    FOLIO_WAKES_NATIVE_ONLY="1",
+                    **changes,
+                )
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                seed = next(args[2] for args in calls if args[0] == "create")
+                removed = max(
+                    index
+                    for index, args in enumerate(calls)
+                    if args[:3] == ["container", "rm", "-f"] and args[3] == seed
+                )
+                down = next(
+                    index
+                    for index, args in enumerate(calls)
+                    if args[0] == "compose" and "down" in args
+                )
+                self.assertLess(removed, down)
+                self.assertIn("-v", calls[down])
+                self.assertEqual(
+                    f"cleanup: removing seed {seed} failed" in result.stderr,
+                    reported,
+                    result.stderr,
+                )
 
     def test_the_lane_s_zone_and_databases_precede_its_client(self):
         with tempfile.TemporaryDirectory() as directory:
