@@ -89,6 +89,8 @@ class NativeProfileTests(unittest.TestCase):
         awid = redacted["services"]["awid"]["environment"]
         self.assertEqual(awid["AWID_PUBLIC_ORIGINS"], REGISTRY)
         self.assertEqual(awid["AWID_SERVICE_TOKEN"], "[redacted]")
+        # The shipped Redis rate limits apply.
+        self.assertEqual(awid["AWID_RATE_LIMIT_BACKEND"], "redis")
         for name in ("awid", "aweb", "native"):
             self.assertEqual(redacted["services"][name]["dns"], ["10.9.8.7"], name)
         aweb = redacted["services"]["aweb"]
@@ -120,7 +122,12 @@ class NativeProfileTests(unittest.TestCase):
         with self.assertRaises(ProfileRefused) as refused:
             checked_profile(effective(BASE), TOKEN)
         message = str(refused.exception)
-        for exception in ("AWID_SKIP_DNS_VERIFY", "APP_ENV", "client"):
+        for exception in (
+            "AWID_SKIP_DNS_VERIFY",
+            "APP_ENV",
+            "AWID_RATE_LIMIT_DISABLED",
+            "client",
+        ):
             self.assertIn(exception, message)
 
     def test_a_server_without_its_operator_app_origins_is_refused(self):

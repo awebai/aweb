@@ -7,8 +7,8 @@ every departure from the normal profile:
 
 - the registry is https://registry.folio-wakes.test, behind the lane's TLS
   front, for every service that names one;
-- no service runs a development or test environment, skips DNS verification
-  or allows an insecure delivery origin;
+- no service runs a development or test environment, skips DNS verification,
+  allows an insecure delivery origin or disables the registry's rate limits;
 - only the registry and its paired team server hold the operator token;
 - the team server lists its apps' internal origins as an operator does, so
   it fetches their manifests with its own fetcher;
@@ -26,6 +26,7 @@ EXCEPTIONS = (
     "AWID_SKIP_DNS_VERIFY",
     "AWID_ALLOW_INSECURE_DELIVERY_ORIGIN",
     "AWEB_FEDERATION_TEST",
+    "AWID_RATE_LIMIT_DISABLED",
 )
 TOKEN_HOLDERS = ("awid", "aweb")
 FROZEN = ("client", "folio")

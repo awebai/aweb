@@ -5,10 +5,11 @@
 # the lane's own certificate and CA, proxied to the registry's ordinary
 # listener; AWID, the team server, the released apps and the native client
 # resolve through the lane's own CoreDNS, where each namespace's _awid record
-# names that https registry; and AWID verifies those records. No service runs
-# a development or test environment, skips DNS verification or allows an
-# insecure delivery origin (folio_wakes_profile.py checks the effective
-# configuration before anything starts). The registry and its paired team
+# names that https registry; and AWID verifies those records, under its shipped
+# Redis rate limits. No service runs a development or test environment, skips
+# DNS verification, allows an insecure delivery origin or disables rate limits
+# (folio_wakes_profile.py checks the effective configuration before anything
+# starts). The registry and its paired team
 # server share a fresh operator token for the run; nothing else holds it.
 configs:
   registry-front:
@@ -52,7 +53,6 @@ services:
       AWID_DB_SCHEMA: awid
       AWID_LOG_JSON: "false"
       AWID_RATE_LIMIT_BACKEND: redis
-      AWID_RATE_LIMIT_DISABLED: "true"
       # Empty only where the runner reads this file, which never starts awid.
       AWID_SERVICE_TOKEN: ${FOLIO_WAKES_AWID_SERVICE_TOKEN:-}
 
