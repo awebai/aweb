@@ -169,11 +169,14 @@ def publish_record(record):
 
 
 def registry_standing():
-    """The registry's public standing answers over the lane's TLS, as a
-    member's server reads them (awid/README.md, Deploy the standing feed):
-    its current key, and its signed feed read to the committed head, whose
-    observation is fresh. Ed25519 verification of the feed is the team
-    server's own, on every standing check the cases below rely on."""
+    """The registry's public standing answers over the lane's TLS, the
+    readback awid/README.md (Deploy the standing feed) gives an operator: its
+    current key, and its signed feed read to the committed head, whose
+    observation is fresh. This checks availability, shape, issuer and
+    freshness, not signatures. The key's consumer here is the native client,
+    which reads it and verifies the registry's member-standing statements
+    with it (cli/go/aweb/awid/member_standing.go); the lane's server does not
+    consume the feed (AWEB_MEMBER_STANDING is not set)."""
 
     def read(path):
         with urllib.request.urlopen(REGISTRY + path) as response:
@@ -206,7 +209,7 @@ def registry_standing():
     assert abs(age.total_seconds()) < 60, (feed, age)
     print(
         f"PASS the registry serves its standing key {key['did_key']} at {REGISTRY}"
-        f" and a signed feed fresh at its head {feed['cut']}",
+        f" and a feed range carrying a signature, fresh at its head {feed['cut']}",
         flush=True,
     )
 
