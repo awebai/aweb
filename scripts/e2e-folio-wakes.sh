@@ -11,8 +11,9 @@ export FOLIO_WAKES_PROJECT="${FOLIO_WAKES_PROJECT:-${AWEB_CANDIDATE_RESOURCE_LAB
 COMPOSE=(docker compose -p "$FOLIO_WAKES_PROJECT" --project-directory "$ROOT" -f "$ROOT/scripts/e2e/folio-wakes.compose.yml")
 # FOLIO_WAKES_NATIVE_ONLY=1 builds and runs only the native aweb client beside
 # the services, on the normal registry profile (folio-wakes-native.compose.yml):
-# the frozen aw client is neither built nor run. Otherwise the lane runs the
-# frozen client alone.
+# the frozen aw client is neither built nor run. FOLIO_WAKES_NATIVE_APPS=tasks
+# selects the released Tasks alone; the default is Tasks and Folio. Otherwise
+# the lane runs the frozen client alone.
 NATIVE_ONLY=0
 if [[ "${FOLIO_WAKES_NATIVE_ONLY:-0}" == 1 ]]; then
   NATIVE_ONLY=1

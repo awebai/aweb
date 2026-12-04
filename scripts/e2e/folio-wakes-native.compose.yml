@@ -85,6 +85,12 @@ services:
       front:
         condition: service_started
 
+  # The released apps the native runner installs and exercises: Tasks alone
+  # (FOLIO_WAKES_NATIVE_APPS=tasks), or Tasks and Folio.
+  native:
+    environment:
+      FOLIO_WAKES_NATIVE_APPS: ${FOLIO_WAKES_NATIVE_APPS:-tasks,folio}
+
   # The frozen client and its Folio fixture belong to the default selection.
   folio:
     profiles: [frozen-client]

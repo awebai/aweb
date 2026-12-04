@@ -35,6 +35,13 @@ TASKS = "https://folio-wakes.test:8766"
 TASKS_APP_ID = "lane-tasks"
 FOLIO = "https://folio-wakes.test:8767"
 FOLIO_APP_ID = "lane-folio"
+# The released apps this run installs and exercises: Tasks always, Folio
+# unless the selection is Tasks alone.
+SELECTED = os.environ.get("FOLIO_WAKES_NATIVE_APPS", "tasks,folio").split(",")
+assert SELECTED in (["tasks"], ["tasks", "folio"]), SELECTED
+WITH_FOLIO = "folio" in SELECTED
+# The app the cross-app cases install a second time: Folio when it runs.
+LAST = (FOLIO_APP_ID, FOLIO) if WITH_FOLIO else (TASKS_APP_ID, TASKS)
 # Where the runner puts the apps' secret files and TLS, which their services
 # mount read-only (folio-wakes-apps.compose.yml).
 TASKS_SECRETS = Path("/tasks-secrets")
@@ -207,7 +214,7 @@ def released_apps(work, resident, aweb_address):
     their releases define them: each an ordinary member of that team, admitted
     through the same native commands as every member, whose own key and
     certificate files are its AWID credential, beside its own app keys. Tasks
-    starts here; Folio starts with start_folio."""
+    starts here; Folio, when it runs, starts in folio_cases."""
     tasks_keys = {
         "emit": Path("/fixture/tls/tasks-emit.key").read_bytes(),
         "grant-read": Path("/fixture/tls/grant-read.key").read_bytes(),
@@ -218,10 +225,10 @@ def released_apps(work, resident, aweb_address):
         "emit": (secrets.token_hex(32) + "\n").encode(),
         "grant-read": (secrets.token_hex(32) + "\n").encode(),
     }
-    for alias, directory, files in (
-        ("tasks", TASKS_SECRETS, tasks_keys),
-        ("folio", FOLIO_SECRETS, folio_keys),
-    ):
+    members = [("tasks", TASKS_SECRETS, tasks_keys)]
+    if WITH_FOLIO:
+        members.append(("folio", FOLIO_SECRETS, folio_keys))
+    for alias, directory, files in members:
         member = admitted(resident["team"], alias, work / f"resident-{alias}")
         home = Path(member["home"])
         files = dict(
@@ -266,7 +273,7 @@ def released_apps(work, resident, aweb_address):
     profile = checked_profile(
         json.loads(run(APPS_COMPOSE + ["config", "--format", "json"])), ""
     )
-    for service in ("tasks", "released-folio"):
+    for service in ("tasks", "released-folio")[: len(SELECTED)]:
         print(
             f"--- {service} effective configuration ---\n"
             + json.dumps(profile["services"][service], indent=2, sort_keys=True),
@@ -275,11 +282,45 @@ def released_apps(work, resident, aweb_address):
     return started("tasks", TASKS, TASKS_APP_ID, TASKS)
 
 
-def start_folio(claimed=FOLIO):
-    """The released Folio started at its origin, configured to claim the
+def start_app(app_id, claimed=None):
+    """The released app app_id started at its origin, configured to claim the
     public origin claimed: its own unless a case misconfigures it."""
-    os.environ["FOLIO_PUBLIC_ORIGIN"] = claimed
-    return started("released-folio", FOLIO, FOLIO_APP_ID, claimed)
+    service, origin, setting = {
+        TASKS_APP_ID: ("tasks", TASKS, "TASKS_PUBLIC_ORIGIN"),
+        FOLIO_APP_ID: ("released-folio", FOLIO, "FOLIO_PUBLIC_ORIGIN"),
+    }[app_id]
+    os.environ[setting] = claimed or origin
+    return started(service, origin, app_id, claimed or origin)
+
+
+def folio_cases(resident, as_resident):
+    """The released Folio started, installed for the resident with the scopes
+    it requests, read back and exercised through dispatch. Returns its
+    manifest and its installation."""
+    folio_manifest = start_app(FOLIO_APP_ID)
+    print(
+        f"PASS the released Folio serves its own manifest as {FOLIO_APP_ID} at {FOLIO},"
+        " an ordinary member of the resident's team",
+        flush=True,
+    )
+    installed = answer(
+        aweb(*as_resident, "plugin", "install", FOLIO), "aweb plugin install Folio"
+    )
+    assert json.loads(folio_manifest)["app"]["id"] == FOLIO_APP_ID, folio_manifest
+    folio = check_install(
+        resident,
+        installed,
+        folio_manifest,
+        FOLIO_APP_ID,
+        FOLIO,
+        requested_scopes(folio_manifest),
+    )
+    print(
+        "PASS Folio installs, is approved for the resident, and reads back as one installation",
+        flush=True,
+    )
+    folio_dispatch(as_resident)
+    return folio_manifest, folio
 
 
 def started(service, origin, app_id, claimed):
@@ -601,7 +642,7 @@ def main():
     finally:
         # The apps' services are outside the stack's own compose file, whose
         # logs the lane keeps: their logs go into this run's output.
-        for service in ("tasks", "released-folio"):
+        for service in ("tasks", "released-folio")[: len(SELECTED)]:
             print(f"--- {service} service log ---", flush=True)
             print(
                 subprocess.run(
@@ -614,9 +655,10 @@ def main():
 
 
 def app_cases(work, resident, outsider, aweb_address):
-    """The released Tasks and Folio for the resident's team: install refused
-    without install-admin; each installed, read back and exercised through
-    dispatch; then list, refusals, mint, dispatch and rebind with both."""
+    """The released Tasks, and Folio unless the selection is Tasks alone, for
+    the resident's team: install refused without install-admin; each
+    installed, read back and exercised through dispatch; then list, refusals,
+    mint, dispatch and rebind with the selected apps."""
     tasks_manifest = released_apps(work, resident, aweb_address)
     print(
         f"PASS the released Tasks serves its own manifest as {TASKS_APP_ID} at {TASKS},"
@@ -676,40 +718,21 @@ def app_cases(work, resident, outsider, aweb_address):
 
     tasks_dispatch(as_resident)
 
-    folio_manifest = start_folio()
-    print(
-        f"PASS the released Folio serves its own manifest as {FOLIO_APP_ID} at {FOLIO},"
-        " an ordinary member of the resident's team",
-        flush=True,
+    installs = [(TASKS_APP_ID, TASKS, tasks)]
+    if WITH_FOLIO:
+        folio_manifest, folio = folio_cases(resident, as_resident)
+        installs.insert(0, (FOLIO_APP_ID, FOLIO, folio))
+    names = " and ".join(
+        {"tasks": "Tasks", "folio": "Folio"}[app] for app in reversed(SELECTED)
     )
-    installed = answer(
-        aweb(*as_resident, "plugin", "install", FOLIO), "aweb plugin install Folio"
-    )
-    assert json.loads(folio_manifest)["app"]["id"] == FOLIO_APP_ID, folio_manifest
-    folio = check_install(
-        resident,
-        installed,
-        folio_manifest,
-        FOLIO_APP_ID,
-        FOLIO,
-        requested_scopes(folio_manifest),
-    )
-    print(
-        "PASS Folio installs, is approved for the resident, and reads back as one installation",
-        flush=True,
-    )
-    folio_dispatch(as_resident)
 
     # The signed list approves an app only when the resident's binding names the
     # team's current active installation at the installed origin
     # (cmd/aweb/app_installation.go annotateInstallationApprovals).
     listed = answer(aweb(*as_resident, "plugin", "list"), "aweb plugin list")
     by_name = {item["name"]: item for item in listed["plugins"]}
-    assert set(by_name) == {FOLIO_APP_ID, TASKS_APP_ID}, listed
-    for name, origin, server in (
-        (FOLIO_APP_ID, FOLIO, folio),
-        (TASKS_APP_ID, TASKS, tasks),
-    ):
+    assert set(by_name) == {app_id for app_id, _, _ in installs}, listed
+    for name, origin, server in installs:
         item = by_name[name]
         assert item["approval_status"] == "approved", item
         assert "approval_code" not in item, item
@@ -721,11 +744,14 @@ def app_cases(work, resident, outsider, aweb_address):
         )
         assert provenance["origin"] == origin, item
     print(
-        "PASS the resident's list approves Folio and Tasks for the team's current installations",
+        f"PASS the resident's list approves {names} for the team's current installations",
         flush=True,
     )
 
     # Refusals through install's own entry point: none changes the home or the server.
+    last_id, last_origin = LAST
+    last_server = dict((app_id, server) for app_id, _, server in installs)[last_id]
+    last_manifest = folio_manifest if WITH_FOLIO else tasks_manifest
     refusals = []
     before = (tree(resident["home"]), app_tables())
     refused = refusal(
@@ -737,25 +763,25 @@ def app_cases(work, resident, outsider, aweb_address):
             outsider["team_id"],
             "plugin",
             "install",
-            FOLIO,
+            last_origin,
         ),
         "install for a team the home is not in",
     )
     refusals.append(("another team", refused["code"]))
-    # A deployment misconfigured to claim another origin: Folio serves the
+    # A deployment misconfigured to claim another origin: the app serves the
     # manifest its runtime fills for that origin.
-    start_folio(claimed=TASKS)
+    start_app(last_id, claimed=FOLIO if last_id == TASKS_APP_ID else TASKS)
     refused = refusal(
-        aweb(*as_resident, "plugin", "install", FOLIO),
+        aweb(*as_resident, "plugin", "install", last_origin),
         "install of a manifest claiming another origin",
     )
     assert refused["code"] == "origin_verification_required", refused
     refusals.append(("manifest claiming another origin", refused["code"]))
-    assert start_folio() == folio_manifest
+    assert start_app(last_id) == last_manifest
     assert (tree(resident["home"]), app_tables()) == before, (
         "a refused install changed state"
     )
-    assert installation(resident["team_id"], FOLIO_APP_ID) == folio
+    assert installation(resident["team_id"], last_id) == last_server
     print(f"PASS install refusals change nothing: {refusals}", flush=True)
 
     # Mint binds every approved app's signed agent tools, and the resident's
@@ -778,11 +804,8 @@ def app_cases(work, resident, outsider, aweb_address):
     )
     assert minted["skipped_apps"] == [], minted
     bound = {item["app_id"]: item for item in minted["apps"]}
-    assert set(bound) == {FOLIO_APP_ID, TASKS_APP_ID}, minted
-    for app_id, origin, server in (
-        (FOLIO_APP_ID, FOLIO, folio),
-        (TASKS_APP_ID, TASKS, tasks),
-    ):
+    assert set(bound) == {app_id for app_id, _, _ in installs}, minted
+    for app_id, origin, server in installs:
         assert bound[app_id]["origin"] == origin, bound[app_id]
         assert bound[app_id]["manifest_sha256"] == server["digest"], (
             bound[app_id],
@@ -793,7 +816,7 @@ def app_cases(work, resident, outsider, aweb_address):
     assert snapshot.is_file(), f"no snapshot at {snapshot}"
     assert seat_home.is_dir(), "no grant seat"
     print(
-        f"PASS mint binds Folio and Tasks tools into grant {minted['grant_id']} and its snapshot",
+        f"PASS mint binds {names} tools into grant {minted['grant_id']} and its snapshot",
         flush=True,
     )
 
@@ -989,6 +1012,7 @@ def rebind_cases(work, resident, as_resident, earlier_grant):
     installer = seat(work, "installer")
     connect(installer["home"], installer["team_id"])
     grant_install_admin(installer["team_id"], installer["did"])
+    last_id, last_origin = LAST
 
     install = [
         "--json",
@@ -998,10 +1022,10 @@ def rebind_cases(work, resident, as_resident, earlier_grant):
         installer["team_id"],
         "plugin",
         "install",
-        FOLIO,
+        last_origin,
     ]
     with aweb_held("POST /v1/apps/install", install) as process:
-        committed = installation(installer["team_id"], FOLIO_APP_ID)
+        committed = installation(installer["team_id"], last_id)
         assert committed is not None and committed["state"] == "active", committed
         replaced = rebind(installer["home"], stranger["home"])
         out, err = release(process, BARRIER)
@@ -1009,7 +1033,7 @@ def rebind_cases(work, resident, as_resident, earlier_grant):
     refused = json.loads(out)["error"]
     assert refused["code"] == "identity_changed", refused
     assert (
-        f"this command registered installation {committed['installation_id']} of {FOLIO_APP_ID} for team {installer['team_id']} "
+        f"this command registered installation {committed['installation_id']} of {last_id} for team {installer['team_id']} "
         f"(generation {committed['generation']})" in refused["message"]
     ), refused
     for name in ("app-approvals.json", "plugins"):
@@ -1017,7 +1041,7 @@ def rebind_cases(work, resident, as_resident, earlier_grant):
             f"{name} was written into the rebound home"
         )
     kept(installer["home"], replaced)
-    assert installation(installer["team_id"], FOLIO_APP_ID) == committed
+    assert installation(installer["team_id"], last_id) == committed
     print(
         "PASS an install whose home is rebound while the server answers names the committed installation and writes nothing",
         flush=True,

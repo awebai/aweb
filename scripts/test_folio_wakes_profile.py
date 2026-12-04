@@ -106,6 +106,14 @@ class NativeProfileTests(unittest.TestCase):
             aweb["command"][-1],
         )
 
+    def test_the_native_runner_takes_the_app_selection(self):
+        native = effective(BASE, NATIVE)["services"]["native"]["environment"]
+        self.assertEqual(native["FOLIO_WAKES_NATIVE_APPS"], "tasks,folio")
+        native = effective(BASE, NATIVE, FOLIO_WAKES_NATIVE_APPS="tasks")["services"][
+            "native"
+        ]["environment"]
+        self.assertEqual(native["FOLIO_WAKES_NATIVE_APPS"], "tasks")
+
     def test_the_released_apps_join_the_same_profile(self):
         config = effective(BASE, NATIVE, APPS, **APP_VALUES)
         redacted = checked_profile(config, TOKEN)
