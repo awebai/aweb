@@ -5,13 +5,17 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -157,4 +161,132 @@ func TestInstallRefusesAnAppNamedForABuiltInCommand(t *testing.T) {
 		}
 	}
 	assertStoreEmpty(t, home)
+}
+
+// A member's first ordinary request acquires its registry standing, even when
+// the command it serves is refused. From a cold home, an install by a member
+// who is not an install-admin is refused by the server (403 admin_required),
+// and the one thing it adds is that verified evidence on the exact
+// membership: every other file is unchanged, the credential projection is
+// unchanged, no app is approved or recorded, and the team has no installation.
+func TestARefusedInstallFromAColdHomeAddsOnlyItsVerifiedStanding(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newTeamWorld(t, ctx)
+	key := newKey(t)
+	cert := world.admit(t, ctx, "resident", key)
+	connectMember(t, ctx, world.stack.ServerURL, key, cert)
+	home := boundMemberWithoutStanding(t, world, "resident", key, cert, world.stack.ServerURL)
+	installation := func() int {
+		t.Helper()
+		client, err := awid.NewWithCertificate(world.stack.ServerURL, key, cert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.DoRaw(ctx, http.MethodGet, "/v1/apps/notes/installation?team_id="+url.QueryEscape(world.teamID), "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if status := installation(); status != http.StatusNotFound {
+		t.Fatalf("the team's installation of notes before the install: %d, want 404", status)
+	}
+	signedBefore, err := standinghome.LoadSignedService(home, world.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if signedBefore.Membership.Standing != nil {
+		t.Fatal("the cold home already holds standing evidence")
+	}
+	stateBefore, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	treeBefore := treeOf(t, home.Root)
+
+	origin := serveManifest(t, func(o string) string { return appManifest("notes", o) })
+	run := runAweb(t, ctx, awebBinary(t), canonicalDir(t), world.stack.ServerURL, []string{"SSL_CERT_FILE=" + world.stack.RegistryCAFile},
+		"--json", "--identity-home", home.Root, "--team", world.teamID, "plugin", "install", origin.server.URL)
+	var refused struct {
+		Error struct {
+			Code       string `json:"code"`
+			HTTPStatus int    `json:"http_status"`
+			Reason     string `json:"reason"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(run.stdout, &refused)
+	if run.exit == 0 || refused.Error.Code != "http_error" || refused.Error.HTTPStatus != http.StatusForbidden || refused.Error.Reason != "admin_required" {
+		t.Fatalf("install by a member who is not an install-admin: exit %d, want 403 admin_required\nstdout: %s\nstderr: %s", run.exit, run.stdout, run.stderr)
+	}
+
+	teams, err := awconfig.IdentityHomePath(awconfig.IdentityHome{Root: home.Root}, "teams.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	treeAfter := treeOf(t, home.Root)
+	for path := range treeBefore {
+		if _, kept := treeAfter[path]; !kept {
+			t.Errorf("the refused install removed %s", path)
+		}
+	}
+	for path, value := range treeAfter {
+		if before, existed := treeBefore[path]; !existed {
+			t.Errorf("the refused install wrote %s", path)
+		} else if value != before && path != teams {
+			t.Errorf("the refused install changed %s", path)
+		}
+	}
+	assertStoreEmpty(t, home.Root)
+
+	stateAfter, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var acquired *awid.CachedMemberStanding
+	for i := range stateAfter.Memberships {
+		if stateAfter.Memberships[i].TeamID == world.teamID {
+			acquired = stateAfter.Memberships[i].Standing
+			stateAfter.Memberships[i].Standing = nil
+		}
+	}
+	if !reflect.DeepEqual(stateAfter, stateBefore) {
+		t.Fatalf("the refused install changed team state beyond the membership's standing:\nbefore %+v\nafter  %+v", stateBefore, stateAfter)
+	}
+	if acquired == nil {
+		t.Fatal("the refused install's ordinary read acquired no standing")
+	}
+	registryKey, err := world.registry.RegistrySigningKey(ctx, world.stack.RegistryURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acquired.RegistryKey != registryKey {
+		t.Fatalf("the evidence names registry key %s, want the registry's %s", acquired.RegistryKey, registryKey)
+	}
+	// The folio-wakes lane reads the same evidence from teams.yaml's text.
+	written, err := os.ReadFile(teams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(written), "registry_key: "+registryKey) {
+		t.Fatal("teams.yaml does not name the registry's key as registry_key")
+	}
+	fingerprint, err := awid.TeamCertificateFingerprint(cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := awid.VerifyMemberStanding([]byte(acquired.Statement), signedBefore.Registry, acquired.RegistryKey, fingerprint, cert.MemberDIDKey, time.Now()); err != nil {
+		t.Fatalf("the acquired evidence does not verify for this membership: %v", err)
+	}
+	signedAfter, err := standinghome.LoadSignedService(home, world.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if signedAfter.Credentials != signedBefore.Credentials {
+		t.Fatal("the refused install changed the home's credential projection")
+	}
+	if status := installation(); status != http.StatusNotFound {
+		t.Fatalf("the team's installation of notes after the refused install: %d, want 404", status)
+	}
 }

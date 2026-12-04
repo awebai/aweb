@@ -141,21 +141,48 @@ def tree(root):
     }
 
 
+APP_TABLES = (
+    "aweb.team_app_installs",
+    "aweb.app_installation_requests",
+    "aweb.app_event_subscriptions",
+    "aweb.app_install_admin_audit",
+)
+
+
 def app_tables():
-    """The server's app installation state, as counts and digests only."""
-    tables = (
-        "aweb.team_app_installs",
-        "aweb.app_installation_requests",
-        "aweb.app_event_subscriptions",
-        "aweb.app_install_admin_audit",
-    )
-    return psql(
+    """The server's app installation state, as each table's count and digest
+    only."""
+    values = psql(
         "SELECT "
         + ", ".join(
             f"(SELECT count(*) || ':' || md5(COALESCE(string_agg(row_to_json(t)::text, '' "
             f"ORDER BY row_to_json(t)::text), '')) FROM {table} t)"
-            for table in tables
+            for table in APP_TABLES
         )
+    ).split("|")
+    assert len(values) == len(APP_TABLES), values
+    return dict(zip(APP_TABLES, values))
+
+
+def changed(before, after):
+    """The names whose entries differ between two readings of a home (tree)
+    or of the app tables, never their contents."""
+    return sorted(
+        name for name in set(before) | set(after) if before.get(name) != after.get(name)
+    )
+
+
+def state(home):
+    """A home's every entry and the app tables, to compare with unchanged."""
+    return tree(home), app_tables()
+
+
+def unchanged(before, home, what):
+    """Refuse, naming only the changed home paths and tables, unless home and
+    the app tables read as they did in before."""
+    paths, tables = changed(before[0], tree(home)), changed(before[1], app_tables())
+    assert not paths and not tables, (
+        f"{what} changed state: home paths {paths}, app tables {tables}"
     )
 
 
@@ -212,6 +239,7 @@ def registry_standing():
         f" and a feed range carrying a signature, fresh at its head {feed['cut']}",
         flush=True,
     )
+    return key["did_key"]
 
 
 def lane_address():
@@ -676,7 +704,7 @@ def check_install(member, installed, served, app_id, origin, granted):
 
 
 def main():
-    registry_standing()
+    registry_key = registry_standing()
     aweb_address = lane_address()
     work = WORK
     work.chmod(0o755)
@@ -686,7 +714,7 @@ def main():
     for member in (resident, outsider):
         connect(member["home"], member["team_id"])
     try:
-        app_cases(work, resident, outsider, aweb_address)
+        app_cases(work, resident, outsider, aweb_address, registry_key)
     finally:
         # The apps' services are outside the stack's own compose file, whose
         # logs the lane keeps: their logs go into this run's output.
@@ -702,7 +730,7 @@ def main():
             )
 
 
-def app_cases(work, resident, outsider, aweb_address):
+def app_cases(work, resident, outsider, aweb_address, registry_key):
     """The released Tasks, and Folio unless the selection is Tasks alone, for
     the resident's team: install refused without install-admin; each
     installed, read back and exercised through dispatch; then list, refusals,
@@ -721,12 +749,38 @@ def app_cases(work, resident, outsider, aweb_address):
         resident["team_id"],
     ]
 
+    # The resident's first ordinary team request, from its cold connected
+    # home: aweb acquires the member's registry statement, verifies it with
+    # the registry's key and keeps it on the membership in teams.yaml
+    # (cmd/aweb/member_standing.go, internal/standinghome StoreMemberStanding).
+    # That evidence is the one change, and no app table moves.
+    teams = Path(resident["home"]) / "teams.yaml"
+    cold = state(resident["home"])
+    assert f"registry_key: {registry_key}" not in teams.read_text(), (
+        "the connected home already holds the registry's standing evidence"
+    )
+    status = answer(aweb(*as_resident, "workspace", "status"), "aweb workspace status")
+    assert status["selected_team"] == resident["team_id"], status["selected_team"]
+    paths = changed(cold[0], tree(resident["home"]))
+    tables = changed(cold[1], app_tables())
+    assert (paths, tables) == (["teams.yaml"], []), (
+        f"the first ordinary read changed home paths {paths}, app tables {tables}"
+    )
+    assert f"registry_key: {registry_key}" in teams.read_text(), (
+        "teams.yaml changed without the registry's standing evidence"
+    )
+    print(
+        "PASS the resident's first ordinary read (aweb workspace status) keeps its"
+        " registry standing in teams.yaml alone and changes no app table",
+        flush=True,
+    )
+
     # Not an install-admin of the team: the server's install authority refuses
     # (server/src/aweb/install_authority.py:80-86, 403 admin_required), aweb
     # reports it in its error envelope (cmd/aweb/errors.go; awid DescribeError:
     # http_error with the server's code as reason), and nothing changes. The
     # same install succeeds once the resident is an install-admin, below.
-    before = (tree(resident["home"]), app_tables())
+    before = state(resident["home"])
     refused = refusal(
         aweb(*as_resident, "plugin", "install", TASKS), "install without install-admin"
     )
@@ -735,9 +789,7 @@ def app_cases(work, resident, outsider, aweb_address):
         403,
         "admin_required",
     ), refused
-    assert (tree(resident["home"]), app_tables()) == before, (
-        "a refused install changed state"
-    )
+    unchanged(before, resident["home"], "a refused install")
     print(
         "PASS install without install-admin is refused (http_error, 403, admin_required) and changes nothing",
         flush=True,
@@ -801,7 +853,7 @@ def app_cases(work, resident, outsider, aweb_address):
     last_server = dict((app_id, server) for app_id, _, server in installs)[last_id]
     last_manifest = folio_manifest if WITH_FOLIO else tasks_manifest
     refusals = []
-    before = (tree(resident["home"]), app_tables())
+    before = state(resident["home"])
     refused = refusal(
         aweb(
             "--json",
@@ -826,9 +878,7 @@ def app_cases(work, resident, outsider, aweb_address):
     assert refused["code"] == "origin_verification_required", refused
     refusals.append(("manifest claiming another origin", refused["code"]))
     assert start_app(last_id) == last_manifest
-    assert (tree(resident["home"]), app_tables()) == before, (
-        "a refused install changed state"
-    )
+    unchanged(before, resident["home"], "a refused install")
     assert installation(resident["team_id"], last_id) == last_server
     print(f"PASS install refusals change nothing: {refusals}", flush=True)
 
