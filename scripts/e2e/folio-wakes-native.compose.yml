@@ -55,6 +55,12 @@ services:
       AWID_RATE_LIMIT_BACKEND: redis
       # Empty only where the runner reads this file, which never starts awid.
       AWID_SERVICE_TOKEN: ${FOLIO_WAKES_AWID_SERVICE_TOKEN:-}
+      # The registry's own standing key (awid/README.md, Deploy the standing
+      # feed): a fresh Ed25519 seed the lane's seed writes for this run, in a
+      # volume only the registry mounts.
+      AWID_STANDING_SIGNING_KEY_FILE: /run/secrets/awid/standing-signing.pem
+    volumes:
+      - registry-secrets:/run/secrets/awid:ro
 
   aweb:
     dns: ["${FOLIO_WAKES_DNS_IP:-127.0.0.11}"]
@@ -96,3 +102,7 @@ services:
     profiles: [frozen-client]
   client:
     profiles: [frozen-client]
+
+volumes:
+  registry-secrets:
+    name: ${FOLIO_WAKES_PROJECT:-abrm-folio}-registry-secrets

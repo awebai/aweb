@@ -10,6 +10,7 @@ every departure from the normal profile:
 - no service runs a development or test environment, skips DNS verification,
   allows an insecure delivery origin or disables the registry's rate limits;
 - only the registry and its paired team server hold the operator token;
+- the registry signs standing with its own key, which only it mounts;
 - the team server lists its apps' internal origins as an operator does, so
   it fetches their manifests with its own fetcher;
 - the frozen client and its Folio fixture are not selected.
@@ -29,6 +30,7 @@ EXCEPTIONS = (
     "AWID_RATE_LIMIT_DISABLED",
 )
 TOKEN_HOLDERS = ("awid", "aweb")
+STANDING_KEY = "/run/secrets/awid/standing-signing.pem"
 FROZEN = ("client", "folio")
 
 
@@ -44,6 +46,11 @@ def checked_profile(config, token):
             refusals.append(f"frozen service {name} is selected")
     for name, service in sorted(services.items()):
         environment = service.get("environment") or {}
+        if name != "awid" and any(
+            volume.get("source") == "registry-secrets"
+            for volume in service.get("volumes", [])
+        ):
+            refusals.append(f"{name} mounts the registry's secrets")
         for key in EXCEPTIONS:
             if key in environment:
                 refusals.append(f"{name} sets {key}")
@@ -58,6 +65,10 @@ def checked_profile(config, token):
     if awid.get("AWID_PUBLIC_ORIGINS") != REGISTRY:
         refusals.append(
             f"awid serves public origins {awid.get('AWID_PUBLIC_ORIGINS')}, not {REGISTRY}"
+        )
+    if awid.get("AWID_STANDING_SIGNING_KEY_FILE") != STANDING_KEY:
+        refusals.append(
+            "awid has no standing signing key (AWID_STANDING_SIGNING_KEY_FILE)"
         )
     server = (services.get("aweb") or {}).get("environment") or {}
     if not server.get("AWEB_APP_INTERNAL_ORIGINS"):

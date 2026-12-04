@@ -19,6 +19,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 from folio_wakes_barrier import holding, release
@@ -165,6 +166,49 @@ def publish_record(record):
     head, _, rest = text.partition("(")
     serial, _, tail = rest.partition(" ")
     ZONE.write_text(f"{head}({int(serial) + 1} {tail}{record}\n")
+
+
+def registry_standing():
+    """The registry's public standing answers over the lane's TLS, as a
+    member's server reads them (awid/README.md, Deploy the standing feed):
+    its current key, and its signed feed read to the committed head, whose
+    observation is fresh. Ed25519 verification of the feed is the team
+    server's own, on every standing check the cases below rely on."""
+
+    def read(path):
+        with urllib.request.urlopen(REGISTRY + path) as response:
+            assert response.headers["Cache-Control"] == "no-store", path
+            return json.loads(response.read())
+
+    key = read("/v1/registry/signing-key")
+    assert set(key) == {"did_key"} and key["did_key"].startswith("did:key:z"), key
+    print(f"--- registry signing key ---\n{json.dumps(key)}", flush=True)
+    after = "0"
+    while True:
+        feed = read(f"/v1/revocation-feed?after={after}")
+        print(f"--- registry feed after {after} ---\n{json.dumps(feed)}", flush=True)
+        assert set(feed) == {
+            "issuer",
+            "after",
+            "cut",
+            "handles",
+            "observed_at",
+            "signature",
+        }, feed
+        assert feed["issuer"] == REGISTRY and feed["after"] == after, feed
+        assert int(feed["cut"]) - int(after) == len(feed["handles"]), feed
+        assert feed["signature"], feed
+        if feed["observed_at"] is not None:
+            break
+        after = feed["cut"]
+    observed = datetime.strptime(feed["observed_at"], "%Y-%m-%dT%H:%M:%SZ")
+    age = datetime.now(timezone.utc) - observed.replace(tzinfo=timezone.utc)
+    assert abs(age.total_seconds()) < 60, (feed, age)
+    print(
+        f"PASS the registry serves its standing key {key['did_key']} at {REGISTRY}"
+        f" and a signed feed fresh at its head {feed['cut']}",
+        flush=True,
+    )
 
 
 def lane_address():
@@ -629,6 +673,7 @@ def check_install(member, installed, served, app_id, origin, granted):
 
 
 def main():
+    registry_standing()
     aweb_address = lane_address()
     work = WORK
     work.chmod(0o755)

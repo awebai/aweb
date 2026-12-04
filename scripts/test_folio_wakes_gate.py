@@ -141,6 +141,11 @@ class FolioGateTests(unittest.TestCase):
             runs = [args[3] for args in commands if args[:1] == ["run"]]
             self.assertEqual(runs, ["native"])
             self.assertFalse(any(args[:1] == ["create"] for args in commands))
+            # The seed writes the registry's per-run standing key into the
+            # volume only the registry mounts.
+            seed = next(args for args in calls if args[0] == "create")
+            self.assertIn("native-folio-registry-secrets:/registry-secrets", seed)
+            self.assertIn("FOLIO_WAKES_REGISTRY_SECRETS=/registry-secrets", seed)
             # The effective configuration is checked before anything starts,
             # and kept with the token redacted.
             checked = next(i for i, args in enumerate(commands) if "config" in args)
@@ -173,6 +178,8 @@ class FolioGateTests(unittest.TestCase):
             )
             runs = [args[3] for args in compose if args[:1] == ["run"]]
             self.assertEqual(runs, ["client"])
+            seed = next(args for args in calls if args[0] == "create")
+            self.assertFalse(any("registry-secrets" in arg for arg in seed), seed)
 
     def test_standalone_owns_its_builder_and_refuses_an_existing_project(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -91,6 +91,19 @@ class NativeProfileTests(unittest.TestCase):
         self.assertEqual(awid["AWID_SERVICE_TOKEN"], "[redacted]")
         # The shipped Redis rate limits apply.
         self.assertEqual(awid["AWID_RATE_LIMIT_BACKEND"], "redis")
+        # The registry signs standing with its own key, a per-run seed file
+        # that only the registry mounts.
+        self.assertEqual(
+            awid["AWID_STANDING_SIGNING_KEY_FILE"],
+            "/run/secrets/awid/standing-signing.pem",
+        )
+        holders = sorted(
+            name
+            for name, service in redacted["services"].items()
+            for volume in service.get("volumes", [])
+            if volume.get("source") == "registry-secrets"
+        )
+        self.assertEqual(holders, ["awid"])
         for name in ("awid", "aweb", "native"):
             self.assertEqual(redacted["services"][name]["dns"], ["10.9.8.7"], name)
         aweb = redacted["services"]["aweb"]
@@ -149,6 +162,37 @@ class NativeProfileTests(unittest.TestCase):
             "aweb lists no operator app origins (AWEB_APP_INTERNAL_ORIGINS)",
             str(refused.exception),
         )
+
+    def test_a_registry_without_its_standing_key_is_refused(self):
+        config = effective(BASE, NATIVE)
+        config["services"]["awid"]["environment"].pop("AWID_STANDING_SIGNING_KEY_FILE")
+        with self.assertRaises(ProfileRefused) as refused:
+            checked_profile(config, TOKEN)
+        self.assertIn(
+            "awid has no standing signing key (AWID_STANDING_SIGNING_KEY_FILE)",
+            str(refused.exception),
+        )
+
+    def test_the_registry_key_mounted_elsewhere_is_refused(self):
+        config = effective(BASE, NATIVE)
+        config["services"]["native"]["volumes"].append(
+            {
+                "type": "volume",
+                "source": "registry-secrets",
+                "target": "/registry-secrets",
+            }
+        )
+        config["services"]["redis"]["volumes"] = [
+            {
+                "type": "volume",
+                "source": "registry-secrets",
+                "target": "/registry-secrets",
+            }
+        ]
+        with self.assertRaises(ProfileRefused) as refused:
+            checked_profile(config, TOKEN)
+        self.assertIn("native mounts the registry's secrets", str(refused.exception))
+        self.assertIn("redis mounts the registry's secrets", str(refused.exception))
 
     def test_a_token_held_outside_the_registry_and_its_server_is_refused(self):
         config = effective(BASE, NATIVE)

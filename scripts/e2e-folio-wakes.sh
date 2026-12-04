@@ -69,9 +69,15 @@ launched build "${COMPOSE[@]}" build --builder "$BUILDER" ${BUILT[@]+"${BUILT[@]
 if [[ "$NATIVE_ONLY" != 1 ]]; then
   "${COMPOSE[@]}" create --no-build folio
 fi
+SEED_REGISTRY=()
+if [[ "$NATIVE_ONLY" == 1 ]]; then
+  # The registry's standing key, written into the volume only awid mounts.
+  SEED_REGISTRY=(-v "$FOLIO_WAKES_PROJECT-registry-secrets:/registry-secrets"
+    -e FOLIO_WAKES_REGISTRY_SECRETS=/registry-secrets)
+fi
 docker create --name "$SEED" --user 0 --entrypoint /app/.venv/bin/python \
   -v "$FOLIO_WAKES_PROJECT-fixture:/fixture" -v "$FOLIO_WAKES_PROJECT-zones:/zones" \
-  -v "$FOLIO_WAKES_PROJECT-barrier:/barrier" \
+  -v "$FOLIO_WAKES_PROJECT-barrier:/barrier" ${SEED_REGISTRY[@]+"${SEED_REGISTRY[@]}"} \
   -e PYTHONPATH=/fixture/test-support \
   "$FOLIO_WAKES_PROJECT-aweb" /fixture/e2e/folio_wakes_prepare.py >/dev/null
 docker cp "$ROOT/scripts/e2e/." "$SEED:/fixture/e2e"
