@@ -235,6 +235,24 @@ func TestIDTeamRegisterIsRefusedForAnotherOrigin(t *testing.T) {
 	}
 }
 
+// A --service that is not the service's API base reaches no registration
+// route: with the API mounted under /api, the bare origin is refused as the
+// server answers it (404), nothing is registered, and the same team then
+// registers at the mounted base for the first time.
+func TestIDTeamRegisterAtAnotherMountIsRefused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	op := newServiceOperator(t, ctx)
+	refused := op.register(t, op.origin).refusal(t)
+	if refused["code"] != "http_error" || refused["http_status"] != float64(http.StatusNotFound) {
+		t.Fatalf("refusal %v; want the server's 404 at a base it does not serve", refused)
+	}
+	registered := op.register(t, op.base).answer(t, registerKeys...)
+	if registered["status"] != "created" || registered["service_url"] != op.origin {
+		t.Fatalf("register at the mounted base %v; want the team created, signing %s", registered, op.origin)
+	}
+}
+
 // The register answer is the signed request's: the service reports its
 // outcome, and a team key it names cannot replace the key that signed. The
 // service is a peer, at its origin's root or under /api, that takes the POST
