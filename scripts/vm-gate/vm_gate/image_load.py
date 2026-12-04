@@ -1,15 +1,19 @@
-"""Run in the guest as root, before any step: load one admitted image and prove what was loaded.
+"""Run in the guest as root, before any step: load the admitted image and prove what was loaded.
 
 `python3 image_load.py SPEC SPEC_SHA256 NAME ARCHIVE OUT LOG`
 
 The archive is the run-owned copy of the spec's images.NAME, uploaded read-only.
 Nothing is loaded unless the shipped spec is the admitted one and the archive
 is the admitted bytes. The guest's image store must be containerd's: there a
-loaded image's immutable ID is the digest of the image the layout names (the
-released index, or the export's manifest), which the host has already read
-down to its linux/amd64 member, config and layers. The load selects the spec's
-platform; the readback asserts that ID, and the platform-selected inspect the
-config's OS, architecture and revision. Nothing is pulled.
+loaded image's immutable ID is the digest of the manifest the layout names,
+which the host has already read down to its config and layers. The load
+selects the spec's platform. Every readback names that digest, never the
+reference the load printed: the image's ID must be it, and the
+platform-selected image's ID and descriptor must be that same manifest, so
+its config is the one the host read. An engine that shows no
+platform-selected descriptor cannot prove this and is refused. The selected
+image's OS, architecture and revision label are checked too. Nothing is
+pulled.
 
 OUT is written, read-only, only when every check holds: it is what the steps
 read. LOG and stdout always carry the record, its error included.
@@ -23,6 +27,10 @@ import sys
 
 CONTAINERD_STORE = ["driver-type", "io.containerd.snapshotter.v1"]
 REVISION_LABEL = "org.opencontainers.image.revision"
+MANIFEST_TYPES = {
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+}
 
 
 class Problem(Exception):
@@ -30,8 +38,8 @@ class Problem(Exception):
 
 
 def top(entry):
-    """The digest of the image the archive's layout names: Cloud's index, the export's manifest."""
-    return entry["index"].split("@", 1)[1] if "index" in entry else entry["manifest"]
+    """The digest of the image the archive's layout names: the export's manifest."""
+    return entry["manifest"]
 
 
 def file_sha256(path):
@@ -65,7 +73,6 @@ def load(record, spec_path, spec_sha256, name, archive, docker):
     platform = entry["platform"]
     record.update(
         top=expected,
-        index=entry.get("index"),
         manifest=entry["manifest"],
         config=entry["config"],
         platform=platform,
@@ -77,11 +84,10 @@ def load(record, spec_path, spec_sha256, name, archive, docker):
         raise Problem(
             f"the archive is {received}, not the admitted {entry['archive_sha256']}"
         )
-    if name == "registry":
-        record["qualified_by"] = {
-            k: entry[k]
-            for k in ("run_id", "receipt_sha256", "spec_sha256", "step", "artifact")
-        }
+    record["qualified_by"] = {
+        k: entry[k]
+        for k in ("run_id", "receipt_sha256", "spec_sha256", "step", "artifact")
+    }
 
     code, stdout, stderr = docker(
         ["docker", "version", "--format", "{{.Server.Version}} {{.Server.APIVersion}}"]
@@ -113,7 +119,7 @@ def load(record, spec_path, spec_sha256, name, archive, docker):
     record["loaded"] = loaded[0]
 
     image = docker_json(
-        docker, ["docker", "image", "inspect", "--format", "{{json .}}", loaded[0]]
+        docker, ["docker", "image", "inspect", "--format", "{{json .}}", expected]
     )
     record["id"] = image.get("Id")
     record["repo_tags"] = image.get("RepoTags")
@@ -131,16 +137,36 @@ def load(record, spec_path, spec_sha256, name, archive, docker):
             platform,
             "--format",
             "{{json .}}",
-            loaded[0],
+            expected,
         ],
     )
     labels = (selected.get("Config") or {}).get("Labels") or {}
     record.update(
         platform_id=selected.get("Id"),
+        descriptor=selected.get("Descriptor"),
         os=selected.get("Os"),
         architecture=selected.get("Architecture"),
         revision=labels.get(REVISION_LABEL),
     )
+    if record["platform_id"] != entry["manifest"]:
+        raise Problem(
+            f"the {platform} platform-selected image is {record['platform_id']}, "
+            f"not the admitted manifest {entry['manifest']}"
+        )
+    descriptor = record["descriptor"]
+    if not isinstance(descriptor, dict):
+        raise Problem(
+            "the guest's Docker shows no platform-selected descriptor: it cannot prove "
+            "the selected image is the admitted manifest and its config"
+        )
+    if (
+        descriptor.get("digest") != entry["manifest"]
+        or descriptor.get("mediaType") not in MANIFEST_TYPES
+    ):
+        raise Problem(
+            f"the {platform} platform-selected descriptor is {descriptor}, "
+            f"not the admitted manifest {entry['manifest']}"
+        )
     if f"{record['os']}/{record['architecture']}" != platform:
         raise Problem(
             f"the loaded {platform} image is {record['os']}/{record['architecture']}"

@@ -1,8 +1,7 @@
-"""OCI image layouts built in a test, shaped as the two retained archives are.
+"""OCI image layouts built in a test, shaped as the qualified registry export is.
 
-A Cloud archive is buildx's export: index.json names one image index, which
-holds an amd64 and an arm64 image and their attestation manifests. A registry
-archive is skopeo's oci-archive: index.json names the single image manifest.
+A registry archive is skopeo's oci-archive: index.json names the single image
+manifest.
 """
 
 import hashlib
@@ -70,49 +69,6 @@ class Layout:
                 member = tarfile.TarInfo(name)
                 member.size = len(data)
                 tar.addfile(member, io.BytesIO(data))
-
-
-def cloud_archive(path, revision, *, amd64=True):
-    """The released index's shape; returns the index, amd64 manifest and config digests."""
-    layout = Layout()
-    amd, amd_config = layout.image("amd64" if amd64 else "s390x", revision)
-    arm, _ = layout.image("arm64", revision)
-    attestation = layout.add(
-        {
-            "schemaVersion": 2,
-            "mediaType": MANIFEST,
-            "config": layout.add(b"{}", "application/vnd.in-toto+json"),
-            "layers": [layout.add(b"provenance", "application/vnd.in-toto+json")],
-        },
-        MANIFEST,
-        platform={"os": "unknown", "architecture": "unknown"},
-        annotations={"vnd.docker.reference.type": "attestation-manifest"},
-    )
-    index = layout.add(
-        {
-            "schemaVersion": 2,
-            "mediaType": INDEX,
-            "manifests": [
-                {
-                    **amd,
-                    "platform": {
-                        "os": "linux",
-                        "architecture": "amd64" if amd64 else "s390x",
-                    },
-                },
-                {**arm, "platform": {"os": "linux", "architecture": "arm64"}},
-                attestation,
-            ],
-        },
-        INDEX,
-    )
-    layout.write(path, index)
-    return {
-        "index": index["digest"],
-        "manifest": amd["digest"],
-        "config": amd_config["digest"],
-        "layout": layout,
-    }
 
 
 def registry_archive(path, revision, architecture="amd64"):

@@ -148,8 +148,8 @@ def admit(spec_path, repo, sha, approved_root_specs=(), state_root=None):
     config's servers_root_specs, so any change to its commands, sources or
     inputs is refused before boot; the flag alone grants nothing.
 
-    The optional images member names the images the guest loads before its
-    steps (images.py); a registry image's qualifying run is found under
+    The optional images member names the registry image the guest loads
+    before its steps (images.py); its qualifying run is found under
     state_root."""
     try:
         text = Path(spec_path).read_bytes()
@@ -197,7 +197,7 @@ def admit(spec_path, repo, sha, approved_root_specs=(), state_root=None):
             or type(registry.get("port")) is not int
         ):
             raise Refused("the registry needs a name and a port")
-    admitted_images = images.admit(spec.get("images"), state_root, green)
+    admitted_images = images.admit(spec.get("images"), state_root)
     steps = spec.get("steps")
     if not isinstance(steps, list) or not steps:
         raise Refused("the spec has at least one step")

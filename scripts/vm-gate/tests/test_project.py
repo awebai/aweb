@@ -14,7 +14,7 @@ from vm_gate.errors import Infrastructure
 from test_config import hashes
 from test_release import CloudFixture, commit
 from test_source import git
-from oci_fixture import cloud_archive
+from test_images import QualifyingRun
 
 # Cloud's gate takes the image index; the launcher resolves its amd64 member.
 INDEX = "ghcr.io/awebai/ac@sha256:" + "a" * 64
@@ -722,53 +722,48 @@ class ProjectJob(CloudFixture, unittest.TestCase):
         self.assertEqual(servers["spec_bytes"], spec.read_bytes())
         self.assertIn(f"--spec-sha256 {digest(spec.read_bytes())} ", call["command"])
 
-    def cloud_image(self, **changes):
-        archive = self.root / "retained/cloud-oci.tar"
-        archive.parent.mkdir(exist_ok=True)
-        built = cloud_archive(archive, "2" * 40)
-        entry = {
-            "index": "ghcr.io/awebai/awebai-org@" + built["index"],
-            "manifest": built["manifest"],
-            "config": built["config"],
-            "platform": "linux/amd64",
-            "revision": "2" * 40,
-            "archive": str(archive),
-            "archive_sha256": digest(archive.read_bytes()),
-        }
-        entry.update(changes)
-        return entry
+    def registry_image(self, **changes):
+        """The qualified export of a completed run in the operator's own, canonical state_root."""
+        state_root = (self.root / "state").resolve()
+        config = json.loads(self.config.read_text())
+        config["state_root"] = str(state_root)
+        self.config.write_text(json.dumps(config))
+        self.qualified = QualifyingRun(state_root, self.root / "receipts/b7.json")
+        return self.qualified.entry(**changes)
 
     def test_servers_images_are_staged_shipped_recorded_and_their_copies_removed(self):
-        spec = self.servers_spec(images={"cloud": self.cloud_image()})
+        spec = self.servers_spec(images={"registry": self.registry_image()})
         self.servers_evidence()
         seen = []
         runtime = self.runtime
 
         def staged_runtime(**kwargs):
-            staged = kwargs["executor_factory"].keywords["servers"]["images"]["cloud"][
-                "staged"
-            ]
+            staged = kwargs["executor_factory"].keywords["servers"]["images"][
+                "registry"
+            ]["staged"]
             seen.append(Path(staged).read_bytes())
-            (kwargs["directory"] / "image-cloud.stdout").write_text(
-                json.dumps({"name": "cloud", "id": "sha256:" + "9" * 64, "error": None})
+            (kwargs["directory"] / "image-registry.stdout").write_text(
+                json.dumps(
+                    {"name": "registry", "id": "sha256:" + "9" * 64, "error": None}
+                )
             )
             return runtime(**kwargs)
 
         self.runtime = staged_runtime
         code, receipt = self.invoke_servers(spec)
         self.assertEqual(code, 0, receipt)
-        archive = self.root / "retained/cloud-oci.tar"
+        archive = self.qualified.archive
         self.assertEqual(seen, [archive.read_bytes()])
-        cloud = receipt["images"]["cloud"]
-        self.assertEqual(cloud["archive_sha256"], digest(archive.read_bytes()))
-        self.assertEqual(len(cloud["graph"]["other_manifests"]), 2)
-        self.assertEqual(cloud["guest"]["id"], "sha256:" + "9" * 64)
+        registry = receipt["images"]["registry"]
+        self.assertEqual(registry["archive_sha256"], digest(archive.read_bytes()))
+        self.assertEqual(registry["graph"]["descriptors"], 3)
+        self.assertEqual(registry["guest"]["id"], "sha256:" + "9" * 64)
         directory = Path(receipt["evidence"]).parent
         self.assertFalse((directory / "images").exists())
         self.assertTrue(archive.exists())
 
     def test_a_servers_run_that_fails_before_its_machine_still_removes_the_copies(self):
-        spec = self.servers_spec(images={"cloud": self.cloud_image()})
+        spec = self.servers_spec(images={"registry": self.registry_image()})
 
         def failing_runtime(**kwargs):
             self.calls.append(kwargs)
@@ -782,7 +777,7 @@ class ProjectJob(CloudFixture, unittest.TestCase):
         directory = self.root / "state/runs" / receipt["run_id"]
         self.assertTrue(directory.exists())
         self.assertFalse((directory / "images").exists())
-        self.assertTrue((self.root / "retained/cloud-oci.tar").exists())
+        self.assertTrue(self.qualified.archive.exists())
 
     def test_servers_without_images_records_none(self):
         spec = self.servers_spec()
@@ -793,7 +788,7 @@ class ProjectJob(CloudFixture, unittest.TestCase):
 
     def test_a_servers_image_that_is_not_its_graph_starts_no_machine(self):
         spec = self.servers_spec(
-            images={"cloud": self.cloud_image(config="sha256:" + "3" * 64)}
+            images={"registry": self.registry_image(config="sha256:" + "3" * 64)}
         )
         code, receipt = self.invoke_servers(spec)
         self.assertEqual(code, 2, receipt)
