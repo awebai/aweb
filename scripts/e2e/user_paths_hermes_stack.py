@@ -43,6 +43,11 @@ CASES = [
     ),
     ("team", "test_live_delivery.LiveDeliveryTests.test_strict_team_intake", 270),
     (
+        "unauthorized",
+        "test_live_delivery.LiveDeliveryTests.test_a_verified_unlisted_sender_is_refused_by_hermes",
+        120,
+    ),
+    (
         "clarify",
         "test_live_delivery.LiveDeliveryTests.test_clarify_refusal_and_ordered_content",
         120,

@@ -240,7 +240,9 @@ async def main():
     if CASE == "unverified_send":
         await queue_unverified()
         return
-    team_senders = await prepare_team_senders() if CASE == "team" else {}
+    team_senders = (
+        await prepare_team_senders() if CASE in {"team", "unauthorized"} else {}
+    )
     runner = GatewayRunner()
     # Obtain the actual installed plugin class. Probes wrap the real I/O, never
     # fabricate its return values or bypass the gateway handler.
@@ -255,6 +257,7 @@ async def main():
     original_turn = GatewayRunner._handle_message_with_agent
     original_handle = cls.handle_message
     original_send = cls.send
+    original_authorized = GatewayRunner._is_user_authorized_for_source
     release = asyncio.Event()
     connected = asyncio.Event()
     fault = asyncio.Event()
@@ -275,6 +278,7 @@ async def main():
     client_sends = []
     home_notice_results = []
     home_logs = []
+    authorizations = []
 
     class HomeHintLog(logging.Handler):
         def emit(self, record):
@@ -412,6 +416,18 @@ async def main():
             "role_authorized": value.source.role_authorized,
         }
         return await original_handle(self, value)
+
+    def authorization(self, source, **kwargs):
+        # Hermes's own source-aware decision, recorded as it returns.
+        authorized = original_authorized(self, source, **kwargs)
+        authorizations.append(
+            {
+                "chat_id": source.chat_id,
+                "user_id": source.user_id,
+                "authorized": authorized,
+            }
+        )
+        return authorized
 
     async def ordinary_turn(self, value, source, key, generation):
         nonlocal pending, pending_key
@@ -593,6 +609,7 @@ async def main():
     cls.handle_message = ingress_event
     cls.send = observe_send
     GatewayRunner._handle_message_with_agent = ordinary_turn
+    GatewayRunner._is_user_authorized_for_source = authorization
     cls._handle_stdio_line = line
     try:
         runner_start_seconds = await start(runner)
@@ -1030,6 +1047,69 @@ async def main():
                 home_logs=home_logs,
                 turns=turns,
             )
+        elif CASE == "unauthorized":
+            # Strict team mode is off: only <domain>/alice is allowed. The
+            # other-team sender is verified and admitted by the server, so
+            # only Hermes's own authorization stands between it and a turn.
+            unlisted = team_senders["other"]
+            sent = await mail(
+                "verified unlisted sender", sender=unlisted, to=RECEIVER["address"]
+            )
+            mid, conversation = sent["message_id"], sent["conversation_id"]
+            stored = await mail_row(mid)
+            assert stored is not None and stored["from_alias"], stored
+            await until(
+                lambda: "mail:" + mid in adapter._ignored,
+                "the unlisted sender's mail was not refused",
+                20,
+            )
+            presented = [entry for entry in lines if entry.get("message_id") == mid]
+            assert len(presented) == 1, presented
+            assert presented[0].get("verified") == "true", presented
+            assert presented[0].get("trust_status") in VERIFIED, presented
+            assert mid in ingress, "the verified mail never reached Hermes"
+            decisions = [
+                a for a in authorizations if a["chat_id"] == "mail:" + conversation
+            ]
+            assert decisions and not any(a["authorized"] for a in decisions), decisions
+            neighbour = await mail("allowed neighbour")
+            await until(
+                lambda: any(r["input"] == neighbour["message_id"] for r in replies),
+                "the allowed neighbour was not answered",
+                20,
+            )
+
+            async def neighbour_read():
+                found = await mail_row(neighbour["message_id"])
+                return found if found["read_at"] else None
+
+            neighbour_row = await until(
+                neighbour_read, "the allowed neighbour was not acknowledged", 20
+            )
+            assert any(
+                a["chat_id"] == "mail:" + neighbour["conversation_id"]
+                and a["authorized"]
+                for a in authorizations
+            ), authorizations
+            stored = await mail_row(mid)
+            assert stored["read_at"] is None, stored
+            answered = await row(
+                "SELECT count(*) AS n FROM aweb.messages"
+                " WHERE conversation_id = $1::uuid AND from_alias = 'hermes'",
+                conversation,
+            )
+            assert answered["n"] == 0, answered
+            assert not any(t["message_id"] == mid for t in turns), turns
+            assert not any(r["input"] == mid for r in replies), replies
+            report(
+                input=stored,
+                presented=presented,
+                decisions=decisions,
+                hermes_replies_in_conversation=answered["n"],
+                neighbour=neighbour_row,
+                ordinary_turn=False,
+                reply=False,
+            )
         elif CASE == "unverified":
             queued = json.loads(UNVERIFIED_FILE.read_text())
             target = queued["message_id"]
@@ -1075,6 +1155,7 @@ async def main():
         cls._handle_stdio_line = original_line
         cls.handle_message = original_handle
         GatewayRunner._handle_message_with_agent = original_turn
+        GatewayRunner._is_user_authorized_for_source = original_authorized
         cls.send = original_send
         plugin_logger.removeHandler(home_log)
 

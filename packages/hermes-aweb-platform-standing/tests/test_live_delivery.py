@@ -72,6 +72,9 @@ class LiveDeliveryTests(unittest.TestCase):
     def test_strict_team_intake(self):
         self.probe("team")
 
+    def test_a_verified_unlisted_sender_is_refused_by_hermes(self):
+        self.probe("unauthorized")
+
     def test_stream_health(self):
         self.probe("health")
 
