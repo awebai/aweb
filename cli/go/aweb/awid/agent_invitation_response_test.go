@@ -148,7 +148,8 @@ func TestAgentInvitationReplyClosedCodes(t *testing.T) {
 	}{
 		{awid.AgentInvitationMint, 400, "malformed"}, {awid.AgentInvitationMint, 401, "request_unauthenticated"},
 		{awid.AgentInvitationMint, 403, "starter_not_a_current_member"}, {awid.AgentInvitationMint, 409, "commitment_mismatch"},
-		{awid.AgentInvitationMint, 409, "human_condition_mismatch"}, {awid.AgentInvitationMint, 503, "evidence_unavailable"},
+		{awid.AgentInvitationMint, 409, "human_condition_mismatch"}, {awid.AgentInvitationMint, 409, "invitation_already_outstanding"},
+		{awid.AgentInvitationMint, 503, "evidence_unavailable"},
 		{awid.AgentInvitationInspect, 400, "malformed"}, {awid.AgentInvitationInspect, 404, "invitation_unknown"},
 	} {
 		t.Run(fmt.Sprintf("%d/%d/%s", c.operation, c.status, c.code), func(t *testing.T) {
@@ -320,5 +321,43 @@ func TestAgentInvitationReplyAmbiguousJSONAndPrivacy(t *testing.T) {
 	}
 	if _, ok := zero.MintToken(); ok {
 		t.Fatal("zero response became a mint")
+	}
+}
+
+// A mint's outstanding-invitation refusal is not an inspection or a retained
+// acceptance result. Its opaque 403 gate-code neighbour remains open.
+func TestAgentInvitationReplyOutstandingCodeDisclosesNoResult(t *testing.T) {
+	const code = "invitation_already_outstanding"
+	for _, key := range []string{"invite_id", "admission_id", "certificate_id", "token", "token_prefix", "issuer_did_key", "status"} {
+		t.Run("no-disclosure/"+key, func(t *testing.T) {
+			body := invitationReplyJSON(t, map[string]any{"code": code, key: "must-not-be-disclosed"})
+			requireInvalidInvitationReply(t, awid.AgentInvitationMint, 409, body)
+		})
+	}
+	for name, c := range map[string]struct {
+		status int
+		fields map[string]any
+	}{
+		"code-only":   {409, map[string]any{"code": code}},
+		"not-current": {409, map[string]any{"status": "admitted_not_current", "invite_id": "original-invite", "admission_id": "original-admission", "certificate_id": "original-certificate", "code": code}},
+		"unavailable": {503, map[string]any{"status": "unavailable", "invite_id": "original-invite", "admission_id": "original-admission", "certificate_id": "original-certificate", "code": code}},
+	} {
+		t.Run("not-an-acceptance/"+name, func(t *testing.T) {
+			result, err := awid.DecodeAgentAdmissionResponse(c.status, invitationReplyJSON(t, c.fields))
+			if !errors.Is(err, awid.ErrInvalidAgentAdmissionResponse) || result.Kind() != awid.AgentAdmissionInvalid || result.Fields() != (awid.AgentAdmissionResponseFields{}) {
+				t.Fatal("mint refusal became an acceptance result")
+			}
+			if _, ok := result.AdmittedClaim(); ok {
+				t.Fatal("mint refusal became an admitted claim")
+			}
+		})
+	}
+	body := invitationReplyJSON(t, map[string]any{"status": "refused", "invite_id": "original-invite", "admission_id": "original-admission", "code": code})
+	refused, err := awid.DecodeAgentAdmissionResponse(403, body)
+	if err != nil || refused.Kind() != awid.AgentAdmissionRefused || refused.Fields().Code != code {
+		t.Fatal("opaque gate refusal vocabulary was narrowed")
+	}
+	if _, ok := refused.AdmittedClaim(); ok {
+		t.Fatal("opaque refusal became admitted")
 	}
 }
