@@ -17,6 +17,8 @@ import { discoverRepo, discoverWorkspace, loadLocal, observeWorkspace } from "..
 import { activateLocalInputs, localRevision, recordLocalInput, resetLocalInputs } from "../lib/local-inputs.mjs";
 import { observeResolvedDeployment, resetResolvedDeployment } from "../lib/resolved-deployment.mjs";
 import fs from "node:fs";
+import childProcess from "node:child_process";
+import { discoverOrStandalone } from "../lib/member-clone.mjs";
 import { syncBuiltinESMExports } from "node:module";
 import { entry, incompleteOf, REQUEST_LIMIT, unresolvedOf } from "../lib/org-source-read.mjs";
 
@@ -791,4 +793,79 @@ test("§2.1 standalone: its own key under the standalone: ref, every other reque
   assert.deepEqual([rows[0].status, rows[0].commit], ["read", f.members.ssh.commit]);
   // h was recorded only under its https URL, which is also git:<source>'s: read.
   assert.deepEqual([rows[1].status, rows[1].commit], ["read", f.members.https.commit]);
+});
+
+test("§2.1 a moved repository: listed under its previous spelling, requested by its current key, it is read under the listed ref at startup's commit (the alias finds the ref; it confers nothing)", async () => {
+  const base = scratchDir(), cacheDir = join(base, "cache"), deployment = join(base, "deployment");
+  const old = "git:github.com/awebai/oats-okf", oldUrl = "https://github.com/awebai/oats-okf.git";
+  const member = bareRepo(base, "moved", { ...MEMBER_FILES, "oats-membership.yaml": `schemaVersion: 2\nworkspace: ${WS_URL}\n` });
+  const host = bareRepo(base, "ws", { "oats-workspace.yaml": `schemaVersion: 2\nname: acme\nmembers:\n  - ${old}\n` });
+  const restore = insteadOfAll(base, [[member.bare, oldUrl], [host.bare, WS_URL]]);
+  const session = createReadSession();
+  let discovery;
+  try { discovery = await discoverWorkspace(WS_URL, { remoteOptions: { cacheDir, session } }); }
+  finally { restore(); await session.close(); }
+  assert.equal(discovery.members[0].confirmed, true);
+  mkdirSync(deployment);
+  writeFileSync(join(deployment, "oats-local.yaml"), `schemaVersion: 2\nworkspace: ${WS_URL}\n`);
+  const r = await run({ v: 8, repositories: [{ source: "github.com/oats-project/oats-okf" }], packages: [], deployment }, { OATS_REMOTE_CACHE: cacheDir });
+  const [row] = r.envelope.result.repositories;
+  assert.deepEqual([row.status, row.commit], ["read", discovery.members[0].commit]);
+  // The row's key is the observed one, exactly startup's member row's; the request's spelling stays in `source`.
+  assert.deepEqual([row.source, row.key], ["github.com/oats-project/oats-okf", discovery.members[0].key]);
+});
+
+/** Run `fn` recording every git process node:child_process spawns: its args, its directory and what is written to
+ *  its stdin (cat-file --batch takes the object names there). → [{ args, cwd, stdin }]. */
+async function tracingGit(fn) {
+  const real = childProcess.spawn;
+  const seen = [];
+  childProcess.spawn = function (command, args = [], options = {}) {
+    const child = real.call(this, command, args, options);
+    const entry = { args: [...args].map(String), cwd: String(options.cwd ?? ""), stdin: "" };
+    seen.push(entry);
+    const write = child.stdin?.write;
+    if (write) child.stdin.write = function (chunk, ...rest) { entry.stdin += String(chunk); return write.call(this, chunk, ...rest); };
+    return child;
+  };
+  syncBuiltinESMExports();
+  try { await fn(); } finally { childProcess.spawn = real; syncBuiltinESMExports(); }
+  return seen;
+}
+
+test("§2.1 workspace: names a member (option (a)): startup follows its membership to the host; the reader gives host-invalid on every repository row, never reads the membership or the tree and never observes the second host; package rows keep their lock path", async () => {
+  const f = await workspaceFixture({ local: "schemaVersion: 2\nworkspace: https://example.invalid/o/h.git\n" });
+  const hostDir = join(f.cacheDir, createHash("sha256").update("example.invalid/o/ws").digest("hex"));
+  // git reads blobs by object id (a path lookup lists the tree, then reads the one blob), so the member's membership
+  // and the soul and capability files only an enumeration reads are named by their ids, from the member's own repository.
+  const oid = (spec) => execFileSync("git", ["-C", f.bares.https, "rev-parse", spec], { encoding: "utf8" }).trim();
+  const membershipBlob = oid("HEAD:oats-membership.yaml");
+  const enumerated = [oid("HEAD:souls/a/soul.yaml"), oid("HEAD:capabilities/x/oats.json")];
+  const names = (procs, id) => procs.some((x) => x.stdin.includes(id) || x.args.some((a) => a.includes(id)));
+  const mentions = (fsPaths, procs) => ({
+    secondHost: fsPaths.some((p) => p.startsWith(hostDir)) || procs.some((x) => x.cwd.startsWith(hostDir) || x.args.some((a) => a.startsWith(hostDir))),
+    membership: names(procs, membershipBlob),
+    enumeration: enumerated.some((id) => names(procs, id)),
+  });
+
+  // Startup's own path, offline over the same cache, follows the member to its host: the trace can see both reads.
+  let startup, startupGit;
+  const startupFs = await tracingFs(async () => { startupGit = await tracingGit(async () => {
+    const session = createReadSession({ offline: true, readOnly: true });
+    try { startup = await discoverOrStandalone(loadLocal(f.deployment).local, { deployment: f.deployment, remoteOptions: { cacheDir: f.cacheDir, session } }); }
+    finally { await session.close(); }
+  }); });
+  assert.equal(startup.key, f.host.key, "a start follows the membership to the real host");
+  assert.deepEqual(mentions(startupFs, startupGit), { secondHost: true, membership: true, enumeration: true });
+
+  let r, git;
+  const seen = await tracingFs(async () => { git = await tracingGit(async () => {
+    r = await run({ v: 8, repositories: [{ source: "example.invalid/o/h" }, { source: "example.invalid/o/s" }], packages: [{ id: "p", version: "v1" }], deployment: f.deployment }, { OATS_REMOTE_CACHE: f.cacheDir });
+  }); });
+  assert.equal(r.code, 0, r.text);
+  for (const row of r.envelope.result.repositories) {
+    assert.deepEqual({ ...row, message: typeof row.message }, { source: row.source, status: "incomplete", reason: "workspace-unread", fault: "host-invalid", message: "string" });
+  }
+  assert.deepEqual(r.envelope.result.packages, [{ id: "p", version: "v1", status: "not-verified", why: "no-lock", lock: join(f.deployment, LOCK_FILE) }]);
+  assert.deepEqual(mentions(seen, git), { secondHost: false, membership: false, enumeration: false });
 });
