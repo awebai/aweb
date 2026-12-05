@@ -391,6 +391,7 @@ class Namespace:
     last_verified_at: str | None
     created_at: str
     default_delivery_origin: str | None = None
+    delegation: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -5056,6 +5057,7 @@ def _namespace_from_json(data: dict[str, Any]) -> Namespace:
         last_verified_at=data.get("last_verified_at"),
         created_at=data["created_at"],
         default_delivery_origin=data.get("default_delivery_origin"),
+        delegation=data.get("delegation"),
     )
 
 
