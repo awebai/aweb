@@ -218,6 +218,16 @@ It returns its evidence, or raises.
   - `aweb/mail/nonresident-refused`: mail and chat to an address that routes to
     this server but whose identity never joined or connected are refused with
     404 `recipient_identity_not_found`.
+- `aweb/chat/pending-and-held-recovery` has three teammates start chats with
+  a member: one plain, one encrypted to the member's first key, and, after
+  the member rotates and loses that key's file, one encrypted to the new key.
+  `aweb chat pending --json` lists all three and changes nothing in the chat
+  tables; the lost-key session keeps its row, blank with
+  `encryption_key_missing`. The command a held or session-less chat notice
+  teaches, `<binary> --identity-home <home> chat pending`, is run through a
+  shell as typed and prints each session with its history hint; the hinted
+  read, with the same binary and home, opens each readable session's message
+  verified.
 - `aweb/id-create/no-address` creates a machine's registered identity with
   `aweb id create --no-address --registry`, reads its key back from the
   registry, and checks that a second create in the same home refuses with

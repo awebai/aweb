@@ -48,6 +48,7 @@ REQUIRED_CASES = [
     "aweb/inbound-mode/contacts-only-refuses-a-non-contact",
     "aweb/contacts/admit-under-contacts-only-until-removed",
     "aweb/mail/nonresident-refused",
+    "aweb/chat/pending-and-held-recovery",
     "aweb/chat/send-and-leave",
     "aweb/chat/send-and-wait",
     "aweb/chat/send",

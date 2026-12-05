@@ -3845,6 +3845,134 @@ def chat_read_and_extend_wait():
     )
 
 
+def shell_quoted(value):
+    """value single-quoted as the wake notice quotes the command and home
+    (packages/channel-core/src/terminal.ts, quotedAbsolutePath)."""
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+def chat_pending_and_held_recovery():
+    """chat pending lists every pending session of the member and changes
+    nothing: a session sealed to a key the member has lost keeps its row,
+    blank with encryption_key_missing, beside the readable ones, plain and
+    encrypted (aw's partial list, cli/go/cmd/aw/e2ee_rotation_real_test.go:
+    346-360). The command a held or session-less chat notice teaches,
+    `<command> --identity-home <home> chat pending`
+    (packages/channel-core/src/terminal.ts:286-291), run through a shell as
+    typed with this exact binary, lists the sessions each with its history
+    hint, and the hinted read, run with the same binary and home, opens the
+    session's message verified."""
+    member, plain_sender, lost_sender, sealed_sender = correspondents(
+        "pending", "lost", "sealed"
+    )
+    first = answer(key_command(member, "setup"), "aweb id encryption-key setup")
+
+    def started(sender, body, *flags):
+        return answer(
+            aweb(
+                *chat_args(
+                    sender,
+                    "send-and-leave",
+                    member["alias"],
+                    *flags,
+                    "--body-file",
+                    body_file(body),
+                )
+            ),
+            "aweb chat send-and-leave",
+        )["session_id"]
+
+    plain_body = f"pending plain {secrets.token_hex(8)}"
+    lost_body = f"pending lost {secrets.token_hex(8)}"
+    sealed_body = f"pending sealed {secrets.token_hex(8)}"
+    plain = started(plain_sender, plain_body)
+    lost = started(lost_sender, lost_body, "--e2ee")
+    rotated = answer(key_command(member, "rotate"), "aweb id encryption-key rotate")
+    if rotated["key_id"] == first["key_id"]:
+        raise AssertionError(f"rotate answered {rotated} after {first}")
+    sealed = started(sealed_sender, sealed_body, "--e2ee")
+    # The member loses the key the first sealed chat was sent to.
+    Path(first["private_key_path"]).unlink()
+    before = store_digests(CHAT_TABLES)
+    listed = answer(aweb(*chat_args(member, "pending")), "aweb chat pending")
+    got = {
+        row["session_id"]: (
+            row.get("last_message"),
+            row.get("last_from"),
+            row.get("last_decrypt_error"),
+        )
+        for row in listed.get("pending") or []
+    }
+    expected = {
+        plain: (plain_body, plain_sender["alias"], None),
+        lost: ("", lost_sender["alias"], "encryption_key_missing"),
+        sealed: (sealed_body, sealed_sender["alias"], None),
+    }
+    if got != expected or len(listed["pending"]) != len(expected):
+        raise AssertionError(f"chat pending listed {got}, expected {expected}")
+    # The held notice's command, typed into a shell.
+    taught = f"{shell_quoted(AWEB)} --identity-home {shell_quoted(member['home'])} chat pending"
+    recovery = subprocess.run(
+        ["/bin/sh", "-c", taught],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        stdin=subprocess.DEVNULL,
+    )
+    if recovery.returncode != 0:
+        raise AssertionError(
+            f"{taught} exited {recovery.returncode}: {recovery.stdout}{recovery.stderr}"
+        )
+    hints = {
+        session: f'Run "aweb chat history --session-id {session}"'
+        for session in expected
+    }
+    missing = [
+        text
+        for text in ["CHATS: 3 unread conversation(s)", *hints.values()]
+        if text not in recovery.stdout
+    ]
+    if missing:
+        raise AssertionError(f"{taught} printed {recovery.stdout!r}, without {missing}")
+    if store_digests(CHAT_TABLES) != before:
+        raise AssertionError("chat pending changed the chat store")
+    # The read each readable hint teaches, with the same binary and home.
+    opened = {}
+    for session, body, sender, encrypted in [
+        (plain, plain_body, plain_sender, False),
+        (sealed, sealed_body, sealed_sender, True),
+    ]:
+        read = answer(
+            aweb(
+                "--identity-home",
+                member["home"],
+                "chat",
+                "history",
+                "--session-id",
+                session,
+                "--json",
+            ),
+            "aweb chat history --session-id",
+        )
+        rows = [
+            (m.get("body"), m.get("verification_status"))
+            for m in read.get("messages") or []
+        ]
+        if rows != [(body, "verified")]:
+            raise AssertionError(f"the hinted read of {session} answered {rows}")
+        (message,) = chat_rows(session)
+        history_read(
+            member, sender, member, session, message["message_id"], body, encrypted
+        )
+        opened[session] = message["message_id"]
+    return dict(
+        pending=listed,
+        recovery_command=taught,
+        recovery_stdout=recovery.stdout,
+        opened=opened,
+    )
+
+
 def body_file(body):
     path = WORK / "aweb" / f"chat-{os.getpid()}-{abs(hash(body))}.md"
     path.write_text(body + "\n")
@@ -4487,6 +4615,7 @@ CASES = {
     "aweb/inbound-mode/contacts-only-refuses-a-non-contact": inbound_mode_contacts_only_refuses_a_non_contact,
     "aweb/contacts/admit-under-contacts-only-until-removed": contacts_admit_under_contacts_only_until_removed,
     "aweb/mail/nonresident-refused": mail_and_chat_to_a_nonresident_refused,
+    "aweb/chat/pending-and-held-recovery": chat_pending_and_held_recovery,
     "aweb/chat/send-and-leave": chat_send_and_leave,
     "aweb/chat/send-and-wait": chat_send_and_wait,
     "aweb/chat/send": chat_send,
