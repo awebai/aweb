@@ -56,11 +56,14 @@ class FakeAwebAdapter(adapter_mod.AwebAdapter):
     def __init__(self):
         super().__init__(PlatformConfig(extra=dict(SEAT)))
         self.commands = []
+        self.bodies = []
         self.delivered = []
         self._running = True
 
     async def _run_client_json(self, *args):
         self.commands.append(args)
+        if "--body-file" in args:
+            self.bodies.append(Path(args[args.index("--body-file") + 1]).read_text())
         if args[:2] == ("mail", "reply"):
             return {"message_id": "reply-1"}
         if args[:2] == ("mail", "ack"):
@@ -286,6 +289,24 @@ class AwebAdapterTests(HermesTestCase):
             Path(send_cmd[6]).exists(), "temporary chat body file should be removed"
         )
         self.assertEqual(send_cmd[7:], ("--leave",))
+        self.assertEqual(len(adapter.commands), 1)
+
+    async def test_a_new_target_send_never_parses_its_body_or_target_as_a_flag(self):
+        # New-target and standalone sends: the body is read from a file and
+        # the target is a positional after "--".
+        adapter = FakeAwebAdapter()
+        result = await adapter.send("alice", "--help")
+
+        self.assertTrue(result.success, result.error)
+        send_cmd = adapter.commands[0]
+        self.assertEqual(
+            send_cmd[:4], ("chat", "send-and-leave", "--plaintext", "--body-file")
+        )
+        self.assertEqual(send_cmd[5:], ("--", "alice"))
+        self.assertEqual(adapter.bodies, ["--help"])
+        self.assertFalse(
+            Path(send_cmd[4]).exists(), "temporary chat body file should be removed"
+        )
         self.assertEqual(len(adapter.commands), 1)
 
 

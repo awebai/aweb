@@ -170,11 +170,13 @@ existing grants are not changed by this transport boundary.
 
 Replies use `mail reply --plaintext --body-file FILE -- ID` or
 `chat send --session-id ID --plaintext --body-file FILE --leave`, and the
-generic new-target sender uses `chat send-and-leave --plaintext`. These sends
+generic new-target sender uses
+`chat send-and-leave --plaintext --body-file FILE -- TARGET`. These sends
 are **server-readable plaintext**, the policy this plugin takes unchanged from
 `aweb-platform`. They do not continue an encrypted conversation's mode, and
 there is no fallback on an encryption failure. Every client command runs with
-`--json` before the command and message ids after `--`. No media support is
+`--json` before the command, bodies from files, and message ids and targets
+after `--`. No media support is
 provided.
 
 ## Tests

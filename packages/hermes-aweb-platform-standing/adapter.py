@@ -1030,20 +1030,28 @@ class AwebAdapter(BasePlatformAdapter):
     ) -> SendResult:
         if not session_id:
             return SendResult(success=False, error="Aweb session_id is empty")
+        return await self._send_chat_body(
+            content,
+            ("chat", "send", "--session-id", session_id, "--plaintext"),
+            ("--leave",) if leave else (),
+        )
+
+    async def _send_chat_to_target(self, target: str, content: str) -> SendResult:
+        if not target:
+            return SendResult(success=False, error="Aweb target is empty")
+        return await self._send_chat_body(
+            content, ("chat", "send-and-leave", "--plaintext"), ("--", target)
+        )
+
+    async def _send_chat_body(
+        self, content: str, before: tuple, after: tuple
+    ) -> SendResult:
+        # The body is read from a file, so no content is ever parsed as a flag.
         body_path = self._write_temp_body(content)
-        args = [
-            "chat",
-            "send",
-            "--session-id",
-            session_id,
-            "--plaintext",
-            "--body-file",
-            body_path,
-        ]
-        if leave:
-            args.append("--leave")
         try:
-            payload = await self._run_client_json(*args)
+            payload = await self._run_client_json(
+                *before, "--body-file", body_path, *after
+            )
             msg_id = str(
                 payload.get("message_id")
                 or payload.get("MessageID")
@@ -1057,22 +1065,6 @@ class AwebAdapter(BasePlatformAdapter):
                 os.unlink(body_path)
             except OSError:
                 pass
-
-    async def _send_chat_to_target(self, target: str, content: str) -> SendResult:
-        if not target:
-            return SendResult(success=False, error="Aweb target is empty")
-        try:
-            payload = await self._run_client_json(
-                "chat", "send-and-leave", "--plaintext", target, content
-            )
-            msg_id = str(
-                payload.get("message_id")
-                or payload.get("MessageID")
-                or int(time.time() * 1000)
-            )
-            return SendResult(success=True, message_id=msg_id, raw_response=payload)
-        except Exception as exc:
-            return SendResult(success=False, error=str(exc))
 
     async def send_typing(self, chat_id: str, metadata=None) -> None:
         # Aweb has no typing primitive in the CLI surface.
