@@ -1,0 +1,163 @@
+{
+  "source": "oats-desktop-engineer for the Desktop facts pass-through (main dc948fa1); test/fixtures/northwind/build.mjs; capture-facts.mjs",
+  "kernel": "0.29.2",
+  "redactions": [
+    "<base> (capture scratch) → /fixture/base",
+    "<oats> (checkout) → /fixture/oats"
+  ],
+  "files": {
+    "version": {
+      "argv": [
+        "oats",
+        "version",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.29.2",
+      "sourceSha256": "163c0710d9503845f0c29700abfb96001a7260405dce56e47f22022ec3aae20f",
+      "fixtureSha256": "6a56da64fbcd5651f6513dacdd52fa232ab27d38ab6247052fdad0693285cf2d"
+    },
+    "souls-before-disable": {
+      "argv": [
+        "oats",
+        "souls",
+        "--dir",
+        "<base>/northwind-workspace",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.29.2",
+      "sourceSha256": "2eb974565f405da434e0a172a6f710c7cdcb11394c462ec799d6f442a9607ec4",
+      "fixtureSha256": "536afffde495a5615814426490d3d3d49a4fe4f858066b2b75f8310adf63867e"
+    },
+    "souls": {
+      "argv": [
+        "oats",
+        "souls",
+        "--dir",
+        "<base>/northwind-workspace",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.29.2",
+      "sourceSha256": "f115620f9f978d010ab56b06ed67c152b8bc5df58518ec55323c4168c676980d",
+      "fixtureSha256": "a8773da7c8c942a1665d45fb2f6f1bbe5ed87c42c0e5c0ef24a76a2f59b305a0"
+    },
+    "capabilities": {
+      "argv": [
+        "oats",
+        "capabilities",
+        "--dir",
+        "<base>/northwind-workspace",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.29.2",
+      "sourceSha256": "2170fd040855fd2bda681a9c6f9b0c5b4484b2e16a3fd79e7e204b4e5833c34a",
+      "fixtureSha256": "6f8217dafe2a336be830be50b1a536c04031ef28ee01cf1416a9636ba27fc85a"
+    },
+    "workspace-status": {
+      "argv": [
+        "oats",
+        "workspace",
+        "status",
+        "--dir",
+        "<base>/northwind-workspace",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.29.2",
+      "sourceSha256": "36f980bc1ab56a8241475234140fb50b202610cb26798f84287d0e863c13e20f",
+      "fixtureSha256": "d4e4da6d27af7ce109be5ac4719986487f8692eb6b28e94533a6d7907949eac2"
+    },
+    "inspect-soul": {
+      "argv": [
+        "oats",
+        "inspect",
+        "--dir",
+        "<base>/northwind-workspace",
+        "--soul",
+        "release-manager",
+        "--agents-root",
+        "<base>/northwind-workspace/agents",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.29.2",
+      "sourceSha256": "2372a88dfdd773b8f43732931cfe63af2463e454893f96f91a7e98db53aac7a1",
+      "fixtureSha256": "85157fb5c4d467bf6e1ae17d6f793a3f70ba899ce7134275d34e438a34e48e07"
+    },
+    "preview": {
+      "argv": [
+        "oats",
+        "spawn",
+        "release-manager",
+        "--dir",
+        "<base>/northwind-workspace",
+        "--agents-root",
+        "<base>/northwind-workspace/agents",
+        "--purpose",
+        "facts",
+        "--model",
+        "fixture-model",
+        "--preview",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.29.2",
+      "sourceSha256": "b85b9b4836c34f5b1dd9cf88df0242572bbefd1b427547ea87d9fca79ebc49bb",
+      "fixtureSha256": "08953d6fb023a28a5352526b608d4c57df1bd20fabb24bb4ff18f531930b906e"
+    },
+    "apply": {
+      "argv": [
+        "oats",
+        "spawn",
+        "release-manager",
+        "--dir",
+        "<base>/northwind-workspace",
+        "--agents-root",
+        "<base>/northwind-workspace/agents",
+        "--purpose",
+        "facts",
+        "--model",
+        "fixture-model",
+        "--expect-decision",
+        "800cb49ce062afc9ccf965ee",
+        "--idempotency-key",
+        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "--no-launch",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.29.2",
+      "sourceSha256": "73c475dba165144643d9b20220d5717d20c0531c3ddd632dec66ee0fbca96008",
+      "fixtureSha256": "11598779e749fdf33a5f13a2e2bc6f0ee8e2dcdc093120f029f27072a228fbf8"
+    },
+    "status": {
+      "argv": [
+        "oats",
+        "status",
+        "--dir",
+        "<base>/northwind-workspace",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.29.2",
+      "sourceSha256": "a4e31c0e882da9a2ca34f33787dbe240d32e7a2ea55a615b927c267f06550bfd",
+      "fixtureSha256": "e627ddfe18fe822ddd34bb41dce55ea7ffd43407ba5d32cf487a92fe825bca1f"
+    },
+    "inspect-home": {
+      "argv": [
+        "oats",
+        "inspect",
+        "--home",
+        "<base>/northwind-workspace/agents/release-manager/instances/release-manager-facts",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.29.2",
+      "sourceSha256": "69cd6a2e5ed0b93c6c5468bcfa6219ad4d8da6b47408fa940003d7f9346bd829",
+      "fixtureSha256": "bb56d03fd2251f2535ce7cbcbdd8b39563f2ad9b6ee71fcd9f104a3d3e062d8a"
+    }
+  }
+}

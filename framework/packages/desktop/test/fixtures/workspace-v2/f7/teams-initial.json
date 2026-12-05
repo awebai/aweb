@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "result": {
+    "operationsApi": 2,
+    "operation": "messaging:teams",
+    "capability": "oats.aweb",
+    "version": "1.16.0",
+    "argv": [
+      "aweb",
+      "teams"
+    ],
+    "cwd": "/fixture/base/northwind-workspace/agents/release-manager/instances/release-manager-teams",
+    "target": {
+      "home": "/fixture/base/northwind-workspace/agents/release-manager/instances/release-manager-teams",
+      "instance": "release-manager-teams"
+    },
+    "result": {
+      "defaultTeam": {
+        "team": "default:northwind:alice",
+        "source": "root"
+      },
+      "primary": "engineering",
+      "eligible": [
+        {
+          "label": "engineering",
+          "team": "northwind:eng",
+          "joined": true
+        }
+      ],
+      "joined": [
+        {
+          "label": "engineering",
+          "team": "northwind:eng",
+          "identityHome": "/fixture/base/northwind-workspace/agents/release-manager/instances/release-manager-teams/.aweb-identity-engineering",
+          "receive": "native",
+          "since": "2026-09-26T20:14:06.649Z"
+        }
+      ],
+      "unmapped": [
+        "global"
+      ],
+      "at": "2026-09-26T20:14:07.183Z"
+    }
+  }
+}

@@ -1,0 +1,140 @@
+{
+  "agent": "dev",
+  "kind": "persistent",
+  "instance": "dev-pi-checkout-knone-mnone",
+  "home": "<base>/deployment/agents/dev/instances/dev-pi-checkout-knone-mnone",
+  "soulDir": "<base>/deployment/agents/dev/souls/<commit12>",
+  "repo": "<base>/deployment/ws",
+  "work": "checkout",
+  "branch": "main",
+  "harness": "pi",
+  "modelFrom": "harness-default",
+  "launchFrom": "flag",
+  "launchAt": null,
+  "launchDeclared": null,
+  "spawnOrigin": "operator",
+  "spawnedBy": null,
+  "automation": null,
+  "policy": {
+    "childSpawns": {
+      "allowed": true,
+      "origin": {
+        "kind": "default",
+        "detail": "no spawn option: children allowed"
+      }
+    }
+  },
+  "capabilities": [],
+  "skills": [],
+  "instructions": [
+    {
+      "source": "kernel:instance-boundary",
+      "file": "<kernel>/injects/instance-boundary.md"
+    },
+    {
+      "source": "work-mode:checkout",
+      "file": "<kernel>/injects/work-checkout.md"
+    }
+  ],
+  "composition": {
+    "expected": [
+      {
+        "type": "instruction-block",
+        "source": "kernel:instance-boundary",
+        "declared": "<kernel>/injects/instance-boundary.md",
+        "resolved": "<kernel>/injects/instance-boundary.md"
+      },
+      {
+        "type": "instruction-block",
+        "source": "work-mode:checkout",
+        "declared": "<kernel>/injects/work-checkout.md",
+        "resolved": "<kernel>/injects/work-checkout.md"
+      }
+    ],
+    "materialized": {
+      "skills": [],
+      "instructions": [
+        {
+          "source": "kernel:instance-boundary",
+          "file": "<kernel>/injects/instance-boundary.md"
+        },
+        {
+          "source": "work-mode:checkout",
+          "file": "<kernel>/injects/work-checkout.md"
+        }
+      ],
+      "harnessPackages": [],
+      "harnessPosture": {
+        "oatsComposed": "skills via --skill <instance-home>/.agents/skills; instructions via --append-system-prompt",
+        "curtailed": [
+          "user skills",
+          "project and ancestor skills",
+          "package skills",
+          "ambient AGENTS.md/CLAUDE.md discovery",
+          "ambient prompt templates"
+        ],
+        "ambient": [
+          "globally configured pi extensions, and any resources they contribute"
+        ],
+        "why": "founder ruling: shared cross-agent pi extensions (web search, output formatting) stay available to every instance."
+      },
+      "canonicalSkillTree": "<base>/deployment/agents/dev/instances/dev-pi-checkout-knone-mnone/.agents/skills",
+      "skillAlias": {
+        "path": "<base>/deployment/agents/dev/instances/dev-pi-checkout-knone-mnone/.claude/skills",
+        "target": "../.agents/skills"
+      }
+    }
+  },
+  "capabilityRuntime": [],
+  "tmux": {
+    "session": "oats-golden",
+    "window": "dev-pi-checkout-knone-mnone"
+  },
+  "launch": {
+    "version": 2,
+    "harness": "pi",
+    "launchConfig": null,
+    "launchConfigSource": null,
+    "executable": "<base>/bin/pi",
+    "executableDeclared": null,
+    "executableResolvedFrom": "PATH",
+    "args": [],
+    "env": {},
+    "model": null,
+    "hooks": {
+      "launch": {},
+      "env": {},
+      "contributions": []
+    },
+    "prompt": {
+      "kind": "task-file",
+      "file": "TASK.md"
+    },
+    "kernelBin": "<kernel>/bin/oats.mjs"
+  },
+  "command": "OATS_INSTANCE='dev-pi-checkout-knone-mnone' OATS_INSTANCE_HOME='<base>/deployment/agents/dev/instances/dev-pi-checkout-knone-mnone' '<base>/bin/pi' --append-system-prompt '<base>/deployment/agents/dev/instances/dev-pi-checkout-knone-mnone/AGENTS.md' --approve --name 'dev-pi-checkout-knone-mnone' '@TASK.md'",
+  "createdAt": "<createdAt>",
+  "modules": {},
+  "providers": {},
+  "workspace": {
+    "key": "local/<base>/remotes/ws.git",
+    "name": "golden",
+    "deployment": "<base>/deployment",
+    "commit": "<sha>",
+    "resolution": "<resolution>",
+    "standalone": false,
+    "soul": {
+      "id": "local/<base>/remotes/ws.git#dev",
+      "repoKey": "local/<base>/remotes/ws.git",
+      "commit": "<sha>"
+    },
+    "layers": {
+      "knowledge": null,
+      "messaging": null,
+      "tasks": null
+    }
+  },
+  "teams": [],
+  "defaultTeam": null,
+  "launched": false
+}

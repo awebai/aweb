@@ -1,0 +1,386 @@
+{
+  "source": "ux-designer for the Desktop teams panel (main 2ea45bfe (0.29.3 pin)); test/fixtures/northwind/build.mjs; capture-teams-real.mjs (from the engineer's capture-teams.mjs)",
+  "kernel": "0.29.3",
+  "redactions": [
+    "<base> (capture scratch) → /fixture/base",
+    "<oats> (checkout) → /fixture/oats"
+  ],
+  "provider": {
+    "real": true,
+    "package": "oats.aweb",
+    "version": "1.16.0",
+    "tag": "v1.16.0",
+    "commit": "52657b677551c9de14d9d6c9417a41653d1ea3cf",
+    "hookSha256": "bc7596ec4d01485454a1dd4c09c4e8fd24481b19ae4b656efb2246894e980ae7",
+    "hostSettings": {
+      "oats.aweb": {
+        "delivery": "session"
+      }
+    },
+    "binding": {
+      "packages": {
+        "oats.aweb": "git:<base>/fx/remotes/oats-aweb.git@v1.16.0"
+      },
+      "defaults.messaging": {
+        "oats.aweb": {
+          "from": "package"
+        }
+      },
+      "messaging.byTeam": {
+        "dev": {
+          "team": "northwind:eng"
+        },
+        "reviewers": {
+          "team": "northwind:review"
+        }
+      },
+      "release-manager team": [
+        "dev",
+        "reviewers",
+        "marketing"
+      ]
+    },
+    "root": "<base>/northwind-workspace/.aw (teams.yaml active_team: default:northwind:alice)"
+  },
+  "fakeAw": {
+    "why": "join/leave reach an aweb server (aw team invite, aw id team accept-invite, aw workspace delete). No network and no account: this fake aw answers for the server, modelled on oats-aweb test/oats-aweb-1-15.test.mjs fakeAw115 (aw 1.36.12). The teams documents, labels, eligibility, refusals and joined rows are the real provider's.",
+    "executableSha256": "f062f3749d0e510e0d5772886b2a882a7f55156e73869fbba5bebeadb5dc708e",
+    "calls": [
+      {
+        "args": [
+          "team",
+          "list",
+          "--json"
+        ],
+        "identityHome": null
+      },
+      {
+        "args": [
+          "team",
+          "invite",
+          "--team-id",
+          "default:northwind:alice",
+          "--json"
+        ],
+        "identityHome": null
+      },
+      {
+        "args": [
+          "team",
+          "join",
+          "TOKEN__default:northwind:alice",
+          "--name",
+          "release-manager-teams",
+          "--json"
+        ],
+        "identityHome": null
+      },
+      {
+        "args": [
+          "init",
+          "--do-not-touch-agents-md"
+        ],
+        "identityHome": null
+      },
+      {
+        "args": [
+          "wake",
+          "register",
+          "--home",
+          "<base>/northwind-workspace/agents/release-manager/instances/release-manager-teams",
+          "--identity-home",
+          "<base>/northwind-workspace/agents/release-manager/instances/release-manager-teams/.aw",
+          "--delivery",
+          "session"
+        ],
+        "identityHome": null
+      },
+      {
+        "args": [
+          "version"
+        ],
+        "identityHome": null
+      },
+      {
+        "args": [
+          "team",
+          "invite",
+          "--team-id",
+          "northwind:eng",
+          "--json"
+        ],
+        "identityHome": null
+      },
+      {
+        "args": [
+          "id",
+          "team",
+          "accept-invite",
+          "TOKEN__northwind:eng",
+          "--name",
+          "release-manager-teams",
+          "--local",
+          "--json"
+        ],
+        "identityHome": "<base>/northwind-workspace/agents/release-manager/instances/release-manager-teams/.aweb-identity-dev"
+      },
+      {
+        "args": [
+          "wake",
+          "register",
+          "--registration-json",
+          "-"
+        ],
+        "identityHome": null
+      },
+      {
+        "args": [
+          "version"
+        ],
+        "identityHome": null
+      },
+      {
+        "args": [
+          "team",
+          "invite",
+          "--team-id",
+          "northwind:review",
+          "--json"
+        ],
+        "identityHome": null
+      },
+      {
+        "args": [
+          "id",
+          "team",
+          "accept-invite",
+          "TOKEN__northwind:review",
+          "--name",
+          "release-manager-teams",
+          "--local",
+          "--json"
+        ],
+        "identityHome": "<base>/northwind-workspace/agents/release-manager/instances/release-manager-teams/.aweb-identity-reviewers"
+      },
+      {
+        "args": [
+          "wake",
+          "register",
+          "--registration-json",
+          "-"
+        ],
+        "identityHome": null
+      },
+      {
+        "args": [
+          "workspace",
+          "delete",
+          "release-manager-teams",
+          "--json"
+        ],
+        "identityHome": "<base>/northwind-workspace/agents/release-manager/instances/release-manager-teams/.aweb-identity-reviewers"
+      },
+      {
+        "args": [
+          "wake",
+          "register",
+          "--registration-json",
+          "-"
+        ],
+        "identityHome": null
+      }
+    ]
+  },
+  "files": {
+    "version": {
+      "argv": [
+        "oats",
+        "version",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.29.3",
+      "sourceSha256": "e0c38e072a8de8a25d8d13546497363cc62c955f6b37e3e163f21150c507d35c",
+      "fixtureSha256": "3c6c6f71c8876f7ade51add5517724a85a9a2b087d06ca80f83f82bfb08f0f8b"
+    },
+    "inspect-home": {
+      "argv": [
+        "oats",
+        "inspect",
+        "--home",
+        "<base>/northwind-workspace/agents/release-manager/instances/release-manager-teams",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.29.3",
+      "sourceSha256": "5f895681932f06fac31c736f939c50803fda6275f5ddb75ff7acc31b8cfc5ed2",
+      "fixtureSha256": "8f0ed89d76085eb6b5df97fdf5282823b9e4ade6c30d00b520def71ccd11e75d"
+    },
+    "inspect-soul": {
+      "argv": [
+        "oats",
+        "inspect",
+        "--dir",
+        "<base>/northwind-workspace",
+        "--soul",
+        "release-manager",
+        "--agents-root",
+        "<base>/northwind-workspace/agents",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.29.3",
+      "sourceSha256": "91650ecc3c95c3cbd6b69db78d28ebd1870ca8f92752c1e1a32d8e9ebcd57404",
+      "fixtureSha256": "9d58540014efaff8cfc8cdedb9a204e41afa36a7e2b1c9d4978bd057c5897bee"
+    },
+    "teams-initial": {
+      "argv": [
+        "oats",
+        "operation",
+        "run",
+        "messaging:teams",
+        "--home",
+        "<base>/northwind-workspace/agents/release-manager/instances/release-manager-teams",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.29.3",
+      "sourceSha256": "b9ac82b208c35ee49de1ae033efd9948d17d87f28417625bd79884cfe60dbee3",
+      "fixtureSha256": "507cc918910a4bbc5bb932d632497f59806151d476179d4ee87da7bd7499f1b2"
+    },
+    "join-dev": {
+      "argv": [
+        "oats",
+        "operation",
+        "run",
+        "messaging:join",
+        "--home",
+        "<base>/northwind-workspace/agents/release-manager/instances/release-manager-teams",
+        "--arg",
+        "labels=dev",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.29.3",
+      "sourceSha256": "4ea70bb87a34bfa67af18024f3a6880653dfda71d8ecac7fe8ddedd1eada79aa",
+      "fixtureSha256": "b8e84d526c73874c36ce180b03b57272ef4bdc8bb1514bec2dfafcada628dd2c"
+    },
+    "join-reviewers": {
+      "argv": [
+        "oats",
+        "operation",
+        "run",
+        "messaging:join",
+        "--home",
+        "<base>/northwind-workspace/agents/release-manager/instances/release-manager-teams",
+        "--arg",
+        "labels=reviewers",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.29.3",
+      "sourceSha256": "4e97d8469c8bbb10cb264d59dd58530bba708b149109c4982a023baa12b389c3",
+      "fixtureSha256": "d33743a4ce93e15fa65e7eb88f51bc6094f7ada7633a64a327d3f9cb6bcf465d"
+    },
+    "join-not-eligible": {
+      "argv": [
+        "oats",
+        "operation",
+        "run",
+        "messaging:join",
+        "--home",
+        "<base>/northwind-workspace/agents/release-manager/instances/release-manager-teams",
+        "--arg",
+        "labels=marketing",
+        "--json"
+      ],
+      "exit": 1,
+      "kernel": "0.29.3",
+      "sourceSha256": "8446be6a3fa6003f5c6a651087b6c171b2a547c7208e5748d6cb12667f5467a5",
+      "fixtureSha256": "7832595d6de5ba613d673aa5bc7ffe673afa6920a41291cd4edf7f17f4df2db2"
+    },
+    "leave-default": {
+      "argv": [
+        "oats",
+        "operation",
+        "run",
+        "messaging:leave",
+        "--home",
+        "<base>/northwind-workspace/agents/release-manager/instances/release-manager-teams",
+        "--arg",
+        "labels=default",
+        "--json"
+      ],
+      "exit": 1,
+      "kernel": "0.29.3",
+      "sourceSha256": "27413ddb4b0297dad598c6a28dc2a83effcf6396c8ae5317b7808eb1be0f92f9",
+      "fixtureSha256": "daee7c515522445c99c3514d24f4e51b435fe9a2d39d2d31bcc1c149b340a828"
+    },
+    "leave-reviewers": {
+      "argv": [
+        "oats",
+        "operation",
+        "run",
+        "messaging:leave",
+        "--home",
+        "<base>/northwind-workspace/agents/release-manager/instances/release-manager-teams",
+        "--arg",
+        "labels=reviewers",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.29.3",
+      "sourceSha256": "ef5fd9f05fed2c279bd3ff947d51e7f4f05028e13c467032b44879d73ca7d66b",
+      "fixtureSha256": "2144a3b5d1bd6b686756ea936575ed31e21d38a0c470b6e28b613dce54ec1f87"
+    },
+    "teams-joined": {
+      "argv": [
+        "oats",
+        "operation",
+        "run",
+        "messaging:teams",
+        "--home",
+        "<base>/northwind-workspace/agents/release-manager/instances/release-manager-teams",
+        "--json"
+      ],
+      "exit": 0,
+      "kernel": "0.29.3",
+      "sourceSha256": "4b7ee0d74d2bebce812b26accdd667e1b861f2d69c77fc77e7383113a6ea621e",
+      "fixtureSha256": "1c429ea64ff55303cfc2ae81bc6d5cb6637a635e4ee25e00ec54827277046986"
+    },
+    "join-missing-arg": {
+      "argv": [
+        "oats",
+        "operation",
+        "run",
+        "messaging:join",
+        "--home",
+        "<base>/northwind-workspace/agents/release-manager/instances/release-manager-teams",
+        "--json"
+      ],
+      "exit": 1,
+      "kernel": "0.29.3",
+      "sourceSha256": "147f3bbba2a965678bf0ba25270ada2bb14245e78e1e1d0e50fe11e1a55e732f",
+      "fixtureSha256": "3a78b1ac4abe215339d952c0b12b3e9f36eee11558830d920c1503d582ca8669"
+    },
+    "teams-on-soul": {
+      "argv": [
+        "oats",
+        "operation",
+        "run",
+        "messaging:teams",
+        "--dir",
+        "<base>/northwind-workspace",
+        "--soul",
+        "release-manager",
+        "--agents-root",
+        "<base>/northwind-workspace/agents",
+        "--json"
+      ],
+      "exit": 1,
+      "kernel": "0.29.3",
+      "sourceSha256": "d6db26663748de8cb0375cce0f3a8b746253e3a30b8807885598696558601658",
+      "fixtureSha256": "58bb384ef53f9a2ec65aa2ba14529fe64fe8285ce970d18c8cea3b7409509447"
+    }
+  }
+}

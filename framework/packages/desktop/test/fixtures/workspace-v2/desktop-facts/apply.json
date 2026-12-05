@@ -1,0 +1,89 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "result": {
+    "instance": "release-manager-facts",
+    "agent": "release-manager",
+    "home": "/fixture/base/northwind-workspace/agents/release-manager/instances/release-manager-facts",
+    "work": "worktree",
+    "branch": "agents/release-manager-facts",
+    "launched": false,
+    "warnings": [],
+    "tmux": {
+      "session": "none-35695",
+      "window": "release-manager-facts"
+    },
+    "repo": "/fixture/base/northwind-workspace/agents-repo",
+    "harness": "pi",
+    "model": "fixture-model",
+    "parent": null,
+    "sibling": null,
+    "relation": null,
+    "spawnOrigin": "operator",
+    "attach": "tmux attach -t none-35695",
+    "decision": {
+      "instance": "release-manager-facts",
+      "home": "/fixture/base/northwind-workspace/agents/release-manager/instances/release-manager-facts",
+      "branch": "agents/release-manager-facts",
+      "base": {
+        "ref": "HEAD",
+        "oid": "d06ff014b1eadbb1f0093a3df1fe3e90e72f8a2b"
+      },
+      "effective": {
+        "repo": "/fixture/base/northwind-workspace/agents-repo",
+        "work": "worktree",
+        "harness": "pi",
+        "model": "fixture-model",
+        "launchConfig": null,
+        "yolo": null,
+        "backend": "tmux",
+        "childSpawns": true,
+        "relation": null,
+        "providers": {
+          "nw-deploy": {},
+          "nw-house-style": {},
+          "nw-release-tooling": {},
+          "oats.core": {},
+          "oats.okf": {
+            "harvest-runtime": "pi",
+            "owns": "release-manager",
+            "reads": [
+              "platform-engineer",
+              "data-analyst"
+            ]
+          }
+        }
+      },
+      "resolution": "30cdab871878674baa8c5c29",
+      "revision": "800cb49ce062afc9ccf965ee"
+    },
+    "replayed": false,
+    "wake": {
+      "requested": false,
+      "saved": null,
+      "error": null
+    },
+    "launchConfig": null,
+    "launch": {
+      "version": 2,
+      "harness": "pi",
+      "launchConfig": null,
+      "launchConfigSource": null,
+      "executable": "/fixture/base/bin/pi",
+      "executableDeclared": null,
+      "executableResolvedFrom": "PATH",
+      "args": [],
+      "env": {},
+      "model": "fixture-model",
+      "hooks": {
+        "launch": {},
+        "env": {},
+        "contributions": []
+      },
+      "prompt": {
+        "kind": "task-file",
+        "file": "TASK.md"
+      }
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "retired": "dev-pi-attached-knone-mstub",
+  "agent": "dev",
+  "retention": null,
+  "worktreeRemoved": false,
+  "branchDeleted": false,
+  "removedDir": true,
+  "capabilityMeta": {
+    "golden.messaging": {
+      "retired": true,
+      "ran": "retire",
+      "alias": "dev-pi-attached-knone-mstub"
+    }
+  }
+}

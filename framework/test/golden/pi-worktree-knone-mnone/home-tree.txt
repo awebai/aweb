@@ -1,0 +1,22 @@
+.agents/
+.agents/skills/
+.claude/
+.claude/skills -> ../.agents/skills
+.oats/
+.oats/bin/
+.oats/bin/oats -> <kernel>/bin/oats.mjs
+.oats/modules/
+.oats-events.jsonl
+AGENTS.md
+CLAUDE.md -> AGENTS.md
+TASK.md
+instance.json
+work/
+work/.git
+work/oats-membership.yaml
+work/oats-workspace.yaml
+work/souls/
+work/souls/dev/
+work/souls/dev/AGENTS.md
+work/souls/dev/CLAUDE.md -> AGENTS.md
+work/souls/dev/soul.yaml
