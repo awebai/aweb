@@ -11,8 +11,6 @@ import {
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const LAUNCHER = 'aweb-framework';
-
 const UNSAFE_MODE_BITS = 0o4000 | 0o2000 | 0o020 | 0o002;
 const SLASH = Buffer.from('/');
 const NUL = Buffer.from([0]);
@@ -287,15 +285,22 @@ function runtimeClosure(source, nodeModules) {
 /**
  * Stage one target's bundle at `out`, which must not exist and must not be
  * inside an input: the pack file list from `source`, the locked runtime
- * closure from `nodeModules`, and `launcher` as `aweb-framework`. Returns that
- * target's receipt. A refusal leaves no output behind.
+ * closure from `nodeModules`, and `launcher` at the bundle root under
+ * `launcherName`, which the caller supplies because the launcher's form is
+ * decided by the reviewed launch contract, not here. Returns that target's
+ * receipt. A refusal leaves no output behind.
  */
-export function stageClosure({ source, nodeModules, launcher, files, target }, out) {
+export function stageClosure({ source, nodeModules, launcher, launcherName, files, target }, out) {
   if (typeof target !== 'string' || target === '') throw refuse('target', 'a target is required for the receipt');
+  if (typeof launcherName !== 'string' || launcherName === '' || launcherName.includes('/') ||
+      launcherName === '.' || launcherName === '..' || launcherName === 'node_modules') {
+    throw refuse('launcher', `the launcher name ${JSON.stringify(launcherName)} must be one bundle-root file name`);
+  }
+  checkPath(launcherName);
   const paths = files.map(file => file.path);
   checkArchiveEntries(paths);
   for (const path of paths) {
-    if (path === LAUNCHER || path === 'node_modules' || path.startsWith('node_modules/')) {
+    if (path === launcherName || path === 'node_modules' || path.startsWith('node_modules/')) {
       throw refuse('duplicate', `${path} is staged from the launcher or the locked closure, not the pack file list`);
     }
   }
@@ -321,12 +326,13 @@ export function stageClosure({ source, nodeModules, launcher, files, target }, o
       bytes += copied.bytes;
       count += copied.count;
     }
-    bytes += copyFile(launcher, join(real, LAUNCHER), LAUNCHER);
-    chmodSync(join(real, LAUNCHER), 0o755);
+    bytes += copyFile(launcher, join(real, launcherName), launcherName);
+    chmodSync(join(real, launcherName), 0o755);
     count += 1;
     return {
       target,
       runtime_version: runtimeVersion,
+      launcher: launcherName,
       runtime_closure: closure.map(({ path, version, resolved, integrity }) => ({ path, version, resolved, integrity })),
       bundle_sha256: bundleDigest(real),
       file_count: count,
@@ -357,25 +363,26 @@ function main(argv) {
     for (let i = 0; i < rest.length; i += 2) {
       const name = rest[i];
       const value = rest[i + 1];
-      if (!['--source', '--node-modules', '--launcher', '--pack-json', '--target', '--out'].includes(name) ||
+      if (!['--source', '--node-modules', '--launcher', '--launcher-name', '--pack-json', '--target', '--out'].includes(name) ||
           value === undefined || name.slice(2) in options) {
         throw new Error(`unexpected argument ${name}`);
       }
       options[name.slice(2)] = value;
     }
-    const missing = ['source', 'node-modules', 'launcher', 'pack-json', 'target', 'out'].filter(name => !(name in options));
+    const missing = ['source', 'node-modules', 'launcher', 'launcher-name', 'pack-json', 'target', 'out'].filter(name => !(name in options));
     if (missing.length) throw new Error(`missing --${missing.join(', --')}`);
     const receipt = stageClosure({
       source: options.source,
       nodeModules: options['node-modules'],
       launcher: options.launcher,
+      launcherName: options['launcher-name'],
       files: packFiles(options['pack-json']),
       target: options.target,
     }, options.out);
     console.log(JSON.stringify(receipt, null, 2));
     return;
   }
-  throw new Error('usage: framework-bundle.mjs digest DIR | stage --source DIR --node-modules DIR --launcher FILE --pack-json FILE --target OS/ARCH --out DIR');
+  throw new Error('usage: framework-bundle.mjs digest DIR | stage --source DIR --node-modules DIR --launcher FILE --launcher-name NAME --pack-json FILE --target OS/ARCH --out DIR');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

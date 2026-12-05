@@ -255,7 +255,9 @@ function stageFixture(t, {
   }) + '\n');
   const launcher = join(base, 'launcher');
   write(base, 'launcher', 'import "./bin/oats.mjs";\n');
-  return { source, nodeModules, launcher, files: listPackFiles(source, files), target: 'darwin/arm64' };
+  return {
+    source, nodeModules, launcher, launcherName: 'aweb-framework', files: listPackFiles(source, files), target: 'darwin/arm64',
+  };
 }
 
 // The npm pack file list the caller supplies, as `npm pack --dry-run --json` names it.
@@ -290,6 +292,7 @@ test('staging copies the pack file list, the locked runtime closure and the laun
   assert.equal(receipt.bundle_sha256, bundleDigest(out));
   assert.equal(receipt.target, 'darwin/arm64');
   assert.equal(receipt.runtime_version, '9.8.7');
+  assert.equal(receipt.launcher, 'aweb-framework');
   assert.deepEqual(receipt.runtime_closure, [
     { path: 'node_modules/dep', version: '1.2.3', resolved: DEP_RESOLVED, integrity: DEP_INTEGRITY },
   ]);
@@ -386,4 +389,19 @@ test('staging refuses a locked runtime dependency without its lock integrity', t
     },
   });
   assert.throws(() => stageClosure(fixture, join(scratch(t), 'stage')), refusal('lock_mismatch'));
+});
+
+test('the launcher name is the caller\'s input, never assumed by the packager', t => {
+  const fixture = stageFixture(t);
+  const out = join(scratch(t), 'stage');
+  const receipt = stageClosure({ ...fixture, launcherName: 'aweb-framework.mjs' }, out);
+  assert.equal(receipt.launcher, 'aweb-framework.mjs');
+  assert.equal(lstatSync(join(out, 'aweb-framework.mjs')).mode & 0o777, 0o755);
+  assert.equal(existsSync(join(out, 'aweb-framework')), false);
+  for (const launcherName of [undefined, '', 'bin/x', '..', 'node_modules']) {
+    assert.throws(() => stageClosure({ ...fixture, launcherName }, join(scratch(t), 'stage')), refusal('launcher'),
+      String(launcherName));
+  }
+  const clash = stageFixture(t);
+  assert.throws(() => stageClosure({ ...clash, launcherName: 'README.md' }, join(scratch(t), 'stage')), refusal('duplicate'));
 });
