@@ -320,14 +320,21 @@ def home_bytes(home):
 
 def publish_txt(name, value):
     """Publish a TXT record in the stack's zone: the SOA serial advances and
-    the record is appended; CoreDNS reloads it."""
+    the record replaces any the name held, as an operator's DNS holds one
+    _awid record a name; CoreDNS reloads it. Two records at one name would be
+    refused by a reader that sees both (aweb: multiple awid TXT records)."""
     zone = WORK / "dns/test.zone"
     text = re.sub(
         r"\((\d+) 1 1 1 1\)",
         lambda match: f"({int(match.group(1)) + 1} 1 1 1 1)",
         zone.read_text(),
     )
-    zone.write_text(text + f"{name}. 1 IN TXT {json.dumps(value)}\n")
+    kept = "".join(
+        line
+        for line in text.splitlines(keepends=True)
+        if not line.startswith(f"{name}. ")
+    )
+    zone.write_text(kept + f"{name}. 1 IN TXT {json.dumps(value)}\n")
 
 
 def head_build():

@@ -155,8 +155,10 @@ adds its case in the same head:
 
 Name cases `aweb/<command>/<case>`. A case uses `seat()` for a member, `aweb()`
 to run the binary and `server_row()` for a read-back. To publish a TXT record,
-a case appends to `/work/dns/test.zone` and advances its serial, as
-`publish_txt()` does; CoreDNS reloads it within a second.
+a case writes it to `/work/dns/test.zone` in place of any record the name held
+and advances the serial, as `publish_txt()` does; CoreDNS reloads it within a
+second. A name holds one record, as an operator's DNS holds one `_awid` record:
+aweb refuses a name that answers with two.
 
 ## Artifacts, evidence and budget
 

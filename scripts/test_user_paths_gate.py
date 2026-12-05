@@ -786,6 +786,43 @@ class UserPathsAdmission(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 runner.same_not_found(foreign, "id-1", missing, "id-2")
 
+    def test_a_published_name_holds_one_record_the_latest(self):
+        # A namespace's controller is prepared again when its team is created,
+        # and each preparation publishes its _awid record. A name holds the
+        # one record last published, as an operator's DNS does: two records
+        # at one name are refused by a client that reads them (Go's resolver
+        # returns both; aweb refuses multiple awid records), whatever a
+        # deduplicating reader shows.
+        saved = os.environ.get("AWEB_BIN")
+        os.environ["AWEB_BIN"] = "/unused"
+        try:
+            runner = load("user_paths_aweb")
+        finally:
+            if saved is None:
+                os.environ.pop("AWEB_BIN")
+            else:
+                os.environ["AWEB_BIN"] = saved
+        stack = load("user_paths_stack")
+        with tempfile.TemporaryDirectory() as work:
+            runner.WORK = Path(work)
+            (Path(work) / "dns").mkdir()
+            zone = Path(work) / "dns/test.zone"
+            zone.write_text(stack.EMPTY_ZONE)
+            runner.publish_txt("_awid.one.test", "awid=v1; controller=a;")
+            runner.publish_txt("_awid.two.test", "awid=v1; controller=b;")
+            runner.publish_txt("_awid.one.test", "awid=v1; controller=a;")
+            runner.publish_txt("_awid.one.test", "awid=v1; controller=c;")
+            text = zone.read_text()
+        records = [line for line in text.splitlines() if " IN TXT " in line]
+        self.assertEqual(
+            records,
+            [
+                '_awid.two.test. 1 IN TXT "awid=v1; controller=b;"',
+                '_awid.one.test. 1 IN TXT "awid=v1; controller=c;"',
+            ],
+        )
+        self.assertIn("(5 1 1 1 1)", text)
+
     def test_a_repeat_chat_read_hands_the_refused_reads_their_own_baseline(self):
         # aweb/chat/read-and-extend-wait: a repeat read may move only the
         # reader's receipt for the session and, through its update trigger,
