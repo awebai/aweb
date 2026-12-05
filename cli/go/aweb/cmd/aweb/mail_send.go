@@ -406,13 +406,17 @@ func networkError(err error, target string) error {
 		switch httpErrorReason(err) {
 		case "recipient_identity_not_found":
 			if detail := awid.DescribeError(err).Detail; detail != "" && detail != "recipient_identity_not_found" {
-				return errors.New(termtext.Line(detail))
+				return &plainRefusal{text: termtext.Line(detail), err: err}
 			}
 			return fmt.Errorf("%s is not a member of your team or a registered address. Check the name with `aweb workspace status`.", target)
 		case "local_recipient_route_missing":
 			return errors.New(awid.UnreachableAddressText(target))
 		}
-		return fmt.Errorf("agent not found: %s", target)
+		return &plainRefusal{
+			text:        fmt.Sprintf("agent not found: %s", target),
+			err:         err,
+			jsonMessage: awid.DescribeError(err).Detail,
+		}
 	}
 	return err
 }

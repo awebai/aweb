@@ -197,6 +197,27 @@ It returns its evidence, or raises.
   the session is refused exactly as for a session that does not exist. `aweb
   chat extend-wait` answers in the existing session, stored as asking the
   sender to wait, and with no session refuses and starts none.
+- The delivery-policy cases give each global member's namespace this server's
+  origin as its delivery origin (`aweb id namespace set-delivery-origin`), as
+  aw's actors have, and check each policy set with `aweb inbound-mode` three
+  ways: the command's answer, the policy shown again and the stored agent.
+  A refused send is the service's refusal, exit 2, with the message and chat
+  tables unchanged.
+  - `aweb/inbound-mode/team-and-contacts-admits-a-teammate`: under
+    `team-and-contacts` a local teammate's mail by address is delivered and
+    read verified.
+  - `aweb/inbound-mode/contacts-only-refuses-a-non-contact`: under
+    `contacts-only` another namespace's member is refused, mail and chat, with
+    403 `recipient_policy_rejected`.
+  - `aweb/contacts/admit-under-contacts-only-until-removed`: under
+    `contacts-only` the sender is refused, `aweb contacts add` stores the
+    sender's address bound to its did:aw and the sender's mail is then read
+    verified; `aweb contacts remove` deletes the binding and the sender is
+    refused again. It proves removal, not refusal of an address rebound to
+    another identity.
+  - `aweb/mail/nonresident-refused`: mail and chat to an address that routes to
+    this server but whose identity never joined or connected are refused with
+    404 `recipient_identity_not_found`.
 - `aweb/id-create/no-address` creates a machine's registered identity with
   `aweb id create --no-address --registry`, reads its key back from the
   registry, and checks that a second create in the same home refuses with
