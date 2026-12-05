@@ -115,6 +115,12 @@ It returns its evidence, or raises.
   opens it, its envelope bound to the session and the recipient's published
   key, and a continuation with no flag stays encrypted. `--e2ee` to a
   teammate with no published key refuses and changes no stored chat.
+- `aweb/chat/read-and-extend-wait` has a teammate send a member two chat
+  messages. `aweb chat read` marks the first read for the member in the store
+  and only it; a repeat marks nothing and changes nothing. A teammate outside
+  the session is refused exactly as for a session that does not exist. `aweb
+  chat extend-wait` answers in the existing session, stored as asking the
+  sender to wait, and with no session refuses and starts none.
 - `aweb/id-create/no-address` creates a machine's registered identity with
   `aweb id create --no-address --registry`, reads its key back from the
   registry, and checks that a second create in the same home refuses with

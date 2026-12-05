@@ -2118,6 +2118,140 @@ def mail_global_send_by_address():
     return dict(members=[first["address"], second["address"]], flows=flows)
 
 
+def chat_reads(session_id):
+    """Which messages of the session the service records read, by whom and
+    when."""
+    row = server_row(
+        "SELECT json_agg(json_build_object('message_id', message_id, 'did', did, "
+        "'read_at', read_at::text) ORDER BY message_id) AS reads "
+        "FROM aweb.chat_message_reads WHERE session_id = $1::uuid",
+        session_id,
+    )
+    return json.loads(row["reads"] or "[]")
+
+
+def chat_read_and_extend_wait():
+    """aweb chat read marks one exact message of a session read for the
+    reader, and a repeat marks nothing; a teammate outside the session is
+    refused exactly as for a session that does not exist, and nothing
+    changes. aweb chat extend-wait answers in the existing session with that
+    teammate, flagged as asking them to wait, and with no session refuses
+    without starting one."""
+    member, sender, bystander = correspondents("reader", "bystander")
+    started = answer(
+        aweb(
+            *chat_args(
+                sender,
+                "send-and-leave",
+                member["alias"],
+                "--body-file",
+                body_file("c1"),
+            )
+        ),
+        "aweb chat send-and-leave",
+    )
+    session = started["session_id"]
+    answer(
+        aweb(
+            *chat_args(
+                sender, "send", "--session-id", session, "--body-file", body_file("c2")
+            )
+        ),
+        "aweb chat send --session-id",
+    )
+    first, second = [row["message_id"] for row in chat_rows(session)]
+    marked = answer(
+        aweb(
+            *chat_args(member, "read", "--session-id", session, "--message-id", first)
+        ),
+        "aweb chat read",
+    )
+    reads = chat_reads(session)
+    if marked["messages_marked"] != 1 or [
+        (r["message_id"], r["did"]) for r in reads
+    ] != [(first, member["did"])]:
+        raise AssertionError(f"chat read answered {marked}; the store reads {reads}")
+    before = store_digests(CHAT_TABLES)
+    again = answer(
+        aweb(
+            *chat_args(member, "read", "--session-id", session, "--message-id", first)
+        ),
+        "aweb chat read, repeated",
+    )
+    if again["messages_marked"] != 0 or store_digests(CHAT_TABLES) != before:
+        raise AssertionError(
+            f"a repeat chat read answered {again} or changed the store"
+        )
+    absent = str(uuid.uuid4())
+    bystander_home = home_bytes(bystander["home"])
+    not_found = same_not_found(
+        aweb(
+            *chat_args(
+                bystander, "read", "--session-id", session, "--message-id", second
+            )
+        ),
+        session,
+        aweb(
+            *chat_args(
+                bystander, "read", "--session-id", absent, "--message-id", second
+            )
+        ),
+        absent,
+    )
+    if (
+        store_digests(CHAT_TABLES) != before
+        or home_bytes(bystander["home"]) != bystander_home
+    ):
+        raise AssertionError(
+            "a refused chat read changed the store or the reader's home"
+        )
+    # The member asks the sender to keep waiting, in their session.
+    extended = answer(
+        aweb(
+            *chat_args(
+                member,
+                "extend-wait",
+                sender["alias"],
+                "--body-file",
+                body_file("one more minute"),
+            )
+        ),
+        "aweb chat extend-wait",
+    )
+    if extended["session_id"] != session:
+        raise AssertionError(f"extend-wait went to {extended}, not {session}")
+    last = server_row(
+        "SELECT from_alias, body, hang_on FROM aweb.chat_messages "
+        "WHERE session_id = $1::uuid ORDER BY created_at DESC LIMIT 1",
+        session,
+    )
+    if last != {
+        "from_alias": member["alias"],
+        "body": "one more minute",
+        "hang_on": True,
+    }:
+        raise AssertionError(f"the session's last message is {last}")
+    # With no session with the bystander there is nothing to extend.
+    before = store_digests(CHAT_TABLES)
+    refused = aweb(
+        *chat_args(
+            member, "extend-wait", bystander["alias"], "--body-file", body_file("never")
+        )
+    )
+    if refused.returncode == 0 or store_digests(CHAT_TABLES) != before:
+        raise AssertionError(
+            f"extend-wait with no session: {refused.returncode} {refused.stdout}"
+        )
+    return dict(
+        session=session,
+        marked=marked,
+        reads=reads,
+        refused_non_participant_as_missing=not_found,
+        extended=extended,
+        refused_without_a_session=dict(exit=refused.returncode, stdout=refused.stdout),
+    )
+
+
 def body_file(body):
     path = WORK / "aweb" / f"chat-{os.getpid()}-{abs(hash(body))}.md"
     path.write_text(body + "\n")
@@ -2746,6 +2880,7 @@ CASES = {
     "aweb/mail/global-send-by-address": mail_global_send_by_address,
     "aweb/mail/ack": mail_ack,
     "aweb/chat/history-plain-and-encrypted": chat_history_plain_and_encrypted,
+    "aweb/chat/read-and-extend-wait": chat_read_and_extend_wait,
     "aweb/chat/send-and-leave": chat_send_and_leave,
     "aweb/chat/send-and-wait": chat_send_and_wait,
     "aweb/chat/send": chat_send,
