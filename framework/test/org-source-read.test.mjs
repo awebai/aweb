@@ -940,3 +940,19 @@ test("an invalid lock: a repository soul's package choice is the lock's own E_LO
     { name: "pk", choice: { from: "package" }, unresolved: { code: "E_LOCK_SCHEMA", reason: null, message: "string" } },
   ]);
 });
+
+test("in a child process with no git on PATH: a cached repository's row is git-failed with start ENOENT, not a refusal and not a pass", async () => {
+  const base = scratchDir(), cacheDir = join(base, "cache"), emptyBin = join(base, "bin");
+  await discoveredMember(base, cacheDir, "r", "https://example.invalid/o/r.git", MEMBER_FILES);
+  mkdirSync(emptyBin);
+  const module = fileURLToPath(new URL("../lib/org-source-read.mjs", import.meta.url));
+  const driver = `import { entry } from ${JSON.stringify(module)}; process.exitCode = await entry({ stdin: process.stdin, stdout: process.stdout, env: process.env });`;
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", driver], {
+    input: JSON.stringify({ v: 8, repositories: [{ source: "example.invalid/o/r" }], packages: [] }),
+    cwd: "/", env: { PATH: emptyBin, HOME: scratchDir(), OATS_REMOTE_CACHE: cacheDir, NODE_DISABLE_COMPILE_CACHE: "1" }, encoding: "utf8",
+  });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stderr, "");
+  const [row] = JSON.parse(child.stdout).result.repositories;
+  assert.deepEqual({ ...row, message: typeof row.message }, { source: "example.invalid/o/r", status: "incomplete", reason: "git-failed", status_code: null, signal: null, start: "ENOENT", message: "string" });
+});
