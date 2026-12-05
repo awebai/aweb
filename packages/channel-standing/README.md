@@ -40,4 +40,7 @@ If the channel ends while the session runs, a clean exit included, the plugin
 reports the exit code or signal and the channel's last stderr line, cut and
 stripped of control characters, and exits with a failure. The channel already
 reconnects its stream, so the plugin does not restart it. When the host stops
-the plugin, the channel is stopped and reaped with it.
+the plugin, the channel is stopped and reaped with it, and the plugin ends
+without waiting for a notification Claude has not taken: that mail is not
+acknowledged and stays unread, and an acknowledgement already running is
+stopped.

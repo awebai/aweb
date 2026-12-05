@@ -70,6 +70,25 @@ test("a standing seat's mail arrives as a channel notification and that mail is 
   expect(c.calls().at(-1)).toEqual(["signalled", "SIGTERM"]);
 });
 
+test("the host stops the plugin while it cannot take a notification: the plugin still ends, reaps the channel and acks nothing", async () => {
+  // Far beyond a pipe's buffer: with the host no longer reading, the
+  // notification's write waits for a drain that never comes.
+  const large = { ...mail, content: "x".repeat(4 * 1024 * 1024) };
+  const c = client({ lines: [JSON.stringify(large)], linesDelayMs: 1_000, exit: "wait" });
+  const plugin = await launch(c);
+  plugin.child.stdout.pause();
+  await waitFor(() => c.calls().length > 0);
+  await new Promise((resolve) => setTimeout(resolve, 2_500));
+  plugin.child.kill("SIGTERM");
+  const exited = await Promise.race([
+    plugin.exited,
+    new Promise<"running">((resolve) => setTimeout(() => resolve("running"), 10_000)),
+  ]);
+  expect(exited).not.toBe("running");
+  expect(c.calls()).toContainEqual(["signalled", "SIGTERM"]);
+  expect(c.calls().filter((call) => call.includes("ack"))).toEqual([]);
+});
+
 test("an unexpected end of the channel, a clean one included, ends the plugin with a failure naming it", async () => {
   const c = client({ stderr: "aweb: something went wrong\n", exit: 0 });
   const plugin = await launch(c);

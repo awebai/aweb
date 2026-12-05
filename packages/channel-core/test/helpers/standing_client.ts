@@ -6,14 +6,18 @@ import { join } from "node:path";
  * A stand-in for the pinned aweb client: an executable that logs each argv it
  * is run with. As `channel stdio` it writes the given stdout lines and the
  * given stderr text, then exits as told, or waits for a signal and logs it.
- * As `mail ack` it exits with the given status.
+ * As `mail ack` it exits with the given status, or, told to hang, logs its pid
+ * and waits until it is killed.
  */
 export interface StandingClientScript {
   lines?: string[];
+  /** Waits this long before writing the lines. */
+  linesDelayMs?: number;
   stderr?: string;
   /** "wait" keeps the channel running until it is signalled. */
   exit?: number | "wait" | NodeJS.Signals;
   ackExit?: number;
+  ackHang?: boolean;
 }
 
 export interface StandingClient {
@@ -33,7 +37,12 @@ const { appendFileSync } = require("node:fs");
 const script = ${JSON.stringify(script)};
 const argv = process.argv.slice(2);
 appendFileSync(${JSON.stringify(log)}, JSON.stringify(argv) + "\\n");
-if (argv.includes("ack")) process.exit(script.ackExit ?? 0);
+if (argv.includes("ack")) {
+  if (!script.ackHang) process.exit(script.ackExit ?? 0);
+  appendFileSync(${JSON.stringify(log)}, JSON.stringify(["ack-pid", String(process.pid)]) + "\\n");
+  setInterval(() => {}, 1000);
+} else {
+setTimeout(() => {
 for (const line of script.lines ?? []) process.stdout.write(line + "\\n");
 if (script.stderr) process.stderr.write(script.stderr);
 const exit = script.exit ?? "wait";
@@ -44,6 +53,8 @@ if (exit === "wait") {
   process.stdout.write("", () => process.kill(process.pid, exit));
 } else {
   process.stdout.write("", () => process.exit(exit));
+}
+}, script.linesDelayMs ?? 0);
 }
 `);
   chmodSync(path, 0o755);

@@ -17,9 +17,9 @@ const mail = (id: string, extra: Record<string, string> = {}): ChannelAwakening 
 const line = (value: unknown) => JSON.stringify(value);
 
 /** Runs the relay over a stand-in client, recording what Claude is sent and what is logged. */
-async function relay(c: StandingClient, options: { notify?: (awakening: ChannelAwakening) => Promise<void>; signal?: AbortSignal } = {}) {
+async function relay(c: StandingClient, options: { notify?: (awakening: ChannelAwakening) => Promise<void>; signal?: AbortSignal; logs?: string[] } = {}) {
   const presented: ChannelAwakening[] = [];
-  const logs: string[] = [];
+  const logs: string[] = options.logs ?? [];
   const order: string[] = [];
   const result = runStandingRelay({
     seat: { identityHome: c.home, client: c.path },
@@ -139,8 +139,10 @@ describe("the standing relay", () => {
   test("a failed ack is reported and the relay goes on", async () => {
     const c = client({ lines: [line(mail("m1")), line(mail("m2"))], exit: "wait", ackExit: 3 });
     const abort = new AbortController();
-    const run = relay(c, { signal: abort.signal });
-    await waitFor(() => c.calls().filter((call) => call.includes("ack")).length === 2);
+    const reported: string[] = [];
+    const failedAck = (message: string) => /could not acknowledge mail m[12]/.test(message);
+    const run = relay(c, { signal: abort.signal, logs: reported });
+    await waitFor(() => reported.filter(failedAck).length === 2);
     abort.abort();
     const { presented, logs, error } = await run;
     expect(error).toBeNull();
@@ -188,3 +190,72 @@ async function waitFor(condition: () => boolean, timeoutMs = 10_000): Promise<vo
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
 }
+
+// Shutdown is bounded and abort-aware: the host stopping the plugin releases a
+// pending notification without acknowledging it, drops queued lines, starts no
+// ack after the stop, and stops an ack already running.
+describe("the standing relay at shutdown", () => {
+  const bounded = <T>(promise: Promise<T>, ms = 8_000) => Promise.race([
+    promise,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`not settled within ${ms} ms`)), ms)),
+  ]);
+  const acks = (c: StandingClient) => c.calls().filter((call) => call.includes("ack"));
+
+  test("does not wait on a notification that never settles, and never acks it", async () => {
+    const c = client({ lines: [line(mail("m1"))], exit: "wait" });
+    const abort = new AbortController();
+    let notified = false;
+    const run = relay(c, { signal: abort.signal, notify: () => { notified = true; return new Promise<void>(() => {}); } });
+    await waitFor(() => notified);
+    abort.abort();
+    const { error } = await bounded(run);
+    expect(error).toBeNull();
+    expect(acks(c)).toEqual([]);
+    expect(c.calls()).toContainEqual(["signalled", "SIGTERM"]);
+  });
+
+  test("a notification that settles after the stop starts no ack, and lines queued behind it are never presented", async () => {
+    const c = client({ lines: [line(mail("m1")), line(mail("m2"))], exit: "wait" });
+    const abort = new AbortController();
+    const presented: string[] = [];
+    let settle: () => void = () => {};
+    const run = relay(c, {
+      signal: abort.signal,
+      notify: (awakening) => {
+        presented.push(awakening.meta.message_id ?? "");
+        return new Promise<void>((resolve) => { settle = resolve; });
+      },
+    });
+    await waitFor(() => presented.length === 1);
+    abort.abort();
+    expect((await bounded(run)).error).toBeNull();
+    settle();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(presented).toEqual(["m1"]);
+    expect(acks(c)).toEqual([]);
+  });
+
+  test("an unexpected end is reported while a notification is still pending, and the notification is never acked", async () => {
+    const c = client({ lines: [line(mail("m1"))], exit: 0 });
+    let settle: () => void = () => {};
+    let notified = false;
+    const run = relay(c, { notify: () => { notified = true; return new Promise<void>((resolve) => { settle = resolve; }); } });
+    const { error } = await bounded(run);
+    expect(notified).toBe(true);
+    expect(error?.message).toMatch(/ended unexpectedly: exit code 0/);
+    settle();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(acks(c)).toEqual([]);
+  });
+
+  test("an ack running at the stop is stopped and reaped", async () => {
+    const c = client({ lines: [line(mail("m1"))], exit: "wait", ackHang: true });
+    const abort = new AbortController();
+    const run = relay(c, { signal: abort.signal });
+    await waitFor(() => c.calls().some((call) => call[0] === "ack-pid"));
+    const pid = Number(c.calls().find((call) => call[0] === "ack-pid")![1]);
+    abort.abort();
+    expect((await bounded(run)).error).toBeNull();
+    expect(() => process.kill(pid, 0)).toThrow();
+  });
+});

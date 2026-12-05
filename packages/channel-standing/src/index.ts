@@ -51,9 +51,11 @@ async function main() {
     signal: abort.signal,
     log: (message) => console.error(message),
   });
-  // The host shut the plugin down and the channel is reaped: release stdin so
-  // the process ends.
+  // The host shut the plugin down and the channel is reaped. A notification
+  // the host never read may still be waiting on stdout; it must not keep the
+  // process: close the transport and end.
   await mcp.close();
+  process.exit(0);
 }
 
 main().catch((error) => {

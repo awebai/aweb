@@ -65,14 +65,19 @@ const DIAGNOSTIC_MAX = 300;
  * when the channel is stopped and reaped and the promise resolves. Any other
  * end of the channel, a clean one included, rejects: the channel's owner
  * already reconnects, so an exit is a failure to report, not to retry.
+ *
+ * Either end is bounded: it waits for no notification, presents no queued
+ * line and starts no ack, and an ack already running is killed and reaped. A
+ * mail whose presentation the end interrupted stays unread.
  */
 export function runStandingRelay(options: StandingRelayOptions): Promise<void> {
   const { seat, signal } = options;
   return new Promise<void>((resolve, reject) => {
     const child = spawn(seat.client, ["--identity-home", seat.identityHome, "channel", "stdio"], { stdio: ["pipe", "pipe", "pipe"] });
-    let stopping = false;
+    const ended = new AbortController();
     let lastDiagnostic = "";
     let relayed: Promise<void> = Promise.resolve();
+    const acks = new Set<Promise<void>>();
 
     // The channel's stderr is not forwarded: only its last line is kept, as
     // the diagnostic of an unexpected end.
@@ -81,11 +86,11 @@ export function runStandingRelay(options: StandingRelayOptions): Promise<void> {
       if (line) lastDiagnostic = line;
     });
     createInterface({ input: child.stdout }).on("line", (text) => {
-      relayed = relayed.then(() => relayLine(text, options));
+      relayed = relayed.then(() => relayLine(text, options, ended.signal, acks));
     });
 
     const stop = () => {
-      stopping = true;
+      ended.abort();
       child.kill("SIGTERM");
       const kill = setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS);
       child.once("close", () => clearTimeout(kill));
@@ -95,13 +100,14 @@ export function runStandingRelay(options: StandingRelayOptions): Promise<void> {
 
     child.once("error", (error) => {
       signal.removeEventListener("abort", stop);
+      ended.abort();
       reject(new Error(`could not start the standing channel (${seat.client} channel stdio): ${error.message}`));
     });
     child.once("close", (code, exitSignal) => {
       signal.removeEventListener("abort", stop);
-      // Every line the channel wrote is relayed before the end is reported.
-      void relayed.then(() => {
-        if (stopping) {
+      ended.abort();
+      void Promise.allSettled([...acks]).then(() => {
+        if (signal.aborted) {
           resolve();
           return;
         }
@@ -112,8 +118,9 @@ export function runStandingRelay(options: StandingRelayOptions): Promise<void> {
   });
 }
 
-async function relayLine(text: string, options: StandingRelayOptions): Promise<void> {
+async function relayLine(text: string, options: StandingRelayOptions, ended: AbortSignal, acks: Set<Promise<void>>): Promise<void> {
   const { seat, notify, log } = options;
+  if (ended.aborted) return;
   const line = parseStdioLine(text);
   if (line.kind === "ignored") {
     log(`[aw-channel] ignored a line from the standing channel: ${line.reason}`);
@@ -133,11 +140,16 @@ async function relayLine(text: string, options: StandingRelayOptions): Promise<v
     return;
   }
   const id = acknowledgedMailID(awakening);
-  if (!id) return;
+  // A notification that settles after the end is not acknowledged.
+  if (!id || ended.aborted) return;
+  const ack = runClient(seat, ["mail", "ack", "--", id], ended);
+  acks.add(ack);
   try {
-    await runClient(seat, ["mail", "ack", "--", id]);
+    await ack;
   } catch (error) {
-    log(`[aw-channel] could not acknowledge mail ${id}: ${errorText(error)}`);
+    if (!ended.aborted) log(`[aw-channel] could not acknowledge mail ${id}: ${errorText(error)}`);
+  } finally {
+    acks.delete(ack);
   }
 }
 
@@ -151,9 +163,10 @@ function acknowledgedMailID(awakening: ChannelAwakening): string | null {
   return awakening.meta.message_id || null;
 }
 
-function runClient(seat: StandingSeat, args: string[]): Promise<void> {
+/** Runs the pinned client once; the stop kills it, and it settles once reaped. */
+function runClient(seat: StandingSeat, args: string[], signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    execFile(seat.client, ["--identity-home", seat.identityHome, ...args], { timeout: 30_000 }, (error, _stdout, stderr) => {
+    execFile(seat.client, ["--identity-home", seat.identityHome, ...args], { timeout: 30_000, signal, killSignal: "SIGKILL" }, (error, _stdout, stderr) => {
       if (!error) resolve();
       else reject(new Error(`${error.code !== undefined ? `exit code ${error.code}` : error.message}${sanitized(String(stderr)) ? `: ${sanitized(String(stderr))}` : ""}`));
     });
