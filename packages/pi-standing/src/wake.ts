@@ -43,7 +43,7 @@ function awakeningFields(awakening: ChannelAwakening): Record<string, unknown> {
   };
 }
 
-export function createWakeLogger(prefix = "aweb-pi-extension"): WakeLogger {
+export function createWakeLogger(prefix = "aweb-pi-standing"): WakeLogger {
   const enabled = /^(1|true|yes)$/i.test((process.env.AWEB_CHANNEL_DEBUG || "").trim());
   return (event, fields = {}) => {
     if (!enabled) return;

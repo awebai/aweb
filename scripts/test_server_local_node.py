@@ -11,7 +11,10 @@ import unittest
 from test_server_local import Suite
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGES = ("channel-core", "channel", "pi-extension")
+# Every Node package test-node-deps installs, and the ones the local server
+# fixtures consume, built in this order by prepare-server-node.
+PACKAGES = ("channel-core", "channel", "pi-extension", "pi-standing")
+BUILT = ("channel-core", "channel", "pi-standing")
 
 
 class LocalNodePreparation(unittest.TestCase):
@@ -32,7 +35,7 @@ class LocalNodePreparation(unittest.TestCase):
             + "test-server:\n\t@node suite.cjs server\n"
             + "test-awid:\n\t@node suite.cjs registry\n"
         )
-        for index, name in enumerate(PACKAGES):
+        for name in PACKAGES:
             package = root / "packages" / name
             package.mkdir(parents=True)
             manifest = {
@@ -51,9 +54,10 @@ class LocalNodePreparation(unittest.TestCase):
                     }
                 )
             )
+            built_before = BUILT[: BUILT.index(name)] if name in BUILT else ()
             prerequisites = "".join(
                 f"fs.readFileSync('../{prior}/dist/index.js');\n"
-                for prior in PACKAGES[:index]
+                for prior in built_before
             )
             (package / "build.cjs").write_text(
                 "const fs=require('node:fs');\n"
@@ -64,8 +68,7 @@ class LocalNodePreparation(unittest.TestCase):
             "const fs=require('node:fs'); const suite=process.argv[2];\n"
             + "if(suite==='server') {\n"
             + "".join(
-                f"fs.readFileSync('packages/{name}/dist/index.js');\n"
-                for name in PACKAGES
+                f"fs.readFileSync('packages/{name}/dist/index.js');\n" for name in BUILT
             )
             + "}\nfs.appendFileSync('suite-ran',suite+'\\n');\n"
         )

@@ -7,6 +7,7 @@ import {
 } from "@awebai/channel-core";
 import {
   createWakeDispatcher,
+  createWakeLogger,
   deliveryOptionsForAwakening,
   type WakeLogEvent,
 } from "../src/wake.ts";
@@ -173,4 +174,20 @@ test("dispatcher awaits async sendMessage rejection without relying on global un
   assert.equal(logs.some((entry) => entry.event === "wake_delivery_failed"), true);
   assert.equal(logs.some((entry) => entry.fields?.message === "async pi rejection"), true);
   assert.equal(logs.some((entry) => entry.event === "wake_delivered"), false);
+});
+
+test("debug diagnostics name the standing edition", () => {
+  const previous = process.env.AWEB_CHANNEL_DEBUG;
+  const original = console.error;
+  const lines: string[] = [];
+  process.env.AWEB_CHANNEL_DEBUG = "1";
+  console.error = (line: string) => { lines.push(line); };
+  try {
+    createWakeLogger()("probe");
+  } finally {
+    console.error = original;
+    if (previous === undefined) delete process.env.AWEB_CHANNEL_DEBUG;
+    else process.env.AWEB_CHANNEL_DEBUG = previous;
+  }
+  assert.equal(JSON.parse(lines[0]).component, "aweb-pi-standing");
 });

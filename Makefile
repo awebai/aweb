@@ -5,7 +5,7 @@ TEST_EGRESS_RUNNER ?= python3 $(abspath scripts/test-egress/native.py) --
 SERVER_TEST_WORKERS ?= $(or $(AWEB_SERVER_TEST_WORKERS),0)
 SERVER_PYTEST_PARALLEL = $(if $(filter-out 0,$(SERVER_TEST_WORKERS)),-n $(SERVER_TEST_WORKERS) --dist loadscope --max-worker-restart=0,)
 
-.PHONY: help clean test test-shipping production-awid-sync test-server test-awid test-awid-pooler test-key-holder test-hermes-platform test-hermes-platform-source test-cli test-cli-auth-v2 test-node-deps test-channel test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-channel-core-process-guard test-pi-extension candidate-gate test-candidate-ledger release-candidate release-publish release test-sot-source-inventories test-vector-provenance test-federation-error-reference regenerate-federation-error-reference test-cli-reference regenerate-cli-reference test-mcp-tools-reference prepare-oats-test-root check-oats-launch-environment-contract check-oats-pi-launch-order test-oats test-oats-proof-helpers test-tmux-guard test-a2a test-e2e test-federation-harness test-federation-e2e test-a2a-gateway-e2e check-a2a-copy-guardrails build \
+.PHONY: help clean test test-shipping production-awid-sync test-server test-awid test-awid-pooler test-key-holder test-hermes-platform test-hermes-platform-source test-cli test-cli-auth-v2 test-node-deps test-channel test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-channel-core-process-guard test-pi-extension test-pi-standing candidate-gate test-candidate-ledger release-candidate release-publish release test-sot-source-inventories test-vector-provenance test-federation-error-reference regenerate-federation-error-reference test-cli-reference regenerate-cli-reference test-mcp-tools-reference prepare-oats-test-root check-oats-launch-environment-contract check-oats-pi-launch-order test-oats test-oats-proof-helpers test-tmux-guard test-a2a test-e2e test-federation-harness test-federation-e2e test-a2a-gateway-e2e check-a2a-copy-guardrails build \
 	freshness check-go-vulnerability-audit check-node-audit test-go-vulnerability-audit \
 	awid-prod-verify awid-prod-dump awid-prod-restore awid-prod-migrate \
 	check-aw-commit-repo-stamp check-cli-go-tidy check-cli-release-vcs-stamps \
@@ -55,6 +55,7 @@ help:
 	@echo "  test-channel-core Run channel-core tests"
 	@echo "  test-channel-core-process-guard Run the multi-process DeliveryStore guard (release path)"
 	@echo "  test-pi-extension Run pi-extension tests"
+	@echo "  test-pi-standing Run the standing Pi edition's tests"
 	@echo "  check-aw-frozen Check the frozen aw CLI against origin/main before review"
 	@echo "  test-sot-source-inventories Verify canonical SOT tables and REST routers against source"
 	@echo "  test-vector-provenance Enforce root-only public conformance vectors and consumer paths"
@@ -110,7 +111,7 @@ build: sync-doc-copies
 #
 # These cheap committed-source controls run first on every ordinary test run.
 # The expensive complete release proof is owned by the clean local-Docker gate.
-test: test-egress-controls check-aw-commit-repo-stamp check-cli-go-tidy test-identity-primitives test-scripts test-python-locks test-sot-source-inventories test-vector-provenance test-federation-error-reference test-federation-authority-mutations test-federation-harness test-cli-reference test-mcp-tools-reference test-server test-awid test-key-holder test-hermes-platform-source test-cli test-channel test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-pi-extension test-oats test-oats-proof-helpers test-tmux-guard test-npm-exact-publish test-pypi-exact-publish test-oci-exact-publish test-go-vulnerability-audit
+test: test-egress-controls check-aw-commit-repo-stamp check-cli-go-tidy test-identity-primitives test-scripts test-python-locks test-sot-source-inventories test-vector-provenance test-federation-error-reference test-federation-authority-mutations test-federation-harness test-cli-reference test-mcp-tools-reference test-server test-awid test-key-holder test-hermes-platform-source test-cli test-channel test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-pi-extension test-pi-standing test-oats test-oats-proof-helpers test-tmux-guard test-npm-exact-publish test-pypi-exact-publish test-oci-exact-publish test-go-vulnerability-audit
 
 # Discover the host/script controls together, including generators that import
 # the server's MCP registration. Use the locked server environment rather than
@@ -456,7 +457,7 @@ test-cli-auth-v2:
 # test-node-deps and prepare-server-node, which test_server_local_node.py runs.
 include $(dir $(lastword $(MAKEFILE_LIST)))mk/node.mk
 
-test-channel test-channel-core test-pi-extension test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle: test-node-deps
+test-channel test-channel-core test-pi-extension test-pi-standing test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle: test-node-deps
 
 # aw wake embeds a committed channel-core build. aw is frozen, so the bundle
 # must equal origin/main's. The self-test proves the check can fail.
@@ -502,6 +503,9 @@ test-channel-core-process-guard:
 
 test-pi-extension:
 	cd packages/pi-extension && $(TEST_EGRESS_RUNNER) npm test
+
+test-pi-standing:
+	cd packages/pi-standing && $(TEST_EGRESS_RUNNER) npm test
 
 prepare-oats-test-root:
 	@if [ "$(abspath $(OATS_TEST_ROOT))" = "$(abspath $(OATS_PINNED_ROOT))" ]; then \
@@ -693,6 +697,7 @@ _candidate-node-deps:
 	cd packages/channel-core && npm ci --no-audit --no-fund
 	cd packages/channel && npm ci --no-audit --no-fund
 	cd packages/pi-extension && npm ci --no-audit --no-fund
+	cd packages/pi-standing && npm ci --no-audit --no-fund
 
 _candidate-unit-channel:
 	cd packages/channel && $(TEST_EGRESS_RUNNER) npm test
@@ -700,8 +705,10 @@ _candidate-unit-channel:
 _candidate-unit-channel-core:
 	cd packages/channel-core && $(TEST_EGRESS_RUNNER) npm test
 
+# Both Pi editions: @awebai/pi and @awebai/pi-standing.
 _candidate-unit-pi:
 	cd packages/pi-extension && $(TEST_EGRESS_RUNNER) npm test
+	cd packages/pi-standing && $(TEST_EGRESS_RUNNER) npm test
 
 _candidate-oats: check-oats-launch-environment-contract check-oats-pi-launch-order
 	PATH="$(CURDIR)/cli/go:$(CURDIR)/packages/pi-extension/node_modules/.bin:$$PATH" OATS_TEST_ROOT="$(OATS_TEST_ROOT)" node --test oats/test/*.test.mjs
@@ -736,6 +743,8 @@ _candidate-artifact-pi:
 	@mkdir -p /tmp/aweb-candidate-gate
 	cd packages/pi-extension && npm run build
 	cd packages/pi-extension && npm pack --ignore-scripts --pack-destination /tmp/aweb-candidate-gate
+	cd packages/pi-standing && npm run build
+	cd packages/pi-standing && npm pack --ignore-scripts --pack-destination /tmp/aweb-candidate-gate
 
 _candidate-artifact-skills: sync-doc-copies
 	@mkdir -p /tmp/aweb-candidate-gate

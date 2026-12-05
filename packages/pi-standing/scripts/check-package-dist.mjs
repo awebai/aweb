@@ -33,15 +33,15 @@ const forbiddenMarkers = [
 function validatePackageDist(candidate) {
   for (const [what, marker] of requiredMarkers) {
     if (!candidate.includes(marker)) {
-      throw new Error(`pi-extension dist is missing ${what} (marker: ${JSON.stringify(marker)})`);
+      throw new Error(`pi-standing dist is missing ${what} (marker: ${JSON.stringify(marker)})`);
     }
   }
   for (const [what, marker] of forbiddenMarkers) {
     if (candidate.includes(marker)) {
-      throw new Error(`pi-extension dist contains ${what} (marker: ${JSON.stringify(marker)})`);
+      throw new Error(`pi-standing dist contains ${what} (marker: ${JSON.stringify(marker)})`);
     }
   }
 }
 
 validatePackageDist(dist);
-console.log("pi-extension package dist runs the seat's bound client and opens no event stream of its own");
+console.log("pi-standing package dist runs the seat's bound client and opens no event stream of its own");
