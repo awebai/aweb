@@ -248,8 +248,8 @@ describe("the standing relay at shutdown", () => {
     expect(acks(c)).toEqual([]);
   });
 
-  test("an ack running at the stop is stopped and reaped", async () => {
-    const c = client({ lines: [line(mail("m1"))], exit: "wait", ackHang: true });
+  test("an ack running at the stop is killed and reaped before the relay settles, even one that ignores SIGTERM", async () => {
+    const c = client({ lines: [line(mail("m1"))], exit: "wait", ackHang: true, ackIgnoresTerm: true });
     const abort = new AbortController();
     const run = relay(c, { signal: abort.signal });
     await waitFor(() => c.calls().some((call) => call[0] === "ack-pid"));
@@ -257,5 +257,16 @@ describe("the standing relay at shutdown", () => {
     abort.abort();
     expect((await bounded(run)).error).toBeNull();
     expect(() => process.kill(pid, 0)).toThrow();
+  });
+
+  test("an unexpected end while an ack runs: the ack is killed and reaped before the end is reported", async () => {
+    const c = client({ lines: [line(mail("m1"))], exit: "wait", ackHang: true, ackIgnoresTerm: true, logChannelPid: true });
+    const run = relay(c);
+    await waitFor(() => c.calls().some((call) => call[0] === "ack-pid"));
+    const pid = (name: string) => Number(c.calls().find((call) => call[0] === name)![1]);
+    process.kill(pid("channel-pid"), "SIGKILL");
+    const { error } = await bounded(run);
+    expect(() => process.kill(pid("ack-pid"), 0)).toThrow();
+    expect(error?.message).toMatch(/ended unexpectedly: signal SIGKILL/);
   });
 });
