@@ -1650,7 +1650,7 @@ unverified data at decoding time.
 | 403 | `status: refused`, `invite_id`, `admission_id`, `code` (the gate's opaque refusal code); no certificate field |
 | 409, after identifying the original row | `status: admitted_not_current`, `I`, `code`: `certificate_revoked`, `team_key_rotated`, `certificate_unregistered` or `certificate_conflict` |
 | 503, after identifying the original row | `status: unavailable`, `I`, `code: evidence_unavailable` |
-| Before a slot/result is disclosed | Only `code`: HTTP400 `malformed`; 401 `possession_unproved`; 404 `invitation_unknown`; 409 `commitment_mismatch` or `invitation_already_accepted`; 410 `invitation_expired` or `invitation_revoked`; 503 `evidence_unavailable` |
+| Before a slot/result is disclosed | Only `code`: HTTP400 `malformed`; 401 `possession_unproved`; 404 `invitation_unknown`; 409 `commitment_mismatch`, `invitation_already_accepted` or `human_condition_mismatch`; 410 `invitation_expired` or `invitation_revoked`; 503 `evidence_unavailable` |
 
 The native decoder refuses missing, duplicate, extra, null or mistyped fields,
 unknown variants and an HTTP/body disagreement. JSON layout and key order need
@@ -1663,6 +1663,10 @@ installation or journal transition. The caller must bind the original intent
 and use the existing current identity/certificate owners before effects.
 The code-only family is not proof that an earlier retained attempt had no
 effect; decoding never frees or replaces that attempt.
+
+The code-only `human_condition_mismatch` is the service's refusal of the
+joining subject's current human condition (docs/id-certificates.md:1032–1070).
+Decoding it verifies no ancestry or condition and discloses no original result.
 
 A 200 requires the original confirmed result **and current exact active
 readback** under the current pinned team key and original blob. Historical
