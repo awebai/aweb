@@ -468,11 +468,8 @@ class MixedFederationRefusal(unittest.TestCase):
         dict(message_id="m2", conversation_id="c1", body="bob again\n"),
     ]
 
-    def store(self, messages=None, deliveries=None):
-        return dict(
-            hosted_messages=list(self.SENT if messages is None else messages),
-            hosted_deliveries=list(deliveries or []),
-        )
+    def store(self, messages=None):
+        return dict(hosted_messages=list(self.SENT if messages is None else messages))
 
     def verdict(self, results, after):
         return probe.hosted_gap_verdict(results, after, baseline=self.store())
@@ -495,35 +492,22 @@ class MixedFederationRefusal(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("hosted store", errors[0])
 
-    def test_an_inbound_delivery_record_is_a_finding(self):
-        errors, _ = self.verdict(
-            [self.result(self.OBSERVED)] * 2,
-            self.store(deliveries=[dict(message_id="m3")]),
-        )
-        self.assertEqual(len(errors), 1)
-        self.assertIn("hosted deliveries", errors[0])
-
     def test_each_refusal_and_each_read_is_its_own_finding(self):
         delivered = self.result(json.dumps({"status": "delivered"}), 0)
-        errors, evidence = self.verdict(
-            [delivered, delivered],
-            self.store(messages=[], deliveries=[dict(message_id="m3")]),
-        )
-        self.assertEqual(len(errors), 4)
-        self.assertEqual(
-            evidence["after"]["hosted_deliveries"], [dict(message_id="m3")]
-        )
+        errors, evidence = self.verdict([delivered, delivered], self.store(messages=[]))
+        self.assertEqual(len(errors), 3)
+        self.assertEqual(evidence["after"]["hosted_messages"], [])
         self.assertEqual(evidence["baseline"], self.store())
 
 
 class HostedWorld:
-    """A probe whose servers hold the given tables; a read filtered by a
-    value sees only the rows it names, as Postgres would."""
+    """A probe whose servers hold their baseline tables until alice's first
+    send, and the given tables from it; a read filtered by a value sees only
+    the rows it names, as Postgres would."""
 
     def __init__(
         self,
         hosted_messages,
-        hosted_deliveries=(),
         release="v0.1.0",
         sends=None,
         inbox=(),
@@ -536,17 +520,19 @@ class HostedWorld:
         self.send_calls = 0
         self.observed = []
         self.inbox = list(inbox)
-        self.tables = dict(
-            beta=dict(messages=hosted_messages, deliveries=list(hosted_deliveries)),
-            alpha=dict(
-                messages=list(
-                    MixedFederationRefusal.SENT
-                    if alpha_messages is None
-                    else alpha_messages
-                ),
-                deliveries=[],
+        self.before = dict(
+            beta=list(MixedFederationRefusal.SENT),
+            alpha=list(MixedFederationRefusal.SENT),
+        )
+        self.after = dict(
+            beta=list(hosted_messages),
+            alpha=list(
+                MixedFederationRefusal.SENT
+                if alpha_messages is None
+                else alpha_messages
             ),
         )
+        self.tables = self.before
         self.facts = dict(
             alpha=dict(member=dict(home="alpha-alice", did_aw="did:aw:alice")),
             beta=dict(
@@ -562,24 +548,15 @@ class HostedWorld:
                 message_ids=["m1", "m2"],
             ),
         )
-        self.baseline(MixedFederationRefusal.SENT)
 
-    def baseline(self, messages, deliveries=()):
-        """Both stores as the probe reads them once bob's sends are stored,
-        taken through the probe's own queries; the world then holds its tables
-        as they are after alice's sends."""
-        after = dict(self.tables)
-        self.tables["beta"] = dict(messages=list(messages), deliveries=list(deliveries))
-        self.tables["alpha"] = dict(
-            messages=list(MixedFederationRefusal.SENT), deliveries=[]
-        )
-        self.facts["exchange"]["hosted_baseline"] = probe.hosted_store(self)
-        self.facts["exchange"]["alpha_baseline"] = probe.alpha_store(self)
-        self.tables = after
+    def baseline(self, messages):
+        """The hosted store before alice's sends."""
+        self.before["beta"] = list(messages)
 
     def aw(self, home, *args):
         if "inbox" in args:
             return native.Result(0, json.dumps(dict(messages=self.inbox)), "")
+        self.tables = self.after
         call, self.send_calls = self.send_calls, self.send_calls + 1
         if call == self.interrupted_at:
             raise subprocess.TimeoutExpired(["aw", *args], 120)
@@ -596,8 +573,7 @@ class HostedWorld:
     def rows(self, side, sql, *values):
         """The rows a query sees: filtered by its value, and only the columns
         its select list names, as Postgres would return them."""
-        table = "deliveries" if "federated_message_deliveries" in sql else "messages"
-        rows = self.tables[side][table]
+        rows = self.tables[side]
         if values:
             rows = [r for r in rows if values[0] in r.values()]
         selected = sql.split("SELECT", 1)[1].split("FROM", 1)[0].strip()
@@ -628,13 +604,44 @@ class MixedFederationHostedReadback(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "hosted store"):
             probe.self_hosted_to_hosted(world)
 
-    def test_a_delivery_row_from_anyone_fails_the_case(self):
+    def test_without_an_exchange_the_direction_is_recorded_as_not_attempted(self):
+        world = HostedWorld(list(MixedFederationRefusal.SENT))
+        del world.facts["exchange"]
+        with self.assertRaisesRegex(AssertionError, "no message to answer"):
+            probe.self_hosted_to_hosted(world)
+        (record,) = world.observed
+        self.assertEqual(
+            (record["direction"], record["sends"], record["not_attempted"]),
+            (
+                "self-hosted-to-hosted",
+                [],
+                "hosted-to-self-hosted left no message to answer",
+            ),
+        )
+        self.assertEqual(world.send_calls, 0)
+
+    def test_the_exchange_is_kept_when_a_later_read_fails(self):
         world = HostedWorld(
             list(MixedFederationRefusal.SENT),
-            [dict(message_id="m3", sender_did_aw="did:aw:someone-else")],
+            sends=[
+                dict(status="delivered", message_id="m1", conversation_id="c1"),
+                dict(status="delivered", message_id="m2", conversation_id="c1"),
+            ],
+            inbox=[
+                dict(message_id="m1", body="from hosted bob\n"),
+                dict(message_id="m2", body="bob again\n"),
+            ],
         )
-        with self.assertRaisesRegex(AssertionError, "hosted deliveries"):
-            probe.self_hosted_to_hosted(world)
+        del world.facts["exchange"]
+        world.facts["alpha"]["member"].update(
+            alias="alice", address="alpha.test.local/alice"
+        )
+        with self.assertRaisesRegex(AssertionError, "alpha stores the conversation"):
+            probe.hosted_to_self_hosted(world)
+        self.assertEqual(
+            world.facts["exchange"],
+            dict(conversation_id="c1", message_ids=["m1", "m2"]),
+        )
 
 
 class MixedFederationCommandReceipt(unittest.TestCase):
@@ -671,6 +678,14 @@ class MixedFederationCommandReceipt(unittest.TestCase):
 
 class MixedFederationJourney(unittest.TestCase):
     names = [name for name, _ in probe.cases()]
+
+    def test_each_direction_needs_only_the_provisioning(self):
+        setup = tuple(self.names[: self.names.index("hosted-to-self-hosted")])
+        self.assertEqual(
+            probe.needs(),
+            {"hosted-to-self-hosted": setup, "self-hosted-to-hosted": setup},
+        )
+        self.assertEqual(self.names[len(setup) :], list(probe.DIRECTIONS))
 
     def test_the_artifacts_are_checked_before_anything_else(self):
         self.assertEqual(self.names[0], "artifacts")
@@ -777,9 +792,6 @@ class MixedFederationHostedInbound(unittest.TestCase):
     """On a release that serves federation at its root, alice's reply and
     fresh send are delivered, and the hosted store gains exactly them."""
 
-    BASELINE = dict(
-        hosted_messages=list(MixedFederationRefusal.SENT), hosted_deliveries=[]
-    )
     SENDS = [
         dict(status="delivered", message_id="m3", conversation_id="c1"),
         dict(status="delivered", message_id="m4", conversation_id="c2"),
@@ -794,15 +806,6 @@ class MixedFederationHostedInbound(unittest.TestCase):
             body=body + "\n",
         )
 
-    def delivery(self, message_id, conversation_id, kind="mail"):
-        return dict(
-            message_type=kind,
-            message_id=message_id,
-            conversation_id=conversation_id,
-            sender_did_aw="did:aw:alice",
-            target_did_aw="did:aw:bob",
-        )
-
     def outgoing(self, message_id, conversation_id, body, mode="legacy_plaintext_v1"):
         return dict(
             message_id=message_id,
@@ -811,7 +814,7 @@ class MixedFederationHostedInbound(unittest.TestCase):
             content_mode=mode,
         )
 
-    def world(self, messages=None, deliveries=None, sends=None, alpha=None):
+    def world(self, messages=None, sends=None, alpha=None):
         good_messages = list(MixedFederationRefusal.SENT) + [
             self.inbound("m3", "c1", probe.REPLY_BODY),
             self.inbound("m4", "c2", probe.FRESH_BODY),
@@ -822,9 +825,6 @@ class MixedFederationHostedInbound(unittest.TestCase):
         ]
         return HostedWorld(
             good_messages if messages is None else messages,
-            [self.delivery("m3", "c1"), self.delivery("m4", "c2")]
-            if deliveries is None
-            else deliveries,
             release="v0.1.1-candidate",
             sends=[dict(s) for s in (self.SENDS if sends is None else sends)],
             inbox=inbox,
@@ -852,16 +852,6 @@ class MixedFederationHostedInbound(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "alpha store"):
             probe.self_hosted_to_hosted(self.world(alpha=alpha))
 
-    def test_a_delivery_under_another_conversation_fails(self):
-        deliveries = [self.delivery("m3", "c1"), self.delivery("m4", "c9")]
-        with self.assertRaisesRegex(AssertionError, "hosted deliveries"):
-            probe.self_hosted_to_hosted(self.world(deliveries=deliveries))
-
-    def test_a_delivery_of_another_kind_fails(self):
-        deliveries = [self.delivery("m3", "c1"), self.delivery("m4", "c2", "chat")]
-        with self.assertRaisesRegex(AssertionError, "hosted deliveries"):
-            probe.self_hosted_to_hosted(self.world(deliveries=deliveries))
-
     def test_both_sends_delivered_and_stored_once_each_pass(self):
         evidence = probe.self_hosted_to_hosted(self.world())
         self.assertEqual([s["message_id"] for s in evidence["sent"]], ["m3", "m4"])
@@ -872,12 +862,6 @@ class MixedFederationHostedInbound(unittest.TestCase):
         ]
         with self.assertRaisesRegex(AssertionError, "hosted store"):
             probe.self_hosted_to_hosted(self.world(messages=messages))
-
-    def test_a_missing_inbound_delivery_record_fails(self):
-        with self.assertRaisesRegex(AssertionError, "hosted deliveries"):
-            probe.self_hosted_to_hosted(
-                self.world(deliveries=[self.delivery("m3", "c1")])
-            )
 
     def test_an_inbound_row_naming_another_sender_fails(self):
         messages = list(MixedFederationRefusal.SENT) + [

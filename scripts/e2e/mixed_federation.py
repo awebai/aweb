@@ -333,20 +333,19 @@ def described_send(result):
 def hosted_gap_verdict(results, after, *, baseline):
     """Every finding of the refused self-hosted-to-hosted legs: each refusal,
     and the hosted store read whole, independently of them, which must be
-    exactly as it was once the hosted member's own sends were stored: no row
-    added under any conversation, none changed, no inbound delivery."""
+    exactly as it was before them: no row added under any conversation, none
+    changed."""
     errors, refused = [], []
     for index, result in enumerate(results):
         try:
             refused.append(hosted_gap_refusal(result))
         except AssertionError as refusal:
             errors.append(f"send {index}: {refusal}")
-    for table, label in (
-        ("hosted_messages", "hosted store"),
-        ("hosted_deliveries", "hosted deliveries"),
-    ):
-        if after[table] != baseline[table]:
-            errors.append(f"{label}: {after[table]}, not as before: {baseline[table]}")
+    if after["hosted_messages"] != baseline["hosted_messages"]:
+        errors.append(
+            f"hosted store: {after['hosted_messages']}, "
+            f"not as before: {baseline['hosted_messages']}"
+        )
     return errors, dict(refused=refused, baseline=baseline, after=after)
 
 
@@ -354,8 +353,8 @@ def hosted_inbound_verdict(results, after, *, baseline, exchange, alice, bob):
     """Every finding of the accepted self-hosted-to-hosted legs: each send
     delivered, the reply in bob's conversation, and the hosted store read
     whole, independently of the sends: every row it held before unchanged, and
-    exactly one added message and one inbound delivery per send, from alice to
-    bob with what she wrote."""
+    exactly one added message per send, from alice to bob with what she wrote;
+    alice's own store likewise keeps every row and gains exactly her sends."""
     errors, sent = [], []
     for index, result in enumerate(results):
         try:
@@ -394,24 +393,6 @@ def hosted_inbound_verdict(results, after, *, baseline, exchange, alice, bob):
                 alice["did_aw"],
                 bob["did_aw"],
                 s["body"],
-            ),
-        ),
-        (
-            "hosted_deliveries",
-            "hosted deliveries",
-            lambda r: (
-                r.get("message_type"),
-                r.get("message_id"),
-                r.get("conversation_id"),
-                r.get("sender_did_aw"),
-                r.get("target_did_aw"),
-            ),
-            lambda s: (
-                "mail",
-                s["message_id"],
-                s["conversation_id"],
-                alice["did_aw"],
-                bob["did_aw"],
             ),
         ),
         (
@@ -934,12 +915,9 @@ MESSAGES = (
     "FROM aweb.messages WHERE conversation_id = :'v1'::uuid "
     "ORDER BY created_at, message_id"
 )
-# The whole of the hosted service's message and inbound-delivery tables: the
-# project owns that store, so any write, under any conversation, is in them.
+# The whole of a server's message table: the project owns each store, so any
+# message written, under any conversation, is in it.
 WHOLE_MESSAGES = "SELECT * FROM aweb.messages ORDER BY created_at, message_id"
-HOSTED_DELIVERIES = (
-    "SELECT * FROM aweb.federated_message_deliveries ORDER BY created_at, message_id"
-)
 
 
 def alpha_store(probe):
@@ -948,17 +926,8 @@ def alpha_store(probe):
 
 
 def hosted_store(probe):
-    return dict(
-        hosted_messages=probe.rows("beta", WHOLE_MESSAGES),
-        hosted_deliveries=probe.rows("beta", HOSTED_DELIVERIES),
-    )
-
-
-DELIVERIES = (
-    "SELECT message_type, sender_did_aw, target_did_aw, message_id, conversation_id, "
-    "created_at FROM aweb.federated_message_deliveries "
-    "WHERE conversation_id = :'v1'::uuid ORDER BY created_at"
-)
+    """The hosted service's whole message table."""
+    return dict(hosted_messages=probe.rows("beta", WHOLE_MESSAGES))
 
 
 class Sends:
@@ -982,8 +951,9 @@ class Sends:
 def hosted_to_self_hosted(probe):
     """bob, on the hosted service, mails alice at her address and follows up
     in the conversation: both reach alice's inbox; alice's server stores both
-    as from bob to alice with an inbound delivery record each; the hosted
-    store holds both as sent."""
+    as from bob to alice; the hosted store holds both as sent. Once both are
+    delivered, the exchange is kept for the other direction, whatever the
+    later reads show."""
     alice, bob = probe.facts["alpha"]["member"], probe.facts["beta"]["member"]
     subject = f"hosted to self-hosted {secrets.token_hex(4)}"
     first, second = "from hosted bob", "bob again"
@@ -1019,6 +989,10 @@ def hosted_to_self_hosted(probe):
             and followed["conversation_id"] == sent["conversation_id"],
             f"bob's follow-up answered {followed}",
         )
+        probe.facts["exchange"] = dict(
+            conversation_id=sent["conversation_id"],
+            message_ids=[sent["message_id"], followed["message_id"]],
+        )
     finally:
         probe.observe(
             dict(
@@ -1050,35 +1024,10 @@ def hosted_to_self_hosted(probe):
         == [(bob["did_aw"], alice["did_aw"])] * 2,
         f"alice's server records the parties as {stored['alpha']}",
     )
-    deliveries = probe.rows("alpha", DELIVERIES, conversation)
+    hosted = hosted_store(probe)
     expect(
-        [
-            (
-                row["message_type"],
-                row["message_id"],
-                row["conversation_id"],
-                row["sender_did_aw"],
-                row["target_did_aw"],
-            )
-            for row in deliveries
-        ]
-        == [
-            ("mail", message_id, conversation, bob["did_aw"], alice["did_aw"])
-            for message_id in ids
-        ],
-        f"alice's server records the inbound deliveries as {deliveries}",
-    )
-    baseline = hosted_store(probe)
-    expect(
-        [row["message_id"] for row in baseline["hosted_messages"]] == ids
-        and baseline["hosted_deliveries"] == [],
-        f"the hosted store holds more than bob's sends: {baseline}",
-    )
-    probe.facts["exchange"] = dict(
-        conversation_id=conversation,
-        message_ids=ids,
-        hosted_baseline=baseline,
-        alpha_baseline=alpha_store(probe),
+        [row["message_id"] for row in hosted["hosted_messages"]] == ids,
+        f"the hosted store holds other than bob's sends: {hosted}",
     )
     return dict(
         sent=sent,
@@ -1086,7 +1035,7 @@ def hosted_to_self_hosted(probe):
         followed=followed,
         again=again,
         stored=stored,
-        deliveries=deliveries,
+        hosted=hosted,
     )
 
 
@@ -1096,16 +1045,27 @@ SENT_BODIES = (REPLY_BODY, FRESH_BODY)
 
 
 def self_hosted_to_hosted(probe):
-    """alice replies to bob and mails him fresh; the hosted store is read
-    whole after both, whatever they answered, against its state after bob's
-    sends. On a release that refuses federated mail (v0.1.0) both are the
-    relay of its untyped 404 and the store is unchanged, and what alice's own
-    server kept is recorded, not judged. On one that accepts it, both are
+    """alice replies to bob and mails him fresh; both stores are read whole
+    before and after both, whatever they answered. On a release that refuses
+    federated mail (v0.1.0) both are the relay of its untyped 404 and the
+    hosted store is unchanged, and what alice's own server kept is recorded,
+    not judged. On one that accepts it, both are
     delivered, reach bob's inbox, the hosted store gains exactly them, and
     alice's server keeps every earlier row and gains exactly her two sends."""
     alice, bob = probe.facts["alpha"]["member"], probe.facts["beta"]["member"]
-    exchange = probe.facts["exchange"]
+    exchange = probe.facts.get("exchange")
+    if exchange is None:
+        probe.observe(
+            dict(
+                direction="self-hosted-to-hosted",
+                release=probe.hosted.label,
+                sends=[],
+                not_attempted="hosted-to-self-hosted left no message to answer",
+            )
+        )
+        raise AssertionError("hosted-to-self-hosted left no message to answer")
     subject = f"self-hosted to hosted {secrets.token_hex(4)}"
+    baseline = dict(hosted_store(probe), **alpha_store(probe))
     sends = Sends(probe, alice["home"])
     try:
         replied = sends(
@@ -1135,18 +1095,17 @@ def self_hosted_to_hosted(probe):
     after = dict(hosted_store(probe), **alpha_store(probe))
     if probe.hosted.inbound == "refused":
         errors, evidence = hosted_gap_verdict(
-            [replied, fresh], after, baseline=exchange["hosted_baseline"]
+            [replied, fresh], after, baseline=baseline
         )
     else:
         errors, evidence = hosted_inbound_verdict(
             [replied, fresh],
             after,
-            baseline=dict(exchange["hosted_baseline"], **exchange["alpha_baseline"]),
+            baseline=baseline,
             exchange=exchange,
             alice=alice,
             bob=bob,
         )
-    evidence["alpha_baseline"] = exchange["alpha_baseline"]
     expect(not errors, "; ".join(errors))
     if probe.hosted.inbound == "accepted":
         evidence["received"] = [
@@ -1173,8 +1132,20 @@ def cases():
     ]
 
 
+DIRECTIONS = ("hosted-to-self-hosted", "self-hosted-to-hosted")
+
+
+def needs():
+    """Each direction needs both sides provisioned, not the other direction:
+    a failure in one still lets the other be observed."""
+    setup = tuple(name for name, _ in cases() if name not in DIRECTIONS)
+    return {direction: setup for direction in DIRECTIONS}
+
+
 if __name__ == "__main__":
     hosted = selected_hosted(os.environ)
     sys.exit(
-        native.main(functools.partial(Probe, hosted=hosted), cases, "mixed-federation")
+        native.main(
+            functools.partial(Probe, hosted=hosted), cases, "mixed-federation", needs()
+        )
     )

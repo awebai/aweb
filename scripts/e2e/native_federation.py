@@ -1196,21 +1196,23 @@ def cases():
     ]
 
 
-def journey(probe, steps=None, label="native-federation"):
-    """Run the cases in order; a case depends on the ones before it, so the
-    first failure ends the journey and the rest are recorded as not run."""
-    outcomes = []
-    failed = False
+def journey(probe, steps=None, label="native-federation", needs=None):
+    """Run the cases in order. A case needs every case before it, so by
+    default the first failure ends the journey; a case named in needs needs
+    only the cases listed for it. A case whose needs did not all pass is
+    recorded as not run."""
+    outcomes, status = [], {}
     for name, case in (steps or cases)():
-        if failed:
+        required = (needs or {}).get(name, tuple(status))
+        if any(status[need] != "PASSED" for need in required):
             outcomes.append(dict(case=name, status="NOT_RUN"))
-            continue
-        try:
-            outcomes.append(dict(case=name, status="PASSED", evidence=case(probe)))
-        except Exception as error:
-            failed = True
-            outcomes.append(dict(case=name, status="FAILED", error=repr(error)))
-        print(f"{label} {name}: {outcomes[-1]['status']}", flush=True)
+        else:
+            try:
+                outcomes.append(dict(case=name, status="PASSED", evidence=case(probe)))
+            except Exception as error:
+                outcomes.append(dict(case=name, status="FAILED", error=repr(error)))
+            print(f"{label} {name}: {outcomes[-1]['status']}", flush=True)
+        status[name] = outcomes[-1]["status"]
     return outcomes
 
 
@@ -1232,10 +1234,11 @@ def exit_status(passed, receipt):
     return 0 if passed and receipt["clean"] and receipt["work_removed"] else 1
 
 
-def main(probe_type=None, steps=None, label="native-federation"):
-    """Run one probe: probe_type builds its stack and steps are its cases;
-    evidence goes to <LABEL>_EVIDENCE, by default <label>-evidence in the
-    temporary directory."""
+def main(probe_type=None, steps=None, label="native-federation", needs=None):
+    """Run one probe: probe_type builds its stack, steps are its cases and
+    needs what any of them needs instead of every case before it; evidence
+    goes to <LABEL>_EVIDENCE, by default <label>-evidence in the temporary
+    directory."""
     probe_type, steps = probe_type or Probe, steps or cases
     variable = label.upper().replace("-", "_") + "_EVIDENCE"
     named = Path(
@@ -1270,7 +1273,7 @@ def main(probe_type=None, steps=None, label="native-federation"):
             )
         started = probe.start()
         (evidence / "stack.json").write_text(json.dumps(started, indent=2) + "\n")
-        outcomes = journey(probe, steps, label)
+        outcomes = journey(probe, steps, label, needs)
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)

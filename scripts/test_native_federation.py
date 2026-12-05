@@ -1,6 +1,8 @@
 """The native federation probe owns a strict two-server stack and a stamped aweb."""
 
 import importlib.util
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -348,6 +350,56 @@ class NativeFederationJourney(unittest.TestCase):
             ),
             names.index("cross-server-mail"),
         )
+
+
+class NativeFederationJourneyOrder(unittest.TestCase):
+    """By default a case needs every case before it; a case may instead name
+    the cases it needs, and then runs whatever else failed."""
+
+    def run_journey(self, failing, needs=None):
+        ran = []
+
+        def case(name):
+            def run(probe):
+                ran.append(name)
+                if name in failing:
+                    raise AssertionError(name)
+                return name
+
+            return run
+
+        steps = lambda: [(name, case(name)) for name in ("a", "b", "c", "d")]
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            outcomes = probe.journey(None, steps, "test", needs)
+        status = {row["case"]: row["status"] for row in outcomes}
+        self.assertEqual(
+            printed.getvalue().splitlines(),
+            [f"test {name}: {status[name]}" for name in ran],
+        )
+        return ran, status
+
+    def test_by_default_the_first_failure_ends_the_journey(self):
+        ran, status = self.run_journey({"b"})
+        self.assertEqual(ran, ["a", "b"])
+        self.assertEqual(status, dict(a="PASSED", b="FAILED", c="NOT_RUN", d="NOT_RUN"))
+
+    def test_a_case_naming_its_needs_runs_after_an_unrelated_failure(self):
+        ran, status = self.run_journey({"c"}, needs=dict(c=("a",), d=("a",)))
+        self.assertEqual(ran, ["a", "b", "c", "d"])
+        self.assertEqual(status, dict(a="PASSED", b="PASSED", c="FAILED", d="PASSED"))
+
+    def test_a_case_whose_need_failed_is_not_run(self):
+        ran, status = self.run_journey({"a"}, needs=dict(c=("a",), d=("b",)))
+        self.assertEqual(ran, ["a"])
+        self.assertEqual(
+            status, dict(a="FAILED", b="NOT_RUN", c="NOT_RUN", d="NOT_RUN")
+        )
+
+    def test_a_default_case_after_a_failure_is_not_run(self):
+        ran, status = self.run_journey({"b"}, needs=dict(d=("a",)))
+        self.assertEqual(ran, ["a", "b", "d"])
+        self.assertEqual(status, dict(a="PASSED", b="FAILED", c="NOT_RUN", d="PASSED"))
 
 
 class NativeFederationBuild(unittest.TestCase):
