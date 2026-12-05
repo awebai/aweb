@@ -43,6 +43,8 @@ PINNED = {
     "postgres": "postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d",
     "redis": "redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe",
 }
+# The hosted release's own gate qualifies its migrations on this store.
+HOSTED_STORE = "postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73"
 
 
 class MixedFederationStack(unittest.TestCase):
@@ -80,6 +82,7 @@ class MixedFederationStack(unittest.TestCase):
                 "AWEB_CLOUD_DATABASE_URL": "postgresql://aweb:disposable@postgres-beta:5432/aweb",
                 "AWEB_CLOUD_REDIS_URL": "redis://redis-beta:6379/0",
                 "AWEB_CLOUD_AWID_REGISTRY_URL": native.REGISTRY,
+                "AWEB_CLOUD_AWID_SERVICE_TOKEN": native.SERVICE_TOKEN,
                 "AWEB_CLOUD_PUBLIC_ORIGIN": HOSTED_ORIGIN,
                 "AWEB_REQUIRE_REGISTERED_CERTIFICATES": "true",
                 "AWEB_ENFORCE_TEAM_KEY_PINS": "true",
@@ -96,7 +99,6 @@ class MixedFederationStack(unittest.TestCase):
             ("redis-awid", "redis"),
             ("postgres-alpha", "postgres"),
             ("redis-alpha", "redis"),
-            ("postgres-beta", "postgres"),
             ("redis-beta", "redis"),
         ):
             self.assertEqual(mixed[name]["image"], PINNED[kind], name)
@@ -106,6 +108,14 @@ class MixedFederationStack(unittest.TestCase):
             self.assertTrue(
                 PINNED[kind].startswith(fixture[name]["image"] + "@sha256:")
             )
+
+    def test_the_hosted_store_is_the_postgres_its_release_gate_qualifies(self):
+        mixed = self.configuration()["services"]["postgres-beta"]
+        fixture = native.configuration(Path("/work"), SOURCE_SHA, None)["services"]
+        self.assertEqual(mixed["image"], HOSTED_STORE)
+        self.assertEqual(
+            {**mixed, "image": None}, {**fixture["postgres-beta"], "image": None}
+        )
 
     def test_the_client_is_the_released_aw_pinned_to_the_test_registry(self):
         cli = self.configuration()["services"]["cli"]

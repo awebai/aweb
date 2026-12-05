@@ -59,6 +59,8 @@ PINNED = {
     "postgres": "postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d",
     "redis": "redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe",
 }
+# The hosted release's own gate qualifies its migrations on this store.
+HOSTED_STORE = "postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73"
 REDACTED = "<synthetic service token>"
 CLIENT_VERSION = "aw 1.36.60"
 CLIENT_COMMIT = "81e1f4ef9b1ca1f1e7cdd5611d4f5f80df1dbab5"
@@ -98,6 +100,7 @@ def configuration(work, source_sha, dns):
             AWEB_CLOUD_DATABASE_URL="postgresql://aweb:disposable@postgres-beta:5432/aweb",
             AWEB_CLOUD_REDIS_URL="redis://redis-beta:6379/0",
             AWEB_CLOUD_AWID_REGISTRY_URL=REGISTRY,
+            AWEB_CLOUD_AWID_SERVICE_TOKEN=native.SERVICE_TOKEN,
             AWEB_CLOUD_PUBLIC_ORIGIN=ORIGINS["beta"],
             AWEB_REQUIRE_REGISTERED_CERTIFICATES="true",
             AWEB_ENFORCE_TEAM_KEY_PINS="true",
@@ -120,6 +123,7 @@ def configuration(work, source_sha, dns):
         kind = "dns" if name == "dns" else name.split("-")[0]
         if kind in PINNED:
             service["image"] = PINNED[kind]
+    services["postgres-beta"]["image"] = HOSTED_STORE
     if dns:
         for name in RESOLVERS:
             services[name]["dns"] = [dns]
