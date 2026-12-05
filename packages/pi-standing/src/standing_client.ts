@@ -129,9 +129,9 @@ export function runClient(client: StandingClient, args: string[], cwd: string, o
 }
 
 /** The seat's readiness: its client reaches the seat's service and names the team and alias it acts as. */
-export async function readStandingStatus(client: StandingClient, cwd: string): Promise<StandingStatus | Problem> {
+export async function readStandingStatus(client: StandingClient, cwd: string, signal?: AbortSignal): Promise<StandingStatus | Problem> {
   const args = ["workspace", "status", "--json"];
-  const result = await runClient(client, args, cwd).catch((error): ClientResult => ({
+  const result = await runClient(client, args, cwd, { signal }).catch((error): ClientResult => ({
     exitCode: 1,
     stdout: "",
     stderr: error instanceof Error ? error.message : String(error),

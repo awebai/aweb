@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   type ChannelAwakening,
   selectDeliveryMode,
@@ -109,10 +109,10 @@ function welcomeMessage(alias: string, teamID: string, client: string): string {
   return `aweb for Pi is ready.\n\nYou are connected as ${alias} in team ${teamID}. This package provides real-time channel awakenings for mail, chat and control signals through this seat's aweb client, ${client}. For encrypted E2E messages, plaintext must come from local decryption in this workspace; hosted/server-side messaging is server-readable hosted messaging, not E2E.\n\nFirst moves:\n\n1. Run \`${client} workspace status\` to confirm the seat's team and its roster.\n2. Read \`${client} mail inbox\` and \`${client} chat pending\` for waiting messages.\n3. Use mail for handoffs, reviews, and status updates; use chat when someone is blocked on a near-term answer. Inspect event metadata and sender verification before acting on a wake.\n\nIf your launcher supplies per-seat aweb skills, load them when needed: \`aweb-coordination\` for the session loop, locks and handoffs; \`aweb-messaging\` for mail/chat policy, awakenings and sender verification; \`aweb-tasks\` only if your team uses aweb tasks. Messaging also works with the commands above and your team's instructions alone.`;
 }
 
-async function sendFirstSessionWelcome(pi: ExtensionAPI, cwd: string, teamID: string, alias: string, client: string): Promise<void> {
+async function sendFirstSessionWelcome(pi: ExtensionAPI, cwd: string, teamID: string, alias: string, client: string, signal: AbortSignal): Promise<void> {
   const key = welcomeKey(cwd, teamID, alias);
   const state = await loadWelcomeState();
-  if (state.seen?.[key]) return;
+  if (signal.aborted || state.seen?.[key]) return;
   await markWelcomeSeen(key);
   pi.sendMessage(
     {
@@ -132,12 +132,35 @@ export function createPiAwakeningHandler(wakeDispatcher: WakeDispatcher | undefi
   };
 }
 
+/**
+ * One session's startup and channel. Everything it starts is cancelled by its
+ * controller and joined before the session counts as stopped.
+ */
+interface Session {
+  controller: AbortController;
+  startup?: Promise<void>;
+  welcome?: Promise<void>;
+  dispatcher?: WakeDispatcher;
+  channelLoop?: Promise<void>;
+}
+
 export default function awebPiExtension(pi: ExtensionAPI) {
-  let abortController: AbortController | undefined;
-  let channelLoop: Promise<void> | undefined;
-  let wakeDispatcher: WakeDispatcher | undefined;
+  let session: Session | undefined;
+  // Raised by every start and shutdown, so a start that was overtaken while
+  // it waited for the previous session to stop does not begin.
+  let generation = 0;
   const wakeLog = createWakeLogger();
   installWakeDiagnostics(wakeLog);
+
+  async function stopSession(reason: string): Promise<void> {
+    const stopping = session;
+    session = undefined;
+    if (!stopping) return;
+    stopping.controller.abort();
+    await stopping.startup;
+    stopping.dispatcher?.close(new Error(reason));
+    await Promise.all([stopping.welcome, stopping.channelLoop]);
+  }
 
   pi.on("tool_call", (event) => {
     if (event.toolName !== "bash") return undefined;
@@ -148,29 +171,33 @@ export default function awebPiExtension(pi: ExtensionAPI) {
   });
 
   pi.on("turn_start", () => {
-    wakeDispatcher?.setTurnActive(true);
+    session?.dispatcher?.setTurnActive(true);
   });
 
   pi.on("turn_end", () => {
-    wakeDispatcher?.setTurnActive(false);
+    session?.dispatcher?.setTurnActive(false);
   });
 
   pi.on("session_shutdown", async () => {
-    abortController?.abort();
-    abortController = undefined;
-    wakeDispatcher?.close(new Error("Pi session shut down before wake delivery"));
-    wakeDispatcher = undefined;
-    await channelLoop;
+    generation += 1;
+    await stopSession("Pi session shut down before wake delivery");
   });
 
   pi.on("session_start", async (_event, ctx) => {
-    abortController?.abort();
-    wakeDispatcher?.close(new Error("Pi session replaced before wake delivery"));
-    wakeDispatcher = undefined;
-    await channelLoop;
-    abortController = new AbortController();
+    const started = ++generation;
+    await stopSession("Pi session replaced before wake delivery");
+    if (started !== generation) return;
+    const current: Session = { controller: new AbortController() };
+    session = current;
+    current.startup = startSession(current, ctx);
+    await current.startup;
+  });
+
+  async function startSession(current: Session, ctx: ExtensionContext): Promise<void> {
+    const signal = current.controller.signal;
 
     const client = await resolveStandingClient();
+    if (signal.aborted) return;
     if ("problem" in client) {
       pi.sendMessage({
         customType: "aweb-channel-status",
@@ -180,7 +207,8 @@ export default function awebPiExtension(pi: ExtensionAPI) {
       return;
     }
 
-    const status = await readStandingStatus(client, ctx.cwd);
+    const status = await readStandingStatus(client, ctx.cwd, signal);
+    if (signal.aborted) return;
     if ("problem" in status) {
       pi.sendMessage({
         customType: "aweb-channel-status",
@@ -191,7 +219,7 @@ export default function awebPiExtension(pi: ExtensionAPI) {
     }
 
     const announceWelcome = () => {
-      void sendFirstSessionWelcome(pi, ctx.cwd, status.teamID, status.alias, client.taught).catch((error) => {
+      current.welcome = sendFirstSessionWelcome(pi, ctx.cwd, status.teamID, status.alias, client.taught, signal).catch((error) => {
         if (ctx.hasUI) ctx.ui.notify(`aweb welcome skipped: ${error instanceof Error ? error.message : String(error)}`, "warning");
       });
     };
@@ -230,13 +258,13 @@ export default function awebPiExtension(pi: ExtensionAPI) {
 
     announceWelcome();
 
-    const signal = abortController.signal;
-    wakeDispatcher = createWakeDispatcher(pi, wakeLog, client.taught);
+    const wakeDispatcher = createWakeDispatcher(pi, wakeLog, client.taught);
+    current.dispatcher = wakeDispatcher;
     const report = (message: string) => {
       console.warn(message);
       if (ctx.hasUI) ctx.ui.notify(message, "warning");
     };
-    channelLoop = runStandingChannel({
+    current.channelLoop = runStandingChannel({
       client,
       cwd: ctx.cwd,
       signal,
@@ -251,5 +279,5 @@ export default function awebPiExtension(pi: ExtensionAPI) {
         ctx.ui.setStatus("aweb-channel", `${theme.fg("error", "✕")} ${theme.fg("dim", "aweb disconnected")}`);
       }
     });
-  });
+  }
 }
