@@ -102,6 +102,10 @@ It returns its evidence, or raises.
   sender's address, its signed payload or envelope binds the message, the
   service stores it between the parties' did:aw, and the encrypted
   conversation stores no plaintext.
+- `aweb/mail/ack` has a teammate send a member two messages. `aweb mail ack`
+  marks the first read in the store and leaves the second unread; a repeat
+  keeps the first read time. The sender acknowledging its own message is
+  refused exactly as for an id that does not exist, and changes nothing.
 - `aweb/chat/history-plain-and-encrypted` has a teammate start a plain chat
   session with a member, who continues it. `aweb chat history` reads the
   session and each exact message (`--message-id`), verified and bound to its

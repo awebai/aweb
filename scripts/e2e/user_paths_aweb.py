@@ -1509,6 +1509,54 @@ def mail_send_reply_show():
     )
 
 
+def read_at(message_id):
+    """When the service recorded the message read, or None."""
+    return server_row(
+        "SELECT read_at::text AS read_at FROM aweb.messages WHERE message_id = $1::uuid",
+        message_id,
+    )["read_at"]
+
+
+def mail_ack():
+    """aweb mail ack: the recipient marks one exact message read; a repeat
+    keeps the first read time; the sender acknowledging its own message is
+    refused exactly as for an id that does not exist, and changes nothing
+    (docs/messaging-contract-matrix.md:130-138)."""
+    member, sender = correspondents("acker")
+    ids = [
+        send(sender, "--to", member["alias"], "--subject", f"ack {n}", body=f"ack {n}")[
+            "message_id"
+        ]
+        for n in (1, 2)
+    ]
+    acked = answer(mail(member, "ack", ids[0]), "aweb mail ack")
+    if acked["message_id"] != ids[0] or not acked.get("acknowledged_at"):
+        raise AssertionError(f"mail ack answered {acked}")
+    first = read_at(ids[0])
+    if first is None or read_at(ids[1]) is not None:
+        raise AssertionError(
+            f"after one ack the store reads {first}, {read_at(ids[1])}"
+        )
+    answer(mail(member, "ack", ids[0]), "aweb mail ack, repeated")
+    if read_at(ids[0]) != first:
+        raise AssertionError(
+            f"a repeat ack moved read_at from {first} to {read_at(ids[0])}"
+        )
+    tables = (*STORE_TABLES, "aweb.messages")
+    before = store_digests(tables)
+    absent = str(uuid.uuid4())
+    not_found = same_not_found(
+        mail(sender, "ack", ids[1]), ids[1], mail(sender, "ack", absent), absent
+    )
+    if store_digests(tables) != before or read_at(ids[1]) is not None:
+        raise AssertionError("a refused ack changed the store")
+    return dict(
+        acked=acked,
+        read_at=first,
+        refused_own_message_as_missing=not_found,
+    )
+
+
 def stored_plaintext(message_id, *texts, table="aweb.messages"):
     """Which of texts the service's stored row for the message contains."""
     row = server_row(
@@ -2696,6 +2744,7 @@ CASES = {
     "aweb/mail/send-reply-show": mail_send_reply_show,
     "aweb/mail/encrypted-send-reply-show": mail_encrypted_send_reply_show,
     "aweb/mail/global-send-by-address": mail_global_send_by_address,
+    "aweb/mail/ack": mail_ack,
     "aweb/chat/history-plain-and-encrypted": chat_history_plain_and_encrypted,
     "aweb/chat/send-and-leave": chat_send_and_leave,
     "aweb/chat/send-and-wait": chat_send_and_wait,

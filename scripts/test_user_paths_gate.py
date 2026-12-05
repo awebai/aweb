@@ -111,6 +111,7 @@ class UserPathsAdmission(unittest.TestCase):
                 "aweb/mail/send-reply-show",
                 "aweb/mail/encrypted-send-reply-show",
                 "aweb/mail/global-send-by-address",
+                "aweb/mail/ack",
                 "aweb/chat/history-plain-and-encrypted",
                 "aweb/chat/send-and-leave",
                 "aweb/chat/send-and-wait",
