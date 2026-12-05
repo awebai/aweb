@@ -35,6 +35,13 @@ jobs:
         uses: actions/checkout@v7
         with:
           path: aweb
+          ref: 22b6d2b32c4c894057f7031eba5d4bf3fcedb311
+
+      - name: Record the checked-out commit
+        run: |
+          actual="$(git -C aweb rev-parse HEAD)"
+          echo "checked out $actual"
+          test "$actual" = "22b6d2b32c4c894057f7031eba5d4bf3fcedb311"
 
       - name: Set up Go
         uses: actions/setup-go@v6
