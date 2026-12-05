@@ -1922,27 +1922,46 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
     closed variant of that row, the only package row without a `pin`:
 
     ```
-    { "id": <as sent>, "version": <as sent>, "lock": <the lock's own path>,
+    { "id": <as sent>, "version": <as sent>, "lock": "<the request's deployment>/oats-lock.json",
       "status": "incomplete", "reason": "over-budget",
       "limit": { "name": "field-bytes", "field": "pin.source" | "pin.path", "value": 1024 },
-      "message": <at most 300 bytes, untrusted> }
+      "message"?: <at most 300 bytes, untrusted> }
     ```
 
+    - It has no `pin`, `corrupt`, `souls`, `capabilities`, `problems` or
+      `why`. `lock` is required, and the caller checks that it equals the
+      request's deployment plus `/oats-lock.json` (v3 §7.5).
+    - The producer emits it when the entry's source or path is over 1 024
+      bytes, naming the first of `pin.source`, then `pin.path`.
     - Nothing is truncated or substituted: half a source is a wrong source.
     - `field-bytes` is a third closed `limit.name`. It is not an item count,
       and `pin.source` is not a path, so neither existing name fits.
-    - An integrity over 256 bytes is an invalid lock, with that outcome's
-      existing typed answer.
-    - A lock path itself over 1 024 bytes is `path-bytes`, and that row
-      carries no `lock` (AW Tests decides this case).
+    - Only source and path can be valid and still over their bound. The
+      lock's validation bounds a commit and an integrity to their digest
+      forms (`lib/packages.mjs`), so an oversized or malformed commit or
+      integrity is an invalid lock: every package row is `not-verified`,
+      `why: "lock-invalid"`, the existing outcome.
+    - **A lock path over 1 024 bytes is a request refusal, not a row** (AW
+      Tests' ruling). The lock path is fixed by the request before anything
+      is read, and every package row carries it. So when the deployment plus
+      `/oats-lock.json` is over 1 024 UTF-8 bytes, the entry refuses the whole
+      request, `E_REQUEST_INVALID` (public: `request-refused`), with no rows.
+      At 1 024 bytes exactly it is accepted. v3 §7.4's request row gains this
+      bound.
+    - **Precedence, by phase:** the request bound first (no rows); then the
+      lock's validity, per lock (an invalid commit or integrity anywhere
+      makes every package row `lock-invalid`, even with a source over
+      1 024); then the per-entry `field-bytes` check, source before path;
+      then the row's enumeration bounds. One row reports one limit.
     - The caller's decoder accepts a package row without a `pin` only in
-      this shape. A `field-bytes` row with a `pin`, an unknown `field`, a
-      `value` other than 1 024, or `field-bytes` on a repository row is
-      `result-shape`.
+      this shape. It refuses as `result-shape`: `field-bytes` with a `pin`;
+      `field-bytes` without `lock`; a `field` outside the two; a `value`
+      other than 1 024; `field-bytes` on a repository row; and a pinless
+      package row with any other reason or limit.
     - An oversized field in an otherwise ordinary returned row is
       `result-shape`: that check is for a row the reader did not bound.
     - v3 §7.1's "the full pin on an incomplete row" gets this one exception,
-      written by AW Tests.
+      and v3 §7.4 the lock-path bound, both written by AW Tests in v5.
 
   | Field | Bound |
   | --- | --- |
@@ -2030,12 +2049,14 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
   select the default. A relative value is refused by the entry, with its
   typed detail and no fallback; startup's selection of it is unchanged. The native side passes the value
   byte-for-byte and never opens it.
-- **At the source:** a lock entry with `pin.source`, and one with
-  `pin.path`, at 1 025 bytes is the `field-bytes` variant, naming that field,
-  with `lock` and no `pin`. Each is accepted by the decoder as `incomplete`.
-  The decoder refuses as `result-shape` a `field-bytes` row with a `pin`,
-  one with an unknown `field`, one with another `value`, and `field-bytes`
-  on a repository row.
+- **At the source** (AW Tests' producer controls): source and path at
+  1 024 bytes give the ordinary pin; source at 1 025 gives `pin.source`; path
+  at 1 025 gives `pin.path`; both at 1 025 give `pin.source`; an invalid
+  integrity together with a source at 1 025 gives `lock-invalid`; a lock
+  path of 1 024 bytes is accepted and one of 1 025 is a request refusal.
+  The decoder accepts each `field-bytes` row as `incomplete` and refuses
+  each shape listed under "At the source: an oversized pin" as
+  `result-shape`.
 - **Refusal projection:** each row of the closed map; the same message
   under each of the three known codes giving three distinct answers; a
   well-formed refusal with an unknown code giving `unmapped-refusal`;
@@ -2090,8 +2111,8 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
 - **AW Tests, aweb-adyx.31.3 (PR #395):** the one shared cache-root
   selector. The entry's typed refusal of a relative value, and the root and
   basis in its result.
-- **AW Tests, W1:** the producer's fit of the `field-bytes` variant, v3
-  §7.1's exception, and the over-long lock path.
+- **AW Tests, v5:** the `field-bytes` variant and v3 §7.1's exception, and
+  v3 §7.4's lock-path bound, as agreed here.
 - **aweb-adyk.2.1:** the full-range check and the imports after it, under
   its own review.
 
