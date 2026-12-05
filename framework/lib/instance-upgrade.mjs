@@ -72,6 +72,7 @@ import {
   readUpgradeReceipts,
 } from "./upgrade-state.mjs";
 import * as remote from "./remote.mjs";
+import { hookCommandLine } from "./stable-node.mjs";
 
 const KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const CAP = /^[a-z0-9][a-z0-9._-]*$/;
@@ -258,7 +259,7 @@ function runHook(phase, { home, meta, module, dir, to, root, moduleDir = join(ho
   let answer,
     observedExitZero = false;
   try {
-    const output = execSync(cap.hooks.upgrade, {
+    const output = execSync(hookCommandLine(cap.hooks.upgrade), {
       cwd: home,
       env,
       encoding: "utf8",

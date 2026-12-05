@@ -289,3 +289,14 @@ test("in-home capability dispatch: OATS_SOUL is the home's recorded soulDir, and
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(JSON.parse(readFileSync(join(home, "notes-invocation.json"), "utf8")).env.OATS_SOUL, null, "no record → no OATS_SOUL (the ambient /elsewhere one is dropped)");
 });
+
+test("with a poisoned node first on PATH, an operation runs the kernel's interpreter (release-maintainer 40c641b2)", () => {
+  const { home } = provider("poisoned");
+  const bin = join(base, "poisoned-bin"), poisoned = join(base, "poisoned.log");
+  write(join(bin, "node"), `#!/bin/sh\necho "$@" >> ${JSON.stringify(poisoned)}\nexit 97\n`);
+  spawnSync("chmod", ["755", join(bin, "node")]);
+  const r = oats(["operation", "run", "knowledge:sweep", "--home", home, "--json"], { env: { ...ambient, PATH: `${bin}:${process.env.PATH}` } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(existsSync(poisoned), false, "the poisoned node never ran");
+  assert.equal(r.json().result.result?.swept ?? r.json().result.swept, dep, "a scope operation runs in the deployment");
+});
