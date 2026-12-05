@@ -685,12 +685,21 @@ function materializationTransaction(staging, state, callbacks = {}) {
       const src = safeSource(op.label), backup = safeBackup(op.label);
       try {
         if (durableRecord(op) && saved.had) {
-          // With no backup left, the original is in the home: never copied out yet, or put back.
+          // The backup is the witness: a synced copy of it is renamed over the record, and the backup
+          // goes only once the home's directory is synced. A failure keeps it, for the next rollback.
+          // With no backup, the original is in the home (never copied out, or put back), and the
+          // home's directory is synced before anything is concluded from that.
+          // `restoring` marks a restore begun and not yet durable: a later commit never resumes over it.
           if (linkPresent(backup)) {
-            syncFile(backup);
-            renameSync(backup, op.dest);
+            saved.restoring = true; saveMaterialization(staging, state);
+            const restore = `${backup}.restore`;
+            copyFileSync(backup, restore);
+            syncFile(restore);
+            renameSync(restore, op.dest);
             syncDirectory(home);
-          }
+            rmSync(backup, { force: true });
+          } else syncDirectory(home);
+          delete saved.restoring; saveMaterialization(staging, state);
           continue;
         }
         if (!linkPresent(src) && linkPresent(op.dest)) { mkdirSync(resolve(src, ".."), { recursive: true }); renameSync(op.dest, src); }
@@ -711,6 +720,11 @@ function materializationTransaction(staging, state, callbacks = {}) {
       // Spawn retains its original pre-commit race checks. A resumed replacement
       // may already have published roots, so only its parent shape is checked.
       if (!state.operations.length) callbacks.assertHomeShape?.();
+      // A receipt-bearing record whose rollback began and was never made durable is not resumed
+      // forward: the failure rolls the move back, which finishes that restore or keeps the staging.
+      if (operations().some((op) => durableRecord(op) && state.operations.find((row) => row.label === op.label)?.restoring === true)) {
+        throw fail("E_MATERIALIZE_HOME", `the rollback of ${join(home, "instance.json")} was begun and not made durable: the move is rolled back, not resumed`, { path: join(home, "instance.json"), why: "rollback" });
+      }
       checkParents();
       for (const op of operations()) {
         let saved = state.operations.find(row => row.label === op.label);
@@ -732,14 +746,16 @@ function materializationTransaction(staging, state, callbacks = {}) {
           saved.phase = "backed"; saveMaterialization(staging, state);
         }
         if (saved.phase === "backed") {
+          const durable = durableRecord(op) && saved.had;
           if (linkPresent(src)) {
-            const durable = durableRecord(op) && saved.had;
             if (linkPresent(op.dest) && !durable) throw fail("E_MATERIALIZE_HOME", `${op.dest} appeared while materializing`, { path: op.dest, why: "busy" });
             if (durable) syncFile(src);
             renameSync(src, op.dest);
-            if (durable) syncDirectory(home);
           }
           else if (!linkPresent(op.dest)) throw fail("E_MATERIALIZE_HOME", `staged materialization is missing ${src}`, { path: src });
+          // Placed means durably in the home: a retry that finds the record renamed in syncs its
+          // directory before it counts it placed, and a failed sync leaves it unplaced.
+          if (durable) syncDirectory(home);
           saved.phase = "placed"; saveMaterialization(staging, state);
         }
       }

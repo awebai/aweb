@@ -1147,8 +1147,14 @@ other hooks, and every other capability's, run as above.
   `oats instance upgrade` and its undo: the upgrade's rows carry the same
   member, and its swap never leaves the home without a whole record. The
   original is synced and stays in place until the replacement, itself
-  synced, is renamed over it, and then the home's directory is synced. A
-  swap that fails puts the original back the same way. At the spawn's
+  synced, is renamed over it, and then the home's directory is synced; a
+  retry counts the record in place only once it has synced that directory.
+  A swap that fails puts the original back the same way, from a synced copy
+  of its backup. The backup is the witness: it goes only once the home's
+  directory is synced, and a restore that cannot be made durable keeps it,
+  with the upgrade's staging and receipt, and says so. A retry of that
+  upgrade is never resumed forward: it rolls the move back, which makes the
+  restore durable or keeps the staging and says so again. At the spawn's
   commit point the record is written durably, then the marker is removed,
   then the home's directory is synced: a witness goes only once its
   replacement is durable. A kill between the two leaves both, holding the
