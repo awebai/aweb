@@ -329,6 +329,18 @@ func VerifyOrganisationRecord(value any, domain, registryOrigin, controllerDIDKe
 	return record, nil
 }
 
+// VerifyOrganisationRecordJSON verifies a signed record's served bytes, such
+// as RegistryNamespace.OrganisationRecord. They are decoded strictly, as the
+// wire requires (numbers kept exact, duplicate members and trailing data
+// refused), then verified as VerifyOrganisationRecord does.
+func VerifyOrganisationRecordJSON(raw []byte, domain, registryOrigin, controllerDIDKey string) (map[string]any, error) {
+	signed, err := organisationDecodeObject(raw)
+	if err != nil {
+		return nil, err
+	}
+	return VerifyOrganisationRecord(signed, domain, registryOrigin, controllerDIDKey)
+}
+
 // GetOrganisationRecordAt reads the applied record from the selected registry
 // origin, bypassing caches, and verifies it under controllerDIDKey, the
 // namespace's independently established current controller. It returns nil
