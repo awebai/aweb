@@ -1734,6 +1734,21 @@ managed starts and worker starts.
     the read-only mode (the maintainer's decision). Startup reads the cache
     with no such check, and a check in the read-only mode alone would make
     `org check` refuse a cache that startup still reads and runs from.
+  - **The deployment's two files.** The deployment is trusted path data,
+    as the cache root is, and is used exactly as given (v3 §7.5). The entry
+    opens `<deployment>/oats-lock.json` (`readLockIfPresent`) and
+    `<deployment>/oats-local.yaml` (v10 §2.1), each once and by that path.
+    It also checks whether `<deployment>/oats-config.yaml` exists, startup's
+    legacy marker.
+    - A link at either file is followed, as startup and `readLockIfPresent`
+      follow it. The confinement is in the paths the entry names: it never
+      names a parent, sibling or default deployment, and never walks. A link
+      the operator placed in their own deployment is the operator's
+      declaration, not a read the entry chose.
+    - The control proves it by trace, not by permissions. With a readable
+      parent `oats-local.yaml`, an absent or removed selected file, and the
+      filesystem calls recorded, no call names any path but those three, and
+      no repository is observed.
   - **Readback.** The entry's result reports the cache root it read, and
     its basis, in a required top-level member `"cache": {"root", "basis"}`.
     `root` is an absolute path within the path bound. `basis` is
@@ -1958,11 +1973,29 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
       request, `E_REQUEST_INVALID` (public: `request-refused`), with no rows.
       At 1 024 bytes exactly it is accepted. v3 §7.4's request row gains this
       bound.
-    - **Precedence, by phase:** the request bound first (no rows); then the
-      lock's validity, per lock (an invalid commit or integrity anywhere
-      makes every package row `lock-invalid`, even with a source over
-      1 024); then the per-entry `field-bytes` check, source before path;
-      then the row's enumeration bounds. One row reports one limit.
+    - **A requested entry whose `path` is not a wire path** (absolute, or
+      with an empty, `.` or `..` segment, by the segment rule the producer
+      returns paths in) is that row's own `not-verified`, `why:
+      "lock-invalid"`. The other rows of the same lock keep their outcomes.
+      - The raw path is never in the envelope. The row has no `pin`.
+      - Its choice fails the gate (v9 §1.2): `unresolved`, `E_PACKAGE_MISSING`,
+        `not-verified`. No manifest and no package path is read.
+      - It is checked by segments over the lock's bytes as read. Provenance
+        is not rewritten, and startup's lock validator is unchanged.
+      - A lock that `validateLock` refuses stays the separate, whole-lock
+        case: every package row is `lock-invalid`.
+    - **Precedence, by phase:**
+      1. the request bound first (no rows);
+      2. the lock's validity, per lock: an invalid commit or integrity
+         anywhere makes every package row `lock-invalid`, even with a source
+         over 1 024;
+      3. each requested entry's path shape: `lock-invalid` for that row
+         alone, even when its pin is also over a byte bound;
+      4. the per-entry `field-bytes` check, source before path;
+      5. verification, and any read of a package path;
+      6. the row's enumeration bounds.
+
+      One row reports one limit.
     - The caller's decoder accepts a package row without a `pin` only in
       this shape. It refuses as `result-shape`: `field-bytes` with a `pin`;
       `field-bytes` without `lock`; a `field` outside the two; a `value`
@@ -2134,6 +2167,12 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
   The decoder accepts each `field-bytes` row as `incomplete` and refuses
   each shape listed under "At the source: an oversized pin" as
   `result-shape`.
+- **Lock paths:** in one lock, one entry with a valid path and one with an
+  absolute or dot-segment path, also over the byte bound. The valid row
+  keeps its result. The other is `not-verified`, `lock-invalid`, with no pin
+  and no raw path, and its choice is `unresolved`, `not-verified`, with no
+  manifest read. A lock that `validateLock` refuses stays the whole-lock
+  case.
 - **Workspace rows:** the decoder accepts each `fault`, and `host-unread`
   with each `host` reason. It refuses as `result-shape`: `fault` on another
   reason; a fifth `fault`; `host` with another fault; `host-unread` without
