@@ -75,6 +75,10 @@ const SPAWN_REFUSAL_DETAILS = Object.freeze({
   E_INSTANCE_NAME_TAKEN: (e) => ({ instance: e.instance, home: e.home ?? null, ...(e.session ? { session: e.session } : {}) }),
   E_INSTANCE_NAME_INVALID: (e) => e.details,
   E_SPAWN_INCOMPLETE: (e) => ({ ...e.details, instance: e.instance, home: e.home, launched: e.launched }),
+  // A capability that publishes its spawn receipt where it cannot be taken (feature hook-receipt): the
+  // capability and why, `placement` (with the session backend) or `process-scope`. The version-range
+  // refusal of the same code answers as it always has.
+  E_CAPABILITY_INCOMPATIBLE: (e) => (e.details?.why === "placement" || e.details?.why === "process-scope" ? e.details : spawnFailedDetails(e)),
 });
 const spawnFailedDetails = (e) => (e?.details?.unconfirmed === true ? e.details : undefined);
 /** The `details` of the answer to an error `e` of `oats spawn` (bin/oats.mjs spawnFail): the table's
