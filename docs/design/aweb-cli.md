@@ -1962,6 +1962,34 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
       `result-shape`: that check is for a row the reader did not bound.
     - v3 §7.1's "the full pin on an incomplete row" gets this one exception,
       and v3 §7.4 the lock-path bound, both written by AW Tests in v5.
+  - **The diagnostic reasons** (AW Tests' reader contract v8 §4, sha256
+    `29e5512c…`, and the release maintainer's two producer rules,
+    `293b2c46`). These apply on repository rows and on package `incomplete`
+    rows, which keep their `pin`. The decoder admits, beside the existing
+    reasons:
+    - `git-failed`, with `status_code` (an integer 2..255, or null), `signal`
+      (`^SIG[A-Z0-9]{1,12}$`, or null) and `start` (`^E[A-Z0-9_]{1,62}$`, or
+      null). All three keys are present, and at most one is non-null. All
+      null means nothing usable was reported.
+    - `timeout`.
+    - `unknown`, only with `cancelled: true`. The normal cancellation aborts
+      the entry with no rows.
+    - `old-git`, with `git_version` (`^[0-9]{1,4}\.[0-9]{1,4}[0-9A-Za-z.+_-]{0,56}$`,
+      or null), the key present. aw names the needed version from the reason,
+      so the row carries no `git_needed`, and the framework's constant is not
+      frozen into the wire.
+  - **The reason set is closed.** A reason outside it, a diagnostic key on any
+    other reason, a value out of its pattern, or two non-null diagnostics
+    break the closed schema. The whole result is then `malformed`,
+    `result-shape`, and no row of it is consumed. A well-formed `incomplete`
+    row costs only that row.
+  - **A correct producer cannot break it.** It sends an out-of-pattern
+    diagnostic as null, keeping only the first non-null of `status_code`,
+    `signal`, `start`. It maps every framework reason by code and reason, never
+    by text. Any reason the map does not name, now or later, becomes
+    `unreadable`, never `not-cached` (v8 §4.2). So a new framework reason
+    sent verbatim is told apart, by the decoder, from the `unreadable`
+    fallback.
 
   | Field | Bound |
   | --- | --- |
@@ -2057,6 +2085,15 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
   The decoder accepts each `field-bytes` row as `incomplete` and refuses
   each shape listed under "At the source: an oversized pin" as
   `result-shape`.
+- **Diagnostic rows:** the decoder accepts each of `git-failed` (one non-null
+  diagnostic, and all null), `timeout`, `unknown` with `cancelled: true`, and
+  `old-git` (with a version, and null). It refuses as `result-shape`: two
+  non-null diagnostics; a `start` or `signal` out of its pattern;
+  `status_code` 0, 1 or 256; `cancelled` without `unknown`; `unknown` without
+  `cancelled: true`; `git_version` on another reason; and an unknown reason.
+  On the producer side (AW Tests, v8 §6): an out-of-pattern `start` becomes an
+  all-null `git-failed`; `killed`, `unknown` and `abandoned` become
+  `unreadable`; and a new framework reason becomes `unreadable`.
 - **Refusal projection:** each row of the closed map; the same message
   under each of the three known codes giving three distinct answers; a
   well-formed refusal with an unknown code giving `unmapped-refusal`;
