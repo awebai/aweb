@@ -75,6 +75,27 @@ PROBE_ENV = [
 ]
 PYTHON = "/opt/hermes/.venv/bin/python"
 OUTCOMES = []
+# What this stage writes in its evidence directory; begin() removes what an
+# earlier invocation left, so none of it is credited to this one.
+STAGE_OUTPUTS = [
+    "hermes",
+    "harness",
+    "source-sha.txt",
+    "source-status.txt",
+    "timings.json",
+    "local-images.json",
+    "infrastructure.json",
+    "services.log",
+]
+
+
+def text_of(stream):
+    """A captured stream as text: a timed-out run's partial output is bytes."""
+    if stream is None:
+        return ""
+    if isinstance(stream, bytes):
+        return stream.decode(errors="replace")
+    return stream
 
 
 def in_client(name, argv, timeout, workdir=None):
@@ -97,7 +118,7 @@ def in_client(name, argv, timeout, workdir=None):
         )
     except subprocess.TimeoutExpired as expired:
         result = subprocess.CompletedProcess(
-            argv, 124, expired.stdout or "", (expired.stderr or "") + "\ntimed out"
+            argv, 124, text_of(expired.stdout), text_of(expired.stderr) + "\ntimed out"
         )
     seconds = round(time.monotonic() - started, 3)
     out = stack.EVIDENCE / "hermes" / name
@@ -224,9 +245,28 @@ def registry_outage(receiver_last_used):
     )
 
 
+def begin():
+    """This invocation's evidence before any prerequisite: an earlier run's
+    outputs are removed and the verdict stands FAILED until the run concludes,
+    so a run that stops early never leaves an older verdict in place."""
+    for name in STAGE_OUTPUTS:
+        path = stack.EVIDENCE / name
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
+    (stack.EVIDENCE / "hermes").mkdir()
+    (stack.EVIDENCE / "hermes/results.json").write_text(
+        json.dumps(dict(outcomes=[]), indent=2) + "\n"
+    )
+    summary = "user-paths-hermes FAILED; not concluded"
+    (stack.EVIDENCE / "hermes/summary.txt").write_text(summary + "\n")
+    print(summary, flush=True)
+
+
 def main():
     status = 1
-    (stack.EVIDENCE / "hermes").mkdir(exist_ok=True)
+    begin()
 
     # A gate timeout/interrupt must reach the same owned cleanup as a failure.
     def interrupted(signum, _frame):
