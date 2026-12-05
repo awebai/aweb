@@ -159,8 +159,10 @@ func TestAgentAdmissionResponseRejectsUnknownPostSlotCodes(t *testing.T) {
 	}{
 		{409, "admitted_not_current", "invitation_unknown"},
 		{409, "admitted_not_current", "fixture_unknown"},
+		{409, "admitted_not_current", "human_condition_mismatch"},
 		{503, "unavailable", "certificate_revoked"},
 		{503, "unavailable", "fixture_unknown"},
+		{503, "unavailable", "human_condition_mismatch"},
 	} {
 		t.Run(fmt.Sprintf("%d/%s", c.status, c.code), func(t *testing.T) {
 			m := admissionWireFixture(c.state)
@@ -171,6 +173,25 @@ func TestAgentAdmissionResponseRejectsUnknownPostSlotCodes(t *testing.T) {
 			}
 			if _, claimed := result.AdmittedClaim(); claimed {
 				t.Fatal("an invalid post-slot response became an admitted claim")
+			}
+		})
+	}
+}
+
+func TestAgentAdmissionHumanConditionMismatchIsCodeOnly409(t *testing.T) {
+	for _, status := range []int{200, 202, 400, 401, 403, 404, 409, 410, 503} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			result, err := DecodeAgentAdmissionResponse(status, []byte(`{"code":"human_condition_mismatch"}`))
+			if status == 409 {
+				want := AgentAdmissionResponseFields{HTTPStatus: 409, Code: "human_condition_mismatch"}
+				if err != nil || result.Kind() != AgentAdmissionCodeOnly || result.Fields() != want {
+					t.Fatal("human condition refusal was not a code-only 409")
+				}
+			} else if !errors.Is(err, ErrInvalidAgentAdmissionResponse) || result.Kind() != AgentAdmissionInvalid || result.Fields() != (AgentAdmissionResponseFields{}) {
+				t.Fatal("human condition code accepted in another HTTP family")
+			}
+			if _, claimed := result.AdmittedClaim(); claimed {
+				t.Fatal("human condition refusal became an admitted claim")
 			}
 		})
 	}

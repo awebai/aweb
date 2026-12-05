@@ -157,7 +157,7 @@ func DecodeAgentAdmissionResponse(status int, body []byte) (AgentAdmissionRespon
 		case 404:
 			valid = fields.Code == "invitation_unknown"
 		case 409:
-			valid = admissionResponseOneOf(fields.Code, "commitment_mismatch", "invitation_already_accepted")
+			valid = admissionResponseOneOf(fields.Code, "commitment_mismatch", "invitation_already_accepted", "human_condition_mismatch")
 		case 410:
 			valid = admissionResponseOneOf(fields.Code, "invitation_expired", "invitation_revoked")
 		case 503:
