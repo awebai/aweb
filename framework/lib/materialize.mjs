@@ -729,15 +729,21 @@ function materializationTransaction(staging, state, callbacks = {}) {
         let f = facts();
         if (saved.had) {
           if (!f.S && f.D && f.B) { mkdirSync(resolve(src, ".."), { recursive: true }); renameSync(op.dest, src); dieAt("upgrade-rollback:unplaced-renamed"); saved.phase = "unplaced"; record(); dieAt("upgrade-rollback:unplaced-recorded"); f = facts(); }
-          // Backed and never placed, its staged source gone: the backup is the original, and nothing of
-          // the replacement is in the home.
-          if ((f.S || !f.D) && f.B) { renameSync(backup, op.dest); dieAt("upgrade-rollback:restored-renamed"); restored(); }
+          else if (!f.S && !f.D && f.B) {
+            // Backed, never placed, its staged source gone: nothing of the replacement is in the home. That
+            // is recorded before the backup moves back, so the home's copy it leaves is vouched for.
+            saved.phase = "unplaced"; record(); dieAt("upgrade-rollback:unplaced-recorded"); f = facts();
+          }
+          if (!f.D && f.B) { renameSync(backup, op.dest); dieAt("upgrade-rollback:restored-renamed"); restored(); }
           else if (f.S && f.D && !f.B) restored();
+          // The backup already moved back, with the staged source gone: only a journal that recorded the
+          // replacement out of the home, or never backed, vouches that the home's copy is the original.
+          else if (!f.S && f.D && !f.B && (saved.phase === "unplaced" || saved.phase === "pending")) restored();
           else unsupported(f);
         } else if (!f.S && f.D && !f.B) { mkdirSync(resolve(src, ".."), { recursive: true }); renameSync(op.dest, src); restored(); }
-        // Staged and never placed: whatever is at the destination is not this move's. With its staged
-        // source gone and nothing at the destination, nothing of this row is in the home.
-        else if ((f.S || !f.D) && !f.B) restored();
+        // Staged and never placed: whatever is at the destination is not this move's, and it is left as it
+        // is. With its staged source gone and nothing at the destination, nothing of this row is in the home.
+        else if (!f.B && (f.S || !f.D)) restored();
         else unsupported(f);
       } catch (e) { failures.push(e.message); }
     }
