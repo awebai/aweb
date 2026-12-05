@@ -104,6 +104,7 @@ class UserPathsAdmission(unittest.TestCase):
                 "aweb/id-team/members",
                 "aweb/who",
                 "aweb/workspace/status-roster",
+                "aweb/id-team/remove-member",
                 "aweb/id-create/local",
                 "aweb/id-create/no-address",
                 "aweb/init/unsupported-zero-effects",

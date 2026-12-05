@@ -1609,6 +1609,124 @@ def workspace_status_roster():
     return dict(whole=whole, page=page, refused=refused["message"])
 
 
+def id_team_remove_member():
+    """The team controller revokes one member's exact certificate with
+    `aweb id team remove-member`, the controller and the members each in
+    their own home, no key copied. The registry, read independently, holds
+    the certificate active before and revoked after, and its neighbour
+    active throughout; a repeat answers already_revoked. A home holding
+    another team's key is refused, and nothing changes. The revoked member's
+    own home then meets the revocation: install-cert of its exact
+    certificate file, already_installed before, is certificate_revoked
+    after, and fetch-cert of it is the registry's 409, each leaving the home
+    and the stores as they were just before it."""
+    team = team_owned("remove")
+    domain = team["domain"]
+    ada = joining(team, str(WORK / "aweb" / "remove-ada"), "ada")
+    bob = joining(team, str(WORK / "aweb" / "remove-bob"), "bob")
+    target = admitted(team, ada)["certificate_id"]
+    neighbour = admitted(team, bob)["certificate_id"]
+
+    def status(certificate_id):
+        return registry_get(
+            f"/v1/namespaces/{domain}/teams/crew/certificates/{certificate_id}/status"
+        )["status"]
+
+    def statuses():
+        return status(target), status(neighbour)
+
+    if statuses() != ("active", "active"):
+        raise AssertionError(f"before removal the registry holds {statuses()}")
+    # The exact certificate file ada's home holds, kept outside the home.
+    (held,) = [
+        path for path in (Path(ada["home"]) / "team-certs").iterdir() if path.is_file()
+    ]
+    retained = Path(f"{ada['home']}.certificate.json")
+    retained.write_bytes(held.read_bytes())
+
+    def install():
+        return aweb(
+            *ada["flags"], "id", "team", "install-cert", "--certificate", str(retained)
+        )
+
+    before = answer(install(), "install-cert of the held certificate")
+    if (before["status"], before["certificate_id"]) != ("already_installed", target):
+        raise AssertionError(f"install-cert before removal answered {before}")
+
+    # The controller's home is no member and holds no identity, so it records
+    # no registry for the team: it names the stack's, as add_member does.
+    def remove(flags, certificate_id=target):
+        return aweb(
+            *flags,
+            "id",
+            "team",
+            "remove-member",
+            "--team",
+            "crew",
+            "--namespace",
+            domain,
+            "--cert-id",
+            certificate_id,
+            "--registry",
+            REGISTRY,
+        )
+
+    other = team_owned("remove-other")
+    other_home = other["owner"][2]
+    snapshot = (home_bytes(other_home), store_digests())
+    crossed = refusal(remove(other["owner"]), "remove-member with another team's key")
+    if "team controller key" not in crossed["message"]:
+        raise AssertionError(
+            f"remove-member with another team's key answered {crossed}"
+        )
+    if (home_bytes(other_home), store_digests()) != snapshot or statuses() != (
+        "active",
+        "active",
+    ):
+        raise AssertionError("a refused remove-member changed a home or a store")
+
+    owner_home = team["owner"][2]
+    owner_before = home_bytes(owner_home)
+    removed = answer(remove(team["owner"]), "aweb id team remove-member")
+    if removed != dict(
+        status="revoked", team_id=team["team_id"], certificate_id=target
+    ):
+        raise AssertionError(f"remove-member answered {removed}")
+    if statuses() != ("revoked", "active"):
+        raise AssertionError(f"after removal the registry holds {statuses()}")
+    again = answer(remove(team["owner"]), "aweb id team remove-member again")
+    if again["status"] != "already_revoked" or statuses() != ("revoked", "active"):
+        raise AssertionError(f"remove-member again answered {again}, {statuses()}")
+    if home_bytes(owner_home) != owner_before:
+        raise AssertionError("remove-member wrote to the controller's home")
+
+    snapshot = (home_bytes(ada["home"]), store_digests())
+    fetched = refusal(
+        fetch_cert(ada, team, target), "fetch-cert of a revoked certificate"
+    )
+    if not registry_refused(fetched, 409, "Certificate has been revoked"):
+        raise AssertionError(f"fetch-cert of a revoked certificate answered {fetched}")
+    if (home_bytes(ada["home"]), store_digests()) != snapshot:
+        raise AssertionError("a refused fetch-cert changed the home or a store")
+
+    snapshot = (home_bytes(ada["home"]), store_digests())
+    refused = refusal(install(), "install-cert of a revoked certificate")
+    if refused["code"] != "certificate_revoked":
+        raise AssertionError(
+            f"install-cert of a revoked certificate answered {refused}"
+        )
+    if (home_bytes(ada["home"]), store_digests()) != snapshot:
+        raise AssertionError("a refused install-cert changed the home or a store")
+    return dict(
+        removed=removed,
+        again=again["status"],
+        crossed=crossed["message"],
+        fetch=fetched,
+        install=refused,
+        statuses=dict(target=status(target), neighbour=status(neighbour)),
+    )
+
+
 def id_create_local():
     """A seat's key-only identity: aweb id create --local writes aw's
     identity.yaml and signing.key under the standing marker, registers
@@ -2796,6 +2914,7 @@ CASES = {
     "aweb/id-team/members": id_team_members,
     "aweb/who": who,
     "aweb/workspace/status-roster": workspace_status_roster,
+    "aweb/id-team/remove-member": id_team_remove_member,
     "aweb/id-create/local": id_create_local,
     "aweb/id-create/no-address": id_create_no_address,
     "aweb/init/unsupported-zero-effects": init_unsupported_zero_effects,
