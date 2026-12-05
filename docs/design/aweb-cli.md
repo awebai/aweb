@@ -1464,8 +1464,12 @@ on each platform, with no budget set.
   inside it, or when the closure holds a non-literal dynamic `import()` or a
   `require`. Because step 3 proves the bundle unchanged at launch, Node never
   consults a `node_modules` above the bundle.
-- **The fit at the anchor.** Measured on the framework at `59dd0776`; the
-  read-only session of PR #393 at `b149b34a` adds no import.
+- **The fit at the anchor.** Measured on the framework at `59dd0776`. The
+  read-only session of PR #393 at `b149b34a` adds no import. At `baee0187`
+  it adds one direct import, `remote.mjs` → `instance-git.mjs`
+  (`readOnlyGitEnv`), which was already in the closure through
+  `worktree-hooks.mjs`, so the closure below is unchanged. It is remeasured
+  at the entry's real head, not assumed.
   - **The reader's parsers** are `remote.mjs`, `packages.mjs`,
     `workspace.mjs` and `resolve.mjs`. Their static closure is 26 modules.
     It holds one bare specifier, `yaml` (2.9.1 in `package-lock.json`,
@@ -1663,13 +1667,17 @@ managed starts and worker starts.
     found on `PATH`. A tool is therefore admitted only when its real path's
     basename is the declared name, and `<real directory>/<name>` is that
     same file (device and inode).
-    - A `git` whose real target has another basename is refused at step 9,
-      naming its path. Examples are a multi-call binary, or a versioned file
-      such as `git-2.47`.
+    - A `git` whose real target has another basename is not eligible for
+      this private entry. It is refused at step 9, naming its path. Examples
+      are a multi-call binary, or a versioned file such as `git-2.47`.
+    - This is a named prerequisite of the offline check, not a change to
+      what the framework supports. A start, and every other framework
+      command, keep running `git` from `PATH` as they do today.
     - There is no fallback to another `git`, and no rename or wrapper is
       made: that would be a temporary file.
-    - Supporting such a target would need the framework to take the
-      admitted path, a framework change that is not proposed here.
+    - If such hosts turn out to matter, the one route is a private option
+      on the read-only session that takes the admitted path, as its own
+      reviewed framework change (the maintainer, `79d0dfde`).
   - **What the launch does not prove.** The launch does not prove that the
     reader makes no network call or write. That rests on three things that
     exist today:
@@ -1677,20 +1685,23 @@ managed starts and worker starts.
     - the framework's git environment (`gitEnv`, `GIT_NO_LAZY_FETCH=1`), and
       `--no-optional-locks`, `gc.auto=0` and `maintenance.auto=false` on
       every cache-repository call;
-    - the enforced qualification in CI: the reader run in a child with no
-      network (`unshare -rn`), and content-and-mode snapshots. A local skip
-      is a skip, not a proof.
+    - a qualification that the entry still owes: the reader run in CI, in
+      a child with no network (`unshare -rn`), checked against content-and-
+      mode snapshots, and enforced. It is required evidence for the entry,
+      and does not exist yet. A local skip is a skip, not a proof.
   - **The supported prerequisite: git 2.45 or later.** `GIT_NO_LAZY_FETCH`
     arrived in 2.45 (`PARTIAL_FETCH_GIT`, `remote.mjs:211`). An older git
     reading a partial cache could fetch a missing object on its own. The
-    reader refuses an older git with its own typed error, using the
-    framework's existing version probe as the one source. The native side
-    does not duplicate the constant.
+    read-only mode refuses a partial cache that its git cannot read,
+    `E_REMOTE_UNREADABLE {reason: "old-git", version}`, using the framework's
+    existing version probe as the one source. That refusal is specific to a
+    partial cache: an older git reading a whole cache is not refused. The
+    native side does not duplicate the constant.
   - **git's configuration is isolated by the reader's read-only mode,** not
     trusted. In that mode the framework runs git with its own short
     environment: system and global configuration off, and no lookup of an
     SSH command (`core.sshCommand`). That mode also refuses, with a typed
-    error, a git older than 2.45 and a partial cache that would need it.
+    error, a partial cache that a git older than 2.45 cannot read.
     These are framework changes, owned by AW Tests in PR #393 under the
     maintainer's review (`f4b179ba`). `HOME` and `OATS_REMOTE_CACHE` are
     passed for the cache root only. The write snapshots still cover it.
@@ -1708,29 +1719,24 @@ managed starts and worker starts.
     environment, as the selector's one named data variable. No other
     `OATS_*` variable is passed. The native side never interprets, derives
     or opens the path. There is no Go fallback.
-  - **One selector.** One shared framework function selects the cache root.
-    It replaces both copies of the rule: startup's (`remoteCacheDir`,
-    `bin/oats.mjs`) and the read server's (`lib/reader.mjs:192`). The
-    entry applies it to its own environment. AW Tests builds it
-    (aweb-adyx.31.3).
-  - **The framework interprets the value.** For this entry, it refuses a
-    relative `OATS_REMOTE_CACHE` with a typed refusal whose details name
-    the value's fault. The reason is that the entry's working directory is
+  - **One selector.** One shared framework function, `remoteCacheDirOf`,
+    selects the cache root (aweb-adyx.31.3, PR #395 at `0aa18b81`). It
+    replaces both copies of the rule, startup's (`bin/oats.mjs`) and the
+    read server's (`lib/reader.mjs`), and changes neither one's selection.
+    The entry applies it to its own environment.
+  - **The entry interprets the value.** The entry, not the shared selector,
+    refuses a relative `OATS_REMOTE_CACHE`, with a typed refusal whose
+    details name the value's fault. The reason is that the entry's working directory is
     `/`, so a relative value would resolve elsewhere than in the caller's
     shell. There is no fallback to the default or to anything ambient.
-  - **Trusted path data.** The launcher checks nothing about the path.
-    Whether the framework checks the cache root's ownership is an
-    open maintainer decision, not part of this amendment.
-    - Startup reads the cache with no such check today.
-    - A check only in the read-only mode would make `org check` refuse a
-      cache that startup still reads and runs from.
-    - If adopted, it belongs in the framework's read-only mode
-      (`lib/remote.mjs`). It would share the one existing rule of that kind,
-      the ssh directory check (`lib/servers.mjs:91-104`), as one helper. It
-      would refuse with `E_REMOTE_UNREADABLE {reason: "cache-unsafe", path}`
-      (AW Tests, `9a89a6b2`).
-  - **Readback.** The result reports the cache root it read, and its basis:
-    `OATS_REMOTE_CACHE` or the default. The field's name is AW Tests'.
+  - **Trusted path data.** The launcher checks nothing about the path, and
+    the framework checks no ownership of the cache root, at startup or in
+    the read-only mode (the maintainer's decision). Startup reads the cache
+    with no such check, and a check in the read-only mode alone would make
+    `org check` refuse a cache that startup still reads and runs from.
+  - **Readback.** The entry's result reports the cache root it read, and
+    its basis: `OATS_REMOTE_CACHE` or the default. The field's name is AW
+    Tests'.
   - **macOS.** `/usr/bin/git` is the system trampoline to the
     root-administered developer tools that `xcode-select` chose.
     `DEVELOPER_DIR` is not passed.
@@ -1856,13 +1862,28 @@ of it is a shipping decision.
   `start`, `timeout`, `stream` (a broken stream), `signalled`, `malformed`
   or `error`. Over-limit is `malformed` with reason `over-limit`.
   - Phase `error` means the entry ran and refused the request. The entry's
-    own codes (`E_REQUEST_INVALID`, `E_DEPLOYMENT_INVALID`) are private,
-    between the executable and the bundle, so the public answer carries the
-    phase and never the code. "The entry refused this request" stays
-    distinct from "the entry did not run".
-  - An unsupported interpreter is phase `preflight`, or phase `error` when
-    the guard refused, with reason `E_NODE_UNSUPPORTED` and its
-    `{found, range, path}`.
+    own codes are private, between the executable and the bundle. The
+    public answer carries the phase and a reason from one closed map, keyed
+    by the envelope error's `code` alone, never by its text:
+
+    | The entry's refusal `code` | Phase | Public `reason` |
+    | --- | --- | --- |
+    | `E_REQUEST_INVALID` | `error` | `request-refused` |
+    | `E_DEPLOYMENT_INVALID` | `error` | `deployment-refused` |
+    | `E_NODE_UNSUPPORTED` (the guard) | `error` | `E_NODE_UNSUPPORTED`, with `{found, range, path}` |
+    | any other code, in a well-formed refusal | `error` | `unmapped-refusal` |
+
+    - No private code and no message is passed through. A code the map does
+      not know is never guessed at, so a new framework code cannot reach a
+      public answer unreviewed.
+    - An `ok: false` envelope that is not a well-formed refusal (no code, or
+      an error that is not the kernel-code shape) is phase `malformed`,
+      reason `result-shape`. So are `E_NODE_UNSUPPORTED` details that are not
+      `{found: string, range: string, path: absolute string}`.
+    - "The entry refused this request" stays distinct from "the entry did
+      not run" and from "the answer was malformed".
+  - An unsupported interpreter found at preflight is phase `preflight`, with
+    reason `E_NODE_UNSUPPORTED` and its `{found, range, path}`.
   - The managed wrapper stays `wake_service_path` and
     `daemon.launch_failure`, unchanged.
 
@@ -1895,10 +1916,33 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
   and a field over its bound is `malformed`, reason `result-shape`.
   - Agreed with AW Tests (v4 §3, v3 §7.1 and `9a89a6b2`, to be recorded
     in their next paper), and carried by the maintainer (`79d0dfde`).
-  - **At the source.** A lock entry whose `pin.source` or `pin.path` is
-    over 1 024 bytes is reported by the reader as a typed `incomplete` row,
-    reason `over-budget`. The caller's `result-shape` check is for a row the
-    reader did not bound.
+  - **At the source: an oversized pin.** v3 §7.1's `incomplete` package
+    row carries the full pin, and this table forbids an oversized one. So a
+    lock entry whose `pin.source` or `pin.path` is over 1 024 bytes is one
+    closed variant of that row, the only package row without a `pin`:
+
+    ```
+    { "id": <as sent>, "version": <as sent>, "lock": <the lock's own path>,
+      "status": "incomplete", "reason": "over-budget",
+      "limit": { "name": "field-bytes", "field": "pin.source" | "pin.path", "value": 1024 },
+      "message": <at most 300 bytes, untrusted> }
+    ```
+
+    - Nothing is truncated or substituted: half a source is a wrong source.
+    - `field-bytes` is a third closed `limit.name`. It is not an item count,
+      and `pin.source` is not a path, so neither existing name fits.
+    - An integrity over 256 bytes is an invalid lock, with that outcome's
+      existing typed answer.
+    - A lock path itself over 1 024 bytes is `path-bytes`, and that row
+      carries no `lock` (AW Tests decides this case).
+    - The caller's decoder accepts a package row without a `pin` only in
+      this shape. A `field-bytes` row with a `pin`, an unknown `field`, a
+      `value` other than 1 024, or `field-bytes` on a repository row is
+      `result-shape`.
+    - An oversized field in an otherwise ordinary returned row is
+      `result-shape`: that check is for a row the reader did not bound.
+    - v3 §7.1's "the full pin on an incomplete row" gets this one exception,
+      written by AW Tests.
 
   | Field | Bound |
   | --- | --- |
@@ -1912,9 +1956,10 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
   | `message` | 300 bytes |
   | `reason`, `why` | their closed sets |
   | `corrupt` | a boolean |
-  | `limit` | the closed object `{"name": "items" \| "path-bytes", "value": integer}` |
+  | `limit` | the closed object `{"name": "items" \| "path-bytes", "value": integer}`, or the `field-bytes` object above |
 
-  - `limit.name` names the only row-level limits of v4 §3:
+  - `limit.name` names the row-level limits: `field-bytes`, above, and the
+    two of v4 §3:
     - `items` means a row's souls, capabilities, resolutions, problems and
       skipped entries together exceed 4 096;
     - `path-bytes` means a returned path exceeds 1 024 bytes.
@@ -1978,16 +2023,26 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
   `signalled`, even after printing a whole envelope. One ended by the
   caller's own order keeps the decided reason.
 - **Git's name:** a `git` whose real target has another basename is refused
-  at step 9, with no fallback.
+  at step 9, naming its path, with no fallback. A start on the same host
+  still runs `git` from `PATH`.
 - **The cache root:** for one value of `OATS_REMOTE_CACHE`, startup and the
   entry select the same root, and report it with its basis; unset, both
-  select the default. A relative value is refused by the framework, with
-  its typed detail and no fallback. The native side passes the value
+  select the default. A relative value is refused by the entry, with its
+  typed detail and no fallback; startup's selection of it is unchanged. The native side passes the value
   byte-for-byte and never opens it.
-- **At the source:** a lock entry with `pin.source` or `pin.path` over
-  1 024 bytes is an `incomplete` row, reason `over-budget`.
-- **Row bounds:** each bounded field one byte over its bound is
-  `result-shape`.
+- **At the source:** a lock entry with `pin.source`, and one with
+  `pin.path`, at 1 025 bytes is the `field-bytes` variant, naming that field,
+  with `lock` and no `pin`. Each is accepted by the decoder as `incomplete`.
+  The decoder refuses as `result-shape` a `field-bytes` row with a `pin`,
+  one with an unknown `field`, one with another `value`, and `field-bytes`
+  on a repository row.
+- **Refusal projection:** each row of the closed map; the same message
+  under each of the three known codes giving three distinct answers; a
+  well-formed refusal with an unknown code giving `unmapped-refusal`;
+  an envelope with no code, and ill-typed `E_NODE_UNSUPPORTED` details,
+  giving `result-shape`.
+- **Row bounds:** each bounded field one byte over its bound, in an
+  otherwise ordinary row, is `result-shape`.
 - **The launcher:** the extensionless `aweb-framework` loads as ESM on Node
   22.13.0, 23.4.0 and the latest of each supported line.
 - **Placement:** an unplaced executable is refused at step `placement`. A
@@ -1995,9 +2050,11 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
   placement, the record names the installing operator's Node.
 - **Host tools:** a `git` shadowed earlier on the caller's `PATH` by an
   inadmissible one (writable by another user) is refused before execution.
-  The entry's `PATH` holds only the admitted tool's directory. A git older
-  than 2.45 is refused by the reader. The no-network and write snapshot
-  qualification of v3 §5 runs in CI, enforced.
+  The entry's `PATH` holds only the admitted tool's directory. A partial
+  cache with a git older than 2.45 is refused by the read-only mode
+  (`old-git`); a whole cache is read. The no-network and write-snapshot
+  qualification of v3 §5, run in CI and enforced, is evidence the entry
+  still owes.
 - **Refusal facts:** at each failing step, the answer carries only the facts
   of the steps before it, and never a digest or version as verified before
   its step.
@@ -2026,13 +2083,15 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
   `framework_entry_failed` code.
 - **Framework maintainer:** the shared range vector; the module-closure
   check in the packager; whether the read-only mode's git should ever be
-  contained when cleanup cannot run (a new mechanism, not proposed here);
-  whether the cache root's ownership is checked, in the framework for
-  startup and the read-only mode alike (see "The cache root").
+  contained when cleanup cannot run (a new mechanism, not proposed here).
 - **AW Tests, PR #393:** the read-only mode's own git environment and its
-  typed refusal of an older git; the entry's signal handler.
-- **AW Tests, aweb-adyx.31.3:** the one shared cache-root selector, its
-  typed refusal of a relative value, and the root and basis in the result.
+  typed refusal of a partial cache an older git cannot read; the entry's
+  signal handler.
+- **AW Tests, aweb-adyx.31.3 (PR #395):** the one shared cache-root
+  selector. The entry's typed refusal of a relative value, and the root and
+  basis in its result.
+- **AW Tests, W1:** the producer's fit of the `field-bytes` variant, v3
+  §7.1's exception, and the over-long lock path.
 - **aweb-adyk.2.1:** the full-range check and the imports after it, under
   its own review.
 
