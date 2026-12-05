@@ -1459,6 +1459,80 @@ def id_team_members():
     return dict(roster=stored, refused=refused["message"])
 
 
+def who():
+    """A seat verifies its own identity with aweb who: its installed chain,
+    one agent leaf the namespace root signed, verifies against the namespace
+    evidence its pinned registry serves, with no human above it. Admission to
+    a team changes nothing in the answer. A seat with no installed chain is
+    answered offline as unknown, and a --registry other than the home's pin is
+    refused; neither changes a home."""
+    team = team_owned("who")
+    seat = joining(team, str(WORK / "aweb" / "who-ada"), "ada")
+    chain = json.loads((Path(seat["home"]) / "id-chain.json").read_text())
+    leaf = chain["certificates"][-1]["certificate"]
+    controller = registry_get(f"/v1/namespaces/{team['domain']}")["controller_did"]
+    if (len(chain["certificates"]), leaf["id"], leaf["kind"], leaf["issuer_key"]) != (
+        1,
+        seat["did"],
+        "agent",
+        controller,
+    ):
+        raise AssertionError(f"the seat's chain is not its root-signed leaf: {chain}")
+    verified = dict(
+        id=seat["did"],
+        domain=team["domain"],
+        outcome="no_human",
+        human_id=None,
+        identity_valid=True,
+        kind="agent",
+        reason="verified",
+        chain=[dict(id=seat["did"], kind="agent")],
+    )
+    unchanged = home_bytes(seat["home"])
+    joined = answer(aweb(*seat["flags"], "who"), "aweb who")
+    if joined != verified or home_bytes(seat["home"]) != unchanged:
+        raise AssertionError(
+            f"who answered {joined}, not {verified}, or changed the home"
+        )
+    admitted(team, seat)
+    member = answer(aweb(*seat["flags"], "who"), "aweb who after admission")
+    if member != verified:
+        raise AssertionError(f"admission changed who's answer: {member}")
+
+    unchanged = home_bytes(seat["home"])
+    crossed = refusal(
+        aweb(*seat["flags"], "who", "--registry", "http://registry.invalid:8010"),
+        "aweb who --registry another registry",
+    )
+    if (
+        "is not this home's pinned registry" not in crossed["message"]
+        or home_bytes(seat["home"]) != unchanged
+    ):
+        raise AssertionError(f"another registry answered {crossed} or changed the home")
+
+    bare = ["--json", "--identity-home", str(WORK / "aweb" / "who-bare")]
+    did = answer(aweb(*bare, "id", "create", "--local"), "aweb id create --local")[
+        "did_key"
+    ]
+    unchanged = home_bytes(bare[2])
+    offline = answer(aweb(*bare, "who"), "aweb who without a chain")
+    if (
+        offline
+        != dict(
+            id=did,
+            domain="",
+            outcome="unknown",
+            human_id=None,
+            identity_valid=None,
+            kind=None,
+            reason="legacy_no_chain",
+        )
+        or home_bytes(bare[2]) != unchanged
+    ):
+        raise AssertionError(f"a chainless seat answered {offline} or changed")
+    return dict(verified=member, chainless=offline, refused=crossed["message"])
+
+
 def id_create_local():
     """A seat's key-only identity: aweb id create --local writes aw's
     identity.yaml and signing.key under the standing marker, registers
@@ -2644,6 +2718,7 @@ CASES = {
     "aweb/id-exchange/agent-cross-issuer-admission": id_exchange_cross_issuer_admission,
     "aweb/id-team/list": id_team_list,
     "aweb/id-team/members": id_team_members,
+    "aweb/who": who,
     "aweb/id-create/local": id_create_local,
     "aweb/id-create/no-address": id_create_no_address,
     "aweb/init/unsupported-zero-effects": init_unsupported_zero_effects,

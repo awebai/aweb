@@ -114,6 +114,12 @@ It returns its evidence, or raises.
   team: exactly the active certificates the registry stores. The team is
   private, so a key that was never admitted is refused by the registry even
   when it names the registry, with its home unchanged.
+- `aweb/who` has a seat verify its own identity: its installed chain, one
+  agent leaf the namespace root signed, verifies against the namespace
+  evidence at its pinned registry as `no_human`, `identity_valid` true, before
+  and after the seat is admitted to a team. A `--registry` other than the
+  home's pin is refused, and a seat with no installed chain is answered
+  offline as `unknown`, `legacy_no_chain`; neither changes a home.
 - `aweb/id-create/local` creates a seat's key-only identity with
   `aweb id create --local`, checks aw's `identity.yaml` and `signing.key` under
   the standing marker, and checks that a rerun returns the same identity.
