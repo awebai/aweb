@@ -3659,7 +3659,7 @@ const spawnReceiptMember = (cap) => (cap.spawnReceipt === true ? { spawnReceipt:
 /** Whether a home bears a spawn receipt: `rows`, its capability rows (a record's or a marker's),
  *  name a capability that publishes one. Every write of such a home's marker and record is durable
  *  (writeQuarantineMarkerAt, writeHomeRecord), decided from what is written, never by the caller. */
-export function bearsSpawnReceipt(rows) {
+function bearsSpawnReceipt(rows) {
   return Array.isArray(rows) && rows.some((row) => row?.spawnReceipt === true);
 }
 /** The launch that is planned, as a provider's `check` is handed it BEFORE any hook runs:
