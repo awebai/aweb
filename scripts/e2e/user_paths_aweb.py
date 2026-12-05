@@ -16,11 +16,13 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import secrets
 import shlex
 import subprocess
 import tempfile
+import threading
 import time
 import sys
 import urllib.error
@@ -4030,6 +4032,215 @@ def launched(args):
                 process.kill()
 
 
+def printed_lines(process):
+    """A queue of the process's stdout lines as it prints them, ended by
+    None when its stdout closes."""
+    lines = queue.Queue()
+
+    def pump():
+        for line in process.stdout:
+            lines.put(line)
+        lines.put(None)
+
+    threading.Thread(target=pump, daemon=True).start()
+    return lines
+
+
+def next_event(lines, process, what, predicate, seen, timeout=30):
+    """The first event the stream prints that matches predicate, within
+    timeout seconds; every event read is kept in seen."""
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AssertionError(
+                f"no {what} within {timeout}s; the stream printed {seen}"
+            )
+        try:
+            line = lines.get(timeout=remaining)
+        except queue.Empty:
+            continue
+        if line is None:
+            raise AssertionError(
+                f"the stream ended before {what}: exit {process.wait()}, "
+                f"stderr {process.stderr.read()!r}; it printed {seen}"
+            )
+        event = json.loads(line)
+        seen.append(event)
+        if predicate(event):
+            return event
+
+
+def events_stream_wakes_and_the_reply_continues():
+    """A teammate uses a live event to find a message, reads it and answers
+    in the same conversation, for mail and for chat. The member listens
+    with aweb events stream --json; once the stream prints its connected
+    event the sender sends one mail and one chat. The mail event is matched
+    to the sent message by its ID and conversation, and the chat event, which
+    names a session and no message, by its session. The member reads the
+    original by those IDs through mail show or chat history, where its sender
+    and content are verified, and replies
+    with mail reply or chat send --session-id; the sender reads the reply
+    verified and reads both messages, oldest first, in the conversation
+    (mail show --conversation-id) or the session (chat history). The event
+    gives identifiers only: verification is the durable reads'. One
+    connected stream makes no exactly-once claim across reconnects."""
+    member, sender = correspondents("woken")
+    sender = dict(sender, domain=member["domain"])
+    args = [
+        AWEB,
+        "--json",
+        "--identity-home",
+        member["home"],
+        "--team",
+        member["team_id"],
+        "events",
+        "stream",
+        "--timeout",
+        "120",
+    ]
+    seen = []
+    with launched(args) as stream:
+        lines = printed_lines(stream)
+        connected = next_event(
+            lines,
+            stream,
+            "connected event",
+            lambda e: e.get("type") == "connected",
+            seen,
+        )
+        # Mail: the event finds the message and its conversation.
+        subject = f"woken {secrets.token_hex(4)}"
+        body = f"mail {secrets.token_hex(8)}"
+        sent = send(sender, "--to", member["alias"], "--subject", subject, body=body)
+        mail_event = next_event(
+            lines,
+            stream,
+            f"actionable_mail for {sent['message_id']}",
+            lambda e: (
+                e.get("type") == "actionable_mail"
+                and e.get("message_id") == sent["message_id"]
+            ),
+            seen,
+        )
+        conversation = mail_event.get("conversation_id") or sent["conversation_id"]
+        if conversation != sent["conversation_id"]:
+            raise AssertionError(f"the mail event names {mail_event}, not {sent}")
+        exact_read(
+            member,
+            sender,
+            member,
+            mail_event["message_id"],
+            conversation,
+            subject,
+            body,
+        )
+        replied = answer(
+            mail(
+                member,
+                "reply",
+                mail_event["message_id"],
+                "--body-file",
+                body_file(body + "/reply"),
+            ),
+            "aweb mail reply",
+        )
+        if replied["conversation_id"] != conversation:
+            raise AssertionError(f"the reply went to {replied}")
+        exact_read(
+            sender,
+            member,
+            sender,
+            replied["message_id"],
+            conversation,
+            f"Re: {subject}",
+            body + "/reply",
+        )
+        thread = answer(
+            mail(sender, "show", "--conversation-id", conversation),
+            "aweb mail show --conversation-id",
+        )
+        read_back = [(m.get("message_id"), m.get("body")) for m in thread["messages"]]
+        if read_back != [
+            (sent["message_id"], body),
+            (replied["message_id"], body + "/reply"),
+        ]:
+            raise AssertionError(f"the sender read the conversation as {read_back}")
+        # Chat: the event finds the message and its session.
+        chat_body = f"chat {secrets.token_hex(8)}"
+        started = answer(
+            aweb(
+                *chat_args(
+                    sender,
+                    "send-and-leave",
+                    member["alias"],
+                    "--body-file",
+                    body_file(chat_body),
+                )
+            ),
+            "aweb chat send-and-leave",
+        )
+        # A chat event names its session, not a message
+        # (server/src/aweb/routes/events.py, _current_actionable_chat): the
+        # member finds the message by reading the session it names.
+        chat_event = next_event(
+            lines,
+            stream,
+            f"actionable_chat for session {started['session_id']}",
+            lambda e: (
+                e.get("type") == "actionable_chat"
+                and e.get("session_id") == started["session_id"]
+            ),
+            seen,
+        )
+        session = chat_event["session_id"]
+        found = answer(chat_history(member, session), "aweb chat history")
+        (first,) = chat_rows(session)
+        listed = [
+            (m.get("message_id"), m.get("body"), m.get("verification_status"))
+            for m in found.get("messages") or []
+        ]
+        if listed != [(first["message_id"], chat_body, "verified")]:
+            raise AssertionError(f"the member read the event's session as {listed}")
+        history_read(member, sender, member, session, first["message_id"], chat_body)
+        answered = answer(
+            aweb(
+                *chat_args(
+                    member,
+                    "send",
+                    "--session-id",
+                    session,
+                    "--body-file",
+                    body_file(chat_body + "/reply"),
+                )
+            ),
+            "aweb chat send --session-id",
+        )
+        rows = chat_rows(session)
+        if [(r["from"], r["body"]) for r in rows] != [
+            (sender["alias"], chat_body),
+            (member["alias"], chat_body + "/reply"),
+        ]:
+            raise AssertionError(f"the service stores {rows} for the session")
+        reply_id = bound_message_id(answered, rows[1], "aweb chat send --session-id")
+        history_read(sender, member, sender, session, reply_id, chat_body + "/reply")
+        whole = answer(chat_history(sender, session), "aweb chat history")
+        ordered = [(m.get("message_id"), m.get("body")) for m in whole["messages"]]
+        if ordered != [
+            (first["message_id"], chat_body),
+            (reply_id, chat_body + "/reply"),
+        ]:
+            raise AssertionError(f"the sender read the session as {ordered}")
+    return dict(
+        connected=connected,
+        mail_event=mail_event,
+        mail_reply=replied,
+        chat_event=chat_event,
+        chat_reply=answered,
+        events=seen,
+    )
+
+
 def chat_session_of(alias, body):
     """The session of the newest message alias sent with body."""
     return server_row(
@@ -4616,6 +4827,7 @@ CASES = {
     "aweb/contacts/admit-under-contacts-only-until-removed": contacts_admit_under_contacts_only_until_removed,
     "aweb/mail/nonresident-refused": mail_and_chat_to_a_nonresident_refused,
     "aweb/chat/pending-and-held-recovery": chat_pending_and_held_recovery,
+    "aweb/events/stream-wakes-and-the-reply-continues": events_stream_wakes_and_the_reply_continues,
     "aweb/chat/send-and-leave": chat_send_and_leave,
     "aweb/chat/send-and-wait": chat_send_and_wait,
     "aweb/chat/send": chat_send,

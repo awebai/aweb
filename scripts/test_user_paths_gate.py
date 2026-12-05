@@ -128,6 +128,7 @@ class UserPathsAdmission(unittest.TestCase):
                 "aweb/contacts/admit-under-contacts-only-until-removed",
                 "aweb/mail/nonresident-refused",
                 "aweb/chat/pending-and-held-recovery",
+                "aweb/events/stream-wakes-and-the-reply-continues",
                 "aweb/chat/send-and-leave",
                 "aweb/chat/send-and-wait",
                 "aweb/chat/send",

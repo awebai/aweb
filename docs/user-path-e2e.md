@@ -228,6 +228,18 @@ It returns its evidence, or raises.
   shell as typed and prints each session with its history hint; the hinted
   read, with the same binary and home, opens each readable session's message
   verified.
+- `aweb/events/stream-wakes-and-the-reply-continues` has a member listen with
+  `aweb events stream --json`. Once the stream prints its `connected` event, a
+  teammate sends one mail and one chat. The mail's `actionable_mail` event is
+  matched by its message ID and conversation; the chat's `actionable_chat`
+  event, which names a session and no message, by its session. The member
+  reads each original by those IDs (`aweb mail show --message-id`, `aweb chat
+  history --session-id`), where its sender and content are verified, and
+  answers with `aweb mail reply` or `aweb chat send --session-id`. The teammate
+  reads the reply verified and both messages, oldest first, in the
+  conversation (`aweb mail show --conversation-id`) or the session (`aweb chat
+  history`). The event supplies identifiers only; one connected stream makes
+  no exactly-once claim across reconnects.
 - `aweb/id-create/no-address` creates a machine's registered identity with
   `aweb id create --no-address --registry`, reads its key back from the
   registry, and checks that a second create in the same home refuses with
