@@ -222,12 +222,18 @@ async def prepare_team_senders():
     refusal would say nothing about the plugin's strict intake policy."""
     actors = {name: WORLD[name] for name in ("other", "contact")}
     scope = ["--team", RECEIVER["team_id"]]
-    await client(RECEIVER, *scope, "contacts", "add", actors["contact"]["address"])
-    contacts = await client(RECEIVER, *scope, "contacts", "list")
-    assert any(
-        c.get("contact_address") == actors["contact"]["address"]
-        for c in contacts["contacts"]
-    ), contacts
+
+    async def listed():
+        contacts = await client(RECEIVER, *scope, "contacts", "list")
+        return any(
+            c.get("contact_address") == actors["contact"]["address"]
+            for c in contacts["contacts"]
+        )
+
+    # An earlier case on the same world may have added it already.
+    if not await listed():
+        await client(RECEIVER, *scope, "contacts", "add", actors["contact"]["address"])
+    assert await listed()
     opened = await client(RECEIVER, *scope, "inbound-mode", "open")
     assert opened["inbound_mode"] == "open", opened
     return actors
