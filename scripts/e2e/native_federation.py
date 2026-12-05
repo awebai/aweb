@@ -176,8 +176,28 @@ def expect(condition, message):
         raise AssertionError(message)
 
 
+def run_command(args, input=None, timeout=None):
+    completed = subprocess.run(
+        args,
+        input=input,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        cwd=REPO,
+    )
+    return Result(completed.returncode, completed.stdout, completed.stderr)
+
+
+def claim_evidence(path):
+    """This run's own evidence directory: created new, never one that exists,
+    so no earlier receipt or unrelated content is replaced or removed."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.mkdir()
+
+
 class Probe:
-    def __init__(self, evidence, work, source_sha):
+    def __init__(self, evidence, work, source_sha, runner=None):
+        self.runner = runner or run_command
         self.evidence = evidence
         self.work = work
         self.source_sha = source_sha
@@ -190,15 +210,7 @@ class Probe:
     # --- the project ---
 
     def run(self, *args, input=None, timeout=600):
-        completed = subprocess.run(
-            args,
-            input=input,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            cwd=REPO,
-        )
-        return Result(completed.returncode, completed.stdout, completed.stderr)
+        return self.runner(args, input=input, timeout=timeout)
 
     def compose(self, *args, input=None, timeout=600):
         return self.run(
@@ -316,15 +328,47 @@ class Probe:
         )
         return dict(dns=address, images=images)
 
-    def stop(self):
-        """Tear the project down and prove nothing of it is left."""
-        receipt = dict(project=self.project)
-        logs = self.compose("logs", "--no-color", "--timestamps", timeout=120)
-        (self.evidence / "services.log").write_text(logs.stdout + logs.stderr)
-        down = self.compose(
-            "down", "-v", "--rmi", "local", "--remove-orphans", timeout=300
+    def teardown(self):
+        """Tear the project down, remove the homes, and record what happened.
+
+        Diagnostics come first and are best effort: a failure to keep the
+        Compose receipt or read the logs is recorded, never allowed to skip
+        the teardown. Down is always attempted, what the project left is
+        always looked for, and the work directory, whose homes hold private
+        keys, is always removed. The receipt is clean only when every step
+        was observed to succeed and nothing is left."""
+        receipt = dict(project=self.project, errors=[])
+
+        def attempt(step, act):
+            try:
+                return act()
+            except Exception as error:
+                receipt["errors"].append(dict(step=step, error=repr(error)))
+                return None
+
+        attempt(
+            "compose receipt",
+            lambda: shutil.copy2(self.compose_file, self.evidence / "compose.json"),
         )
-        receipt["down"] = dict(code=down.code, stderr=down.stderr[-2000:])
+
+        def logs():
+            read = self.compose("logs", "--no-color", "--timestamps", timeout=120)
+            (self.evidence / "services.log").write_text(read.stdout + read.stderr)
+            if read.code != 0:
+                raise RuntimeError(f"logs exited {read.code}")
+
+        attempt("logs", logs)
+        down = attempt(
+            "down",
+            lambda: self.compose(
+                "down", "-v", "--rmi", "local", "--remove-orphans", timeout=300
+            ),
+        )
+        receipt["down"] = (
+            None if down is None else dict(code=down.code, stderr=down.stderr[-2000:])
+        )
+        if down is not None and down.code != 0:
+            receipt["errors"].append(dict(step="down", error=f"exited {down.code}"))
         label = f"label=com.docker.compose.project={self.project}"
         for kind, command in (
             ("containers", ("docker", "ps", "-aq", "--filter", label)),
@@ -332,13 +376,28 @@ class Probe:
             ("networks", ("docker", "network", "ls", "-q", "--filter", label)),
             ("images", ("docker", "images", "-q", "--filter", label)),
         ):
-            left = self.run(*command)
-            receipt[kind] = (
-                left.stdout.split() if left.code == 0 else f"unread: {left.stderr}"
+            left = attempt(
+                kind, lambda command=command: self.run(*command, timeout=120)
             )
-        receipt["clean"] = down.code == 0 and all(
-            receipt[kind] == []
-            for kind in ("containers", "volumes", "networks", "images")
+            if left is not None and left.code != 0:
+                receipt["errors"].append(dict(step=kind, error=left.stderr[-2000:]))
+                left = None
+            receipt[kind] = None if left is None else left.stdout.split()
+        attempt("work removal", lambda: shutil.rmtree(self.work))
+        receipt["work_removed"] = not self.work.exists()
+        receipt["clean"] = (
+            not receipt["errors"]
+            and receipt["work_removed"]
+            and all(
+                receipt[kind] == []
+                for kind in ("containers", "volumes", "networks", "images")
+            )
+        )
+        attempt(
+            "cleanup receipt",
+            lambda: (self.evidence / "cleanup.json").write_text(
+                json.dumps(receipt, indent=2) + "\n"
+            ),
         )
         return receipt
 
@@ -953,8 +1012,15 @@ def main():
         os.environ.get("NATIVE_FEDERATION_EVIDENCE")
         or Path(tempfile.gettempdir()) / "native-federation-evidence"
     ).resolve()
-    shutil.rmtree(evidence, ignore_errors=True)
-    evidence.mkdir(parents=True)
+    try:
+        claim_evidence(evidence)
+    except FileExistsError:
+        print(
+            f"native federation probe: the evidence path {evidence} already exists; "
+            "name a new one",
+            file=sys.stderr,
+        )
+        return 2
     checkout = source()
     (evidence / "source.json").write_text(json.dumps(checkout, indent=2) + "\n")
     work = Path(tempfile.mkdtemp(prefix="aweb-native-fed-"))
@@ -979,14 +1045,7 @@ def main():
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
-        if probe.compose_file.exists():
-            shutil.copy2(probe.compose_file, evidence / "compose.json")
-        receipt = probe.stop()
-        (evidence / "cleanup.json").write_text(json.dumps(receipt, indent=2) + "\n")
-        # The homes hold private keys; only commands and read-backs are evidence.
-        shutil.rmtree(work, ignore_errors=True)
-        receipt["work_removed"] = not work.exists()
-        (evidence / "cleanup.json").write_text(json.dumps(receipt, indent=2) + "\n")
+        receipt = probe.teardown()
         passed = (
             started is not None
             and len(outcomes) == len(cases())

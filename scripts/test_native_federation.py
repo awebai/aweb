@@ -2,9 +2,12 @@
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -191,6 +194,110 @@ class NativeFederationProbeWorkflow(unittest.TestCase):
             )[1],
         )
         self.assertIn("path: ${{ runner.temp }}/native-federation-evidence", upload)
+
+
+class NativeFederationEvidence(unittest.TestCase):
+    def test_an_existing_evidence_path_is_refused_and_left_as_it_was(self):
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = Path(directory) / "evidence"
+            evidence.mkdir()
+            (evidence / "results.json").write_text("an earlier receipt\n")
+            (evidence / "decoy").write_text("not the probe's\n")
+            before = {p.name: p.read_text() for p in evidence.iterdir()}
+            run = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/e2e/native_federation.py")],
+                env=dict(os.environ, NATIVE_FEDERATION_EVIDENCE=str(evidence)),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn(str(evidence), run.stderr)
+            self.assertEqual(
+                {p.name: p.read_text() for p in evidence.iterdir()}, before
+            )
+
+    def test_a_new_evidence_path_is_claimed_for_this_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = Path(directory) / "nested" / "evidence"
+            probe.claim_evidence(evidence)
+            self.assertTrue(evidence.is_dir())
+            self.assertEqual(list(evidence.iterdir()), [])
+            with self.assertRaises(FileExistsError):
+                probe.claim_evidence(evidence)
+
+
+class Commands:
+    """Fault injection for teardown: each docker command is recorded and
+    answers as told, so the teardown's ordering under failure is observable
+    without a daemon."""
+
+    def __init__(self, fail=()):
+        self.fail = dict(fail)
+        self.calls = []
+
+    def __call__(self, args, input=None, timeout=None):
+        self.calls.append(list(args))
+        for word, error in self.fail.items():
+            if word in args:
+                raise error
+        return probe.Result(0, "", "")
+
+    def ran(self, word):
+        return any(word in call for call in self.calls)
+
+
+class NativeFederationTeardown(unittest.TestCase):
+    def teardown(self, commands, compose_is_directory=False):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            evidence, work = root / "evidence", root / "work"
+            evidence.mkdir()
+            (work / "homes/owner").mkdir(parents=True)
+            (work / "homes/owner/signing.key").write_text("private\n")
+            if compose_is_directory:
+                (work / "compose.json").mkdir()
+            else:
+                (work / "compose.json").write_text("{}\n")
+            subject = probe.Probe(evidence, work, SOURCE_SHA, runner=commands)
+            receipt = subject.teardown()
+            recorded = json.loads((evidence / "cleanup.json").read_text())
+            return receipt, recorded, work.exists()
+
+    def test_a_clean_teardown_is_reported_clean(self):
+        commands = Commands()
+        receipt, recorded, work_left = self.teardown(commands)
+        self.assertTrue(receipt["clean"])
+        self.assertEqual(receipt["errors"], [])
+        self.assertFalse(work_left)
+        self.assertEqual(recorded, receipt)
+
+    def test_a_failed_log_read_still_tears_down_and_removes_the_homes(self):
+        commands = Commands(fail={"logs": subprocess.TimeoutExpired("docker", 120)})
+        receipt, recorded, work_left = self.teardown(commands)
+        self.assertTrue(commands.ran("down"))
+        self.assertFalse(work_left)
+        self.assertFalse(receipt["clean"])
+        self.assertIn("logs", json.dumps(receipt["errors"]))
+        self.assertEqual(recorded, receipt)
+
+    def test_a_failed_receipt_copy_still_tears_down_and_removes_the_homes(self):
+        commands = Commands()
+        receipt, _, work_left = self.teardown(commands, compose_is_directory=True)
+        self.assertTrue(commands.ran("down"))
+        self.assertFalse(work_left)
+        self.assertFalse(receipt["clean"])
+        self.assertIn("compose receipt", json.dumps(receipt["errors"]))
+
+    def test_a_failed_down_still_checks_what_is_left_and_removes_the_homes(self):
+        commands = Commands(fail={"down": OSError("docker is gone")})
+        receipt, recorded, work_left = self.teardown(commands)
+        self.assertFalse(work_left)
+        self.assertFalse(receipt["clean"])
+        self.assertIn("docker is gone", json.dumps(receipt["errors"]))
+        for kind in ("ps", "volume", "network", "images"):
+            self.assertTrue(commands.ran(kind), kind)
+        self.assertEqual(recorded, receipt)
 
 
 if __name__ == "__main__":
