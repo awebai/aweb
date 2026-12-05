@@ -75,6 +75,11 @@ test("the spawn hook publishes frame 1 on fd 3, reads its ack on fd 4, and fails
   const r = await runSpawnHook(w.env);
   assert.notEqual(r.code, 0);
   assert.match(r.err, /seat_effect_guard_unavailable/);
+  // The kernel shows an operator a failed hook's own diagnosis from its last stdout line's warning,
+  // whole; without it the operator gets the hook's command line and a cut stderr.
+  const last = JSON.parse(r.out.trim().split("\n").pop());
+  assert.deepEqual(Object.keys(last), ["warning"]);
+  assert.match(last.warning, /^aweb\.messaging: seat_effect_guard_unavailable: the seat stops before create/);
   assert.deepEqual(r.frames.map((f) => f.seq), [1]);
   assert.equal(r.frames[0].receipt.binding.issuer.did_key, "did:key:z6MkM");
 });

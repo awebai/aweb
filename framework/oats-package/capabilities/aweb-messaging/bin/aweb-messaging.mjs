@@ -44,7 +44,10 @@ if (event === "spawn") {
   const publish = receiptPublisher({ write: (line) => writeSync(3, line), readAck });
   const answer = startSeat({ env: process.env, run: runNative, publish });
   if (!answer.ok) {
-    process.stderr.write(`aweb.messaging: ${answer.code}: ${answer.message}\n`);
+    // The kernel shows an operator a failed hook's last-line warning whole; stderr it cuts.
+    const reason = `aweb.messaging: ${answer.code}: ${answer.message}`;
+    process.stderr.write(`${reason}\n`);
+    console.log(JSON.stringify({ warning: reason }));
     process.exit(1);
   }
 } else if (event === "retire") {

@@ -62,7 +62,8 @@ test("the kernel's spawn of a soul with aweb.messaging is refused before create,
   const { error } = r.json();
   assert.equal(error.code, "E_REQUIRED_HOOK_FAILED");
   assert.match(error.message, /aweb\.messaging spawn hook \(declared required\)/);
-  assert.match(error.message + JSON.stringify(error.details), /seat_effect_guard_unavailable/);
+  // The operator reads the hook's whole refusal, whatever the length of the home's path.
+  assert.match(error.message, /aweb\.messaging: seat_effect_guard_unavailable: the seat stops before create: .* No setting changes this; a client version with a guarded create does\./);
 
   // The reads ran through the pinned client, and create never did.
   const calls = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
