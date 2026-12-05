@@ -302,8 +302,8 @@ test("read-only: every git runs in the mode's own short environment, with no sys
 
 /** The peel the offline read asks the cache (`rev-parse --verify -q <oid>^{commit}`), answered by this host's real
  *  git: 0 for a present commit, 1 for an object id that is absent or does not peel to a commit, 128 for a cache git
- *  refuses to open (git's own different-owner test switch, GIT_TEST_ASSUME_DIFFERENT_OWNER, unprivileged and
- *  synthetic: no host with another owner) and for a directory that is no repository. */
+ *  refuses to open: a repository directory (GIT_DIR) that is no repository, and a working directory that is none.
+ *  git's fatal "not a git repository" answers the same whatever the host's safe.directory configuration says. */
 test("real git: the cache peel exits 0 for a present commit, 1 for an absent or non-commit object, 128 for a refused cache or no repository", async () => {
   const c = await cached();
   const peel = async (dir, oid, env = {}) => {
@@ -314,7 +314,7 @@ test("real git: the cache peel exits 0 for a present commit, 1 for an absent or 
   assert.equal(await peel(c.entry, c.commit), 0);
   assert.equal(await peel(c.entry, "1".repeat(40)), 1);
   assert.equal(await peel(c.entry, tree), 1);
-  assert.equal(await peel(c.entry, c.commit, { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" }), 128);
+  assert.equal(await peel(c.entry, c.commit, { GIT_DIR: scratch() }), 128);
   assert.equal(await peel(scratch(), c.commit), 128);
 });
 
@@ -334,9 +334,9 @@ test("offline, both sessions: a cache git fails to open is git-failed with its e
     const read = (oid, exec) => readRemoteFile(c.url, oid, "a.txt", { cacheDir: c.cacheDir, session: session(), ...(exec ? { exec } : {}) });
     assert.equal(text(await read(c.commit)), "one\n");
     await assert.rejects(read("1".repeat(40)), reason("not-cached"));
-    // Real git refusing the cache: exit 128.
-    const differentOwner = (args, opts) => runGit(args, { ...opts, env: { ...(opts?.env ?? {}), GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" } });
-    await assert.rejects(read(c.commit, peelFails(differentOwner)), (e) => gitFailed({ status: 128 })(e) && /\(exit 128\)/.test(e.message));
+    // Real git refusing the cache: its repository directory is none, so git ends fatally with exit 128.
+    const notARepository = (args, opts) => runGit(args, { ...opts, env: { ...(opts?.env ?? process.env), GIT_DIR: scratch() } });
+    await assert.rejects(read(c.commit, peelFails(notARepository)), (e) => gitFailed({ status: 128 })(e) && /\(exit 128\)/.test(e.message) && /not a git repository/.test(e.message));
     // The reason comes from the exit status, never from git's words: text the stderr classifier reads as a missing
     // object is still git-failed.
     await assert.rejects(read(c.commit, peelFails(exited(128, "fatal: bad object 0000\n"))), gitFailed({ status: 128 }));
