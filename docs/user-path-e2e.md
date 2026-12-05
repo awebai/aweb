@@ -92,6 +92,15 @@ It returns its evidence, or raises.
   rerun. The same file in another member's home is `member_mismatch`, and a
   reissued certificate is `certificate_conflict`, each with the home
   unchanged.
+- `aweb/id-team/list` has a member list its recorded memberships: one
+  membership, active, at its registry, naming the certificate its home holds,
+  with no service before `aweb workspace connect` and, after it, the service
+  and the workspace the server stores. A key that was never admitted is
+  refused, with its home unchanged.
+- `aweb/id-team/members` reads the roster by `--team-id` and by the active
+  team: exactly the active certificates the registry stores. The team is
+  private, so a key that was never admitted is refused by the registry even
+  when it names the registry, with its home unchanged.
 - `aweb/id-create/local` creates a seat's key-only identity with
   `aweb id create --local`, checks aw's `identity.yaml` and `signing.key` under
   the standing marker, and checks that a rerun returns the same identity.

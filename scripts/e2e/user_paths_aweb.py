@@ -1002,6 +1002,139 @@ def id_team_install_cert():
     )
 
 
+def roster(team):
+    """The registry's own store rows for team crew's active certificates, as
+    (certificate_id, alias, member_did_key, identity_scope), sorted."""
+    row = server_row(
+        "SELECT COALESCE(jsonb_agg(jsonb_build_array("
+        "tc.certificate_id, tc.alias, tc.member_did_key, tc.identity_scope)), "
+        "'[]'::jsonb) AS certificates "
+        "FROM awid.team_certificates tc "
+        "JOIN awid.teams t ON t.team_uuid = tc.team_uuid "
+        "WHERE t.domain = $1 AND t.name = 'crew' AND t.deleted_at IS NULL "
+        "AND tc.revoked_at IS NULL",
+        team["domain"],
+    )
+    return sorted(tuple(each) for each in json.loads(row["certificates"]))
+
+
+def id_team_list():
+    """A member lists its recorded memberships with id team list: one
+    membership of its team, active, at its registry, naming the certificate
+    its home holds, with no service until the home connects; after
+    workspace connect it names the service and the workspace the server
+    stores. A chained key that was never admitted has no memberships to
+    list: refused, with its home unchanged."""
+    team = team_owned("lister")
+    ada = joining(team, str(WORK / "aweb" / "lister-ada"), "ada")
+    bob = joining(team, str(WORK / "aweb" / "lister-bob"), "bob")
+    admitted(team, ada)
+    held, _ = installed(ada)
+
+    def membership(aweb_url, workspace_id):
+        return dict(
+            active_team=team["team_id"],
+            memberships=[
+                dict(
+                    team_id=team["team_id"],
+                    alias="ada",
+                    identity_scope="local",
+                    issued_at=held["issued_at"],
+                    active=True,
+                    registry_url=REGISTRY,
+                    aweb_url=aweb_url,
+                    certificate_id=held["certificate_id"],
+                    workspace_id=workspace_id,
+                )
+            ],
+        )
+
+    listed = answer(aweb(*ada["flags"], "id", "team", "list"), "aweb id team list")
+    if listed != membership("", ""):
+        raise AssertionError(f"id team list answered {listed} before connect")
+    connect(ada["home"], team["team_id"])
+    stored = server_row(
+        "SELECT workspace_id::text AS workspace_id FROM aweb.workspaces "
+        "WHERE team_id = $1 AND alias = 'ada' AND deleted_at IS NULL",
+        team["team_id"],
+    )
+    if stored is None:
+        raise AssertionError("the server stores no workspace for ada")
+    connected = answer(aweb(*ada["flags"], "id", "team", "list"), "aweb id team list")
+    if connected != membership(SERVICE, stored["workspace_id"]):
+        raise AssertionError(f"id team list answered {connected} after connect")
+
+    unchanged = home_bytes(bob["home"])
+    refused = refusal(
+        aweb(*bob["flags"], "id", "team", "list"), "id team list unadmitted"
+    )
+    if (
+        "join a team first" not in refused["message"]
+        or home_bytes(bob["home"]) != unchanged
+    ):
+        raise AssertionError(f"an unadmitted home answered {refused} or changed")
+    return dict(
+        before_connect=listed, after_connect=connected, refused=refused["message"]
+    )
+
+
+def id_team_members():
+    """A member reads its team's roster with id team members, by --team-id
+    and by its active team: exactly the active certificates the registry
+    stores for the team. The team is private, so a chained key that was never
+    admitted is refused by the registry, naming the team private, even when
+    it names the registry; its home is unchanged."""
+    team = team_owned("roster")
+    ada = joining(team, str(WORK / "aweb" / "roster-ada"), "ada")
+    bob = joining(team, str(WORK / "aweb" / "roster-bob"), "bob")
+    carol = joining(team, str(WORK / "aweb" / "roster-carol"), "carol")
+    admitted(team, ada)
+    admitted(team, bob)
+    stored = roster(team)
+    if sorted(entry[1] for entry in stored) != ["ada", "bob"]:
+        raise AssertionError(f"the registry stores roster {stored}")
+
+    def listed(members):
+        if members["team_id"] != team["team_id"] or any(
+            member["team_id"] != team["team_id"] for member in members["members"]
+        ):
+            raise AssertionError(f"id team members answered another team: {members}")
+        return sorted(
+            (m["certificate_id"], m["alias"], m["member_did_key"], m["identity_scope"])
+            for m in members["members"]
+        )
+
+    named = answer(
+        aweb(*ada["flags"], "id", "team", "members", "--team-id", team["team_id"]),
+        "aweb id team members --team-id",
+    )
+    active = answer(
+        aweb(*bob["flags"], "id", "team", "members"), "aweb id team members"
+    )
+    if listed(named) != stored or listed(active) != stored:
+        raise AssertionError(
+            f"members answered {named} and {active}, the registry {stored}"
+        )
+
+    unchanged = home_bytes(carol["home"])
+    refused = refusal(
+        aweb(
+            *carol["flags"],
+            "id",
+            "team",
+            "members",
+            "--team-id",
+            team["team_id"],
+            "--registry",
+            REGISTRY,
+        ),
+        "id team members by a non-member",
+    )
+    if "is private" not in refused["message"] or home_bytes(carol["home"]) != unchanged:
+        raise AssertionError(f"a non-member answered {refused} or changed")
+    return dict(roster=stored, refused=refused["message"])
+
+
 def id_create_local():
     """A seat's key-only identity: aweb id create --local writes aw's
     identity.yaml and signing.key under the standing marker, registers
@@ -2184,6 +2317,8 @@ CASES = {
     "aweb/id-team/add-member": id_team_add_member,
     "aweb/id-team/fetch-cert": id_team_fetch_cert,
     "aweb/id-team/install-cert": id_team_install_cert,
+    "aweb/id-team/list": id_team_list,
+    "aweb/id-team/members": id_team_members,
     "aweb/id-create/local": id_create_local,
     "aweb/id-create/no-address": id_create_no_address,
     "aweb/init/unsupported-zero-effects": init_unsupported_zero_effects,
