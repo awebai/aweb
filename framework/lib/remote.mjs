@@ -636,7 +636,8 @@ function cacheFailure(ref, error, extra = {}) {
 // cache
 // ---------------------------------------------------------------------------
 
-function defaultCacheRoot() { return join(homedir(), ".cache", "oats", "remotes"); }
+/** The cache root when OATS_REMOTE_CACHE selects none (remoteCacheDirOf): `~/.cache/oats/remotes`. */
+export function defaultCacheRoot() { return join(homedir(), ".cache", "oats", "remotes"); }
 
 /** Per-cache-dir in-process mutex: operations on one bare cache repo run one at a time. */
 const cacheLocks = new Map();
