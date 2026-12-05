@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { oatsError } from "../lib/errors.mjs";
-import { OATS_ALIAS_SYMLINK, createReadSession, defaultCacheRoot, fetchRemoteTree, observeRemote } from "../lib/remote.mjs";
+import { OATS_ALIAS_SYMLINK, createReadSession, defaultCacheRoot, fetchRemoteTree, observeRemote, parseRepoRef } from "../lib/remote.mjs";
 import { LOCK_FILE, LOCK_VERSION, verifyLockedPackage } from "../lib/packages.mjs";
 import { entry, incompleteOf, REQUEST_LIMIT } from "../lib/org-source-read.mjs";
 
@@ -245,7 +245,7 @@ const SOUL_YAML = (name, extra = "") => `schemaVersion: 2\nname: ${name}\ndescri
 
 /** A package `p` (capability c, soul s) cached under `cacheDir` and verified there as a spawn verifies it, with a
  *  deployment whose lock pins it. → { deployment, lockFile, cacheDir, bare, entry }. `entry` overrides lock fields. */
-async function verifiedPackage({ entry: override = {}, verify = true, soul = SOUL_YAML("s") } = {}) {
+async function verifiedPackage({ entry: override = {}, verify = true, soul = SOUL_YAML("s"), others = {} } = {}) {
   const base = scratchDir(), cacheDir = join(base, "cache"), deployment = join(base, "deployment");
   const { bare, commit } = bareRepo(base, "p", {
     "oats-package/oats-package.json": JSON.stringify({ package: "p", version: "1.0.0", capabilities: ["c"], souls: ["souls/s"] }),
@@ -262,7 +262,7 @@ async function verifiedPackage({ entry: override = {}, verify = true, soul = SOU
       souls: [{ name: "s", path: "souls/s", digest: `sha256-${"1".repeat(64)}` }], ...override };
     if (verify) await verifyLockedPackage("p", entry, bare, { cacheDir, session });
     mkdirSync(deployment);
-    writeFileSync(join(deployment, LOCK_FILE), `${JSON.stringify({ lockfileVersion: LOCK_VERSION, packages: { p: entry } }, null, 2)}\n`);
+    writeFileSync(join(deployment, LOCK_FILE), `${JSON.stringify({ lockfileVersion: LOCK_VERSION, packages: { p: entry, ...others } }, null, 2)}\n`);
     return { deployment, lockFile: join(deployment, LOCK_FILE), cacheDir, bare, entry };
   } finally { await session.close(); }
 }
@@ -333,4 +333,25 @@ test("a URL-less catalogue entry: its pin source is its own source; with no cata
   assert.equal(row.reason, "unreadable");
   assert.deepEqual(row.pin, pinOf(f));
   assert.match(row.message, /neither the lock \(url\) nor a catalog entry/);
+});
+
+test("a package soul's resolutions, in its declared order: off, its own package, an unverified provider (the gate), an undeclared one, a missing one, an unread member", async () => {
+  // q is locked and provides d, but has no recorded verification; r is locked, provides e, and is not requested.
+  const other = (id, capability) => ({ source: `catalog:${id}`, url: "/nonexistent", version: "v1", commit: "a".repeat(40), path: "oats-package", integrity: `sha256-${"b".repeat(64)}`, capabilities: [capability] });
+  const soul = SOUL_YAML("s", "capabilities:\n  z: off\n  c: { from: here }\n  d: { from: package }\n  e: { from: package }\n  m: { from: package }\n  w: { from: github.com/o/w }\n");
+  const f = await verifiedPackage({ soul, others: { q: other("q", "d"), r: other("r", "e") } });
+  const before = snapshotOf(f.cacheDir);
+  const rows = await packagesOf(f, [{ id: "p", version: "v1.0.0" }, { id: "q", version: "v1" }]);
+  assert.deepEqual(snapshotOf(f.cacheDir), before, "resolving writes nothing under the cache root");
+  assert.deepEqual(rows[1], { id: "q", version: "v1", status: "not-verified", why: "not-recorded", lock: f.lockFile });
+  const [own] = rows[0].souls;
+  const shape = (r) => r.unresolved ? { ...r, unresolved: { code: r.unresolved.code, reason: r.unresolved.reason, message: typeof r.unresolved.message } } : r;
+  assert.deepEqual(own.resolutions.map(shape), [
+    { name: "z", choice: "off" },
+    { name: "c", choice: { from: "here" }, resolved: { kind: "package", package: "p", version: "v1.0.0", commit: f.entry.commit, repoKey: parseRepoRef(f.bare).key } },
+    { name: "d", choice: { from: "package" }, unresolved: { code: "E_PACKAGE_MISSING", reason: "not-verified", message: "string" } },
+    { name: "e", choice: { from: "package" }, unresolved: { code: "E_PACKAGE_MISSING", reason: "undeclared", message: "string" } },
+    { name: "m", choice: { from: "package" }, unresolved: { code: "E_PACKAGE_MISSING", reason: null, message: "string" } },
+    { name: "w", choice: { from: "github.com/o/w" }, unresolved: { code: "E_NOT_A_MEMBER", reason: "not-listed", message: "string" } },
+  ]);
 });
