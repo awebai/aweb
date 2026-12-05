@@ -17,6 +17,7 @@ import (
 // mailSendFlags are aw's mail send flags (cli/go/cmd/aw/mail.go:1045-1058).
 type mailSendFlags struct {
 	to, toDID, toAddress, subject, body, bodyFile, priority, conversationID string
+	human, humanDomain                                                      string
 	e2ee, plaintext                                                         bool
 }
 
@@ -90,6 +91,8 @@ func newMailSendCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			defer c.Close()
+			c.describeMail(targetValue, f.subject, text)
 			req := &awid.SendMessageRequest{
 				Subject:        f.subject,
 				Body:           text,
@@ -174,6 +177,7 @@ func newMailSendCmd() *cobra.Command {
 	cmd.Flags().StringVar(&f.conversationID, "conversation-id", "", "Existing mail conversation to continue (no recipient or --subject)")
 	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, and is plaintext, with a notice, when that cannot be read or this identity cannot encrypt)")
 	cmd.Flags().BoolVar(&f.e2ee, "e2ee", false, "Send E2E encrypted mail; fails closed if encryption keys are missing")
+	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
 	return cmd
 }
 
@@ -406,13 +410,17 @@ func networkError(err error, target string) error {
 		switch httpErrorReason(err) {
 		case "recipient_identity_not_found":
 			if detail := awid.DescribeError(err).Detail; detail != "" && detail != "recipient_identity_not_found" {
-				return errors.New(termtext.Line(detail))
+				return &plainRefusal{text: termtext.Line(detail), err: err}
 			}
 			return fmt.Errorf("%s is not a member of your team or a registered address. Check the name with `aweb workspace status`.", target)
 		case "local_recipient_route_missing":
 			return errors.New(awid.UnreachableAddressText(target))
 		}
-		return fmt.Errorf("agent not found: %s", target)
+		return &plainRefusal{
+			text:        fmt.Sprintf("agent not found: %s", target),
+			err:         err,
+			jsonMessage: awid.DescribeError(err).Detail,
+		}
 	}
 	return err
 }

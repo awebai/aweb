@@ -418,12 +418,41 @@ service reachable. This does not remove the action's ordinary authorisation.
 
 ### Responsibilities
 
-| Responsibility | Self-hosted | Cloud |
+Responsibility follows the holder of the key for the act. Running the registry
+or mail server does not transfer those keys or the right to use them.
+
+| Organisation profile | Namespace controller key | Team keys |
 |---|---|---|
-| Holds organisation keys and countersigns a person's enrolment | Key holder | Cloud |
-| Enforces actions | Key holder, aweb server, applications | Cloud, applications |
-| Stores configuration | Deployment file | Per-organisation setting and dashboard |
-| Approval service | awsign.com or the organisation's own instance | awsign.com |
+| Your domain, your servers | You | You |
+| Your domain, aweb servers | You | You |
+| A hosted child under aweb.ai | Hosted service | Hosted service |
+
+A person's or agent's identity key has its own holder. Holding a namespace
+controller or team key does not give its holder that identity key.
+
+| Act | Signer or enforcer | Responsibility |
+|---|---|---|
+| Publish an organisation record | Holder of the namespace controller key | Check the administrator's authority for the reviewed change and any configured approval before signing. The registry verifies the signed record and its covering request. |
+| Issue a person's ID or countersign its enrolment binding | The ID issuer's authorised key holder | Apply that issuer's issuance or enrolment rules and any configured approval. This does not admit the person to a team. |
+| Admit a person's ID to a team | Holder of that team's key | A policy-enforcing holder checks its requester's current admission right for that team before signing the certificate. A direct bare-key owner keeps the team-controller-signature path; the registry checks its existing signature and current team-key authority. Admission does not issue an ID or take custody of the person's identity key. |
+| Perform a server or application action | The server or application that owns the effect | Check its ordinary authorisation and any configured approval for that exact act. An approval grants no application role. |
+
+With a customer-operated protected key holder, that holder enforces the
+configured exact-act approval before its signature. With a bare key, that
+approval gate is absent: the registry, servers and applications still perform
+their ordinary signature and authority checks. This applies on the customer's
+own servers and when aweb runs the registry and mail server. For a hosted
+child, the hosted key holder checks the requesting member's current right and
+the rules for the act before signing.
+
+The approval service, awsign.com or an organisation's own instance, collects
+the person's approval. That role gives it no organisation key. The key holder
+or other enforcer verifies the receipt; collecting an approval is not signing
+the organisation's act.
+
+These are responsibility boundaries, not additional enabled actions. The
+implemented and planned gates remain those described above. Configuration stays
+with the enforcers described in [One configuration per organisation](#one-configuration-per-organisation).
 
 Enrolment is one command for a new or existing person: `aw id human enroll`.
 The dashboard offers the same operation for a hosted person.

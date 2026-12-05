@@ -96,6 +96,15 @@ class UserPathsAdmission(unittest.TestCase):
                 "aweb/id-team-create/in-a-prepared-namespace",
                 "aweb/id-team-create/refused-without-the-controller",
                 "aweb/id-team/register-and-set-server",
+                "aweb/id-team/add-member",
+                "aweb/id-team/fetch-cert",
+                "aweb/id-team/install-cert",
+                "aweb/id-exchange/agent-cross-issuer-admission",
+                "aweb/id-team/list",
+                "aweb/id-team/members",
+                "aweb/who",
+                "aweb/workspace/status-roster",
+                "aweb/id-team/remove-member",
                 "aweb/id-create/local",
                 "aweb/id-create/no-address",
                 "aweb/init/unsupported-zero-effects",
@@ -108,6 +117,18 @@ class UserPathsAdmission(unittest.TestCase):
                 "aweb/mail/threads",
                 "aweb/mail/unread-count",
                 "aweb/mail/inbox",
+                "aweb/mail/send-reply-show",
+                "aweb/mail/encrypted-send-reply-show",
+                "aweb/mail/global-send-by-address",
+                "aweb/mail/ack",
+                "aweb/chat/history-plain-and-encrypted",
+                "aweb/chat/read-and-extend-wait",
+                "aweb/inbound-mode/team-and-contacts-admits-a-teammate",
+                "aweb/inbound-mode/contacts-only-refuses-a-non-contact",
+                "aweb/contacts/admit-under-contacts-only-until-removed",
+                "aweb/mail/nonresident-refused",
+                "aweb/chat/pending-and-held-recovery",
+                "aweb/events/stream-wakes-and-the-reply-continues",
                 "aweb/chat/send-and-leave",
                 "aweb/chat/send-and-wait",
                 "aweb/chat/send",
@@ -250,6 +271,22 @@ class UserPathsAdmission(unittest.TestCase):
                 else:
                     os.environ[key] = value
 
+    def test_the_client_has_a_writable_home_of_its_own(self):
+        # aweb keeps its trust store under the user's HOME and reports a
+        # sender verification_stale when it cannot save a pin. The client
+        # runs as the host's numeric uid, which has no passwd entry, so the
+        # container's default HOME is /, where that uid cannot write. The
+        # client's HOME is a tmpfs any uid can write, gone with the stack.
+        with tempfile.TemporaryDirectory() as directory:
+            stack = self.stack_module(directory, Path(directory) / "evidence")
+            stack.LOCAL_IMAGES.update(
+                runtime="runtime", postgres="postgres", redis="redis"
+            )
+            cli = stack.configuration()["services"]["cli"]
+        home = cli["environment"]["HOME"]
+        self.assertTrue(home.startswith("/") and home != "/", home)
+        self.assertIn(f"{home}:mode=1777", cli["tmpfs"])
+
     def test_the_server_origin_is_one_a_team_server_record_may_name(self):
         # AWID accepts plain http in a team server record only for loopback
         # hosts, which include any name under .localhost.
@@ -273,7 +310,19 @@ class UserPathsAdmission(unittest.TestCase):
             stack.LOCAL_IMAGES.update(
                 runtime="runtime", postgres="postgres", redis="redis"
             )
-            server = stack.configuration()["services"]["server"]
+            services = stack.configuration()["services"]
+            server = services["server"]
+            # This disposable profile owns fresh registry rows. Both real
+            # servers require registered certificates; host defaults cannot
+            # silently turn a signature-only run into membership evidence.
+            for name in ("server", "peer"):
+                self.assertEqual(
+                    services[name]["environment"].get(
+                        "AWEB_REQUIRE_REGISTERED_CERTIFICATES"
+                    ),
+                    "true",
+                    name,
+                )
         origin = server["environment"]["AWEB_PUBLIC_ORIGIN"]
         self.assertEqual(origin, cases.SERVICE_ORIGIN)
         # The API is served under /api, as a hosted service mounts it: the
@@ -690,6 +739,23 @@ class UserPathsAdmission(unittest.TestCase):
         ]
         self.assertEqual(sorted({name for name in names if names.count(name) > 1}), [])
 
+    def test_each_case_seats_its_members_in_homes_of_their_own(self):
+        # A member's home is WORK/aweb/<name>: two cases naming the same seat
+        # meet one home, and the second's id create --local is refused there.
+        import ast
+
+        tree = ast.parse((ROOT / "scripts/e2e/user_paths_aweb.py").read_text())
+        named = [
+            node.args[0].value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in {"seat", "correspondents", "global_member"}
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+        ]
+        self.assertEqual(sorted({name for name in named if named.count(name) > 1}), [])
+
     def test_the_home_snapshots_read_a_real_home(self):
         saved = os.environ.get("AWEB_BIN")
         os.environ["AWEB_BIN"] = "/unused"
@@ -716,6 +782,209 @@ class UserPathsAdmission(unittest.TestCase):
                 sorted(files), ["controllers/example.test.key", "identity.yaml"]
             )
             self.assertEqual(files["controllers/example.test.key"][0], 3)
+
+    def test_a_non_participants_read_is_the_missing_ids_404_and_nothing_else(self):
+        # aweb/mail/send-reply-show: a non-participant's exact read must be the
+        # same not-found refusal as an id that does not exist: exit 2,
+        # http_status 404, the same envelope once ids are masked. Matching
+        # failures of any other kind are no proof.
+        saved = os.environ.get("AWEB_BIN")
+        os.environ["AWEB_BIN"] = "/unused"
+        try:
+            runner = load("user_paths_aweb")
+        finally:
+            if saved is None:
+                os.environ.pop("AWEB_BIN")
+            else:
+                os.environ["AWEB_BIN"] = saved
+
+        def result(code, status, message):
+            error = dict(code="http_error", message=message)
+            if status is not None:
+                error["http_status"] = status
+            return subprocess.CompletedProcess(
+                [], code, stdout=json.dumps(dict(error=error)), stderr=""
+            )
+
+        refused = runner.same_not_found(
+            result(2, 404, "Message not found: id-1"),
+            "id-1",
+            result(2, 404, "Message not found: id-2"),
+            "id-2",
+        )
+        self.assertEqual(refused["error"]["http_status"], 404)
+        for foreign, missing in [
+            (result(2, 500, "boom"), result(2, 500, "boom")),
+            (
+                result(1, 404, "Message not found: id-1"),
+                result(1, 404, "Message not found: id-2"),
+            ),
+            (result(2, None, "no status"), result(2, None, "no status")),
+            (
+                result(2, 404, "Message not found: id-1"),
+                result(2, 404, "Forbidden: id-2"),
+            ),
+            (result(0, 404, "x"), result(2, 404, "x")),
+        ]:
+            with self.assertRaises(AssertionError):
+                runner.same_not_found(foreign, "id-1", missing, "id-2")
+
+    def test_a_published_name_holds_one_record_the_latest(self):
+        # A namespace's controller is prepared again when its team is created,
+        # and each preparation publishes its _awid record. A name holds the
+        # one record last published, as an operator's DNS does: two records
+        # at one name are refused by a client that reads them (Go's resolver
+        # returns both; aweb refuses multiple awid records), whatever a
+        # deduplicating reader shows.
+        saved = os.environ.get("AWEB_BIN")
+        os.environ["AWEB_BIN"] = "/unused"
+        try:
+            runner = load("user_paths_aweb")
+        finally:
+            if saved is None:
+                os.environ.pop("AWEB_BIN")
+            else:
+                os.environ["AWEB_BIN"] = saved
+        stack = load("user_paths_stack")
+        with tempfile.TemporaryDirectory() as work:
+            runner.WORK = Path(work)
+            (Path(work) / "dns").mkdir()
+            zone = Path(work) / "dns/test.zone"
+            zone.write_text(stack.EMPTY_ZONE)
+            runner.publish_txt("_awid.one.test", "awid=v1; controller=a;")
+            runner.publish_txt("_awid.two.test", "awid=v1; controller=b;")
+            runner.publish_txt("_awid.one.test", "awid=v1; controller=a;")
+            runner.publish_txt("_awid.one.test", "awid=v1; controller=c;")
+            text = zone.read_text()
+        records = [line for line in text.splitlines() if " IN TXT " in line]
+        self.assertEqual(
+            records,
+            [
+                '_awid.two.test. 1 IN TXT "awid=v1; controller=b;"',
+                '_awid.one.test. 1 IN TXT "awid=v1; controller=c;"',
+            ],
+        )
+        self.assertIn("(5 1 1 1 1)", text)
+
+    def test_a_repeat_chat_read_hands_the_refused_reads_their_own_baseline(self):
+        # aweb/chat/read-and-extend-wait: a repeat read may move only the
+        # reader's receipt for the session and, through its update trigger,
+        # that session's last_seq (migrations/aweb/001_initial.sql,
+        # assign_chat_session_seq); the refused reads after it are measured
+        # from a baseline taken after the repeat and may move nothing, receipt
+        # and last_seq included. One baseline for both makes every refusal
+        # fail.
+        saved = os.environ.get("AWEB_BIN")
+        os.environ["AWEB_BIN"] = "/unused"
+        try:
+            runner = load("user_paths_aweb")
+        finally:
+            if saved is None:
+                os.environ.pop("AWEB_BIN")
+            else:
+                os.environ["AWEB_BIN"] = saved
+        member = dict(home="/member", team_id="t", did="did:key:member")
+        bystander = dict(home="/bystander", team_id="t")
+        reads = [dict(message_id="m1", did="did:key:member", read_at="t0")]
+        sessions, receipts = "aweb.chat_sessions", "aweb.chat_read_receipts"
+
+        def world(repeat_moves=(), refusal_moves=()):
+            # The store as the service holds it: one digest per chat table,
+            # where the sessions table's is the target session's other fields
+            # and its receipts table's is the reader's receipt's read position
+            # and time; the target's last_seq, the reader's receipt's identity
+            # (its row, session, did and agent), the other sessions and the
+            # other receipts apart; and the recorded reads.
+            state = {table: 0 for table in runner.CHAT_TABLES}
+            state.update(
+                last_seq=0,
+                receipt_identity=0,
+                other_sessions=0,
+                other_receipts=0,
+                reads=list(reads),
+            )
+
+            def moved(changes):
+                for change in changes:
+                    if change == "reads":
+                        state["reads"] = [dict(reads[0], read_at="t1")]
+                    else:
+                        state[change] += 1
+
+            def aweb(*args):
+                if args[args.index("--identity-home") + 1] == member["home"]:
+                    moved((receipts, "last_seq", *repeat_moves))
+                    out = dict(success=True, messages_marked=0)
+                    return subprocess.CompletedProcess([], 0, json.dumps(out), "")
+                moved(refusal_moves)
+                session = args[args.index("--session-id") + 1]
+                error = dict(
+                    code="http_error",
+                    message=f"Session not found: {session}",
+                    http_status=404,
+                )
+                return subprocess.CompletedProcess(
+                    [], 2, json.dumps(dict(error=error)), ""
+                )
+
+            def whole(table):
+                if table == sessions:
+                    return (state[sessions], state["last_seq"], state["other_sessions"])
+                if table == receipts:
+                    return (
+                        state[receipts],
+                        state["receipt_identity"],
+                        state["other_receipts"],
+                    )
+                return state[table]
+
+            def repeat_digests(session, did):
+                self.assertEqual((session, did), ("s1", member["did"]))
+                return {
+                    t: whole(t)
+                    for t in runner.CHAT_TABLES
+                    if t not in (sessions, receipts)
+                } | {
+                    sessions: (state[sessions], state["other_sessions"]),
+                    receipts: (state["receipt_identity"], state["other_receipts"]),
+                }
+
+            runner.aweb = aweb
+            runner.standing_cached = lambda _member: None
+            runner.home_bytes = lambda _home: b"home"
+            runner.store_digests = lambda tables, *_: {t: whole(t) for t in tables}
+            runner.chat_repeat_digests = repeat_digests
+            runner.chat_reads = lambda _session: state["reads"]
+
+        def handoff():
+            return runner.chat_repeat_then_refused(
+                member, bystander, "s1", "m1", "m2", reads
+            )
+
+        world()
+        again, refused = handoff()
+        self.assertEqual(again["messages_marked"], 0)
+        self.assertEqual(refused["error"]["http_status"], 404)
+        for repeat_moves, refusal_moves in [
+            (("reads",), ()),
+            (("aweb.chat_messages",), ()),
+            (("aweb.chat_sessions",), ()),
+            (("aweb.chat_participants",), ()),
+            (("aweb.chat_message_reads",), ()),
+            (("other_sessions",), ()),
+            (("other_receipts",), ()),
+            (("receipt_identity",), ()),
+            ((), ("aweb.chat_read_receipts",)),
+            ((), ("receipt_identity",)),
+            ((), ("last_seq",)),
+            ((), ("aweb.chat_sessions",)),
+            ((), ("other_sessions",)),
+            ((), ("other_receipts",)),
+            ((), ("aweb.chat_message_reads",)),
+        ]:
+            world(repeat_moves, refusal_moves)
+            with self.assertRaises(AssertionError):
+                handoff()
 
     def test_the_aweb_cases_name_only_what_their_module_defines(self):
         # A case that calls a name its module does not define (a missing
