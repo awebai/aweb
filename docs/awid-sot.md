@@ -355,10 +355,13 @@ copy alone does not establish that it is still the current applied record.
 
 `aw org create` establishes the initial public state. `aw org apply`, run by
 an admin or an automation authorised by the admin team, applies the reviewed
-definition with the existing controller and team authorities. The registry
-reports a commit as matching only once its authorised changes are applied,
-and makes the signed record and the matching commit visible together. A merged
-file, incomplete apply or unauthorised request cannot advance that commit.
+definition with the existing controller and team authorities. The definition
+is read either from a Git commit or from a file outside Git; both receive the
+same checks and signature. The registry makes the signed record and its
+`definition_commit` visible together, only once the authorised change is
+applied. A merged file, incomplete apply or unauthorised request cannot advance
+the record. The signed applied record, not a Git commit, is the evidence that
+the configuration exists.
 The record establishes signed configuration only. A reader that relies on
 membership, including a configured owner's current membership, verifies it
 separately from the matching certificates and current invalidation evidence
@@ -377,7 +380,7 @@ in either object or its nested objects.
 | `v` | Integer `1` |
 | `domain` | Exact canonical DNS namespace |
 | `issuer` | Canonical origin of the selected registry |
-| `definition_commit` | Full lowercase Git object ID (40 or 64 hex digits), or `null` before a commit is applied |
+| `definition_commit` | Full lowercase Git object ID (40 or 64 hex digits) of the commit the applied definition was read from, or `null` when the record has no Git provenance: the initial record that `aw org create` publishes, or a definition applied from a file outside Git |
 | `every_agent_answers_to_a_person` | Boolean giving the applied configuration. The definition defaults to `true`. Registry validation does not depend on its value. |
 | `admin_team_id` | Canonical `name:domain` ID of a team in `teams` |
 | `teams` | Array of objects containing exactly `team_id`, `machine_ids`, `permanent_agents` and `operations` |

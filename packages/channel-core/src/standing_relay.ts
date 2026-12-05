@@ -3,7 +3,7 @@
 // its presence), and the Claude Code standing edition (packages/channel-standing)
 // relays what it writes to Claude. The relay keeps no copy of the client's home selection or binding checks, and never
 // falls back to aw or ./.aw.
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 import type { ChannelAwakening } from "./channel.js";
@@ -163,12 +163,43 @@ function acknowledgedMailID(awakening: ChannelAwakening): string | null {
   return awakening.meta.message_id || null;
 }
 
-/** Runs the pinned client once; the stop kills it, and it settles once reaped. */
-function runClient(seat: StandingSeat, args: string[], signal: AbortSignal): Promise<void> {
+/** How long one client command may run before it is killed. */
+const CLIENT_TIMEOUT_MS = 30_000;
+
+/**
+ * Runs the pinned client once. The relay's end, or the timeout, kills it with
+ * SIGKILL, and the promise settles only at its close: the process has exited
+ * and been reaped. Its stderr is kept for the failure it reports.
+ */
+function runClient(seat: StandingSeat, args: string[], ended: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    execFile(seat.client, ["--identity-home", seat.identityHome, ...args], { timeout: 30_000, signal, killSignal: "SIGKILL" }, (error, _stdout, stderr) => {
-      if (!error) resolve();
-      else reject(new Error(`${error.code !== undefined ? `exit code ${error.code}` : error.message}${sanitized(String(stderr)) ? `: ${sanitized(String(stderr))}` : ""}`));
+    const child = spawn(seat.client, ["--identity-home", seat.identityHome, ...args], { stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      if (stderr.length < 64 * 1024) stderr += chunk;
+    });
+    const kill = () => child.kill("SIGKILL");
+    const timer = setTimeout(kill, CLIENT_TIMEOUT_MS);
+    ended.addEventListener("abort", kill, { once: true });
+    const settled = () => {
+      clearTimeout(timer);
+      ended.removeEventListener("abort", kill);
+    };
+    child.once("error", (error) => {
+      // Not started: there is no process to reap.
+      if (child.pid !== undefined) return;
+      settled();
+      reject(error);
+    });
+    child.once("close", (code, signal) => {
+      settled();
+      if (code === 0) {
+        resolve();
+        return;
+      }
+      const how = signal ? `signal ${signal}` : `exit code ${code}`;
+      reject(new Error(`${how}${sanitized(stderr) ? `: ${sanitized(stderr)}` : ""}`));
     });
   });
 }
