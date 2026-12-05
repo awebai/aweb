@@ -15,6 +15,41 @@ import httpcore
 from awid.federation_errors import FederationAuthorityError
 
 
+class _TCPConnectFailed(httpcore.ConnectError):
+    """The TCP connect itself failed: no connection to the address was made."""
+
+
+class _TCPConnectTimedOut(httpcore.ConnectTimeout):
+    """The TCP connect itself timed out: no connection to the address was made."""
+
+
+class _ConnectPhaseBackend(httpcore.AsyncNetworkBackend):
+    """The pool's network backend, marking a failure of the TCP connect itself
+    apart from every failure after it, such as the TLS handshake, which
+    httpcore reports with the same exception types."""
+
+    def __init__(self) -> None:
+        self._backend = httpcore.AnyIOBackend()
+
+    async def connect_tcp(
+        self, *args: Any, **kwargs: Any
+    ) -> httpcore.AsyncNetworkStream:
+        try:
+            return await self._backend.connect_tcp(*args, **kwargs)
+        except httpcore.ConnectTimeout as exc:
+            raise _TCPConnectTimedOut(str(exc)) from exc
+        except httpcore.ConnectError as exc:
+            raise _TCPConnectFailed(str(exc)) from exc
+
+    async def connect_unix_socket(
+        self, *args: Any, **kwargs: Any
+    ) -> httpcore.AsyncNetworkStream:
+        return await self._backend.connect_unix_socket(*args, **kwargs)
+
+    async def sleep(self, seconds: float) -> None:
+        await self._backend.sleep(seconds)
+
+
 @dataclass
 class PinnedRegistryHTTP:
     """A transport generation that cannot resolve or redirect after validation."""
@@ -77,6 +112,7 @@ class PinnedRegistryHTTP:
             http1=True,
             http2=False,
             retries=0,
+            network_backend=_ConnectPhaseBackend(),
         )
 
     @property
@@ -115,10 +151,12 @@ class PinnedRegistryHTTP:
             "write": self.timeout_seconds,
             "pool": self.timeout_seconds,
         }
-        # A refused or timed-out connection, before any HTTP response, moves
-        # to the next admitted address of this same origin and generation,
-        # within the one deadline; a TLS failure or any HTTP response never
-        # does. A reachable address stays selected for later requests.
+        # Only a TCP connect that fails or times out, so that no connection to
+        # the address was made, moves to the next admitted address of this same
+        # origin and generation, within the one deadline. Every failure after
+        # the connection is made, the TLS handshake's included, and any HTTP
+        # response keep their refusal. A reachable address stays selected for
+        # later requests.
         selected = self.selected_ip
         candidates = [selected] + [ip for ip in self.approved_ips if ip != selected]
         try:
@@ -128,8 +166,8 @@ class PinnedRegistryHTTP:
                         response, body = await self._exchange(
                             self._request(path, ip, headers, timeout)
                         )
-                    except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
-                        if _contains_tls_error(exc) or index == len(candidates) - 1:
+                    except (_TCPConnectFailed, _TCPConnectTimedOut):
+                        if index == len(candidates) - 1:
                             raise
                         continue
                     self.selected_ip = ip

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import ssl
+import struct
 
 import pytest
 import trustme
@@ -334,3 +336,52 @@ async def test_a_failure_after_the_connection_is_made_is_never_retried() -> None
             server.close()
             await server.wait_closed()
     assert seen == ["ipv6"]
+
+
+@pytest.mark.asyncio
+async def test_a_reset_during_the_tls_handshake_is_never_retried() -> None:
+    # The first address accepts the TCP connection, reads the ClientHello and
+    # resets: the connection was made, so the read keeps its refusal and the
+    # second address is never asked, though nothing in the error names TLS.
+    server_context, client_context = _tls_contexts()
+    seen: list[str] = []
+
+    async def reset_handshake(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        await reader.read(1024)
+        seen.append("ipv6")
+        sock = writer.get_extra_info("socket")
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        writer.transport.abort()
+
+    second = await asyncio.start_server(
+        _json_handler(b"200 OK", b'{"ok":true}', seen, "ipv4"),
+        "127.0.0.1",
+        0,
+        ssl=server_context,
+    )
+    port = second.sockets[0].getsockname()[1]
+    try:
+        first = await asyncio.start_server(reset_handshake, "::1", port)
+    except OSError as exc:
+        second.close()
+        await second.wait_closed()
+        pytest.skip(f"no IPv6 loopback listener on this host: {exc}")
+    client = PinnedRegistryHTTP(
+        origin=f"https://registry.test:{port}",
+        approved_ips=("::1", "127.0.0.1"),
+        authority_generation=7,
+        ssl_context=client_context,
+    )
+    try:
+        with pytest.raises(FederationAuthorityError) as error:
+            await client.get_json("/v1/test")
+    finally:
+        await client.aclose()
+        for server in (first, second):
+            server.close()
+            await server.wait_closed()
+    assert error.value.reason == "sender_registry_unavailable"
+    assert seen == ["ipv6"]
+    assert client.selected_ip == "::1"
