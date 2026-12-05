@@ -1792,8 +1792,9 @@ accepted means held, not currently a member. Exact-slot recovery follows the
 accept contract even after expiry or revocation.
 
 Code-only mint refusals are HTTP400 `malformed`; 401 `request_unauthenticated`;
-403 `starter_not_a_current_member`; 409 `commitment_mismatch` or
-`human_condition_mismatch`; 503 `evidence_unavailable`. Inspect's code-only
+403 `starter_not_a_current_member`; 409 `commitment_mismatch`,
+`human_condition_mismatch` or `invitation_already_outstanding`; 503
+`evidence_unavailable`. Inspect's code-only
 refusals are only HTTP400 `malformed` and 404 `invitation_unknown`. The starter's
 same-team gate always needs current valid, unexpired chain evidence, even for
 an explicit human condition. Human resolution consumes that same verified
@@ -1807,7 +1808,20 @@ with null enabled only for the three listed fields; admission's no-null policy
 is unchanged. A code-only refusal or inspection proves no previous uncertain
 mint absent. There is no automatic re-mint, new idempotency selector, request
 dispatch, current-authority join or persisted recovery in this component.
-Uniqueness across distinct open invitations remains a separate owner decision.
+The serving owner's one-outstanding-invitation rule is per exact canonical team
+and intended subject ID: a registered key rotation keeps the subject ID, while
+a local key is its identity. The mint-only `invitation_already_outstanding`
+refusal is exactly code-only and exposes no token, prefix, invitation ID or
+starter. It is not an inspection or an original admission result; inspect's
+codes and both closed acceptance code sets remain unchanged. The acceptance
+403 gate-code vocabulary remains opaque and open.
+
+This refusal does not recover the earlier bearer or settle an uncertain mint.
+Lost-mint recovery is the starter's own list, revoke, then a deliberately
+requested new mint, each under current authority. That management flow cannot
+undo or repoint an accepted slot, and no automatic retry or re-mint is added by
+the decoder. The service's enforcement and native management/caller integration
+still require their own implementation and proof.
 
 ## Appendix A. The released provider's calls into `aw`
 
