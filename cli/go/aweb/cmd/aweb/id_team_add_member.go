@@ -121,25 +121,11 @@ func executeTeamAddMember(ctx context.Context, home standinghome.Home, request t
 	}
 	teamID := awid.BuildTeamID(domain, team)
 
-	teamKey, err := standinghome.LoadTeamKey(home.Root, domain, team)
-	if err != nil {
-		return teamAddMemberOutput{}, fmt.Errorf("the team controller key for %s was not found: %w (add-member is for teams whose controller key this home holds at team-keys/<namespace>/<team>.key)", teamID, err)
-	}
-	state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return teamAddMemberOutput{}, fmt.Errorf("load team state: %w", err)
-	}
-	pin, err := teamRegistry(home, state, teamID, domain, request.Registry)
+	controller, err := selectTeamController(ctx, home, domain, team, request.Registry, "add-member", resolver)
 	if err != nil {
 		return teamAddMemberOutput{}, err
 	}
-	if _, err := registrysel.CheckPin(ctx, resolver, domain, pin); err != nil {
-		return teamAddMemberOutput{}, err
-	}
-	registry := awid.NewAWIDRegistryClient(nil, resolver)
-	if err := registry.Resolver.TrustRegistryOrigin(pin); err != nil {
-		return teamAddMemberOutput{}, err
-	}
+	teamKey, pin, registry := controller.key, controller.pin, controller.registry
 	// aw signs address reads with the home's key when it has one.
 	var lookupKey ed25519.PrivateKey
 	if key, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key")); err == nil {
@@ -202,6 +188,43 @@ func executeTeamAddMember(ctx context.Context, home standinghome.Home, request t
 		CertificateID: cert.CertificateID,
 		FetchCommand:  teamFetchCertificateCommand(domain, team, cert.CertificateID),
 	}, nil
+}
+
+// teamController is what a controller operation on a team signs with and
+// sends to: the team key this home holds, and the team's registry, chosen by
+// the home's records or the operator's --registry and checked against the
+// team namespace's _awid record. A crossed or unreadable record refuses; it
+// never selects another registry.
+type teamController struct {
+	key      ed25519.PrivateKey
+	pin      string
+	registry *awid.RegistryClient
+}
+
+// selectTeamController reads the team key and selects the pin for operation
+// on domain/team.
+func selectTeamController(ctx context.Context, home standinghome.Home, domain, team, explicit, operation string, resolver awid.TXTResolver) (teamController, error) {
+	teamID := awid.BuildTeamID(domain, team)
+	key, err := standinghome.LoadTeamKey(home.Root, domain, team)
+	if err != nil {
+		return teamController{}, fmt.Errorf("the team controller key for %s was not found: %w (%s is for teams whose controller key this home holds at team-keys/<namespace>/<team>.key)", teamID, err, operation)
+	}
+	state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return teamController{}, fmt.Errorf("load team state: %w", err)
+	}
+	pin, err := teamRegistry(home, state, teamID, domain, explicit)
+	if err != nil {
+		return teamController{}, err
+	}
+	if _, err := registrysel.CheckPin(ctx, resolver, domain, pin); err != nil {
+		return teamController{}, err
+	}
+	registry := awid.NewAWIDRegistryClient(nil, resolver)
+	if err := registry.Resolver.TrustRegistryOrigin(pin); err != nil {
+		return teamController{}, err
+	}
+	return teamController{key: key, pin: pin, registry: registry}, nil
 }
 
 // addressRegistry is the registry an address in domain is read from: the one
