@@ -17,6 +17,9 @@ REQUIRED_CASES = [
     "aweb/id-team-create/in-a-prepared-namespace",
     "aweb/id-team-create/refused-without-the-controller",
     "aweb/id-team/register-and-set-server",
+    "aweb/id-team/add-member",
+    "aweb/id-team/fetch-cert",
+    "aweb/id-team/install-cert",
     "aweb/id-create/local",
     "aweb/id-create/no-address",
     "aweb/init/unsupported-zero-effects",
@@ -37,10 +40,9 @@ REQUIRED_CASES = [
     "aweb/plugin/install-refusals",
 ]
 PENDING_THROUGH_AWEB = [
-    # add-member and fetch-cert run in every member's provisioning (seat in
-    # user_paths_aweb.py), which qualifies the lane's members, not these
-    # commands' own paths.
-    "team membership: aweb id team add-member, fetch-cert, install-cert as cases of their own",
+    # Native aweb has no controller revocation; retirement revokes only the
+    # retiring home's own certificate, with the team key that home holds.
+    "team membership: a revoked certificate refused by fetch-cert and install-cert",
     "workspace: aweb who, id team list and members",
     "mail: aweb mail send, reply, show --message-id; plain and encrypted; same team, global, cross-server",
     "chat: aweb chat history; encrypted chat",
