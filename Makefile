@@ -332,10 +332,13 @@ test-server: production-awid-sync
 	cd server && uv sync --frozen
 	set -eu; cd server; build_dir=$$(mktemp -d); trap 'rm -rf "$$build_dir"' EXIT; \
 		uv build --out-dir "$$build_dir"
-	@# Parallel workers use one aw by path: build it once unless one is given.
+	@# Parallel workers use one aw and one aweb by path: build each once unless one is given.
 	set -eu; aw_dir=$$(mktemp -d); trap 'rm -rf "$$aw_dir"' EXIT; \
 	if [ -z "$${AW_TEST_CLI_BINARY:-}" ] && [ "$(SERVER_TEST_WORKERS)" != 0 ]; then \
 		(cd cli/go && go build -o "$$aw_dir/aw" ./cmd/aw); export AW_TEST_CLI_BINARY="$$aw_dir/aw"; \
+	fi; \
+	if [ -z "$${AWEB_TEST_CLI_BINARY:-}" ] && [ "$(SERVER_TEST_WORKERS)" != 0 ]; then \
+		(cd cli/go && go build -o "$$aw_dir/aweb" ./aweb/cmd/aweb); export AWEB_TEST_CLI_BINARY="$$aw_dir/aweb"; \
 	fi; \
 	cd server && UV_OFFLINE=1 PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync pytest -q $(SERVER_PYTEST_PARALLEL)
 

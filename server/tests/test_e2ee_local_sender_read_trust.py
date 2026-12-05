@@ -1,6 +1,7 @@
 """Encrypted mail from a local sender is verified against the live team roster,
 by `aw mail show` and by every channel-core runtime: the Claude channel plugin,
-the Pi extension and the bundle aw embeds for its wake broker.
+the bundle aw embeds for its wake broker, and the Pi extension, which runs a
+standing seat's bound aweb client and its `channel stdio`.
 
 A local sender signs no address and no stable ID into the E2EE envelope.
 Real HTTP/DB/registry and real CLI subprocesses. The stand-ins are the hosts
@@ -33,7 +34,9 @@ import pytest
 from tests.js_runtime_tree import runtime_repo
 from aweb_naapp_testing.network import DnsServer
 
+from awid.did import did_key_from_signing_key, generate_keypair
 from awid.e2ee_keys import build_encryption_key_assertion
+from awid_service.standing_feed import StandingSigner
 from awid.signing import canonical_json_bytes, sign_message
 from aweb.e2ee_messages import encrypt_e2ee_mail, generate_x25519_keypair
 from test_addressless_sender_cli import _registry_http
@@ -100,10 +103,13 @@ async def _local_sender_mail(
     human=False,
     cross_team=False,
     plaintext=False,
+    standing=False,
 ):
     """Deliver local-sender mail to bob and yield its real CLI/registry context.
 
     The default is encrypted v2; plaintext selects the signed plaintext route.
+    ``standing`` has the registry sign member standing, as the standing
+    client's ordinary requests carry it.
     """
     env.app.state.public_origin = str(env.client.base_url).rstrip("/")
     now = datetime.now(timezone.utc).replace(microsecond=0)
@@ -317,6 +323,12 @@ async def _local_sender_mail(
         )
         registry.url = registry_url
         child_env["AWID_REGISTRY_URL"] = registry_url
+        if standing:
+            seed, _ = generate_keypair()
+            env.registry_app.state.standing_signer = StandingSigner(
+                registry_url, seed, did_key_from_signing_key(seed)
+            )
+            network.callback(setattr, env.registry_app.state, "standing_signer", None)
         if human:
             # Enrollment locates authoritative status even when the message omits
             # id_chain (docs/id-certificates.md:963-976). Serve that actual
@@ -545,6 +557,97 @@ def channel_command():
     return ["node", str(REPO / "packages/channel/dist/index.js")]
 
 
+STANDING_MARKER = {"type": "aweb-standing-home", "version": 1}
+
+
+def _key_file_base(key_id):
+    """aweb's file name for an encryption key ID (awconfig.encryptionKeyFileBase)."""
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", key_id.strip().removeprefix("sha256:"))
+    return "sha256-" + (safe.strip("._-") or "unknown")
+
+
+def standing_seat(identity_home, seat, registry_url):
+    """The recipient's fixture home as a standing seat for the aweb client.
+
+    The same identity, key, membership, certificate and encryption key, in
+    the layout aweb's resolver accepts: the standing marker first, the
+    service bound by workspace.yaml and the membership, and the registry
+    pinned in identity.yaml and the membership. aweb reads no AWEB_URL or
+    AWID_REGISTRY_URL, so a registry condition is the pinned registry.
+    """
+    seat.mkdir(mode=0o700)
+    (seat / "standing-home.json").write_text(json.dumps(STANDING_MARKER) + "\n")
+    (seat / "standing-home.json").chmod(0o600)
+    workspace = json.loads((identity_home / "workspace.yaml").read_text())
+    teams = json.loads((identity_home / "teams.yaml").read_text())
+    base = workspace["aweb_url"].rstrip("/")
+    memberships = [
+        {**membership, "aweb_url": base, "registry_url": registry_url}
+        for membership in teams["memberships"]
+    ]
+    (seat / "teams.yaml").write_text(
+        json.dumps({"active_team": teams["active_team"], "memberships": memberships})
+    )
+    (seat / "workspace.yaml").write_text(json.dumps({**workspace, "aweb_url": base}))
+    (seat / "team-certs").mkdir(mode=0o700)
+    for membership in memberships:
+        cert = (identity_home / membership["cert_path"]).read_text()
+        (seat / membership["cert_path"]).write_text(cert)
+        (seat / membership["cert_path"]).chmod(0o600)
+    active = next(m for m in memberships if m["team_id"] == teams["active_team"])
+    cert = json.loads((seat / active["cert_path"]).read_text())
+    global_identity = identity_home / "identity.yaml"
+    identity = (
+        json.loads(global_identity.read_text())
+        if global_identity.exists()
+        else {
+            "did": cert["member_did_key"],
+            "custody": "self",
+            "identity_scope": "local",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+    (seat / "identity.yaml").write_text(
+        json.dumps({**identity, "registry_url": registry_url})
+    )
+    for name in ("signing.key",):
+        (seat / name).write_bytes((identity_home / name).read_bytes())
+        (seat / name).chmod(0o600)
+    keyring = json.loads((identity_home / "encryption.yaml").read_text())
+    (seat / "encryption-keys").mkdir(mode=0o700)
+    keys = []
+    for key in keyring["keys"]:
+        base_name = _key_file_base(key["key_id"])
+        private = f"encryption-keys/{base_name}.x25519.key"
+        assertion = f"encryption-keys/{base_name}.assertion.json"
+        (seat / private).write_bytes(
+            (identity_home / key["private_key_path"]).read_bytes()
+        )
+        (seat / private).chmod(0o600)
+        (seat / assertion).write_bytes(
+            (identity_home / key["assertion_path"]).read_bytes()
+        )
+        keys.append({**key, "private_key_path": private, "assertion_path": assertion})
+    (seat / "encryption.yaml").write_text(json.dumps({**keyring, "keys": keys}))
+    return seat
+
+
+def standing_pi_env(env, seat):
+    """Pi's session environment as a standing seat's launch sets it: the bound
+    client and the seat, and none of the frozen client's selectors."""
+    standing = {
+        key: value
+        for key, value in env.items()
+        if key not in ("AWEB_IDENTITY_HOME", "AWEB_URL", "AWID_REGISTRY_URL")
+    }
+    standing_seat(Path(env["AWEB_IDENTITY_HOME"]), seat, env["AWID_REGISTRY_URL"])
+    standing.update(
+        AWEB_STANDING_CLIENT=os.environ["AWEB_TEST_CLI_BINARY"],
+        AWEB_STANDING_IDENTITY_HOME=str(seat),
+    )
+    return standing
+
+
 def pi_command(command_dir):
     """The pi extension, hosted from this worker's runtime tree."""
     return [
@@ -613,7 +716,7 @@ async def _present_by_pi(
     session = await asyncio.create_subprocess_exec(
         *pi_command(command_dir),
         cwd=command_dir,
-        env=command_env,
+        env=standing_pi_env(command_env, tmp_path / "standing-seat"),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
@@ -689,14 +792,20 @@ async def _assert_runtime_presentation(
     assert not any(message_id in key for key in marks), marks
 
 
-@pytest.mark.usefixtures("source_cli_binary")
+@pytest.mark.usefixtures("source_cli_binary", "source_aweb_binary")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("runtime", sorted(PRESENTERS))
 async def test_runtime_withholds_mail_whose_stored_text_fails_verification(
     privacy_app, runtime_packages, tmp_path, runtime
 ):
     async with _local_sender_mail(
-        privacy_app, tmp_path, False, False, False, plaintext=True
+        privacy_app,
+        tmp_path,
+        False,
+        False,
+        False,
+        plaintext=True,
+        standing=runtime == "pi",
     ) as (message_id, conversation_id, binary, command_dir, command_env, _):
         # Simulate storage corruption after delivery, leaving the signature and
         # its input untouched. The actual runtime checks the stored projection.
@@ -726,7 +835,7 @@ def _unreachable_url():
     return f"http://127.0.0.1:{port}"
 
 
-@pytest.mark.usefixtures("source_cli_binary")
+@pytest.mark.usefixtures("source_cli_binary", "source_aweb_binary")
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "sender_retired,registry_condition,expected",
@@ -757,7 +866,12 @@ async def test_channel_core_runtimes_present_local_sender_e2ee_mail_trust(
     expected,
 ):
     async with _local_sender_mail(
-        privacy_app, tmp_path, global_resident, grant, sender_retired
+        privacy_app,
+        tmp_path,
+        global_resident,
+        grant,
+        sender_retired,
+        standing=runtime == "pi",
     ) as (message_id, conversation_id, binary, command_dir, command_env, registry):
         runtime_env = dict(
             command_env,
@@ -936,3 +1050,86 @@ async def test_cross_team_local_sender_to_global_grant(
         assert not any("/addresses/" in path for _, path, _, _ in registry.responses), (
             registry.responses
         )
+
+
+@pytest.mark.usefixtures("source_cli_binary", "source_aweb_binary")
+@pytest.mark.asyncio
+async def test_pi_seat_replies_in_the_thread_through_its_bound_client(
+    privacy_app, runtime_packages, tmp_path
+):
+    """The customer outcome: a Pi seat receives verified mail through its
+    bound aweb client, Pi acknowledges it through that client once the
+    session took it, and the seat's reply lands in the same thread."""
+    async with _local_sender_mail(
+        privacy_app, tmp_path, False, False, False, standing=True
+    ) as (message_id, conversation_id, binary, command_dir, command_env, _):
+        env = standing_pi_env(command_env, tmp_path / "standing-seat")
+        session = await asyncio.create_subprocess_exec(
+            *pi_command(command_dir),
+            cwd=command_dir,
+            env=env,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        try:
+            presented = await _read_until(
+                session,
+                lambda message: (
+                    message.get("customType") == "aweb-channel"
+                    and message["details"].get("message_id") == message_id
+                    and message
+                ),
+                "pi extension",
+            )
+            assert presented["details"]["trust_status"] == "verified", presented
+            assert "local sender private text" in presented["content"]
+            client = env["AWEB_STANDING_CLIENT"]
+            assert f"'{client}' mail reply <message_id>" in presented["content"]
+
+            original = await privacy_app.db.fetch_one(
+                "SELECT from_did, to_did FROM {{tables.messages}} WHERE message_id=$1",
+                UUID(message_id),
+            )
+            for _ in range(100):
+                read = await privacy_app.db.fetch_one(
+                    "SELECT read_at FROM {{tables.messages}} WHERE message_id=$1",
+                    UUID(message_id),
+                )
+                if read["read_at"] is not None:
+                    break
+                await asyncio.sleep(0.05)
+            assert read["read_at"] is not None, "Pi never acknowledged the mail"
+        finally:
+            session.stdin.close()
+            await asyncio.wait_for(session.wait(), 10)
+
+        body = tmp_path / "reply.txt"
+        body.write_text("bob's reply in the thread")
+        reply = await asyncio.create_subprocess_exec(
+            client,
+            "mail",
+            "reply",
+            message_id,
+            "--body-file",
+            str(body),
+            "--json",
+            cwd=command_dir,
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await asyncio.wait_for(reply.communicate(), 30)
+        assert reply.returncode == 0, (out + err).decode()
+
+        thread = await privacy_app.db.fetch_all(
+            "SELECT message_id, from_did, to_did, content_mode "
+            "FROM {{tables.messages}} WHERE conversation_id=$1 AND message_id<>$2",
+            UUID(conversation_id),
+            UUID(message_id),
+        )
+        assert len(thread) == 1, thread
+        assert thread[0]["from_did"] == original["to_did"]
+        assert thread[0]["to_did"] == original["from_did"]
+        assert thread[0]["content_mode"] == "encrypted_v2"
+        assert str(thread[0]["message_id"]) == json.loads(out)["message_id"]

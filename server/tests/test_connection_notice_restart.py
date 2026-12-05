@@ -22,7 +22,12 @@ import uvicorn
 
 from awid.signing import canonical_json_bytes, sign_message
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
-from test_e2ee_local_sender_read_trust import _local_sender_mail, runtime_packages, REPO  # noqa: F401
+from test_e2ee_local_sender_read_trust import (
+    _local_sender_mail,
+    runtime_packages,
+    standing_pi_env,
+    REPO,
+)  # noqa: F401
 
 __all__ = ["privacy_app", "runtime_packages"]
 
@@ -176,6 +181,8 @@ async def _runtime(name, root, binary, env):
         ]
     else:
         command = node_runtime_command(name, root)
+    if name == "pi":
+        run_env = standing_pi_env(run_env, root / "standing-seat")
     process = await asyncio.create_subprocess_exec(
         *command,
         cwd=root,
@@ -241,13 +248,15 @@ async def _runtime(name, root, binary, env):
             terminal_state.cleanup()
 
 
-@pytest.mark.usefixtures("source_cli_binary")
+@pytest.mark.usefixtures("source_cli_binary", "source_aweb_binary")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("runtime", ["core", "channel", "pi", "wake"])
 async def test_listener_restart_is_operator_only_and_catches_pending_mail(
     privacy_app, runtime_packages, tmp_path, runtime
 ):
-    async with _local_sender_mail(privacy_app, tmp_path, False, False, False) as (
+    async with _local_sender_mail(
+        privacy_app, tmp_path, False, False, False, standing=runtime == "pi"
+    ) as (
         first_id,
         conversation_id,
         binary,
