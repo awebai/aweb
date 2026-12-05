@@ -1553,13 +1553,23 @@ def workspace_status_roster():
         alias: connect(members[alias]["home"], team["team_id"])
         for alias in ("ada", "bob", "carol")
     }
+    # The server's own rows: each workspace's alias, id and member key.
     stored = server_row(
-        "SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) AS aliases "
-        "FROM aweb.workspaces WHERE team_id = $1 AND deleted_at IS NULL",
+        "SELECT COALESCE(jsonb_object_agg(w.alias, jsonb_build_array("
+        "w.workspace_id::text, a.did_key)), '{}'::jsonb) AS workspaces "
+        "FROM aweb.workspaces w JOIN aweb.agents a ON a.agent_id = w.agent_id "
+        "WHERE w.team_id = $1 AND w.deleted_at IS NULL",
         team["team_id"],
     )
-    if json.loads(stored["aliases"]) != ["ada", "bob", "carol"]:
-        raise AssertionError(f"the server stores workspaces {stored}")
+    stored = {
+        alias: tuple(row) for alias, row in json.loads(stored["workspaces"]).items()
+    }
+    expected = {
+        alias: (connected[alias]["workspace_id"], members[alias]["did"])
+        for alias in ("ada", "bob", "carol")
+    }
+    if stored != expected:
+        raise AssertionError(f"the server stores {stored}, connect answered {expected}")
     ada = members["ada"]
 
     def status(limit):
@@ -1572,15 +1582,13 @@ def workspace_status_roster():
             shown["workspace"]["alias"],
             shown["workspace"]["workspace_id"],
             shown["team_limit"],
-        ) != (team["team_id"], "ada", connected["ada"]["workspace_id"], limit):
+        ) != (team["team_id"], "ada", stored["ada"][0], limit):
             raise AssertionError(f"status --limit {limit} answered {shown}")
         return shown, sorted(
             (each["alias"], each["workspace_id"]) for each in shown["team"]
         )
 
-    others = sorted(
-        (alias, connected[alias]["workspace_id"]) for alias in ("bob", "carol")
-    )
+    others = sorted((alias, stored[alias][0]) for alias in ("bob", "carol"))
     whole, listed = status(10)
     if listed != others or whole["team_has_more"]:
         raise AssertionError(f"the whole roster is {listed}, not {others}: {whole}")
