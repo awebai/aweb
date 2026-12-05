@@ -5615,7 +5615,10 @@ records `rollback.intent`. Each row is then put back from what is there,
 recorded as it is done. A home copy is taken for the move's replacement, and
 moved back out, only when the journal records the row placed, or when its
 bytes match the replacement's digest. That digest is recorded on the row with
-`backed`, before the rename into the home. A copy that does not match, or a
+`backed`, before the rename into the home, and covers every entry the
+rollback would move: each path, its type, a file's permission bits and bytes,
+and a link's target. A `.git` entry and an empty directory are covered too:
+it is not a package's integrity digest. A copy that does not match, or a
 row of an older journal with no digest, is kept as it is, with the backup,
 the staging and the receipt, and the rollback is retained. A retry that
 resumes the move forward counts a row placed by the same rule. Once the rows, the previous history and the

@@ -10,7 +10,6 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { contentDigest } from "../lib/remote.mjs";
 import { driftOf, materialize as materializeHome, refForKey, stageMaterialize } from "../lib/materialize.mjs";
@@ -916,7 +915,7 @@ test("staged materialize: a commit killed between placing a row and recording it
   commitKilledAt(home, tx.staging, "materialize:placed-renamed:modules");
   const row = journalRow(tx.staging, "modules");
   assert.equal(row.phase, "backed");
-  assert.equal(row.digest, contentDigest(join(home, ".oats", "modules")), "the replacement's digest is recorded before the rename");
+  assert.match(row.digest, /^sha256:[0-9a-f]{64}$/, "the replacement's digest is recorded before the rename");
   assert.equal(existsSync(join(tx.staging, "modules")), false);
   const resumed = await stageMaterialize(null, home, { staging: tx.staging, resume: true });
   resumed.rollback({ keepStaging: true });
@@ -964,7 +963,7 @@ test("staged materialize: a rollback keeps a home copy of the same size whose di
   commitKilledAt(home, tx.staging, "materialize:placed-renamed:AGENTS.md");
   const row = agentsRow(tx.staging);
   assert.deepEqual([row.phase, existsSync(join(tx.staging, "AGENTS.md")), readFileSync(dest, "utf8")], ["backed", false, replacement]);
-  assert.equal(row.digest, `sha256:${createHash("sha256").update(replacement).digest("hex")}`);
+  assert.match(row.digest, /^sha256:[0-9a-f]{64}$/);
   const intruded = replacement.replace(/[a-z]/, (c) => (c === "z" ? "y" : "z"));
   assert.equal(Buffer.byteLength(intruded), Buffer.byteLength(replacement));
   writeFileSync(dest, intruded);
@@ -974,6 +973,26 @@ test("staged materialize: a rollback keeps a home copy of the same size whose di
   assert.equal(readFileSync(dest, "utf8"), intruded);
   assert.equal(readFileSync(join(tx.staging, "previous", "AGENTS.md"), "utf8"), before.agents);
   assert.equal(agentsRow(tx.staging).phase, "backed", "the journal is kept with the files");
+});
+
+// The coordinator's directory-digest witness on 587cdd6f: entries contentDigest leaves out by design
+// (a row-root .git, an empty directory) are still moved and discarded by a rollback, so the rollback's
+// digest covers them.
+for (const [what, intrude] of [
+  ["a row-root .git file", (root) => writeFileSync(join(root, ".git"), "intervening bytes outside the canonical digest\n")],
+  ["an empty directory", (root) => mkdirSync(join(root, "intervening-empty"))],
+  ["a symbolic link", (root) => symlinkSync("nowhere", join(root, "intervening-link"))],
+]) test(`staged materialize: a rollback keeps a home directory with ${what} the recorded digest did not see`, async () => {
+  const { home, tx } = await stagedReplacement();
+  const root = join(home, ".oats", "modules");
+  commitKilledAt(home, tx.staging, "materialize:placed-renamed:modules");
+  assert.equal(journalRow(tx.staging, "modules").phase, "backed");
+  intrude(root);
+  const after = readdirSync(root).sort();
+  const resumed = await stageMaterialize(null, home, { staging: tx.staging, resume: true });
+  assert.throws(() => resumed.rollback(), (e) => e.code === "E_MATERIALIZE_HOME" && e.details.rolledBack === false && /modules cannot be rolled back from what is there/.test(e.message));
+  assert.deepEqual(readdirSync(root).sort(), after, "the home's copy is kept whole");
+  assert.equal(existsSync(join(tx.staging, "previous", "modules")), true);
 });
 
 test("staged materialize: a row of an older journal with no recorded digest is kept, never unplaced or counted placed", async () => {
