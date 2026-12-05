@@ -1136,6 +1136,28 @@ other hooks, and every other capability's, run as above.
   that is no flush to media, then `fsync`, so there a fallback promises less
   against a host crash). Before its first ack a capability has no receipt:
   its retire hook is handed `OATS_META` `{}`.
+- **Durability follows the data.** The capability's row carries
+  `spawnReceipt: true` in the record's `capabilityRuntime` and in the
+  marker's rows, so a home **bears a spawn receipt** when its rows name such
+  a capability. For that home, every write of its marker and of its record
+  (`instance.json`) is durable, decided by the two writers from what they
+  write: the marker's writes while the hook runs and after it, the
+  worktree hooks' markers, every quarantine and its directory fallback, a
+  quarantine's retry, and every later write of the record. At the spawn's
+  commit point the record is written durably, then the marker is removed,
+  then the home's directory is synced: a witness goes only once its
+  replacement is durable. A kill between the two leaves both, holding the
+  same receipt; retire reads the record, a complete spawn record. Before any
+  hook, the directories the spawn made for the home are synced once, up to
+  the first one that already existed. A file that carries a receipt is never
+  written in place: a quarantine's retry is renamed over it (for every
+  home), and a retire's lineage repair, when the record of a child that bears
+  a receipt cannot be written atomically, leaves it as it was and warns
+  rather than write it in place. Nothing else becomes durable: not the
+  materialised files, not the event log. Every other home is written as
+  before, with no sync. What survives a crash of the host is a property of
+  these calls, not a tested one: the tests kill processes and inject failed
+  syncs.
 - **Refused.** A frame that is not that object, repeats or skips a `seq`, or is
   over length is never written and never acknowledged; so is any frame whose
   write fails. The spawn fails with `E_REQUIRED_HOOK_FAILED`, the hook a
@@ -1148,38 +1170,56 @@ other hooks, and every other capability's, run as above.
   process of its group is still there once the hook has exited, the group
   is ended and that too is a required receipt failure. A process that leaves
   the group (`setsid`) is outside what the kernel can see: the contract
-  forbids it.
+  forbids it. A group that is still there after SIGTERM and SIGKILL is never
+  taken as stopped: the spawn fails as required and undoes nothing. It runs
+  no retire hook, removes nothing, and leaves the home with the group's
+  record and the receipt in its marker, naming the group to end by hand.
 - **The last line** is taken as any spawn hook's (`env`, `brief`, `warning`,
-  `launch`, `dialogClaims`), except `meta`: left out, the committed receipt
-  stands; the same JSON value (in any key order) changes nothing; any other
-  is a required receipt failure, and the committed receipt is kept. A hook
-  that fails as it declared is a failed hook as before, its retire hook
-  handed the committed receipt.
-- **The publisher's rules.** The kernel holds that the marker shows a whole
-  receipt that is the last acknowledged one or exactly one frame ahead of
-  it, provided the publisher waits: it sends frame n only once it has read
-  the ack for frame n-1, and starts nothing between a frame and its ack. One
-  process publishes for the whole run, and every other child closes fd 3 and
-  fd 4. The kernel cannot tell a frame sent early, or two writers taking
-  turns, from a correct stream. An effect starts only after the ack of the
-  frame that records it as `intended`; EOF or an error on fd 3 or fd 4 means
-  the kernel is gone, and nothing more is started.
+  `launch`, `dialogClaims`), except `meta`: left out, the receipt the marker
+  holds stands; the same JSON value (in any key order) changes nothing; any
+  other is a required receipt failure, and the receipt the marker holds is
+  kept. A hook that fails as it declared is a failed hook as before, its
+  retire hook handed the receipt the marker holds.
+- **What the kernel holds, and what the publisher does.** The kernel holds
+  that the marker shows a whole receipt: the last frame it acknowledged, or
+  the one frame after it whose write it began. That frame-at-a-time
+  invariant is the kernel's, and holds whatever the publisher does. The
+  publisher's own guarantee is to stop and wait: it sends frame n only once
+  it has read the ack for frame n-1, and starts nothing between a frame and
+  its ack. One process publishes for the whole run, and every other child
+  closes fd 3 and fd 4. The kernel cannot tell a frame sent early, or two
+  writers taking turns, from a correct stream. An effect starts only after
+  the ack of the frame that records it as `intended`; EOF or an error on
+  fd 3 or fd 4 means the kernel is gone, and nothing more is started.
 - **Recovery.** A spawn killed while the hook runs leaves the marker with the
   hook's group (`inProgress`: `hookPgid`, `hookStart` and `hookScope`, the
   boot and, on Linux, the PID namespace it ran in). `oats retire` ends that
   group, only in that same scope, before any retire hook, and hands the retire
-  hook the receipt the marker holds. A step recorded `intended` with no result
+  hook the receipt the marker holds. For a home that bears a spawn receipt, a
+  recorded group whose leader is gone and that still has members refuses the
+  retire (`E_LIFECYCLE_BUSY`), as a group whose leader's start cannot be read
+  does: no retire hook runs and nothing is removed. `--force` goes on as the
+  operator's own act, and says that nothing shows the group stopped; it is
+  never evidence that it did. A step recorded `intended` with no result
   is **unknown**, never not done: the retire hook finds out at the far end
   whether it happened, and never repeats it blind. One that cannot leaves the
   home quarantined.
 - **Where it may run.** A kernel that cannot read its own process scope (on
   Linux the boot id or `/proc/self/ns/pid`, on macOS `kern.bootsessionuuid`),
   and a home on a session provider, refuse such a capability by name with
-  `E_CAPABILITY_INCOMPATIBLE`, before any hook.
+  `E_CAPABILITY_INCOMPATIBLE`, before any hook: `details.why` is
+  `process-scope` or `placement` (with the session `backend`), beside
+  `capability` ([spawn errors](desktop-cli-api.md#spawn-errors)). Inside a
+  container: the comparison of PID namespaces is proven by unit controls
+  only. No run in a real second PID namespace has been made, so a capability
+  that publishes its receipt is not supported inside a container until one
+  has.
 - **Moving a home.** Resolve a quarantined home on the host and boot where its
   spawn ran before moving it. Elsewhere, a recorded group is refused by name
-  and never signalled; a kernel older than `hook-receipt` has no such check,
-  so a home whose spawn was killed must not be handed to one on another host.
+  and never signalled. A kernel without the scope check (one that records no
+  `hookScope` and reads none) does not refuse it, so a home whose spawn was
+  killed must not be handed to such a kernel on another host. A home whose
+  hook failed while its kernel lived holds no live group record and may move.
 - **Secrets.** A receipt is read and copied: into the marker, the record,
   quarantine and recovery copies. The kernel does not filter it: a
   capability never puts a key or a token in it, and its own tests search

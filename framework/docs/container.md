@@ -840,7 +840,12 @@ hook published its receipt leaves a quarantined home that names the hook's
 process group by its host's boot and PID namespace
 ([The spawn receipt](capabilities.md#the-spawn-receipt)): retire it on that
 host, in that boot, before the volume moves. Elsewhere the retire is refused
-by name and nothing is signalled.
+by name and nothing is signalled; a kernel without that scope check (one that
+records no `hookScope` and reads none) does not refuse it, so such a home is
+never handed to one on another host. Inside a container, the comparison of
+PID namespaces is proven by unit controls only, with no run in a real second
+PID namespace, so a capability that publishes its spawn receipt is not
+supported in a container until one has been made.
 
 Retiring never revokes the member's certificate: on a server that is not the
 hosted service, whoever holds the controller key removes a member
