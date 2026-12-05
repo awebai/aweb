@@ -1359,6 +1359,264 @@ binding:
 beside version 1's, and its digest form
 [`framework-bundle-digest-v1.json`](../vectors/framework-bundle-digest-v1.json).
 
+### 2.8.2 Private framework entries and the host interpreter (proposed amendment)
+
+This draft amends section 2.8.1 for both-side review: the release coordination
+owner, and the framework maintainer through OATS Integration, with Install
+reviewing independently. Nothing is implemented from it, and it brings no
+release dependency, tag or payload. Sources: coordinator `85742a3f` and
+`142b093a`; framework maintainer `5bcea3f6`; AW Tests' reader contract v3
+(`7821dc97`) and its envelope questions (`be5c6c49`). The release
+coordination owner owns the release, and Wake owns the native launcher
+design handoff.
+
+**What a private entry is.** A private entry is a framework program that the
+native executable runs to answer one of its own commands, and never offers
+to an operator. The first is `org-source-read`, the write-free source reader
+of `org check` (aweb-adyx.31). The amendment adds no public flag, no
+environment selector and no launch route. The managed wake program of
+section 2.8.1 is unchanged.
+
+**1. The same bundle, one preflight.** A private entry runs only from the
+bundle at section 2.8.1's sibling layout, `<dir of ABS_AWEB>/framework/`.
+The expected digest comes only from the executable's own release binding.
+Private entries have no `--framework-bin` relocation, and they never read
+`AWEB_WAKE_FRAMEWORK_BIN`. Before every launch, the executable runs one
+preflight in this order. Each step completes before the next begins, and a
+failed step refuses before anything after it.
+
+1. The executable carries a release binding.
+2. The bundle has section 2.8.1's layout and shape, and passes its
+   ownership and permission rule.
+3. The bundle's digest equals `framework.bundle_sha256`.
+4. The supported range is read from the verified bundle (part 3).
+5. The host-Node selection is read (part 3).
+6. The selected interpreter is admissible (part 3). Nothing is executed
+   before this step passes.
+7. The version probe runs (part 3).
+8. The probed version is checked against the range.
+
+The managed starts and worker starts of section 2.8.1 run the same steps,
+in the same order, with the pinned interpreter in step 5. Their receipt and
+error semantics do not change (part 4). As in section 2.8.1, the cost is one
+full read of the staged closure per launch. No proof is cached, because a
+cached proof would be a trust input. The real foreground cost is recorded
+on each platform, with no budget set.
+
+**2. The launch.**
+
+- **Argument vector:** exactly `[ABS_NODE, ABS_FRAMEWORK, SELECTOR]`.
+  `SELECTOR` comes from a closed list compiled into the executable, and the
+  launcher refuses any other. No request data, path, identity or secret is
+  ever in argv. The selectors are disjoint from every argument the managed
+  worker passes.
+- **Working directory:** `/`. No entry depends on its working directory.
+- **Streams:** stdin carries the request, stdout the answer, stderr
+  diagnostics only (part 4).
+- **Process group:** the entry runs in a process group of its own, so a
+  timeout ends the whole group.
+- **Environment.** It is built from nothing, as section 2.8's unit
+  environment is. It holds exactly these variables:
+  - `PATH`: the caller's, kept only for the host tools an entry runs (`git`).
+    Node and framework code are never looked up on it.
+  - `HOME`: the caller's, because the reader's cache root is the framework's
+    default under it (`~/.cache/oats/remotes`). This is data, not code.
+  - `TMPDIR=/dev/null/aweb-no-temp`: a path that can neither exist nor be
+    created, so any temporary file fails at once instead of being written.
+  - `NODE_DISABLE_COMPILE_CACHE=1`: the framework enables Node's compile
+    cache under `~/.oats` (`framework/lib/compile-cache.mjs`). That cache is
+    a write, and Node honours this variable before any framework code runs.
+
+  Nothing else is passed. In particular there is no `NODE_OPTIONS`,
+  `NODE_PATH`, `NODE_COMPILE_CACHE`, `NODE_EXTRA_CA_CERTS`, `NODE_ICU_DATA`,
+  `NODE_REPL_EXTERNAL_MODULE`, `NODE_PRESERVE_SYMLINKS`, `NODE_V8_COVERAGE`,
+  `OATS_*`, `AWEB_*` or `GIT_*`. Node is given no option flags.
+- **Module search.** The packager resolves every module specifier the
+  bundle's closure can load, and refuses one that resolves outside the
+  bundle or to anything but a regular file inside it. A non-literal dynamic
+  import in a private entry's closure is refused. Because step 3 proves the
+  bundle unchanged at launch, Node never consults a `node_modules` above the
+  bundle.
+- **The launcher's guard.** The launcher's first module imports only `node:`
+  built-ins, and runs the in-bundle half of the version check (part 3). The
+  entry's own modules are loaded by dynamic import, only after the guard
+  passes.
+
+**3. One host-Node selection.** One rule selects the host interpreter, for
+every framework entry: foreground private entries, `wake service install`,
+managed starts and worker starts.
+
+- **The selection** is one canonical absolute path. The normal install of a
+  release chooses it once and records it. No entry looks Node up for
+  itself.
+- **Where it is chosen.** The release's normal install, as its last step,
+  takes `node` from the installing operator's `PATH` and resolves it to its
+  real path. It runs the admissibility check, the probe and the range check
+  below, and on success writes the record. The selection is made only by
+  the native executable's own selection code, so there is one implementation
+  of the rule. How the installer calls it is the packaging owner's to name
+  (open, below).
+- **The record:** `framework-node.json` in the release directory, beside
+  `framework/` and the executable. Its content is
+  `{"schemaVersion": 1, "path": ABS_NODE, "version": "vX.Y.Z"}`, a closed
+  object decoded strictly, with no duplicate members.
+  - It falls under section 2.8.1's ownership and permission rule.
+  - It is outside the digest, because it is written on the host after
+    packaging.
+  - It names a selection and is never a trust input: every use rechecks the
+    path as below.
+  - `version` is readback of what was observed when the record was written,
+    never compared for equality.
+- **Foreground** entries read the record at the sibling layout. A missing or
+  malformed record refuses, naming the reinstall, and never falls back to
+  `PATH`.
+- **Wake.** This replaces one sentence of section 2.8.1. `install` no longer
+  takes `node` from the operator's `PATH`: it takes the record's path. It
+  runs the same checks and pins the path as `--framework-node ABS_NODE`,
+  exactly as version 2 does. The program, the receipt, `wake_service_path`
+  with the `E_NODE_UNSUPPORTED` reason, `daemon.launch_failure` and the
+  managed recheck of the pinned path are unchanged. A later reinstall of the
+  release changes a running unit only when the unit is reinstalled.
+- **Admissibility, before anything is executed:**
+  - the path is absolute, and its real path equals it;
+  - it is a regular file with the owner execute bit;
+  - it, and every directory above it, is owned by the operator or by root;
+  - none of them is writable by group or others, or has setuid or setgid.
+
+  An admissible replacement at the same canonical path by its trusted owner
+  is accepted, as section 2.8.1 accepts one. A path whose real path no
+  longer equals the recorded or pinned one is refused.
+- **The probe:** `[ABS_NODE, "--version"]`, with an empty environment,
+  working directory `/`, stdin closed and a 10 s limit.
+  - stdout is read to at most 64 bytes, and must match
+    `^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\n$`, so a
+    pre-release is refused.
+  - stderr is discarded and counted.
+  - Any other result is an unusable interpreter.
+- **The range** has one source of truth: `engines.node` in the framework
+  package's own `package.json` inside the verified bundle, today
+  `^22.13.0 || >=23.4.0`.
+  - The accepted grammar is alternatives joined by ` || `, each
+    `^MAJOR.MINOR.PATCH` or `>=MAJOR.MINOR.PATCH`, with npm's meaning
+    (`^X.Y.Z`, X > 0, is `>=X.Y.Z <X+1.0.0`).
+  - The packager refuses any other value, and so does preflight step 4.
+  - The native preflight and the in-bundle guard parse the same file with
+    the same grammar, against one shared vector (proposed:
+    `framework-node-range-v1.json`).
+  - The guard compares `process.versions.node`. It replaces
+    `framework/lib/node-version.mjs`'s major-only check, which today admits
+    22.0–22.12 and 23.0–23.3. `bin/oats.mjs` gets the same rule, because its
+    static framework imports evaluate before its check runs today.
+- **The refusal** is `E_NODE_UNSUPPORTED` with
+  `details: {found, range, path}`, the same at the native preflight and in
+  the guard. Its wrapping is set out in part 4.
+- **Readback.** On success, the calling command's JSON answer carries the
+  `framework` facts it verified: `{bundle_sha256, node: {path, version}}`.
+  On failure, the same facts appear in its error details. `version --json`
+  stays unchanged, as section 2.8.1 says.
+
+**4. One request, one envelope, bounded streams.**
+
+- **stdin:** one JSON document, the selector's own versioned request. Its
+  limit is the selector's. The executable builds the request and never sends
+  one over the limit. The entry reads at most limit + 1 bytes and refuses
+  anything over.
+- **stdout:** exactly one JSON object in the framework's existing envelope,
+  `{"schemaVersion": 1, "ok": true, "result": …}` or
+  `{"schemaVersion": 1, "ok": false, "error": {"code", "message", "details"?}}`,
+  followed by at most one `\n`. The caller decodes strictly:
+  - UTF-8, with no BOM;
+  - no duplicate member at any depth;
+  - the envelope's members closed;
+  - `ok` agrees with the exit status (0 with `true`, 1 with `false`);
+  - the whole of stdout within the selector's answer limit, read to at most
+    limit + 1 bytes.
+- **stderr** is diagnostics only. It is drained continuously into a
+  64 KiB buffer, never parsed and never carried into an answer. Its byte
+  count and whether it overflowed are kept.
+- **Time:** each selector has a limit. At the limit the entry's process
+  group is ended.
+- **Outcomes.** The caller tells apart the outcomes of section 1.2: preflight
+  refused (the entry was never started), could not start, timed out or
+  signalled, malformed, a typed error, and a result.
+  - Malformed has a closed reason: `empty`, `over-limit`, `extra-output`
+    (any byte after the one document and its newline), `not-json`,
+    `duplicate-member`, `envelope-shape`, or `exit-mismatch`.
+  - For a malformed answer the caller keeps the stdout byte count, the
+    sha256 of the bytes read and the stderr count, never the content.
+  - There is no retry, no second run and no fallback.
+- **The wrapper.** In the foreground, every outcome other than a result is
+  one error of the calling command: `framework_entry_failed`, exit 1, with
+  `details: {selector, phase, reason, …}`. `phase` is one of `preflight`,
+  `start`, `timeout`, `malformed` or `error`.
+  - In phase `error`, `reason` is the entry's own `error.code`, so "the
+    entry refused this request" stays distinct from "the entry did not run".
+  - An unsupported interpreter is phase `preflight`, or phase `error` when
+    the guard refused, with reason `E_NODE_UNSUPPORTED` and its
+    `{found, range, path}`.
+  - The managed wrapper stays `wake_service_path` and
+    `daemon.launch_failure`, unchanged.
+
+**5. `org-source-read`, with AW Tests and the framework maintainer.** This
+part is proposed, pending AW Tests' agreement and the maintainer's.
+
+- stdin is AW Tests' v3 request exactly, keeping its own `v`.
+- `result` is the v3 result object exactly. The caller checks that its `v`
+  equals the request's.
+- A request refusal (v3 §7.4) is the envelope's own error, exit 1, code
+  `E_REQUEST_INVALID` or `E_DEPLOYMENT_INVALID` (the kernel-code shape), with
+  `details.v`.
+- The envelope versions only itself; the payload versions itself.
+- The limits are 64 KiB for the request and 64 MiB for the whole stdout. The
+  reader's aggregate bound is counted on the whole envelope.
+- The time limit is 120 s (proposed).
+
+**Proof of the amendment.**
+
+- **Patch boundaries,** at both the native preflight and the in-bundle
+  guard: 22.12.x and 23.3.x are refused, 22.13.0 and 23.4.0 are accepted,
+  and a major below 22 is refused. Each refusal carries `found`, `range` and
+  `path`.
+- **The range source:** the native side and the guard agree on every case of
+  the shared vector. A bundle whose `engines.node` is outside the grammar is
+  refused by the packager and at step 4.
+- **PATH shadow:** another `node` first on the foreground `PATH`, or on the
+  manager's, changes nothing. The recorded or pinned interpreter runs,
+  proven by a sentinel. A missing record refuses with no `PATH` fallback.
+- **Admissibility before execution:** an interpreter that is owned by
+  another user or writable by one, or whose real path has been retargeted,
+  is refused, and a sentinel shows it was never executed, not even for the
+  probe. A same-path admissible replacement is accepted. A malformed probe
+  answer, a pre-release and a probe timeout are each refused.
+- **Nothing loaded before the refusal:** under an unsupported version, a
+  sentinel module of the framework is never loaded. Under the native
+  refusal, the launcher is never executed.
+- **The environment:** a `NODE_OPTIONS=--import` sentinel, `NODE_PATH`, a
+  planted `node_modules` above the bundle and `NODE_COMPILE_CACHE` set by
+  the caller each have no effect. No compile cache is written, and an
+  attempt at a temporary file fails.
+- **Write-freedom:** `HOME`, the bundle, the deployment and `/` are
+  snapshotted by content and mode, and are unchanged after an entry runs.
+- **Malformed answers:** one case per malformed reason (a second document,
+  trailing bytes, a BOM, a duplicate member, `ok` against the exit status,
+  stdout over the limit), plus a stderr flood that neither blocks nor
+  enters the answer, and a timeout that ends the group.
+- **Wake unchanged:** version 1's and version 2's vectors stay byte-exact,
+  and their receipt and error cases still pass.
+
+**Open, with owners.**
+
+- **Packaging (adzb.11, through Egress's evidence):** how the normal install
+  calls the selection, and where the release directory is on each target.
+- **Release coordination:** the readback member's name and the
+  `framework_entry_failed` code.
+- **Framework maintainer:** the guard's move ahead of `bin/oats.mjs`'s
+  imports; the shared range vector; the module-closure check in the
+  packager.
+- **Outside this rule:** `git` stays a host dependency, as it is today.
+  Whether a private entry pins it the way Node is pinned is a separate
+  decision.
+
 ## 3. Identity commands for B10
 
 B9 owns the command surface. The B10 implementer builds it for the machine
