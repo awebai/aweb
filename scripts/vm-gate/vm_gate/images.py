@@ -1,15 +1,19 @@
-"""A servers spec's image: the one qualified registry export.
+"""A servers spec's images: the qualified registry export and the Cloud release export.
 
-The spec's optional, closed `images` member names only the registry: its
-linux/amd64 manifest, config and revision, and the qualifying run that
-exported it. Admission binds it before any machine exists, to that run as the
-launcher itself kept it under the operator's state_root: the completed
-summary, the exact spec it ran, the runner's own result and the export in the
-run's evidence. No link and no traversal is followed on the way, and the
-caller's receipt must agree with those records; it never stands in for them.
-Staging freezes a run-owned copy of the export and reads its whole descriptor
-graph from that copy, in memory: nothing is extracted on the host. The guest
-loads the copy (image_load.py).
+The spec's optional, closed `images` member names at most these two. Each
+entry names its linux/amd64 manifest, config and revision, and the qualifying
+run that exported it. The registry export's layout names that manifest. The
+Cloud release export's layout names the release's image index, which the
+entry names too: its one linux/amd64 member must be the manifest, and the
+index must be one the operator approved (servers_cloud_indexes). Admission
+binds each image before any machine exists, to its run as the launcher itself
+kept it under the operator's state_root: the completed summary, the exact
+spec it ran, the runner's own result and the export in the run's evidence. No
+link and no traversal is followed on the way, and the caller's receipt must
+agree with those records; it never stands in for them. Staging freezes a
+run-owned copy of each export and reads its whole descriptor graph from that
+copy, in memory: nothing is extracted on the host. The guest loads the copy
+(image_load.py).
 """
 
 import hashlib
@@ -29,22 +33,25 @@ SHA = re.compile(r"[0-9a-f]{40}")
 RUN_ID = re.compile(r"vm-[0-9a-f]{32}")
 STEP = re.compile(r"[a-z0-9][a-z0-9-]*")
 PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
-FIELDS = {
-    "registry": {
-        "manifest",
-        "config",
-        "platform",
-        "revision",
-        "archive_sha256",
-        "receipt",
-        "receipt_sha256",
-        "run_id",
-        "spec_sha256",
-        "source",
-        "step",
-        "artifact",
-    },
+EXPORT_FIELDS = {
+    "manifest",
+    "config",
+    "platform",
+    "revision",
+    "archive_sha256",
+    "receipt",
+    "receipt_sha256",
+    "run_id",
+    "spec_sha256",
+    "source",
+    "step",
+    "artifact",
 }
+FIELDS = {
+    "registry": EXPORT_FIELDS,
+    "cloud": EXPORT_FIELDS | {"index"},
+}
+INDEX_TYPE = "application/vnd.oci.image.index.v1+json"
 MANIFEST_TYPES = {
     "application/vnd.oci.image.manifest.v1+json",
     "application/vnd.docker.distribution.manifest.v2+json",
@@ -61,12 +68,12 @@ def file_sha256(path):
     return "sha256:" + digest.hexdigest()
 
 
-def admit(images, state_root):
-    """The spec's image bound to its qualifying run, or a refusal; {} when the spec names none."""
+def admit(images, state_root, approved_cloud_indexes=()):
+    """The spec's images bound to their qualifying runs, or a refusal; {} when the spec names none."""
     if images is None:
         return {}
     if not isinstance(images, dict) or not images:
-        raise Refused("the spec's images names the registry")
+        raise Refused("the spec's images names the registry, the cloud or both")
     unknown = sorted(set(images) - set(FIELDS))
     if unknown:
         raise Refused(f"the spec names unknown images: {', '.join(unknown)}")
@@ -84,25 +91,27 @@ def admit(images, state_root):
             raise Refused(
                 f"image {name} is {entry['platform']!r}: the witness runs {PLATFORM}"
             )
-        for field in (
-            "manifest",
-            "config",
-            "archive_sha256",
-            "receipt_sha256",
-            "spec_sha256",
+        for field in sorted(
+            {"manifest", "config", "archive_sha256", "receipt_sha256", "spec_sha256"}
+            | ({"index"} & set(entry))
         ):
             if not isinstance(entry[field], str) or not DIGEST.fullmatch(entry[field]):
                 raise Refused(f"image {name}'s {field} is a full sha256:<hex> digest")
+        if "index" in entry and entry["index"] not in approved_cloud_indexes:
+            raise Refused(
+                f"image {name}'s index {entry['index']} is not one the operator approved "
+                "(servers_cloud_indexes)"
+            )
         if not isinstance(entry["revision"], str) or not SHA.fullmatch(
             entry["revision"]
         ):
             raise Refused(f"image {name}'s revision is a full commit")
-        archive = registry_archive(entry, state_root)
+        archive = qualified_archive(name, entry, state_root)
         admitted[name] = {**entry, "top": top(entry), "archive": str(archive)}
     return admitted
 
 
-def custody(base, parts, *, kind):
+def custody(name, base, parts, *, kind):
     """base/parts..., refusing any symbolic link on the way and anything but `kind` at the end."""
     path = base
     for part in parts:
@@ -110,38 +119,36 @@ def custody(base, parts, *, kind):
         try:
             mode = path.lstat().st_mode
         except OSError as error:
-            raise Refused(f"image registry: nothing at {path}: {error}") from None
+            raise Refused(f"image {name}: nothing at {path}: {error}") from None
         if stat.S_ISLNK(mode):
             raise Refused(
-                f"image registry: {path} is a symbolic link, outside the launcher's custody"
+                f"image {name}: {path} is a symbolic link, outside the launcher's custody"
             )
     if not (stat.S_ISDIR(mode) if kind == "directory" else stat.S_ISREG(mode)):
-        raise Refused(f"image registry: {path} is not a {kind}")
+        raise Refused(f"image {name}: {path} is not a {kind}")
     return path
 
 
-def read_json(path):
+def read_json(name, path):
     try:
         return json.loads(path.read_bytes())
     except ValueError as error:
-        raise Refused(f"image registry: {path} is not JSON: {error}") from None
+        raise Refused(f"image {name}: {path} is not JSON: {error}") from None
 
 
-def run_directory(entry, state_root):
+def run_directory(name, entry, state_root):
     """The qualifying run's directory, named only by checked identifiers under the fixed root."""
     if state_root is None:
-        raise Refused(
-            "image registry: its run is found under the operator's state_root"
-        )
+        raise Refused(f"image {name}: its run is found under the operator's state_root")
     root = Path(state_root)
     if not root.is_absolute() or root.resolve() != root:
         raise Refused(
-            f"image registry: the operator's state_root {root} is not an absolute path free of links"
+            f"image {name}: the operator's state_root {root} is not an absolute path free of links"
         )
     if not isinstance(entry["run_id"], str) or not RUN_ID.fullmatch(entry["run_id"]):
-        raise Refused("image registry: run_id is a launcher run id, vm-<32 hex>")
+        raise Refused(f"image {name}: run_id is a launcher run id, vm-<32 hex>")
     if not isinstance(entry["step"], str) or not STEP.fullmatch(entry["step"]):
-        raise Refused("image registry: step is a plain step name")
+        raise Refused(f"image {name}: step is a plain step name")
     artifact = entry["artifact"]
     parts = PurePosixPath(artifact).parts if isinstance(artifact, str) else ()
     if (
@@ -150,17 +157,17 @@ def run_directory(entry, state_root):
         or not all(PART.fullmatch(part) for part in parts)
     ):
         raise Refused(
-            "image registry: artifact is a relative path of plain names inside its step's kept artifacts"
+            f"image {name}: artifact is a relative path of plain names inside its step's kept artifacts"
         )
-    return custody(root, ("runs", entry["run_id"]), kind="directory"), parts
+    return custody(name, root, ("runs", entry["run_id"]), kind="directory"), parts
 
 
-def registry_archive(entry, state_root):
+def qualified_archive(name, entry, state_root):
     """The export its qualifying run kept, judged by the launcher's own records of that run."""
     from . import servers
 
-    run, parts = run_directory(entry, state_root)
-    summary = read_json(custody(run, ("summary.json",), kind="file"))
+    run, parts = run_directory(name, entry, state_root)
+    summary = read_json(name, custody(name, run, ("summary.json",), kind="file"))
     if (
         summary.get("run_id") != entry["run_id"]
         or summary.get("state") != "closed"
@@ -168,33 +175,33 @@ def registry_archive(entry, state_root):
         or summary.get("infrastructure") is not None
     ):
         raise Refused(
-            f"image registry: run {entry['run_id']} is not completed green in the launcher's summary"
+            f"image {name}: run {entry['run_id']} is not completed green in the launcher's summary"
         )
-    spec_path = custody(run, ("servers-spec.json",), kind="file")
+    spec_path = custody(name, run, ("servers-spec.json",), kind="file")
     ran = "sha256:" + hashlib.sha256(spec_path.read_bytes()).hexdigest()
     if ran != entry["spec_sha256"]:
         raise Refused(
-            f"image registry: the run's spec is {ran}, not {entry['spec_sha256']}"
+            f"image {name}: the run's spec is {ran}, not {entry['spec_sha256']}"
         )
-    spec = read_json(spec_path)
+    spec = read_json(name, spec_path)
     source = (spec.get("sources") or {}).get(entry["source"])
     if source is None:
-        raise Refused(f"image registry: the run has no source {entry['source']}")
+        raise Refused(f"image {name}: the run has no source {entry['source']}")
     if source.get("commit") != entry["revision"]:
         raise Refused(
-            f"image registry: the run's {entry['source']} is {source.get('commit')}, not {entry['revision']}"
+            f"image {name}: the run's {entry['source']} is {source.get('commit')}, not {entry['revision']}"
         )
-    evidence = custody(run, ("evidence",), kind="directory")
-    out = custody(evidence, SERVERS_OUT, kind="directory")
+    evidence = custody(name, run, ("evidence",), kind="directory")
+    out = custody(name, evidence, SERVERS_OUT, kind="directory")
     result_path = out / "result.json"
     raw = (
-        read_json(custody(out, ("result.json",), kind="file"))
+        read_json(name, custody(name, out, ("result.json",), kind="file"))
         if result_path.exists() or result_path.is_symlink()
         else None
     )
     exit_path = out / "exit"
     suite_exit = (
-        custody(out, ("exit",), kind="file").read_text().strip()
+        custody(name, out, ("exit",), kind="file").read_text().strip()
         if exit_path.exists() or exit_path.is_symlink()
         else ""
     )
@@ -205,43 +212,43 @@ def registry_archive(entry, state_root):
     }
     reason = servers.infrastructure(judged)
     if reason:
-        raise Refused(f"image registry: run {entry['run_id']}: {reason}")
+        raise Refused(f"image {name}: run {entry['run_id']}: {reason}")
     if suite_exit != "0" or not servers.green(judged):
-        raise Refused(f"image registry: run {entry['run_id']} did not pass")
+        raise Refused(f"image {name}: run {entry['run_id']} did not pass")
     steps = [s for s in raw["steps"] if s.get("name") == entry["step"]]
     if len(steps) != 1:
-        raise Refused(f"image registry: the run has no step {entry['step']}")
+        raise Refused(f"image {name}: the run has no step {entry['step']}")
     if (steps[0].get("artifacts") or {}).get(entry["artifact"]) != entry[
         "archive_sha256"
     ]:
         raise Refused(
-            f"image registry: step {entry['step']} kept no {entry['artifact']} of {entry['archive_sha256']}"
+            f"image {name}: step {entry['step']} kept no {entry['artifact']} of {entry['archive_sha256']}"
         )
     archive = custody(
-        evidence, (*SERVERS_OUT, "artifacts", entry["step"], *parts), kind="file"
+        name, evidence, (*SERVERS_OUT, "artifacts", entry["step"], *parts), kind="file"
     )
-    bind_receipt(entry, evidence, raw)
+    bind_receipt(name, entry, evidence, raw)
     return archive
 
 
-def bind_receipt(entry, evidence, raw):
+def bind_receipt(name, entry, evidence, raw):
     """The caller's receipt, held to the bytes it names and to the launcher's records."""
     path = Path(entry["receipt"])
     try:
         text = path.read_bytes()
     except OSError as error:
-        raise Refused(f"image registry: no receipt at {path}: {error}") from None
+        raise Refused(f"image {name}: no receipt at {path}: {error}") from None
     held = "sha256:" + hashlib.sha256(text).hexdigest()
     if held != entry["receipt_sha256"]:
         raise Refused(
-            f"image registry: the receipt is {held}, not {entry['receipt_sha256']}"
+            f"image {name}: the receipt is {held}, not {entry['receipt_sha256']}"
         )
     try:
         receipt = json.loads(text)
     except ValueError as error:
-        raise Refused(f"image registry: the receipt is not JSON: {error}") from None
+        raise Refused(f"image {name}: the receipt is not JSON: {error}") from None
     if receipt.get("project") != "servers":
-        raise Refused("image registry: its receipt is not a servers run's")
+        raise Refused(f"image {name}: its receipt is not a servers run's")
     expected = {
         "run_id": entry["run_id"],
         "spec_sha256": entry["spec_sha256"],
@@ -253,7 +260,7 @@ def bind_receipt(entry, evidence, raw):
     differing = sorted(k for k, v in expected.items() if receipt.get(k, ...) != v)
     if differing:
         raise Refused(
-            "image registry: the receipt disagrees with the launcher's records of the run on "
+            f"image {name}: the receipt disagrees with the launcher's records of the run on "
             + ", ".join(differing)
         )
 
@@ -279,6 +286,7 @@ def stage(admitted, directory):
             graph = read_graph(staged, entry)
             entry["staged"] = str(staged)
             records[name] = {
+                **({"index": entry["index"]} if "index" in entry else {}),
                 "manifest": entry["manifest"],
                 "config": entry["config"],
                 "platform": entry["platform"],
@@ -361,6 +369,30 @@ class Graph:
             self.blob(layer, keep=False)
         return document
 
+    def index(self, descriptor, platform):
+        """Read an image index and every manifest it lists; return its one `platform` member."""
+        document = self.blob(descriptor, keep=True)
+        media = descriptor.get("mediaType") or document.get("mediaType")
+        if media != INDEX_TYPE or document.get("mediaType") != INDEX_TYPE:
+            raise Refused(
+                f"{descriptor.get('digest')} is a {media!r}, not an image index"
+            )
+        members = document.get("manifests") or []
+        for member in members:
+            self.manifest(member)
+        os_name, architecture = platform.split("/")
+        matching = [
+            m
+            for m in members
+            if m.get("platform") == {"os": os_name, "architecture": architecture}
+        ]
+        if len(matching) != 1:
+            raise Refused(
+                f"the index {descriptor.get('digest')} lists {len(matching) or 'no'} {platform} "
+                "member" + ("s" if len(matching) > 1 else "") + ", not exactly one"
+            )
+        return matching[0]
+
 
 def read_graph(archive, entry):
     """Check every reachable blob and the linux/amd64 manifest, config and revision the entry names."""
@@ -379,10 +411,15 @@ def read_graph(archive, entry):
                 raise Refused(
                     f"the archive's layout names {[d.get('digest') for d in named]}, not {entry['top']}"
                 )
-            manifest = graph.manifest(named[0])
-            if named[0]["digest"] != entry["manifest"]:
+            selected = (
+                graph.index(named[0], entry["platform"])
+                if "index" in entry
+                else named[0]
+            )
+            manifest = graph.manifest(selected)
+            if selected["digest"] != entry["manifest"]:
                 raise Refused(
-                    f"the archive's manifest is {named[0]['digest']}, not {entry['manifest']}"
+                    f"the archive's {entry['platform']} manifest is {selected['digest']}, not {entry['manifest']}"
                 )
             config_descriptor = manifest.get("config") or {}
             if config_descriptor.get("digest") != entry["config"]:

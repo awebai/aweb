@@ -38,8 +38,8 @@ class Problem(Exception):
 
 
 def top(entry):
-    """The digest of the image the archive's layout names: the export's manifest."""
-    return entry["manifest"]
+    """The digest of the image the archive's layout names: the Cloud export's index, else the export's manifest."""
+    return entry.get("index", entry["manifest"])
 
 
 def file_sha256(path):

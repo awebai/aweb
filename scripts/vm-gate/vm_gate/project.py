@@ -289,6 +289,7 @@ def project_job(args, *, factory=None, out=None):
                 args.sha,
                 config.get("servers_root_specs", []),
                 config.get("state_root"),
+                config.get("servers_cloud_indexes", []),
             )
             record.update(
                 command=servers.command(spec["spec_sha256"], spec["root"]),

@@ -1,6 +1,6 @@
-"""A servers spec's image: the one qualified registry export.
+"""A servers spec's images: the qualified registry export and the Cloud release export.
 
-Admission binds it to its qualifying run as the launcher kept that run: the
+Admission binds each to its qualifying run as the launcher kept that run: the
 completed summary, the spec it ran, the runner's own result and the export
 in that run's evidence, all inside the operator's state_root with no link or
 traversal on the way. Staging freezes a run-owned copy and reads back its
@@ -18,7 +18,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from oci_fixture import digest, registry_archive
+from oci_fixture import cloud_archive, cloud_index, digest, registry_archive
 from test_release import commit
 from test_source import git
 from vm_gate import image_load, images, servers
@@ -30,6 +30,10 @@ REGISTRY_REVISION = "9" * 40
 SERVERS_REVISION = "f" * 40
 RUN = "vm-" + "1" * 32
 ARTIFACT = "b7/export/awid.oci.tar"
+CLOUD_REVISION = "c" * 40
+CLOUD_RUN = "vm-" + "c" * 32
+CLOUD_STEP = "cloud-image-0-1-0"
+CLOUD_ARTIFACT = "cloud-image/cloud-oci.tar"
 ARTIFACTS = "evidence/var/log/vm-gate/servers/artifacts"
 
 
@@ -49,13 +53,26 @@ def put(node, path, value):
 class QualifyingRun:
     """A completed servers run as the launcher keeps it, its export and the receipt written from it."""
 
-    def __init__(self, state_root, receipt_path):
+    def __init__(
+        self,
+        state_root,
+        receipt_path,
+        *,
+        run_id=RUN,
+        source="aweb",
+        revision=REGISTRY_REVISION,
+        step="export",
+        artifact=ARTIFACT,
+        build=registry_archive,
+    ):
         self.state_root = state_root
-        self.run_dir = state_root / "runs" / RUN
+        self.run_id, self.source, self.revision = run_id, source, revision
+        self.step, self.artifact = step, artifact
+        self.run_dir = state_root / "runs" / run_id
         self.evidence = self.run_dir / "evidence"
-        self.archive = self.run_dir / ARTIFACTS / "export" / ARTIFACT
+        self.archive = self.run_dir / ARTIFACTS / step / artifact
         self.archive.parent.mkdir(parents=True)
-        self.image = registry_archive(self.archive, REGISTRY_REVISION)
+        self.image = build(self.archive, revision)
         self.receipt_path = receipt_path
         self.receipt_path.parent.mkdir(exist_ok=True)
         self.write()
@@ -65,9 +82,9 @@ class QualifyingRun:
         self.qualifying = {
             "sources": {
                 "servers": {"commit": SERVERS_REVISION},
-                "aweb": {"commit": REGISTRY_REVISION},
+                self.source: {"commit": self.revision},
             },
-            "steps": [{"name": "export"}],
+            "steps": [{"name": self.step}],
         }
         for path, value in (qualifying or {}).items():
             put(self.qualifying, path, value)
@@ -78,16 +95,16 @@ class QualifyingRun:
             "spec_sha256": self.spec_sha256,
             "sources": {
                 "servers": {"guest_commit": SERVERS_REVISION, "error": None},
-                "aweb": {"guest_commit": REGISTRY_REVISION, "error": None},
+                self.source: {"guest_commit": self.revision, "error": None},
             },
             "registry": {"removed": True},
             "steps": [
                 {"name": "build", "verdict": "passed", "artifacts": {}},
                 {"name": "qualify", "verdict": "passed", "artifacts": {}},
                 {
-                    "name": "export",
+                    "name": self.step,
                     "verdict": "passed",
-                    "artifacts": {ARTIFACT: archive},
+                    "artifacts": {self.artifact: archive},
                 },
             ],
             "error": None,
@@ -98,7 +115,7 @@ class QualifyingRun:
         (out / "result.json").write_text(json.dumps(self.raw))
         (out / "exit").write_text(exit)
         self.summary = {
-            "run_id": RUN,
+            "run_id": self.run_id,
             "state": "closed",
             "exit": 0,
             "infrastructure": None,
@@ -108,7 +125,7 @@ class QualifyingRun:
         (self.run_dir / "summary.json").write_text(json.dumps(self.summary))
         written = {
             "project": "servers",
-            "run_id": RUN,
+            "run_id": self.run_id,
             "spec_sha256": self.spec_sha256,
             "exit": 0,
             "result_error": None,
@@ -124,17 +141,19 @@ class QualifyingRun:
         entry = {
             "receipt": str(self.receipt_path),
             "receipt_sha256": digest(self.receipt_path.read_bytes()),
-            "run_id": RUN,
+            "run_id": self.run_id,
             "spec_sha256": self.spec_sha256,
-            "source": "aweb",
-            "step": "export",
-            "artifact": ARTIFACT,
+            "source": self.source,
+            "step": self.step,
+            "artifact": self.artifact,
             "archive_sha256": digest(self.archive.read_bytes()),
             "manifest": self.image["manifest"],
             "config": self.image["config"],
             "platform": "linux/amd64",
-            "revision": REGISTRY_REVISION,
+            "revision": self.revision,
         }
+        if "index" in self.image:
+            entry["index"] = self.image["index"]
         entry.update(changes)
         return entry
 
@@ -159,6 +178,17 @@ class ImageFixture:
         self.evidence = self.qualified.evidence
         self.registry_path = self.qualified.archive
         self.receipt_path = self.qualified.receipt_path
+        self.cloud = QualifyingRun(
+            self.state_root,
+            self.root / "receipts/cloud.json",
+            run_id=CLOUD_RUN,
+            source="cloud",
+            revision=CLOUD_REVISION,
+            step=CLOUD_STEP,
+            artifact=CLOUD_ARTIFACT,
+            build=cloud_archive,
+        )
+        self.approved_cloud = [self.cloud.image["index"]]
 
     @property
     def registry(self):
@@ -204,13 +234,14 @@ class ImageFixture:
         path.write_text(json.dumps(spec))
         return path
 
-    def admit(self, images=None, state_root="default"):
+    def admit(self, images=None, state_root="default", approved_cloud=None):
         return servers.admit(
             self.spec(images),
             self.bundle,
             self.servers_sha,
             (),
             self.state_root if state_root == "default" else state_root,
+            self.approved_cloud if approved_cloud is None else approved_cloud,
         )
 
 
@@ -219,6 +250,12 @@ class Admission(ImageFixture, unittest.TestCase):
         admitted = self.admit()
         self.assertEqual(admitted["images"], {})
         self.assertEqual(set(admitted["sources"]), {"servers"})
+
+    def test_the_registry_needs_no_cloud_approval(self):
+        registry = self.admit({"registry": self.registry_entry()}, approved_cloud=[])[
+            "images"
+        ]["registry"]
+        self.assertEqual(registry["top"], self.registry["manifest"])
 
     def test_the_qualified_export_is_admitted_from_its_runs_own_evidence(self):
         registry = self.admit({"registry": self.registry_entry()})["images"]["registry"]
@@ -232,9 +269,13 @@ class Admission(ImageFixture, unittest.TestCase):
         for value, reason in (
             ({}, "names the registry"),
             ([], "names the registry"),
-            ({"cloud": entry}, "unknown images: cloud"),
+            ({"cloud": entry}, "image cloud has missing fields: index"),
             ({"tasks": entry}, "unknown images: tasks"),
             ({"registry": {**entry, "tag": "latest"}}, "unknown fields: tag"),
+            (
+                {"registry": {**entry, "index": "sha256:" + "1" * 64}},
+                "unknown fields: index",
+            ),
             ({"registry": missing}, "missing fields: revision"),
             ({"registry": "ghcr.io/x"}, "image registry is an object"),
         ):
@@ -790,6 +831,29 @@ class GuestPreparation(unittest.TestCase):
     def admitted(self):
         return {"registry": {"staged": "/runs/vm-x/images/registry.oci.tar"}}
 
+    def test_both_staged_images_are_uploaded_and_loaded_by_root(self):
+        transport = self.prepared(
+            {
+                "registry": {"staged": "/runs/vm-x/images/registry.oci.tar"},
+                "cloud": {"staged": "/runs/vm-x/images/cloud.oci.tar"},
+            }
+        )
+        for name in ("registry", "cloud"):
+            self.assertIn(
+                (
+                    f"/runs/vm-x/images/{name}.oci.tar",
+                    f"/opt/vm-gate/images/{name}.oci.tar",
+                ),
+                transport.copies,
+            )
+            self.assertTrue(
+                any(
+                    f" {name} /opt/vm-gate/images/{name}.oci.tar" in c
+                    for c in transport.commands
+                    if "image_load.py" in c
+                )
+            )
+
     def test_each_staged_image_is_uploaded_read_only_and_loaded_by_root_after_the_spec(
         self,
     ):
@@ -836,6 +900,267 @@ class GuestPreparation(unittest.TestCase):
         self.assertIn(
             "load failed", (self.directory / "image-registry.stdout").read_text()
         )
+
+
+class CloudAdmission(ImageFixture, unittest.TestCase):
+    """The Cloud release export: an approved index, bound to its run like the registry."""
+
+    def cloud_entry(self, **changes):
+        return self.cloud.entry(**changes)
+
+    def refused(self, reason, approved_cloud=None, **changes):
+        with self.assertRaisesRegex(Refused, reason):
+            self.admit(
+                {"cloud": self.cloud_entry(**changes)}, approved_cloud=approved_cloud
+            )
+
+    def test_the_approved_release_export_is_admitted_from_its_runs_own_evidence(self):
+        cloud = self.admit({"cloud": self.cloud_entry()})["images"]["cloud"]
+        self.assertEqual(cloud["top"], self.cloud.image["index"])
+        self.assertEqual(Path(cloud["archive"]), self.cloud.archive)
+
+    def test_both_images_are_admitted_together(self):
+        admitted = self.admit(
+            {"registry": self.registry_entry(), "cloud": self.cloud_entry()}
+        )["images"]
+        self.assertEqual(set(admitted), {"registry", "cloud"})
+
+    def test_an_index_the_operator_did_not_approve_is_refused(self):
+        self.refused("not one the operator approved", approved_cloud=[])
+        self.refused(
+            "not one the operator approved", approved_cloud=["sha256:" + "5" * 64]
+        )
+
+    def test_the_index_is_a_full_digest(self):
+        for value in ("sha256:abc", self.cloud.image["index"][7:], None):
+            with self.subTest(value=value):
+                self.refused("index is a full sha256", index=value)
+
+    def test_the_run_is_judged_by_the_launchers_records(self):
+        for kwargs, reason in (
+            ({"summary": {"exit": 1}}, "image cloud: run .* is not completed"),
+            (
+                {"result": {"steps.2.verdict": "failed"}},
+                "image cloud: run .* did not pass",
+            ),
+            (
+                {"qualifying": {"sources.cloud.commit": "8" * 40}},
+                "image cloud: the run's cloud is",
+            ),
+            ({"receipt": {"exit": 1}}, "image cloud: the receipt disagrees"),
+        ):
+            with self.subTest(kwargs=kwargs):
+                self.cloud.write(**kwargs)
+                self.refused(reason)
+        self.cloud.write()
+        self.refused("image cloud: the run has no step", step="export")
+        self.refused("image cloud: step .* kept no", artifact="cloud-image/other.tar")
+
+    def test_no_link_on_the_way_to_the_export_is_followed(self):
+        copy_of_export = self.root / "cloud-copy.tar"
+        shutil.copyfile(self.cloud.archive, copy_of_export)
+        self.cloud.archive.unlink()
+        self.cloud.archive.symlink_to(copy_of_export)
+        self.refused("image cloud: .* is a symbolic link")
+
+
+class CloudStaging(ImageFixture, unittest.TestCase):
+    """Staging reads the whole index graph and selects the one linux/amd64 member."""
+
+    def setUp(self):
+        super().setUp()
+        self.directory = self.root / "state/runs/vm-staging"
+        self.directory.mkdir(parents=True)
+
+    def admitted(self, **changes):
+        return self.admit({"cloud": self.cloud.entry(**changes)})["images"]
+
+    def refused(self, admitted, reason):
+        with self.assertRaisesRegex(Refused, reason):
+            images.stage(admitted, self.directory)
+        self.assertFalse((self.directory / "images").exists())
+
+    def rewrite(self, members):
+        """The export rewritten with an index of these members, its run records kept in step."""
+        layout = self.cloud.image["layout"]
+        index = cloud_index(layout, members)
+        layout.write(self.cloud.archive, index)
+        self.cloud.image = {**self.cloud.image, "index": index["digest"]}
+        self.approved_cloud = [index["digest"]]
+        self.cloud.write()
+
+    def test_staging_reads_every_reachable_blob_and_records_the_selection(self):
+        admitted = self.admitted()
+        records = images.stage(admitted, self.directory)
+        cloud = records["cloud"]
+        self.assertEqual(
+            {
+                k: cloud[k]
+                for k in ("index", "manifest", "config", "platform", "revision")
+            },
+            {
+                "index": self.cloud.image["index"],
+                "manifest": self.cloud.image["manifest"],
+                "config": self.cloud.image["config"],
+                "platform": "linux/amd64",
+                "revision": CLOUD_REVISION,
+            },
+        )
+        # The index, then for each of two platforms and two attestations a
+        # manifest, its config and its layer.
+        self.assertEqual(cloud["graph"]["descriptors"], 1 + 4 * 3)
+        self.assertEqual(
+            Path(admitted["cloud"]["staged"]).read_bytes(),
+            self.cloud.archive.read_bytes(),
+        )
+
+    def test_a_layout_naming_a_manifest_rather_than_the_index_is_refused(self):
+        layout = self.cloud.image["layout"]
+        amd64 = self.cloud.image["members"][0]
+        layout.write(
+            self.cloud.archive, {k: amd64[k] for k in ("mediaType", "digest", "size")}
+        )
+        self.cloud.write()
+        admitted = self.admitted()
+        admitted["cloud"]["top"] = amd64["digest"]
+        admitted["cloud"]["index"] = amd64["digest"]
+        self.refused(admitted, "not an image index")
+
+    def test_the_layout_must_name_exactly_the_admitted_index(self):
+        admitted = self.admitted()
+        admitted["cloud"]["top"] = admitted["cloud"]["index"] = "sha256:" + "3" * 64
+        self.refused(admitted, "layout names")
+
+    def test_the_selected_member_must_be_the_one_linux_amd64_manifest(self):
+        amd64, arm64, *attestations = self.cloud.image["members"]
+        for members, reason in (
+            ([arm64, *attestations], "no linux/amd64"),
+            ([amd64, {**amd64}, arm64], "2 linux/amd64"),
+            (
+                [
+                    {
+                        **amd64,
+                        "platform": {
+                            "os": "linux",
+                            "architecture": "amd64",
+                            "variant": "v3",
+                        },
+                    },
+                    arm64,
+                ],
+                "no linux/amd64",
+            ),
+        ):
+            with self.subTest(reason=reason):
+                self.rewrite(members)
+                self.refused(self.admitted(), reason)
+
+    def test_a_selection_other_than_the_admitted_manifest_config_or_revision_is_refused(
+        self,
+    ):
+        arm64 = self.cloud.image["members"][1]
+        for changes, reason in (
+            ({"manifest": arm64["digest"]}, "linux/amd64 manifest is"),
+            ({"config": "sha256:" + "3" * 64}, "config is"),
+            ({"revision": "3" * 40}, "revision"),
+        ):
+            with self.subTest(changes=changes):
+                admitted = self.admitted()
+                admitted["cloud"].update(changes)
+                self.refused(admitted, reason)
+
+    def test_a_tampered_blob_of_another_platform_is_refused(self):
+        layout = self.cloud.image["layout"]
+        layer = next(
+            d for d, data in layout.blobs.items() if data.startswith(b"layer arm64")
+        )
+        layout.blobs[layer] = b"layer arm64 tampered"
+        layout.write(
+            self.cloud.archive,
+            {
+                "mediaType": "application/vnd.oci.image.index.v1+json",
+                "digest": self.cloud.image["index"],
+                "size": len(layout.blobs[self.cloud.image["index"]]),
+            },
+        )
+        self.cloud.write()
+        self.refused(self.admitted(), "blob " + layer)
+
+
+class CloudGuestLoad(ImageFixture, unittest.TestCase):
+    """The guest proves the index by its immutable id and the amd64 member by its selection."""
+
+    def setUp(self):
+        super().setUp()
+        self.guest = self.root / "guest"
+        (self.guest / "images").mkdir(parents=True)
+        (self.guest / "logs").mkdir()
+        self.spec_path = self.spec({"cloud": self.cloud.entry()})
+        self.spec_sha256 = digest(self.spec_path.read_bytes())
+
+    def load(self, docker):
+        out = self.guest / "images/cloud.json"
+        log = self.guest / "logs/cloud.json"
+        stdout = io.StringIO()
+        code = image_load.main(
+            [
+                str(self.spec_path),
+                self.spec_sha256,
+                "cloud",
+                str(self.cloud.archive),
+                str(out),
+                str(log),
+            ],
+            docker=docker,
+            out=stdout,
+        )
+        return code, out, json.loads(log.read_text())
+
+    def docker(self, **changes):
+        manifest = self.cloud.image["manifest"]
+        settings = {
+            "revision": CLOUD_REVISION,
+            "selected_id": manifest,
+            "descriptor": {"mediaType": MANIFEST_TYPE, "digest": manifest, "size": 512},
+        }
+        settings.update(changes)
+        return FakeDocker(self.cloud.image["index"], **settings)
+
+    def test_the_index_and_its_selected_amd64_manifest_are_proved(self):
+        docker = self.docker()
+        code, out, log = self.load(docker)
+        self.assertEqual(code, 0, log)
+        self.assertEqual(log["top"], self.cloud.image["index"])
+        self.assertEqual(log["id"], self.cloud.image["index"])
+        self.assertEqual(log["platform_id"], self.cloud.image["manifest"])
+        self.assertEqual(log["descriptor"]["digest"], self.cloud.image["manifest"])
+        self.assertEqual(log["revision"], CLOUD_REVISION)
+        self.assertEqual(docker.inspected(), [self.cloud.image["index"]] * 2)
+        self.assertFalse(any("pull" in call for call in docker.calls))
+
+    def test_a_selection_that_is_not_the_admitted_member_loads_nothing_usable(self):
+        index = self.cloud.image["index"]
+        arm64 = self.cloud.image["members"][1]["digest"]
+        for changes, reason in (
+            ({"selected_id": index}, "platform-selected image is"),
+            ({"selected_id": arm64}, "platform-selected image is"),
+            (
+                {
+                    "descriptor": {
+                        "mediaType": MANIFEST_TYPE,
+                        "digest": arm64,
+                        "size": 1,
+                    }
+                },
+                "platform-selected descriptor",
+            ),
+            ({"image_id": self.cloud.image["manifest"]}, "immutable id"),
+        ):
+            with self.subTest(changes=changes):
+                code, out, log = self.load(self.docker(**changes))
+                self.assertEqual(code, 1, log)
+                self.assertIn(reason, log["error"])
+                self.assertFalse(out.exists())
 
 
 if __name__ == "__main__":

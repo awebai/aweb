@@ -1,7 +1,9 @@
-"""OCI image layouts built in a test, shaped as the qualified registry export is.
+"""OCI image layouts built in a test, shaped as the qualified exports are.
 
 A registry archive is skopeo's oci-archive: index.json names the single image
-manifest.
+manifest. A Cloud archive is the release export: index.json names the
+release's image index, which lists a manifest per platform and an
+attestation manifest for each.
 """
 
 import hashlib
@@ -79,5 +81,58 @@ def registry_archive(path, revision, architecture="amd64"):
     return {
         "manifest": manifest["digest"],
         "config": config["digest"],
+        "layout": layout,
+    }
+
+
+def attestation(layout, subject):
+    """A buildx attestation manifest for one platform's manifest."""
+    config = layout.add({"attests": subject["digest"]}, CONFIG)
+    layer = layout.add(f"in-toto {subject['digest']}".encode(), LAYER)
+    manifest = layout.add(
+        {
+            "schemaVersion": 2,
+            "mediaType": MANIFEST,
+            "config": config,
+            "layers": [layer],
+        },
+        MANIFEST,
+    )
+    return {
+        **manifest,
+        "platform": {"os": "unknown", "architecture": "unknown"},
+        "annotations": {
+            "vnd.docker.reference.digest": subject["digest"],
+            "vnd.docker.reference.type": "attestation-manifest",
+        },
+    }
+
+
+def cloud_index(layout, members):
+    """Add an image index listing members; returns its descriptor."""
+    return layout.add(
+        {"schemaVersion": 2, "mediaType": INDEX, "manifests": members}, INDEX
+    )
+
+
+def cloud_archive(path, revision, platforms=("amd64", "arm64")):
+    """The Cloud release export's shape; returns its index, amd64 manifest and config."""
+    layout = Layout()
+    members, selected = [], {}
+    for architecture in platforms:
+        manifest, config = layout.image(architecture, revision)
+        members.append(
+            {**manifest, "platform": {"os": "linux", "architecture": architecture}}
+        )
+        selected.setdefault(architecture, (manifest, config))
+    members += [attestation(layout, member) for member in list(members)]
+    index = cloud_index(layout, members)
+    layout.write(path, index)
+    manifest, config = selected.get("amd64", (members[0], {"digest": None}))
+    return {
+        "index": index["digest"],
+        "manifest": manifest["digest"],
+        "config": config["digest"],
+        "members": members,
         "layout": layout,
     }

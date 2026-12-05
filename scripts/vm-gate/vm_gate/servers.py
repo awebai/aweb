@@ -140,7 +140,14 @@ def admit_step(step, seen, sources, root=False):
             )
 
 
-def admit(spec_path, repo, sha, approved_root_specs=(), state_root=None):
+def admit(
+    spec_path,
+    repo,
+    sha,
+    approved_root_specs=(),
+    state_root=None,
+    approved_cloud_indexes=(),
+):
     """The reviewed spec, its digest and the sources to ship, or a refusal before boot.
 
     A spec marked "root": true runs every step as the guest's root. It runs
@@ -148,9 +155,10 @@ def admit(spec_path, repo, sha, approved_root_specs=(), state_root=None):
     config's servers_root_specs, so any change to its commands, sources or
     inputs is refused before boot; the flag alone grants nothing.
 
-    The optional images member names the registry image the guest loads
-    before its steps (images.py); its qualifying run is found under
-    state_root."""
+    The optional images member names the registry image, the Cloud release
+    image or both, which the guest loads before its steps (images.py); each
+    one's qualifying run is found under state_root, and a Cloud index must be
+    in the operator config's servers_cloud_indexes."""
     try:
         text = Path(spec_path).read_bytes()
         spec = json.loads(text)
@@ -197,7 +205,9 @@ def admit(spec_path, repo, sha, approved_root_specs=(), state_root=None):
             or type(registry.get("port")) is not int
         ):
             raise Refused("the registry needs a name and a port")
-    admitted_images = images.admit(spec.get("images"), state_root)
+    admitted_images = images.admit(
+        spec.get("images"), state_root, approved_cloud_indexes
+    )
     steps = spec.get("steps")
     if not isinstance(steps, list) or not steps:
         raise Refused("the spec has at least one step")

@@ -354,6 +354,20 @@ gate sizes itself from the machine it runs on.
   its checkouts and run directories are root's alone. The host contract still
   holds as the gate user in prepare. Every other spec keeps the gate user's
   UID-1000 path. `servers` runs only in a guest.
+  The spec's closed `images` member may name `registry`, the qualified awid
+  registry export, and `cloud`, the Cloud release export. Each names its
+  linux/amd64 manifest, config, revision and archive digest, and the completed
+  servers run that kept the export: run id, spec digest, source, step,
+  artifact and that run's receipt. Admission judges the run by the launcher's
+  own records under `state_root`, following no link, and holds the receipt to
+  them. A `cloud` entry also names the release's image index, which the
+  export's layout must name and which must be in the operator config's
+  `servers_cloud_indexes`; its one linux/amd64 member must be the manifest.
+  Staging freezes a run-owned copy and reads every blob it reaches. Before
+  any step, root loads each copy for linux/amd64 into the guest's containerd
+  store and proves it by the immutable digest the layout names, the
+  platform-selected manifest and the revision; the steps read the record at
+  `/opt/vm-gate/images/<name>.json`. Nothing is pulled.
 
 ### Merak
 
