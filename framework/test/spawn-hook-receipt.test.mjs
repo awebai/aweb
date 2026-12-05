@@ -2,9 +2,9 @@
 // fd 3, the kernel's acks on fd 4, each frame durably in the home's marker before its ack.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
 import { runFaulted } from "./helpers/fs-gate-preload.mjs";
 import { FAKE_CAPABILITY, providerDeployment } from "./helpers/session-provider-fixture.mjs";
@@ -22,13 +22,17 @@ const root = process.env.OATS_ROOT, control = (n) => existsSync(join(root, n));
 // never a socket; the kernel's fd 3 and fd 4 are each a socket (libuv's socketpair for a "pipe").
 const open = (fd) => { try { return fstatSync(fd).isSocket(); } catch { return false; } };
 appendFileSync(join(root, "fds.jsonl"), JSON.stringify({ capability: process.env.OATS_CAPABILITY, fd3: open(3), fd4: open(4) }) + "\\n");
-if (control("legacy-answer")) { console.log(JSON.stringify({ meta: { legacy: true }, brief: "legacy" })); process.exit(0); }
+if (control("legacy-answer")) { console.log(JSON.stringify({ meta: { legacy: true }, brief: "legacy" })); process.exit(control("fail") ? 3 : 0); }
 const ack = () => {
   let s = ""; const b = Buffer.alloc(1);
   while (!s.endsWith("\\n")) { if (readSync(4, b, 0, 1, null) === 0) throw new Error("ack channel closed"); s += b.toString("utf8"); }
   return JSON.parse(s);
 };
+// \`<instance>.sending-<seq>\` before each frame and \`<instance>.hook-done\` before the last line: what a
+// test's fault gate is armed by, so that it counts the kernel's calls from that moment.
+const mark = (what) => appendFileSync(join(root, process.env.OATS_INSTANCE + "." + what), "");
 const send = (seq, receipt) => {
+  mark("sending-" + seq);
   writeSync(3, JSON.stringify({ seq, receipt }) + "\\n");
   const a = ack();
   if (a.seq !== seq) throw new Error("ack for " + a.seq + ", not " + seq);
@@ -44,13 +48,15 @@ if (control("hang")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0
 send(2, { step: "done", at: 1 });
 // A process of the hook's group that keeps fd 3 once the hook has exited.
 if (control("leak")) spawn("sleep", ["60"], { stdio: ["ignore", "ignore", "ignore", 3] }).unref();
+mark("hook-done");
 if (control("fail")) { console.log(JSON.stringify({ warning: "the step broke", ...(control("final-other") ? { meta: { step: "other" } } : {}) })); process.exit(3); }
 console.log(JSON.stringify(control("final-equal") ? { meta: { at: 1, step: "done" } } : control("final-other") ? { meta: { step: "other" } } : { brief: "receipt published" }));
 `;
 
 /** The retire hook: what it was handed, the receipt it undoes from. */
-const RETIRE = `import { appendFileSync } from "node:fs"; import { join } from "node:path";
+const RETIRE = `import { appendFileSync, existsSync } from "node:fs"; import { join } from "node:path";
 appendFileSync(join(process.env.OATS_ROOT, "retire.jsonl"), JSON.stringify({ instance: process.env.OATS_INSTANCE, meta: JSON.parse(process.env.OATS_META) }) + "\\n");
+if (existsSync(join(process.env.OATS_ROOT, "retire-fail"))) process.exit(1);
 `;
 
 function deployment(t, { spawnReceipt = true } = {}) {
@@ -226,10 +232,10 @@ test("a recorded group from another process scope (a home moved, T21): retire se
 
 test("frame 1's file sync fails before its rename (T22b): no ack, no effect, a broken receipt contract naming the sync, and retire is handed what the marker held before, {}", async (t) => {
   const fx = deployment(t);
-  // In a spawn that launches nothing, the receipt's writes are the kernel's only fsync calls: the
-  // first is frame 1's file sync (an fsync takes a descriptor, so the gate matches every one).
+  // An fsync takes a descriptor, so the gate matches every one: armed once the hook is about to send
+  // frame 1, the first is frame 1's file sync.
   const r = runFaulted([CLI, "spawn", "dev", "--name", "dev-t22b", "--no-launch", "--json"], { cwd: fx.dep, env: fx.env, gateDir: join(fx.base, "faults-t22b"),
-    gates: [{ name: "filesync", fn: "fsyncSync", prefix: "", nth: 1, throws: "EIO" }] });
+    gates: [{ name: "filesync", fn: "fsyncSync", prefix: "", armed: join(fx.root, "dev-t22b.sending-1"), nth: 1, throws: "EIO" }] });
   assert.deepEqual(r.fired, ["filesync"]);
   brokeReceipt(fx, "dev-t22b", r, /receipt frame 1 was not committed: the marker's file sync failed \(EIO\), before its rename: the marker is as it was; it was not acknowledged, and its process group was ended/, {});
   assert.deepEqual(lines(fx, "ledger"), []);
@@ -238,7 +244,7 @@ test("frame 1's file sync fails before its rename (T22b): no ack, no effect, a b
 test("frame 2's directory sync fails after its rename (T22c1): no ack, no effect 2; the living kernel's compensation is handed frame 2, what the marker shows", async (t) => {
   const fx = deployment(t);
   const r = runFaulted([CLI, "spawn", "dev", "--name", "dev-t22c", "--no-launch", "--json"], { cwd: fx.dep, env: fx.env, gateDir: join(fx.base, "faults-t22c"),
-    gates: [{ name: "dirsync", fn: "fsyncSync", prefix: "", nth: 4, throws: "EIO" }] });
+    gates: [{ name: "dirsync", fn: "fsyncSync", prefix: "", armed: join(fx.root, "dev-t22c.sending-2"), nth: 2, throws: "EIO" }] });
   assert.deepEqual(r.fired, ["dirsync"]);
   brokeReceipt(fx, "dev-t22c", r, /receipt frame 2 was not committed: the marker's directory sync failed \(EIO\), after its rename: the marker may hold frame 2 or frame 1; it was not acknowledged/, { step: "done", at: 1 });
   assert.deepEqual(lines(fx, "ledger"), ["dev-t22c"], "effect 1 only: its ack came before");
@@ -249,7 +255,7 @@ for (const [lost, meta] of [[false, { step: "done", at: 1 }], [true, { step: "in
     const fx = deployment(t);
     const name = lost ? "dev-t22c2" : "dev-t22c1";
     const r = runFaulted([CLI, "spawn", "dev", "--name", name, "--no-launch", "--json"], { cwd: fx.dep, env: { ...fx.env, OATS_TEST_PROVIDER_DIE_AT: "receipt:not-committed" }, gateDir: join(fx.base, `faults-${name}`),
-      gates: [{ name: "dirsync", fn: "fsyncSync", prefix: "", nth: 4, throws: "EIO" }] });
+      gates: [{ name: "dirsync", fn: "fsyncSync", prefix: "", armed: join(fx.root, `${name}.sending-2`), nth: 2, throws: "EIO" }] });
     assert.deepEqual(r.fired, ["dirsync"]);
     assert.equal(r.signal, "SIGKILL", r.stdout + r.stderr);
     const marker = readMarker(fx, name);
@@ -324,4 +330,181 @@ test("the same capability with and without spawnReceipt answers the same (T1), a
   assert.deepEqual(legacy.record.hooks.env, { TEST_X: "1" });
   assert.equal(legacy.record.hooks.contributions.length, 1);
   assert.equal(legacy.hooks.flat().length, 1);
+});
+
+// ---- durability follows the data: a receipt-bearing home is one whose rows name a capability that
+// publishes its spawn receipt; every write of its marker and of its record is durable ----
+
+const ROW_KEYS_OF = (rows) => rows.find((row) => row.id === "test.rcpt");
+const faulted = (fx, name, gates, env = {}) => runFaulted([CLI, "spawn", "dev", "--name", name, "--no-launch", "--json"], { cwd: fx.dep, env: { ...fx.env, ...env }, gateDir: join(fx.base, `faults-${name}`), gates });
+const markerTmp = (fx, name) => `${markerOf(fx, name)}.tmp-`;
+const recordTmp = (fx, name) => `${join(homeOf(fx, name), "instance.json")}.tmp-`;
+
+test("the opt-in is recorded: the record's row and the marker's row carry spawnReceipt: true, and a capability that has not opted in carries no such member", async (t) => {
+  const fx = deployment(t);
+  assert.equal(spawn(fx, "dev-rows").status, 0);
+  assert.equal(ROW_KEYS_OF(record(fx, "dev-rows").capabilityRuntime).spawnReceipt, true);
+  const killed = spawn(fx, "dev-rows-marker", { OATS_TEST_PROVIDER_DIE_AT: "receipt:committed" });
+  assert.equal(killed.signal ?? killed.status, killed.signal ? "SIGKILL" : 137, killed.stdout + killed.stderr);
+  assert.equal(ROW_KEYS_OF(readMarker(fx, "dev-rows-marker").cleanup.capabilityRuntime).spawnReceipt, true);
+  assert.equal(fx.cli(["retire", "dev-rows-marker", "--json"]).status, 0);
+  const legacy = deployment(t, { spawnReceipt: false });
+  writeFileSync(join(legacy.root, "legacy-answer"), "");
+  assert.equal(spawn(legacy, "dev-plain").status, 0);
+  assert.equal(Object.hasOwn(ROW_KEYS_OF(record(legacy, "dev-plain").capabilityRuntime), "spawnReceipt"), false);
+});
+
+test("every other home runs today's operations: its spawn syncs nothing and opens no directory it made", async (t) => {
+  const fx = deployment(t, { spawnReceipt: false });
+  writeFileSync(join(fx.root, "legacy-answer"), "");
+  const name = "dev-control";
+  const r = faulted(fx, name, [
+    { name: "anysync", fn: "fsyncSync", prefix: "", throws: "EIO" },
+    { name: "dirs", fn: "openSync", path: dirname(homeOf(fx, name)), throws: "EIO" },
+  ]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.fired, []);
+});
+
+test("after its hook, a receipt-bearing spawn makes exactly five syncs: the marker's file and directory, the record's file and directory, and the directory once the marker is gone; nothing else (the event log, the baseline) is synced", async (t) => {
+  const fx = deployment(t);
+  const name = "dev-five";
+  const armed = join(fx.root, `${name}.hook-done`);
+  const r = faulted(fx, name, [{ name: "sixth", fn: "fsyncSync", prefix: "", armed, nth: 6, throws: "EIO" }]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.fired, []);
+  const again = faulted(fx, `${name}-b`, [{ name: "fifth", fn: "fsyncSync", prefix: "", armed: join(fx.root, `${name}-b.hook-done`), nth: 5, throws: "EIO" }]);
+  assert.deepEqual(again.fired, ["fifth"], "the fifth is the directory sync after the marker's removal");
+});
+
+test("the directories the spawn made for a receipt-bearing home are synced once, before any hook, up to the first one that already existed; when that fails no hook runs", async (t) => {
+  const fx = deployment(t);
+  let name = "dev-dirs-once";
+  let r = faulted(fx, name, [{ name: "twice", fn: "openSync", path: dirname(homeOf(fx, name)), nth: 2, throws: "EIO" }]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.fired, [], "the home's parent is opened to be synced once");
+  name = "dev-dirs-fail";
+  r = faulted(fx, name, [{ name: "parent", fn: "openSync", path: dirname(homeOf(fx, name)), throws: "EIO" }]);
+  assert.deepEqual(r.fired, ["parent"]);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const { error } = r.json();
+  assert.equal(error.code, "E_SPAWN_FAILED", error.message);
+  assert.match(error.message, /the directories made for its home could not be synced \(EIO\); no hook ran/);
+  assert.equal(lines(fx, "fds.jsonl").length, 1, "only the first spawn's hook ran");
+  assert.equal(existsSync(homeOf(fx, name)), false);
+});
+
+for (const [step, nth, what] of [[3, 3, "the record's file sync"], [4, 4, "the record's directory sync after its rename"], [5, 5, "the directory sync after the marker's removal"]]) {
+  test(`at the commit point, ${what} fails: the spawn is rolled back and its retire hook is handed the receipt`, async (t) => {
+    const fx = deployment(t);
+    const name = `dev-commit-${step}`;
+    const r = faulted(fx, name, [{ name: "sync", fn: "fsyncSync", prefix: "", armed: join(fx.root, `${name}.hook-done`), nth, throws: "EIO" }]);
+    assert.deepEqual(r.fired, ["sync"]);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.json().error.message, /EIO/);
+    assert.deepEqual(retired(fx, name), [{ step: "done", at: 1 }]);
+    assert.equal(existsSync(homeOf(fx, name)), false);
+  });
+}
+
+test("the marker's rewrite after the hook fails its file or directory sync: the marker already holds the receipt, and the spawn completes", async (t) => {
+  const fx = deployment(t);
+  for (const nth of [1, 2]) {
+    const name = `dev-posthook-${nth}`;
+    const r = faulted(fx, name, [{ name: "sync", fn: "fsyncSync", prefix: "", armed: join(fx.root, `${name}.hook-done`), nth, throws: "EIO" }]);
+    assert.deepEqual(r.fired, ["sync"]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(record(fx, name).capabilityMeta, { "test.rcpt": { step: "done", at: 1 } });
+  }
+});
+
+test("killed between the record's durable write and the marker's removal: both files are there, retire trusts the record (the marker holds the same receipt), and hands its retire hook the receipt", async (t) => {
+  const fx = deployment(t);
+  const name = "dev-both";
+  const r = spawn(fx, name, { OATS_TEST_PROVIDER_DIE_AT: "spawn:record-replaced" });
+  assert.equal(r.signal ?? r.status, r.signal ? "SIGKILL" : 137, r.stdout + r.stderr);
+  assert.deepEqual(record(fx, name).capabilityMeta, { "test.rcpt": { step: "done", at: 1 } });
+  assert.deepEqual(readMarker(fx, name).cleanup.capabilityMeta, { "test.rcpt": { step: "done", at: 1 } });
+  const rr = fx.cli(["retire", name, "--json"]);
+  assert.equal(rr.status, 0, rr.stdout + rr.stderr);
+  assert.deepEqual(retired(fx, name), [{ step: "done", at: 1 }]);
+  assert.equal(existsSync(homeOf(fx, name)), false);
+});
+
+test("a quarantined marker's retry rewrite goes through the marker's writer: renamed for every home, and durable only for a receipt-bearing one", async (t) => {
+  for (const spawnReceipt of [true, false]) {
+    const fx = deployment(t, { spawnReceipt });
+    if (!spawnReceipt) writeFileSync(join(fx.root, "legacy-answer"), "");
+    const name = `dev-retry-${spawnReceipt}`;
+    writeFileSync(join(fx.root, "fail"), "");
+    writeFileSync(join(fx.root, "retire-fail"), "");
+    const r = spawn(fx, name);
+    rmSync(join(fx.root, "fail"));
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    const before = { ino: statSync(markerOf(fx, name)).ino, bytes: readFileSync(markerOf(fx, name), "utf8") };
+    // Armed once this retire's own retire hook has run: the next sync is the rewrite's, if it syncs.
+    rmSync(join(fx.root, "retire.jsonl"));
+    const rr = runFaulted([CLI, "retire", name, "--json"], { cwd: fx.dep, env: fx.env, gateDir: join(fx.base, `faults-retry-${spawnReceipt}`),
+      gates: [{ name: "filesync", fn: "fsyncSync", prefix: "", armed: join(fx.root, "retire.jsonl"), throws: "EIO" }] });
+    assert.notEqual(rr.status, 0, rr.stdout + rr.stderr);
+    if (spawnReceipt) {
+      assert.deepEqual(rr.fired, ["filesync"], "the rewrite of a receipt-bearing marker syncs its file");
+      assert.deepEqual({ ino: statSync(markerOf(fx, name)).ino, bytes: readFileSync(markerOf(fx, name), "utf8") }, before, "a failed file sync leaves the marker as it was");
+      assert.notEqual(fx.cli(["retire", name, "--json"]).status, 0);
+    } else assert.deepEqual(rr.fired, [], "no other home's rewrite syncs");
+    assert.notEqual(statSync(markerOf(fx, name)).ino, before.ino, "the marker was renamed over, never written in place");
+    assert.match(readFileSync(markerOf(fx, name), "utf8"), /"lastRetryAt"/);
+  }
+});
+
+test("the lineage repair never writes a receipt-bearing record in place: when its rename fails the relink fails with a warning, and the record is as it was; any other record keeps today's fallback", async (t) => {
+  for (const spawnReceipt of [true, false]) {
+    const fx = deployment(t, { spawnReceipt });
+    if (!spawnReceipt) writeFileSync(join(fx.root, "legacy-answer"), "");
+    assert.equal(spawn(fx, "dev-p").status, 0);
+    const child = fx.cli(["spawn", "dev", "--name", "dev-c", "--parent", "dev-p", "--no-launch", "--json"]);
+    assert.equal(child.status, 0, child.stdout + child.stderr);
+    const path = join(homeOf(fx, "dev-c"), "instance.json");
+    const before = readFileSync(path, "utf8");
+    assert.equal(JSON.parse(before).parentInstance, "dev-p", "fixture premise: the child names its parent");
+    const rr = runFaulted([CLI, "retire", "dev-p", "--json"], { cwd: fx.dep, env: fx.env, gateDir: join(fx.base, `faults-lineage-${spawnReceipt}`),
+      gates: [{ name: "rename", fn: "renameSync", prefix: recordTmp(fx, "dev-c"), throws: "EIO" }] });
+    assert.deepEqual(rr.fired, ["rename"]);
+    assert.equal(rr.status, 0, rr.stdout + rr.stderr);
+    // (retire's JSON answer is its result, printed whole.)
+    const result = JSON.parse(rr.stdout);
+    if (spawnReceipt) {
+      assert.equal(readFileSync(path, "utf8"), before, "the receipt-bearing record was not written");
+      assert.equal(result.relinked, undefined);
+      assert.ok((result.warnings || []).some((w) => /dev-c: its record names dev-p, and was not relinked: the atomic write of a record that carries a spawn receipt failed \(EIO\), and such a record is never written in place/.test(w)), JSON.stringify(result.warnings));
+    } else {
+      assert.equal(Object.hasOwn(JSON.parse(readFileSync(path, "utf8")), "parentInstance"), false, "the fallback wrote it in place");
+      assert.deepEqual(result.relinked, [{ instance: "dev-c" }]);
+    }
+  }
+});
+
+test("the directory fallback of a quarantine follows the marker's writer: durable for a receipt-bearing home, as before for any other", async (t) => {
+  for (const spawnReceipt of [true, false]) {
+    const fx = deployment(t, { spawnReceipt });
+    if (!spawnReceipt) writeFileSync(join(fx.root, "legacy-answer"), "");
+    const name = `dev-fallback-${spawnReceipt}`;
+    writeFileSync(join(fx.root, "fail"), "");
+    writeFileSync(join(fx.root, "retire-fail"), "");
+    const fallback = join(realpathSync(fx.root), "dev", "instances", `.oats-directory-rollback-${name}.json`);
+    const armed = join(fx.root, "retire.jsonl");
+    // Once the compensation's retire hook has run: a receipt-bearing marker's first sync is the primary
+    // write's file sync (its rename then fails), and its second the fallback's.
+    const r = faulted(fx, name, [
+      { name: "primary", fn: "renameSync", prefix: markerTmp(fx, name), armed, throws: "EIO" },
+      { name: "fallbacksync", fn: "fsyncSync", prefix: "", armed, nth: 2, throws: "EIO" },
+    ]);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.deepEqual(r.fired, spawnReceipt ? ["primary", "fallbacksync"] : ["primary"]);
+    if (spawnReceipt) assert.match(r.json().error.message, /cleanup descriptor could not be stored: EIO/);
+    else {
+      assert.match(r.json().error.message, /cleanup descriptor retained at /);
+      assert.equal(existsSync(fallback), true);
+    }
+  }
 });
