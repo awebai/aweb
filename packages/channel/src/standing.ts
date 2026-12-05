@@ -1,0 +1,172 @@
+// A standing seat's channel: the seat's pinned aweb client runs the channel
+// (`aweb channel stdio`: its one resolver, its verified binding, its stores and
+// its presence), and this plugin relays what it writes to Claude. The plugin
+// keeps no copy of the client's home selection or binding checks, and never
+// falls back to aw or ./.aw.
+import { execFile, spawn } from "node:child_process";
+import { isAbsolute } from "node:path";
+import { createInterface } from "node:readline";
+import { parseStdioLine, type ChannelAwakening } from "@awebai/channel-core";
+import { channelInstructions, externalDeliveryInstructions, type ChannelCLI } from "./instructions.js";
+import { handleClaudeStreamState } from "./stream_state.js";
+
+export interface StandingSeat {
+  /** The seat's standing home, as the framework selected it. */
+  identityHome: string;
+  /** The pinned aweb client, as the framework bound it. */
+  client: string;
+}
+
+/** How the instructions name the pinned client: the variable the session holds it in. */
+export const STANDING_CLI: ChannelCLI = { command: `"$AWEB_STANDING_CLIENT"`, label: `the aweb client at "$AWEB_STANDING_CLIENT"` };
+
+export function standingChannelInstructions(): string {
+  return channelInstructions(STANDING_CLI);
+}
+
+export function standingExternalDeliveryInstructions(): string {
+  return externalDeliveryInstructions(STANDING_CLI);
+}
+
+/**
+ * The standing seat this plugin serves, or null for the legacy aw channel.
+ * The seat is both AWEB_STANDING_IDENTITY_HOME and AWEB_STANDING_CLIENT, as
+ * absolute paths; one without the other is refused, never completed from aw.
+ */
+export function selectStandingSeat(env: NodeJS.ProcessEnv): StandingSeat | null {
+  const identityHome = env.AWEB_STANDING_IDENTITY_HOME || "";
+  const client = env.AWEB_STANDING_CLIENT || "";
+  if (!identityHome && !client) return null;
+  if (!identityHome) throw new Error("AWEB_STANDING_CLIENT is set without AWEB_STANDING_IDENTITY_HOME: a standing seat needs both");
+  if (!client) throw new Error("AWEB_STANDING_IDENTITY_HOME is set without AWEB_STANDING_CLIENT: a standing seat needs both");
+  for (const [name, value] of [["AWEB_STANDING_IDENTITY_HOME", identityHome], ["AWEB_STANDING_CLIENT", client]] as const) {
+    if (!isAbsolute(value)) throw new Error(`${name} must be an absolute path`);
+  }
+  return { identityHome, client };
+}
+
+export interface StandingRelayOptions {
+  seat: StandingSeat;
+  /** Presents one awakening to Claude; resolves once the notification is sent. */
+  notify: (awakening: ChannelAwakening) => Promise<void>;
+  /** Aborted when the host shuts the plugin down. */
+  signal: AbortSignal;
+  log: (message: string) => void;
+}
+
+/** How long a stopped channel has to exit before it is killed. */
+const STOP_GRACE_MS = 5_000;
+/** The longest diagnostic taken from the channel's stderr. */
+const DIAGNOSTIC_MAX = 300;
+
+/**
+ * Runs the seat's channel and relays it until the host shuts the plugin down,
+ * when the channel is stopped and reaped and the promise resolves. Any other
+ * end of the channel, a clean one included, rejects: the channel's owner
+ * already reconnects, so an exit is a failure to report, not to retry.
+ */
+export function runStandingRelay(options: StandingRelayOptions): Promise<void> {
+  const { seat, signal } = options;
+  return new Promise<void>((resolve, reject) => {
+    const child = spawn(seat.client, ["--identity-home", seat.identityHome, "channel", "stdio"], { stdio: ["pipe", "pipe", "pipe"] });
+    let stopping = false;
+    let lastDiagnostic = "";
+    let relayed: Promise<void> = Promise.resolve();
+
+    // The channel's stderr is not forwarded: only its last line is kept, as
+    // the diagnostic of an unexpected end.
+    createInterface({ input: child.stderr }).on("line", (text) => {
+      const line = sanitized(text);
+      if (line) lastDiagnostic = line;
+    });
+    createInterface({ input: child.stdout }).on("line", (text) => {
+      relayed = relayed.then(() => relayLine(text, options));
+    });
+
+    const stop = () => {
+      stopping = true;
+      child.kill("SIGTERM");
+      const kill = setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS);
+      child.once("close", () => clearTimeout(kill));
+    };
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+
+    child.once("error", (error) => {
+      signal.removeEventListener("abort", stop);
+      reject(new Error(`could not start the standing channel (${seat.client} channel stdio): ${error.message}`));
+    });
+    child.once("close", (code, exitSignal) => {
+      signal.removeEventListener("abort", stop);
+      // Every line the channel wrote is relayed before the end is reported.
+      void relayed.then(() => {
+        if (stopping) {
+          resolve();
+          return;
+        }
+        const how = exitSignal ? `signal ${exitSignal}` : `exit code ${code}`;
+        reject(new Error(`the standing channel (${seat.client} channel stdio) ended unexpectedly: ${how}${lastDiagnostic ? `: ${lastDiagnostic}` : ""}`));
+      });
+    });
+  });
+}
+
+async function relayLine(text: string, options: StandingRelayOptions): Promise<void> {
+  const { seat, notify, log } = options;
+  const line = parseStdioLine(text);
+  if (line.kind === "ignored") {
+    log(`[aw-channel] ignored a line from the standing channel: ${line.reason}`);
+    return;
+  }
+  if (line.kind === "stream_state") {
+    handleClaudeStreamState(line.state, log);
+    return;
+  }
+  const awakening = line.awakening;
+  try {
+    await notify(awakening);
+  } catch (error) {
+    // Not acknowledged: the mail stays unread in the inbox, where it can be
+    // recovered. The channel's own delivery mark records only the pipe write.
+    log(`[aw-channel] could not present ${awakening.kind} ${awakening.meta.message_id || awakening.meta.session_id || ""}: ${errorText(error)}`);
+    return;
+  }
+  const id = acknowledgedMailID(awakening);
+  if (!id) return;
+  try {
+    await runClient(seat, ["mail", "ack", "--", id]);
+  } catch (error) {
+    log(`[aw-channel] could not acknowledge mail ${id}: ${errorText(error)}`);
+  }
+}
+
+/**
+ * The mail an awakening acknowledges once Claude took it: the channel loop's
+ * own rule (channel-core channel.ts, dispatchMailEvent): a presented mail is
+ * acknowledged, a notice that it could not be decrypted is not.
+ */
+function acknowledgedMailID(awakening: ChannelAwakening): string | null {
+  if (awakening.kind !== "mail" || awakening.meta.decrypted === "false") return null;
+  return awakening.meta.message_id || null;
+}
+
+function runClient(seat: StandingSeat, args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile(seat.client, ["--identity-home", seat.identityHome, ...args], { timeout: 30_000 }, (error, _stdout, stderr) => {
+      if (!error) resolve();
+      else reject(new Error(`${error.code !== undefined ? `exit code ${error.code}` : error.message}${sanitized(String(stderr)) ? `: ${sanitized(String(stderr))}` : ""}`));
+    });
+  });
+}
+
+/** One line of text with no control characters, cut to DIAGNOSTIC_MAX. */
+function sanitized(text: string): string {
+  const line = text.split("\n")
+    .map((part) => part.replace(/\u001b\[[0-9;?]*[ -\/]*[@-~]/g, "").replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim())
+    .filter(Boolean).pop() || "";
+  return line.length > DIAGNOSTIC_MAX ? `${line.slice(0, DIAGNOSTIC_MAX)}…` : line;
+}
+
+function errorText(error: unknown): string {
+  return sanitized(error instanceof Error ? error.message : String(error));
+}

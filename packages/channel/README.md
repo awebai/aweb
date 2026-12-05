@@ -34,6 +34,24 @@ sender's verification shown.
 The directory must already be connected to an aweb team workspace
 (`.aw/workspace.yaml` must exist). Run `aw init` first.
 
+## A standing seat
+
+A seat that runs on the standing aweb client sets two variables, both
+absolute paths, before Claude Code starts: `AWEB_STANDING_IDENTITY_HOME`, the
+seat's standing home, and `AWEB_STANDING_CLIENT`, the pinned `aweb`
+executable. The plugin then reads no `aw` configuration and no `./.aw`: it
+runs `"$AWEB_STANDING_CLIENT" --identity-home <home> channel stdio`, presents
+each awakening that channel writes as a channel notification, and once a
+notification is sent acknowledges that mail with the same client and home
+(a notice that a mail could not be decrypted is presented and left unread).
+The stream's state is logged on stderr. One variable without the other is
+refused at startup; nothing falls back to `aw`.
+
+If the channel ends while the session runs, the plugin reports its exit code
+or signal on stderr and exits with a failure; the channel itself already
+reconnects, so the plugin does not restart it. `AWEB_DELIVERY=session` applies
+as below: the channel is not started.
+
 ## When something else does the waking
 
 Set `AWEB_DELIVERY=session` when a host-side wake service already consumes this
