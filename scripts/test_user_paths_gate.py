@@ -279,7 +279,19 @@ class UserPathsAdmission(unittest.TestCase):
             stack.LOCAL_IMAGES.update(
                 runtime="runtime", postgres="postgres", redis="redis"
             )
-            server = stack.configuration()["services"]["server"]
+            services = stack.configuration()["services"]
+            server = services["server"]
+            # This disposable profile owns fresh registry rows. Both real
+            # servers require registered certificates; host defaults cannot
+            # silently turn a signature-only run into membership evidence.
+            for name in ("server", "peer"):
+                self.assertEqual(
+                    services[name]["environment"].get(
+                        "AWEB_REQUIRE_REGISTERED_CERTIFICATES"
+                    ),
+                    "true",
+                    name,
+                )
         origin = server["environment"]["AWEB_PUBLIC_ORIGIN"]
         self.assertEqual(origin, cases.SERVICE_ORIGIN)
         # The API is served under /api, as a hosted service mounts it: the

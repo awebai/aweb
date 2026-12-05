@@ -31,6 +31,14 @@ it: `aweb id team register`, a team server record and
 `aweb workspace connect` name the mounted base,
 `http://server.localhost:8000/api`, and the registration signs the origin.
 
+The disposable mounted OSS server and standalone OSS peer explicitly set
+`AWEB_REQUIRE_REGISTERED_CERTIFICATES=true`. Every positive member is registered
+at this run's own AWID before connection. This fixture has no existing customer
+membership to backfill. The setting selects the existing server verifier; it
+adds no Cloud startup guard and supplies no production backfill or activation
+permission. Registered/unregistered and revocation evidence for each hosted,
+self-hosted or federated profile remains specific to the operations actually run.
+
 ## Cases
 
 `scripts/e2e/user_paths_aweb.py` holds the cases. The stage runs it in the
