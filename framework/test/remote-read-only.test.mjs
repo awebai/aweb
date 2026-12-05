@@ -10,7 +10,8 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createReadSession, memoAtCommit, observeRemote, readRemoteFile, runGit, treeVerification } from "../lib/remote.mjs";
+import { fileURLToPath } from "node:url";
+import { createReadSession, factObservation, memoAtCommit, observeRemote, readRemoteFile, runGit, treeVerification } from "../lib/remote.mjs";
 import { LOCK_FILE, LOCK_VERSION, readLockIfPresent } from "../lib/packages.mjs";
 import { activateLocalInputs, resetLocalInputs } from "../lib/local-inputs.mjs";
 
@@ -65,8 +66,10 @@ const text = (file) => Buffer.from(file.bytes).toString("utf8");
 const reason = (r) => (e) => { assert.equal(e.code, "E_REMOTE_UNREADABLE"); assert.equal(e.details.reason, r); return true; };
 
 /** A cache that observed the repository and read a.txt; then the remote is moved away, so nothing could be fetched. */
-async function cached(files = { "a.txt": "one\n", "b.txt": "two\n" }) {
+async function cached(files = { "a.txt": "one\n", "b.txt": "two\n" }, { partial = false } = {}) {
   const base = scratch(), r = repo(base, files), cacheDir = join(base, "cache");
+  // A local bare remote serves a filtered (partial) fetch only when it allows filters.
+  if (partial) git(base, "-C", r.bare, "config", "uploadpack.allowFilter", "true");
   const live = await observeRemote(r.bare, { cacheDir, session: createReadSession() });
   await readRemoteFile(r.bare, live.commit, "a.txt", { cacheDir, session: createReadSession() });
   renameSync(r.bare, `${r.bare}-gone`);
@@ -240,4 +243,59 @@ test("read-only, an intact parsed-cache entry: the read computes from the cache 
   assert.equal(statSync(entry).mtimeMs, then);
   assert.deepEqual(await memoAtCommit(c.url, c.commit, "kept", () => ({ n: 3 }), opts(createReadSession({ offline: true }))), { n: 1 });
   assert.ok(statSync(entry).mtimeMs > then);
+});
+
+test("read-only, a fact record that does not parse under a positive maxAge: kept as it is and not reused; the ordinary session removes it", async () => {
+  const c = await cached();
+  const opts = (session) => ({ cacheDir: c.cacheDir, session });
+  factObservation(opts(createReadSession()), "gh-login", ["host"]).record("someone");
+  const facts = join(c.cacheDir, ".observed-facts"), file = join(facts, readdirSync(facts)[0]);
+  writeFileSync(file, "{");
+  await unchanged(c.cacheDir, () => assert.equal(factObservation(opts(createReadSession({ offline: true, readOnly: true, maxAge: 1 })), "gh-login", ["host"]).reuse(), undefined));
+  assert.equal(readFileSync(file, "utf8"), "{");
+  // The distinguishing negative: the ordinary session's reuse removes the corrupt record.
+  assert.equal(factObservation(opts(createReadSession({ offline: true, maxAge: 1 })), "gh-login", ["host"]).reuse(), undefined);
+  assert.equal(existsSync(file), false);
+});
+
+test("read-only, a partial cache under a git older than PARTIAL_FETCH_GIT: answered as old-git, never as a commit the cache does not hold; the ordinary offline session says not cached", async () => {
+  const c = await cached(undefined, { partial: true });
+  assert.equal(execFileSync("git", ["-C", c.entry, "config", "--get", "oats.fetch"]).toString("utf8").trim(), "partial");
+  const oldGit = () => { const exec = (args, opts) => (args[0] === "--version" ? Promise.resolve({ stdout: Buffer.from("git version 2.40.0\n"), stderr: Buffer.alloc(0) }) : runGit(args, opts)); return exec; };
+  await unchanged(c.cacheDir, () => assert.rejects(readRemoteFile(c.url, c.commit, "a.txt", { cacheDir: c.cacheDir, session: readOnly(), exec: oldGit() }),
+    (e) => reason("old-git")(e) && e.details.version === "2.40.0" && /2\.45/.test(e.message)));
+  // The distinguishing negative: today's offline answer reports the old git as a commit not held.
+  await assert.rejects(readRemoteFile(c.url, c.commit, "a.txt", { cacheDir: c.cacheDir, session: createReadSession({ offline: true }), exec: oldGit() }), reason("not-cached"));
+});
+
+/** Run one read in a fresh Node process (its own git-version probe and ssh-command lookup) whose environment
+ *  plants every inherited source of git configuration and tracing: GIT_TRACE, a system configuration
+ *  (GIT_CONFIG_SYSTEM, trace2.perfTarget) and a global one under HOME (~/.gitconfig, trace2.eventTarget). Each
+ *  names a file git writes when it honours that source. → the trace files git wrote. */
+function readInChild(c, mode) {
+  const dir = scratch(), home = join(dir, "home");
+  mkdirSync(home);
+  const traces = { env: join(dir, "env-trace"), system: join(dir, "system-trace"), global: join(dir, "global-trace") };
+  writeFileSync(join(dir, "system"), `[trace2]\n\tperfTarget = ${traces.system}\n`);
+  writeFileSync(join(home, ".gitconfig"), `[trace2]\n\teventTarget = ${traces.global}\n`);
+  const remote = fileURLToPath(new URL("../lib/remote.mjs", import.meta.url));
+  const script = `const { createReadSession, observeRemote, readRemoteFile } = await import(${JSON.stringify(remote)});
+const session = createReadSession(${JSON.stringify(mode)});
+const opts = { cacheDir: ${JSON.stringify(c.cacheDir)}, session };
+const obs = await observeRemote(${JSON.stringify(c.url)}, opts);
+const file = await readRemoteFile(${JSON.stringify(c.url)}, obs.commit, "a.txt", opts);
+session.close();
+process.stdout.write(Buffer.from(file.bytes).toString("utf8"));`;
+  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+    env: { PATH: process.env.PATH, HOME: home, GIT_TRACE: traces.env, GIT_CONFIG_SYSTEM: join(dir, "system") }, stdio: ["ignore", "pipe", "pipe"],
+  }).toString("utf8");
+  assert.equal(out, "one\n");
+  return Object.entries(traces).filter(([, f]) => existsSync(f)).map(([k]) => k);
+}
+
+test("read-only: every git runs in the mode's own short environment, with no system or global configuration and no ssh-command lookup; the ordinary offline session honours all three inherited sources", async () => {
+  const c = await cached();
+  await unchanged(c.cacheDir, () => assert.deepEqual(readInChild(c, { offline: true, readOnly: true }), []));
+  // The distinguishing negative: the ordinary session's git (and its core.sshCommand lookup) inherit them.
+  assert.deepEqual(readInChild(c, { offline: true }).sort(), ["env", "global", "system"]);
 });
