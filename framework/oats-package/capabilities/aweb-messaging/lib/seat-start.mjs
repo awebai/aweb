@@ -40,12 +40,10 @@ export const GUARD_UNAVAILABLE = (step) => refuse(
   `the seat stops before ${step}: the native client does not yet bind the expected home, intent and attempt for ${step} (seat-binding r4 §4; producer: aweb-protocol-expert-install). The reads passed; nothing was dispatched, and no seat exists.`,
 );
 
-/**
- * Run the start. `run(argv)` runs one command and answers `{status, json}`; `publish(receipt)`
- * sends one receipt frame and returns once the kernel acknowledged it.
- */
-export function startSeat({ env, run, publish }) {
-  const read = readHostSettings(JSON.parse(env.OATS_SETTINGS || "{}"), JSON.parse(env.OATS_SETTINGS_ORIGINS || "{}"));
+/** The checks that need no command and no service: the host settings, the team, and the bytes of
+ *  the client, the enrollment result and the membership artifact they pin. */
+export function checkLocal(settings, env) {
+  const read = readHostSettings(settings, JSON.parse(env.OATS_SETTINGS_ORIGINS || "{}"));
   if (!read.ok) return read;
   const s = read.settings;
 
@@ -62,6 +60,17 @@ export function startSeat({ env, run, publish }) {
   for (const [path, digest] of [["enrollment_result", "enrollment_result_sha256"], ["membership_handback", "membership_handback_sha256"]]) {
     if (fileDigest(s[path]) !== s[digest]) return refuse("seat_settings_mismatch", `${path} ${s[path]} does not hold the bytes ${digest} pins`);
   }
+  return { ok: true, settings: s, team };
+}
+
+/**
+ * Run the start. `run(argv)` runs one command and answers `{status, json}`; `publish(receipt)`
+ * sends one receipt frame and returns once the kernel acknowledged it.
+ */
+export function startSeat({ env, run, publish }) {
+  const local = checkLocal(JSON.parse(env.OATS_SETTINGS || "{}"), env);
+  if (!local.ok) return local;
+  const { settings: s, team } = local;
 
   const home = realpathSync(env.OATS_INSTANCE_HOME);
   let revision;
