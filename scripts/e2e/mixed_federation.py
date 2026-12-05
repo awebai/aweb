@@ -801,11 +801,7 @@ MESSAGES = (
 )
 # The whole of the hosted service's message and inbound-delivery tables: the
 # project owns that store, so any write, under any conversation, is in them.
-HOSTED_MESSAGES = (
-    "SELECT message_id, conversation_id, subject, from_did, to_did, from_address, "
-    "to_alias, content_mode, body, signature, created_at "
-    "FROM aweb.messages ORDER BY created_at, message_id"
-)
+HOSTED_MESSAGES = "SELECT * FROM aweb.messages ORDER BY created_at, message_id"
 HOSTED_DELIVERIES = (
     "SELECT * FROM aweb.federated_message_deliveries ORDER BY created_at, message_id"
 )

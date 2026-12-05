@@ -454,12 +454,18 @@ class HostedWorld:
             exchange=dict(
                 conversation_id="c1",
                 message_ids=["m1", "m2"],
-                hosted_baseline=dict(
-                    hosted_messages=MixedFederationRefusal.SENT,
-                    hosted_deliveries=[],
-                ),
             ),
         )
+        self.baseline(MixedFederationRefusal.SENT)
+
+    def baseline(self, messages, deliveries=()):
+        """The hosted store as the probe reads it once bob's sends are stored,
+        taken through the probe's own query; the world then holds its tables
+        as they are after alice's sends."""
+        after = self.tables["beta"]
+        self.tables["beta"] = dict(messages=list(messages), deliveries=list(deliveries))
+        self.facts["exchange"]["hosted_baseline"] = probe.hosted_store(self)
+        self.tables["beta"] = after
 
     def aw(self, home, *args):
         if "inbox" in args:
@@ -472,14 +478,29 @@ class HostedWorld:
         return "/work/homes/body.md"
 
     def rows(self, side, sql, *values):
+        """The rows a query sees: filtered by its value, and only the columns
+        its select list names, as Postgres would return them."""
         table = "deliveries" if "federated_message_deliveries" in sql else "messages"
         rows = self.tables[side][table]
         if values:
             rows = [r for r in rows if values[0] in r.values()]
-        return [dict(r) for r in rows]
+        selected = sql.split("SELECT", 1)[1].split("FROM", 1)[0].strip()
+        if selected == "*":
+            return [dict(r) for r in rows]
+        names = [column.strip() for column in selected.split(",")]
+        return [{name: r.get(name) for name in names} for r in rows]
 
 
 class MixedFederationHostedReadback(unittest.TestCase):
+    def test_a_retained_row_changed_in_any_column_fails_the_case(self):
+        signed = [
+            dict(row, signed_payload="as sent") for row in MixedFederationRefusal.SENT
+        ]
+        world = HostedWorld([signed[0], dict(signed[1], signed_payload="rewritten")])
+        world.baseline(signed)
+        with self.assertRaisesRegex(AssertionError, "hosted store"):
+            probe.self_hosted_to_hosted(world)
+
     def test_the_refused_legs_pass_on_an_unchanged_hosted_store(self):
         world = HostedWorld(list(MixedFederationRefusal.SENT))
         evidence = probe.self_hosted_to_hosted(world)
