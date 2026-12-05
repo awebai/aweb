@@ -34,13 +34,12 @@ func (r Request) Format(s fmt.State, _ rune) {
 	fmt.Fprintf(s, "agent invitation request %d (body withheld)", r.operation)
 }
 
-// MintOptions are selected input, not verified starter authority. StarterChain
-// is the existing body carrier, separate from the prepared subject's chain.
-// Its omission says nothing about the starter's human; the adapter/service must
-// obtain current proof, bind any body/header chain to the authenticated starter,
-// and compare their strict canonical representation if both are supplied.
+// MintOptions select body fields, not starter authority. The authenticated
+// starter's installed chain is carried only by the signer's existing ID-chain
+// header, separately from the prepared joining subject's body chain. The
+// service must positively verify that certificate-bound starter observation;
+// missing proof never means no human. No human default is resolved here.
 type MintOptions struct {
-	StarterChain     *awid.IDChain
 	ForHuman         *string
 	AliasHint        string
 	ExpiresInSeconds *uint64
@@ -70,12 +69,6 @@ func BuildMint(prepared idexchange.AdmissionSubject, options MintOptions) (Reque
 	fields, err := subjectFields(prepared)
 	if err != nil {
 		return Request{}, err
-	}
-	if options.StarterChain != nil {
-		if options.StarterChain.Leaf().ID() == "" {
-			return Request{}, errors.New("supply a checked starter chain or omit its body carrier; missing proof cannot mean no human")
-		}
-		fields["id_chain"] = options.StarterChain.Bundle()
 	}
 	if options.ForHuman != nil {
 		if !awid.RegisteredIDValid(*options.ForHuman) {
