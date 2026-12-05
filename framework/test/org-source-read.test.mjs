@@ -887,3 +887,42 @@ test("member choices: a requested, read source resolves at its commit; a request
     { name: "unlisted", choice: { from: "example.invalid/o/elsewhere" }, unresolved: { code: "E_NOT_A_MEMBER", reason: "not-listed", repoKey: "example.invalid/o/elsewhere", message: "string" } },
   ]);
 });
+
+test("items: a repository row over 4 096 items (souls, capabilities, resolutions, problems, skipped) is over-budget; at 4 096 the ordinary row", async () => {
+  const soulWith = (n) => SOUL_YAML("s", `capabilities:\n${Array.from({ length: n }, (_, i) => `  k${i}: off\n`).join("")}`);
+  const rowOf = async (n) => {
+    const base = scratchDir(), cacheDir = join(base, "cache");
+    await discoveredMember(base, cacheDir, "r", "https://example.invalid/o/r.git", { "souls/s/soul.yaml": soulWith(n), "souls/s/AGENTS.md": "# s\n" });
+    const r = await run({ v: 8, repositories: [{ source: "example.invalid/o/r" }], packages: [] }, { OATS_REMOTE_CACHE: cacheDir });
+    assert.equal(r.code, 0, r.text);
+    return r.envelope.result.repositories[0];
+  };
+  const at = await rowOf(4095); // 1 soul + 4 095 resolutions
+  assert.equal(at.status, "read");
+  assert.equal(at.souls[0].resolutions.length, 4095);
+  assert.deepEqual(await rowOf(4096), { source: "example.invalid/o/r", status: "incomplete", reason: "over-budget", limit: { name: "items", value: 4096 } });
+});
+
+test("path-bytes: a repository row returning a path over 1 024 bytes (a capability directory with a long name) is over-budget; at 1 024 the ordinary row", async () => {
+  const rowOf = async (dirBytes) => {
+    const base = scratchDir(), cacheDir = join(base, "cache"), bare = join(base, "r.git");
+    git(base, "init", "-q", "--bare", "-b", "main", bare);
+    const blob = (text) => execFileSync("git", ["--git-dir", bare, "hash-object", "-w", "--stdin"], { input: text }).toString().trim();
+    const tree = (entries) => execFileSync("git", ["--git-dir", bare, "mktree"], { input: entries.map((e) => `${e}\n`).join("") }).toString().trim();
+    const cap = tree([`100644 blob ${blob(JSON.stringify({ capability: "c", version: "1.0.0" }))}\toats.json`]);
+    const root = tree([`040000 tree ${tree([`040000 tree ${cap}\t${"x".repeat(dirBytes)}`])}\tcapabilities`]);
+    const commit = execFileSync("git", ["--git-dir", bare, "commit-tree", root, "-m", "c"], { env: GIT_ENV }).toString().trim();
+    git(base, "--git-dir", bare, "update-ref", "refs/heads/main", commit);
+    const restore = insteadOf(base, bare, ["https://example.invalid/o/r.git"]);
+    const session = createReadSession();
+    try { await observeRemote("https://example.invalid/o/r.git", { cacheDir, session }); }
+    finally { restore(); await session.close(); }
+    const r = await run({ v: 8, repositories: [{ source: "example.invalid/o/r" }], packages: [] }, { OATS_REMOTE_CACHE: cacheDir });
+    assert.equal(r.code, 0, r.text);
+    return r.envelope.result.repositories[0];
+  };
+  const at = await rowOf(1024 - "capabilities/".length);
+  assert.equal(at.status, "read");
+  assert.equal(Buffer.byteLength(at.capabilities[0].path), 1024);
+  assert.deepEqual(await rowOf(1025 - "capabilities/".length), { source: "example.invalid/o/r", status: "incomplete", reason: "over-budget", limit: { name: "path-bytes", value: 1024 } });
+});
