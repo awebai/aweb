@@ -13,13 +13,11 @@ package main
 // command never reports a link.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -98,8 +96,24 @@ func invalidLinkCode(format string, args ...any) *refusal {
 	return refuse("link_code_invalid", "the link code is not the dashboard's: "+format+"; copy it again from the dashboard", args...)
 }
 
-// parseIDLinkCode reads a code exactly, at most idLinkCodeMaxBytes. Its service must be a bare origin,
-// https except on a loopback host, and every field printable text.
+// closedObject is raw as exactly one JSON object holding exactly names: no
+// duplicate, differently cased or other key, and nothing after it
+// (checkExactKeys).
+func closedObject(raw []byte, names ...string) (map[string]json.RawMessage, bool) {
+	allowed := map[string]bool{}
+	for _, name := range names {
+		allowed[name] = true
+	}
+	var fields map[string]json.RawMessage
+	if checkExactKeys("the JSON", raw, allowed) != nil || json.Unmarshal(raw, &fields) != nil || len(fields) != len(names) {
+		return nil, false
+	}
+	return fields, true
+}
+
+// parseIDLinkCode reads a code exactly, at most idLinkCodeMaxBytes, as one
+// closed JSON object. Its service must be a bare origin, https except on a
+// loopback host, and every field non-empty printable text.
 func parseIDLinkCode(code string) (idLinkCode, error) {
 	code = strings.TrimSpace(code)
 	if len(code) > idLinkCodeMaxBytes {
@@ -113,38 +127,23 @@ func parseIDLinkCode(code string) (idLinkCode, error) {
 	if err != nil {
 		return idLinkCode{}, invalidLinkCode("it is not unpadded base64url")
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return idLinkCode{}, invalidLinkCode("it is not a JSON object")
-	}
-	names := make([]string, 0, len(fields))
-	for name := range fields {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	if strings.Join(names, ",") != "account,address,challenge,service,v" {
-		return idLinkCode{}, invalidLinkCode("it holds %s, not exactly v, service, account, address and challenge", strings.Join(names, ", "))
+	fields, ok := closedObject(raw, "v", "service", "account", "address", "challenge")
+	if !ok {
+		return idLinkCode{}, invalidLinkCode("it is not one JSON object of exactly v, service, account, address and challenge")
 	}
 	var version int
 	if err := json.Unmarshal(fields["v"], &version); err != nil || version != 1 {
 		return idLinkCode{}, invalidLinkCode("its version is not 1")
 	}
-	text := func(name string) (string, error) {
-		var value string
-		if err := json.Unmarshal(fields[name], &value); err != nil || value == "" {
-			return "", invalidLinkCode("its %s is not a non-empty string", name)
-		}
-		for _, r := range value {
-			if !unicode.IsPrint(r) {
-				return "", invalidLinkCode("its %s holds a character that cannot be shown", name)
-			}
-		}
-		return value, nil
-	}
 	var out idLinkCode
 	for name, into := range map[string]*string{"service": &out.Service, "account": &out.Account, "address": &out.Address, "challenge": &out.Challenge} {
-		if *into, err = text(name); err != nil {
-			return idLinkCode{}, err
+		if err := json.Unmarshal(fields[name], into); err != nil || *into == "" {
+			return idLinkCode{}, invalidLinkCode("its %s is not a non-empty string", name)
+		}
+		for _, r := range *into {
+			if !unicode.IsPrint(r) {
+				return idLinkCode{}, invalidLinkCode("its %s holds a character that cannot be shown", name)
+			}
 		}
 	}
 	base, audience, err := awid.CanonicalTeamServerURL(out.Service)
@@ -238,16 +237,18 @@ func executePersonIDLink(ctx context.Context, p *personSelection, readCode func(
 	if err != nil {
 		return idLinkOutput{}, fmt.Errorf("read the answer from %s: %w", code.Service, err)
 	}
-	var answered struct {
-		Code string `json:"code"`
+	// Every answer is exactly {"code": ...}.
+	answered := ""
+	if body, ok := closedObject(answer, "code"); ok {
+		if json.Unmarshal(body["code"], &answered) != nil {
+			answered = ""
+		}
 	}
-	decoder := json.NewDecoder(bytes.NewReader(answer))
-	decoder.DisallowUnknownFields()
-	known := decoder.Decode(&answered) == nil
-	if response.StatusCode == http.StatusAccepted && known && answered.Code == idLinkPending {
+	known := answered != ""
+	if response.StatusCode == http.StatusAccepted && known && answered == idLinkPending {
 		return idLinkOutput{Status: "pending", Service: code.Service, Account: code.Account, Address: code.Address, DIDAW: record.StableID}, nil
 	}
-	if refused, ok := idLinkRefusals[response.StatusCode]; ok && known && answered.Code == refused.code {
+	if refused, ok := idLinkRefusals[response.StatusCode]; ok && known && answered == refused.code {
 		says := refused.says
 		if strings.Contains(says, "%s") {
 			says = fmt.Sprintf(says, record.StableID)

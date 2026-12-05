@@ -239,6 +239,9 @@ func TestPersonLinkRefusesACodeThatIsNotTheDashboards(t *testing.T) {
 		"a service with a query": with("service", service.origin+"?next=x"),
 		"longer than any code":   with("address", strings.Repeat("a", idLinkCodeMaxBytes)+"@example.com"),
 		"a control character":    with("address", "person@example.com\x1b[2J"),
+		"a duplicate service": "aw_link_v1_" + base64.RawURLEncoding.EncodeToString([]byte(
+			`{"v":1,"service":"https://elsewhere.example","account":"`+linkAccount+`","address":"`+linkAddress+`","challenge":"`+linkChallenge+`","service":"`+service.origin+`"}`)),
+		"trailing data": "aw_link_v1_" + base64.RawURLEncoding.EncodeToString(append(raw, []byte(` {}`)...)),
 	}
 	for name, code := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -254,6 +257,25 @@ func TestPersonLinkRefusesACodeThatIsNotTheDashboards(t *testing.T) {
 				t.Fatalf("prompts %d, questions %d, requests %d; want only the code asked for", term.prompts, len(term.questions), len(service.requests)-before)
 			}
 		})
+	}
+}
+
+// The valid neighbour of the refused codes: exactly the dashboard's fields,
+// with an address in printable Unicode, is proposed.
+func TestPersonLinkAcceptsAPrintableUnicodeAddress(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newPersonWorld(t, ctx)
+	service := newLinkService(t)
+	address := "pérsona@example.com"
+	term := &linkTerminal{code: linkCode(t, map[string]any{"v": 1, "service": service.origin, "account": linkAccount, "address": address, "challenge": linkChallenge}), confirm: true}
+	p, read := w.linkingAt(term)
+	out, err := executePersonIDLink(ctx, p, read, w.Resolver)
+	if err != nil || out.Status != "pending" || out.Address != address {
+		t.Fatalf("a Unicode address: %+v, %v", out, err)
+	}
+	if len(service.requests) != 1 || !strings.Contains(string(service.requests[0].body), address) {
+		t.Fatalf("requests %d", len(service.requests))
 	}
 }
 
@@ -386,9 +408,14 @@ func TestPersonLinkReportsTheServicesRefusal(t *testing.T) {
 		status int
 		body   string
 	}{
-		"a 200 claiming a link":     {http.StatusOK, `{"link_id":"link-1","account":"` + linkAccount + `","did_aw":"` + w.Person.StableID + `"}`},
-		"a 202 with another code":   {http.StatusAccepted, `{"code":"linked"}`},
-		"a 202 with an extra field": {http.StatusAccepted, `{"code":"confirm_in_browser","link_id":"link-1"}`},
+		"a 200 claiming a link":        {http.StatusOK, `{"link_id":"link-1","account":"` + linkAccount + `","did_aw":"` + w.Person.StableID + `"}`},
+		"a 202 with another code":      {http.StatusAccepted, `{"code":"linked"}`},
+		"a 202 with an extra field":    {http.StatusAccepted, `{"code":"confirm_in_browser","link_id":"link-1"}`},
+		"a 202 with a second document": {http.StatusAccepted, `{"code":"confirm_in_browser"}{"code":"linked"}`},
+		"a 202 with trailing text":     {http.StatusAccepted, `{"code":"confirm_in_browser"} linked`},
+		"a 202 with another key case":  {http.StatusAccepted, `{"CODE":"confirm_in_browser"}`},
+		"a 202 with a duplicate code":  {http.StatusAccepted, `{"code":"linked","code":"confirm_in_browser"}`},
+		"a 404 with another key case":  {http.StatusNotFound, `{"Code":"challenge_unknown"}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			service.status, service.body = answer.status, answer.body
