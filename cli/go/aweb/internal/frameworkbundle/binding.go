@@ -16,12 +16,18 @@ const (
 	StepShape     = "shape"
 	StepOwnership = "ownership"
 	StepDigest    = "digest"
+	// StepInterpreter is the host Node check, which runs before the bundle is
+	// used for a launch.
+	StepInterpreter = "interpreter"
 )
 
 // Refusal is a failed proof. Callers report it with wake_service_path.
 type Refusal struct {
 	Step   string
 	Detail string
+	// Reason is the framework's own code for the failure, when it has one:
+	// E_NODE_UNSUPPORTED for an interpreter outside SupportedNode.
+	Reason string
 }
 
 func (r *Refusal) Error() string {
