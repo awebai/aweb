@@ -356,7 +356,7 @@ test("a package soul's resolutions, in its declared order: off, its own package,
   ]);
 });
 
-test("a lock entry whose path is not a wire path is that row's lock-invalid, with no pin, before field-bytes; the valid row beside it keeps its result", async () => {
+test("a lock entry whose path is not a wire path is that row's path-invalid, with no pin, before field-bytes; the valid row beside it keeps its result", async () => {
   const other = (id, path) => ({ source: `catalog:${id}`, url: "/nonexistent", version: "v1", commit: "a".repeat(40), path, integrity: `sha256-${"b".repeat(64)}`, capabilities: ["x"] });
   const dotted = `oats-package/../${"x".repeat(1100)}`;
   const f = await verifiedPackage({ others: { q: other("q", "/abs/oats-package"), r: other("r", dotted), e: other("e", "a//b"), d: other("d", "./a") } });
@@ -364,7 +364,7 @@ test("a lock entry whose path is not a wire path is that row's lock-invalid, wit
   assert.equal(rows[0].status, "verified");
   assert.deepEqual(rows[0].pin, pinOf(f));
   for (const [i, id] of [[1, "q"], [2, "r"], [3, "e"], [4, "d"]]) {
-    assert.deepEqual(rows[i], { id, version: "v1", status: "not-verified", why: "lock-invalid", lock: f.lockFile });
+    assert.deepEqual(rows[i], { id, version: "v1", status: "not-verified", why: "path-invalid", lock: f.lockFile });
   }
   assert.doesNotMatch(JSON.stringify(rows), /\/abs\/oats-package|\.\.\//, "the raw path never reaches the envelope");
 });

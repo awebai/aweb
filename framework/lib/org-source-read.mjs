@@ -212,7 +212,7 @@ async function packageRow({ id, version }, lock, { remote, remoteOptions, read }
   if (!entry) return { ...head, status: "not-verified", why: "no-entry", lock: lock.file };
   if (entry.version !== version) return { ...head, status: "not-verified", why: "version-differs", lock: lock.file };
   // startup's validateLock admits any non-empty path; one the wire cannot carry refuses this row only, and is not shown.
-  if (!isWirePath(entry.path)) return { ...head, status: "not-verified", why: "lock-invalid", lock: lock.file };
+  if (!isWirePath(entry.path)) return { ...head, status: "not-verified", why: "path-invalid", lock: lock.file };
   for (const [field, value] of [["pin.source", entry.source], ["pin.path", entry.path]]) {
     if (bytesOf(value) > PATH_BYTES) return { ...head, status: "incomplete", reason: "over-budget", lock: lock.file, limit: { name: "field-bytes", field, value: PATH_BYTES } };
   }
