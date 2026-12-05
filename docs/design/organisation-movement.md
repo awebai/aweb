@@ -25,7 +25,8 @@ replacement power. Obtaining the child's current key does not remove that
 power. Member identity custody remains an independent decision in every case.
 
 The hosted implementation owner must review its own storage and custody fit
-against Cloud `docs/design/custody-and-bootstrap.md` section 8. This public
+against Cloud `docs/design/custody-and-bootstrap.md` sections 1 and 7.4 for
+movement, and section 8 for creation of the two profiles. This public
 design requires no particular hostname, database schema or deployment system.
 
 The contracts for [namespace continuity](../id-certificates.md#namespace-continuity-and-replacement),
@@ -39,9 +40,11 @@ rotation, recovery or retry as a different act.
 1. **Same domain, new servers:** preserve the authorities and identifiers;
    establish destination service, transfer only authorized state, then change
    routing. Moving mail and moving the registry are separate operations.
-2. **New key holder:** transfer custody of specifically named keys or use the
-   existing rotation operations. Do not promise exclusive custody of a key
-   another holder has known; rotate to establish a new signing boundary.
+2. **New key holder:** use the provider's supported custody operation for
+   specifically named keys. A provider may offer rotation only: the hosted
+   profile has no private-key export lane and rotates to a key the customer
+   generated outside the service. Do not promise exclusive custody of a key
+   another holder has known; rotation establishes a new signing boundary.
 3. **New domain:** establish the destination namespace and teams. Registered
    identities retain their original issuing domain. New team IDs and address
    names are distinct from the old ones, even if the same identities join.
@@ -63,7 +66,7 @@ unverified export. Existing authorization and visibility rules govern reads.
 | Object | Same-domain server move | Custody change | Domain change | Authority, old access and completion |
 |---|---|---|---|---|
 | Namespace and root epochs | Preserve the namespace, current controller, epochs and delegation witnesses. A registry migration must retain the evidence needed to verify them. | Use two-key namespace rotation for continuity when both keys are available. New-key-only DNS/parent recovery opens a replacement epoch; do not label it rotation. | Create the new namespace under its own DNS or parent authority. Retain the old issuer's namespace and evidence for identities issued there. | Current controller proofs and exact DNS/parent checks are the existing owners. Read back current key, epoch kind/sequence and delegation witnesses independently. A hosted parent's replacement power persists on its child domain. |
-| Namespace and team private keys | No transfer is implied. Customer keys remain at their customer holder even if the destination hosts messaging. | Inventory each key and holder separately. Destination proves possession through the existing role-specific act. Rotate keys previously shared with the source when exclusive future signing is required. | No old key automatically controls the new namespace. A deliberate reuse still requires the new domain's authority and does not merge the namespaces. | A reported erasure is not proof that no copy exists. Verify old-key refusals after rotation using that operation's existing semantics. Never export member keys merely because organisation keys move. |
+| Namespace and team private keys | No transfer is implied. Customer keys remain at their customer holder even if the destination hosts messaging. | Inventory each key and holder separately. Destination proves possession through the existing role-specific act. The hosted profile exports no private key: it rotates to externally generated customer keys. A delegated child remains subject to its parent's replacement power after this same-domain custody change; only changing to a customer-controlled domain removes that dependency. | No old key automatically controls the new namespace. A deliberate reuse still requires the new domain's authority and does not merge the namespaces. | A reported erasure is not proof that no copy exists. Verify old-key refusals after rotation using that operation's existing semantics. Never export member keys merely because organisation keys move. |
 | Registered person/agent IDs and key logs | Keep each did:aw, current did:key, log, enrollment domain, certificate revisions and revocations. A routing change does not enroll it again. | Identity-key custody requires that identity's separate authorization. If its key rotates, retain its stable-ID log and reissue affected memberships as required. Controller/team-key possession cannot replace it. | The registered ID keeps its original issuer domain. A new address may name that same ID; it is not a new issuer. | Verify current key and complete chain at the original issuer, including replacement/revocation evidence. If that evidence cannot be preserved or served, refuse continuity; do not reset the log or manufacture a fresh identity with the old name. |
 | Local agents and carried chains | Retaining the local key retains its did:key; destination admission still verifies its carried chain and exact team credential. There is no new global identity from copying a home. | Transfer only explicitly authorized local identity custody; a new key is a new local identity unless an existing distinct replacement contract applies. | A new team needs its own admission. Do not infer a new-domain chain or global identity from the old local credential. | Independently verify the leaf key, verified issuer/human chain, team and credential at destination. Seat-start effect guards and receipts remain separate; a move does not bypass them. |
 | Teams and team-key records | Same canonical team ID, current team key and visibility. Destination service admission must accept that current authority. | Team-key rotation retains the team record but invalidates old-key credentials under the existing contract; renew credentials explicitly. | A new name:domain is a different team. Same display name, controller or roster does not confer membership. | The namespace controller owns the registered team key; the team key signs membership and the service record. Read back key, visibility and service record. An old server is not made unable to serve historical data merely by changing that record. |
