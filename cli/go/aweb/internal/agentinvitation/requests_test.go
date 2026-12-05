@@ -2,15 +2,20 @@ package agentinvitation
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/awebai/aw/aweb/awid"
@@ -107,22 +112,21 @@ func fields(t *testing.T, request Request, names ...string) map[string]json.RawM
 	return got
 }
 
-func TestMintKeepsPreparedSubjectAndSeparateStarterChain(t *testing.T) {
+func TestMintKeepsPreparedSubjectWithoutAStarterBodyCarrier(t *testing.T) {
 	for _, global := range []bool{false, true} {
 		prepared, starter := preparedFixture(t, global)
 		human := starter.Leaf().ID()
 		seconds := uint64(60)
-		r, err := BuildMint(prepared, MintOptions{StarterChain: &starter, ForHuman: &human, AliasHint: " Ada_1 ", ExpiresInSeconds: &seconds})
+		r, err := BuildMint(prepared, MintOptions{ForHuman: &human, AliasHint: " Ada_1 ", ExpiresInSeconds: &seconds})
 		if err != nil || r.Operation() != awid.AgentInvitationMint {
 			t.Fatal("valid prepared mint refused")
 		}
-		got := fields(t, r, "subject_id", "subject_did_key", "subject_id_chain", "id_chain", "for_human", "alias_hint", "expires_in_seconds")
+		got := fields(t, r, "subject_id", "subject_did_key", "subject_id_chain", "for_human", "alias_hint", "expires_in_seconds")
 		wantID, _ := json.Marshal(prepared.Subject().ID)
 		wantKey, _ := json.Marshal(prepared.Subject().DIDKey)
 		wantSubject, _ := json.Marshal(prepared.Chain())
-		wantStarter, _ := json.Marshal(starter.Bundle())
-		if !bytes.Equal(got["subject_id"], wantID) || !bytes.Equal(got["subject_did_key"], wantKey) || !bytes.Equal(got["subject_id_chain"], wantSubject) || !bytes.Equal(got["id_chain"], wantStarter) || bytes.Equal(wantSubject, wantStarter) {
-			t.Fatal("subject or starter chain was substituted")
+		if !bytes.Equal(got["subject_id"], wantID) || !bytes.Equal(got["subject_did_key"], wantKey) || !bytes.Equal(got["subject_id_chain"], wantSubject) {
+			t.Fatal("prepared subject chain was substituted")
 		}
 		if string(got["alias_hint"]) != `"Ada_1"` || string(got["expires_in_seconds"]) != "60" {
 			t.Fatal("selected hint or integer lifetime lost")
@@ -168,7 +172,6 @@ func TestRequestRefusalsHaveNoBodyOrOperation(t *testing.T) {
 	empty := ""
 	badHuman := "did:key:not-a-person"
 	zero, over := uint64(59), uint64(2592001)
-	var zeroChain awid.IDChain
 	for name, build := range map[string]func() (Request, error){
 		"zero-subject-mint":   func() (Request, error) { return BuildMint(idexchange.AdmissionSubject{}, MintOptions{}) },
 		"zero-subject-accept": func() (Request, error) { return BuildAccept(idexchange.AdmissionSubject{}, token, "ada") },
@@ -177,7 +180,6 @@ func TestRequestRefusalsHaveNoBodyOrOperation(t *testing.T) {
 		"zero-token-accept":   func() (Request, error) { return BuildAccept(prepared, awid.HostedInvitationToken{}, "ada") },
 		"empty-condition":     func() (Request, error) { return BuildMint(prepared, MintOptions{ForHuman: &empty}) },
 		"invalid-condition":   func() (Request, error) { return BuildMint(prepared, MintOptions{ForHuman: &badHuman}) },
-		"zero-starter":        func() (Request, error) { return BuildMint(prepared, MintOptions{StarterChain: &zeroChain}) },
 		"low-lifetime":        func() (Request, error) { return BuildMint(prepared, MintOptions{ExpiresInSeconds: &zero}) },
 		"high-lifetime":       func() (Request, error) { return BuildMint(prepared, MintOptions{ExpiresInSeconds: &over}) },
 		"bad-hint":            func() (Request, error) { return BuildMint(prepared, MintOptions{AliasHint: "../bad"}) },
@@ -195,26 +197,18 @@ func TestRequestRefusalsHaveNoBodyOrOperation(t *testing.T) {
 	}
 }
 
-func TestMemberLabelBoundaryAndBothStarterChainKinds(t *testing.T) {
-	prepared, person := preparedFixture(t, false)
-	agent, err := awid.IDChainFromBundle(prepared.Chain())
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestMemberLabelBoundary(t *testing.T) {
 	label := strings.Repeat("A", 64)
-	for _, starter := range []awid.IDChain{person, agent} {
-		r, err := BuildMint(prepared, MintOptions{StarterChain: &starter, AliasHint: label})
-		if err != nil {
-			t.Fatal("valid starter chain or exact-limit hint refused")
-		}
-		got := fields(t, r, "subject_id", "subject_did_key", "subject_id_chain", "id_chain", "alias_hint")
-		want, _ := json.Marshal(starter.Bundle())
-		if !bytes.Equal(got["id_chain"], want) {
-			t.Fatal("person or agent starter chain changed")
-		}
-	}
 	for _, global := range []bool{false, true} {
 		prepared, _ := preparedFixture(t, global)
+		r, err := BuildMint(prepared, MintOptions{AliasHint: label})
+		if err != nil {
+			t.Fatal("valid exact-limit hint refused")
+		}
+		got := fields(t, r, "subject_id", "subject_did_key", "subject_id_chain", "alias_hint")
+		if string(got["alias_hint"]) != `"`+label+`"` {
+			t.Fatal("exact-limit hint changed")
+		}
 		if _, err := BuildAccept(prepared, tokenFixture(t, 0), label); err != nil {
 			t.Fatal("valid exact-limit local alias or global name refused")
 		}
@@ -281,5 +275,88 @@ func TestInspectAndRequestSnapshotsWithholdBearers(t *testing.T) {
 	encoded, _ := json.Marshal(r)
 	if !reflect.DeepEqual(encoded, []byte("{}")) {
 		t.Fatal("JSON exposed request data")
+	}
+}
+
+// Composition only: public vector keys in an interactive fixture signer and a
+// real HTTP receiver. This proves selected-chain transport, not current starter
+// authority, a keychain session or an invitation service's acceptance.
+func TestMintCarriesTheSelectedStarterChainOnlyInTheHeader(t *testing.T) {
+	prepared, person := preparedFixture(t, true)
+	local, _ := preparedFixture(t, false)
+	agent, err := awid.IDChainFromBundle(local.Chain())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "docs", "vectors", "id-certificates-v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vectors struct {
+		Keys map[string]struct {
+			Seed string `json:"seed_hex"`
+			Key  string `json:"did_key"`
+		} `json:"keys"`
+	}
+	if err := json.Unmarshal(data, &vectors); err != nil {
+		t.Fatal(err)
+	}
+	for name, starter := range map[string]awid.IDChain{"person": person, "carried-local-agent": agent} {
+		t.Run(name, func(t *testing.T) {
+			keyName, scope, stableID := "alice", awid.IdentityModeGlobal, starter.Leaf().ID()
+			if name == "carried-local-agent" {
+				keyName, scope, stableID = "coordinator", awid.IdentityModeLocal, ""
+			}
+			fixture := vectors.Keys[keyName]
+			did := fixture.Key
+			seed, err := hex.DecodeString(fixture.Seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := ed25519.NewKeyFromSeed(seed)
+			cert, err := awid.SignTeamCertificate(key, awid.TeamCertificateFields{Team: "crew:example.test", MemberDIDKey: did, MemberDIDAW: stableID, Alias: "starter", IdentityScope: scope})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request, err := BuildMint(prepared, MintOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			expectedHeader, err := awid.EncodeIDChainHeader(starter.Bundle())
+			if err != nil {
+				t.Fatal(err)
+			}
+			subjectHeader, err := awid.EncodeIDChainHeader(prepared.Chain())
+			if err != nil || expectedHeader == subjectHeader {
+				t.Fatal("fixture did not distinguish starter and subject")
+			}
+			fields(t, request, "subject_id", "subject_did_key", "subject_id_chain")
+			var hits atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/spawn/agent-invitations" || !bytes.Equal(body, request.Body()) {
+					t.Error("mint target or original body changed")
+				}
+				if r.Header.Get(awid.HeaderIDChain) != expectedHeader {
+					t.Error("starter chain header omitted or replaced by subject chain")
+				}
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer server.Close()
+			client, err := awid.NewWithInteractiveSigner(server.URL+"/api", did, cert, func(payload []byte, _ string) (string, []byte, error) { return did, ed25519.Sign(key, payload), nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := client.SetIDChain(starter.Bundle()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.PostAgentInvitation(context.Background(), request.Operation(), request.Body()); err != nil || hits.Load() != 1 {
+				t.Fatal("mint did not make one selected-service request", err)
+			}
+		})
 	}
 }
