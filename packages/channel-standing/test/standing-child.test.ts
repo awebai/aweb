@@ -1,19 +1,18 @@
-// The packaged plugin as Claude Code starts it, for a standing seat: the seat
-// is selected before any aw configuration is read, the pinned client runs the
-// channel, its awakenings arrive as channel notifications, and the plugin's
-// stdout carries MCP only.
-import { mkdtempSync, rmSync } from "node:fs";
+// The packaged standing edition as Claude Code starts it: it reads no aw
+// configuration, the seat's pinned client runs the channel, its awakenings
+// arrive as channel notifications, and the plugin's stdout carries MCP only.
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, test } from "vitest";
 import { streamStateLine } from "@awebai/channel-core";
-import { childEnvironment } from "./helpers/child_env.js";
-import { launchPackagedMCPChild, type PackagedMCPChild } from "./helpers/packaged_mcp.js";
-import { standingClient, type StandingClient, type StandingClientScript } from "./helpers/standing_client.js";
+import { childEnvironment } from "../../channel/test/helpers/child_env.js";
+import { launchPackagedMCPChild, type PackagedMCPChild } from "../../channel/test/helpers/packaged_mcp.js";
+import { standingClient, type StandingClient, type StandingClientScript } from "../../channel/test/helpers/standing_client.js";
 
-const channelRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+const standingRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
 
@@ -31,7 +30,7 @@ function client(script: StandingClientScript): StandingClient {
 }
 
 async function launch(c: StandingClient, extra: NodeJS.ProcessEnv = {}): Promise<PackagedMCPChild & { stdoutLines: () => unknown[]; exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }> }> {
-  const launched = await launchPackagedMCPChild(channelRoot, workdir(), { AWEB_STANDING_IDENTITY_HOME: c.home, AWEB_STANDING_CLIENT: c.path, ...extra });
+  const launched = await launchPackagedMCPChild(standingRoot, workdir(), { AWEB_STANDING_IDENTITY_HOME: c.home, AWEB_STANDING_CLIENT: c.path, ...extra });
   cleanups.push(() => { launched.child.kill("SIGKILL"); });
   const lines: unknown[] = [];
   let buffer = "";
@@ -92,7 +91,7 @@ test("in session delivery the plugin starts no stream: the pinned client is neve
 
 test("half a standing seat is refused before anything starts", async () => {
   const c = client({ exit: "wait" });
-  const definitionArgs = [join(channelRoot, "dist", "index.js")];
+  const definitionArgs = [join(standingRoot, "dist", "index.js")];
   const child = spawn("node", definitionArgs, { cwd: workdir(), env: childEnvironment({ AWEB_STANDING_IDENTITY_HOME: c.home }), stdio: ["pipe", "pipe", "pipe"] });
   let stderr = "";
   child.stderr.setEncoding("utf8");
@@ -101,6 +100,36 @@ test("half a standing seat is refused before anything starts", async () => {
   expect(code).not.toBe(0);
   expect(stderr).toMatch(/AWEB_STANDING_IDENTITY_HOME is set without AWEB_STANDING_CLIENT/);
   expect(c.calls()).toEqual([]);
+});
+
+test("with no standing seat the edition refuses to start: it never serves the aw channel", async () => {
+  const child = spawn("node", [join(standingRoot, "dist", "index.js")], { cwd: workdir(), env: childEnvironment({ AWEB_IDENTITY_HOME: "/nonexistent/.aw" }), stdio: ["pipe", "pipe", "pipe"] });
+  let stderr = "";
+  let stdout = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => { stdout += chunk; });
+  const code = await new Promise<number | null>((resolve) => child.once("exit", resolve));
+  expect(code).not.toBe(0);
+  expect(stderr).toMatch(/no standing seat: .*the aw channel is the aweb-channel plugin/);
+  expect(stdout).toBe("");
+});
+
+test("the edition is its own plugin: its own package, plugin ID and MCP server, never the aw channel's", async () => {
+  const read = (root: string, file: string) => JSON.parse(readFileSync(join(root, file), "utf8"));
+  const legacyRoot = join(standingRoot, "..", "channel");
+  expect(read(standingRoot, "package.json").name).toBe("@awebai/claude-channel-standing");
+  expect(read(standingRoot, ".claude-plugin/plugin.json").name).toBe("aweb-channel-standing");
+  expect(Object.keys(read(standingRoot, ".mcp.json").mcpServers)).toEqual(["aweb-channel-standing"]);
+  expect(read(legacyRoot, "package.json").name).toBe("@awebai/claude-channel");
+  expect(read(legacyRoot, ".claude-plugin/plugin.json").name).toBe("aweb-channel");
+  expect(Object.keys(read(legacyRoot, ".mcp.json").mcpServers)).toEqual(["aweb-channel"]);
+  const c = client({ lines: [], exit: "wait" });
+  const plugin = await launch(c);
+  expect(plugin.runtimeName).toBe("aweb-channel-standing");
+  plugin.child.kill("SIGTERM");
+  await plugin.exited;
 });
 
 async function waitFor(condition: () => boolean, timeoutMs = 15_000): Promise<void> {

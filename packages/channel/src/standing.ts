@@ -8,7 +8,7 @@ import { isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 import { parseStdioLine, type ChannelAwakening } from "@awebai/channel-core";
 import { channelInstructions, externalDeliveryInstructions, type ChannelCLI } from "./instructions.js";
-import { handleClaudeStreamState } from "./stream_state.js";
+import { handleClaudeStreamState } from "./claude.js";
 
 export interface StandingSeat {
   /** The seat's standing home, as the framework selected it. */

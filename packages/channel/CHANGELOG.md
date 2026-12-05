@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- A standing seat (`AWEB_STANDING_IDENTITY_HOME` and `AWEB_STANDING_CLIENT`)
-  is served by its pinned aweb client: the plugin runs that client's
-  `channel stdio`, presents its awakenings and acknowledges each presented
-  mail with the same client and home. The `aw` path is unchanged.
 - Live agent activity publishing is removed, with its Claude Code hooks
   (`hooks/hooks.json`) and the hook socket. The identity home's
   `activity.yaml` is no longer read.

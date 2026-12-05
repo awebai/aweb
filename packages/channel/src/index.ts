@@ -7,7 +7,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
-  type ChannelAwakening,
   CHANNEL_CORE_SECURITY_CONTRACT,
   createChannelClient,
   createChannelCredentialReload,
@@ -28,10 +27,9 @@ import {
   startPresenceHeartbeat,
 } from "@awebai/channel-core";
 import { AW_CLI, channelInstructions, externalDeliveryInstructions } from "./instructions.js";
-import { handleClaudeStreamState } from "./stream_state.js";
-import { runStandingRelay, selectStandingSeat, standingChannelInstructions, standingExternalDeliveryInstructions, type StandingSeat } from "./standing.js";
+import { handleClaudeStreamState, notifyClaudeAwakening } from "./claude.js";
 
-export { handleClaudeStreamState };
+export { handleClaudeStreamState, notifyClaudeAwakening };
 
 // Re-exported so the built plugin bundle carries the channel-core security
 // contract sentinel that the freshness gate (check-package-dist.mjs) asserts.
@@ -39,13 +37,6 @@ export { resolveRegistryFallbackURL, CHANNEL_CORE_SECURITY_CONTRACT };
 
 export function loadChannelConfig(workdir: string) {
   return resolveConfig(workdir);
-}
-
-export function notifyClaudeAwakening(mcp: Server, awakening: ChannelAwakening) {
-  return mcp.notification({
-    method: "notifications/claude/channel",
-    params: { content: awakening.content, meta: awakening.meta },
-  });
 }
 
 /**
@@ -132,10 +123,6 @@ export function createChannelTraceSink(
 }
 
 async function main() {
-  // A standing seat is selected before anything of the aw channel is read:
-  // its pinned client runs the channel, and nothing falls back to aw.
-  const standing = selectStandingSeat(process.env);
-  if (standing) return standingMain(standing);
   const workdir = process.cwd();
   const config = await loadChannelConfig(workdir);
   const client = createChannelClient(config);
@@ -233,46 +220,6 @@ async function main() {
     await receipt.onClose();
     await traceSink?.flush();
   }
-}
-
-/**
- * A standing seat's channel: the same MCP surface, with the seat's pinned
- * client running the stream (runStandingRelay). Delivery stays exclusive: when
- * it is external, no stream is started.
- */
-async function standingMain(seat: StandingSeat) {
-  const delivery = resolveChannelDelivery();
-  if (delivery.warning) console.error(delivery.warning);
-  if (delivery.mode === "session") {
-    console.error(CHANNEL_EXTERNAL_DELIVERY_NOTICE);
-    const external = createChannelMCPServer({
-      capabilities: {},
-      instructions: standingExternalDeliveryInstructions(),
-    });
-    await external.connect(new StdioServerTransport());
-    for (const signal of ["SIGINT", "SIGTERM"] as const) {
-      process.once(signal, () => process.kill(process.pid, signal));
-    }
-    return;
-  }
-  const abort = new AbortController();
-  process.once("SIGINT", () => abort.abort());
-  process.once("SIGTERM", () => abort.abort());
-  process.stdin.once("end", () => abort.abort());
-  const mcp = createChannelMCPServer({
-    capabilities: { experimental: { "claude/channel": {} } },
-    instructions: standingChannelInstructions(),
-  });
-  await mcp.connect(new StdioServerTransport());
-  await runStandingRelay({
-    seat,
-    notify: (awakening) => notifyClaudeAwakening(mcp, awakening),
-    signal: abort.signal,
-    log: (message) => console.error(message),
-  });
-  // The host shut the plugin down and the channel is reaped: release stdin so
-  // the process ends.
-  await mcp.close();
 }
 
 type ChannelDispatchOptions = Parameters<typeof dispatchAgentEvent>[0];
