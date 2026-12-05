@@ -299,3 +299,95 @@ test("read-only: every git runs in the mode's own short environment, with no sys
   // The distinguishing negative: the ordinary session's git (and its core.sshCommand lookup) inherit them.
   assert.deepEqual(readInChild(c, { offline: true }).sort(), ["env", "global", "system"]);
 });
+
+/** The peel the offline read asks the cache (`rev-parse --verify -q <oid>^{commit}`), answered by this host's real
+ *  git: 0 for a present commit, 1 for an object id that is absent or does not peel to a commit, 128 for a cache git
+ *  refuses to open (git's own different-owner test switch, GIT_TEST_ASSUME_DIFFERENT_OWNER, unprivileged and
+ *  synthetic: no host with another owner) and for a directory that is no repository. */
+test("real git: the cache peel exits 0 for a present commit, 1 for an absent or non-commit object, 128 for a refused cache or no repository", async () => {
+  const c = await cached();
+  const peel = async (dir, oid, env = {}) => {
+    try { await runGit(["--no-optional-locks", "-C", dir, "rev-parse", "--verify", "-q", `${oid}^{commit}`], { env: { ...process.env, ...env } }); return 0; }
+    catch (error) { return error.code; }
+  };
+  const tree = git(c.entry, "rev-parse", `${c.commit}^{tree}`);
+  assert.equal(await peel(c.entry, c.commit), 0);
+  assert.equal(await peel(c.entry, "1".repeat(40)), 1);
+  assert.equal(await peel(c.entry, tree), 1);
+  assert.equal(await peel(c.entry, c.commit, { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" }), 128);
+  assert.equal(await peel(scratch(), c.commit), 128);
+});
+
+/** A git runner whose cache peel fails as `failure` says; every other git call is the real one. */
+const peelFails = (failure) => (args, opts) => (args.some((a) => a.endsWith("^{commit}")) ? failure(args, opts) : runGit(args, opts));
+const exited = (code, stderr = "") => () => Promise.reject(Object.assign(new Error(`Command failed: git (exit ${code})`), { code, signal: null, killed: false, stdout: Buffer.alloc(0), stderr: Buffer.from(stderr), overflowed: false, timedOut: false }));
+const gitFailed = (expected) => (e) => {
+  assert.equal(e.code, "E_REMOTE_UNREADABLE");
+  assert.equal(e.details.reason, "git-failed");
+  assert.deepEqual({ status: e.details.status, signal: e.details.signal, start: e.details.start }, { status: null, signal: null, start: null, ...expected });
+  return true;
+};
+
+test("offline, both sessions: a cache git fails to open is git-failed with its exit status, a missing commit stays not-cached, a held one reads", async () => {
+  const c = await cached();
+  for (const session of [readOnly, () => createReadSession({ offline: true })]) {
+    const read = (oid, exec) => readRemoteFile(c.url, oid, "a.txt", { cacheDir: c.cacheDir, session: session(), ...(exec ? { exec } : {}) });
+    assert.equal(text(await read(c.commit)), "one\n");
+    await assert.rejects(read("1".repeat(40)), reason("not-cached"));
+    // Real git refusing the cache: exit 128.
+    const differentOwner = (args, opts) => runGit(args, { ...opts, env: { ...(opts?.env ?? {}), GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" } });
+    await assert.rejects(read(c.commit, peelFails(differentOwner)), (e) => gitFailed({ status: 128 })(e) && /\(exit 128\)/.test(e.message));
+    // The reason comes from the exit status, never from git's words: text the stderr classifier reads as a missing
+    // object is still git-failed.
+    await assert.rejects(read(c.commit, peelFails(exited(128, "fatal: bad object 0000\n"))), gitFailed({ status: 128 }));
+    await assert.rejects(read(c.commit, peelFails(exited(129, "error: unknown option\n"))), gitFailed({ status: 129 }));
+  }
+});
+
+test("offline: a cache peel git ended by a signal, or git that could not start, is git-failed naming which; a peel the clock ended keeps its timeout", async () => {
+  const c = await cached();
+  const read = (exec) => readRemoteFile(c.url, c.commit, "a.txt", { cacheDir: c.cacheDir, session: readOnly(), exec });
+  const killed = () => Promise.reject(Object.assign(new Error("Command failed: git"), { code: null, signal: "SIGKILL", killed: false, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), overflowed: false, timedOut: false }));
+  const notStarted = () => Promise.reject(Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT", errno: -2, syscall: "spawn git", stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), overflowed: false, timedOut: false }));
+  const clocked = () => Promise.reject(Object.assign(new Error("Command failed: git (timed out after 1 ms)"), { code: null, killed: true, signal: "SIGTERM", timedOut: true, overflowed: false, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }));
+  await assert.rejects(read(peelFails(killed)), gitFailed({ signal: "SIGKILL" }));
+  await assert.rejects(read(peelFails(notStarted)), gitFailed({ start: "ENOENT" }));
+  await assert.rejects(read(peelFails(clocked)), reason("timeout"));
+});
+
+test("online: a cache peel git fails is still healed by the fetch, as before", async () => {
+  const c = await cached();
+  renameSync(`${c.url}-gone`, c.url);
+  let failed = 0;
+  const once = (args, opts) => (failed++ === 0 ? exited(128, "fatal: detected dubious ownership\n")() : runGit(args, opts));
+  const file = await readRemoteFile(c.url, c.commit, "a.txt", { cacheDir: c.cacheDir, session: createReadSession(), exec: peelFails(once) });
+  assert.equal(text(file), "one\n");
+  assert.equal(failed > 1, true);
+});
+
+test("offline, both sessions: a cache peel the command cancelled is cancelled, not not-cached and not a failed start; git output over its budget is git-failed saying so", async () => {
+  const c = await cached();
+  // Real runGit under an already-aborted signal: the command gave the read up, git answered nothing.
+  const cancelled = (args, opts) => { const ac = new AbortController(); ac.abort(); return runGit(args, { ...opts, signal: ac.signal }); };
+  // Real runGit with a one-byte output budget: the kernel's own cleanup ends git, which is no terminal signal of git's.
+  const overBudget = (args, opts) => runGit(args, { ...opts, maxBuffer: 1 });
+  for (const session of [readOnly, () => createReadSession({ offline: true })]) {
+    const read = (exec) => readRemoteFile(c.url, c.commit, "a.txt", { cacheDir: c.cacheDir, session: session(), exec });
+    await assert.rejects(read(peelFails(cancelled)), (e) => {
+      assert.equal(e.code, "E_REMOTE_UNREADABLE");
+      assert.equal(e.details.reason, "unknown");
+      assert.equal(e.details.cancelled, true);
+      assert.equal(e.details.start, undefined);
+      return true;
+    });
+    await assert.rejects(read(peelFails(overBudget)), (e) => gitFailed({})(e) && /output exceeded its budget/.test(e.message) && !/signal/.test(e.message));
+  }
+});
+
+test("online: a cache peel the command cancelled is still not held, and the fetch reads it, as before", async () => {
+  const c = await cached();
+  renameSync(`${c.url}-gone`, c.url);
+  let first = true;
+  const cancelledOnce = (args, opts) => { if (!first) return runGit(args, opts); first = false; const ac = new AbortController(); ac.abort(); return runGit(args, { ...opts, signal: ac.signal }); };
+  assert.equal(text(await readRemoteFile(c.url, c.commit, "a.txt", { cacheDir: c.cacheDir, session: createReadSession(), exec: peelFails(cancelledOnce) })), "one\n");
+});
