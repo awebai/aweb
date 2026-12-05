@@ -38,6 +38,13 @@ HOSTED_MANIFEST = (
 HOSTED_REVISION = "254c98ce087f5ce95ad57b7485b341309ea711ee"
 HOSTED_ORIGIN = "http://hosted.localhost:8000"
 HOSTED_NAME = "aeen-cloud:254c98ce"
+CANDIDATE_INDEX = (
+    "sha256:bf0da2be214d2729926142b6f02c402a73852295d6045f7b09e8c41f7ccf7ac1"
+)
+CANDIDATE_MANIFEST = (
+    "sha256:841b5152ed3c4218616354455e28a7212846476b50d13f7f285619ef2f5b183c"
+)
+CANDIDATE_REVISION = "c2189d713a139a437e8778c8cc742977e0d68958"
 PINNED = {
     "dns": "coredns/coredns:1.11.3@sha256:9caabbf6238b189a65d0d6e6ac138de60d6a1c419e5a341fbbb7c78382559c6e",
     "postgres": "postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d",
@@ -49,7 +56,9 @@ HOSTED_STORE = "postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941
 
 class MixedFederationStack(unittest.TestCase):
     def configuration(self, dns=None):
-        return probe.configuration(Path("/work"), SOURCE_SHA, dns)
+        return probe.configuration(
+            Path("/work"), SOURCE_SHA, dns, probe.HOSTED["v0.1.0"]
+        )
 
     def test_alpha_is_the_released_server_image_by_digest(self):
         alpha = self.configuration()["services"]["aweb-alpha"]
@@ -189,7 +198,9 @@ class MixedFederationArtifacts(unittest.TestCase):
         return record
 
     def test_the_gates_load_record_names_the_agreed_image(self):
-        self.assertEqual(probe.hosted_record_findings(self.record()), [])
+        self.assertEqual(
+            probe.hosted_record_findings(self.record(), probe.HOSTED["v0.1.0"]), []
+        )
 
     def test_any_other_loaded_image_is_a_finding(self):
         for field, value in (
@@ -202,21 +213,32 @@ class MixedFederationArtifacts(unittest.TestCase):
             ("descriptor", {"digest": "sha256:" + "6" * 64}),
             ("descriptor", HOSTED_MANIFEST),
         ):
-            findings = probe.hosted_record_findings(self.record(**{field: value}))
+            findings = probe.hosted_record_findings(
+                self.record(**{field: value}), probe.HOSTED["v0.1.0"]
+            )
             self.assertEqual(len(findings), 1, field)
             self.assertIn(field, findings[0])
 
     def test_a_record_without_the_fields_is_a_finding(self):
-        self.assertTrue(probe.hosted_record_findings({}))
-        self.assertTrue(probe.hosted_record_findings(None))
+        for record in ({}, None):
+            self.assertTrue(
+                probe.hosted_record_findings(record, probe.HOSTED["v0.1.0"])
+            )
 
     def test_the_local_name_is_the_loaded_index_and_its_amd64_manifest(self):
-        self.assertEqual(probe.hosted_name_findings(HOSTED_INDEX, HOSTED_MANIFEST), [])
+        v010 = probe.HOSTED["v0.1.0"]
         self.assertEqual(
-            len(probe.hosted_name_findings("sha256:" + "7" * 64, HOSTED_MANIFEST)), 1
+            probe.hosted_name_findings(v010, HOSTED_INDEX, HOSTED_MANIFEST), []
         )
         self.assertEqual(
-            len(probe.hosted_name_findings(HOSTED_INDEX, "sha256:" + "8" * 64)), 1
+            len(
+                probe.hosted_name_findings(v010, "sha256:" + "7" * 64, HOSTED_MANIFEST)
+            ),
+            1,
+        )
+        self.assertEqual(
+            len(probe.hosted_name_findings(v010, HOSTED_INDEX, "sha256:" + "8" * 64)),
+            1,
         )
 
     def test_the_hosted_image_is_named_from_its_index_then_inspected(self):
@@ -232,7 +254,7 @@ class MixedFederationArtifacts(unittest.TestCase):
             return native.Result(0, "", "")
 
         named = probe.Probe(
-            Path("/e"), Path("/w"), SOURCE_SHA, runner
+            Path("/e"), Path("/w"), SOURCE_SHA, runner, hosted=probe.HOSTED["v0.1.0"]
         ).name_hosted_image()
         self.assertEqual(
             commands,
@@ -287,7 +309,9 @@ class MixedFederationEvidence(unittest.TestCase):
             def runner(args, input=None, timeout=None):
                 return native.Result(0, "", "")
 
-            kept = probe.Probe(evidence, work, SOURCE_SHA, runner)
+            kept = probe.Probe(
+                evidence, work, SOURCE_SHA, runner, hosted=probe.HOSTED["v0.1.0"]
+            )
             kept.write_configuration("10.0.0.2")
             self.assertIn(native.SERVICE_TOKEN, kept.compose_file.read_text())
             receipt = kept.teardown()
@@ -402,14 +426,31 @@ class HostedWorld:
     """A probe whose servers hold the given tables; a read filtered by a
     value sees only the rows it names, as Postgres would."""
 
-    def __init__(self, hosted_messages, hosted_deliveries=()):
+    def __init__(
+        self,
+        hosted_messages,
+        hosted_deliveries=(),
+        release="v0.1.0",
+        sends=None,
+        inbox=(),
+    ):
+        self.hosted = probe.HOSTED[release]
+        self.sends = list(sends or [])
+        self.inbox = list(inbox)
         self.tables = dict(
             beta=dict(messages=hosted_messages, deliveries=list(hosted_deliveries)),
             alpha=dict(messages=[], deliveries=[]),
         )
         self.facts = dict(
             alpha=dict(member=dict(home="alpha-alice", did_aw="did:aw:alice")),
-            beta=dict(member=dict(home="beta-bob", address="beta.test.local/bob")),
+            beta=dict(
+                member=dict(
+                    home="beta-bob",
+                    alias="bob",
+                    address="beta.test.local/bob",
+                    did_aw="did:aw:bob",
+                )
+            ),
             exchange=dict(
                 conversation_id="c1",
                 message_ids=["m1", "m2"],
@@ -421,6 +462,10 @@ class HostedWorld:
         )
 
     def aw(self, home, *args):
+        if "inbox" in args:
+            return native.Result(0, json.dumps(dict(messages=self.inbox)), "")
+        if self.sends:
+            return native.Result(0, json.dumps(self.sends.pop(0)), "")
         return native.Result(1, MixedFederationRefusal.OBSERVED, "")
 
     def body(self, text):
@@ -530,6 +575,161 @@ class MixedFederationServiceURLs(unittest.TestCase):
     def test_no_origin_carries_a_path(self):
         for origin in probe.ORIGINS.values():
             self.assertRegex(origin, r"^http://[a-z]+\.localhost:8000$")
+
+
+class MixedFederationRelease(unittest.TestCase):
+    def test_each_release_names_its_own_image_and_inbound_outcome(self):
+        v010, candidate = probe.HOSTED["v0.1.0"], probe.HOSTED["v0.1.1-candidate"]
+        self.assertEqual(
+            (v010.index, v010.manifest, v010.revision, v010.name, v010.inbound),
+            (HOSTED_INDEX, HOSTED_MANIFEST, HOSTED_REVISION, HOSTED_NAME, "refused"),
+        )
+        self.assertEqual(
+            (
+                candidate.index,
+                candidate.manifest,
+                candidate.revision,
+                candidate.name,
+                candidate.inbound,
+            ),
+            (
+                CANDIDATE_INDEX,
+                CANDIDATE_MANIFEST,
+                CANDIDATE_REVISION,
+                "aeen-cloud:c2189d71",
+                "accepted",
+            ),
+        )
+        self.assertEqual(set(probe.HOSTED), {"v0.1.0", "v0.1.1-candidate"})
+
+    def test_the_candidate_stack_runs_the_candidate_image(self):
+        hosted = probe.configuration(
+            Path("/work"), SOURCE_SHA, None, probe.HOSTED["v0.1.1-candidate"]
+        )["services"]["aweb-beta"]
+        self.assertEqual(hosted["image"], "aeen-cloud:c2189d71")
+        self.assertEqual(hosted["pull_policy"], "never")
+
+    def test_the_candidate_record_is_checked_against_the_candidate(self):
+        candidate = probe.HOSTED["v0.1.1-candidate"]
+        record = dict(
+            id=CANDIDATE_INDEX,
+            top=CANDIDATE_INDEX,
+            manifest=CANDIDATE_MANIFEST,
+            platform_id=CANDIDATE_MANIFEST,
+            descriptor={"digest": CANDIDATE_MANIFEST},
+            revision=CANDIDATE_REVISION,
+        )
+        self.assertEqual(probe.hosted_record_findings(record, candidate), [])
+        self.assertTrue(probe.hosted_record_findings(record, probe.HOSTED["v0.1.0"]))
+
+    def test_a_run_names_its_hosted_release_or_is_refused(self):
+        self.assertIs(
+            probe.selected_hosted({"MIXED_FEDERATION_HOSTED": "v0.1.0"}),
+            probe.HOSTED["v0.1.0"],
+        )
+        for environment in (
+            {},
+            {"MIXED_FEDERATION_HOSTED": ""},
+            {"MIXED_FEDERATION_HOSTED": "latest"},
+        ):
+            with self.assertRaises(SystemExit):
+                probe.selected_hosted(environment)
+
+
+class MixedFederationHostedInbound(unittest.TestCase):
+    """On a release that serves federation at its root, alice's reply and
+    fresh send are delivered, and the hosted store gains exactly them."""
+
+    BASELINE = dict(
+        hosted_messages=list(MixedFederationRefusal.SENT), hosted_deliveries=[]
+    )
+    SENDS = [
+        dict(status="delivered", message_id="m3", conversation_id="c1"),
+        dict(status="delivered", message_id="m4", conversation_id="c2"),
+    ]
+
+    def inbound(self, message_id, conversation_id, body):
+        return dict(
+            message_id=message_id,
+            conversation_id=conversation_id,
+            from_did="did:aw:alice",
+            to_did="did:aw:bob",
+            body=body + "\n",
+        )
+
+    def delivery(self, message_id):
+        return dict(
+            message_id=message_id,
+            sender_did_aw="did:aw:alice",
+            target_did_aw="did:aw:bob",
+        )
+
+    def world(self, messages=None, deliveries=None, sends=None):
+        good_messages = list(MixedFederationRefusal.SENT) + [
+            self.inbound("m3", "c1", probe.REPLY_BODY),
+            self.inbound("m4", "c2", probe.FRESH_BODY),
+        ]
+        inbox = [
+            dict(message_id="m3", body=probe.REPLY_BODY + "\n"),
+            dict(message_id="m4", body=probe.FRESH_BODY + "\n"),
+        ]
+        return HostedWorld(
+            good_messages if messages is None else messages,
+            [self.delivery("m3"), self.delivery("m4")]
+            if deliveries is None
+            else deliveries,
+            release="v0.1.1-candidate",
+            sends=[dict(s) for s in (self.SENDS if sends is None else sends)],
+            inbox=inbox,
+        )
+
+    def test_both_sends_delivered_and_stored_once_each_pass(self):
+        evidence = probe.self_hosted_to_hosted(self.world())
+        self.assertEqual([s["message_id"] for s in evidence["sent"]], ["m3", "m4"])
+
+    def test_a_delivered_send_the_hosted_store_lacks_fails(self):
+        messages = list(MixedFederationRefusal.SENT) + [
+            self.inbound("m3", "c1", probe.REPLY_BODY)
+        ]
+        with self.assertRaisesRegex(AssertionError, "hosted store"):
+            probe.self_hosted_to_hosted(self.world(messages=messages))
+
+    def test_a_missing_inbound_delivery_record_fails(self):
+        with self.assertRaisesRegex(AssertionError, "hosted deliveries"):
+            probe.self_hosted_to_hosted(self.world(deliveries=[self.delivery("m3")]))
+
+    def test_an_inbound_row_naming_another_sender_fails(self):
+        messages = list(MixedFederationRefusal.SENT) + [
+            self.inbound("m3", "c1", probe.REPLY_BODY),
+            dict(self.inbound("m4", "c2", probe.FRESH_BODY), from_did="did:aw:mallory"),
+        ]
+        with self.assertRaisesRegex(AssertionError, "hosted store"):
+            probe.self_hosted_to_hosted(self.world(messages=messages))
+
+    def test_a_baseline_row_changed_fails(self):
+        messages = [
+            MixedFederationRefusal.SENT[0],
+            dict(MixedFederationRefusal.SENT[1], body="changed\n"),
+            self.inbound("m3", "c1", probe.REPLY_BODY),
+            self.inbound("m4", "c2", probe.FRESH_BODY),
+        ]
+        with self.assertRaisesRegex(AssertionError, "hosted store"):
+            probe.self_hosted_to_hosted(self.world(messages=messages))
+
+    def test_a_refused_send_on_the_candidate_fails(self):
+        with self.assertRaisesRegex(AssertionError, "send 1"):
+            probe.self_hosted_to_hosted(self.world(sends=self.SENDS[:1]))
+
+    def test_a_delivered_send_missing_from_bobs_inbox_fails(self):
+        world = self.world()
+        world.inbox = world.inbox[:1]
+        with self.assertRaisesRegex(AssertionError, "inbox"):
+            probe.self_hosted_to_hosted(world)
+
+    def test_the_reply_must_stay_in_bobs_conversation(self):
+        sends = [dict(self.SENDS[0], conversation_id="c9"), self.SENDS[1]]
+        with self.assertRaisesRegex(AssertionError, "conversation"):
+            probe.self_hosted_to_hosted(self.world(sends=sends))
 
 
 if __name__ == "__main__":

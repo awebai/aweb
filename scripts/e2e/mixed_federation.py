@@ -19,17 +19,22 @@ makes no registry write.
 Then mail in both directions. hosted-to-self-hosted: bob, on the hosted
 service, mails alice at her address and follows up in the conversation; both
 reach alice's inbox, and both stores hold them. self-hosted-to-hosted: alice
-replies, and mails bob fresh. On hosted v0.1.0 both are refused as the relay
-of an untyped peer 404: senders post to <bare origin>/v1/federation/messages
-and that service serves aweb only under /api. The hosted store holds nothing
-from alice. This case states the agreed outcome for v0.1.0; it changes only
-with a hosted release that serves /v1/federation/ at its root.
+replies, and mails bob fresh, and the hosted store is read whole against its
+state after bob's sends. The run names its hosted release in
+MIXED_FEDERATION_HOSTED, and the release states the outcome. v0.1.0 serves
+aweb only under /api, while senders post to <bare origin>/v1/federation/
+messages: both sends are the relay of its untyped 404, and its store is
+unchanged. The v0.1.1 candidate serves /v1/federation/ at its root: both are
+delivered, reach bob's inbox, and its store gains exactly them.
 
 Evidence goes to MIXED_FEDERATION_EVIDENCE. Only test identities, receipts and
 store readbacks are kept: never an image, never a key or credential.
 """
 
+from dataclasses import dataclass
+import functools
 import json
+import os
 from pathlib import Path
 import secrets
 import sys
@@ -41,17 +46,50 @@ ALPHA_IMAGE = (
     "ghcr.io/awebai/aweb-server@sha256:"
     "8e80fb151d466e57fda07912b777bf76a879573bc6cba608f67d617010736597"
 )
-HOSTED_INDEX = "sha256:d914f16d55c5bffe7d0fd4840a0c8c5eeedf562d1babe81108742e13ec5df85d"
-HOSTED_MANIFEST = (
-    "sha256:ffda59e598ccbd1969a559147c6214c5387a840d1fe89da29b9dd973a9206ae7"
-)
-HOSTED_REVISION = "254c98ce087f5ce95ad57b7485b341309ea711ee"
+
+
+@dataclass(frozen=True)
+class Hosted:
+    """One hosted release the gate loads: its image, and what a self-hosted
+    sender's mail to it must come to. The loaded image carries no dependable
+    name; the probe names it from its index, then proves the name by
+    inspection."""
+
+    label: str
+    index: str
+    manifest: str
+    revision: str
+    inbound: str
+
+    @property
+    def name(self):
+        return f"aeen-cloud:{self.revision[:8]}"
+
+
+HOSTED = {
+    hosted.label: hosted
+    for hosted in (
+        # Serves aweb only under /api: federated mail to it is refused.
+        Hosted(
+            "v0.1.0",
+            "sha256:d914f16d55c5bffe7d0fd4840a0c8c5eeedf562d1babe81108742e13ec5df85d",
+            "sha256:ffda59e598ccbd1969a559147c6214c5387a840d1fe89da29b9dd973a9206ae7",
+            "254c98ce087f5ce95ad57b7485b341309ea711ee",
+            "refused",
+        ),
+        # Serves /v1/federation/ at its root: federated mail to it is accepted.
+        Hosted(
+            "v0.1.1-candidate",
+            "sha256:bf0da2be214d2729926142b6f02c402a73852295d6045f7b09e8c41f7ccf7ac1",
+            "sha256:841b5152ed3c4218616354455e28a7212846476b50d13f7f285619ef2f5b183c",
+            "c2189d713a139a437e8778c8cc742977e0d68958",
+            "accepted",
+        ),
+    )
+}
 HOSTED_PLATFORM = "linux/amd64"
 # The gate loads the hosted image before any step and records what it loaded.
 HOSTED_RECORD = Path("/opt/vm-gate/images/cloud.json")
-# The loaded image carries no dependable name; the probe names it from its
-# index, then proves the name by inspection.
-HOSTED_NAME = "aeen-cloud:254c98ce"
 # Images pulled in the guest are pinned by digest, so a tag that moves
 # between review and run cannot change what runs.
 PINNED = {
@@ -76,7 +114,7 @@ HOSTED_GAP_DETAIL = f"Federated mail delivery to {ORIGINS['beta']} failed: HTTP 
 RESOLVERS = ("awid", "aweb-alpha", "aweb-beta", "cli")
 
 
-def configuration(work, source_sha, dns):
+def configuration(work, source_sha, dns, hosted):
     """The native probe's project with the released participants: its
     registry, zone and stores unchanged; alpha the released server; beta the
     loaded hosted image under the agreed settings; the client the released aw,
@@ -90,7 +128,7 @@ def configuration(work, source_sha, dns):
         networks=fixture["networks"],
     )
     services["aweb-beta"] = dict(
-        image=HOSTED_NAME,
+        image=hosted.name,
         pull_policy="never",
         platform=HOSTED_PLATFORM,
         environment=dict(
@@ -130,16 +168,16 @@ def configuration(work, source_sha, dns):
     return project
 
 
-def hosted_record_findings(record):
-    """What differs between the gate's load record and the agreed image."""
+def hosted_record_findings(record, hosted):
+    """What differs between the gate's load record and the selected image."""
     if not isinstance(record, dict):
         return [f"hosted record: {record!r} is not a load record"]
     want = dict(
-        id=HOSTED_INDEX,
-        top=HOSTED_INDEX,
-        manifest=HOSTED_MANIFEST,
-        platform_id=HOSTED_MANIFEST,
-        revision=HOSTED_REVISION,
+        id=hosted.index,
+        top=hosted.index,
+        manifest=hosted.manifest,
+        platform_id=hosted.manifest,
+        revision=hosted.revision,
     )
     findings = [
         f"hosted record {field}: {record.get(field)!r}, not {value}"
@@ -148,24 +186,36 @@ def hosted_record_findings(record):
     ]
     descriptor = record.get("descriptor")
     if not (
-        isinstance(descriptor, dict) and descriptor.get("digest") == HOSTED_MANIFEST
+        isinstance(descriptor, dict) and descriptor.get("digest") == hosted.manifest
     ):
         findings.append(
-            f"hosted record descriptor: {descriptor!r}, not {HOSTED_MANIFEST}"
+            f"hosted record descriptor: {descriptor!r}, not {hosted.manifest}"
         )
     return findings
 
 
-def hosted_name_findings(index_id, platform_id):
+def hosted_name_findings(hosted, index_id, platform_id):
     """What differs between the local name's image and the loaded one."""
     findings = []
-    if index_id != HOSTED_INDEX:
-        findings.append(f"{HOSTED_NAME} is {index_id}, not {HOSTED_INDEX}")
-    if platform_id != HOSTED_MANIFEST:
+    if index_id != hosted.index:
+        findings.append(f"{hosted.name} is {index_id}, not {hosted.index}")
+    if platform_id != hosted.manifest:
         findings.append(
-            f"{HOSTED_NAME} for {HOSTED_PLATFORM} is {platform_id}, not {HOSTED_MANIFEST}"
+            f"{hosted.name} for {HOSTED_PLATFORM} is {platform_id}, not {hosted.manifest}"
         )
     return findings
+
+
+def selected_hosted(environment):
+    """The hosted release a run names in MIXED_FEDERATION_HOSTED; a run that
+    names none, or another, is refused before anything starts."""
+    label = environment.get("MIXED_FEDERATION_HOSTED", "")
+    if label not in HOSTED:
+        raise SystemExit(
+            f"mixed-federation probe: MIXED_FEDERATION_HOSTED must be one of "
+            f"{sorted(HOSTED)}, not {label!r}"
+        )
+    return HOSTED[label]
 
 
 def client_version_findings(text):
@@ -228,24 +278,104 @@ def hosted_gap_verdict(results, after, *, baseline):
     return errors, dict(refused=refused, baseline=baseline, after=after)
 
 
+def hosted_inbound_verdict(results, after, *, baseline, exchange, alice, bob):
+    """Every finding of the accepted self-hosted-to-hosted legs: each send
+    delivered, the reply in bob's conversation, and the hosted store read
+    whole, independently of the sends: every row it held before unchanged, and
+    exactly one added message and one inbound delivery per send, from alice to
+    bob with what she wrote."""
+    errors, sent = [], []
+    for index, result in enumerate(results):
+        try:
+            answered = json.loads(result.stdout) if result.code == 0 else None
+        except ValueError:
+            answered = None
+        if not (isinstance(answered, dict) and answered.get("status") == "delivered"):
+            errors.append(
+                f"send {index}: not delivered: {result.code} {result.stdout!r}"
+            )
+            continue
+        sent.append(dict(answered, body=SENT_BODIES[index]))
+    if (
+        sent
+        and results[0].code == 0
+        and sent[0].get("conversation_id") != exchange["conversation_id"]
+    ):
+        errors.append(
+            f"send 0: the reply is in conversation {sent[0].get('conversation_id')}, "
+            f"not {exchange['conversation_id']}"
+        )
+    for table, label, added_row, wanted_row in (
+        (
+            "hosted_messages",
+            "hosted store",
+            lambda r: (
+                r.get("message_id"),
+                r.get("conversation_id"),
+                r.get("from_did"),
+                r.get("to_did"),
+                str(r.get("body")).strip(),
+            ),
+            lambda s: (
+                s["message_id"],
+                s["conversation_id"],
+                alice["did_aw"],
+                bob["did_aw"],
+                s["body"],
+            ),
+        ),
+        (
+            "hosted_deliveries",
+            "hosted deliveries",
+            lambda r: (
+                r.get("message_id"),
+                r.get("sender_did_aw"),
+                r.get("target_did_aw"),
+            ),
+            lambda s: (s["message_id"], alice["did_aw"], bob["did_aw"]),
+        ),
+    ):
+        before = baseline[table]
+        known = [row.get("message_id") for row in before]
+        kept = [row for row in after[table] if row.get("message_id") in known]
+        added = sorted(
+            (
+                added_row(row)
+                for row in after[table]
+                if row.get("message_id") not in known
+            ),
+            key=repr,
+        )
+        wanted = sorted((wanted_row(s) for s in sent), key=repr)
+        if len(sent) != len(results) or kept != before or added != wanted:
+            errors.append(
+                f"{label}: kept {kept} of {before}, added {added}, not {wanted}"
+            )
+    return errors, dict(sent=sent, baseline=baseline, after=after)
+
+
 class Probe(native.Probe):
-    def __init__(self, evidence, work, source_sha, runner=None):
+    def __init__(self, evidence, work, source_sha, runner=None, *, hosted):
         super().__init__(evidence, work, source_sha, runner)
+        self.hosted = hosted
         self.project = "aweb-mixed-fed-" + secrets.token_hex(6)
 
     def write_configuration(self, dns):
         self.compose_file.write_text(
-            json.dumps(configuration(self.work, self.source_sha, dns), indent=2)
+            json.dumps(
+                configuration(self.work, self.source_sha, dns, self.hosted), indent=2
+            )
         )
 
     def name_hosted_image(self):
         """Name the loaded image from its index, then read the name back:
         its id is the index and its amd64 image the agreed manifest."""
+        hosted = self.hosted
         self.require(
-            self.run("docker", "image", "tag", HOSTED_INDEX, HOSTED_NAME), "image tag"
+            self.run("docker", "image", "tag", hosted.index, hosted.name), "image tag"
         )
         index_id = self.require(
-            self.run("docker", "image", "inspect", "-f", "{{.Id}}", HOSTED_NAME),
+            self.run("docker", "image", "inspect", "-f", "{{.Id}}", hosted.name),
             "image inspect",
         ).strip()
         platform_id = self.require(
@@ -257,13 +387,13 @@ class Probe(native.Probe):
                 HOSTED_PLATFORM,
                 "-f",
                 "{{.Id}}",
-                HOSTED_NAME,
+                hosted.name,
             ),
             "image inspect --platform",
         ).strip()
-        findings = hosted_name_findings(index_id, platform_id)
+        findings = hosted_name_findings(hosted, index_id, platform_id)
         expect(not findings, "; ".join(findings))
-        return dict(name=HOSTED_NAME, id=index_id, platform_id=platform_id)
+        return dict(name=hosted.name, id=index_id, platform_id=platform_id)
 
     def teardown(self):
         """The native teardown; the kept compose file then names the
@@ -277,6 +407,7 @@ class Probe(native.Probe):
     def start(self):
         named = self.name_hosted_image()
         started = super().start()
+        started["hosted_release"] = self.hosted.label
         started["hosted_image"] = named
         health = self.require(
             self.compose(
@@ -328,7 +459,7 @@ def artifacts(probe):
         )
     )
     findings = (
-        hosted_record_findings(record)
+        hosted_record_findings(record, probe.hosted)
         + client_version_findings(version)
         + alpha_image_findings(digests)
     )
@@ -787,11 +918,18 @@ def hosted_to_self_hosted(probe):
     )
 
 
+REPLY_BODY = "alice answers"
+FRESH_BODY = "alice writes"
+SENT_BODIES = (REPLY_BODY, FRESH_BODY)
+
+
 def self_hosted_to_hosted(probe):
-    """alice replies to bob and mails him fresh. On hosted v0.1.0 both are
-    refused as the relay of the hosted service's untyped 404, and the hosted
-    store, read whole whatever the refusals were, is exactly as it was after
-    bob's sends. What alice's own server kept is recorded, not judged."""
+    """alice replies to bob and mails him fresh; the hosted store is read
+    whole after both, whatever they answered, against its state after bob's
+    sends. On a release that refuses federated mail (v0.1.0) both are the
+    relay of its untyped 404 and the store is unchanged; on one that accepts
+    it, both are delivered, reach bob's inbox, and the store gains exactly
+    them. What alice's own server kept is recorded, not judged."""
     alice, bob = probe.facts["alpha"]["member"], probe.facts["beta"]["member"]
     exchange = probe.facts["exchange"]
     subject = f"self-hosted to hosted {secrets.token_hex(4)}"
@@ -801,7 +939,7 @@ def self_hosted_to_hosted(probe):
         "reply",
         exchange["message_ids"][0],
         "--body-file",
-        probe.body("alice answers"),
+        probe.body(REPLY_BODY),
     )
     fresh = probe.aw(
         alice["home"],
@@ -813,12 +951,22 @@ def self_hosted_to_hosted(probe):
         "--subject",
         subject,
         "--body-file",
-        probe.body("alice writes"),
+        probe.body(FRESH_BODY),
     )
     after = hosted_store(probe)
-    errors, evidence = hosted_gap_verdict(
-        [replied, fresh], after, baseline=exchange["hosted_baseline"]
-    )
+    if probe.hosted.inbound == "refused":
+        errors, evidence = hosted_gap_verdict(
+            [replied, fresh], after, baseline=exchange["hosted_baseline"]
+        )
+    else:
+        errors, evidence = hosted_inbound_verdict(
+            [replied, fresh],
+            after,
+            baseline=exchange["hosted_baseline"],
+            exchange=exchange,
+            alice=alice,
+            bob=bob,
+        )
     evidence["alpha_messages"] = probe.rows(
         "alpha", MESSAGES, exchange["conversation_id"]
     ) + probe.rows(
@@ -827,6 +975,11 @@ def self_hosted_to_hosted(probe):
         subject,
     )
     expect(not errors, "; ".join(errors))
+    if probe.hosted.inbound == "accepted":
+        evidence["received"] = [
+            inbox_holds(probe, bob, sent["message_id"], sent["body"])
+            for sent in evidence["sent"]
+        ]
     return evidence
 
 
@@ -848,4 +1001,7 @@ def cases():
 
 
 if __name__ == "__main__":
-    sys.exit(native.main(Probe, cases, "mixed-federation"))
+    hosted = selected_hosted(os.environ)
+    sys.exit(
+        native.main(functools.partial(Probe, hosted=hosted), cases, "mixed-federation")
+    )
