@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
@@ -62,6 +62,10 @@ interface Harness {
 
 interface Options {
   client?: string | null;
+  /** The seat the launch names; null leaves it unset. */
+  home?: string | null;
+  /** A standing home the client could pick from the working directory by default. */
+  defaultHome?: boolean;
   lines?: unknown[];
   rawLines?: string[];
   statusFail?: string;
@@ -93,7 +97,9 @@ async function startSession(options: Options = {}): Promise<Harness> {
   process.env.PATH = `${awDir}${delimiter}${saved.PATH || ""}`;
   process.env.STUB_LOG = log;
   process.env.STUB_LINES = linesPath;
-  process.env.AWEB_STANDING_IDENTITY_HOME = join(dir, "seat");
+  if (options.home === null) delete process.env.AWEB_STANDING_IDENTITY_HOME;
+  else process.env.AWEB_STANDING_IDENTITY_HOME = options.home ?? join(dir, "seat");
+  if (options.defaultHome) mkdirSync(join(dir, ".aweb-standing"));
   if (options.client === null) delete process.env.AWEB_STANDING_CLIENT;
   else process.env.AWEB_STANDING_CLIENT = options.client ?? client;
   if (options.statusFail) process.env.STUB_STATUS_FAIL = options.statusFail;
@@ -206,6 +212,47 @@ test("an AWEB_STANDING_CLIENT that is not an executable file is refused", async 
   } finally { await harness.close(); }
 });
 
+test("without AWEB_STANDING_IDENTITY_HOME Pi runs no client, even when a default home is at hand", async () => {
+  const harness = await startSession({ home: null, defaultHome: true });
+  try {
+    assert.equal(notReady(harness).length, 1);
+    assert.match(String(notReady(harness)[0].content), /AWEB_STANDING_IDENTITY_HOME is not set/);
+    await settle(100);
+    assert.deepEqual(harness.invocations(), []);
+    assert.equal(harness.messages.some((message) => message.customType === "aweb-welcome"), false);
+  } finally { await harness.close(); }
+});
+
+test("a relative AWEB_STANDING_IDENTITY_HOME is refused and no client runs", async () => {
+  const harness = await startSession({ home: "seat" });
+  try {
+    assert.match(String(notReady(harness)[0]?.content), /AWEB_STANDING_IDENTITY_HOME must be an absolute path/);
+    await settle(100);
+    assert.deepEqual(harness.invocations(), []);
+  } finally { await harness.close(); }
+});
+
+test("typed records are never awakenings: no presentation and no ack, even when shaped like mail", async () => {
+  const harness = await startSession({
+    lines: [
+      { ...mail("m-typed"), type: "unknown_record" },
+      { type: "stream_state", state: "bogus" },
+      { type: "stream_state", state: "connected" },
+      { type: null, ...mail("m-null-type") },
+      mail("m-after"),
+    ],
+  });
+  try {
+    await until(() => harness.invocations().includes("mail ack m-after"), "the untyped mail's ack");
+    await settle(100);
+    const presented = harness.messages
+      .filter((message) => message.customType === "aweb-channel")
+      .map((message) => message.details?.message_id);
+    assert.deepEqual(presented, ["m-after"]);
+    assert.deepEqual(harness.invocations().filter((line) => line.startsWith("mail ack")), ["mail ack m-after"]);
+  } finally { await harness.close(); }
+});
+
 test("a failing workspace status is reported with the client's own words and opens no channel", async () => {
   const harness = await startSession({ statusFail: "identity_home_not_standing: no standing home here" });
   try {
@@ -276,11 +323,15 @@ test("chat and undecryptable mail are presented but never acknowledged by Pi", a
   } finally { await harness.close(); }
 });
 
-test("a stdout line that is not an awakening is reported, not presented or acknowledged", async () => {
-  const harness = await startSession({ rawLines: ['{"type":"stream_state","state":"connected"}', "not json"], lines: [mail("m-4")] });
+test("an untyped stdout line that is not an awakening is reported, not presented or acknowledged", async () => {
+  const harness = await startSession({
+    rawLines: ['{"type":"stream_state","state":"connected"}', "not json", '{"kind":"mail","content":"x","deliveryIntent":"wake","meta":{"n":1}}'],
+    lines: [mail("m-4")],
+  });
   try {
     await until(() => harness.invocations().includes("mail ack m-4"), "the valid mail's ack");
     assert.equal(harness.messages.filter((message) => message.customType === "aweb-channel").length, 1);
+    // The typed record is the stream's own and is not reported; the two untyped lines are.
     assert.equal(harness.notices.filter((notice) => notice.startsWith("aweb channel sent a line that is not an awakening")).length, 2);
   } finally { await harness.close(); }
 });

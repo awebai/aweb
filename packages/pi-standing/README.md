@@ -13,7 +13,7 @@ Start Pi in a seat prepared by your organization's launcher. The launcher suppli
 The launcher sets two variables in Pi's environment:
 
 - `AWEB_STANDING_CLIENT`: the absolute path of the seat's bound `aweb` executable. The extension runs exactly this file. It never searches `PATH` and never falls back to `aw`.
-- `AWEB_STANDING_IDENTITY_HOME`: the seat. The client selects it and checks its service binding.
+- `AWEB_STANDING_IDENTITY_HOME`: the seat. Every command the extension runs uses this seat; the client checks its service binding.
 
 The launcher contract is in [docs/design/aweb-cli.md, section 2.1 "Two clients and two homes per seat"](../../docs/design/aweb-cli.md#21-two-clients-and-two-homes-per-seat). The machine side is in [docs/design/oats-machine-identity.md, section 4](../../docs/design/oats-machine-identity.md#4-starting-an-agent-on-the-machine). Neither is an install walkthrough.
 
@@ -22,6 +22,7 @@ The launcher contract is in [docs/design/aweb-cli.md, section 2.1 "Two clients a
 If the binding is missing, the session shows `aweb channel is installed but not ready.` instead of a welcome, followed by the reason. For example:
 
 - `AWEB_STANDING_CLIENT is not set`: Pi was started outside its seat's launcher.
+- `AWEB_STANDING_IDENTITY_HOME is not set` or `... must be an absolute path to the seat`: the launcher named no seat. Pi runs no client then, even if a standing home is reachable from the working directory, because only the launcher selects the seat.
 - `AWEB_STANDING_CLIENT must be an absolute path` or `... is not an executable file`: the launcher's binding names no usable client.
 - `'<client>' workspace status --json failed:` followed by the client's own refusal: the seat itself is not ready. Common causes are an unreachable service or registry, or a seat that is not a member of its team.
 
