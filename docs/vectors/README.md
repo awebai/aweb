@@ -32,7 +32,38 @@ do not need public test vectors at runtime, while server source tests load the
 repository-root authority. `test-vectors/app-manifests/` contains
 digest-pinned experimental app-manifest snapshots documented by
 [`app-manifest.md`](../app-manifest.md); they are not silently promoted into the
-identity/trust vector family.
+identity/trust vector family. The runtime catalogues below are the only data
+from this directory that packages ship, each under its own named class.
+
+## Runtime catalogues
+
+A runtime catalogue is production data, not a test vector: its one authority
+is here, and each package that reads it at run time ships a tracked,
+byte-identical resource of it. `scripts/check_vector_provenance.py` pins the
+authority's exact bytes, refuses a missing, extra or differing resource, and
+checks that each reader states the edition and digest it accepts;
+`python3 scripts/check_vector_provenance.py --sync-runtime-catalogues` writes
+the resources from the authority. A changed name set or meaning is a new
+edition with its own file, never an edit of this one.
+
+| Authority | Edition | Runtime resources and readers |
+|---|---|---|
+| `organisation-operations-v1.json` | 1 | `awid/src/awid/data/` (read by `awid.organisation_operations`), `cli/go/aweb/awid/data/` (embedded by `cli/go/aweb/awid/organisation_operations.go`) |
+
+### `organisation-operations-v1.json` — runtime catalogue, edition 1
+
+The organisation's operations: `{"operations": [...], "v": 1}`, the names
+sorted and unique, as canonical JSON followed by one LF (180 bytes, SHA-256
+`64c7780e98f8f41ad62e1fa937c57bd709583cd354377dfabc9a78010f51af82`). It says
+which operations exist, not who holds them. Python's public
+`awid.organisation_operations.Operation` is a `StrEnum` made from the packaged
+resource, `teams.rotate` as `Operation.TEAMS_ROTATE`; Go's `aweb/awid` answers
+`OrganisationOperations()` and `KnownOrganisationOperation(name)`. Both read
+their resource strictly against `EDITION`/`SHA256` and
+`OrganisationOperationsEdition`/`OrganisationOperationsSHA256`, and every
+failure is `operation_catalogue_unavailable`, under which no operation is known.
+The signed organisation record's operation syntax stays its own and never
+consults the catalogue.
 
 ## Accepting protocols awaiting client rollout
 

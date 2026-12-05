@@ -1,0 +1,1 @@
+{"operations":["admins.admit","admins.remove","agents.create","ids.revoke","members.admit","members.remove","teams.create","teams.delete","teams.rotate","teams.visibility"],"v":1}
