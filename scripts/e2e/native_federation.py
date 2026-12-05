@@ -166,8 +166,22 @@ def absent_delivery_origin_refusal(result):
         raise AssertionError(
             f"the cross-server send exited {result.code}, not refused: {result.stdout} {result.stderr}"
         )
-    error = json.loads(result.stdout)["error"]
-    if error.get("http_status") != 424 or error.get("reason") != ABSENT_ROUTE_REASON:
+    try:
+        envelope = json.loads(result.stdout)
+    except ValueError:
+        envelope = None
+    error = envelope.get("error") if isinstance(envelope, dict) else None
+    if not isinstance(error, dict):
+        raise AssertionError(
+            f"the refusal is not a CLI error envelope: {result.stdout!r}"
+        )
+    status = error.get("http_status")
+    # An integer exactly: 424.0 or True would compare equal to a number.
+    if (
+        type(status) is not int
+        or status != 424
+        or error.get("reason") != ABSENT_ROUTE_REASON
+    ):
         raise AssertionError(f"the send was refused for another reason: {error}")
     return error
 
@@ -192,7 +206,7 @@ def absent_route_verdict(result, reads, *, recipient_did_aw, controller_did):
     error = None
     try:
         error = absent_delivery_origin_refusal(result)
-    except (AssertionError, ValueError, KeyError) as refusal:
+    except AssertionError as refusal:
         errors.append(f"refusal: {refusal}")
     for side in SIDES:
         if reads["stored"][side] != []:
@@ -212,7 +226,8 @@ def absent_route_verdict(result, reads, *, recipient_did_aw, controller_did):
     if not (
         isinstance(namespace, dict)
         and namespace.get("controller_did") == controller_did
-        and namespace.get("default_delivery_origin") is None
+        and "default_delivery_origin" in namespace
+        and namespace["default_delivery_origin"] is None
     ):
         errors.append(
             f"registry namespace: {namespace}, not {controller_did}'s without an origin"

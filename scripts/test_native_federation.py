@@ -174,6 +174,8 @@ class NativeFederationRefusal(unittest.TestCase):
             (1, self.OBSERVED),
             (2, self.error(http_status=422)),
             (2, self.error(http_status="424")),
+            (2, self.error(http_status=424.0)),
+            (2, self.error(http_status=True)),
             (2, without_status),
             (2, without_reason),
             (2, self.error(reason="recipient_identity_not_found")),
@@ -277,6 +279,28 @@ class NativeFederationRefusal(unittest.TestCase):
             )
             self.assertEqual(len(errors), 1, changes)
             self.assertIn(word, errors[0])
+
+    def test_a_namespace_must_state_its_origin_as_null(self):
+        errors, _ = self.verdict(
+            self.result(2, self.OBSERVED),
+            self.reads(namespace={"controller_did": self.CONTROLLER}),
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertIn("namespace", errors[0])
+
+    def test_a_malformed_envelope_is_a_finding_that_keeps_the_reads(self):
+        for stdout in (
+            json.dumps({"error": None}),
+            json.dumps({"error": "refused"}),
+            json.dumps(["error"]),
+            json.dumps({}),
+            "not json",
+        ):
+            errors, evidence = self.verdict(probe.Result(2, stdout, ""), self.reads())
+            self.assertEqual(len(errors), 1, stdout)
+            self.assertIn("refusal", errors[0])
+            self.assertEqual(evidence["reads"], self.reads())
+            self.assertEqual(evidence["embedded_response"], {"retained": False})
 
     def test_an_embedded_did_aw_for_another_identity_fails(self):
         message = self.OBSERVED["error"]["message"].replace(self.BOB, "did:aw:other")
