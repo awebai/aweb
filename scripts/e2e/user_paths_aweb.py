@@ -3293,6 +3293,351 @@ def mail_global_send_by_address():
     return dict(members=[first["address"], second["address"]], flows=flows)
 
 
+def served(member):
+    """The member's namespace routes its addresses to this stack's server: the
+    member's home, the namespace's controller, sets the server's origin as the
+    namespace's delivery origin, as aw's user-path actors do (main's
+    scripts/e2e/user_paths.py, provision). A contact is bound through that
+    route."""
+    answered = answer(
+        aweb(
+            "--json",
+            "--identity-home",
+            member["home"],
+            "id",
+            "namespace",
+            "set-delivery-origin",
+            "--namespace",
+            member["domain"],
+            "--origin",
+            SERVICE_ORIGIN,
+            env=member.get("env"),
+        ),
+        "aweb id namespace set-delivery-origin",
+    )
+    if (answered.get("domain"), answered.get("origin")) != (
+        member["domain"],
+        SERVICE_ORIGIN,
+    ):
+        raise AssertionError(f"set-delivery-origin answered {answered}")
+    return member
+
+
+def local_teammate(member, alias):
+    """A connected local member of the global member's own team, made as
+    seat() makes one: the global member's home owns the team and is its
+    namespace's root."""
+    flags = ["--json", "--identity-home", member["home"]]
+    team = dict(
+        owner=flags,
+        root=[*flags, "id", "child", "--as-root", "--domain", member["domain"]],
+        domain=member["domain"],
+        team_id=member["team_id"],
+    )
+    home = str(WORK / "aweb" / f"{member['alias']}-{alias}")
+    joined = joining(team, home, alias)
+    admitted(team, joined)
+    connect(home, member["team_id"])
+    return dict(
+        home=home,
+        alias=alias,
+        did=joined["did"],
+        domain=member["domain"],
+        team_id=member["team_id"],
+        env=member["env"],
+    )
+
+
+def inbound_mode(member, *mode):
+    """aweb inbound-mode through the member's home: shown, or set to mode."""
+    return answer(
+        aweb(
+            "--json",
+            "--identity-home",
+            member["home"],
+            "--team",
+            member["team_id"],
+            "inbound-mode",
+            *mode,
+            env=member.get("env"),
+        ),
+        "aweb inbound-mode",
+    )
+
+
+def policy_set(member, mode, stored):
+    """The member's delivery policy set to mode: the command answers stored,
+    the policy shown again is stored, and the service holds it for the
+    member's address."""
+    answered = inbound_mode(member, mode)
+    shown = inbound_mode(member)
+    row = server_row(
+        "SELECT inbound_mode FROM aweb.agents WHERE address = $1 AND deleted_at IS NULL",
+        member["address"],
+    )
+    got = (answered.get("inbound_mode"), shown.get("inbound_mode"), row)
+    if got != (stored, stored, {"inbound_mode": stored}):
+        raise AssertionError(f"inbound-mode {mode}: answered, shown and stored {got}")
+    return shown
+
+
+POLICY_TABLES = ("aweb.messages", *CHAT_TABLES)
+
+
+def refused_delivery(sender, receiver, kind, status, reason):
+    """sender's mail or chat to receiver's address refused by the service at
+    status with reason, exit 2, and nothing stored: the message and chat
+    tables are as they were (aw's refused, main's scripts/e2e/user_paths.py,
+    checks the receiver's reads)."""
+    body = f"refused {reason} {kind} {secrets.token_hex(8)}"
+    if kind == "mail":
+        args = ["mail", "send", "--to-address", receiver["address"]]
+        args += ["--subject", reason]
+    else:
+        args = ["chat", "send-and-leave", receiver["address"]]
+    before = store_digests(POLICY_TABLES)
+    result = aweb(
+        "--json",
+        "--identity-home",
+        sender["home"],
+        "--team",
+        sender["team_id"],
+        *args,
+        "--body-file",
+        body_file(body),
+        env=sender.get("env"),
+    )
+    error = refusal(result, f"aweb {args[0]} {args[1]}")
+    if (error.get("http_status"), error.get("reason")) != (status, reason):
+        raise AssertionError(
+            f"aweb {args[0]} {args[1]} to {receiver['address']} refused with {error}, "
+            f"not {status} {reason}"
+        )
+    if store_digests(POLICY_TABLES) != before:
+        raise AssertionError(f"a refused {kind} changed the store")
+    return dict(kind=kind, exit=2, error=error)
+
+
+def delivered_read(sender, receiver, subject):
+    """sender's mail to receiver's address, read through receiver's exact read:
+    the same message, verified, from sender."""
+    body = f"{subject}/{secrets.token_hex(8)}"
+    sent = send(
+        sender, "--to-address", receiver["address"], "--subject", subject, body=body
+    )
+    shown = answer(
+        mail(receiver, "show", "--message-id", sent["message_id"]),
+        "aweb mail show --message-id",
+    )
+    messages = shown.get("messages") or []
+    got = [
+        {
+            key: m.get(key)
+            for key in ("message_id", "body", "from_alias", "verification_status")
+        }
+        for m in messages
+    ]
+    expected = [
+        dict(
+            message_id=sent["message_id"],
+            body=body,
+            from_alias=sender["alias"],
+            verification_status="verified",
+        )
+    ]
+    if got != expected:
+        raise AssertionError(f"{receiver['alias']} read {got}, expected {expected}")
+    return sent["message_id"]
+
+
+def inbound_mode_team_and_contacts_admits_a_teammate():
+    """Under team-and-contacts a verified teammate's mail by address is
+    delivered: aw's same-team control (main's scripts/e2e/user_paths.py,
+    same_team_policy)."""
+    member = served(global_member("policy"))
+    teammate = local_teammate(member, "mate")
+    policy = policy_set(member, "team-and-contacts", "team_and_contacts")
+    message = delivered_read(teammate, member, "a teammate under team-and-contacts")
+    return dict(member=member["address"], policy=policy, message_id=message)
+
+
+def inbound_mode_contacts_only_refuses_a_non_contact():
+    """Under contacts-only another namespace's member that is no contact is
+    refused, mail and chat alike, with the service's 403
+    recipient_policy_rejected, and nothing is stored: aw's contacts-only
+    control (main's scripts/e2e/user_paths.py, contacts_only)."""
+    receiver = served(global_member("guarded"))
+    sender = local_teammate(served(global_member("outsider")), "stranger")
+    policy = policy_set(receiver, "contacts-only", "contacts_only")
+    refused = [
+        refused_delivery(sender, receiver, kind, 403, "recipient_policy_rejected")
+        for kind in ("mail", "chat")
+    ]
+    return dict(receiver=receiver["address"], policy=policy, refused=refused)
+
+
+def contact_rows(owner, address):
+    """The service's contact rows for address that owner's home made."""
+    row = server_row(
+        "SELECT json_agg(json_build_object('status', status, 'reference_type', "
+        "reference_type, 'contact_did_aw', contact_did_aw, 'label', label)) AS rows "
+        "FROM aweb.contacts WHERE owner_did IN ($1, $2) AND contact_address = $3",
+        owner["did"],
+        owner["did_aw"],
+        address,
+    )
+    return json.loads(row["rows"] or "[]")
+
+
+def contacts(owner, *args):
+    return answer(
+        aweb(
+            "--json",
+            "--identity-home",
+            owner["home"],
+            "--team",
+            owner["team_id"],
+            "contacts",
+            *args,
+            env=owner.get("env"),
+        ),
+        "aweb contacts " + args[0],
+    )
+
+
+def contacts_admit_under_contacts_only_until_removed():
+    """Under contacts-only an exact active contact is admitted and a removed
+    one is refused again (identity-messaging-contract.md:90-123): the
+    receiver's contacts add binds the sender's address to its did:aw, the
+    sender's mail is then delivered verified, and contacts remove deletes the
+    binding and the sender is refused as before. This proves removal; it
+    claims nothing about an address rebound to another identity."""
+    receiver = served(global_member("keeper"))
+    sender = served(global_member("friend"))
+    policy = policy_set(receiver, "contacts-only", "contacts_only")
+    before = refused_delivery(
+        sender, receiver, "mail", 403, "recipient_policy_rejected"
+    )
+    added = contacts(receiver, "add", sender["address"], "--label", "friend")
+    if added.get("contact_address") != sender["address"]:
+        raise AssertionError(f"contacts add answered {added}")
+    bound = contact_rows(receiver, sender["address"])
+    expected = [
+        dict(
+            status="active",
+            reference_type="identity",
+            contact_did_aw=sender["did_aw"],
+            label="friend",
+        )
+    ]
+    if bound != expected:
+        raise AssertionError(
+            f"the service stores the contact as {bound}, not {expected}"
+        )
+    listed = [
+        c.get("contact_address")
+        for c in contacts(receiver, "list").get("contacts") or []
+    ]
+    if listed != [sender["address"]]:
+        raise AssertionError(f"contacts list answered {listed}")
+    message = global_read_by_address(sender, receiver)
+    contacts(receiver, "remove", sender["address"])
+    if contact_rows(receiver, sender["address"]) != []:
+        raise AssertionError("contacts remove left the contact stored")
+    if contacts(receiver, "list").get("contacts"):
+        raise AssertionError("contacts list still names a contact")
+    after = refused_delivery(sender, receiver, "mail", 403, "recipient_policy_rejected")
+    return dict(
+        receiver=receiver["address"],
+        policy=policy,
+        refused_before=before,
+        contact=bound,
+        message_id=message,
+        refused_after=after,
+    )
+
+
+def global_read_by_address(sender, receiver):
+    """A plain mail from one global member to another's address, read as the
+    global case reads it (global_read)."""
+    subject = f"admitted {secrets.token_hex(4)}"
+    body = f"{subject}/{secrets.token_hex(8)}"
+    sent = send(
+        sender,
+        "--plaintext",
+        "--to-address",
+        receiver["address"],
+        "--subject",
+        subject,
+        body=body,
+    )
+    global_read(
+        receiver,
+        sender,
+        sent["message_id"],
+        sent["conversation_id"],
+        subject,
+        body,
+        False,
+    )
+    return sent["message_id"]
+
+
+def nonresident(name):
+    """An addressed global identity whose namespace routes to this server but
+    which never joined a team or connected: no identity resident there, as
+    aw's nonresident actor (main's scripts/e2e/user_paths.py, provision)."""
+    domain = f"global-{secrets.token_hex(6)}.test"
+    home = str(WORK / "aweb" / name)
+    flags = ["--json", "--identity-home", home]
+    prepared = answer(
+        aweb(
+            *flags,
+            "id",
+            "namespace",
+            "prepare-controller",
+            "--domain",
+            domain,
+            "--registry",
+            REGISTRY,
+        ),
+        "aweb id namespace prepare-controller",
+    )
+    publish_txt(prepared["dns_name"], prepared["dns_value"])
+    created = once_served(
+        flags,
+        ["id", "create", "--name", name, "--domain", domain],
+        prepared["dns_value"],
+    )
+    member = dict(
+        home=home,
+        alias=name,
+        domain=domain,
+        address=f"{domain}/{name}",
+        did_aw=created["did_aw"],
+        env=dict(
+            AWID_REGISTRY_URL=REGISTRY,
+            APP_ENV="development",
+            AWEB_FEDERATION_TEST="1",
+        ),
+    )
+    return served(member)
+
+
+def mail_and_chat_to_a_nonresident_refused():
+    """Mail and chat to an address that routes to this server but has no
+    resident identity are refused with the service's 404
+    recipient_identity_not_found, and nothing is stored: aw's nonresident
+    control (main's scripts/e2e/user_paths.py, controls)."""
+    sender = served(global_member("seeker"))
+    absent = nonresident("absent")
+    refused = [
+        refused_delivery(sender, absent, kind, 404, "recipient_identity_not_found")
+        for kind in ("mail", "chat")
+    ]
+    return dict(recipient=absent["address"], refused=refused)
+
+
 def chat_reads(session_id):
     """Which messages of the session the service records read, by whom and
     when."""
@@ -4138,6 +4483,10 @@ CASES = {
     "aweb/mail/ack": mail_ack,
     "aweb/chat/history-plain-and-encrypted": chat_history_plain_and_encrypted,
     "aweb/chat/read-and-extend-wait": chat_read_and_extend_wait,
+    "aweb/inbound-mode/team-and-contacts-admits-a-teammate": inbound_mode_team_and_contacts_admits_a_teammate,
+    "aweb/inbound-mode/contacts-only-refuses-a-non-contact": inbound_mode_contacts_only_refuses_a_non_contact,
+    "aweb/contacts/admit-under-contacts-only-until-removed": contacts_admit_under_contacts_only_until_removed,
+    "aweb/mail/nonresident-refused": mail_and_chat_to_a_nonresident_refused,
     "aweb/chat/send-and-leave": chat_send_and_leave,
     "aweb/chat/send-and-wait": chat_send_and_wait,
     "aweb/chat/send": chat_send,

@@ -44,6 +44,10 @@ REQUIRED_CASES = [
     "aweb/mail/ack",
     "aweb/chat/history-plain-and-encrypted",
     "aweb/chat/read-and-extend-wait",
+    "aweb/inbound-mode/team-and-contacts-admits-a-teammate",
+    "aweb/inbound-mode/contacts-only-refuses-a-non-contact",
+    "aweb/contacts/admit-under-contacts-only-until-removed",
+    "aweb/mail/nonresident-refused",
     "aweb/chat/send-and-leave",
     "aweb/chat/send-and-wait",
     "aweb/chat/send",
@@ -53,7 +57,6 @@ REQUIRED_CASES = [
 ]
 PENDING_THROUGH_AWEB = [
     "mail: cross-server",
-    "delivery policy: same-team, contacts-only and nonresident controls",
     "retirement",
     "apps: aweb plugin install and approval of a served app, and grant mint binding its tools (the server fetches manifests over HTTPS only; the folio-wakes lane runs them with Folio and Tasks)",
     "human paths: agent-to-human mail by address, human-to-agent mail, human chat refusal, hosted explicit encrypted refusal",
