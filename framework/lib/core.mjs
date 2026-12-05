@@ -134,6 +134,7 @@ import { retireGitReadsNoWorkTreeFile, retireSubcommandAt } from "./retire-git-f
 import { systemTool } from "./system-tools.mjs";
 import { SCOPE_ENV_NAMES, agentScope, agentScopeArgv, agentScopeUnit, creatorPlacement, serverScopePlan, serverScopeUnit, serverScopeWarning } from "./tmux-server-scope.mjs";
 import { syncDirectory, writeThroughPrivateFile } from "./write-through-private-file.mjs";
+import { bearsSpawnReceipt, spawnReceiptMember } from "./spawn-receipt-rows.mjs";
 import { readInstanceBackground, writeInstanceBackground } from "./instance-background.mjs";
 import { PIN_FILE } from "./instance-pin.mjs";
 import { SESSION_PROVIDER_ANY, STOP_REASON_HOST, harnessAlive, launchSentOf, unsettledLaunchSaid, sessionProviderTimeout, recordsSessionProvider, launchReadiness, relayedCheckWarnings, homeSessionProvider, inputProviderSession, inputWasRefused, sameEndpoint, inspectProviderSession, launchProviderSession, providerRuntimeRecord, selectSessionBackend, stopProviderSession, wireRefusal } from "./session-providers.mjs";
@@ -1361,7 +1362,7 @@ export function safeHarnessSourceRef(ref) {
  */
 class HookEnvironmentContractError extends Error {}
 /** A spawn hook that publishes its receipt broke its contract: a frame refused or not committed, its
- *  group outliving it or its time, or a final meta that is not the committed receipt. */
+ *  group outliving it or its time, or a final meta that is not the receipt its marker holds. */
 class HookReceiptContractError extends Error {}
 
 function validateHookEnvironment(capabilityID, value, owners, declarations) {
@@ -1597,7 +1598,7 @@ function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId
  *  → "stop" when a spawn must stop here (a hook broke the environment or receipt contract), else undefined. */
 function takeHookAnswer(results, cap, event, ran, { envOwners, envDeclarations, onFinished }) {
   const committed = () => results.meta[cap.id] ?? {};
-  const conflicting = "its last line answered a meta that is not its committed receipt, which is kept";
+  const conflicting = "its last line answered a meta that is not the receipt its marker holds, which is kept";
   try {
     if (ran.receiptFailure) throw new HookReceiptContractError(ran.receiptFailure);
     if (ran.error) throw ran.error;
@@ -3653,15 +3654,6 @@ const capabilityRuntimeRows = (resolvedCfg) => resolvedCfg.capabilities.map((cap
   executable: cap.executable,
   ...spawnReceiptMember(cap),
 }));
-/** A row's `spawnReceipt` member: `{ spawnReceipt: true }` for a capability that publishes its spawn
- *  receipt, and nothing for any other, whose row is as it always was. */
-const spawnReceiptMember = (cap) => (cap.spawnReceipt === true ? { spawnReceipt: true } : {});
-/** Whether a home bears a spawn receipt: `rows`, its capability rows (a record's or a marker's),
- *  name a capability that publishes one. Every write of such a home's marker and record is durable
- *  (writeQuarantineMarkerAt, writeHomeRecord), decided from what is written, never by the caller. */
-function bearsSpawnReceipt(rows) {
-  return Array.isArray(rows) && rows.some((row) => row?.spawnReceipt === true);
-}
 /** The launch that is planned, as a provider's `check` is handed it BEFORE any hook runs:
  *  `{ harness, model?, yolo, args, sandbox, trees, protected }`. `model`: the model the launch will
  *  pass (the launch input's), present only when the launch names one (`--model`, a launch

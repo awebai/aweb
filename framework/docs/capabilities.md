@@ -1140,10 +1140,15 @@ other hooks, and every other capability's, run as above.
   `spawnReceipt: true` in the record's `capabilityRuntime` and in the
   marker's rows, so a home **bears a spawn receipt** when its rows name such
   a capability. For that home, every write of its marker and of its record
-  (`instance.json`) is durable, decided by the two writers from what they
+  (`instance.json`) is durable, decided by its writers from what they
   write: the marker's writes while the hook runs and after it, the
   worktree hooks' markers, every quarantine and its directory fallback, a
-  quarantine's retry, and every later write of the record. At the spawn's
+  quarantine's retry, and every later write of the record. That includes
+  `oats instance upgrade` and its undo: the upgrade's rows carry the same
+  member, and its swap never leaves the home without a whole record. The
+  original is synced and stays in place until the replacement, itself
+  synced, is renamed over it, and then the home's directory is synced. A
+  swap that fails puts the original back the same way. At the spawn's
   commit point the record is written durably, then the marker is removed,
   then the home's directory is synced: a witness goes only once its
   replacement is durable. A kill between the two leaves both, holding the

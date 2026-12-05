@@ -44,6 +44,7 @@ import {
 } from "./core.mjs";
 import { homeModulesProblem, kernelModuleDir, kernelModuleDirIn, previousComposition, providerHomeTrust, pruneModulesStores, removeUnnamedStore, trustedModuleRecords, trustedRecord, trustedRow, upgradedComposition } from "./home-integrity.mjs";
 import { dieAt } from "./provider-test-seams.mjs";
+import { spawnReceiptMember } from "./spawn-receipt-rows.mjs";
 import { homeReceipt } from "./session-receipt.mjs";
 import { stoppedHomeHarness } from "./session-inspect.mjs";
 import {
@@ -896,6 +897,7 @@ function derivedMetadata(p, tx, receipt) {
     missingRequires: cap.missingRequires,
     trust: cap.trust,
     executable: cap.executable,
+    ...spawnReceiptMember(cap),
   }));
   const expected = [
     ...(meta.composition?.expected || [])
