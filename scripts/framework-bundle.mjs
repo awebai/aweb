@@ -410,11 +410,11 @@ function packageFiles(nodeModules, directory, key) {
       if (relative === directory && name === 'node_modules') continue;
       const child = `${relative}/${name}`;
       const to = `${key}/${child.slice(directory.length + 1)}`;
-      checkPath(child);
-      const stat = lstatSync(join(nodeModules, child), { bigint: true });
-      if (stat.isSymbolicLink()) throw refuse('link', `${to} is a symbolic link`);
+      // Each component again, so a directory replaced by a link after it was
+      // listed is refused rather than followed.
+      const { path, stat } = entryUnder(nodeModules, child, to);
       if (stat.isDirectory()) walk(child);
-      else if (stat.isFile()) files.push({ label: to, path: join(nodeModules, child), stat, to });
+      else if (stat.isFile()) files.push({ label: to, path, stat, to });
       else throw refuse('special', `${to} is neither a regular file nor a directory`);
     }
   };
