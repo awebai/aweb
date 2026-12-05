@@ -42,7 +42,17 @@ func newServiceOperator(t *testing.T, ctx context.Context) serviceOperator {
 // newServiceOperatorAt serves the API under mount, "" for the origin's root.
 func newServiceOperatorAt(t *testing.T, ctx context.Context, mount string) serviceOperator {
 	t.Helper()
-	world := newCreateWorld(t, ctx, "AW_COMMAND_SERVER_HOST=localhost", "AW_COMMAND_SERVER_MOUNT="+mount)
+	return newServiceOperatorWith(t, ctx, mount)
+}
+
+// newServiceOperatorWith is newServiceOperatorAt with the stack's further
+// settings env.
+func newServiceOperatorWith(t *testing.T, ctx context.Context, mount string, env ...string) serviceOperator {
+	t.Helper()
+	world := newCreateWorld(t, ctx, append([]string{"AW_COMMAND_SERVER_HOST=localhost", "AW_COMMAND_SERVER_MOUNT=" + mount}, env...)...)
+	if world.stack.RegistryCAFile != "" {
+		trustStackRegistry(t, world.stack)
+	}
 	if _, err := world.teamCreate(t, ctx, "crew", world.stack.TXTResolver()); err != nil {
 		t.Fatalf("team create: %v", err)
 	}

@@ -84,9 +84,9 @@ func writeMailReplyHint(sb *strings.Builder, messages []awid.InboxMessage) {
 // inboxContinuation is what aw's inbox continuation line repeats: the
 // selection flags as given, --show-all, and a non-default --limit.
 type inboxContinuation struct {
-	team, identityHome string
-	showAll            bool
-	limit              int
+	team, identityHome, human, humanDomain string
+	showAll                                bool
+	limit                                  int
 }
 
 // formatMailInbox is aw's (cli/go/cmd/aw/format.go:193-248), naming this
@@ -129,6 +129,8 @@ func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) s
 			}{
 				{name: "team", value: continuation.team},
 				{name: "identity-home", value: continuation.identityHome},
+				{name: "human", value: continuation.human},
+				{name: "human-domain", value: continuation.humanDomain},
 			} {
 				if value := strings.TrimSpace(selection.value); value != "" {
 					sb.WriteString(" --" + selection.name + " " + shellQuoteIfNeeded(value))
