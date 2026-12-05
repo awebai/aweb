@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
-  chmodSync, chownSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync,
-  symlinkSync, writeFileSync,
+  chmodSync, chownSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync,
+  renameSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -294,8 +295,12 @@ test('staging copies the pack file list, the locked runtime closure and the laun
   assert.equal(receipt.runtime_version, '9.8.7');
   assert.equal(receipt.launcher, 'aweb-framework');
   assert.deepEqual(receipt.runtime_closure, [
-    { path: 'node_modules/dep', version: '1.2.3', resolved: DEP_RESOLVED, integrity: DEP_INTEGRITY },
+    { path: 'node_modules/dep', name: 'dep', version: '1.2.3', resolved: DEP_RESOLVED, lock_integrity: DEP_INTEGRITY },
   ]);
+  assert.deepEqual(receipt.closure_verified, [
+    'lock_v3', 'manifest_dependencies_equal_lock_root', 'lock_graph_complete', 'installed_manifests_equal_lock',
+  ]);
+  assert.deepEqual(receipt.closure_not_verified, ['installed_bytes_against_lock_integrity']);
   assert.equal(receipt.file_count, staged.length);
   assert.equal(receipt.byte_count, staged.reduce((sum, path) => sum + lstatSync(join(out, path)).size, 0));
 });
@@ -404,4 +409,185 @@ test('the launcher name is the caller\'s input, never assumed by the packager', 
   }
   const clash = stageFixture(t);
   assert.throws(() => stageClosure({ ...clash, launcherName: 'README.md' }, join(scratch(t), 'stage')), refusal('duplicate'));
+});
+
+// Every entry below `root`, with type, mode, size, content digest and link
+// target: a refusal must leave the surroundings of its inputs and output as
+// they were, not only leave the output absent.
+function snapshot(root) {
+  const out = [];
+  const walk = relative => {
+    for (const name of readdirSync(join(root, relative)).sort()) {
+      const path = relative ? `${relative}/${name}` : name;
+      const full = join(root, path);
+      const stat = lstatSync(full);
+      if (stat.isSymbolicLink()) out.push([path, 'link', readlinkSync(full)]);
+      else if (stat.isDirectory()) { out.push([path, 'dir', stat.mode]); walk(path); }
+      else out.push([path, 'file', stat.mode, createHash('sha256').update(readFileSync(full)).digest('hex')]);
+    }
+  };
+  walk('');
+  return out;
+}
+
+// Stage a fixture whose surroundings all live in one scratch directory, and
+// require the refusal, an absent output and unchanged surroundings.
+function refusedWithoutTrace(t, fixture, reason) {
+  // The fixture's own scratch directory holds the source, the launcher, any
+  // decoy and the output's parent.
+  const surroundings = dirname(fixture.source);
+  const out = join(surroundings, 'stage');
+  const before = snapshot(surroundings);
+  assert.throws(() => stageClosure(fixture, out), refusal(reason));
+  assert.equal(existsSync(out), false);
+  assert.deepEqual(snapshot(surroundings), before);
+}
+
+function lockWith(packages, dependencies = { dep: '1.2.3' }) {
+  return {
+    name: '@fixture/oats', version: '9.8.7', lockfileVersion: 3,
+    packages: { '': { name: '@fixture/oats', version: '9.8.7', dependencies }, ...packages },
+  };
+}
+
+function installed(nodeModules, directory, manifest) {
+  writeEntry(nodeModules, { path: `${directory}/package.json`, content_utf8: JSON.stringify(manifest) + '\n' });
+  writeEntry(nodeModules, { path: `${directory}/index.js`, content_utf8: `module.exports = ${JSON.stringify(manifest.name)};\n` });
+}
+
+const locked = version => ({ version, resolved: DEP_RESOLVED, integrity: DEP_INTEGRITY });
+
+test('scoped and nested locked entries are staged at their canonical paths', t => {
+  const dependencies = { dep: '1.2.3', '@scope/pkg': '^4.0.0' };
+  const fixture = stageFixture(t, {
+    dependencies,
+    lock: lockWith({
+      'node_modules/dep': { ...locked('1.2.3'), dependencies: { inner: '^2.0.0' } },
+      'node_modules/dep/node_modules/inner': locked('2.0.1'),
+      'node_modules/@scope/pkg': locked('4.1.0'),
+    }, dependencies),
+  });
+  installed(fixture.nodeModules, 'dep/node_modules/inner', { name: 'inner', version: '2.0.1' });
+  installed(fixture.nodeModules, '@scope/pkg', { name: '@scope/pkg', version: '4.1.0' });
+  writeFileSync(join(fixture.nodeModules, 'dep/package.json'),
+    JSON.stringify({ name: 'dep', version: '1.2.3', dependencies: { inner: '^2.0.0' } }) + '\n');
+  const out = join(scratch(t), 'stage');
+  const receipt = stageClosure(fixture, out);
+  const staged = preflight(out).map(entry => entry.path.toString('utf8')).filter(path => path.startsWith('node_modules/'));
+  assert.deepEqual(staged, [
+    'node_modules/@scope/pkg/index.js', 'node_modules/@scope/pkg/package.json',
+    'node_modules/dep/index.js', 'node_modules/dep/node_modules/inner/index.js',
+    'node_modules/dep/node_modules/inner/package.json', 'node_modules/dep/package.json',
+  ]);
+  assert.deepEqual(receipt.runtime_closure.map(entry => [entry.path, entry.name]), [
+    ['node_modules/dep', 'dep'], ['node_modules/dep/node_modules/inner', 'inner'], ['node_modules/@scope/pkg', '@scope/pkg'],
+  ]);
+});
+
+test('a lock entry path that leaves the installed tree is refused before any read or write', t => {
+  for (const key of ['node_modules/../../escape', 'node_modules/dep/../../../escape']) {
+    const fixture = stageFixture(t, { lock: lockWith({ 'node_modules/dep': locked('1.2.3'), [key]: locked('1.0.0') }) });
+    // A decoy the escaping entry would name, so that following it would succeed.
+    installed(dirname(fixture.source), 'escape', { name: 'escape', version: '1.0.0' });
+    refusedWithoutTrace(t, fixture, 'path');
+  }
+});
+
+test('lock entries that are not canonical installed package paths are refused', t => {
+  for (const key of ['packages/workspace', 'node_modules/dep/lib', 'node_modules/.bin', 'node_modules/@scope',
+    'node_modules/dep/node_modules', 'node_modules/@scope/pkg/extra']) {
+    const fixture = stageFixture(t, { lock: lockWith({ 'node_modules/dep': locked('1.2.3'), [key]: locked('1.0.0') }) });
+    refusedWithoutTrace(t, fixture, 'lock_graph');
+  }
+});
+
+test('a source, installed tree or launcher root that is a link is refused', t => {
+  for (const root of ['source', 'nodeModules', 'launcher']) {
+    const fixture = stageFixture(t);
+    const real = `${fixture[root]}-real`;
+    renameSync(fixture[root], real);
+    symlinkSync(real, fixture[root]);
+    if (root === 'source') {
+      fixture.nodeModules = join(real, 'node_modules');
+    }
+    refusedWithoutTrace(t, fixture, 'link');
+  }
+});
+
+test('a linked intermediate component of a pack path is refused before its content is read', t => {
+  const fixture = stageFixture(t);
+  const elsewhere = join(dirname(fixture.source), 'elsewhere');
+  renameSync(join(fixture.source, 'lib'), elsewhere);
+  symlinkSync(elsewhere, join(fixture.source, 'lib'));
+  refusedWithoutTrace(t, fixture, 'link');
+});
+
+test('a linked source metadata file is refused before it is read', t => {
+  const fixture = stageFixture(t);
+  const lock = join(fixture.source, 'package-lock.json');
+  const elsewhere = join(dirname(fixture.source), 'lock-elsewhere.json');
+  renameSync(lock, elsewhere);
+  symlinkSync(elsewhere, lock);
+  refusedWithoutTrace(t, fixture, 'link');
+});
+
+test('an installed package directory that is a link is refused before its metadata is read', t => {
+  const fixture = stageFixture(t);
+  const elsewhere = join(dirname(fixture.source), 'dep-elsewhere');
+  renameSync(join(fixture.nodeModules, 'dep'), elsewhere);
+  symlinkSync(elsewhere, join(fixture.nodeModules, 'dep'));
+  refusedWithoutTrace(t, fixture, 'link');
+});
+
+test('the manifest runtime dependencies must equal the lock root', t => {
+  const fixture = stageFixture(t, { lock: lockWith({ 'node_modules/dep': locked('1.2.3') }, { dep: '^1.0.0' }) });
+  refusedWithoutTrace(t, fixture, 'lock_mismatch');
+});
+
+test('a runtime dependency the lock does not resolve is refused', t => {
+  const fixture = stageFixture(t, {
+    lock: lockWith({ 'node_modules/dep': { ...locked('1.2.3'), dependencies: { inner: '^2.0.0' } } }),
+  });
+  writeFileSync(join(fixture.nodeModules, 'dep/package.json'),
+    JSON.stringify({ name: 'dep', version: '1.2.3', dependencies: { inner: '^2.0.0' } }) + '\n');
+  refusedWithoutTrace(t, fixture, 'lock_graph');
+});
+
+test('a runtime dependency that resolves only to a dev entry is refused', t => {
+  const fixture = stageFixture(t, {
+    lock: lockWith({
+      'node_modules/dep': { ...locked('1.2.3'), dependencies: { devonly: '0.0.1' } },
+      'node_modules/devonly': { version: '0.0.1', dev: true },
+    }),
+  });
+  writeFileSync(join(fixture.nodeModules, 'dep/package.json'),
+    JSON.stringify({ name: 'dep', version: '1.2.3', dependencies: { devonly: '0.0.1' } }) + '\n');
+  refusedWithoutTrace(t, fixture, 'lock_graph');
+});
+
+test('a runtime lock entry no runtime dependency reaches is refused', t => {
+  const fixture = stageFixture(t, { lock: lockWith({ 'node_modules/dep': locked('1.2.3'), 'node_modules/stray': locked('1.0.0') }) });
+  installed(fixture.nodeModules, 'stray', { name: 'stray', version: '1.0.0' });
+  refusedWithoutTrace(t, fixture, 'lock_graph');
+});
+
+test('an applicable lock entry missing from the supplied install is refused', t => {
+  const fixture = stageFixture(t);
+  rmSync(join(fixture.nodeModules, 'dep'), { recursive: true });
+  refusedWithoutTrace(t, fixture, 'missing');
+});
+
+test('an installed package whose name or declared dependencies differ from the lock is refused', t => {
+  const renamed = stageFixture(t);
+  writeFileSync(join(renamed.nodeModules, 'dep/package.json'), JSON.stringify({ name: 'other', version: '1.2.3' }) + '\n');
+  refusedWithoutTrace(t, renamed, 'lock_mismatch');
+  const declares = stageFixture(t);
+  writeFileSync(join(declares.nodeModules, 'dep/package.json'),
+    JSON.stringify({ name: 'dep', version: '1.2.3', dependencies: { inner: '^2.0.0' } }) + '\n');
+  refusedWithoutTrace(t, declares, 'lock_mismatch');
+});
+
+test('an aliased lock entry is refused', t => {
+  const fixture = stageFixture(t, { lock: lockWith({ 'node_modules/dep': { ...locked('1.2.3'), name: 'real-dep' } }) });
+  refusedWithoutTrace(t, fixture, 'lock_graph');
 });
