@@ -188,4 +188,3 @@ test("an artifact directory that is a link refuses and writes nothing through it
   assert.match(answer.message, /is not a real directory/);
   assert.deepEqual(readdirSync(elsewhere), []);
 });
-

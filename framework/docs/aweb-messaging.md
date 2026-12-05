@@ -21,7 +21,7 @@ checks again that each value's origin (`OATS_SETTINGS_ORIGINS`) is `host`.
 |---|---|
 | `enrollment_identity_home`, `enrollment_id`, `enrollment_domain`, `enrollment_registry_url` | The enrolled machine identity: the seat's issuer |
 | `enrollment_person` | The person the machine answers to |
-| `enrollment_result`, `enrollment_result_sha256` | The retained enrollment result and the digest of its exact bytes |
+| `enrollment_result`, `enrollment_result_sha256` | The retained enrollment result and the digest of its exact bytes. Only its bytes are checked: the machine's home, id, domain, registry and person come from the settings above, and nothing yet compares them with the result's contents |
 | `client_path`, `client_sha256` | The client executable and the digest of its bytes, checked before every run |
 | `team_reader_home` | The home authorized to read the team's signed server record |
 | `team_admission_home` | The team key owner's home that admits a seat. It is never inferred from the machine |
