@@ -683,6 +683,45 @@ export function lockedCapability(name, id, entry, capabilities, details = { capa
  * Extra fields beyond the contract (recorded for materialize): module.dir (capability dir, repo-relative)
  * and from.repoKey on package modules.
  */
+/**
+ * One capability choice of a soul, looked up as startup resolution looks it up (resolveSoul): `from: package`, and
+ * `from: here` in a package soul, through the lock and the package's manifests at its locked commit; any other
+ * `from` (`here`, a repo key) among the discovery's confirmed members only. Nothing is composed, and no slot,
+ * layer, skill or inject is judged: those stay with resolveSoul.
+ * → what a resolved module's `from` says: { kind: "member", repoKey, commit } |
+ * { kind: "package", package, version, commit, integrity, repoKey }; a choice that does not resolve throws
+ * startup's own error (E_NOT_A_MEMBER, E_CAPABILITY_MISSING, E_CAPABILITY_PRIVATE, E_WORKSPACE_SCHEMA,
+ * E_PACKAGE_MISSING, E_PACKAGE_INTEGRITY, E_PACKAGE_MANIFEST, …) with its message and details.
+ */
+export async function resolveCapabilityChoice(discovery, soulEntry, { name, from, via }, { lock = null, catalog = null, remote: injected, remoteOptions } = {}) {
+  const soul = { name: soulEntry.name, repoKey: soulEntry.repoKey, commit: soulEntry.commit ?? null, path: soulEntry.path ?? null };
+  const remote = remoteOf({ remote: injected, remoteOptions });
+  const found = await lookupChoice(discovery, soulEntry, soul, { name, from, via }, { lock, catalog, remote });
+  if (found.kind === "member") return { kind: "member", repoKey: found.cap.repoKey, commit: found.cap.commit ?? found.row.commit };
+  const { id, entry, ref } = found;
+  return { kind: "package", package: id, version: entry.version, commit: entry.commit, integrity: entry.integrity, repoKey: remote.parseRepoRef(ref).key };
+}
+/** startup's lookup of one choice → the member's discovery row and capability, or the package's lock entry, ref
+ *  and capability; the module's ref and repo key are taken by the caller (resolveSoul does so only for a module
+ *  it keeps, after a slot `none` has dropped a default). */
+async function lookupChoice(discovery, soulEntry, soul, { name, from, via }, { lock, catalog, remote }) {
+  const workspace = isObject(discovery?.workspace) ? discovery.workspace : null;
+  const ownPackage = from === "here" && typeof soulEntry.package === "string";
+  if (from === "package" || ownPackage) {
+    // `from: here` in a package soul is its own package, at the locked commit (§2.2).
+    const { id, entry } = ownPackage
+      ? ownPackageEntry(lock, name, via, soul, soulEntry.package)
+      : lookupPackage(lock, name, via, soul, discovery?.standalone === true ? null : (isObject(workspace?.packages) ? workspace.packages : {}));
+    const ref = packageRef(id, entry, catalog, remote);
+    const details = { capability: name, id, version: entry.version, commit: entry.commit, path: entry.path };
+    const { capabilities } = await readPackageManifests(remote, ref, entry.commit, entry.path, details);
+    const cap = lockedCapability(name, id, entry, capabilities, details);
+    return { kind: "package", id, entry, ref, details, cap };
+  }
+  const { row, cap } = lookupMember(discovery, soul, name, from, via, lock);
+  return { kind: "member", row, cap };
+}
+
 export async function resolveSoul(discovery, soulEntry, { local = null, lock = null, spawn = {}, catalog = null, remote: injected, remoteOptions, kernel = KERNEL_VERSION } = {}) {
   if (!isObject(soulEntry) || typeof soulEntry.name !== "string" || typeof soulEntry.repoKey !== "string") {
     throw new TypeError("resolveSoul: soulEntry must be a discovery SoulEntry { name, path, repoKey, commit, team, private, definition }");
@@ -718,16 +757,9 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
   const emptied = new Set(SLOTS.filter((slot) => definition[slot] === "none"));
   for (const { name, from, via } of declared) {
     let module;
-    const ownPackage = from === "here" && typeof soulEntry.package === "string";
-    if (from === "package" || ownPackage) {
-      // `from: here` in a package soul is its own package, at the locked commit (§2.2).
-      const { id, entry } = ownPackage
-        ? ownPackageEntry(lock, name, via, soul, soulEntry.package)
-        : lookupPackage(lock, name, via, soul, discovery?.standalone === true ? null : (isObject(workspace?.packages) ? workspace.packages : {}));
-      const ref = packageRef(id, entry, catalog, remote);
-      const details = { capability: name, id, version: entry.version, commit: entry.commit, path: entry.path };
-      const { capabilities } = await readPackageManifests(remote, ref, entry.commit, entry.path, details);
-      const cap = lockedCapability(name, id, entry, capabilities, details);
+    const found = await lookupChoice(discovery, soulEntry, soul, { name, from, via }, { lock, catalog, remote });
+    if (found.kind === "package") {
+      const { id, entry, ref, details, cap } = found;
       const layer = layerOf(cap.manifest);
       if (layer && emptied.has(layer) && via !== "soul") { turnedOff.push({ name, reason: "slot-none", slot: layer, overrides: fromOfVia(via) }); continue; }
       module = {
@@ -737,7 +769,7 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
       const missing = (raw, why, text) => fail("E_PACKAGE_MANIFEST", `${name} (package ${id} v${entry.version}) ${text}`, { ...details, skill: raw, why });
       skills.push(...await enumerateSkills({ remote, ref, commit: entry.commit, dir: cap.dir, manifest: cap.manifest, moduleName: name, missing }));
     } else {
-      const { row, cap } = lookupMember(discovery, soul, name, from, via, lock);
+      const { row, cap } = found;
       const layer = layerOf(cap.manifest);
       if (layer && emptied.has(layer) && via !== "soul") { turnedOff.push({ name, reason: "slot-none", slot: layer, overrides: fromOfVia(via) }); continue; }
       const ref = memberRef(discovery, remote, cap.repoKey);
