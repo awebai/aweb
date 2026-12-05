@@ -1243,16 +1243,19 @@ def message_row(message_id):
     """One message as the service stores it, read independently of aweb."""
     return server_row(
         "SELECT conversation_id::text AS conversation_id, from_did, to_did, "
-        "subject, body, team_id, content_mode, signature IS NOT NULL AS signed, "
+        "subject, body, team_id, content_mode, message_version, "
+        "signature IS NOT NULL AS signed, "
         "read_at IS NOT NULL AS read FROM aweb.messages WHERE message_id = $1::uuid",
         message_id,
     )
 
 
-def exact_read(reader, author, message_id, conversation, subject, body):
+def exact_read(reader, author, recipient, message_id, conversation, subject, body):
     """mail show --message-id through the reader's home: the exact message,
-    plain, signed for its id and thread, verified, from the author's did:key.
-    The checks are aw's read_message (main's scripts/e2e/user_paths.py)."""
+    plain, verified, from the author's did:key to the recipient's, as the
+    service stores it, its signed payload binding the same message. The checks
+    are aw's read_message (main's scripts/e2e/user_paths.py) and the v1
+    delivery probe's plaintext binding (docs/design/aweb-cli.md, A.5)."""
     shown = answer(
         mail(reader, "show", "--message-id", message_id),
         "aweb mail show --message-id",
@@ -1268,17 +1271,27 @@ def exact_read(reader, author, message_id, conversation, subject, body):
         content_mode="legacy_plaintext_v1",
         verification_status="verified",
         from_did=author["did"],
+        to_did=recipient["did"],
+        message_version=message_row(message_id)["message_version"],
     )
     got = {key: message.get(key) for key in expected}
-    if got != expected:
-        raise AssertionError(f"read {got}, expected {expected}")
-    if message.get("signed_payload"):
-        proof = json.loads(message["signed_payload"])
-        if (proof["message_id"], proof["conversation_id"]) != (
-            message_id,
-            conversation,
-        ):
-            raise AssertionError(f"the signed payload binds {proof}")
+    if got != expected or message.get("type") not in (None, "mail"):
+        raise AssertionError(f"read {got} ({message.get('type')}), expected {expected}")
+    if not message.get("signed_payload"):
+        raise AssertionError(f"plain mail read with no signed payload: {message}")
+    proof = json.loads(message["signed_payload"])
+    fields = ("type", "body", "message_id", "conversation_id", "from_did", "to_did")
+    signed = {key: proof.get(key) for key in fields}
+    binds = dict(
+        type="mail",
+        body=body,
+        message_id=message_id,
+        conversation_id=conversation,
+        from_did=author["did"],
+        to_did=recipient["did"],
+    )
+    if signed != binds:
+        raise AssertionError(f"the signed payload binds {signed}, not {binds}")
     # A local identity's label is team-scoped, never a global address.
     if message.get("from_address") not in (
         None,
@@ -1335,14 +1348,15 @@ def mail_send_reply_show():
         body=body,
         team_id=member["team_id"],
         content_mode="legacy_plaintext_v1",
+        message_version=1,
         signed=True,
         read=False,
     )
     if stored != expected:
         raise AssertionError(f"the service holds {stored}, expected {expected}")
     # Exact reads, by the recipient and by the author, mark nothing read.
-    exact_read(member, sender, first, conversation, subject, body)
-    exact_read(sender, sender, first, conversation, subject, body)
+    exact_read(member, sender, member, first, conversation, subject, body)
+    exact_read(sender, sender, member, first, conversation, subject, body)
     if message_row(first)["read"]:
         raise AssertionError("an exact read marked the message read")
     # A teammate who is no participant, and an id that does not exist, are
@@ -1386,6 +1400,7 @@ def mail_send_reply_show():
     exact_read(
         sender,
         member,
+        sender,
         replied["message_id"],
         conversation,
         f"Re: {subject}",
@@ -1406,6 +1421,7 @@ def mail_send_reply_show():
     exact_read(
         member,
         sender,
+        member,
         continued["message_id"],
         conversation,
         f"Re: {subject}",
