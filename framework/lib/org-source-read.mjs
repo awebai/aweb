@@ -209,6 +209,8 @@ async function packageRow({ id, version }, lock, { remote, remoteOptions, read }
   const entry = Object.hasOwn(lock.lock.packages, id) ? lock.lock.packages[id] : null;
   if (!entry) return { ...head, status: "not-verified", why: "no-entry", lock: lock.file };
   if (entry.version !== version) return { ...head, status: "not-verified", why: "version-differs", lock: lock.file };
+  // startup's validateLock admits any non-empty path; one the wire cannot carry refuses this row only, and is not shown.
+  if (!isWirePath(entry.path)) return { ...head, status: "not-verified", why: "lock-invalid", lock: lock.file };
   for (const [field, value] of [["pin.source", entry.source], ["pin.path", entry.path]]) {
     if (bytesOf(value) > PATH_BYTES) return { ...head, status: "incomplete", reason: "over-budget", lock: lock.file, limit: { name: "field-bytes", field, value: PATH_BYTES } };
   }
@@ -306,6 +308,9 @@ function selectedPackageOf(soulEntry, name, from, lock) {
   if (from !== "package") return null;
   try { return packageProviding(lock, name)?.id ?? null; } catch { return null; }
 }
+
+/** A relative path as the result carries one (v5 §2): `/`-separated, not absolute, no empty, `.` or `..` segment. */
+const isWirePath = (path) => typeof path === "string" && path.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
 
 /** A kernel refusal (a typed E_ code), as opposed to a defect. */
 const isRefusal = (error) => typeof error?.code === "string" && /^E_[A-Z0-9_]+$/.test(error.code);
