@@ -3,6 +3,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Readable, Writable } from "node:stream";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { oatsError } from "../lib/errors.mjs";
 import { defaultCacheRoot } from "../lib/remote.mjs";
 import { entry, incompleteOf, REQUEST_LIMIT } from "../lib/org-source-read.mjs";
@@ -115,6 +120,9 @@ test("a message is carried as untrusted text, cut to 300 UTF-8 bytes at a code-p
 // The callable: one bounded request, one envelope, its exit status
 // ---------------------------------------------------------------------------
 
+// The in-process controls below hand entry its own `env`. That env supplies OATS_REMOTE_CACHE only: the default root
+// (defaultCacheRoot) and git's HOME and PATH come from this process's environment. In the launch both are the one
+// environment the launcher built; the spawned-child control below tests the process side.
 test("an empty v8 request reads nothing and answers one ok envelope with exit 0, the cache root and its basis", async () => {
   const r = await run(EMPTY, {});
   assert.equal(r.code, 0);
@@ -130,6 +138,20 @@ test("the cache root: OATS_REMOTE_CACHE when it is set, the default when it is u
   process.env.OATS_REMOTE_CACHE = "relative/in/process";
   try { assert.equal((await run(EMPTY, {})).envelope.result.cache.basis, "default"); }
   finally { if (saved === undefined) delete process.env.OATS_REMOTE_CACHE; else process.env.OATS_REMOTE_CACHE = saved; }
+});
+
+test("in a child process, as the guard runs it: with OATS_REMOTE_CACHE unset the default root is under the process's own HOME", () => {
+  const home = mkdtempSync(join(tmpdir(), "oats-org-source-home-"));
+  try {
+    const module = fileURLToPath(new URL("../lib/org-source-read.mjs", import.meta.url));
+    const driver = `import { entry } from ${JSON.stringify(module)}; process.exitCode = await entry({ stdin: process.stdin, stdout: process.stdout, env: process.env });`;
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", driver], {
+      input: JSON.stringify(EMPTY), cwd: "/", env: { PATH: process.env.PATH, HOME: home, NODE_DISABLE_COMPILE_CACHE: "1" }, encoding: "utf8",
+    });
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(child.stderr, "");
+    assert.deepEqual(JSON.parse(child.stdout).result.cache, { root: join(home, ".cache", "oats", "remotes"), basis: "default" });
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
 test("the request's version: v 8 only; any other is E_REQUEST_INVALID with details.v", async () => {
