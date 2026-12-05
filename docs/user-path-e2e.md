@@ -93,6 +93,15 @@ It returns its evidence, or raises.
   conversation, stay encrypted with no flag; plaintext follows only an
   explicit `--plaintext`. `--e2ee` to a teammate with no published key refuses
   and changes no stored message.
+- `aweb/mail/global-send-by-address` gives two global identities each its
+  own namespace, addressed identity (`aweb id create --name --domain`) and
+  team, admitting its own address (`aweb id team add-member --member`) and
+  fetching the certificate, both on one server. They mail each other by
+  address (`aweb mail send --to-address`), then reply and reply again, plain
+  one way and `--e2ee` the other. Each exact read is verified and from the
+  sender's address, its signed payload or envelope binds the message, the
+  service stores it between the parties' did:aw, and the encrypted
+  conversation stores no plaintext.
 - `aweb/chat/history-plain-and-encrypted` has a teammate start a plain chat
   session with a member, who continues it. `aweb chat history` reads the
   session and each exact message (`--message-id`), verified and bound to its

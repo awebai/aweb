@@ -71,36 +71,8 @@ def seat(name, teammates=()):
     domain = f"seat-{secrets.token_hex(6)}.test"
     owner = ["--json", "--identity-home", str(WORK / "aweb" / f"{name}-team-owner")]
     root = [*owner, "id", "child", "--as-root", "--domain", domain]
-    created = team_created(owner, domain)
-    team_id = created["team_id"]
-    answer(
-        aweb(
-            *owner,
-            "id",
-            "team",
-            "register",
-            "--service",
-            SERVICE,
-            "--team",
-            team_id,
-        ),
-        "aweb id team register",
-    )
-    answer(
-        aweb(
-            *owner,
-            "id",
-            "team",
-            "set-server",
-            "--team",
-            "crew",
-            "--namespace",
-            domain,
-            "--url",
-            SERVICE,
-        ),
-        "aweb id team set-server",
-    )
+    team_id = team_created(owner, domain)["team_id"]
+    serve_team(owner, team_id, domain)
     members = []
     for alias in (name, *teammates):
         home = str(WORK / "aweb" / (name if alias == name else f"{name}-{alias}"))
@@ -213,6 +185,39 @@ def seat(name, teammates=()):
     )
 
 
+def serve_team(owner, team_id, domain):
+    """Team crew registered with the service at its origin by the owner's
+    home, and its server record published naming the mounted base."""
+    answer(
+        aweb(
+            *owner,
+            "id",
+            "team",
+            "register",
+            "--service",
+            SERVICE,
+            "--team",
+            team_id,
+        ),
+        "aweb id team register",
+    )
+    answer(
+        aweb(
+            *owner,
+            "id",
+            "team",
+            "set-server",
+            "--team",
+            "crew",
+            "--namespace",
+            domain,
+            "--url",
+            SERVICE,
+        ),
+        "aweb id team set-server",
+    )
+
+
 def team_created(flags, domain):
     """Team crew created in domain by the home flags name, whose namespace
     controller that home prepares. Until DNS serves the published record,
@@ -232,17 +237,26 @@ def team_created(flags, domain):
         "aweb id namespace prepare-controller",
     )
     publish_txt(prepared["dns_name"], prepared["dns_value"])
+    return once_served(
+        flags,
+        ["id", "team", "create", "--name", "crew", "--namespace", domain],
+        prepared["dns_value"],
+    )
+
+
+def once_served(flags, command, record):
+    """The command's answer once DNS serves the namespace's published record.
+    Until then the command refuses naming the record; any other failure fails
+    the case."""
+    name = "aweb " + " ".join(command[:3])
     deadline = time.monotonic() + 30
-    command = ["id", "team", "create", "--name", "crew", "--namespace", domain]
     while True:
         result = aweb(*flags, *command)
         if result.returncode == 0:
-            return answer(result, "aweb id team create")
-        refused = refusal(result, "aweb id team create")
-        if prepared["dns_value"] not in refused["message"]:
-            raise AssertionError(
-                f"id team create failed, not awaiting the record: {refused}"
-            )
+            return answer(result, name)
+        refused = refusal(result, name)
+        if record not in refused["message"]:
+            raise AssertionError(f"{name} failed, not awaiting the record: {refused}")
         if time.monotonic() > deadline:
             raise AssertionError(f"DNS never served the record: {refused}")
         time.sleep(0.5)
@@ -1836,6 +1850,226 @@ def chat_history_plain_and_encrypted():
     )
 
 
+def global_member(name):
+    """A connected global identity with its own address, team and namespace on
+    this stack, made through the built aweb as aw's user-path actors are
+    (main's scripts/e2e/user_paths.py): the home prepares its namespace's
+    controller and creates its addressed identity there, creates team crew,
+    serves it, admits its own address as a global member and fetches the
+    certificate, then connects."""
+    domain = f"global-{secrets.token_hex(6)}.test"
+    home = str(WORK / "aweb" / name)
+    flags = ["--json", "--identity-home", home]
+    prepared = answer(
+        aweb(
+            *flags,
+            "id",
+            "namespace",
+            "prepare-controller",
+            "--domain",
+            domain,
+            "--registry",
+            REGISTRY,
+        ),
+        "aweb id namespace prepare-controller",
+    )
+    publish_txt(prepared["dns_name"], prepared["dns_value"])
+    created = once_served(
+        flags,
+        ["id", "create", "--name", name, "--domain", domain],
+        prepared["dns_value"],
+    )
+    address = f"{domain}/{name}"
+    if (created["status"], created["address"]) != ("created", address):
+        raise AssertionError(f"id create answered {created}")
+    team_id = team_created(flags, domain)["team_id"]
+    serve_team(flags, team_id, domain)
+    added = answer(
+        aweb(
+            *flags,
+            "id",
+            "team",
+            "add-member",
+            "--team",
+            "crew",
+            "--namespace",
+            domain,
+            "--member",
+            address,
+            "--registry",
+            REGISTRY,
+        ),
+        "aweb id team add-member --member",
+    )
+    if added["member_address"] != address:
+        raise AssertionError(f"add-member answered {added}")
+    fetched = answer(
+        aweb(
+            *flags,
+            "id",
+            "team",
+            "fetch-cert",
+            "--namespace",
+            domain,
+            "--team",
+            "crew",
+            "--cert-id",
+            added["certificate_id"],
+        ),
+        "aweb id team fetch-cert",
+    )
+    if (fetched["status"], fetched["team_id"], fetched["alias"]) != (
+        "installed",
+        team_id,
+        name,
+    ):
+        raise AssertionError(f"fetch-cert answered {fetched}")
+    connect(home, team_id)
+    return dict(
+        home=home,
+        alias=name,
+        domain=domain,
+        team_id=team_id,
+        address=address,
+        did=created["did_key"],
+        did_aw=created["did_aw"],
+    )
+
+
+def global_read(reader, author, message_id, conversation, subject, body, encrypted):
+    """mail show --message-id through the global reader's home: the exact
+    message, verified, from the author's address, its signed payload or
+    envelope binding the same message. The service stores it between the
+    parties' stable identities. The checks are aw's read_message for a sender
+    with an address (main's scripts/e2e/user_paths.py)."""
+    shown = answer(
+        mail(reader, "show", "--message-id", message_id),
+        "aweb mail show --message-id",
+    )
+    if len(shown["messages"]) != 1:
+        raise AssertionError(f"show --message-id answered {shown}")
+    message = shown["messages"][0]
+    expected = dict(
+        message_id=message_id,
+        conversation_id=conversation,
+        subject=subject,
+        body=body,
+        content_mode="encrypted_v2" if encrypted else "legacy_plaintext_v1",
+        verification_status="verified",
+        from_address=author["address"],
+    )
+    got = {key: message.get(key) for key in expected}
+    got["subject"] = message.get("subject") or ""
+    if got != expected:
+        raise AssertionError(f"read {got}, expected {expected}")
+    if encrypted:
+        proof = message.get("encrypted_envelope") or {}
+        if proof.get("kind") != "mail":
+            raise AssertionError(f"the envelope is {proof}")
+    else:
+        proof = json.loads(message.get("signed_payload") or "{}")
+    if (proof.get("message_id"), proof.get("conversation_id")) != (
+        message_id,
+        conversation,
+    ):
+        raise AssertionError(f"the message's proof binds {proof}")
+    # A global party is stored by its stable identity: the sender's did:aw
+    # (mail_send.py, sender_did) and the address's (mail_target_decision.py,
+    # _did).
+    row = message_row(message_id)
+    if (row["from_did"], row["to_did"]) != (author["did_aw"], reader["did_aw"]):
+        raise AssertionError(f"the service stores the message as {row}")
+    if encrypted:
+        encrypted_row(message_id, subject, body)
+    return message
+
+
+def mail_global_send_by_address():
+    """Two global identities, each with its own address, team and namespace on
+    one server, mail each other by address: send --to-address, the reply and
+    its reply, plain and then encrypted, as aw's user-path flow does for its
+    g1 and g2. Each read is the exact message, verified, from the sender's
+    address; the encrypted conversation stores no plaintext."""
+    first, second = global_member("g1"), global_member("g2")
+    for member in (first, second):
+        answer(key_command(member, "setup"), "aweb id encryption-key setup")
+    flows = []
+    for sender, receiver, mode in (
+        (first, second, "--plaintext"),
+        (second, first, "--e2ee"),
+    ):
+        encrypted = mode == "--e2ee"
+        subject = f"global {sender['alias']} to {receiver['alias']} {mode}"
+        body = f"{subject}/{uuid.uuid4().hex}"
+        sent = send(
+            sender,
+            mode,
+            "--to-address",
+            receiver["address"],
+            "--subject",
+            subject,
+            body=body,
+        )
+        conversation = sent["conversation_id"]
+        global_read(
+            receiver, sender, sent["message_id"], conversation, subject, body, encrypted
+        )
+        replied = answer(
+            mail(
+                receiver,
+                "reply",
+                sent["message_id"],
+                "--body-file",
+                body_file(body + "/reply"),
+            ),
+            "aweb mail reply",
+        )
+        if replied["conversation_id"] != conversation:
+            raise AssertionError(f"the reply went to {replied}")
+        global_read(
+            sender,
+            receiver,
+            replied["message_id"],
+            conversation,
+            f"Re: {subject}",
+            body + "/reply",
+            encrypted,
+        )
+        continued = answer(
+            mail(
+                sender,
+                "reply",
+                replied["message_id"],
+                "--body-file",
+                body_file(body + "/continuation"),
+            ),
+            "aweb mail reply",
+        )
+        global_read(
+            receiver,
+            sender,
+            continued["message_id"],
+            conversation,
+            f"Re: {subject}",
+            body + "/continuation",
+            encrypted,
+        )
+        flows.append(
+            dict(
+                sender=sender["address"],
+                receiver=receiver["address"],
+                mode=mode,
+                conversation=conversation,
+                messages=[
+                    sent["message_id"],
+                    replied["message_id"],
+                    continued["message_id"],
+                ],
+            )
+        )
+    return dict(members=[first["address"], second["address"]], flows=flows)
+
+
 def body_file(body):
     path = WORK / "aweb" / f"chat-{os.getpid()}-{abs(hash(body))}.md"
     path.write_text(body + "\n")
@@ -2461,6 +2695,7 @@ CASES = {
     "aweb/mail/inbox": mail_inbox,
     "aweb/mail/send-reply-show": mail_send_reply_show,
     "aweb/mail/encrypted-send-reply-show": mail_encrypted_send_reply_show,
+    "aweb/mail/global-send-by-address": mail_global_send_by_address,
     "aweb/chat/history-plain-and-encrypted": chat_history_plain_and_encrypted,
     "aweb/chat/send-and-leave": chat_send_and_leave,
     "aweb/chat/send-and-wait": chat_send_and_wait,

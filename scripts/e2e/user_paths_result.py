@@ -31,6 +31,7 @@ REQUIRED_CASES = [
     "aweb/mail/inbox",
     "aweb/mail/send-reply-show",
     "aweb/mail/encrypted-send-reply-show",
+    "aweb/mail/global-send-by-address",
     "aweb/chat/history-plain-and-encrypted",
     "aweb/chat/send-and-leave",
     "aweb/chat/send-and-wait",
@@ -45,7 +46,7 @@ PENDING_THROUGH_AWEB = [
     # commands' own paths.
     "team membership: aweb id team add-member, fetch-cert, install-cert as cases of their own",
     "workspace: aweb who, id team list and members",
-    "mail: aweb mail send, reply, show --message-id; global; cross-server",
+    "mail: cross-server",
     "delivery policy: same-team, contacts-only and nonresident controls",
     "retirement",
     "apps: aweb plugin install and approval of a served app, and grant mint binding its tools (the server fetches manifests over HTTPS only; the folio-wakes lane runs them with Folio and Tasks)",
