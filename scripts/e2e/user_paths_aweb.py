@@ -11,6 +11,7 @@ An aweb head that adds a provisioning or messaging command adds its case here,
 and its name to REQUIRED_CASES in user_paths_result.py.
 """
 
+import base64
 import contextlib
 import json
 import os
@@ -67,6 +68,31 @@ def seat(name, teammates=()):
     root for its certificate against the root's agent invitation and imports
     the response, which pins its registry; the team key's owner then admits
     that exact key, and the member fetches its team certificate."""
+    team = team_owned(name)
+    members = []
+    for alias in (name, *teammates):
+        home = str(WORK / "aweb" / (name if alias == name else f"{name}-{alias}"))
+        member = joining(team, home, alias)
+        admitted(team, member)
+        members.append(dict(home=home, alias=alias, did=member["did"]))
+    member, others = members[0], members[1:]
+    return dict(
+        member,
+        domain=team["domain"],
+        team_id=team["team_id"],
+        service=SERVICE,
+        registry=REGISTRY,
+        teammates=others,
+    )
+
+
+def team_owned(name):
+    """Team crew in a fresh namespace, made by an owner home that prepares
+    the namespace's controller, whose _awid record the stack's zone then
+    publishes, creates the team, registers it with the service at its origin
+    and publishes the mounted base as the team's server. The owner's home
+    holds the team key. -> owner (its flags), root (its namespace-root
+    flags), domain and team_id."""
     domain = f"seat-{secrets.token_hex(6)}.test"
     owner = ["--json", "--identity-home", str(WORK / "aweb" / f"{name}-team-owner")]
     root = [*owner, "id", "child", "--as-root", "--domain", domain]
@@ -100,115 +126,133 @@ def seat(name, teammates=()):
         ),
         "aweb id team set-server",
     )
-    members = []
-    for alias in (name, *teammates):
-        home = str(WORK / "aweb" / (name if alias == name else f"{name}-{alias}"))
-        flags = ["--json", "--identity-home", home]
-        did = answer(aweb(*flags, "id", "create", "--local"), "aweb id create --local")[
-            "did_key"
-        ]
-        invitation = answer(
-            aweb(*root, "invite", "--kind", "agent", "--recipient", alias),
-            "aweb id child --as-root invite",
+    return dict(owner=owner, root=root, domain=domain, team_id=team_id)
+
+
+def joining(team, home, alias, *, before_import=None):
+    """A key that may join team: a local did:key created in home, chained to
+    the namespace root against the root's agent invitation, whose response
+    the member imports, which pins its registry. It is not yet a member.
+    before_import may exercise the outstanding request before its normal import.
+    -> home, alias, did and flags."""
+    domain, root = team["domain"], team["root"]
+    flags = ["--json", "--identity-home", home]
+    did = answer(aweb(*flags, "id", "create", "--local"), "aweb id create --local")[
+        "did_key"
+    ]
+    invitation = answer(
+        aweb(*root, "invite", "--kind", "agent", "--recipient", alias),
+        "aweb id child --as-root invite",
+    )
+    request, response = f"{home}.request.json", f"{home}.response.json"
+    answer(
+        aweb(
+            *flags,
+            "id",
+            "parent",
+            "request",
+            "--invitation-id",
+            invitation["invitation_id"],
+            "--root-parent",
+            "--domain",
+            domain,
+            "--out",
+            request,
+        ),
+        "aweb id parent request --root-parent",
+    )
+    received = answer(
+        aweb(*root, "receive", request), "aweb id child --as-root receive"
+    )
+    if received["id"] != did:
+        raise AssertionError(f"the root received {received}, not {did}'s request")
+    approved = aweb(*root, "approve", received["request_id"], "--out", response)
+    if approved.returncode != 0:
+        raise AssertionError(
+            f"aweb id child --as-root approve exited {approved.returncode}: {approved.stderr}"
         )
-        request, response = f"{home}.request.json", f"{home}.response.json"
-        answer(
-            aweb(
-                *flags,
-                "id",
-                "parent",
-                "request",
-                "--invitation-id",
-                invitation["invitation_id"],
-                "--root-parent",
-                "--domain",
-                domain,
-                "--out",
-                request,
-            ),
-            "aweb id parent request --root-parent",
+    if before_import is not None:
+        before_import(
+            dict(home=home, alias=alias, did=did, flags=flags), request, response
         )
-        received = answer(
-            aweb(*root, "receive", request), "aweb id child --as-root receive"
-        )
-        if received["id"] != did:
-            raise AssertionError(f"the root received {received}, not {did}'s request")
-        approved = aweb(*root, "approve", received["request_id"], "--out", response)
-        if approved.returncode != 0:
-            raise AssertionError(
-                f"aweb id child --as-root approve exited {approved.returncode}: {approved.stderr}"
-            )
-        imported = answer(
-            aweb(
-                *flags,
-                "id",
-                "parent",
-                "import",
-                response,
-                "--domain",
-                domain,
-                "--registry",
-                REGISTRY,
-            ),
-            "aweb id parent import",
-        )
-        if imported["id"] != did or imported["registration"] != "":
-            raise AssertionError(f"import answered {imported}, not {did}'s local chain")
-        added = answer(
-            aweb(
-                *owner,
-                "id",
-                "team",
-                "add-member",
-                "--team",
-                "crew",
-                "--namespace",
-                domain,
-                "--did",
-                did,
-                "--name",
-                alias,
-                "--local",
-                "--registry",
-                REGISTRY,
-            ),
-            "aweb id team add-member",
-        )
-        fetched = answer(
-            aweb(
-                *flags,
-                "id",
-                "team",
-                "fetch-cert",
-                "--namespace",
-                domain,
-                "--team",
-                "crew",
-                "--cert-id",
-                added["certificate_id"],
-            ),
-            "aweb id team fetch-cert",
-        )
-        if (fetched["status"], fetched["team_id"], fetched["alias"]) != (
-            "installed",
-            team_id,
-            alias,
-        ):
-            raise AssertionError(f"fetch-cert answered {fetched}")
-        identity = (Path(home) / "identity.yaml").read_text()
-        if did not in identity or "did:aw:" in identity:
-            raise AssertionError(
-                f"{alias}'s identity is not its local did:key: {identity}"
-            )
-        members.append(dict(home=home, alias=alias, did=did))
-    member, others = members[0], members[1:]
-    return dict(
-        member,
-        domain=domain,
-        team_id=team_id,
-        service=SERVICE,
-        registry=REGISTRY,
-        teammates=others,
+    imported = answer(
+        aweb(
+            *flags,
+            "id",
+            "parent",
+            "import",
+            response,
+            "--domain",
+            domain,
+            "--registry",
+            REGISTRY,
+        ),
+        "aweb id parent import",
+    )
+    if imported["id"] != did or imported["registration"] != "":
+        raise AssertionError(f"import answered {imported}, not {did}'s local chain")
+    return dict(home=home, alias=alias, did=did, flags=flags)
+
+
+def admitted(team, member):
+    """member admitted to team as seat() admits it: the team key's owner adds
+    its exact key with add-member, and the member fetches its certificate."""
+    owner, team_id = team["owner"], team["team_id"]
+    home, alias, did = member["home"], member["alias"], member["did"]
+    added = answer(add_member(owner, team, member), "aweb id team add-member")
+    fetched = answer(
+        fetch_cert(member, team, added["certificate_id"]), "aweb id team fetch-cert"
+    )
+    if (fetched["status"], fetched["team_id"], fetched["alias"]) != (
+        "installed",
+        team_id,
+        alias,
+    ):
+        raise AssertionError(f"fetch-cert answered {fetched}")
+    identity = (Path(home) / "identity.yaml").read_text()
+    if did not in identity or "did:aw:" in identity:
+        raise AssertionError(f"{alias}'s identity is not its local did:key: {identity}")
+    return added
+
+
+def add_member(flags, team, member):
+    """aweb id team add-member run in the home flags select, admitting
+    member's exact key to team crew as a local member, at the stack's
+    registry."""
+    return aweb(
+        *flags,
+        "id",
+        "team",
+        "add-member",
+        "--team",
+        "crew",
+        "--namespace",
+        team["domain"],
+        "--did",
+        member["did"],
+        "--name",
+        member["alias"],
+        "--local",
+        "--registry",
+        REGISTRY,
+    )
+
+
+def fetch_cert(member, team, certificate_id, *more):
+    """aweb id team fetch-cert run in member's home for a certificate of team
+    crew."""
+    return aweb(
+        *member["flags"],
+        "id",
+        "team",
+        "fetch-cert",
+        "--namespace",
+        team["domain"],
+        "--team",
+        "crew",
+        "--cert-id",
+        certificate_id,
+        *more,
     )
 
 
@@ -277,6 +321,19 @@ def refusal(result, command):
             f"{command} exited {result.returncode}, not a refusal: {result.stdout}"
         )
     return json.loads(result.stdout)["error"]
+
+
+def registry_refused(refused, status, text):
+    """Whether a refusal envelope is the registry's own refusal: http_error at
+    status, whose message ends with the registry's text. The client reduces a
+    registry's string detail to its text before the envelope is built, so the
+    envelope's detail field stays empty and the text is in message only
+    (cli/go/aweb/awid/registry_resolver.go readBodyString)."""
+    return (
+        refused.get("code") == "http_error"
+        and refused.get("http_status") == status
+        and refused.get("message", "").endswith(f"registry http {status}: {text}")
+    )
 
 
 def registry_get(path):
@@ -667,6 +724,739 @@ def id_team_create_refused_without_the_controller():
             f"a refused team create registered the namespace: {namespace}"
         )
     return dict(refused=refused)
+
+
+def registered(team, did):
+    """The registry's own store rows for team crew's certificates naming did,
+    oldest first, and the team's current key, read in one statement. Each
+    row's certificate is the signed document the registry holds, decoded."""
+    row = server_row(
+        "SELECT t.team_did_key, COALESCE(("
+        "SELECT jsonb_agg(jsonb_build_object("
+        "'certificate_id', tc.certificate_id, 'alias', tc.alias, "
+        "'identity_scope', tc.identity_scope, "
+        "'revoked', tc.revoked_at IS NOT NULL, 'certificate', tc.certificate) "
+        "ORDER BY tc.issued_at, tc.certificate_id) "
+        "FROM awid.team_certificates tc "
+        "WHERE tc.team_uuid = t.team_uuid AND tc.member_did_key = $2), "
+        "'[]'::jsonb) AS certificates "
+        "FROM awid.teams t "
+        "WHERE t.domain = $1 AND t.name = 'crew' AND t.deleted_at IS NULL",
+        team["domain"],
+        did,
+    )
+    if row is None:
+        raise AssertionError(f"the registry holds no team crew in {team['domain']}")
+    rows = json.loads(row["certificates"])
+    for each in rows:
+        each["certificate"] = json.loads(base64.b64decode(each["certificate"]))
+    return row["team_did_key"], rows
+
+
+def installed(member):
+    """The one team certificate member's home holds, and its teams.yaml."""
+    home = Path(member["home"])
+    files = [path for path in (home / "team-certs").iterdir() if path.is_file()]
+    if len(files) != 1:
+        raise AssertionError(f"{home} holds team certificates {files}, not one")
+    return json.loads(files[0].read_text()), (home / "teams.yaml").read_text()
+
+
+def held_as_registered(member, team, rows, certificate_id):
+    """member's home holds exactly the certificate the registry stores as
+    certificate_id, and records its membership of team at the registry."""
+    held, teams = installed(member)
+    stored = [
+        row["certificate"] for row in rows if row["certificate_id"] == certificate_id
+    ]
+    if [held] != stored:
+        raise AssertionError(f"{member['alias']} holds {held}, the registry {stored}")
+    if team["team_id"] not in teams or REGISTRY not in teams:
+        raise AssertionError(
+            f"{member['alias']}'s teams.yaml records no {team['team_id']} at {REGISTRY}: {teams}"
+        )
+    return held
+
+
+def id_team_add_member():
+    """The team key's owner admits a joining key with add-member: the
+    registry stores exactly that certificate, active, signed by the team's
+    current key and naming the key, its alias and the local scope, and
+    add-member writes nothing in the owner's or the member's home. Two
+    neighbours store nothing and change no home: the member's own home, which
+    holds no team key, is refused before any request, and a home holding
+    another key where crew's team key belongs is refused by the registry,
+    403, only the team controller."""
+    team = team_owned("admit")
+    member = joining(team, str(WORK / "aweb" / "admit-ada"), "ada")
+    owner_home = team["owner"][2]
+    crossed = str(WORK / "aweb" / "admit-crossed")
+    answer(
+        aweb("--json", "--identity-home", crossed, "id", "create", "--local"),
+        "aweb id create --local",
+    )
+    keys = Path(crossed) / "team-keys" / team["domain"]
+    keys.mkdir(parents=True)
+    for directory in (keys.parent, keys):
+        directory.chmod(0o700)
+    (keys / "crew.key").write_bytes((Path(crossed) / "signing.key").read_bytes())
+    (keys / "crew.key").chmod(0o600)
+    homes = (owner_home, member["home"], crossed)
+    before = [home_bytes(home) for home in homes]
+
+    absent = refusal(
+        add_member(member["flags"], team, member), "add-member with no team key"
+    )
+    if "team controller key" not in absent["message"]:
+        raise AssertionError(f"add-member with no team key refused otherwise: {absent}")
+    other = refusal(
+        add_member(["--json", "--identity-home", crossed], team, member),
+        "add-member with another key",
+    )
+    if not registry_refused(
+        other, 403, "Only the team controller can perform this action"
+    ):
+        raise AssertionError(f"the registry did not refuse another key: {other}")
+    if registered(team, member["did"])[1]:
+        raise AssertionError("a refused add-member left a certificate at the registry")
+    if [home_bytes(home) for home in homes] != before:
+        raise AssertionError("a refused add-member changed a home")
+
+    added = answer(add_member(team["owner"], team, member), "aweb id team add-member")
+    if (added["status"], added["team_id"], added["member"]) != (
+        "added",
+        team["team_id"],
+        member["did"],
+    ):
+        raise AssertionError(f"add-member answered {added}")
+    key, rows = registered(team, member["did"])
+    if [
+        (row["certificate_id"], row["alias"], row["identity_scope"], row["revoked"])
+        for row in rows
+    ] != [(added["certificate_id"], "ada", "local", False)]:
+        raise AssertionError(f"the registry stores {rows} for {member['did']}")
+    issued = rows[0]["certificate"]
+    if (issued["team_id"], issued["team_did_key"], issued["member_did_key"]) != (
+        team["team_id"],
+        key,
+        member["did"],
+    ):
+        raise AssertionError(f"the stored certificate is {issued}")
+    status = registry_get(
+        f"/v1/namespaces/{team['domain']}/teams/crew/certificates/{added['certificate_id']}/status"
+    )
+    if (status["status"], status["team_did_key"]) != ("active", key):
+        raise AssertionError(f"the registry's status is {status}")
+    if [home_bytes(home) for home in homes] != before:
+        raise AssertionError("add-member changed a home")
+    return dict(
+        certificate_id=added["certificate_id"],
+        team_did_key=key,
+        refused=dict(no_team_key=absent["message"], another_key=other),
+    )
+
+
+def reissue(member):
+    """member's key named again under a second alias: the registry keeps one
+    active certificate per alias in a team (idx_team_certificates_alias_active),
+    and a second certificate for the same key is another certificate of the
+    team for that home."""
+    return dict(member, alias=f"{member['alias']}-again")
+
+
+def id_team_fetch_cert():
+    """A member fetches its own certificate with fetch-cert: the home then
+    holds exactly the certificate the registry stores and records the
+    membership at its pinned registry, and a rerun is already_installed with
+    the home unchanged. Neighbours, each with the home unchanged: another
+    member's key fetching it is refused by the registry, 403, and a reissued
+    certificate for the member is certificate_conflict without --force; with
+    --force it replaces the one held."""
+    team = team_owned("fetch")
+    ada = joining(team, str(WORK / "aweb" / "fetch-ada"), "ada")
+    bob = joining(team, str(WORK / "aweb" / "fetch-bob"), "bob")
+    first = answer(add_member(team["owner"], team, ada), "aweb id team add-member")[
+        "certificate_id"
+    ]
+
+    unchanged = home_bytes(bob["home"])
+    crossed = refusal(
+        fetch_cert(bob, team, first), "fetch-cert of another member's certificate"
+    )
+    if not registry_refused(crossed, 403, "Certificate is not readable by this DID"):
+        raise AssertionError(
+            f"another member's fetch was not refused by the registry: {crossed}"
+        )
+    if home_bytes(bob["home"]) != unchanged:
+        raise AssertionError("a refused fetch-cert changed the home")
+
+    fetched = answer(fetch_cert(ada, team, first), "aweb id team fetch-cert")
+    if (
+        fetched["status"],
+        fetched["team_id"],
+        fetched["alias"],
+        fetched["certificate_id"],
+    ) != (
+        "installed",
+        team["team_id"],
+        "ada",
+        first,
+    ):
+        raise AssertionError(f"fetch-cert answered {fetched}")
+    held_as_registered(ada, team, registered(team, ada["did"])[1], first)
+    unchanged = home_bytes(ada["home"])
+    again = answer(fetch_cert(ada, team, first), "aweb id team fetch-cert again")
+    if again["status"] != "already_installed" or home_bytes(ada["home"]) != unchanged:
+        raise AssertionError(f"a rerun answered {again} or changed the home")
+
+    second = answer(
+        add_member(team["owner"], team, reissue(ada)),
+        "aweb id team add-member again",
+    )["certificate_id"]
+    conflict = refusal(
+        fetch_cert(ada, team, second), "fetch-cert of a reissued certificate"
+    )
+    if (
+        conflict["code"] != "certificate_conflict"
+        or home_bytes(ada["home"]) != unchanged
+    ):
+        raise AssertionError(
+            f"a reissued certificate answered {conflict} or changed the home"
+        )
+    forced = answer(
+        fetch_cert(ada, team, second, "--force"), "aweb id team fetch-cert --force"
+    )
+    if (forced["status"], forced["certificate_id"]) != ("installed", second):
+        raise AssertionError(f"fetch-cert --force answered {forced}")
+    held_as_registered(ada, team, registered(team, ada["did"])[1], second)
+    return dict(
+        certificate_ids=[first, second],
+        refused=dict(another_member=crossed, reissued=conflict["code"]),
+    )
+
+
+def id_team_install_cert():
+    """A member installs the certificate the registry issued for its key
+    with install-cert: the home then holds exactly that certificate and
+    records the membership at its pinned registry, and a rerun is
+    already_installed with the home unchanged. Neighbours, each refused with
+    its code and the home unchanged: the same file in another member's home
+    is member_mismatch, and a reissued certificate for the member is
+    certificate_conflict, since install-cert never replaces one."""
+    team = team_owned("install")
+    ada = joining(team, str(WORK / "aweb" / "install-ada"), "ada")
+    bob = joining(team, str(WORK / "aweb" / "install-bob"), "bob")
+
+    def issued_file(certificate_id):
+        """The certificate the registry holds as certificate_id, as a file."""
+        rows = registered(team, ada["did"])[1]
+        [document] = [
+            row["certificate"]
+            for row in rows
+            if row["certificate_id"] == certificate_id
+        ]
+        path = WORK / "aweb" / f"install-{certificate_id}.json"
+        path.write_text(json.dumps(document))
+        return path
+
+    def install(member, path):
+        return aweb(
+            *member["flags"], "id", "team", "install-cert", "--certificate", str(path)
+        )
+
+    first = answer(add_member(team["owner"], team, ada), "aweb id team add-member")[
+        "certificate_id"
+    ]
+    path = issued_file(first)
+
+    unchanged = home_bytes(bob["home"])
+    mismatch = refusal(
+        install(bob, path), "install-cert of another member's certificate"
+    )
+    if mismatch["code"] != "member_mismatch" or home_bytes(bob["home"]) != unchanged:
+        raise AssertionError(
+            f"another member's install answered {mismatch} or changed the home"
+        )
+
+    out = answer(install(ada, path), "aweb id team install-cert")
+    if (
+        out["status"],
+        out["team_id"],
+        out["alias"],
+        out["certificate_id"],
+        out["did_key"],
+    ) != (
+        "installed",
+        team["team_id"],
+        "ada",
+        first,
+        ada["did"],
+    ):
+        raise AssertionError(f"install-cert answered {out}")
+    held_as_registered(ada, team, registered(team, ada["did"])[1], first)
+    unchanged = home_bytes(ada["home"])
+    again = answer(install(ada, path), "aweb id team install-cert again")
+    if again["status"] != "already_installed" or home_bytes(ada["home"]) != unchanged:
+        raise AssertionError(f"a rerun answered {again} or changed the home")
+
+    second = answer(
+        add_member(team["owner"], team, reissue(ada)),
+        "aweb id team add-member again",
+    )["certificate_id"]
+    conflict = refusal(
+        install(ada, issued_file(second)), "install-cert of a reissued certificate"
+    )
+    if (
+        conflict["code"] != "certificate_conflict"
+        or home_bytes(ada["home"]) != unchanged
+    ):
+        raise AssertionError(
+            f"a reissued certificate answered {conflict} or changed the home"
+        )
+    return dict(
+        certificate_id=first,
+        refused=dict(another_member=mismatch["code"], reissued=conflict["code"]),
+    )
+
+
+def id_exchange_cross_issuer_admission():
+    """A root-A local agent joins team B with its original key and chain.
+
+    Identity issuance and membership have different owners. This is a
+    fixture-controlled agent path, not attended person enrollment, invitation
+    acceptance, customer delegation or federation between services.
+    """
+    issuer = team_owned("exchange-issuer")
+    team = team_owned("exchange-team")
+    other = joining(issuer, str(WORK / "aweb/exchange-other"), "exchange-other")
+
+    def substitute_request_id(path, request_id):
+        # Preserve canonical signed-response bytes; only the unsigned response
+        # request id changes. Default json.dumps whitespace is noncanonical.
+        raw = Path(path).read_bytes()
+        original = json.loads(raw)["request_id"].encode()
+        if raw.count(original) != 1:
+            raise AssertionError("response request id does not occur exactly once")
+        return raw.replace(original, request_id.encode(), 1)
+
+    fresh_refusals = []
+
+    def refuse_other_key(member, request, response):
+        request_id = json.loads(Path(request).read_bytes())["request"]["request_id"]
+        record = json.loads(
+            (Path(member["home"]) / "requests" / f"{request_id}.json").read_bytes()
+        )
+        if record["state"] != "outstanding" or record.get("response"):
+            raise AssertionError(
+                "the key-binding control is not an outstanding request"
+            )
+        # Both actual signed leaves came from A. Only the recipient key/id
+        # differs; the valid exact response is imported by joining afterwards.
+        good = json.loads(Path(response).read_bytes())["chain"]["certificates"][0][
+            "certificate"
+        ]
+        decoy = json.loads(Path(f"{other['home']}.response.json").read_bytes())[
+            "chain"
+        ]["certificates"][0]["certificate"]
+        if (
+            any(
+                good[field] != decoy[field]
+                for field in ("issuer_key", "domain", "parent", "kind")
+            )
+            or good["id"] == decoy["id"]
+        ):
+            raise AssertionError(
+                "the fresh control does not isolate the recipient binding"
+            )
+        bad = Path(f"{member['home']}.outstanding-crossed.json")
+        bad.write_bytes(
+            substitute_request_id(f"{other['home']}.response.json", request_id)
+        )
+        homes = [issuer["owner"][2], team["owner"][2], member["home"], other["home"]]
+        before = ([home_bytes(path) for path in homes], store_digests())
+        refused = refusal(
+            aweb(
+                *member["flags"],
+                "id",
+                "parent",
+                "import",
+                str(bad),
+                "--domain",
+                issuer["domain"],
+                "--registry",
+                REGISTRY,
+            ),
+            "import a same-issuer response for another key on an outstanding request",
+        )
+        if (refused["code"], refused["message"]) != (
+            "error",
+            "request_binding_mismatch",
+        ):
+            raise AssertionError(f"fresh key binding refused otherwise: {refused}")
+        if ([home_bytes(path) for path in homes], store_digests()) != before:
+            raise AssertionError(
+                "the fresh key-binding refusal changed a home or store"
+            )
+        fresh_refusals.append(
+            dict(request_id=request_id, state=record["state"], error=refused)
+        )
+
+    member = joining(
+        issuer,
+        str(WORK / "aweb/exchange-agent"),
+        "exchange-agent",
+        before_import=refuse_other_key,
+    )
+    if len(fresh_refusals) != 1:
+        raise AssertionError("the fresh key-binding control did not run once")
+    home = Path(member["home"])
+    request = Path(f"{home}.request.json")
+    response = Path(f"{home}.response.json")
+    issued = json.loads(response.read_text())
+    chain = json.loads((home / "id-chain.json").read_text())
+    if chain != issued["chain"] or len(chain["certificates"]) != 1:
+        raise AssertionError("the installed chain differs from the exact issued leaf")
+    leaf = chain["certificates"][0]["certificate"]
+    namespace = registry_get(f"/v1/namespaces/{issuer['domain']}")
+    controller = namespace["controller_did"]
+    if (
+        leaf["id"],
+        leaf["domain"],
+        leaf["parent"],
+        leaf["kind"],
+        leaf["issuer_key"],
+    ) != (
+        member["did"],
+        issuer["domain"],
+        {"kind": "namespace", "id": issuer["domain"]},
+        "agent",
+        controller,
+    ):
+        raise AssertionError(f"the issued leaf has another binding: {leaf}")
+    if registered(issuer, member["did"])[1] or registered(team, member["did"])[1]:
+        raise AssertionError("identity issuance conferred team membership")
+
+    # Retained result: root approval returns the same signed response, and
+    # reimport of that exact response changes no home or registry/server row.
+    homes = [issuer["owner"][2], team["owner"][2], member["home"], other["home"]]
+    before = ([home_bytes(path) for path in homes], store_digests())
+    replay = Path(f"{home}.replay.json")
+    approved = aweb(
+        *issuer["root"], "approve", issued["request_id"], "--out", str(replay)
+    )
+    if approved.returncode != 0 or replay.read_bytes() != response.read_bytes():
+        raise AssertionError(
+            "approval retry did not return the exact retained response"
+        )
+    imported = answer(
+        aweb(
+            *member["flags"],
+            "id",
+            "parent",
+            "import",
+            str(response),
+            "--domain",
+            issuer["domain"],
+            "--registry",
+            REGISTRY,
+        ),
+        "reimport the retained response",
+    )
+    if (imported["id"], imported["request_id"], imported["registration"]) != (
+        member["did"],
+        issued["request_id"],
+        "",
+    ):
+        raise AssertionError(f"reimport selected another attempt: {imported}")
+    if ([home_bytes(path) for path in homes], store_digests()) != before:
+        raise AssertionError("retained-result retry changed a home or store")
+
+    refused_issuer = refusal(
+        aweb(*team["root"], "receive", str(request)),
+        "receive A's request in B's controller home",
+    )
+    if (refused_issuer["code"], refused_issuer["message"]) != (
+        "error",
+        "request_binding_mismatch",
+    ):
+        raise AssertionError(f"crossed issuer refused otherwise: {refused_issuer}")
+    if ([home_bytes(path) for path in homes], store_digests()) != before:
+        raise AssertionError("crossed issuer changed a home or store")
+
+    # Once imported, the exact retained response-byte comparison refuses
+    # any other response. This is distinct from the outstanding-key control.
+    crossed_file = Path(f"{home}.crossed.json")
+    crossed_file.write_bytes(
+        substitute_request_id(f"{other['home']}.response.json", issued["request_id"])
+    )
+    refused_import = refusal(
+        aweb(
+            *member["flags"],
+            "id",
+            "parent",
+            "import",
+            str(crossed_file),
+            "--domain",
+            issuer["domain"],
+            "--registry",
+            REGISTRY,
+        ),
+        "replace an already imported response",
+    )
+    if (refused_import["code"], refused_import["message"]) != (
+        "error",
+        "request_binding_mismatch",
+    ):
+        raise AssertionError(
+            f"response substitution refused otherwise: {refused_import}"
+        )
+    if ([home_bytes(path) for path in homes], store_digests()) != before:
+        raise AssertionError("a refused response substitution changed a home or store")
+
+    added = admitted(team, member)
+    team_key, rows = registered(team, member["did"])
+    if len(rows) != 1 or rows[0]["revoked"] or rows[0]["identity_scope"] != "local":
+        raise AssertionError(f"the registry holds unexpected membership: {rows}")
+    cert = held_as_registered(member, team, rows, added["certificate_id"])
+    if (cert["team_id"], cert["team_did_key"], cert["member_did_key"]) != (
+        team["team_id"],
+        team_key,
+        member["did"],
+    ) or len({controller, team_key, member["did"], other["did"]}) != 4:
+        raise AssertionError(
+            "identity issuer, team authority and recipient keys were conflated"
+        )
+    if json.loads((home / "id-chain.json").read_text()) != chain:
+        raise AssertionError("admission replaced the identity's original chain")
+    if registered(issuer, member["did"])[1]:
+        raise AssertionError("joining B also admitted the agent to issuer A's team")
+    status = registry_get(
+        f"/v1/namespaces/{team['domain']}/teams/crew/certificates/{added['certificate_id']}/status"
+    )
+    if (status["status"], status["team_did_key"]) != ("active", team_key):
+        raise AssertionError(
+            f"membership is not current under the team's key: {status}"
+        )
+
+    # An independent SDK verifier checks the signed artifacts, not the CLI's
+    # claim of success. Current namespace and team keys above come from the
+    # real registry. This is signature/binding proof, not a person-kind claim.
+    verified = subprocess.run(
+        [
+            SERVER_PYTHON,
+            "-c",
+            "import json,sys\n"
+            "from pathlib import Path\n"
+            "from awid.id_certificate_request import parse_id_certificate_response\n"
+            "from awid.id_certificates import verify_id_certificate,IDCertificateError\n"
+            "from awid.team_certificate import verify_team_certificate_signature\n"
+            "x=json.load(sys.stdin)\n"
+            "r=parse_id_certificate_response(Path(x['response']).read_bytes(),request=Path(x['request']).read_bytes())\n"
+            "verify_id_certificate(r['chain']['certificates'][0],issuer_key=x['controller'])\n"
+            "verify_team_certificate_signature(x['certificate'],x['team_key'])\n"
+            "try: verify_id_certificate(r['chain']['certificates'][0],issuer_key=x['team_key'])\n"
+            "except IDCertificateError: pass\n"
+            "else: raise AssertionError('a team key passed as identity issuer')\n"
+            "print(json.dumps({'signatures_verified':True,'wrong_issuer_refused':True}))",
+        ],
+        input=json.dumps(
+            dict(
+                request=str(request),
+                response=str(response),
+                controller=controller,
+                certificate=cert,
+                team_key=team_key,
+            )
+        ),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    verification = answer(verified, "independent SDK artifact verification")
+
+    before = ([home_bytes(path) for path in homes], store_digests())
+    refused_team = refusal(
+        fetch_cert(member, issuer, added["certificate_id"]),
+        "fetch B's certificate from issuer A's team",
+    )
+    if not registry_refused(refused_team, 404, "Certificate not found"):
+        raise AssertionError(f"crossed team fetch refused otherwise: {refused_team}")
+    if ([home_bytes(path) for path in homes], store_digests()) != before:
+        raise AssertionError("crossed team fetch changed a home or store")
+    connected = answer(
+        aweb(
+            *member["flags"],
+            "workspace",
+            "connect",
+            "--service",
+            SERVICE,
+            "--team",
+            team["team_id"],
+        ),
+        "connect cross-issuer member",
+    )
+    stored = server_row(
+        "SELECT w.team_id, w.alias, a.did_key FROM aweb.workspaces w "
+        "JOIN aweb.agents a ON a.agent_id = w.agent_id "
+        "WHERE w.workspace_id = $1::uuid AND w.deleted_at IS NULL",
+        connected["workspace_id"],
+    )
+    if stored != {
+        "team_id": team["team_id"],
+        "alias": member["alias"],
+        "did_key": member["did"],
+    }:
+        raise AssertionError(f"the server connected another member: {stored}")
+    return dict(
+        pairing="self-hosted",
+        identity_issuer=issuer["domain"],
+        team_id=team["team_id"],
+        subject_key=member["did"],
+        controller=controller,
+        team_key=team_key,
+        request_id=issued["request_id"],
+        certificate_id=added["certificate_id"],
+        status=status,
+        verification=verification,
+        outstanding_key_refusal=fresh_refusals[0],
+        refused_issuer=refused_issuer,
+        refused_import=refused_import,
+        refused_team=refused_team,
+        stored=stored,
+    )
+
+
+def roster(team):
+    """The registry's own store rows for team crew's active certificates, as
+    (certificate_id, alias, member_did_key, identity_scope), sorted."""
+    row = server_row(
+        "SELECT COALESCE(jsonb_agg(jsonb_build_array("
+        "tc.certificate_id, tc.alias, tc.member_did_key, tc.identity_scope)), "
+        "'[]'::jsonb) AS certificates "
+        "FROM awid.team_certificates tc "
+        "JOIN awid.teams t ON t.team_uuid = tc.team_uuid "
+        "WHERE t.domain = $1 AND t.name = 'crew' AND t.deleted_at IS NULL "
+        "AND tc.revoked_at IS NULL",
+        team["domain"],
+    )
+    return sorted(tuple(each) for each in json.loads(row["certificates"]))
+
+
+def id_team_list():
+    """A member lists its recorded memberships with id team list: one
+    membership of its team, active, at its registry, naming the certificate
+    its home holds, with no service until the home connects; after
+    workspace connect it names the service and the workspace the server
+    stores. A chained key that was never admitted has no memberships to
+    list: refused, with its home unchanged."""
+    team = team_owned("lister")
+    ada = joining(team, str(WORK / "aweb" / "lister-ada"), "ada")
+    bob = joining(team, str(WORK / "aweb" / "lister-bob"), "bob")
+    admitted(team, ada)
+    held, _ = installed(ada)
+
+    def membership(aweb_url, workspace_id):
+        return dict(
+            active_team=team["team_id"],
+            memberships=[
+                dict(
+                    team_id=team["team_id"],
+                    alias="ada",
+                    identity_scope="local",
+                    issued_at=held["issued_at"],
+                    active=True,
+                    registry_url=REGISTRY,
+                    aweb_url=aweb_url,
+                    certificate_id=held["certificate_id"],
+                    workspace_id=workspace_id,
+                )
+            ],
+        )
+
+    listed = answer(aweb(*ada["flags"], "id", "team", "list"), "aweb id team list")
+    if listed != membership("", ""):
+        raise AssertionError(f"id team list answered {listed} before connect")
+    connect(ada["home"], team["team_id"])
+    stored = server_row(
+        "SELECT workspace_id::text AS workspace_id FROM aweb.workspaces "
+        "WHERE team_id = $1 AND alias = 'ada' AND deleted_at IS NULL",
+        team["team_id"],
+    )
+    if stored is None:
+        raise AssertionError("the server stores no workspace for ada")
+    connected = answer(aweb(*ada["flags"], "id", "team", "list"), "aweb id team list")
+    if connected != membership(SERVICE, stored["workspace_id"]):
+        raise AssertionError(f"id team list answered {connected} after connect")
+
+    unchanged = home_bytes(bob["home"])
+    refused = refusal(
+        aweb(*bob["flags"], "id", "team", "list"), "id team list unadmitted"
+    )
+    if (
+        "join a team first" not in refused["message"]
+        or home_bytes(bob["home"]) != unchanged
+    ):
+        raise AssertionError(f"an unadmitted home answered {refused} or changed")
+    return dict(
+        before_connect=listed, after_connect=connected, refused=refused["message"]
+    )
+
+
+def id_team_members():
+    """A member reads its team's roster with id team members, by --team-id
+    and by its active team: exactly the active certificates the registry
+    stores for the team. The team is private, so a chained key that was never
+    admitted is refused by the registry, naming the team private, even when
+    it names the registry; its home is unchanged."""
+    team = team_owned("roster")
+    ada = joining(team, str(WORK / "aweb" / "roster-ada"), "ada")
+    bob = joining(team, str(WORK / "aweb" / "roster-bob"), "bob")
+    carol = joining(team, str(WORK / "aweb" / "roster-carol"), "carol")
+    admitted(team, ada)
+    admitted(team, bob)
+    stored = roster(team)
+    if sorted(entry[1] for entry in stored) != ["ada", "bob"]:
+        raise AssertionError(f"the registry stores roster {stored}")
+
+    def listed(members):
+        if members["team_id"] != team["team_id"] or any(
+            member["team_id"] != team["team_id"] for member in members["members"]
+        ):
+            raise AssertionError(f"id team members answered another team: {members}")
+        return sorted(
+            (m["certificate_id"], m["alias"], m["member_did_key"], m["identity_scope"])
+            for m in members["members"]
+        )
+
+    named = answer(
+        aweb(*ada["flags"], "id", "team", "members", "--team-id", team["team_id"]),
+        "aweb id team members --team-id",
+    )
+    active = answer(
+        aweb(*bob["flags"], "id", "team", "members"), "aweb id team members"
+    )
+    if listed(named) != stored or listed(active) != stored:
+        raise AssertionError(
+            f"members answered {named} and {active}, the registry {stored}"
+        )
+
+    unchanged = home_bytes(carol["home"])
+    refused = refusal(
+        aweb(
+            *carol["flags"],
+            "id",
+            "team",
+            "members",
+            "--team-id",
+            team["team_id"],
+            "--registry",
+            REGISTRY,
+        ),
+        "id team members by a non-member",
+    )
+    if "is private" not in refused["message"] or home_bytes(carol["home"]) != unchanged:
+        raise AssertionError(f"a non-member answered {refused} or changed")
+    return dict(roster=stored, refused=refused["message"])
 
 
 def id_create_local():
@@ -1848,6 +2638,12 @@ CASES = {
     "aweb/id-team-create/in-a-prepared-namespace": id_team_create_in_a_prepared_namespace,
     "aweb/id-team-create/refused-without-the-controller": id_team_create_refused_without_the_controller,
     "aweb/id-team/register-and-set-server": id_team_register_and_set_server,
+    "aweb/id-team/add-member": id_team_add_member,
+    "aweb/id-team/fetch-cert": id_team_fetch_cert,
+    "aweb/id-team/install-cert": id_team_install_cert,
+    "aweb/id-exchange/agent-cross-issuer-admission": id_exchange_cross_issuer_admission,
+    "aweb/id-team/list": id_team_list,
+    "aweb/id-team/members": id_team_members,
     "aweb/id-create/local": id_create_local,
     "aweb/id-create/no-address": id_create_no_address,
     "aweb/init/unsupported-zero-effects": init_unsupported_zero_effects,
