@@ -11,9 +11,12 @@ container through the built aweb (user_paths_hermes_world.py), outcomes are
 read from the stack's store with user_paths_aweb.server_row, and every case
 runs in a fresh process and Hermes home.
 
-The registry-outage probe runs last: the run owner stops the stack's
-registry, so no case may follow it. Its outcome is recorded as observed, and
-it does not decide the stage.
+The registry-outage case runs last: the run owner stops the stack's
+registry, so no case may follow it. The server keeps a receiver's verified
+identity binding for _BINDING_TTL seconds (server/src/aweb/identity_binding.py),
+and only within that window does the receiver's own read survive the outage;
+the case starts its gateway within BINDING_WINDOW of the receiver's last use
+(the cases' last gateway), or fails.
 """
 
 import json
@@ -62,6 +65,8 @@ CASES = [
     ("health", "test_live_delivery.LiveDeliveryTests.test_stream_health", 120),
 ]
 BUDGET = 1500
+# Below the server's 60 s identity-binding cache, with margin for the gateway.
+BINDING_WINDOW = 40
 PROBE_ENV = [
     "AWEB_BIN=" + stack.AWEB_BINARY,
     "HERMES_AGENT_SOURCE=/opt/hermes",
@@ -165,10 +170,11 @@ def provenance():
         raise RuntimeError(f"Hermes is at {head}, not {HERMES_SOURCE_SHA}")
 
 
-def registry_outage():
-    """The unverified-sender probe: the addressless sender's mail is queued
+def registry_outage(receiver_last_used):
+    """The unverified-sender case: the addressless sender's mail is queued
     while the registry is up and no gateway runs, the run owner stops the
-    registry, and a gateway then starts on H2. Recorded as observed."""
+    registry, and a gateway then starts on H2 within BINDING_WINDOW of the
+    receiver's last use (receiver_last_used, a monotonic time)."""
     queued = in_client(
         "unverified_send",
         [PYTHON, f"{TESTS}/live_delivery_probe.py", "unverified_send"],
@@ -188,21 +194,33 @@ def registry_outage():
     after = stack.compose(
         "ps", "--all", "--format", "{{.Service}} {{.State}}", capture=True, timeout=15
     ).stdout
+    window = round(time.monotonic() - receiver_last_used, 3)
+    if window > BINDING_WINDOW:
+        record(
+            "registry-outage",
+            "FAILED",
+            stopped,
+            step=f"the gateway would start {window}s after the receiver's last use",
+        )
+        return
     observed = in_client(
         "unverified",
         [PYTHON, f"{TESTS}/live_delivery_probe.py", "unverified"],
         120,
     )
     text = (observed.stdout or "") + (observed.stderr or "")
+    delivered = any(r.get("case") == "unverified" for r in receipts(observed))
     record(
         "registry-outage",
-        "OBSERVED",
+        "PASSED"
+        if stopped.returncode == 0 and observed.returncode == 0 and delivered
+        else "FAILED",
         observed,
+        window_seconds=window,
         queued=receipts(queued),
         registry_stop=dict(exit=stopped.returncode, stderr=stopped.stderr[-2000:]),
         after_state=after.split("\n"),
         receiver_refused="identity_binding_unavailable" in text,
-        delivered_case=any(r.get("case") == "unverified" for r in receipts(observed)),
     )
 
 
@@ -260,10 +278,8 @@ def main():
                 )
                 record(name, "PASSED" if result.returncode == 0 else "FAILED", result)
         with stack.phase("registry-outage"):
-            registry_outage()
-        if all(
-            o["status"] == "PASSED" for o in OUTCOMES if o["case"] != "registry-outage"
-        ):
+            registry_outage(time.monotonic())
+        if all(o["status"] == "PASSED" for o in OUTCOMES):
             status = 0
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -280,21 +296,15 @@ def main():
             "PASSED"
             if status == 0
             and not cleanup_errors
-            and len(passed) == len(CASES)
+            and len(passed) == len(CASES) + 1
             and stack.TIMINGS["total"] < BUDGET
             else "FAILED"
         )
         summary = (
-            f"user-paths-hermes {verdict}; passed {len(passed)}/{len(CASES)}: "
+            f"user-paths-hermes {verdict}; passed {len(passed)}/{len(CASES) + 1}: "
             + ",".join(passed)
             + (f"; failed: {','.join(failed)}" if failed else "")
-            + "; registry-outage: "
-            + (
-                "not reached"
-                if outage is None
-                else f"{outage['status']} receiver_refused={outage.get('receiver_refused')}"
-                f" delivered_case={outage.get('delivered_case')}"
-            )
+            + ("; registry-outage not reached" if outage is None else "")
         )
         (stack.EVIDENCE / "hermes/summary.txt").write_text(summary + "\n")
         print(summary, flush=True)
