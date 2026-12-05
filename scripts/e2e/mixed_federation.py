@@ -7,8 +7,9 @@ network with its registry, CoreDNS zone and stores. alpha is the released
 self-hosted server image, pulled by digest. beta is the hosted service: the
 image the gate has loaded, run by its index digest and never pulled. The
 client is the released aw, installed from its published tarball checked by
-digest. The registry is built from this checkout, as in the native probe; it
-is the test's infrastructure, not a participant.
+digest. The registry is the one the released client was gated against: AWID
+built from the client's release commit, started as its image starts. It is
+the test's infrastructure, not a participant.
 
 Each side is provisioned by its customer with aw alone (path b): the
 customer's controller registers the namespace and team, admits its member,
@@ -39,6 +40,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import subprocess
 import sys
 
 import native_federation as native
@@ -104,6 +106,10 @@ HOSTED_STORE = "postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941
 REDACTED = "<synthetic service token>"
 CLIENT_VERSION = "aw 1.36.60"
 CLIENT_COMMIT = "81e1f4ef9b1ca1f1e7cdd5611d4f5f80df1dbab5"
+# aw-v1.36.60's release commit. The client signs each controller write's
+# claims as that commit's registry verifies them; a registry from a later
+# source can verify other claims, and refuses the released client's envelope.
+REGISTRY_SOURCE = "584ca030e636671ac290673e6e9935353653bebc"
 ORIGINS = {
     "alpha": "http://alpha.localhost:8000",
     "beta": "http://hosted.localhost:8000",
@@ -116,13 +122,47 @@ HOSTED_GAP_DETAIL = f"Federated mail delivery to {ORIGINS['beta']} failed: HTTP 
 RESOLVERS = ("awid", "aweb-alpha", "aweb-beta", "cli")
 
 
+def registry_source(work):
+    """The registry's build context: awid and server as REGISTRY_SOURCE holds
+    them, from this checkout's history."""
+    context, archive = work / "registry-source", work / "registry-source.tar"
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(native.REPO),
+            "archive",
+            "--output",
+            str(archive),
+            REGISTRY_SOURCE,
+            "awid",
+            "server",
+        ],
+        check=True,
+    )
+    context.mkdir()
+    subprocess.run(["tar", "-xf", str(archive), "-C", str(context)], check=True)
+    archive.unlink()
+    return context
+
+
 def configuration(work, source_sha, dns, hosted):
-    """The native probe's project with the released participants: its
-    registry, zone and stores unchanged; alpha the released server; beta the
+    """The native probe's project with the released participants: its zone
+    and stores unchanged; the registry the released client's; alpha the
+    released server; beta the
     loaded hosted image under the agreed settings; the client the released aw,
     whose every call names the test registry."""
     project = native.configuration(work, source_sha, None)
     services = project["services"]
+    registry = {
+        key: value
+        for key, value in services["awid"].items()
+        if key not in ("entrypoint", "volumes")
+    }
+    registry["build"] = dict(
+        context=str(work / "registry-source"), dockerfile="awid/Dockerfile"
+    )
+    services["awid"] = registry
     fixture = services["aweb-alpha"]
     services["aweb-alpha"] = dict(
         image=ALPHA_IMAGE,
@@ -462,7 +502,9 @@ class Probe(native.Probe):
 
     def start(self):
         named = self.name_hosted_image()
+        registry_source(self.work)
         started = super().start()
+        started["registry_source"] = REGISTRY_SOURCE
         started["hosted_release"] = self.hosted.label
         started["hosted_image"] = named
         health = self.require(
@@ -483,6 +525,31 @@ class Probe(native.Probe):
             f"the hosted service is not migrated: {started['hosted_health']}",
         )
         return started
+
+    def registry_rows(self, sql, *values):
+        """Rows read from the registry's own Postgres; values bind as :'v1'..."""
+        bindings = []
+        for index, value in enumerate(values, 1):
+            bindings += ["-v", f"v{index}={value}"]
+        result = self.compose(
+            "exec",
+            "-T",
+            "postgres-awid",
+            "psql",
+            "-X",
+            "-At",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-U",
+            "awid",
+            "-d",
+            "awid",
+            *bindings,
+            "-f",
+            "-",
+            input=f"SELECT coalesce(json_agg(row_to_json(q)), '[]') FROM ({sql}) q;\n",
+        )
+        return json.loads(self.require(result, "registry read-back"))
 
     def aw(self, home, *args):
         """One released aw command, from home's own directory."""
@@ -534,8 +601,8 @@ def artifacts(probe):
 
 def namespace_team(probe, side):
     """The side's customer prepares its namespace controller, publishes the
-    _awid record and creates its team: the registry pins the team key under
-    the controller's act."""
+    _awid record and creates its team: the registry's store holds the team
+    under the key aw created."""
     facts = probe.facts[side]
     owner, domain = f"{side}-owner", DOMAINS[side]
     prepared = answer(
@@ -580,12 +647,15 @@ def namespace_team(probe, side):
         and str(created["team_did_key"]).startswith("did:key:"),
         f"id team create answered {created}",
     )
-    act = probe.registry_get(f"/v1/namespaces/{domain}/teams/{side}/key-act")
+    registered = probe.registry_rows(
+        "SELECT domain, name, team_did_key FROM awid.teams "
+        "WHERE domain = :'v1' AND deleted_at IS NULL ORDER BY name",
+        domain,
+    )
     expect(
-        act is not None
-        and (act["team_did_key"], act["signer_did_key"])
-        == (created["team_did_key"], prepared["controller_did"]),
-        f"the registry's team key act is {act}",
+        registered
+        == [dict(domain=domain, name=side, team_did_key=created["team_did_key"])],
+        f"the registry holds {domain}'s teams as {registered}",
     )
     facts.update(
         owner=owner,
@@ -594,7 +664,7 @@ def namespace_team(probe, side):
         team_did_key=created["team_did_key"],
         controller_did=prepared["controller_did"],
     )
-    return dict(prepared=prepared, created=created, key_act=act)
+    return dict(prepared=prepared, created=created, registry_team=registered)
 
 
 def addressed_member(probe, side):

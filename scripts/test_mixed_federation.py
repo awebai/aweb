@@ -52,6 +52,7 @@ PINNED = {
     "redis": "redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe",
 }
 # The hosted release's own gate qualifies its migrations on this store.
+RELEASE_COMMIT = "584ca030e636671ac290673e6e9935353653bebc"
 HOSTED_STORE = "postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73"
 
 
@@ -102,7 +103,7 @@ class MixedFederationStack(unittest.TestCase):
     def test_the_registry_and_stores_are_the_fixtures_own_pinned_by_digest(self):
         mixed = self.configuration()["services"]
         fixture = native.configuration(Path("/work"), SOURCE_SHA, None)["services"]
-        self.assertEqual(mixed["awid"], fixture["awid"])
+        self.assertEqual(mixed["awid"]["environment"], fixture["awid"]["environment"])
         for name, kind in (
             ("dns", "dns"),
             ("postgres-awid", "postgres"),
@@ -164,6 +165,98 @@ class MixedFederationStack(unittest.TestCase):
         text = json.dumps(self.configuration("10.0.0.2"))
         for exception in ("SKIP_DNS", "INSECURE", "RATE_LIMIT", "skip-dns"):
             self.assertNotIn(exception, text)
+
+
+class MixedFederationRegistry(unittest.TestCase):
+    """The registry is the one the released client was gated against: AWID
+    at the client's release commit, started as its image starts."""
+
+    def test_the_registry_is_built_from_the_client_release_source(self):
+        awid = probe.configuration(
+            Path("/work"), SOURCE_SHA, None, probe.HOSTED["v0.1.0"]
+        )["services"]["awid"]
+        self.assertEqual(probe.REGISTRY_SOURCE, RELEASE_COMMIT)
+        self.assertEqual(
+            awid["build"],
+            dict(context="/work/registry-source", dockerfile="awid/Dockerfile"),
+        )
+        self.assertNotIn("entrypoint", awid)
+        self.assertNotIn("volumes", awid)
+
+    def test_the_build_context_holds_exactly_that_commits_registry(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as work:
+            context = probe.registry_source(Path(work))
+            self.assertEqual(context, Path(work) / "registry-source")
+            self.assertEqual(
+                sorted(p.name for p in context.iterdir()), ["awid", "server"]
+            )
+            for path in ("awid/Dockerfile", "awid/src/awid_service/routes/teams.py"):
+                shown = subprocess.run(
+                    ["git", "-C", str(ROOT), "show", f"{RELEASE_COMMIT}:{path}"],
+                    check=True,
+                    capture_output=True,
+                ).stdout
+                self.assertEqual((context / path).read_bytes(), shown, path)
+            self.assertEqual(
+                sorted(p.name for p in Path(work).iterdir()), ["registry-source"]
+            )
+
+
+class RegistryWorld:
+    """A customer's namespace and team setup: aw answers in order, and the
+    registry's store holds the given team rows."""
+
+    def __init__(self, teams):
+        self.facts = dict(alpha={})
+        self.teams = teams
+        self.answers = [
+            dict(
+                status="prepared",
+                registry_url=probe.REGISTRY,
+                dns_name="_awid.alpha.test.local",
+                dns_value="v=awid1;",
+                controller_did="did:key:controller",
+            ),
+            dict(
+                status="created",
+                team_id="alpha:alpha.test.local",
+                team_did_key="did:key:team",
+            ),
+        ]
+
+    def aw(self, home, *args):
+        return native.Result(0, json.dumps(self.answers.pop(0)), "")
+
+    def publish(self, name, value):
+        pass
+
+    def await_record(self, name, value):
+        pass
+
+    def registry_rows(self, sql, *values):
+        return [row for row in self.teams if values[0] in row.values()]
+
+
+class MixedFederationNamespaceTeam(unittest.TestCase):
+    TEAM = dict(domain="alpha.test.local", name="alpha", team_did_key="did:key:team")
+
+    def test_the_registry_store_holds_the_created_team_key(self):
+        world = RegistryWorld([dict(self.TEAM)])
+        result = probe.namespace_team(world, "alpha")
+        self.assertEqual(result["registry_team"], [self.TEAM])
+        self.assertEqual(world.facts["alpha"]["team_did_key"], "did:key:team")
+
+    def test_a_registry_team_under_another_key_fails(self):
+        world = RegistryWorld([dict(self.TEAM, team_did_key="did:key:other")])
+        with self.assertRaisesRegex(AssertionError, "registry holds"):
+            probe.namespace_team(world, "alpha")
+
+    def test_a_team_the_registry_lacks_fails(self):
+        world = RegistryWorld([])
+        with self.assertRaisesRegex(AssertionError, "registry holds"):
+            probe.namespace_team(world, "alpha")
 
 
 class MixedFederationClientBuild(unittest.TestCase):
