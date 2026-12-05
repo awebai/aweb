@@ -31,6 +31,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+import yaml
 from tests.js_runtime_tree import runtime_repo
 from aweb_naapp_testing.network import DnsServer
 
@@ -318,10 +319,11 @@ async def _local_sender_mail(
         await env.registry_app(scope, receive, record)
 
     async with AsyncExitStack() as network:
-        registry_url, _ = await network.enter_async_context(
+        registry_url, registry_server = await network.enter_async_context(
             _registry_http(recorded_registry)
         )
         registry.url = registry_url
+        registry.server = registry_server
         child_env["AWID_REGISTRY_URL"] = registry_url
         if standing:
             seed, _ = generate_keypair()
@@ -716,7 +718,7 @@ async def _present_by_pi(
     session = await asyncio.create_subprocess_exec(
         *pi_command(command_dir),
         cwd=command_dir,
-        env=standing_pi_env(command_env, tmp_path / "standing-seat"),
+        env=command_env,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
@@ -819,12 +821,61 @@ async def test_runtime_withholds_mail_whose_stored_text_fails_verification(
             command_env,
             PATH=f"{binary.parent}{os.pathsep}{command_env.get('PATH', '')}",
         )
+        if runtime == "pi-standing":
+            runtime_env = standing_pi_env(runtime_env, tmp_path / "standing-seat")
         status, text = await PRESENTERS[runtime](
             tmp_path, binary, command_dir, runtime_env, message_id, conversation_id
         )
         await _assert_runtime_presentation(
             privacy_app, tmp_path, runtime, "failed", status, text, message_id
         )
+
+
+async def _lose_registry_after_standing(env, command_dir, registry):
+    """A ready standing seat loses its registry: the seat's pinned registry
+    goes away after its client holds valid member standing.
+
+    A standing seat proves its standing on every ordinary request, from the
+    registry it pins; a seat whose registry is unreachable from the start is
+    not ready and presents nothing. The seat here primes its standing through
+    the bound client with a request that neither presents nor acknowledges
+    mail, then the registry listener shuts down with the seat's pins, its
+    selectors and its kept statement untouched. The aweb service stays up.
+    """
+    seat = Path(env["AWEB_STANDING_IDENTITY_HOME"])
+    # The service and registry answer from this event loop: never block it.
+    primed = await asyncio.create_subprocess_exec(
+        env["AWEB_STANDING_CLIENT"],
+        "mail",
+        "inbox",
+        "--count-only",
+        cwd=command_dir,
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    out, err = await asyncio.wait_for(primed.communicate(), 30)
+    assert primed.returncode == 0, (out + err).decode()
+    teams = yaml.safe_load((seat / "teams.yaml").read_text())
+    active = next(
+        m for m in teams["memberships"] if m["team_id"] == teams["active_team"]
+    )
+    statement = json.loads(active["standing"]["statement"])
+    expires = datetime.strptime(statement["expires_at"], "%Y-%m-%dT%H:%M:%SZ")
+    # The client reuses a kept statement only while more than a minute remains.
+    margin = expires.replace(tzinfo=timezone.utc) - datetime.now(timezone.utc)
+    assert margin.total_seconds() > 180, statement["expires_at"]
+
+    registry.server.should_exit = True
+    host, port = registry.url.removeprefix("http://").split(":")
+    for _ in range(100):
+        try:
+            socket.create_connection((host, int(port)), timeout=1).close()
+        except ConnectionRefusedError:
+            break
+        await asyncio.sleep(0.05)
+    else:
+        raise AssertionError(f"registry {registry.url} still accepts connections")
 
 
 def _unreachable_url():
@@ -877,10 +928,15 @@ async def test_channel_core_runtimes_present_local_sender_e2ee_mail_trust(
             command_env,
             PATH=f"{binary.parent}{os.pathsep}{command_env.get('PATH', '')}",
         )
+        if runtime == "pi-standing":
+            runtime_env = standing_pi_env(runtime_env, tmp_path / "standing-seat")
         if registry_condition == "unavailable":
             registry.address_lookup_status = 503
         if registry_condition == "unreachable":
-            runtime_env["AWID_REGISTRY_URL"] = _unreachable_url()
+            if runtime == "pi-standing":
+                await _lose_registry_after_standing(runtime_env, command_dir, registry)
+            else:
+                runtime_env["AWID_REGISTRY_URL"] = _unreachable_url()
         status, text = await PRESENTERS[runtime](
             tmp_path, binary, command_dir, runtime_env, message_id, conversation_id
         )
