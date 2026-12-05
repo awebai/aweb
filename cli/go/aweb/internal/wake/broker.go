@@ -11,6 +11,7 @@ import (
 	"time"
 
 	awid "github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"github.com/awebai/aw/aweb/internal/wake/session"
 	"github.com/awebai/aw/aweb/run"
 )
@@ -91,6 +92,10 @@ type Config struct {
 	// PinStorePath is the trust pin store the delivery workers read and
 	// write; the broker's caller names it.
 	PinStorePath string
+
+	// Framework is the bound framework the broker's caller proved at the
+	// managed start, which each delivery worker start proves again.
+	Framework frameworkbundle.Framework
 
 	Now func() time.Time
 	Log func(string, ...any)

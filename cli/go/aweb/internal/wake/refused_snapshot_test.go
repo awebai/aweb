@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,7 +16,6 @@ import (
 	"time"
 
 	awid "github.com/awebai/aw/aweb/awid"
-	"github.com/awebai/aw/aweb/internal/wake/session"
 	"github.com/awebai/aw/aweb/run"
 )
 
@@ -100,7 +100,8 @@ func TestRefusedMessageReturnsFromFreshSnapshot(t *testing.T) {
 				defer traceMu.Unlock()
 				trace = append(trace, time.Now().Format("15:04:05.000")+" "+fmt.Sprintf(format, args...))
 			}
-			broker, cancel := liveBroker(t, Config{Log: record, Store: store, Session: &session.ExecClient{Bin: oats}, ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), OpenStream: func(context.Context, string, string) (run.EventStreamOpener, error) {
+			framework := frameworktest.Write(t, oats)
+			broker, cancel := liveBroker(t, Config{Log: record, Store: store, Session: frameworkSession(framework), Framework: framework, ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), OpenStream: func(context.Context, string, string) (run.EventStreamOpener, error) {
 				return func(ctx context.Context, _ time.Time) (awid.EventSource, error) {
 					mu.Lock()
 					openedAt := time.Now()

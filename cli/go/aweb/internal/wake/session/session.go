@@ -1,8 +1,10 @@
 // Package session is the terminal wake broker's adapter for the OATS
-// host-local session contract (docs/terminal-wake-broker.md §5):
+// host-local session contract (docs/terminal-wake-broker.md §5), which the
+// release's own framework bundle answers through its launcher, run by the
+// pinned host interpreter (docs/design/aweb-cli.md section 2.8.1):
 //
-//	oats session inspect --home /absolute/instance/home --json
-//	oats session input   --home /absolute/instance/home --json   (text on stdin)
+//	ABS_NODE ABS_FRAMEWORK session inspect --home /absolute/instance/home --json
+//	ABS_NODE ABS_FRAMEWORK session input   --home /absolute/instance/home --json   (text on stdin)
 //
 // It is the only package in the broker that knows OATS exists. Everything it
 // exports is envelope parsing, the state mapping, and typed-error handling; it
@@ -16,20 +18,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
 )
-
-// OatsBinEnv names the executable the adapter runs. It exists so a test can
-// substitute a fake that returns scripted envelopes without a real OATS on
-// PATH; production leaves it unset and the adapter execs `oats` from PATH.
-const OatsBinEnv = "AW_WAKE_OATS_BIN"
-
-// DefaultOatsBin is the executable name resolved from PATH when neither the
-// flag nor OatsBinEnv names one.
-const DefaultOatsBin = "oats"
 
 // CodeRuntimeEndpointUnknown is the typed error a home reports before its
 // runtime receipt exists. The hook registers after the home is created and
@@ -143,29 +135,21 @@ type envelope struct {
 	} `json:"error"`
 }
 
-// ExecClient runs the real `oats` executable.
+// ExecClient runs the framework bundle's launcher with the host interpreter.
+// Both are absolute paths the broker proved before it started; neither is
+// ever looked up on PATH.
 type ExecClient struct {
-	// Bin is the executable to run. Empty means OatsBinEnv, then
-	// DefaultOatsBin resolved from PATH.
-	Bin string
+	// Node is the pinned host interpreter, ABS_NODE.
+	Node string
+	// Launcher is the bundle's launcher, ABS_FRAMEWORK.
+	Launcher string
 	// Timeout bounds one command. Zero means DefaultTimeout.
 	Timeout time.Duration
 }
 
-// DefaultTimeout bounds one `oats session` invocation. An unanswerable backend
+// DefaultTimeout bounds one session invocation. An unanswerable backend
 // is a typed error to retry, never an absent instance (§6).
 const DefaultTimeout = 20 * time.Second
-
-// ResolveBin reports the executable ExecClient will run.
-func (c *ExecClient) ResolveBin() string {
-	if c != nil && strings.TrimSpace(c.Bin) != "" {
-		return strings.TrimSpace(c.Bin)
-	}
-	if env := strings.TrimSpace(os.Getenv(OatsBinEnv)); env != "" {
-		return env
-	}
-	return DefaultOatsBin
-}
 
 func (c *ExecClient) timeout() time.Duration {
 	if c != nil && c.Timeout > 0 {
@@ -178,7 +162,7 @@ func (c *ExecClient) run(ctx context.Context, stdin string, args ...string) (env
 	ctx, cancel := context.WithTimeout(ctx, c.timeout())
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, c.ResolveBin(), args...)
+	cmd := exec.CommandContext(ctx, c.Node, append([]string{c.Launcher}, args...)...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -242,7 +226,7 @@ func decodeEnvelope(raw []byte) (envelope, error) {
 	return env, nil
 }
 
-// Inspect runs `oats session inspect --home <home> --json`.
+// Inspect runs the launcher's `session inspect --home <home> --json`.
 func (c *ExecClient) Inspect(ctx context.Context, home string) (Inspection, error) {
 	env, err := c.run(ctx, "", "session", "inspect", "--home", home, "--json")
 	if err != nil {
@@ -257,8 +241,8 @@ func (c *ExecClient) Inspect(ctx context.Context, home string) (Inspection, erro
 	}, nil
 }
 
-// Input runs `oats session input --home <home> --json` with text on stdin, so
-// the content never reaches a shell as an argument.
+// Input runs the launcher's `session input --home <home> --json` with text on
+// stdin, so the content never reaches a shell as an argument.
 func (c *ExecClient) Input(ctx context.Context, home, text string) error {
 	env, err := c.run(ctx, text, "session", "input", "--home", home, "--json")
 	if err != nil {
