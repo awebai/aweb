@@ -606,6 +606,21 @@ call site passes to `memoAtCommit`, or to `atCommit` in `workspace.mjs`) and
 adding it to `test/parsed-cache.test.mjs`; `test/read-path-scale.test.mjs` pins the member
 scaling by call count.
 
+`lib/org-source-read.mjs` is a private, write-free reader for a caller that
+checks an organisation's sources without starting anything. One JSON request
+on stdin names repository sources, package ids and versions, and optionally a
+deployment, and one JSON answer goes to stdout. It runs one offline,
+read-only session: it never fetches, and it never writes to the cache or the
+deployment. Each requested repository is read by startup's own `discoverRepo`
+at the head this host last observed, under the ref startup would use: its
+deployment's `standalone:` or `workspace:` ref, or a member's ref as the
+workspace lists it (`memberRef`). The deployment's `oats-local.yaml` is read
+exactly, with no walk and no record as a local input. Each requested package
+is read from the deployment's lock, and only when a verification of its pinned
+tree is recorded. Each soul's capability choices are answered one by one by
+`resolveCapabilityChoice`. A read that fails is a typed row; a cancelled read
+ends the answer. Its wire contract is the caller's, not a public interface.
+
 ## Tests and gates
 
 Native `aw` test titles start with `real aw` (or `real-aw`). Put that prefix
