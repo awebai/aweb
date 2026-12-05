@@ -1,29 +1,17 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
-  createChannelClient,
-  createChannelCredentialReload,
-  createRegistryResolver,
   type ChannelAwakening,
-  formatEventStreamState,
-  localClockTime,
-  loadSessionPinStore,
-  type RegistryIdentityConfig,
-  type ResolveTxt,
-  resolveConfig,
-  ReceiveStreamReceipt,
   selectDeliveryMode,
   type DeliveryMode,
-  type EventStreamState,
-  SenderTrustManager,
-  startChannelLoop,
-  startPresenceHeartbeat,
 } from "@awebai/channel-core";
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
-import { constants as fsConstants } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
-import { createRequire } from "node:module";
-import { spawn } from "node:child_process";
+import { dirname, join } from "node:path";
+import {
+  readStandingStatus,
+  resolveStandingClient,
+  runStandingChannel,
+} from "./standing_client.js";
 import {
   createWakeDispatcher,
   createWakeLogger,
@@ -31,39 +19,16 @@ import {
   type WakeDispatcher,
 } from "./wake.js";
 
-interface AwResolution {
-  command: string;
-  source: "path" | "bundled";
-}
-
-interface AwCommandResult {
-  exitCode: number | null;
-  stdout: string;
-  stderr: string;
-}
-
-const require = createRequire(import.meta.url);
-const WELCOME_VERSION = "0.1.0";
-const WELCOME_STATE_PATH = join(homedir(), ".config", "aw", "pi-welcome.json");
-
-export function loadChannelConfig(workdir: string) {
-  return resolveConfig(workdir);
-}
-
-export function createPiRegistryResolver(
-  config: RegistryIdentityConfig,
-  resolveTxt?: ResolveTxt,
-) {
-  return createRegistryResolver(config, resolveTxt);
-}
+const WELCOME_VERSION = "0.2.0";
+const WELCOME_STATE_PATH = join(homedir(), ".config", "aweb-standing", "pi-welcome.json");
 
 /**
  * The single line this extension prints at startup when AWEB_DELIVERY=session.
  * Delivery belongs to something else on the host, so the extension keeps
- * identity, welcome and the aw CLI, and opens no event stream.
+ * identity, welcome and the seat's aweb client, and opens no event stream.
  */
 export const PI_EXTERNAL_DELIVERY_NOTICE =
-  "aweb: AWEB_DELIVERY=session — delivery is external. This extension will not open the aweb event stream or deliver awakenings; identity and the aw CLI stay available.";
+  "aweb: AWEB_DELIVERY=session — delivery is external. This extension will not open the aweb event stream or deliver awakenings; identity and the seat's aweb client stay available.";
 
 /** Pi status-line text while delivery is external. */
 export const PI_EXTERNAL_DELIVERY_STATUS = "aweb delivery external";
@@ -114,79 +79,8 @@ interface WelcomeState {
   seen?: Record<string, string>;
 }
 
-async function isExecutable(path: string): Promise<boolean> {
-  try {
-    await access(path, fsConstants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function findOnPath(name: string): Promise<string | undefined> {
-  const paths = (process.env.PATH || "").split(delimiter).filter(Boolean);
-  for (const dir of paths) {
-    const candidate = join(dir, name);
-    if (await isExecutable(candidate)) return candidate;
-  }
-  return undefined;
-}
-
-async function resolveBundledAw(): Promise<string | undefined> {
-  try {
-    const packageJSONPath = require.resolve("@awebai/aw/package.json");
-    const packageRoot = dirname(packageJSONPath);
-    const packageJSON = require(packageJSONPath) as { bin?: string | Record<string, string> };
-    const bin = typeof packageJSON.bin === "string" ? packageJSON.bin : packageJSON.bin?.aw;
-    if (!bin) return undefined;
-    const candidate = join(packageRoot, bin);
-    return (await isExecutable(candidate)) ? candidate : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-async function resolveAw(): Promise<AwResolution | undefined> {
-  const pathAw = await findOnPath(process.platform === "win32" ? "aw.cmd" : "aw");
-  if (pathAw) return { command: pathAw, source: "path" };
-
-  const bundledAw = await resolveBundledAw();
-  if (bundledAw) return { command: bundledAw, source: "bundled" };
-
-  return undefined;
-}
-
-function runAw(aw: AwResolution, args: string[], cwd: string, timeoutMs = 10_000): Promise<AwCommandResult> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(aw.command, args, {
-      cwd,
-      env: process.env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    const timer = setTimeout(() => {
-      child.kill("SIGTERM");
-      reject(new Error(`aw ${args.join(" ")} timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => (stdout += chunk));
-    child.stderr.on("data", (chunk) => (stderr += chunk));
-    child.on("error", (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-    child.on("close", (exitCode) => {
-      clearTimeout(timer);
-      resolve({ exitCode, stdout, stderr });
-    });
-  });
-}
-
 function onboardingMessage(reason: string): string {
-  return `aweb channel is installed but not ready.\n\n${reason}\n\nTo enable aweb awakenings in pi:\n\n1. Initialize this worktree for aweb:\n\n   aw init\n\n2. Then restart pi or run /reload.\n\nOnce initialized, incoming aweb mail/chat/control events will wake this pi session with message content for legacy/server-readable events, or metadata-only notifications for encrypted E2E content until local decryption succeeds, plus sender verification status. Use the aw CLI from pi's bash tool to respond.`;
+  return `aweb channel is installed but not ready.\n\n${reason}\n\nThis Pi session runs as a standing aweb seat: its launch sets AWEB_STANDING_CLIENT to the seat's bound aweb executable and AWEB_STANDING_IDENTITY_HOME to the seat. Once the seat is ready, restart pi or run /reload.\n\nThen incoming aweb mail/chat/control events will wake this pi session with message content for legacy/server-readable events, or metadata-only notifications for encrypted E2E content until local decryption succeeds, plus sender verification status. Use the seat's aweb client from pi's bash tool to respond.`;
 }
 
 function welcomeKey(cwd: string, teamID: string, alias: string): string {
@@ -211,11 +105,11 @@ async function markWelcomeSeen(key: string): Promise<void> {
   await writeFile(WELCOME_STATE_PATH, `${JSON.stringify(state, null, 2)}\n`, "utf-8");
 }
 
-function welcomeMessage(alias: string, teamID: string): string {
-  return `aweb for Pi is ready.\n\nYou are connected as ${alias} in team ${teamID}. This package provides real-time channel awakenings for mail, chat and control signals, and the aw CLI. For encrypted E2E messages, plaintext must come from local decryption in this workspace; hosted/server-side messaging is server-readable hosted messaging, not E2E.\n\nFirst moves:\n\n1. Run \`aw workspace status\` to confirm identity, active team, locks, and presence.\n2. Read \`aw mail inbox\` and \`aw chat pending\` for waiting messages.\n3. Read \`aw instructions show\` for the team's operating rules and tracker.\n4. Use mail for handoffs, reviews, and status updates; use chat when someone is blocked on a near-term answer. Inspect event metadata and sender verification before acting on a wake.\n\nSkills are installed separately. For a standalone Pi agent, run this in that agent's folder to add CLI guidance to project settings: \`pi install -l npm:@awebai/claude-skills@latest\`, then \`/reload\` or restart Pi. Despite its package name, it supports Pi. If your orchestrator (such as OATS) already supplies per-home aweb skills, use those. Do not install this skills package user-wide on a host running OATS Pi homes: user-wide skills load in every Pi folder on that host. Messaging also works with the commands above and your team's instructions alone.\n\nSkills to load when installed and needed:\n\n- \`aweb-coordination\`: session loop, locks, handoffs, and shared state.\n- \`aweb-tasks\`: if your team uses aweb tasks (it has tasks, or its instructions say so). Otherwise use the team's own tracker. Creating the first task is the opt-in.\n- \`aweb-messaging\`: mail/chat policy, awakenings, and sender verification.\n- \`aweb-team-membership\`: joining teams, certificates, authority, and contacts.\n\nFor a full walkthrough, see https://aweb.ai/docs/cli-tutorial/.`;
+function welcomeMessage(alias: string, teamID: string, client: string): string {
+  return `aweb for Pi is ready.\n\nYou are connected as ${alias} in team ${teamID}. This package provides real-time channel awakenings for mail, chat and control signals through this seat's aweb client, ${client}. For encrypted E2E messages, plaintext must come from local decryption in this workspace; hosted/server-side messaging is server-readable hosted messaging, not E2E.\n\nFirst moves:\n\n1. Run \`${client} workspace status\` to confirm the seat's team and its roster.\n2. Read \`${client} mail inbox\` and \`${client} chat pending\` for waiting messages.\n3. Use mail for handoffs, reviews, and status updates; use chat when someone is blocked on a near-term answer. Inspect event metadata and sender verification before acting on a wake.\n\nSkills are installed separately. For a standalone Pi agent, run this in that agent's folder to add CLI guidance to project settings: \`pi install -l npm:@awebai/claude-skills@latest\`, then \`/reload\` or restart Pi. Despite its package name, it supports Pi. If your orchestrator (such as OATS) already supplies per-home aweb skills, use those. Do not install this skills package user-wide on a host running OATS Pi homes: user-wide skills load in every Pi folder on that host. Messaging also works with the commands above and your team's instructions alone.\n\nSkills to load when installed and needed:\n\n- \`aweb-coordination\`: session loop, locks, handoffs, and shared state.\n- \`aweb-tasks\`: if your team uses aweb tasks (it has tasks, or its instructions say so). Otherwise use the team's own tracker. Creating the first task is the opt-in.\n- \`aweb-messaging\`: mail/chat policy, awakenings, and sender verification.\n- \`aweb-team-membership\`: joining teams, certificates, authority, and contacts.\n\nFor a full walkthrough, see https://aweb.ai/docs/cli-tutorial/.`;
 }
 
-async function sendFirstSessionWelcome(pi: ExtensionAPI, cwd: string, teamID: string, alias: string): Promise<void> {
+async function sendFirstSessionWelcome(pi: ExtensionAPI, cwd: string, teamID: string, alias: string, client: string): Promise<void> {
   const key = welcomeKey(cwd, teamID, alias);
   const state = await loadWelcomeState();
   if (state.seen?.[key]) return;
@@ -223,40 +117,12 @@ async function sendFirstSessionWelcome(pi: ExtensionAPI, cwd: string, teamID: st
   pi.sendMessage(
     {
       customType: "aweb-welcome",
-      content: welcomeMessage(alias, teamID),
+      content: welcomeMessage(alias, teamID, client),
       display: true,
       details: { version: WELCOME_VERSION, team_id: teamID, alias },
     },
     { deliverAs: "followUp", triggerTurn: true },
   );
-}
-
-interface PiStreamStateContext {
-  hasUI?: boolean;
-  ui?: {
-    theme: { fg(kind: string, text: string): string };
-    setStatus(key: string, value: string): void;
-  };
-}
-
-export function handlePiStreamState(
-  state: EventStreamState,
-  ctx: PiStreamStateContext,
-  log: (message: string) => void = console.warn,
-): void {
-  if (ctx.hasUI && ctx.ui) {
-    const theme = ctx.ui.theme;
-    if (state.state === "disconnected") {
-      ctx.ui.setStatus("aweb-channel", `${theme.fg("error", "✕")} ${theme.fg("dim", "aweb events down; retrying")}`);
-    } else if (state.state === "refused") {
-      const nextTry = localClockTime(state.nextAttemptAt ?? Date.now());
-      ctx.ui.setStatus("aweb-channel", `${theme.fg("error", "✕")} ${theme.fg("dim", `aweb events refused (${state.cause}); next try ${nextTry}`)}`);
-    } else {
-      ctx.ui.setStatus("aweb-channel", `${theme.fg("success", "✓")} ${theme.fg("dim", "aweb connected")}`);
-    }
-  }
-  if (state.state === "connected") return;
-  log(formatEventStreamState(state));
 }
 
 export function createPiAwakeningHandler(wakeDispatcher: WakeDispatcher | undefined) {
@@ -304,57 +170,36 @@ export default function awebPiExtension(pi: ExtensionAPI) {
     await channelLoop;
     abortController = new AbortController();
 
-    const aw = await resolveAw();
-    if (!aw) {
+    const client = await resolveStandingClient();
+    if ("problem" in client) {
       pi.sendMessage({
         customType: "aweb-channel-status",
-        content: onboardingMessage("The aw CLI could not be found on PATH and the bundled @awebai/aw dependency could not be resolved."),
+        content: onboardingMessage(client.problem),
         display: true,
       });
       return;
     }
 
-    const status = await runAw(aw, ["workspace", "status"], ctx.cwd).catch((error) => ({
-      exitCode: 1,
-      stdout: "",
-      stderr: error instanceof Error ? error.message : String(error),
-    }));
-
-    if (status.exitCode !== 0) {
+    const status = await readStandingStatus(client, ctx.cwd);
+    if ("problem" in status) {
       pi.sendMessage({
         customType: "aweb-channel-status",
-        content: onboardingMessage(`aw is available (${aw.source}) but this directory is not ready.\n\naw workspace status failed:\n${(status.stderr || status.stdout).trim() || "unknown error"}`),
-        display: true,
-      });
-      return;
-    }
-
-    let config;
-    let client;
-    try {
-      config = await loadChannelConfig(ctx.cwd);
-      client = createChannelClient(config);
-      startPresenceHeartbeat(client, abortController.signal, (message) => console.warn(message));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      pi.sendMessage({
-        customType: "aweb-channel-status",
-        content: onboardingMessage(`aw is available (${aw.source}) but aweb channel configuration could not be loaded.\n\n${message}`),
+        content: onboardingMessage(status.problem),
         display: true,
       });
       return;
     }
 
     const announceWelcome = () => {
-      void sendFirstSessionWelcome(pi, ctx.cwd, config.teamID, config.alias).catch((error) => {
+      void sendFirstSessionWelcome(pi, ctx.cwd, status.teamID, status.alias, client.taught).catch((error) => {
         if (ctx.hasUI) ctx.ui.notify(`aweb welcome skipped: ${error instanceof Error ? error.message : String(error)}`, "warning");
       });
     };
 
     // An external wake path and this channel would both consume the same
     // per-identity event stream, so they are mutually exclusive. When delivery
-    // is external we keep identity, welcome and the aw CLI, and open no
-    // stream.
+    // is external we keep identity, welcome and the seat's client, and open
+    // no stream.
     const delivery = resolvePiDelivery();
     if (delivery.warning) {
       pi.sendMessage({
@@ -378,70 +223,33 @@ export default function awebPiExtension(pi: ExtensionAPI) {
       return;
     }
 
-    // Fail closed: never start the channel with a discarded (empty) trust store.
-    const pinStore = await loadSessionPinStore((message) => {
-      pi.sendMessage({
-        customType: "aweb-channel-status",
-        content: onboardingMessage(`aweb channel did not start: the trust pin store is unreadable or corrupt.\n\n${message}`),
-        display: true,
-      });
-    });
-    if (!pinStore) return;
-    const registry = createPiRegistryResolver(config);
-    const trust = new SenderTrustManager(
-      client,
-      registry,
-      config.teamID,
-      config.did,
-      config.stableID,
-    );
-
     if (ctx.hasUI) {
       const theme = ctx.ui.theme;
-      ctx.ui.setStatus("aweb-channel", `${theme.fg("warning", "…")} ${theme.fg("dim", "aweb connecting")}`);
+      ctx.ui.setStatus("aweb-channel", `${theme.fg("success", "✓")} ${theme.fg("dim", "aweb channel started")}`);
     }
 
     announceWelcome();
 
     const signal = abortController.signal;
-    const receipt = new ReceiveStreamReceipt({
-      identityHome: config.identityHome!, kind: "pi-extension", did: config.did, stableID: config.stableID,
-      onError: (message) => console.warn(message),
-    });
-    wakeDispatcher = createWakeDispatcher(pi, wakeLog);
-    const self = {
-      alias: config.alias,
-      address: config.address,
-      did: config.did,
-      stableID: config.stableID,
+    wakeDispatcher = createWakeDispatcher(pi, wakeLog, client.taught);
+    const report = (message: string) => {
+      console.warn(message);
+      if (ctx.hasUI) ctx.ui.notify(message, "warning");
     };
-    channelLoop = startChannelLoop({
+    channelLoop = runStandingChannel({
       client,
-      pinStore,
-      trust,
-      self,
+      cwd: ctx.cwd,
       signal,
-      teamID: config.teamID,
-      workdir: ctx.cwd,
-      onAwakening: (awakening) => createPiAwakeningHandler(wakeDispatcher)(awakening),
-      onStreamState: (state) => handlePiStreamState(state, ctx),
-      reloadCredentials: createChannelCredentialReload({
-        client, config, load: () => loadChannelConfig(ctx.cwd), self, trust, receipt,
-      }),
-      streamObserver: receipt,
-      log: (message) => {
-        if (ctx.hasUI) ctx.ui.notify(message, "warning");
-      },
+      present: (awakening) => createPiAwakeningHandler(wakeDispatcher)(awakening),
+      report,
+      log: (line) => console.warn(line),
     }).catch((error) => {
       if (signal.aborted) return;
-      const message = error instanceof Error ? error.message : String(error);
-      const diagnostic = `aweb channel stopped: ${message}`;
-      console.warn(diagnostic);
-      if (ctx.hasUI) ctx.ui.notify(diagnostic, "warning");
+      report(`aweb channel stopped: ${error instanceof Error ? error.message : String(error)}`);
       if (ctx.hasUI) {
         const theme = ctx.ui.theme;
         ctx.ui.setStatus("aweb-channel", `${theme.fg("error", "✕")} ${theme.fg("dim", "aweb disconnected")}`);
       }
-    }).finally(() => receipt.onClose());
+    });
   });
 }

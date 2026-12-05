@@ -22,6 +22,7 @@ export { loadSigningKey } from "./identity/keys.js";
 export {
   createTerminalAwakeningHandler,
   normalizeTerminalReadiness,
+  quotedAbsolutePath,
   TerminalInactiveError,
   type TerminalAwakeningHandlerOptions,
   type TerminalInspection,
