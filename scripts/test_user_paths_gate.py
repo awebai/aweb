@@ -100,6 +100,8 @@ class UserPathsAdmission(unittest.TestCase):
                 "aweb/id-team/fetch-cert",
                 "aweb/id-team/install-cert",
                 "aweb/id-exchange/agent-cross-issuer-admission",
+                "aweb/id-team/list",
+                "aweb/id-team/members",
                 "aweb/id-create/local",
                 "aweb/id-create/no-address",
                 "aweb/init/unsupported-zero-effects",
