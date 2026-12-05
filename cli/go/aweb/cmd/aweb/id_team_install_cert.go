@@ -122,12 +122,14 @@ func newTeamFetchCertCmd() *cobra.Command {
 		Use:   "fetch-cert",
 		Short: "Fetch and install this home's team certificate from its pinned registry",
 		Long: "Fetch and install this home's team certificate from its pinned registry.\n\n" +
-			"With --human DID --human-domain D --export FILE, the self-held person on this\n" +
-			"machine reads their own membership certificate, signing at a terminal, and\n" +
-			"writes it to the new FILE as a membership artifact; nothing is installed." + humanSigningHelp,
+			"With --human DID --human-domain D, the self-held person on this machine reads\n" +
+			"their own membership certificate, signing at a terminal, and installs it into\n" +
+			"their record on this machine; no home is selected or written. With --export\n" +
+			"FILE as well, it is written to the new FILE as a membership artifact instead,\n" +
+			"and nothing is installed." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if cmd.Flags().Changed("export") || cmd.Flags().Changed("human") || cmd.Flags().Changed("human-domain") {
+			if cmd.Flags().Changed("export") {
 				person, err := teamExportSelection(cmd, human, humanDomain, export, force)
 				if err != nil {
 					return err
@@ -138,6 +140,17 @@ func newTeamFetchCertCmd() *cobra.Command {
 					return err
 				}
 				return printOutput(cmd, out, formatTeamExportCert)
+			}
+			if personRequested(cmd) {
+				person, err := selectPerson(cmd, human, humanDomain)
+				if err != nil {
+					return err
+				}
+				out, err := executePersonInstallCert(cmd.Context(), person, namespace, team, certificateID, force, &awid.NetTXTResolver{})
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, out, formatTeamFetchCert)
 			}
 			home, err := selectedHome(cmd)
 			if err != nil {
@@ -154,20 +167,15 @@ func newTeamFetchCertCmd() *cobra.Command {
 	cmd.Flags().StringVar(&team, "team", "", "Team name")
 	cmd.Flags().StringVar(&certificateID, "cert-id", "", "Certificate ID to fetch")
 	cmd.Flags().BoolVar(&force, "force", false, "Overwrite an existing local certificate for the team")
-	cmd.Flags().StringVar(&human, "human", "", "With --export: read as this self-held person (did:aw) on this machine")
-	cmd.Flags().StringVar(&humanDomain, "human-domain", "", "The person's domain, with --human")
+	addPersonFlags(cmd, &human, &humanDomain, "Fetch")
 	cmd.Flags().StringVar(&export, "export", "", "Write the person's membership to this new file instead of installing it")
 	return cmd
 }
 
 // teamExportSelection is the person an export reads as, with a checked file
 // and no home selector, no --force and no stdout, refused before anything is
-// read. Either person selector given, even empty, selects the export.
-// executeTeamExportCert requires both person selectors.
+// read. executeTeamExportCert requires both person selectors.
 func teamExportSelection(cmd *cobra.Command, human, humanDomain, export string, force bool) (*personSelection, error) {
-	if !cmd.Flags().Changed("export") {
-		return nil, usage("--human and --human-domain select a person only for --export FILE; fetch-cert installs into this home without them")
-	}
 	if flag := cmd.Flag("identity-home"); flag != nil && flag.Changed {
 		return nil, usage("--export reads as the person --human selects; it takes no --identity-home")
 	}
