@@ -754,22 +754,16 @@ STORE_TABLES = (
 )
 
 
-def store_digests(tables=STORE_TABLES, omit=None):
+def store_digests(tables=STORE_TABLES):
     """Each of tables as its row count and digest: independent real-store
-    read-backs that see updates as well as inserts. omit maps a table to the
-    columns left out of its digest. Only counts and fingerprints leave the
-    store, never key material."""
-    omit = omit or {}
+    read-backs that see updates as well as inserts. Only counts and
+    fingerprints leave the store, never key material."""
     fields = []
     for index, table in enumerate(tables):
-        row = "row_to_json(t)::text"
-        if omit.get(table):
-            left_out = ", ".join(f"'{column}'" for column in omit[table])
-            row = f"(to_jsonb(t) - ARRAY[{left_out}])::text"
         fields.append(
             f"(SELECT jsonb_build_object('rows', count(*), 'digest', "
-            f"md5(COALESCE(string_agg({row}, '' "
-            f"ORDER BY {row}), ''))) FROM {table} t) AS s{index}"
+            f"md5(COALESCE(string_agg(row_to_json(t)::text, '' "
+            f"ORDER BY row_to_json(t)::text), ''))) FROM {table} t) AS s{index}"
         )
     return server_row("SELECT " + ", ".join(fields))
 
@@ -2203,31 +2197,77 @@ def chat_reads(session_id):
     return json.loads(row["reads"] or "[]")
 
 
+def chat_repeat_digests(session_id, did):
+    """The chat tables as store_digests reads them, less what an exact repeat
+    read may move: the read position, time and stream number of the reader's
+    own receipt for the session (messaging/chat.py, mark_messages_read), and
+    that session's last_seq, from which the receipt's update takes its
+    number. The receipt's row, session, did and agent, every other field and
+    row of the sessions, and every other receipt are read whole."""
+
+    def digest(rows):
+        return (
+            "(SELECT jsonb_build_object('rows', count(*), 'digest', "
+            "md5(COALESCE(string_agg(x, '' ORDER BY x), ''))) "
+            f"FROM ({rows}) r)"
+        )
+
+    fields = [
+        digest(f"SELECT row_to_json(t)::text AS x FROM {table} t") + f" AS s{index}"
+        for index, table in enumerate(
+            ("aweb.chat_participants", "aweb.chat_messages", "aweb.chat_message_reads")
+        )
+    ]
+    fields.append(
+        digest(
+            "SELECT CASE WHEN session_id = $1::uuid "
+            "THEN (to_jsonb(t) - 'last_seq')::text ELSE row_to_json(t)::text END AS x "
+            "FROM aweb.chat_sessions t"
+        )
+        + " AS sessions"
+    )
+    fields.append(
+        digest(
+            "SELECT row_to_json(t)::text AS x FROM aweb.chat_read_receipts t "
+            "WHERE NOT (session_id = $1::uuid AND did = $2)"
+        )
+        + " AS receipts"
+    )
+    fields.append(
+        digest(
+            "SELECT (to_jsonb(t) - ARRAY['last_read_message_id', 'last_read_at', "
+            "'seq'])::text AS x FROM aweb.chat_read_receipts t "
+            "WHERE session_id = $1::uuid AND did = $2"
+        )
+        + " AS receipt"
+    )
+    return server_row("SELECT " + ", ".join(fields), session_id, did)
+
+
 def chat_repeat_then_refused(member, bystander, session, first, second, reads):
     """The member's repeat of an exact chat read marks nothing new, then a
     teammate outside the session is refused exactly as for a missing session.
 
     The repeat marks 0, the contract's promise (aweb-sot.md:1123: exactly the
     presented ids are marked), and leaves every recorded message read (its
-    time included) and every chat table but the receipts as they were, the
-    session's last_seq apart. The exact-id read stamps the receipt on every
-    call (messaging/chat.py, mark_messages_read), and the receipt's update
-    trigger allocates it a new stream number from the session's last_seq
-    (migrations/aweb/001_initial.sql, assign_chat_session_seq;
-    test_chat_session_seq.py); only the read_receipt wake is conditional on a
-    newly marked message (aw-hooks-sot.md:199-202). The refused reads,
+    time included) and the chat tables as they were, but for the reader's
+    receipt for the session and that session's last_seq. The exact-id read
+    stamps the receipt on every call (messaging/chat.py, mark_messages_read),
+    and the receipt's update trigger allocates it a new stream number from
+    the session's last_seq (migrations/aweb/001_initial.sql,
+    assign_chat_session_seq; aweb-sot.md:1122; test_chat_session_seq.py);
+    only the read_receipt wake is conditional on a newly marked message
+    (aw-hooks-sot.md:199-202). The refused reads,
     against a baseline taken after the repeat, change no chat table at all,
     the receipt and last_seq included, and not the bystander's home."""
-    unchanged = tuple(t for t in CHAT_TABLES if t != "aweb.chat_read_receipts")
-    sequence = {"aweb.chat_sessions": ("last_seq",)}
-    repeat_before = (store_digests(unchanged, sequence), reads)
+    repeat_before = (chat_repeat_digests(session, member["did"]), reads)
     again = answer(
         aweb(
             *chat_args(member, "read", "--session-id", session, "--message-id", first)
         ),
         "aweb chat read, repeated",
     )
-    repeat_after = (store_digests(unchanged, sequence), chat_reads(session))
+    repeat_after = (chat_repeat_digests(session, member["did"]), chat_reads(session))
     if again["messages_marked"] != 0 or repeat_after != repeat_before:
         raise AssertionError(
             f"a repeat chat read answered {again}; "
