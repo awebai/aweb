@@ -1533,6 +1533,82 @@ def who():
     return dict(verified=member, chainless=offline, refused=crossed["message"])
 
 
+def workspace_status_roster():
+    """A member's workspace status shows its team's connected workspaces as a
+    bounded display roster: at a page that holds them all, every other
+    connected member, exactly the workspaces the server stores for the team,
+    and no admitted member that never connected, since the roster shows
+    workspaces, not membership; at a smaller page, no more than the page and
+    team_has_more set, so a truncated roster says so. A member home that never
+    connected has no service binding to read a roster with: refused, home
+    unchanged."""
+    team = team_owned("roster-view")
+    members = {}
+    for alias in ("ada", "bob", "carol", "dan"):
+        members[alias] = joining(
+            team, str(WORK / "aweb" / f"roster-view-{alias}"), alias
+        )
+        admitted(team, members[alias])
+    connected = {
+        alias: connect(members[alias]["home"], team["team_id"])
+        for alias in ("ada", "bob", "carol")
+    }
+    # The server's own rows: each workspace's alias, id and member key.
+    stored = server_row(
+        "SELECT COALESCE(jsonb_object_agg(w.alias, jsonb_build_array("
+        "w.workspace_id::text, a.did_key)), '{}'::jsonb) AS workspaces "
+        "FROM aweb.workspaces w JOIN aweb.agents a ON a.agent_id = w.agent_id "
+        "WHERE w.team_id = $1 AND w.deleted_at IS NULL",
+        team["team_id"],
+    )
+    stored = {
+        alias: tuple(row) for alias, row in json.loads(stored["workspaces"]).items()
+    }
+    expected = {
+        alias: (connected[alias]["workspace_id"], members[alias]["did"])
+        for alias in ("ada", "bob", "carol")
+    }
+    if stored != expected:
+        raise AssertionError(f"the server stores {stored}, connect answered {expected}")
+    ada = members["ada"]
+
+    def status(limit):
+        shown = answer(
+            aweb(*ada["flags"], "workspace", "status", "--limit", str(limit)),
+            f"aweb workspace status --limit {limit}",
+        )
+        if (
+            shown["selected_team"],
+            shown["workspace"]["alias"],
+            shown["workspace"]["workspace_id"],
+            shown["team_limit"],
+        ) != (team["team_id"], "ada", stored["ada"][0], limit):
+            raise AssertionError(f"status --limit {limit} answered {shown}")
+        return shown, sorted(
+            (each["alias"], each["workspace_id"]) for each in shown["team"]
+        )
+
+    others = sorted((alias, stored[alias][0]) for alias in ("bob", "carol"))
+    whole, listed = status(10)
+    if listed != others or whole["team_has_more"]:
+        raise AssertionError(f"the whole roster is {listed}, not {others}: {whole}")
+    page, listed = status(1)
+    if not page["team_has_more"] or len(listed) > 1 or not set(listed) <= set(others):
+        raise AssertionError(f"a one-entry roster page answered {page}")
+
+    unchanged = home_bytes(members["dan"]["home"])
+    refused = refusal(
+        aweb(*members["dan"]["flags"], "workspace", "status"),
+        "workspace status from a member that never connected",
+    )
+    if (
+        "service binding" not in refused["message"]
+        or home_bytes(members["dan"]["home"]) != unchanged
+    ):
+        raise AssertionError(f"an unconnected member answered {refused} or changed")
+    return dict(whole=whole, page=page, refused=refused["message"])
+
+
 def id_create_local():
     """A seat's key-only identity: aweb id create --local writes aw's
     identity.yaml and signing.key under the standing marker, registers
@@ -2719,6 +2795,7 @@ CASES = {
     "aweb/id-team/list": id_team_list,
     "aweb/id-team/members": id_team_members,
     "aweb/who": who,
+    "aweb/workspace/status-roster": workspace_status_roster,
     "aweb/id-create/local": id_create_local,
     "aweb/id-create/no-address": id_create_no_address,
     "aweb/init/unsupported-zero-effects": init_unsupported_zero_effects,
