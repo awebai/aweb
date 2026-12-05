@@ -1715,12 +1715,25 @@ new inspect transport, not a real invitation or hosted admission.
 The internal native request builder consumes the existing checked
 `idexchange.AdmissionSubject`, not another key inferred from a certificate's
 issuer or a later registry response. Mint carries only `subject_id`,
-`subject_did_key`, `subject_id_chain`, optional starter `id_chain`, optional
-`for_human`, `alias_hint` and `expires_in_seconds`. The subject and starter
-chains remain separate. An omitted body starter chain is only an omitted
-carrier: the later adapter/service must still obtain current starter evidence,
-bind its exact identity/key and compare strict canonical chains if both body
-and header carriers are supplied. The builder resolves no human default.
+`subject_did_key`, `subject_id_chain`, optional `for_human`, `alias_hint`
+and `expires_in_seconds`. The authenticated starter's installed chain travels
+only in the existing `X-AWID-ID-Chain` header configured on its request signer;
+it remains separate from the joining subject's body chain. The new closed mint
+DTO must refuse a body `id_chain` as an unknown key. Its live certificate owner
+must verify one exact starter identity/key/chain observation and uses that same
+positive result for current same-team membership and the verified nearest-human
+default. Missing or advisory header proof refuses even with explicit
+`for_human`; unavailable evidence remains unavailable, never a null default.
+The builder itself resolves no human default or current authority.
+
+This header-only carrier supersedes the initial optional body carrier for this
+new profile (Protocol `c744dd35`, Pilot `51fb6e87`). Consumer accounting: the
+removed `MintOptions.StarterChain` existed only in this internal producer and
+its component tests, with no production `BuildMint` caller; Pilot's service
+inventory has no implemented new mint handler or consumer. No released spawn
+route, request DTO, chain codec or existing signer behavior changes. If a
+released consumer is found, it must be accounted for before narrowing its
+accepted request.
 
 Inspect carries only the whole original `token`. Accept carries that token,
 the prepared subject's three fields, derived `identity_scope`, and exactly one
