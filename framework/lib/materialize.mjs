@@ -829,16 +829,27 @@ function materializationTransaction(staging, state, callbacks = {}) {
   return { outcome, staging, commit, discard, rollback, beginRollback, updateInstance, get api() { return state.api; }, get direction() { return state.direction ?? null; } };
 }
 
-/** A row's content digest: a directory's by contentDigest, a file's by its bytes, the same computation
- *  for the staged replacement and for the home's copy later. Anything else, or a tree contentDigest
- *  refuses, has none (null). */
+/** A row's digest for its rollback: every entry under it that a rollback would move and discard, by
+ *  relative path, with its type (directory, file, symbolic link), a file's permission bits and bytes,
+ *  and a link's target. Nothing is left out, unlike contentDigest (a package's integrity, which skips a
+ *  root `.git` and empty directories). The same computation for the staged replacement and for the
+ *  home's copy later. A path that holds anything else, or cannot be read, has none (null). */
 function rowDigest(path) {
   try {
-    const st = lstatSync(path);
-    if (st.isDirectory()) return defaultRemote.contentDigest(path, { allowSymlinks: defaultRemote.OATS_ALIAS_SYMLINK });
-    if (st.isFile()) return `sha256:${createHash("sha256").update(readFileSync(path)).digest("hex")}`;
-  } catch { /* not digestible: no digest */ }
-  return null;
+    const hash = createHash("sha256");
+    const field = (value) => { const b = Buffer.isBuffer(value) ? value : Buffer.from(String(value)); hash.update(`${b.length}:`); hash.update(b); };
+    const entry = (abs, rel) => {
+      const st = lstatSync(abs);
+      if (st.isDirectory()) {
+        field("dir"); field(rel);
+        for (const name of readdirSync(abs).sort()) entry(join(abs, name), rel ? `${rel}/${name}` : name);
+      } else if (st.isFile()) { field("file"); field(rel); field((st.mode & 0o7777).toString(8)); field(readFileSync(abs)); }
+      else if (st.isSymbolicLink()) { field("link"); field(rel); field(readlinkSync(abs)); }
+      else throw new Error(`${abs} is not a directory, file or link`);
+    };
+    entry(path, "");
+    return `sha256:${hash.digest("hex")}`;
+  } catch { return null; }
 }
 
 function safeName(name) {

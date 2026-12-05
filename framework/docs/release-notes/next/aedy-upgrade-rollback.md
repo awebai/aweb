@@ -15,7 +15,8 @@
   home and its checkpoint left the row `backed`, and a rollback moved whatever
   was there out of the home, so someone else's file put there in between was
   lost. The journal now records each row's replacement digest before the
-  rename. A rollback or a resumed move takes the home's copy for the
+  rename, over every entry a rollback would move (paths, types, permission
+  bits, bytes and link targets). A rollback or a resumed move takes the home's copy for the
   replacement only when it matches. Otherwise, or for a row of an older
   journal with no digest, the row is kept with the backup, the staging and
   the receipt, and the rollback is retained.
