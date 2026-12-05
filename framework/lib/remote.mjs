@@ -1619,15 +1619,45 @@ export function factObservation(options, kind, parts) {
 }
 
 /** The COMMIT <oid> peels to, when <oid> is present in the cache and is a commit or an
- * annotated tag chain ending in one; null on a missing object, a pruned store, or a
- * tag/tree/blob that does not peel to a commit. (`rev-parse <oid>^{commit}` peels.)
- * A peel git did not finish in time (`timedOut`: its timer, which a deadline cuts, or no time
- * left to start it) answered nothing: that is thrown, never taken for a missing commit (#728). */
+ * annotated tag chain ending in one; null when git answers that it holds no such commit (exit 1: a
+ * missing object, a pruned store, or a tag/tree/blob that does not peel to a commit). (`rev-parse
+ * <oid>^{commit}` peels.) A peel git did not finish in time (`timedOut`: its timer, which a deadline
+ * cuts, or no time left to start it) answered nothing: that is thrown, never taken for a missing commit
+ * (#728). So is a peel the command gave up (marked `cancelled`), and any other failure of git itself
+ * (another exit status, a signal, git that could not start, output over its budget), marked `gitFailed`:
+ * in neither did git answer about the commit. */
 async function peelCommit(repo, oid) {
   try {
     const out = (await repo.local(["rev-parse", "--verify", "-q", `${oid}^{commit}`])).stdout.toString("utf8").trim();
     return OID_RE.test(out) ? out : null;
-  } catch (error) { if (error?.timedOut) throw error; return null; }
+  } catch (error) {
+    if (error?.timedOut) throw error;
+    if (error?.code === 1 && !error.signal) return null;
+    if (error?.code === "ABORT_ERR") throw Object.assign(error, { cancelled: true });
+    throw Object.assign(error ?? new Error("git failed"), { gitFailed: true });
+  }
+}
+/** peelCommit where a failed or cancelled git is only a commit not held: the online paths, which fetch it then. */
+function peelOrFetch(repo, oid) {
+  return peelCommit(repo, oid).catch((error) => { if (error?.gitFailed || error?.cancelled) return null; throw error; });
+}
+/** An offline read's answer for a cache peel the command gave up (peelCommit's `cancelled`): git answered nothing,
+ *  so nothing is said about the commit, as for an abandoned observation. */
+function cacheReadCancelled(ref, oid) {
+  return fail("E_REMOTE_UNREADABLE", `cannot read ${displayRepoRef(ref.url)}: the read was cancelled before git answered for this host's cache of it`, { url: ref.url, key: ref.key, reason: "unknown", commit: oid, cancelled: true });
+}
+/** An offline read's answer for a cache whose git failed (peelCommit's `gitFailed`): neither a commit the cache does
+ *  not hold nor anything git's words say. Its exit status, signal, or the error that kept it from starting decide
+ *  the details; git's last line is diagnostic only, bounded and scrubbed. */
+function cacheGitFailed(ref, oid, error) {
+  // Output over its budget is the kernel's own stop: the signal its cleanup sent is no answer of git's.
+  const overflowed = error?.overflowed === true;
+  const status = !overflowed && typeof error?.code === "number" ? error.code : null;
+  const signal = !overflowed && typeof error?.signal === "string" && error.signal ? error.signal : null;
+  const start = !overflowed && status === null && signal === null && typeof error?.code === "string" ? error.code : null;
+  const how = overflowed ? "git's output exceeded its budget" : status !== null ? `exit ${status}` : signal !== null ? `signal ${signal}` : start !== null ? `could not start: ${start}` : "no status";
+  const said = gitLastLine(error, ref.url);
+  return fail("E_REMOTE_UNREADABLE", `cannot read ${displayRepoRef(ref.url)}: git failed reading this host's cache of it (${how})${said ? `: ${said}` : ""}`, { url: ref.url, key: ref.key, reason: "git-failed", commit: oid, status, signal, start });
 }
 
 /** The type of <oid> in the cache, null when it is absent; a timed-out read is thrown (as peelCommit's). */
@@ -1654,7 +1684,9 @@ async function ensureCommit(ref, oid, options) {
   const remember = (commit) => { if (session) { session.peels.set(`${dir}\0${oid}`, commit); session.peels.set(`${dir}\0${commit}`, commit); } return commit; };
   // A cache read the clock ended is the read's timeout, judged by git's own result (`timedOut`), never by the wall
   // clock: git's timer can fire a moment before Date.now() reaches the deadline (#728).
-  const asReadTimeout = (repo, read) => read.catch((error) => { throw unreadable(ref, error, { commit: oid, cacheDir: repo.dir, stage: "fetch" }); });
+  const asReadTimeout = (repo, read) => read.catch((error) => {
+    throw error?.gitFailed ? cacheGitFailed(ref, oid, error) : error?.cancelled ? cacheReadCancelled(ref, oid) : unreadable(ref, error, { commit: oid, cacheDir: repo.dir, stage: "fetch" });
+  });
   return withCacheLock(dir, async () => {
     // Already present (the common case): a read, so no write lock.
     let peeled = false; // the object store was asked already, and said no
@@ -1666,7 +1698,8 @@ async function ensureCommit(ref, oid, options) {
         return null;
       }
       peeled = true;
-      return asReadTimeout(repo, peelCommit(repo, oid));
+      // Offline, a failed or cancelled git is its own answer; online, the fetch below heals the cache.
+      return asReadTimeout(repo, session?.offline ? peelCommit(repo, oid) : peelOrFetch(repo, oid));
     };
     const present = await usable(repoHandle(dir, options.exec ?? runGit, session));
     if (present) return { repo: repoHandle(dir, options.exec ?? runGit, session), commit: remember(present) };
@@ -1680,7 +1713,7 @@ async function ensureCommit(ref, oid, options) {
     // A partial cache is only safe where git cannot fetch a missing blob on its own: an older git rebuilds it whole.
     if (!keepsPartialCache(version) && await fetchMode(repo) === "partial") repo = await rebuildWhole(repo, ref, options, version);
     if (toRebuild(repo.dir, session)) repo = await freshCache(repo, ref, options);
-    const cached = peeled && !waited ? null : await asReadTimeout(repo, peelCommit(repo, oid));
+    const cached = peeled && !waited ? null : await asReadTimeout(repo, peelOrFetch(repo, oid));
     if (cached) return { repo, commit: remember(cached) }; // pinned AND present AND (peels to) a commit
     const mode = await fetchMode(repo)
       ?? (keepsPartialCache(version) ? await startPartialFetches(repo, ref) : await recordOlderGitFetches(repo, ref, version));
@@ -1688,7 +1721,7 @@ async function ensureCommit(ref, oid, options) {
     const { stderr } = await fetchCommit(repo, ref, ["fetch", "-q", "--depth", "1", "--no-tags", "--no-recurse-submodules", ...filter, "origin", oid], oid);
     // A server without filters says so and sends the whole tree: nothing is lost, the cache remembers.
     if (mode === "partial" && /filtering not recognized by server/i.test(stderr.toString("utf8"))) await recordFullFetches(repo, ref);
-    const commit = await asReadTimeout(repo, peelCommit(repo, oid));
+    const commit = await asReadTimeout(repo, peelOrFetch(repo, oid));
     if (!commit) {
       // The peel answered: the object is missing or not a commit (a peel the deadline ended was thrown above).
       const type = await asReadTimeout(repo, objectType(repo, oid));
