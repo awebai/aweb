@@ -14,14 +14,16 @@
  * and the default root through the kernel's own process-environment reads; the guard passes `process.env`, so in
  * the launch they are the one environment the launcher built.
  */
+import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { parseStrictJson } from "./canonical-json.mjs";
 import { PACKAGE_ID_RE, officialPackageCatalog } from "./package-catalog.mjs";
 import { LOCK_FILE, bindRemote, packageProviding, readLockIfPresent, readPackageManifests } from "./packages.mjs";
 import * as kernelRemote from "./remote.mjs";
 import { createReadSession, defaultCacheRoot, parseRepoRef, remoteCacheDirOf, treeVerification } from "./remote.mjs";
-import { packageRef, resolveCapabilityChoice } from "./resolve.mjs";
-import { discoverPackageSouls, discoverRepo, memberRowByKey } from "./workspace.mjs";
+import { memberRef, packageRef, resolveCapabilityChoice } from "./resolve.mjs";
+import { discoverPackageSouls, discoverRepo, memberRowByKey, observeWorkspace, readDeclaration } from "./workspace.mjs";
+import { sameRepo } from "./repo-moves.mjs";
 
 /** The request's version, which the result repeats. */
 export const VERSION = 8;
@@ -210,11 +212,15 @@ function cacheOf(env) {
 
 /** The v8 result for a decoded request, read under `session` from the cache at `cache.root`. */
 async function readSources(request, { cache, session }) {
-  if (request.repositories.length && request.deployment !== undefined) throw new Error("org-source-read: reading repositories under a deployment is not built yet");
   const remoteOptions = { cacheDir: cache.root, session };
   const remote = bindRemote(kernelRemote, remoteOptions);
+  const declaration = request.repositories.length ? await declarationOf(request.deployment, { remoteOptions }) : null;
   const reads = [];
-  for (const { source } of request.repositories) reads.push(await readRepository(source, `git:${source}`, { remote, remoteOptions }));
+  for (const { source } of request.repositories) {
+    reads.push(declaration?.unread
+      ? { source, ref: null, unread: declaration.unread }
+      : await readRepository(source, declaration ? declaration.refOf(source) : `git:${source}`, { remote, remoteOptions }));
+  }
   const packages = [];
   const lock = lockOf(request.deployment);
   const read = new Map();
@@ -225,6 +231,48 @@ async function readSources(request, { cache, session }) {
   for (const repo of reads) repositories.push(boundedRepositoryRow(await repositoryRow(repo, context)));
   return { v: VERSION, cache, repositories, packages: packages.map(boundedPackageRow) };
 }
+
+/**
+ * The deployment's declaration of which ref each requested repository is observed under (v14 §2.1), as startup reads
+ * it, with no walk and no side effect: exactly `<deployment>/oats-local.yaml`, opened once and validated by the
+ * existing readDeclaration (loadLocal's parser, without its walk, recordLocalInput or resolvedDeployment); after a
+ * successful read only, the existence of startup's legacy `oats-config.yaml` beside it; then either the `standalone:`
+ * ref, or the `workspace:` host observed in this session and its oats-workspace.yaml read by observeWorkspace.
+ * → `{ refOf(source) }`, or `{ unread }` with the closed `workspace-unread` fault (§2.1 item 4).
+ */
+async function declarationOf(deployment, { remoteOptions }) {
+  if (deployment === undefined) return null;
+  const unread = (fault, error, extra = {}) => ({ unread: { reason: "workspace-unread", fault, ...extra, ...messageOf(error) } });
+  const file = join(deployment, "oats-local.yaml");
+  let bytes;
+  try { bytes = readFileSync(file); }
+  catch (error) { return unread(error?.code === "ENOENT" ? "local-missing" : "local-invalid", error); }
+  const declared = readDeclaration("local", bytes, { kind: "local", path: file });
+  if (declared.problems) return unread("local-invalid", { message: declared.problems.map((p) => `${p.path || "/"}: ${p.message}`).join("; ") });
+  if (existsSync(join(deployment, "oats-config.yaml"))) return unread("local-invalid", { message: `${join(deployment, "oats-config.yaml")}: a 0.25 deployment's configuration beside oats-local.yaml` });
+  const local = declared.value;
+  const keyOf = (ref) => kernelRemote.parseRepoRef(ref, remoteOptions).key;
+  if (typeof local.standalone === "string" && local.standalone) {
+    let key;
+    try { key = keyOf(local.standalone); } catch (error) { if (error?.code === "E_REPO_REF") return unread("local-invalid", error); throw error; }
+    return { refOf: (source) => (sameRepo(source, key) ? local.standalone : `git:${source}`) };
+  }
+  try { keyOf(local.workspace); } catch (error) { if (error?.code === "E_REPO_REF") return unread("local-invalid", error); throw error; }
+  let host;
+  try { host = await observeWorkspace(local.workspace, { remote: kernelRemote, remoteOptions }); }
+  catch (error) {
+    if (!isRefusal(error)) throw error;
+    if (error.code === "E_REPO_REF") return unread("local-invalid", error);
+    if (["E_WORKSPACE_SCHEMA", "E_REMOTE_FILE_OVERSIZE", "E_REMOTE_TREE_UNSAFE"].includes(error.code)) return unread("host-invalid", error);
+    const projected = rowReasonOf(error.code, error.details ?? error.provenance ?? {});
+    if (projected.cancelled === true) throw error; // a cancelled read ends the entry (§4)
+    return unread("host-unread", error, { host: projected });
+  }
+  // The host's own key is observed under the `workspace:` ref, listed or not; every other requested key under the
+  // ref startup's own memberRef gives it (the member's ref as written, through currentRepoKey), else git:<key>.
+  return { refOf: (source) => (sameRepo(source, host.key) ? local.workspace : memberRef({ workspace: host.workspace }, kernelRemote, source)) };
+}
+const messageOf = (error) => (typeof error?.message === "string" && error.message ? { message: boundedMessage(error.message) } : {});
 
 /** One requested repository read offline under `ref`: its head as this host recorded it, then startup's own
  *  discoverRepo at that head in the same session (which reuses the one observation), or the refusal that ended it. */
@@ -244,7 +292,7 @@ async function readRepository(source, ref, { remote, remoteOptions }) {
  *  member rows (read: confirmed; not read: unconfirmed, `not-read`) with their problems, the requested packages as
  *  the declared ones, the deployment's lock, and each requested package row's status (the gate). */
 function resolutionContext(request, reads, lock, packageRows, { remoteOptions }) {
-  const members = reads.map((r) => r.error
+  const members = reads.map((r) => (r.error || r.unread)
     ? { key: r.source, ref: r.ref, commit: null, confirmed: false, reason: "not-read", souls: [], capabilities: [], publishes: null }
     : { key: r.obs.key, ref: r.ref, commit: r.obs.commit, confirmed: true, souls: r.repo.souls, capabilities: r.repo.capabilities, publishes: r.repo.publishes ?? null });
   const requested = Object.fromEntries(request.packages.map((p) => [p.id, p.version]));
@@ -261,6 +309,7 @@ function resolutionContext(request, reads, lock, packageRows, { remoteOptions })
 /** A requested repository's row (v3 §3, v4 §2): `read`, exactly discoverRepo's catalogue at the recorded head with
  *  each soul's resolutions, or `incomplete` with the §4.2 reason of the read's refusal. */
 async function repositoryRow(repo, context) {
+  if (repo.unread) return { source: repo.source, status: "incomplete", ...repo.unread };
   if (repo.error) return { source: repo.source, status: "incomplete", ...incompleteOf(repo.error, { message: true }) };
   const souls = [];
   for (const soul of repo.repo.souls) souls.push({ name: soul.name, path: soul.path, private: soul.private === true, resolutions: await resolutionsOf(soul, context) });

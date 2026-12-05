@@ -13,7 +13,11 @@ import { fileURLToPath } from "node:url";
 import { oatsError } from "../lib/errors.mjs";
 import { OATS_ALIAS_SYMLINK, createReadSession, defaultCacheRoot, fetchRemoteTree, observeRemote, parseRepoRef, treeVerification } from "../lib/remote.mjs";
 import { LOCK_FILE, LOCK_VERSION, verifyLockedPackage } from "../lib/packages.mjs";
-import { discoverRepo } from "../lib/workspace.mjs";
+import { discoverRepo, discoverWorkspace, loadLocal, observeWorkspace } from "../lib/workspace.mjs";
+import { activateLocalInputs, localRevision, recordLocalInput, resetLocalInputs } from "../lib/local-inputs.mjs";
+import { observeResolvedDeployment, resetResolvedDeployment } from "../lib/resolved-deployment.mjs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { entry, incompleteOf, REQUEST_LIMIT, unresolvedOf } from "../lib/org-source-read.mjs";
 
 /** stdin as the guard hands it: a byte stream that ends. */
@@ -610,4 +614,181 @@ test("a requested source this host never observed is not-cached; one whose head 
     { source: "example.invalid/o/r", status: "incomplete", reason: "not-cached", message: "string" },
     { source: "example.invalid/o/never", status: "incomplete", reason: "not-cached", message: "string" },
   ]);
+});
+
+// ---------------------------------------------------------------------------
+// §2.1: under a deployment, the ref startup itself observes (v14), read exactly and without side effects
+// ---------------------------------------------------------------------------
+
+/** One temporary global git config for several local repositories: `pairs` is [[bare, url], …]. → restore(). */
+function insteadOfAll(base, pairs) {
+  const cfg = join(base, "gitconfig-all");
+  writeFileSync(cfg, pairs.map(([bare, url]) => `[url "${bare}"]\n\tinsteadOf = ${url}\n`).join(""));
+  const saved = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = cfg;
+  return () => { if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = saved; };
+}
+
+const WS_URL = "https://example.invalid/o/ws.git";
+/** A workspace host at WS_URL listing an https, an ssh and a git:-form member, each confirming membership, all
+ *  discovered online by startup's own discoverWorkspace; and a deployment whose oats-local.yaml names the host.
+ *  → { base, cacheDir, deployment, host, members: { https, ssh, git } (startup's rows), bares }. */
+async function workspaceFixture({ local = `schemaVersion: 2\nworkspace: ${WS_URL}\n` } = {}) {
+  const base = scratchDir(), cacheDir = join(base, "cache"), deployment = join(base, "parent", "deployment");
+  const refs = { https: "https://example.invalid/o/h.git", ssh: "ssh://git@example.invalid/o/s.git", git: "git:example.invalid/o/g" };
+  const urls = { https: refs.https, ssh: refs.ssh, git: "https://example.invalid/o/g.git" };
+  const bares = {};
+  const pairs = [];
+  for (const kind of ["https", "ssh", "git"]) {
+    const { bare } = bareRepo(base, kind, { ...MEMBER_FILES, "oats-membership.yaml": `schemaVersion: 2\nworkspace: ${WS_URL}\n` });
+    bares[kind] = bare;
+    pairs.push([bare, urls[kind]]);
+  }
+  const host = bareRepo(base, "ws", { "oats-workspace.yaml": `schemaVersion: 2\nname: acme\nmembers:\n${Object.values(refs).map((r) => `  - ${r}\n`).join("")}` });
+  bares.host = host.bare;
+  pairs.push([host.bare, WS_URL]);
+  const restore = insteadOfAll(base, pairs);
+  const session = createReadSession();
+  let discovery;
+  try { discovery = await discoverWorkspace(WS_URL, { remoteOptions: { cacheDir, session } }); }
+  finally { restore(); await session.close(); }
+  const byRef = new Map(discovery.members.map((m) => [m.ref, m]));
+  const members = Object.fromEntries(Object.entries(refs).map(([kind, ref]) => [kind, byRef.get(ref)]));
+  for (const m of Object.values(members)) assert.equal(m.confirmed, true, JSON.stringify(m));
+  mkdirSync(deployment, { recursive: true });
+  if (local !== null) writeFileSync(join(deployment, "oats-local.yaml"), local);
+  return { base, cacheDir, deployment, host: { key: discovery.key, commit: discovery.commit }, members, bares };
+}
+const reposOf = async (f, sources, extra = {}) => {
+  const r = await run({ v: 8, repositories: sources.map((source) => ({ source })), packages: [], deployment: f.deployment, ...extra }, { OATS_REMOTE_CACHE: f.cacheDir });
+  assert.equal(r.code, 0, r.text);
+  return r.envelope.result.repositories;
+};
+
+test("§2.1 URL parity: each declared member (https, ssh, git:) is read at the commit startup's own discovery recorded under the ref as written; the host's own key under workspace:; an undeclared key under git:<source>", async () => {
+  const f = await workspaceFixture();
+  const before = snapshotOf(f.cacheDir);
+  const rows = await reposOf(f, ["example.invalid/o/h", "example.invalid/o/s", "example.invalid/o/g", "example.invalid/o/ws", "example.invalid/o/undeclared"]);
+  assert.deepEqual(snapshotOf(f.cacheDir), before, "the read writes nothing under the cache root");
+  // A head record is keyed by URL (remote.mjs:1575): a member is read at startup's commit only under the URL startup observed.
+  assert.deepEqual(rows.slice(0, 3).map((x) => [x.status, x.commit]), ["https", "ssh", "git"].map((k) => ["read", f.members[k].commit]));
+  assert.deepEqual([rows[3].status, rows[3].key, rows[3].commit], ["read", f.host.key, f.host.commit]);
+  assert.deepEqual([rows[4].status, rows[4].reason], ["incomplete", "not-cached"]);
+});
+
+test("§2.1 the same key under another URL: an ssh member requested while only its https spelling was recorded is not-cached, never read under a second URL", async () => {
+  const f = await workspaceFixture();
+  // Startup observes s only as ssh://…; record its https spelling's absence by rewriting the declaration to https.
+  const ws = bareRepo(f.base, "ws2", { "oats-workspace.yaml": `schemaVersion: 2\nname: acme\nmembers:\n  - https://example.invalid/o/s.git\n` });
+  const restore = insteadOfAll(f.base, [[ws.bare, "https://example.invalid/o/ws2.git"]]);
+  const session = createReadSession();
+  try { await observeWorkspace("https://example.invalid/o/ws2.git", { remoteOptions: { cacheDir: f.cacheDir, session } }); }
+  finally { restore(); await session.close(); }
+  writeFileSync(join(f.deployment, "oats-local.yaml"), "schemaVersion: 2\nworkspace: https://example.invalid/o/ws2.git\n");
+  const [row] = await reposOf(f, ["example.invalid/o/s"]);
+  assert.deepEqual([row.status, row.reason], ["incomplete", "not-cached"]);
+});
+
+/** Run `fn` with node:fs's path-taking functions recording every path they are given (named imports see the
+ *  wrappers through syncBuiltinESMExports). `onPath(path)` may act before the real call. → the recorded paths. */
+async function tracingFs(fn, onPath = () => {}) {
+  const names = ["readFileSync", "existsSync", "statSync", "lstatSync", "openSync", "readdirSync", "accessSync", "realpathSync", "readFile", "stat", "lstat", "open", "readdir", "access"];
+  const saved = new Map(names.map((n) => [n, fs[n]]));
+  const savedPromises = new Map(["readFile", "stat", "lstat", "open", "readdir", "access"].map((n) => [n, fs.promises[n]]));
+  const seen = [];
+  // Only outermost calls are recorded (readFileSync opens through the patched openSync), and `onPath`'s own fs calls
+  // are not traced.
+  let depth = 0;
+  const wrap = (real) => function (path, ...rest) {
+    if (depth > 0) return real.call(this, path, ...rest);
+    depth += 1;
+    try { const p = String(path); seen.push(p); onPath(p); } finally { depth -= 1; }
+    depth += 1;
+    try { return real.call(this, path, ...rest); } finally { depth -= 1; }
+  };
+  for (const [n, real] of saved) fs[n] = wrap(real);
+  for (const [n, real] of savedPromises) fs.promises[n] = wrap(real);
+  syncBuiltinESMExports();
+  try { await fn(); } finally {
+    for (const [n, real] of saved) fs[n] = real;
+    for (const [n, real] of savedPromises) fs.promises[n] = real;
+    syncBuiltinESMExports();
+  }
+  return seen;
+}
+
+test("§2.1 the exact local file: an absent selected oats-local.yaml with a readable, usable parent is local-missing on every row; the parent is never named, nothing is observed; startup's loadLocal still walks to it", async () => {
+  const f = await workspaceFixture({ local: null });
+  const parent = dirname(f.deployment);
+  writeFileSync(join(parent, "oats-local.yaml"), `schemaVersion: 2\nworkspace: ${WS_URL}\n`); // usable: its host is cached and declares h
+  let rows;
+  const seen = await tracingFs(async () => { rows = await reposOf(f, ["example.invalid/o/h", "example.invalid/o/s"]); });
+  for (const row of rows) assert.deepEqual({ ...row, message: typeof row.message }, { source: row.source, status: "incomplete", reason: "workspace-unread", fault: "local-missing", message: "string" });
+  assert.deepEqual(seen.filter((p) => p.startsWith(parent) && !p.startsWith(f.deployment)), [], "nothing in the parent is named");
+  // The one open of the local file (no marker check after a failed read), and the agreed lock read (v3 §7.5).
+  assert.deepEqual(seen.filter((p) => p.startsWith(f.deployment)), [join(f.deployment, "oats-local.yaml"), join(f.deployment, LOCK_FILE)]);
+  assert.deepEqual(seen.filter((p) => p.startsWith(f.cacheDir)), [], "nothing under the cache is read: no observation");
+  assert.equal(loadLocal(f.deployment).path, join(parent, "oats-local.yaml"), "startup's own loadLocal walks up");
+});
+
+test("§2.1 the selected file removed after the request is decoded: local-missing through the one open, the parent never named", async () => {
+  const f = await workspaceFixture();
+  const parent = dirname(f.deployment), selected = join(f.deployment, "oats-local.yaml");
+  writeFileSync(join(parent, "oats-local.yaml"), `schemaVersion: 2\nworkspace: ${WS_URL}\n`);
+  let rows;
+  const seen = await tracingFs(async () => { rows = await reposOf(f, ["example.invalid/o/h"]); }, (p) => { if (p === selected && existsSync(selected)) rmSync(selected); });
+  assert.deepEqual([rows[0].status, rows[0].fault], ["incomplete", "local-missing"]);
+  assert.deepEqual(seen.filter((p) => p.startsWith(parent) && !p.startsWith(f.deployment)), []);
+});
+
+test("§2.1 local-invalid: unparsable bytes, an invalid declaration, a workspace: ref that is no repository, and startup's legacy marker beside a read file; the marker beside an absent file is local-missing", async () => {
+  const cases = [
+    ["schemaVersion: [unclosed\n", "local-invalid"],
+    ["schemaVersion: 2\n", "local-invalid"],
+    ["schemaVersion: 2\nworkspace: \"not a repository ref\"\n", "local-invalid"],
+  ];
+  for (const [local, fault] of cases) {
+    const f = await workspaceFixture({ local });
+    const [row] = await reposOf(f, ["example.invalid/o/h"]);
+    assert.deepEqual([row.status, row.reason, row.fault], ["incomplete", "workspace-unread", fault], local);
+  }
+  const marked = await workspaceFixture();
+  writeFileSync(join(marked.deployment, "oats-config.yaml"), "legacy: true\n");
+  assert.equal((await reposOf(marked, ["example.invalid/o/h"]))[0].fault, "local-invalid");
+  const absent = await workspaceFixture({ local: null });
+  writeFileSync(join(absent.deployment, "oats-config.yaml"), "legacy: true\n");
+  assert.equal((await reposOf(absent, ["example.invalid/o/h"]))[0].fault, "local-missing");
+});
+
+test("§2.1 no side effects: the reader records no local input for oats-local.yaml and no resolved deployment; only the lock reader's own record of the lock", async () => {
+  const f = await workspaceFixture();
+  // What readLockIfPresent records for an absent lock (packages.mjs:171), and nothing else.
+  resetLocalInputs(); activateLocalInputs();
+  recordLocalInput(join(f.deployment, LOCK_FILE), null);
+  const lockOnly = localRevision();
+  resetLocalInputs(); activateLocalInputs();
+  const calls = [];
+  observeResolvedDeployment((...args) => calls.push(args), { atExit: false });
+  try {
+    const rows = await reposOf(f, ["example.invalid/o/h"]);
+    assert.equal(rows[0].status, "read");
+    assert.equal(localRevision(), lockOnly, "oats-local.yaml was not recorded");
+    assert.deepEqual(calls, []);
+  } finally { resetLocalInputs(); resetResolvedDeployment(); }
+});
+
+test("§2.1 a workspace host this host never cached is host-unread with host: not-cached; package rows keep their lock path", async () => {
+  const f = await workspaceFixture({ local: "schemaVersion: 2\nworkspace: https://example.invalid/o/never.git\n" });
+  const r = await run({ v: 8, repositories: [{ source: "example.invalid/o/h" }], packages: [{ id: "p", version: "v1" }], deployment: f.deployment }, { OATS_REMOTE_CACHE: f.cacheDir });
+  const [row] = r.envelope.result.repositories;
+  assert.deepEqual({ ...row, message: typeof row.message }, { source: "example.invalid/o/h", status: "incomplete", reason: "workspace-unread", fault: "host-unread", host: { reason: "not-cached" }, message: "string" });
+  assert.deepEqual(r.envelope.result.packages, [{ id: "p", version: "v1", status: "not-verified", why: "no-lock", lock: join(f.deployment, LOCK_FILE) }]);
+});
+
+test("§2.1 standalone: its own key under the standalone: ref, every other requested key under git:<source>", async () => {
+  const f = await workspaceFixture({ local: `schemaVersion: 2\nworkspace: ${WS_URL}\nstandalone: ssh://git@example.invalid/o/s.git\n` });
+  const rows = await reposOf(f, ["example.invalid/o/s", "example.invalid/o/h"]);
+  assert.deepEqual([rows[0].status, rows[0].commit], ["read", f.members.ssh.commit]);
+  // h was recorded only under its https URL, which is also git:<source>'s: read.
+  assert.deepEqual([rows[1].status, rows[1].commit], ["read", f.members.https.commit]);
 });
