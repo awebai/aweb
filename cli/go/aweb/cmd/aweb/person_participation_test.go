@@ -621,3 +621,33 @@ func TestPersonInboxContinuesAsThePerson(t *testing.T) {
 		t.Fatalf("inbox page ends %q, want %q", got, want)
 	}
 }
+
+// People are reached by mail. The service classifies the person connected
+// here as an authoritative human: an agent's chat to them, in both new-send
+// forms, is refused with recipient_human_mail_only and the mail command to
+// use. That the refusal has no effects is the service's own test
+// (server/tests/test_human_chat_policy.py). The person has no chat here, so
+// the chat commands take no person selectors.
+func TestChatToAPersonIsRefusedForMail(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newPersonTeamWorld(t, ctx).connected(t, ctx)
+	t.Chdir(canonicalDir(t))
+	for _, args := range [][]string{
+		{"chat", "send-and-leave", "person", "hello"},
+		{"chat", "send-and-wait", "person", "hello", "--wait", "1"},
+	} {
+		run := w.agentRun(t, args...)
+		refusal := run.refusal(t)
+		if run.exit != 2 || refusal["code"] != recipientHumanMailOnly || !strings.Contains(fmt.Sprint(refusal["message"]), "aweb mail send --to person") {
+			t.Fatalf("%v: exit %d, refusal %v; want recipient_human_mail_only naming mail", args, run.exit, refusal)
+		}
+	}
+	_, person := seatBindingTestDIDKey(t)
+	for _, args := range [][]string{{"chat", "pending"}, {"chat", "send-and-leave", "seat", "hello"}, {"chat", "history"}} {
+		var stdout, stderr bytes.Buffer
+		if exit := runCLI(append(args, "--human", person, "--human-domain", "person.example", "--json"), &stdout, &stderr); exit == 0 || !strings.Contains(stdout.String()+stderr.String(), "unknown flag: --human") {
+			t.Fatalf("%v --human: exit %d, %s %s; want an unknown flag", args, exit, stdout.String(), stderr.String())
+		}
+	}
+}
