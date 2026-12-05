@@ -256,6 +256,22 @@ class UserPathsAdmission(unittest.TestCase):
                 else:
                     os.environ[key] = value
 
+    def test_the_client_has_a_writable_home_of_its_own(self):
+        # aweb keeps its trust store under the user's HOME and reports a
+        # sender verification_stale when it cannot save a pin. The client
+        # runs as the host's numeric uid, which has no passwd entry, so the
+        # container's default HOME is /, where that uid cannot write. The
+        # client's HOME is a tmpfs any uid can write, gone with the stack.
+        with tempfile.TemporaryDirectory() as directory:
+            stack = self.stack_module(directory, Path(directory) / "evidence")
+            stack.LOCAL_IMAGES.update(
+                runtime="runtime", postgres="postgres", redis="redis"
+            )
+            cli = stack.configuration()["services"]["cli"]
+        home = cli["environment"]["HOME"]
+        self.assertTrue(home.startswith("/") and home != "/", home)
+        self.assertIn(f"{home}:mode=1777", cli["tmpfs"])
+
     def test_the_server_origin_is_one_a_team_server_record_may_name(self):
         # AWID accepts plain http in a team server record only for loopback
         # hosts, which include any name under .localhost.

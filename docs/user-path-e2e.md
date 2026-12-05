@@ -35,7 +35,10 @@ it: `aweb id team register`, a team server record and
 
 `scripts/e2e/user_paths_aweb.py` holds the cases. The stage runs it in the
 stack's `cli` container, with `AWEB_BIN` naming the head's aweb build and
-`USER_PATHS_SOURCE_SHA` its source. Each case is a function in `CASES`: it runs
+`USER_PATHS_SOURCE_SHA` its source. The container runs as the host's uid with
+`HOME` on a tmpfs that uid can write: aweb keeps its trust store there, shared
+by the lane's actors, and reports a sender `verification_stale` when it cannot
+save a pin. Each case is a function in `CASES`: it runs
 real aweb commands, checks their exit and documented JSON, and checks the
 effect against the store or the registry, never only the command's own output.
 It returns its evidence, or raises.
