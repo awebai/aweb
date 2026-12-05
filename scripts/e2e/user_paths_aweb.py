@@ -1505,9 +1505,9 @@ def stored_plaintext(message_id, *texts):
     return [text for text in texts if text in row["row"]]
 
 
-def encrypted_row(message_id):
-    """An encrypted message as the service stores it: v2, its plaintext body
-    withheld."""
+def encrypted_row(message_id, *plaintexts):
+    """An encrypted message as the service stores it: v2, its body withheld,
+    and none of its nonempty plaintexts (subject, body) in any stored field."""
     row = message_row(message_id)
     if (row["content_mode"], row["message_version"], row["body"]) != (
         "encrypted_v2",
@@ -1515,6 +1515,9 @@ def encrypted_row(message_id):
         "",
     ):
         raise AssertionError(f"the service holds {row}")
+    leaked = stored_plaintext(message_id, *(text for text in plaintexts if text))
+    if leaked:
+        raise AssertionError(f"the service stores the plaintext {leaked}")
     return row
 
 
@@ -1534,15 +1537,13 @@ def mail_encrypted_send_reply_show():
         sender, "--e2ee", "--to", member["alias"], "--subject", subject, body=body
     )
     first, conversation = sent["message_id"], sent["conversation_id"]
-    stored = encrypted_row(first)
+    stored = encrypted_row(first, subject, body)
     if (stored["from_did"], stored["to_did"], stored["conversation_id"]) != (
         sender["did"],
         member["did"],
         conversation,
     ):
         raise AssertionError(f"the service holds {stored}")
-    if stored_plaintext(first, subject, body):
-        raise AssertionError("the service stores the encrypted message's plaintext")
     exact_read(member, sender, member, first, conversation, subject, body, True)
     # The reply, with no flag, is encrypted: a reply never downgrades.
     replied = answer(
@@ -1551,9 +1552,7 @@ def mail_encrypted_send_reply_show():
     )
     if replied["conversation_id"] != conversation:
         raise AssertionError(f"the reply went to {replied}")
-    encrypted_row(replied["message_id"])
-    if stored_plaintext(replied["message_id"], body + "/reply"):
-        raise AssertionError("the service stores the reply's plaintext")
+    encrypted_row(replied["message_id"], f"Re: {subject}", body + "/reply")
     exact_read(
         sender,
         member,
@@ -1566,7 +1565,7 @@ def mail_encrypted_send_reply_show():
     )
     # A send that names the conversation inherits its encryption.
     continued = send(sender, "--conversation-id", conversation, body=body + "/more")
-    encrypted_row(continued["message_id"])
+    encrypted_row(continued["message_id"], body + "/more")
     exact_read(
         member,
         sender,
