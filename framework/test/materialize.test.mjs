@@ -822,6 +822,16 @@ test("staged materialize: ordinary replacement failure rolls back modules, skill
 });
 
 
+test("staged materialize: a spawn whose staged module is missing rolls back every row it placed", async () => {
+  const home = makeHome(scratch());
+  const tx = await stageMaterialize(resolution(), home, { soulAgentsMd: "# Soul\n", fetch: memoryFetch(), lock: LOCK });
+  rmSync(join(tx.staging, "modules", "oats.okf"), { recursive: true });
+  assert.throws(() => tx.commit(), /staged materialization is missing/);
+  for (const name of ["nw-release-tooling", "nw-house-style", "oats.okf"]) assert.equal(existsSync(join(home, ".oats", "modules", name)), false, name);
+  assert.equal(existsSync(join(home, "AGENTS.md")), false);
+  assert.equal(existsSync(tx.staging), false);
+});
+
 test("staged materialize: a retained completed swap can roll back if no provider adopted", async () => {
   const home = makeHome(scratch());
   await materialize(resolution(), home, { fetch: memoryFetch(), lock: LOCK });
