@@ -5,7 +5,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, statSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
@@ -32,15 +33,15 @@ function deployment(t) {
     souls: { dev: { soul: { work: "directory", capabilities: { "aweb.messaging": { from: "here" } } } } },
     capabilityDirs: { "aweb-messaging": CAPABILITY_DIR },
     workspace: { teams: { crew: { team: "crew:acme.com" } }, defaultTeam: "crew" },
-    local: { settings: { "aweb.messaging": hostSettings(fx0) } },
+    local: { settings: { "aweb.messaging": hostSettings(t, fx0) } },
   });
   return { fx, host: fx0.host, log: fx0.log };
 }
 
 /** The 13 host settings, naming files under a host directory made before the deployment. */
-function hostSettings(out) {
-  const host = join(process.env.TMPDIR || "/tmp", `aweb-host-${process.pid}-${Date.now()}`);
-  mkdirSync(host, { recursive: true });
+function hostSettings(t, out) {
+  const host = realpathSync(mkdtempSync(join(tmpdir(), "aweb-host-")));
+  t.after(() => rmSync(host, { recursive: true, force: true }));
   const file = (n, text, mode) => { const p = join(host, n); writeFileSync(p, text); if (mode) chmodSync(p, mode); return [p, sha(text)]; };
   const [client, clientSha] = file("aweb", CLIENT, 0o755);
   const [enr, enrSha] = file("enrollment.json", "{}\n");
