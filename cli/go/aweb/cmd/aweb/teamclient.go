@@ -167,6 +167,22 @@ var afterBindingRead func()
 // reading names. The chain was read through the standing record reader in the
 // reading itself.
 func checkLocalTrust(signed standinghome.SignedService, checks []localCheck) (*awid.PinStore, string, error) {
+	pins, pinPath, err := loadTrustPins()
+	if err != nil {
+		return nil, "", err
+	}
+	signingDID := awid.ComputeDIDKey(signed.SigningKey.Public().(ed25519.PublicKey))
+	for _, check := range checks {
+		if err := check(signingDID, strings.TrimSpace(signed.Identity.StableID)); err != nil {
+			return nil, "", err
+		}
+	}
+	return pins, pinPath, nil
+}
+
+// loadTrustPins is the user's trust database, failing closed, as aw's does,
+// rather than reopening first-contact trust.
+func loadTrustPins() (*awid.PinStore, string, error) {
 	userHome, err := os.UserHomeDir()
 	if err != nil {
 		return nil, "", err
@@ -178,12 +194,6 @@ func checkLocalTrust(signed standinghome.SignedService, checks []localCheck) (*a
 	pins, err := awid.LoadPinStore(pinPath)
 	if err != nil {
 		return nil, "", fmt.Errorf("%w; refusing to continue without the trust database", err)
-	}
-	signingDID := awid.ComputeDIDKey(signed.SigningKey.Public().(ed25519.PublicKey))
-	for _, check := range checks {
-		if err := check(signingDID, strings.TrimSpace(signed.Identity.StableID)); err != nil {
-			return nil, "", err
-		}
 	}
 	return pins, pinPath, nil
 }

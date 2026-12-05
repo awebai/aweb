@@ -240,6 +240,26 @@ func (c *RegistryClient) GetTeam(
 	return &out, nil
 }
 
+// GetTeamWithSigner is GetTeam signed with GetTeam's path signature by a
+// member whose key stays in interactive custody, as
+// FetchTeamCertificateWithSigner signs the certificate fetch.
+func (c *RegistryClient) GetTeamWithSigner(ctx context.Context, registryURL, domain, name, did string, sign InteractiveSigner) (*RegistryTeam, error) {
+	domain = canonicalizeDomain(domain)
+	name = strings.TrimSpace(name)
+	path := "/v1/namespaces/" + urlPathEscape(domain) + "/teams/" + urlPathEscape(name)
+	timestamp := time.Now().UTC().Format(time.RFC3339)
+	signature, err := checkedInteractiveSignature(did, sign, []byte(timestamp+"\nGET\n"+path), "read team "+domain+"/"+name)
+	if err != nil {
+		return nil, err
+	}
+	headers := map[string]string{"Authorization": fmt.Sprintf("DIDKey %s %s", did, signature), "X-AWEB-Timestamp": timestamp}
+	var out RegistryTeam
+	if err := c.requestJSON(ctx, http.MethodGet, registryURL, path, headers, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // DeleteTeam removes a team after the caller has already revoked any active
 // certificates. Auth: namespace controller DIDKey signature.
 func (c *RegistryClient) DeleteTeam(
@@ -371,6 +391,13 @@ func (c *RegistryClient) FetchTeamCertificateWithSigner(ctx context.Context, reg
 func (c *RegistryClient) FetchTeamCertificateHeaderWithSigner(ctx context.Context, registryURL, domain, name, certificateID, did string, sign InteractiveSigner) (*TeamCertificate, string, error) {
 	cert, header, _, err := c.fetchTeamCertificateStanding(ctx, registryURL, domain, name, certificateID, did, sign)
 	return cert, header, err
+}
+
+// FetchTeamCertificateStandingWithSigner is FetchTeamCertificateStanding
+// for a holder whose key signs through an interactive signer as did.
+func (c *RegistryClient) FetchTeamCertificateStandingWithSigner(ctx context.Context, registryURL, domain, name, certificateID, did string, sign InteractiveSigner) (*TeamCertificate, json.RawMessage, error) {
+	cert, _, standing, err := c.fetchTeamCertificateStanding(ctx, registryURL, domain, name, certificateID, did, sign)
+	return cert, standing, err
 }
 
 // FetchTeamCertificateStanding keeps the optional statement from the same

@@ -60,12 +60,27 @@ func newWorkspaceCommand() *cobra.Command {
 }
 
 func newWorkspaceConnectCmd() *cobra.Command {
-	var service, team string
+	var service, team, human, humanDomain string
 	cmd := &cobra.Command{
 		Use:   "connect",
 		Short: "Connect this home to its team's service using its team certificate",
-		Args:  cobra.NoArgs,
+		Long: "Connect this home to its team's service using its team certificate.\n\n" +
+			"With --human DID --human-domain D, the self-held person on this machine connects\n" +
+			"their installed membership instead, signing at a terminal; the service must\n" +
+			"verify them as a human. No home is selected or written." + humanSigningHelp,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if personRequested(cmd) {
+				person, err := selectPerson(cmd, human, humanDomain)
+				if err != nil {
+					return err
+				}
+				out, err := executePersonConnect(cmd.Context(), person, service, team, &awid.NetTXTResolver{})
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, out, formatConnect)
+			}
 			home, err := selectedHome(cmd)
 			if err != nil {
 				return err
@@ -79,6 +94,7 @@ func newWorkspaceConnectCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&service, "service", "", "The service's exact API base")
 	cmd.Flags().StringVar(&team, "team", "", "Canonical AWID team id; defaults to the home's active team")
+	addPersonFlags(cmd, &human, &humanDomain, "Connect")
 	return cmd
 }
 
@@ -99,16 +115,9 @@ func newWorkspaceConnectCmd() *cobra.Command {
 // (standinghome.Registries), connect carries the identity's ID statement
 // alone, read at the identity's own pin (idStatementSource).
 func executeWorkspaceConnect(ctx context.Context, home standinghome.Home, serviceURL, teamID string, resolver awid.TXTResolver) (connectOutput, error) {
-	serviceURL = strings.TrimSpace(serviceURL)
-	if serviceURL == "" {
-		return connectOutput{}, fmt.Errorf("--service is required")
-	}
-	base, _, err := awid.CanonicalTeamServerURL(serviceURL)
+	base, err := checkServiceBase(serviceURL)
 	if err != nil {
-		return connectOutput{}, fmt.Errorf("--service: %w", err)
-	}
-	if base != serviceURL {
-		return connectOutput{}, fmt.Errorf("--service must be the service's exact canonical base %s", base)
+		return connectOutput{}, err
 	}
 	selection, signingKey, err := lockedSelection(home, teamID, base)
 	if err != nil {
@@ -152,6 +161,22 @@ func executeWorkspaceConnect(ctx context.Context, home standinghome.Home, servic
 		Address:       strings.TrimSpace(cert.MemberAddress),
 		IdentityScope: awid.NormalizeIdentityScope(cert.IdentityScope),
 	}, nil
+}
+
+// checkServiceBase is --service as an exact canonical base, mount included.
+func checkServiceBase(serviceURL string) (string, error) {
+	serviceURL = strings.TrimSpace(serviceURL)
+	if serviceURL == "" {
+		return "", fmt.Errorf("--service is required")
+	}
+	base, _, err := awid.CanonicalTeamServerURL(serviceURL)
+	if err != nil {
+		return "", fmt.Errorf("--service: %w", err)
+	}
+	if base != serviceURL {
+		return "", fmt.Errorf("--service must be the service's exact canonical base %s", base)
+	}
+	return base, nil
 }
 
 // connectSelection is what a connect checked before its request and checks
@@ -358,7 +383,13 @@ func checkBinding(workspacePath, base string) error {
 // verified server_url must be base exactly, mount included. It returns the
 // team key the record verified under.
 func verifyTeamServer(ctx context.Context, home standinghome.Home, resolver awid.TXTResolver, pin, domain, team, teamID, base string) (string, error) {
-	verified, err := readTeamServer(ctx, home, resolver, pin, domain, team, teamID)
+	return verifyTeamServerRead(ctx, resolver, pin, domain, team, teamID, base, homeTeamRead(home, domain, team, teamID))
+}
+
+// verifyTeamServerRead is verifyTeamServer with the team's current key read
+// by readTeam.
+func verifyTeamServerRead(ctx context.Context, resolver awid.TXTResolver, pin, domain, team, teamID, base string, readTeam teamRead) (string, error) {
+	verified, err := readTeamServerWith(ctx, resolver, pin, domain, team, teamID, readTeam)
 	if err != nil {
 		return "", err
 	}
@@ -368,9 +399,44 @@ func verifyTeamServer(ctx context.Context, home standinghome.Home, resolver awid
 	return verified.TeamDIDKey, nil
 }
 
+// teamRead reads a team's current state at pin with client.
+type teamRead func(ctx context.Context, client *awid.RegistryClient, pin string) (*awid.RegistryTeam, error)
+
 // readTeamServer reads teamID's server record at pin and verifies it against
 // the team key the registry currently pins, read with the home's own keys.
 func readTeamServer(ctx context.Context, home standinghome.Home, resolver awid.TXTResolver, pin, domain, team, teamID string) (*awid.VerifiedTeamServerRecord, error) {
+	return readTeamServerWith(ctx, resolver, pin, domain, team, teamID, homeTeamRead(home, domain, team, teamID))
+}
+
+// homeTeamRead reads the team with the home's own keys; a fresh home holds no
+// key, so its read of the team is anonymous.
+func homeTeamRead(home standinghome.Home, domain, team, teamID string) teamRead {
+	return func(ctx context.Context, client *awid.RegistryClient, pin string) (*awid.RegistryTeam, error) {
+		var signers []ed25519.PrivateKey
+		if home.State == standinghome.StateStanding {
+			var err error
+			if signers, err = teamReadSigners(home.Root, domain, team); err != nil {
+				return nil, err
+			}
+		}
+		var current *awid.RegistryTeam
+		if err := readSignedTeamState(signers, func(key ed25519.PrivateKey) error {
+			var readErr error
+			current, readErr = client.GetTeam(ctx, pin, domain, team, key)
+			return readErr
+		}); err != nil {
+			if friendly := friendlyTeamReadError(err, teamID, len(signers) > 0); friendly != err {
+				return nil, friendly
+			}
+			return nil, fmt.Errorf("load AWID team %s: %w", teamID, err)
+		}
+		return current, nil
+	}
+}
+
+// readTeamServerWith reads teamID's server record at pin and verifies it
+// against the team key the registry currently pins, as readTeam reads it.
+func readTeamServerWith(ctx context.Context, resolver awid.TXTResolver, pin, domain, team, teamID string, readTeam teamRead) (*awid.VerifiedTeamServerRecord, error) {
 	client := awid.NewAWIDRegistryClient(nil, resolver)
 	if err := client.Resolver.TrustRegistryOrigin(pin); err != nil {
 		return nil, err
@@ -383,23 +449,9 @@ func readTeamServer(ctx context.Context, home standinghome.Home, resolver awid.T
 		}
 		return nil, fmt.Errorf("read team server for %s: %w", teamID, err)
 	}
-	// A fresh home holds no key: its read of the team is anonymous.
-	var signers []ed25519.PrivateKey
-	if home.State == standinghome.StateStanding {
-		if signers, err = teamReadSigners(home.Root, domain, team); err != nil {
-			return nil, err
-		}
-	}
-	var current *awid.RegistryTeam
-	if err := readSignedTeamState(signers, func(key ed25519.PrivateKey) error {
-		var readErr error
-		current, readErr = client.GetTeam(ctx, pin, domain, team, key)
-		return readErr
-	}); err != nil {
-		if friendly := friendlyTeamReadError(err, teamID, len(signers) > 0); friendly != err {
-			return nil, friendly
-		}
-		return nil, fmt.Errorf("load AWID team %s: %w", teamID, err)
+	current, err := readTeam(ctx, client, pin)
+	if err != nil {
+		return nil, err
 	}
 	verified, err := awid.VerifyTeamServerRecord(stored.Record, stored.Signature, teamID, strings.TrimSpace(current.TeamDIDKey), time.Now())
 	if err != nil {
@@ -441,6 +493,11 @@ func postConnect(ctx context.Context, base string, signingKey ed25519.PrivateKey
 			client.SetConnectIDStandingSource(connectIDStanding{identity: identity, teamRegistry: teamRegistry})
 		}
 	}
+	return sendConnect(ctx, client, body)
+}
+
+// sendConnect sends the connect request with client and decodes the answer.
+func sendConnect(ctx context.Context, client *awid.Client, body connectRequest) (*connectResponse, error) {
 	resp, err := client.DoRaw(ctx, http.MethodPost, "/v1/connect", "application/json", body)
 	if err != nil {
 		return nil, err
