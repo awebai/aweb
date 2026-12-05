@@ -151,6 +151,45 @@ func TestAgentAdmissionResponseRejectsEveryMissingOrMistypedActiveField(t *testi
 	}
 }
 
+func TestAgentAdmissionResponseRejectsUnknownPostSlotCodes(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		state  string
+		code   string
+	}{
+		{409, "admitted_not_current", "invitation_unknown"},
+		{409, "admitted_not_current", "fixture_unknown"},
+		{503, "unavailable", "certificate_revoked"},
+		{503, "unavailable", "fixture_unknown"},
+	} {
+		t.Run(fmt.Sprintf("%d/%s", c.status, c.code), func(t *testing.T) {
+			m := admissionWireFixture(c.state)
+			m["code"] = c.code
+			result, err := DecodeAgentAdmissionResponse(c.status, admissionJSON(t, m))
+			if !errors.Is(err, ErrInvalidAgentAdmissionResponse) || result.Kind() != AgentAdmissionInvalid || result.Fields() != (AgentAdmissionResponseFields{}) {
+				t.Fatal("unknown post-slot code accepted")
+			}
+			if _, claimed := result.AdmittedClaim(); claimed {
+				t.Fatal("an invalid post-slot response became an admitted claim")
+			}
+		})
+	}
+}
+
+func TestAgentAdmissionResponseRejectsUnknownCodeOnlyReplies(t *testing.T) {
+	for _, status := range []int{400, 401, 404, 409, 410, 503} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			result, err := DecodeAgentAdmissionResponse(status, []byte(`{"code":"fixture_unknown"}`))
+			if !errors.Is(err, ErrInvalidAgentAdmissionResponse) || result.Kind() != AgentAdmissionInvalid || result.Fields() != (AgentAdmissionResponseFields{}) {
+				t.Fatal("unknown code-only reply accepted")
+			}
+			if _, claimed := result.AdmittedClaim(); claimed {
+				t.Fatal("an unknown code-only reply became an admitted claim")
+			}
+		})
+	}
+}
+
 func TestAgentAdmissionResponseRejectsCrossedShapesAndAmbiguousJSON(t *testing.T) {
 	for name, mutate := range map[string]func(map[string]any){
 		"extra-token":       func(m map[string]any) { m["token"] = "reflected-secret" },
@@ -246,6 +285,24 @@ func TestAgentAdmissionResponseWithholdsUnverifiedFieldsAndErrors(t *testing.T) 
 	_, err = DecodeAgentAdmissionResponse(200, []byte(`{"token":"`+secret+`"}`))
 	if !errors.Is(err, ErrInvalidAgentAdmissionResponse) || strings.Contains(err.Error(), secret) {
 		t.Fatal("decoder error exposed response body")
+	}
+}
+
+func TestAgentAdmissionResponseBoundsValidBody(t *testing.T) {
+	const prefix = `{"status":"refused","invite_id":"i","admission_id":"a","code":"`
+	const suffix = `"}`
+	for _, extra := range []int{0, 1} {
+		t.Run(fmt.Sprintf("limit-plus-%d", extra), func(t *testing.T) {
+			body := []byte(prefix + strings.Repeat("x", MaxResponseSize-len(prefix)-len(suffix)+extra) + suffix)
+			result, err := DecodeAgentAdmissionResponse(403, body)
+			if extra == 0 {
+				if err != nil || result.Kind() != AgentAdmissionRefused {
+					t.Fatal("valid body at the exact response bound refused")
+				}
+			} else if !errors.Is(err, ErrInvalidAgentAdmissionResponse) || result.Kind() != AgentAdmissionInvalid {
+				t.Fatal("valid JSON above the response bound accepted")
+			}
+		})
 	}
 }
 
