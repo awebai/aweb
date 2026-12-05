@@ -60,7 +60,7 @@ node scripts/framework-bundle.mjs stage --source "$SRC" --node-modules "$SRC/nod
   --target "$TARGET" --out "$STAGE/framework" > "$OUT/stage-receipt.json"
 DIGEST="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).bundle_sha256' "$OUT/stage-receipt.json")"
 
-(cd cli/go && go build -ldflags "-X main.version=$VERSION -X main.commit=$REVISION -X main.commitRepo=github.com/awebai/aw \
+(cd cli/go && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION -X main.commit=$REVISION -X main.commitRepo=github.com/awebai/aweb \
   -X main.frameworkSourceRevision=$REVISION -X main.frameworkSourceTree=$TREE \
   -X main.frameworkComponentVersion=$COMPONENT -X main.frameworkBundleSHA256=$DIGEST" \
   -o "$STAGE/aweb" ./aweb/cmd/aweb)

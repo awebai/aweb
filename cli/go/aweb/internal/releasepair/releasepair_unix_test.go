@@ -49,10 +49,11 @@ func loadVector(t *testing.T) digestVector {
 }
 
 // stagePair writes the staged pair: the executable aweb and the vector tree
-// as framework/, with explicit modes.
+// as framework/, with explicit modes. It stages under the user's cache, where
+// the directory group is the user's, so a setgid bit set in a test is kept.
 func stagePair(t *testing.T, tree []vectorFile) string {
 	t.Helper()
-	stage := filepath.Join(t.TempDir(), "stage")
+	stage := filepath.Join(frameworktest.Dir(t), "stage")
 	mustMkdir(t, filepath.Join(stage, "framework"))
 	writeMode(t, filepath.Join(stage, "aweb"), "#!/bin/sh\necho the native executable\n", 0o755)
 	for _, entry := range tree {
@@ -355,5 +356,80 @@ func TestInstallVerifiedKeepsOnlyTheBoundBundle(t *testing.T) {
 	wantRefused(t, InstallVerified(bytes.NewReader(archive), refused, other), "does not equal the bound")
 	if _, err := os.Lstat(refused); !os.IsNotExist(err) {
 		t.Fatalf("a bundle that failed its digest was kept: %v", err)
+	}
+}
+
+// The packager's archive check refuses a setuid, setgid, group-writable or
+// other-writable entry of the stage, on the executable and inside framework/,
+// before it writes anything.
+func TestArchiveRefusesAnUnsafeModeInTheStage(t *testing.T) {
+	vector := loadVector(t)
+	bits := []struct {
+		name string
+		bit  os.FileMode
+	}{
+		{"setuid", os.ModeSetuid},
+		{"setgid", os.ModeSetgid},
+		{"group write", 0o020},
+		{"other write", 0o002},
+	}
+	targets := []struct {
+		name string
+		path func(stage string) string
+		base os.FileMode
+	}{
+		{"the executable", func(stage string) string { return filepath.Join(stage, "aweb") }, 0o755},
+		{"a bundle file", func(stage string) string { return filepath.Join(stage, "framework", "bin", "oats.mjs") }, 0o644},
+		{"a bundle directory", func(stage string) string { return filepath.Join(stage, "framework", "bin") }, os.ModeDir | 0o755},
+	}
+	for _, target := range targets {
+		for _, bit := range bits {
+			t.Run(target.name+" "+bit.name, func(t *testing.T) {
+				stage := stagePair(t, vector.Tree)
+				path := target.path(stage)
+				if err := os.Chmod(path, target.base.Perm()|bit.bit); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(path, target.base.Perm()) })
+				info, err := os.Lstat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.Mode()&bit.bit == 0 {
+					t.Fatalf("the stage did not keep %s on %s", bit.name, path)
+				}
+				var out bytes.Buffer
+				wantRefused(t, Archive(&out, stage), "unsafe mode")
+				if out.Len() != 0 {
+					t.Fatalf("a refused archive wrote %d bytes", out.Len())
+				}
+			})
+		}
+	}
+}
+
+// Install admits exactly the pair Archive writes: the executable aweb and
+// the directory framework/, and nothing else at the top.
+func TestInstallRefusesAnArchiveThatIsNotThePair(t *testing.T) {
+	cases := []struct {
+		name     string
+		headers  []*tar.Header
+		contents []string
+		detail   string
+	}{
+		{"no executable", []*tar.Header{dir("framework"), file("framework/a")}, []string{"", "x"}, "aweb"},
+		{"no framework", []*tar.Header{{Name: "aweb", Typeflag: tar.TypeReg, Mode: 0o755}}, []string{"x"}, "framework"},
+		{"another top-level entry", []*tar.Header{{Name: "aweb", Typeflag: tar.TypeReg, Mode: 0o755}, dir("framework"), file("README")}, []string{"x", "", "y"}, "README"},
+		{"the executable as a directory", []*tar.Header{dir("aweb"), dir("framework")}, []string{"", ""}, "aweb"},
+		{"the framework as a file", []*tar.Header{{Name: "aweb", Typeflag: tar.TypeReg, Mode: 0o755}, file("framework")}, []string{"x", "y"}, "framework"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dest := filepath.Join(t.TempDir(), "release")
+			wantRefused(t, Install(bytes.NewReader(rawArchive(t, tc.headers, tc.contents)), dest), tc.detail)
+			if _, err := os.Lstat(dest); !os.IsNotExist(err) {
+				t.Fatalf("a refused install left %s: %v", dest, err)
+			}
+		})
 	}
 }

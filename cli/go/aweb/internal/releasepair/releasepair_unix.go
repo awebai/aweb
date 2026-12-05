@@ -108,6 +108,9 @@ func walk(stage string) ([]entry, error) {
 		if err != nil {
 			return err
 		}
+		if unsafeStageMode(info.Mode()) {
+			return fmt.Errorf("%s has unsafe mode %s (setuid, setgid, group write or other write)", name, info.Mode())
+		}
 		switch {
 		case info.Mode()&os.ModeSymlink != 0:
 			return fmt.Errorf("%s is a symbolic link", name)
@@ -136,6 +139,13 @@ func walk(stage string) ([]entry, error) {
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
 	return entries, nil
+}
+
+// unsafeStageMode reports a setuid, setgid, group-writable or other-writable
+// mode, which the packager's archive check refuses (docs/design/aweb-cli.md
+// section 2.8.1).
+func unsafeStageMode(mode os.FileMode) bool {
+	return mode&(os.ModeSetuid|os.ModeSetgid) != 0 || mode.Perm()&0o022 != 0
 }
 
 // copyFile copies exactly the walked size of e, from the entry the walk saw.
@@ -181,18 +191,43 @@ func Install(r io.Reader, dest string) (err error) {
 		return err
 	}
 	tr := tar.NewReader(gz)
+	top := map[string]bool{}
 	for {
 		header, err := tr.Next()
 		if err == io.EOF {
-			return nil
+			break
 		}
 		if err != nil {
+			return err
+		}
+		if err := admitTopLevel(header, top); err != nil {
 			return err
 		}
 		if err := installEntry(tr, header, dest); err != nil {
 			return err
 		}
 	}
+	if !top[Executable] || !top[Framework] {
+		return fmt.Errorf("the archive must hold exactly %s and %s/", Executable, Framework)
+	}
+	return nil
+}
+
+// admitTopLevel admits only the pair at the top of the archive: the regular
+// executable and the framework directory, and records which it saw.
+func admitTopLevel(header *tar.Header, top map[string]bool) error {
+	name := strings.TrimSuffix(header.Name, "/")
+	if strings.Contains(name, "/") {
+		return nil
+	}
+	switch {
+	case name == Executable && header.Typeflag == tar.TypeReg:
+	case name == Framework && header.Typeflag == tar.TypeDir:
+	default:
+		return fmt.Errorf("the archive entry %q is not the pair's regular %s or directory %s/", header.Name, Executable, Framework)
+	}
+	top[name] = true
+	return nil
 }
 
 func installEntry(tr *tar.Reader, header *tar.Header, dest string) error {
