@@ -476,8 +476,14 @@ class Probe:
         """One aweb command in the client container, as home when one is
         named; every invocation is kept in the evidence."""
         selected = ["--identity-home", f"{HOMES}/{home}"] if home else []
-        argv = ["aweb", "--json", *selected, *args]
-        result = self.compose("exec", "-T", "cli", *argv, timeout=120)
+        return self.client("aweb", "--json", *selected, *args)
+
+    def client(self, *argv, workdir=None):
+        """One command in the client container, from workdir when one is
+        named; every invocation is kept in the evidence."""
+        argv = list(argv)
+        where = ["-w", workdir] if workdir else []
+        result = self.compose("exec", "-T", *where, "cli", *argv, timeout=120)
         with (self.evidence / "commands.jsonl").open("a") as log:
             log.write(
                 json.dumps(
@@ -1189,12 +1195,12 @@ def cases():
     ]
 
 
-def journey(probe):
+def journey(probe, steps=None, label="native-federation"):
     """Run the cases in order; a case depends on the ones before it, so the
     first failure ends the journey and the rest are recorded as not run."""
     outcomes = []
     failed = False
-    for name, case in cases():
+    for name, case in (steps or cases)():
         if failed:
             outcomes.append(dict(case=name, status="NOT_RUN"))
             continue
@@ -1203,7 +1209,7 @@ def journey(probe):
         except Exception as error:
             failed = True
             outcomes.append(dict(case=name, status="FAILED", error=repr(error)))
-        print(f"native-federation {name}: {outcomes[-1]['status']}", flush=True)
+        print(f"{label} {name}: {outcomes[-1]['status']}", flush=True)
     return outcomes
 
 
@@ -1225,10 +1231,14 @@ def exit_status(passed, receipt):
     return 0 if passed and receipt["clean"] and receipt["work_removed"] else 1
 
 
-def main():
+def main(probe_type=None, steps=None, label="native-federation"):
+    """Run one probe: probe_type builds its stack and steps are its cases;
+    evidence goes to <LABEL>_EVIDENCE, by default <label>-evidence in the
+    temporary directory."""
+    probe_type, steps = probe_type or Probe, steps or cases
+    variable = label.upper().replace("-", "_") + "_EVIDENCE"
     named = Path(
-        os.environ.get("NATIVE_FEDERATION_EVIDENCE")
-        or Path(tempfile.gettempdir()) / "native-federation-evidence"
+        os.environ.get(variable) or Path(tempfile.gettempdir()) / f"{label}-evidence"
     )
     # Only the parent is resolved; the entry itself is claimed as named.
     evidence = named.parent.resolve() / named.name
@@ -1236,7 +1246,7 @@ def main():
         claim_evidence(evidence)
     except FileExistsError:
         print(
-            f"native federation probe: the evidence path {evidence} already exists; "
+            f"{label} probe: the evidence path {evidence} already exists; "
             "name a new one",
             file=sys.stderr,
         )
@@ -1244,12 +1254,10 @@ def main():
     checkout = source()
     (evidence / "source.json").write_text(json.dumps(checkout, indent=2) + "\n")
     work = Path(tempfile.mkdtemp(prefix="aweb-native-fed-"))
-    probe = Probe(evidence, work, checkout["sha"])
+    probe = probe_type(evidence, work, checkout["sha"])
 
     def interrupted(signum, _frame):
-        raise InterruptedError(
-            f"native federation probe interrupted by signal {signum}"
-        )
+        raise InterruptedError(f"{label} probe interrupted by signal {signum}")
 
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
@@ -1261,14 +1269,14 @@ def main():
             )
         started = probe.start()
         (evidence / "stack.json").write_text(json.dumps(started, indent=2) + "\n")
-        outcomes = journey(probe)
+        outcomes = journey(probe, steps, label)
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         receipt = probe.teardown()
         passed = (
             started is not None
-            and len(outcomes) == len(cases())
+            and len(outcomes) == len(steps())
             and all(row["status"] == "PASSED" for row in outcomes)
         )
         (evidence / "results.json").write_text(
