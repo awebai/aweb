@@ -247,6 +247,10 @@ class AwebAdapterTests(HermesTestCase):
             "not json",
             awakening("room", "New team room post", message_id="r-1"),
             awakening("control", "pause"),
+            '{"type":"stream_state","state":[]}',
+            '{"type":"stream_state","state":{}}',
+            '{"kind":[],"content":"x","deliveryIntent":"wake","meta":{}}',
+            '{"kind":"mail","content":"x","deliveryIntent":{},"meta":{"message_id":"m-2"}}',
         ):
             await adapter._handle_stdio_line(line)
         await asyncio.sleep(0.2)

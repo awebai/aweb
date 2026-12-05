@@ -64,6 +64,8 @@ class StdioLineTests(unittest.TestCase):
             {"type": "stream_state", "state": "refused", "retry_in_ms": True},
             {"type": "stream_state", "state": "refused", "next_attempt_at_ms": 2**53},
             {"type": "stream_state", "state": "refused", "starts_episode": False},
+            {"type": "stream_state", "state": []},
+            {"type": "stream_state", "state": {}},
         ):
             with self.subTest(line=line):
                 self.assertEqual(
@@ -106,6 +108,10 @@ class StdioLineTests(unittest.TestCase):
                 "malformed awakening line",
             ),
             (json.dumps({**MAIL, "meta": ["m-1"]}), "malformed awakening line"),
+            (json.dumps({**MAIL, "kind": []}), "malformed awakening line"),
+            (json.dumps({**MAIL, "kind": {}}), "malformed awakening line"),
+            (json.dumps({**MAIL, "deliveryIntent": []}), "malformed awakening line"),
+            (json.dumps({**MAIL, "deliveryIntent": {}}), "malformed awakening line"),
         ):
             with self.subTest(text=text):
                 self.assertEqual(parse(text), ("ignored", reason))

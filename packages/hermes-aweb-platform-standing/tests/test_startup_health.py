@@ -183,6 +183,30 @@ with (root / "frames").open() as source:
         self.frame(DISCONNECTED)
         await until(lambda: self.adapter.send_path_degraded)
 
+    async def test_a_malformed_line_is_ignored_by_the_same_child(self):
+        operation = asyncio.create_task(self.connect_snapshot())
+        await until(lambda: self.adapter._proc is not None)
+        self.frame(CONNECTED)
+        connected, degraded = await asyncio.wait_for(operation, 3)
+        self.assertTrue(connected)
+        self.assertFalse(degraded)
+        child = self.adapter._proc
+        for line in (
+            '{"type":"stream_state","state":[]}',
+            '{"type":"stream_state","state":{}}',
+            '{"kind":[],"content":"x","deliveryIntent":"wake","meta":{}}',
+            '{"kind":"mail","content":"x","deliveryIntent":{},"meta":{}}',
+        ):
+            self.frame(line)
+        # The next valid state is read by the same child: nothing was restarted.
+        self.frame(DISCONNECTED)
+        await until(lambda: self.adapter.send_path_degraded)
+        self.assertIs(self.adapter._proc, child)
+        self.assertIsNone(child.returncode)
+        self.frame(CONNECTED)
+        await until(lambda: not self.adapter.send_path_degraded)
+        self.assertIs(self.adapter._proc, child)
+
     async def test_cancelling_connect_joins_its_child_and_tasks(self):
         # Hermes lifecycle detaches cancelled connect tasks; test adapter cleanup
         # by awaiting its own cancellation boundary.

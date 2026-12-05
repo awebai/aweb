@@ -115,7 +115,7 @@ def _wire_integer(value: Any) -> Optional[int]:
 
 
 def _read_stream_state(line: dict) -> Optional[dict]:
-    if line.get("state") not in _STREAM_STATES:
+    if not isinstance(line.get("state"), str) or line["state"] not in _STREAM_STATES:
         return None
     state: dict[str, Any] = {"state": line["state"]}
     for field in ("cause", "detail", "ended_refusal"):
@@ -139,9 +139,11 @@ def _read_stream_state(line: dict) -> Optional[dict]:
 def _read_awakening(line: dict) -> Optional[dict]:
     meta = line.get("meta")
     if (
-        line.get("kind") not in _AWAKENING_KINDS
+        not isinstance(line.get("kind"), str)
+        or line["kind"] not in _AWAKENING_KINDS
         or not isinstance(line.get("content"), str)
-        or line.get("deliveryIntent") not in _DELIVERY_INTENTS
+        or not isinstance(line.get("deliveryIntent"), str)
+        or line["deliveryIntent"] not in _DELIVERY_INTENTS
         or not isinstance(meta, dict)
         or not all(isinstance(value, str) for value in meta.values())
     ):
