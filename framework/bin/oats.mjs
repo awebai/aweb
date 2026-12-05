@@ -1896,10 +1896,9 @@ function remoteOptionsFromEnv() {
   const cacheDir = remoteCacheDir();
   return { ...(cacheDir ? { cacheDir } : {}), session: commandSession() };
 }
-/** OATS_REMOTE_CACHE, absolute, or undefined. */
+/** OATS_REMOTE_CACHE, absolute, or undefined (lib/remote.mjs remoteCacheDirOf). */
 function remoteCacheDir() {
-  const cacheDir = process.env.OATS_REMOTE_CACHE;
-  return cacheDir ? resolve(cacheDir) : undefined;
+  return remoteModule.remoteCacheDirOf(process.env);
 }
 /** Say a lifted read's answer (lib/read-call.mjs: `{ exit, answer, stderr }`) as the command always did. JSON
  *  mode prints the answer (`indent`: status's document is printed indented; a failure envelope never is),
