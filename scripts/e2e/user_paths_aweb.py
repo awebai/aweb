@@ -2014,10 +2014,12 @@ def global_member(name):
     )
 
 
-def sender_discovery(author, shown_stderr):
+def sender_discovery(reader, author, message_id, message, shown_stderr):
     """What the reader's side saw of the author's namespace when a read is not
-    as expected: the read's own warnings, the _awid record this container's
-    DNS answers, and the stack registry's record of the author's address."""
+    as expected: the read's own warnings and message row, the _awid record
+    this container's DNS answers, the stack registry's record of the author's
+    address, and the same read again with Go's host lookups (GODEBUG
+    netdns=go+2) and the server calls (AW_TRACE) written to its stderr."""
     probe = subprocess.run(
         [
             SERVER_PYTHON,
@@ -2044,9 +2046,24 @@ def sender_discovery(author, shown_stderr):
         text=True,
         timeout=30,
     )
+    traced = aweb(
+        "--json",
+        "--identity-home",
+        reader["home"],
+        "--team",
+        reader["team_id"],
+        "mail",
+        "show",
+        "--message-id",
+        message_id,
+        env=dict(reader.get("env") or {}, GODEBUG="netdns=go+2", AW_TRACE="1"),
+    )
     return (
         f"the reader's warnings {shown_stderr.strip()!r}; "
-        f"from the reader's side {probe.stdout.strip() or probe.stderr.strip()}"
+        f"the reader's message {json.dumps(message)[:4000]}; "
+        f"from the reader's side {probe.stdout.strip() or probe.stderr.strip()}; "
+        f"the read again, exit {traced.returncode}, traced "
+        f"{traced.stderr.strip()[-4000:]!r}"
     )
 
 
@@ -2075,7 +2092,7 @@ def global_read(reader, author, message_id, conversation, subject, body, encrypt
     if got != expected:
         raise AssertionError(
             f"read {got}, expected {expected}; "
-            f"{sender_discovery(author, result.stderr)}"
+            f"{sender_discovery(reader, author, message_id, message, result.stderr)}"
         )
     if encrypted:
         proof = message.get("encrypted_envelope") or {}
