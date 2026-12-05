@@ -13,15 +13,20 @@ package main
 // person has no encryption keys here, so they send plaintext only.
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
 )
@@ -152,4 +157,196 @@ func personMembershipCertificate(dir string, membership *awconfig.TeamMembership
 		return nil, fmt.Errorf("load team certificate for %s: %w", membership.TeamID, err)
 	}
 	return cert, nil
+}
+
+// personMembership is the person's installed membership in one team, as
+// their record holds it: the certificate read once, bound to the person at
+// their record's key, globally, in the team, and installed from the record's
+// own pin.
+type personMembership struct {
+	teamID, domain, team string
+	certPath             string
+	certBytes            []byte
+	cert                 *awid.TeamCertificate
+	pin                  string
+	awebURL              string
+}
+
+func (m personMembership) same(other personMembership) bool {
+	return m.teamID == other.teamID && m.certPath == other.certPath && bytes.Equal(m.certBytes, other.certBytes) &&
+		m.pin == other.pin && m.awebURL == other.awebURL
+}
+
+// readPersonMembership reads selected's membership in teamID, the record's
+// active team when empty.
+func readPersonMembership(selected *humanParent, teamID string) (personMembership, error) {
+	record := selected.record
+	install := fmt.Sprintf("install it first with `aweb id team fetch-cert --human %s --human-domain %s --namespace <domain> --team <name> --cert-id <id>`", record.StableID, record.Domain)
+	state, err := awconfig.LoadTeamStateFromIdentityHome(selected.dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return personMembership{}, usage("human %s has no team certificate on this machine; %s", record.StableID, install)
+	}
+	if err != nil {
+		return personMembership{}, err
+	}
+	if teamID = strings.TrimSpace(teamID); teamID == "" {
+		teamID = strings.TrimSpace(state.ActiveTeam)
+	}
+	domain, team, err := awid.ParseTeamID(teamID)
+	if err != nil {
+		return personMembership{}, err
+	}
+	teamID = awid.BuildTeamID(domain, team)
+	membership := state.Membership(teamID)
+	if membership == nil {
+		return personMembership{}, usage("human %s holds no certificate for %s; %s", record.StableID, teamID, install)
+	}
+	certFile, err := awconfig.IdentityHomeStoredPath(awconfig.IdentityHome{Root: selected.dir}, membership.CertPath)
+	if err != nil {
+		return personMembership{}, err
+	}
+	certBytes, err := os.ReadFile(certFile)
+	if err != nil {
+		return personMembership{}, fmt.Errorf("load team certificate for %s: %w", teamID, err)
+	}
+	// Decoded as awid.LoadTeamCertificate decodes the file.
+	var cert awid.TeamCertificate
+	if err := json.Unmarshal(certBytes, &cert); err != nil {
+		return personMembership{}, fmt.Errorf("parse certificate %s: %w", membership.CertPath, err)
+	}
+	if err := checkPersonCertificate(&cert, teamID, record); err != nil {
+		return personMembership{}, err
+	}
+	pin := strings.TrimSpace(record.RegistryURL)
+	if pin == "" || strings.TrimSpace(membership.RegistryURL) != pin {
+		return personMembership{}, fmt.Errorf("human %s's membership of %s was installed from %q, not the person's registry %q; %s", record.StableID, teamID, membership.RegistryURL, pin, install)
+	}
+	return personMembership{
+		teamID: teamID, domain: domain, team: team,
+		certPath: membership.CertPath, certBytes: certBytes, cert: &cert,
+		pin: pin, awebURL: strings.TrimSpace(membership.AwebURL),
+	}, nil
+}
+
+// executePersonConnect is workspace connect's person form, aw's runHumanConnect
+// (cmd/aw/human_participation.go:296-337) with the standing connect's checks.
+// Before any request to the service: serviceURL is an exact canonical base;
+// the person is at a terminal, their record and chain are current as a
+// human's at the record's pin, and their installed membership (the record's
+// active team when teamID is empty) binds them and records no other service;
+// the team namespace's _awid record allows the pin; and the team's server
+// record there, read as the team's member through the person's session,
+// verifies under the team's current key and names exactly the base. The
+// connect request is signed through the same session, with their chain, and the service must answer that it verified a human, in
+// the team, under the certificate's name. Under the person's lock, the record,
+// chain and membership must still be the ones selected before the service is
+// recorded for the membership.
+func executePersonConnect(ctx context.Context, p *personSelection, serviceURL, teamID string, resolver awid.TXTResolver) (connectOutput, error) {
+	base, err := checkServiceBase(serviceURL)
+	if err != nil {
+		return connectOutput{}, err
+	}
+	id := strings.TrimSpace(p.ID)
+	personDomain := awconfig.NormalizeDomain(p.Domain)
+	if id == "" || personDomain == "" {
+		return connectOutput{}, usage(personSelectorsRequired)
+	}
+	if err := p.Terminal(); err != nil {
+		return connectOutput{}, fmt.Errorf("--human signs as %s: %w", id, err)
+	}
+	selected, err := loadHumanParent(personDomain, id)
+	if err != nil {
+		return connectOutput{}, err
+	}
+	record := selected.record
+	membership, err := readPersonMembership(selected, teamID)
+	if err != nil {
+		return connectOutput{}, err
+	}
+	if membership.awebURL != "" && membership.awebURL != base {
+		return connectOutput{}, fmt.Errorf("human %s's membership of %s already records another service; a membership is bound to one service", record.StableID, membership.teamID)
+	}
+	if _, err := registrysel.CheckPin(ctx, resolver, membership.domain, membership.pin); err != nil {
+		return connectOutput{}, err
+	}
+	if err := checkPersonCurrent(ctx, resolver, personDomain, membership.pin, selected); err != nil {
+		return connectOutput{}, err
+	}
+	session := newHumanSigningSession(record, p.Keychain, p.Prompt, personOutput(p))
+	session.operation = "connect to " + base + " as " + membership.cert.Alias + " of " + membership.teamID
+	session.watchSignals()
+	defer session.close()
+	sign := personSigner(session, personDomain, selected)
+	// The person reads their private team as its member, through the same
+	// session.
+	readTeam := func(ctx context.Context, client *awid.RegistryClient, pin string) (*awid.RegistryTeam, error) {
+		current, err := client.GetTeamWithSigner(ctx, pin, membership.domain, membership.team, record.DIDKey, sign)
+		if friendly := friendlyTeamReadError(err, membership.teamID, true); friendly != err {
+			return nil, friendly
+		}
+		if err != nil {
+			return nil, fmt.Errorf("load AWID team %s: %w", membership.teamID, err)
+		}
+		return current, nil
+	}
+	if _, err := verifyTeamServerRead(ctx, resolver, membership.pin, membership.domain, membership.team, membership.teamID, base, readTeam); err != nil {
+		return connectOutput{}, err
+	}
+	client, err := awid.NewWithInteractiveSigner(base, record.DIDKey, membership.cert, sign)
+	if err != nil {
+		return connectOutput{}, err
+	}
+	if err := client.SetIDChain(selected.chain); err != nil {
+		return connectOutput{}, err
+	}
+	client.SetHTTPClient(&http.Client{Timeout: 30 * time.Second, Transport: awid.NewAPITransport()})
+	hostname, _ := os.Hostname()
+	resp, err := sendConnect(ctx, client, connectRequest{Hostname: hostname, WorkspacePath: selected.dir})
+	if err != nil {
+		return connectOutput{}, err
+	}
+	switch {
+	case resp.AgentType != "human":
+		return connectOutput{}, fmt.Errorf("the service did not verify %s as a human at connect (it answered %q); check the person's ID enrollment", record.StableID, resp.AgentType)
+	case resp.TeamID != membership.teamID:
+		return connectOutput{}, fmt.Errorf("the service connected team %q, not %s", resp.TeamID, membership.teamID)
+	case resp.Alias != membership.cert.Alias:
+		return connectOutput{}, fmt.Errorf("the service connected %s as %q, not the certificate's name %q", membership.teamID, resp.Alias, membership.cert.Alias)
+	case strings.TrimSpace(resp.WorkspaceID) == "":
+		return connectOutput{}, fmt.Errorf("the service's connect answer has no workspace for %s", membership.teamID)
+	}
+	err = humanRecordLock(selected.dir)(func() error {
+		if err := personUnchanged(personDomain, selected); err != nil {
+			return err
+		}
+		current, err := readPersonMembership(selected, membership.teamID)
+		if err != nil {
+			return err
+		}
+		if !current.same(membership) {
+			return fmt.Errorf("human %s's membership of %s changed while connecting; connect again", record.StableID, membership.teamID)
+		}
+		state, err := awconfig.LoadTeamStateFromIdentityHome(selected.dir)
+		if err != nil {
+			return err
+		}
+		recorded := state.Membership(membership.teamID)
+		recorded.Alias = resp.Alias
+		recorded.AwebURL = base
+		state.ActiveTeam = membership.teamID
+		return awconfig.SaveTeamStateToIdentityHome(selected.dir, state)
+	})
+	if err != nil {
+		return connectOutput{}, err
+	}
+	return connectOutput{
+		Status:        "connected",
+		TeamID:        resp.TeamID,
+		Alias:         resp.Alias,
+		AwebURL:       base,
+		WorkspaceID:   resp.WorkspaceID,
+		StableID:      strings.TrimSpace(membership.cert.MemberDIDAW),
+		Address:       strings.TrimSpace(membership.cert.MemberAddress),
+		IdentityScope: awid.NormalizeIdentityScope(membership.cert.IdentityScope),
+	}, nil
 }

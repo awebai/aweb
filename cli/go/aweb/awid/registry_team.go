@@ -240,6 +240,26 @@ func (c *RegistryClient) GetTeam(
 	return &out, nil
 }
 
+// GetTeamWithSigner is GetTeam signed with GetTeam's path signature by a
+// member whose key stays in interactive custody, as
+// FetchTeamCertificateWithSigner signs the certificate fetch.
+func (c *RegistryClient) GetTeamWithSigner(ctx context.Context, registryURL, domain, name, did string, sign InteractiveSigner) (*RegistryTeam, error) {
+	domain = canonicalizeDomain(domain)
+	name = strings.TrimSpace(name)
+	path := "/v1/namespaces/" + urlPathEscape(domain) + "/teams/" + urlPathEscape(name)
+	timestamp := time.Now().UTC().Format(time.RFC3339)
+	signature, err := checkedInteractiveSignature(did, sign, []byte(timestamp+"\nGET\n"+path), "read team "+domain+"/"+name)
+	if err != nil {
+		return nil, err
+	}
+	headers := map[string]string{"Authorization": fmt.Sprintf("DIDKey %s %s", did, signature), "X-AWEB-Timestamp": timestamp}
+	var out RegistryTeam
+	if err := c.requestJSON(ctx, http.MethodGet, registryURL, path, headers, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // DeleteTeam removes a team after the caller has already revoked any active
 // certificates. Auth: namespace controller DIDKey signature.
 func (c *RegistryClient) DeleteTeam(
