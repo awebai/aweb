@@ -80,6 +80,10 @@ function gitEnv() {
   env.GIT_CONFIG_GLOBAL = "/dev/null";
   return env;
 }
+/** The short environment a read that changes nothing runs Git under: PATH, HOME and the C locale, with optional
+ *  locks off, no lazy fetch, no prompt, and no system or global configuration. Also lib/remote.mjs's read-only
+ *  session's (READ-ONLY). */
+export const readOnlyGitEnv = gitEnv;
 /** The `filter.<name>.<variable>` keys of a `git config --list -z` listing → [{ name, variable }].
  *  A record is "<key>\n<value>", or "<key>" alone. A driver's name is any text, dots and the empty
  *  one included (`filter..clean`); a variable holds no dot, and Git prints it in lower case. */
