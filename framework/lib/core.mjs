@@ -133,7 +133,7 @@ import { PROVIDER_TREE_GIT, assertSameWorktreeHead, filterOverrides, gitRead, gi
 import { retireGitReadsNoWorkTreeFile, retireSubcommandAt } from "./retire-git-forms.mjs";
 import { systemTool } from "./system-tools.mjs";
 import { SCOPE_ENV_NAMES, agentScope, agentScopeArgv, agentScopeUnit, creatorPlacement, serverScopePlan, serverScopeUnit, serverScopeWarning } from "./tmux-server-scope.mjs";
-import { writeThroughPrivateFile } from "./write-through-private-file.mjs";
+import { syncDirectory, writeThroughPrivateFile } from "./write-through-private-file.mjs";
 import { readInstanceBackground, writeInstanceBackground } from "./instance-background.mjs";
 import { PIN_FILE } from "./instance-pin.mjs";
 import { SESSION_PROVIDER_ANY, STOP_REASON_HOST, harnessAlive, launchSentOf, unsettledLaunchSaid, sessionProviderTimeout, recordsSessionProvider, launchReadiness, relayedCheckWarnings, homeSessionProvider, inputProviderSession, inputWasRefused, sameEndpoint, inspectProviderSession, launchProviderSession, providerRuntimeRecord, selectSessionBackend, stopProviderSession, wireRefusal } from "./session-providers.mjs";
@@ -3642,7 +3642,17 @@ const capabilityRuntimeRows = (resolvedCfg) => resolvedCfg.capabilities.map((cap
   hooks: cap.hooks, requiredHooks: cap.requiredHooks, environment: cap.environment, environmentNamespaces: cap.environmentNamespaces,
   missingRequires: cap.missingRequires, trust: cap.trust,
   executable: cap.executable,
+  ...spawnReceiptMember(cap),
 }));
+/** A row's `spawnReceipt` member: `{ spawnReceipt: true }` for a capability that publishes its spawn
+ *  receipt, and nothing for any other, whose row is as it always was. */
+const spawnReceiptMember = (cap) => (cap.spawnReceipt === true ? { spawnReceipt: true } : {});
+/** Whether a home bears a spawn receipt: `rows`, its capability rows (a record's or a marker's),
+ *  name a capability that publishes one. Every write of such a home's marker and record is durable
+ *  (writeQuarantineMarkerAt, writeHomeRecord), decided from what is written, never by the caller. */
+export function bearsSpawnReceipt(rows) {
+  return Array.isArray(rows) && rows.some((row) => row?.spawnReceipt === true);
+}
 /** The launch that is planned, as a provider's `check` is handed it BEFORE any hook runs:
  *  `{ harness, model?, yolo, args, sandbox, trees, protected }`. `model`: the model the launch will
  *  pass (the launch input's), present only when the launch names one (`--model`, a launch
@@ -4730,7 +4740,13 @@ function* spawnBody(root, agent, o = {}) {
   // apply of the same decision, or anything else) got here first, and this one
   // has touched nothing.
   assertHostRunAdmission();
-  mkdirSync(dirname(home), { recursive: true });
+  const firstMade = mkdirSync(dirname(home), { recursive: true });
+  // The home, each directory made above it, and the first one that already existed, deepest first.
+  const homeDirsMade = [home];
+  for (let dir = dirname(home); ; dir = dirname(dir)) {
+    homeDirsMade.push(dir);
+    if (!firstMade || dir === dirname(firstMade) || dir === dirname(dir)) break;
+  }
   // 0700: the home holds the instance's identity keys, TASK.md and transcripts.
   try { mkdirSync(home, { mode: 0o700 }); }
   catch (e) {
@@ -5092,9 +5108,9 @@ function* spawnBody(root, agent, o = {}) {
   /** `event`: the hooks the spawn is about to run, or runs, when it writes the marker ("spawn",
    *  "worktree"). Until the spawn hooks have answered, each capability with a spawn hook may have
    *  started: the retire hook of every one of them is owed, and there is no receipt of theirs yet,
-   *  but the one a hook has published (`meta`, the hooks' meta with it: runReceiptHook), which is
-   *  written `durable`. */
-  const writeSpawnInProgressMarker = (event, hook, { meta, durable = false } = {}) => {
+   *  but the one a hook has published (`meta`, the hooks' meta with it: runReceiptHook). Its writer
+   *  makes it durable for a home that bears a spawn receipt. */
+  const writeSpawnInProgressMarker = (event, hook, { meta } = {}) => {
     const attempted = hookRes ? hookRes.order || [] : resolvedCfg.capabilities.filter((c) => c.hooks?.spawn).map((c) => c.id);
     const retireOwed = new Set(attempted.filter((id) => resolvedCfg.capabilities.find((c) => c.id === id)?.hooks?.retire));
     // Never through a home a hook put in its place.
@@ -5107,16 +5123,23 @@ function* spawnBody(root, agent, o = {}) {
       repoAbs, work, branch, resolvedCfg, hookMeta: meta ?? hookRes?.meta ?? {}, launched: false, tmux: { session, window: instance },
       reason: event === "worktree" ? "spawn interrupted while its worktree hooks ran" : "spawn interrupted before its record was written",
       workspaceRecord,
-    }), { inProgress: { ...selfIdentity(), startedAt: inProgressStartedAt, branch, baseOid: plannedBase?.oid, ...hook } }, work === "directory" ? 0o600 : undefined, { durable });
+    }), { inProgress: { ...selfIdentity(), startedAt: inProgressStartedAt, branch, baseOid: plannedBase?.oid, ...hook } }, work === "directory" ? 0o600 : undefined);
     inProgressMarker = true;
   };
   // The spawn's commit point for the marker: the final instance.json is written. The marker goes
   // before the final baseline is taken: the baseline digests the home, and a home digested with
-  // the marker in it would read as changed since spawn at every retire.
+  // the marker in it would read as changed since spawn at every retire. In a home that bears a
+  // spawn receipt the record was written durably, so the witness goes only once its replacement is
+  // durable, and its removal is made durable too. A kill between the two leaves both, holding the
+  // same receipt: retire then reads the record, a complete spawn record (lib/retire-admission.mjs).
   const clearSpawnInProgressMarker = () => {
     if (!inProgressMarker) return;
+    dieAt("spawn:record-replaced");
     rmSync(join(home, ".oats-rollback-incomplete.json"), { force: true });
     inProgressMarker = false;
+    if (bearsSpawnReceipt(capabilityRuntimeRows(resolvedCfg))) {
+      try { syncDirectory(home); } catch (e) { throw Object.assign(new Error(`${instance}: the home's directory sync after its marker's removal failed (${e.code || e.message})`), { cause: e }); }
+    }
   };
   // The provider's own readiness, with the launch that is planned, BEFORE any hook runs: a launch a
   // backend says it cannot take (one it would sandbox, without what it needs) is refused with no
@@ -5147,6 +5170,13 @@ function* spawnBody(root, agent, o = {}) {
     if (provider) refusedBeforeHooks = Object.assign(oatsError("E_CAPABILITY_INCOMPATIBLE", `${named} publishes its spawn receipt to the kernel that runs its spawn hook in its own process tree; a home on session provider ${provider.capability} is not run so`), { details: { capability: receiptCaps[0], why: "placement", backend } });
     else if (!thisScope()) refusedBeforeHooks = Object.assign(oatsError("E_CAPABILITY_INCOMPATIBLE", `${named} publishes its spawn receipt, and this kernel cannot read its own process scope (on Linux the boot id and /proc/self/ns/pid, on macOS kern.bootsessionuuid), which the record of its hook's process group needs`), { details: { capability: receiptCaps[0], why: "process-scope" } });
   }
+  // The directories this spawn made for a home that bears a spawn receipt, synced once before any
+  // hook, and so before the first ack: the home's own entry, and each one made above it, up to the
+  // first one that already existed. Nothing else this spawn makes is synced.
+  if (receiptCaps.length && !refusedBeforeHooks) {
+    try { for (const dir of homeDirsMade) syncDirectory(dir); }
+    catch (e) { refusedBeforeHooks = oatsError("E_SPAWN_FAILED", `${instance}: the directories made for its home could not be synced (${e.code || e.message}); no hook ran`); }
+  }
   dieAt("spawn:hooks");
   if (refusedBeforeHooks) {
     // No hook runs for a spawn its backend refused: the spawn is undone below as one whose hooks
@@ -5166,7 +5196,7 @@ function* spawnBody(root, agent, o = {}) {
   const receipts = {
     onStart: (group) => { receiptGroup = group; writeSpawnInProgressMarker("spawn", receiptGroup); dieAt("receipt:group-recorded"); },
     commit: (meta) => {
-      try { writeSpawnInProgressMarker("spawn", receiptGroup, { meta, durable: true }); }
+      try { writeSpawnInProgressMarker("spawn", receiptGroup, { meta }); }
       catch (e) { dieAt("receipt:not-committed"); throw e; }
       dieAt("receipt:committed");
     },
@@ -6054,6 +6084,7 @@ function buildQuarantineMarker({ instance, agent, soulDir, soulId, incomplete, f
           hooks: cap.hooks, requiredHooks: cap.requiredHooks, environment: cap.environment, environmentNamespaces: cap.environmentNamespaces,
           missingRequires: cap.missingRequires,
           trust: cap.trust, executable: cap.executable,
+          ...spawnReceiptMember(cap),
         })),
         capabilityMeta: hookMeta || {},
         // A spawn's in-progress marker: the record's `workspace`, `teams` and `defaultTeam`, which
@@ -6066,8 +6097,14 @@ function buildQuarantineMarker({ instance, agent, soulDir, soulId, incomplete, f
 /** Write a quarantine marker by rename, so a marker that replaces another (a spawn's
  *  compensation over its in-progress marker) never leaves two files or a moment with none.
  *  `extra` adds top-level fields (`inProgress`). */
-function writeQuarantineMarker(home, marker, extra = {}, mode, { durable = false } = {}) {
-  writeJsonAtomic(join(home, ".oats-rollback-incomplete.json"), { ...marker, ...extra }, mode, { durable });
+function writeQuarantineMarker(home, marker, extra = {}, mode) {
+  writeQuarantineMarkerAt(join(home, ".oats-rollback-incomplete.json"), { ...marker, ...extra }, mode);
+}
+/** The one writer of a quarantine marker, at `path` (the home's, or a directory home's fallback
+ *  beside it): by rename, never in place, and durable when the marker's rows bear a spawn receipt
+ *  (bearsSpawnReceipt), with what a failed sync leaves (lib/write-through-private-file.mjs). */
+function writeQuarantineMarkerAt(path, marker, mode) {
+  writeJsonAtomic(path, marker, mode, { durable: bearsSpawnReceipt(marker?.cleanup?.capabilityRuntime) });
 }
 function quarantineInstanceHome({ home, instance, agent, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, session = null, recordRetirementBaseline = false, reason, directoryPreservation = false, orphanedWork = false, directoryHome = realPathOrNearest(home) }) {
   const marker = buildQuarantineMarker({ instance, agent, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, reason, directoryPreservation, orphanedWork });
@@ -6084,7 +6121,7 @@ function quarantineInstanceHome({ home, instance, agent, soulDir, soulId, incomp
       try {
         const path = directoryRollbackPath(directoryHome);
         if (realpathSync(dirname(path)) !== dirname(path)) throw new Error("directory cleanup parent was redirected; refusing to write through it");
-        writeJsonAtomic(path, marker, 0o600);
+        writeQuarantineMarkerAt(path, marker, 0o600);
         incomplete.push(`cleanup descriptor retained at ${path}; restore the home before retrying`);
       } catch (fallbackError) { incomplete.push(`cleanup descriptor could not be stored: ${fallbackError.message}`); }
     }
@@ -7813,12 +7850,14 @@ function writeJsonAtomic(path, value, mode, { durable = false } = {}) {
  *  #1660). The record keeps the mode it has, exactly: the private file's mode is what the rename
  *  leaves, the retirement baseline digests it, and the process writing may not be the one that made
  *  the home. A record not yet there takes lib/materialize.mjs's; a mode that cannot be read refuses
- *  the write, never a guess. The one exception to whole records is a retire's lineage repair. */
+ *  the write, never a guess. The one exception to whole records is a retire's lineage repair, and it
+ *  is never taken for a record that bears a spawn receipt. Such a record (bearsSpawnReceipt) is
+ *  written durably, as decided here from the record. */
 export function writeHomeRecord(home, meta) {
   const path = join(home, "instance.json");
   let mode;
   try { mode = statSync(path).mode & 0o7777; } catch (e) { if (e.code !== "ENOENT") throw e; }
-  writeThroughPrivateFile(path, `${path}.tmp-${process.pid}`, JSON.stringify(meta, null, 2) + "\n", mode ?? 0o644, { exact: mode !== undefined });
+  writeThroughPrivateFile(path, `${path}.tmp-${process.pid}`, JSON.stringify(meta, null, 2) + "\n", mode ?? 0o644, { exact: mode !== undefined, durable: bearsSpawnReceipt(meta?.capabilityRuntime) });
 }
 
 // ---------- stopping a harness, selecting on an existing home ----------
@@ -11938,7 +11977,7 @@ function retireSteps(root, name, o, found, at) {
   // ORPHAN's agents root exactly as spawn resolves anchors, lands on the
   // retiring home — which is why the splice runs BEFORE the home is removed.
   const retireeHome = (() => { try { return realpathSync(found.home); } catch { return resolve(found.home); } })();
-  const relinked = [];
+  const relinked = [], lineageWarnings = [];
   const inheritedParent = meta.parentInstance && meta.parentInstance !== name ? meta.parentInstance : undefined;
   const inheritedSibling = meta.siblingInstance && meta.siblingInstance !== name ? meta.siblingInstance : undefined;
   const edgeIsRetiree = (orphanRoot, orphanHome) => {
@@ -11966,10 +12005,18 @@ function retireSteps(root, name, o, found, at) {
     // atomic (#1660): on any failure of the atomic write (a home that refuses the private file, a
     // refused rename, a full disk) it is written in place, as it always was, and that write's own
     // failure is the answer, so a reader there can still meet a torn record. A record write is no
-    // new cause of a home that cannot be retired, and a full disk is when one must be.
+    // new cause of a home that cannot be retired, and a full disk is when one must be. A record that
+    // bears a spawn receipt is never written in place: a lineage link is worth less than the receipt,
+    // so its relink fails with a warning and the record stays as it was.
     closeSync(openSync(p, "r+"));
     try { writeHomeRecord(instHome, m); }
-    catch { writeFileSync(p, JSON.stringify(m, null, 2) + "\n"); }
+    catch (e) {
+      if (bearsSpawnReceipt(m.capabilityRuntime)) {
+        lineageWarnings.push(`${m.instance}: its record names ${name}, and was not relinked: the atomic write of a record that carries a spawn receipt failed (${e.code || e.message}), and such a record is never written in place; it still names ${name}`);
+        return;
+      }
+      writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
+    }
     relinked.push({ instance: m.instance, parentInstance: m.parentInstance, siblingInstance: m.siblingInstance });
   };
   const scanRoot = (agentsRoot) => {
@@ -12312,8 +12359,10 @@ function retireSteps(root, name, o, found, at) {
       const owed = quarantine.cleanup.outstanding;
       hookDebtOnly = retryFailures.length > 0 && retryNonHook === 0 && failures.length === hookItems
         && !owed?.git?.length && owed?.directory !== true && owed?.orphanedWork !== true;
+      // By the marker's writer: renamed over, never written in place, and durable when it bears a
+      // spawn receipt. The mode is the one the spawn wrote it with.
       try {
-        writeFileSync(quarantinePath, JSON.stringify({ ...quarantine, incomplete: failures, lastRetryAt: new Date().toISOString() }, null, 2) + "\n");
+        writeQuarantineMarkerAt(quarantinePath, { ...quarantine, incomplete: failures, lastRetryAt: new Date().toISOString() }, quarantine.cleanup.work === "directory" ? 0o600 : undefined);
       } catch { /* the quarantine stands regardless */ }
     }
   }
@@ -12372,7 +12421,7 @@ function retireSteps(root, name, o, found, at) {
   }
 
   const result = { retired: name, agent: found.agent.name, workRecovery, retention, extraWorktrees, worktreeRemoved: isWorktree && !!retention && retention.worktree !== "retained", branchDeleted: false, ...(branchDeletedByRetry || branchKeptReason ? { spawnCompensation: { branch: meta.branch, branchDeleted: branchDeletedByRetry, ...(branchKeptReason ? { reason: branchKeptReason } : {}) } } : {}), removedDir: !o.keepDir && (!stillIncomplete || forced), rollbackIncomplete: forced ? undefined : stillIncomplete, forcedIncomplete: forced ? stillIncomplete : undefined, retainedHome: stillIncomplete && !forced ? found.home : undefined, relinked: relinked.length ? relinked : undefined, childrenStopped, capabilityMeta: hookResults?.meta, warnings: (() => {
-    const w = [...spawnGroupWarnings, ...(providerStopWarning ? [providerStopWarning] : []), ...(inputInFlightWarning ? [inputInFlightWarning] : []), ...(hookResults?.warnings || []), ...relinkWarnings];
+    const w = [...spawnGroupWarnings, ...(providerStopWarning ? [providerStopWarning] : []), ...(inputInFlightWarning ? [inputInFlightWarning] : []), ...(hookResults?.warnings || []), ...lineageWarnings, ...relinkWarnings];
     // What the retire read from Git about work/ where the record did not say it (#962).
     if (repoFromGit) w.push(`the record names no repository for the work tree at ${workPath}: the retire used the one Git names for it, ${repoFromGit}; the record was not changed`);
     if (homeDirectory && workIs.tree && !o.keepDir && (!stillIncomplete || forced)) w.push(`${workPath} was a registered worktree of ${workIs.tree.repo} and not this instance's own tree: it was copied to recovery and removed with the home as a directory of the home. Its entry stays in that repository until a prune (git -C ${shq(workIs.tree.repo)} worktree prune); its branch and commits are untouched`);
