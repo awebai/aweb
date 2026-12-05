@@ -949,3 +949,48 @@ test("package upgrade regression: stateless failure publishing commit leaves no 
   assert.deepEqual(composed(home), before);
   assert.equal(readEvents(home).events.filter(e => e.kind === "modules-upgraded").length, 0, "rolled back moves must not be announced");
 });
+
+// REPRODUCTION of aweb-aedy, not a pin of wanted behaviour: it records what the source does today.
+// The existing control above ("stateless swap failure restores composition…"), with the swap's
+// placement of AGENTS.md failing AND that file's restore failing in both rollback passes (the
+// commit's own, then the upgrade's), so the rollback is retained. A retry of the same plan and key
+// then resumes forward over the journal, whose phases the rollback never changed.
+test("REPRODUCTION aweb-aedy: a retry after a retained rollback resumes forward over stale phases and answers complete", async t => {
+  const f = await fixture(t, { oldMode: "no-upgrade", nextMode: "no-upgrade" }); const { fx, home, old, next } = f;
+  const before = composed(home);
+  const pieces = () => ({ modules: contentDigest(join(home, ".oats/modules"), { allowSymlinks: () => true }), skills: contentDigest(join(home, ".agents/skills"), { allowSymlinks: () => true }),
+    agents: existsSync(join(home, "AGENTS.md")) ? readFileSync(join(home, "AGENTS.md"), "utf8") : null });
+  const plan = await f.plan(), key = "aedy-repro";
+  const receiptFile = join(home, ".oats", "upgrade-receipt." + key + ".json");
+  const args = [CLI, "instance", "upgrade", "seat", "--plan-revision", plan.planRevision, "--idempotency-key", key, "--json"];
+  const agents = join(home, "AGENTS.md");
+  // renameSync(…, <home>/AGENTS.md): 1 the swap's placement, 2 the commit's rollback restoring the
+  // backup, 3 the upgrade's rollback restoring it again. All three fail.
+  const failed = runFaulted(args, { cwd: fx.dep, env: fx.env, gateDir: join(fx.base, "faults-aedy-1"),
+    gates: [1, 2, 3].map(nth => ({ name: "agents" + nth, fn: "renameSync", arg: 1, path: agents, nth, throws: "EIO", armed: receiptFile })) });
+  assert.deepEqual(failed.fired, ["agents1", "agents2", "agents3"]);
+  assert.equal(failed.json().ok, false);
+  assert.match(failed.json().error.message, /cannot fully roll back materialization; staging retained/);
+  const staging = readdirSync(join(home, ".oats")).filter(n => n.startsWith(".staging-upgrade-"));
+  assert.equal(staging.length, 1, "the staging is retained");
+  const journal = json(join(home, ".oats", staging[0], ".materialize-transaction.json"));
+  const retained = { receipt: json(receiptFile), phases: Object.fromEntries(journal.operations.map(o => [o.label, o.phase])),
+    home: { modules: pieces().modules === before.modules, skills: pieces().skills === before.skills,
+      agentsPresent: existsSync(agents), instanceCommit: json(join(home, "instance.json")).modules["acme.one"].commit } };
+  t.diagnostic("RETAINED " + JSON.stringify({ status: retained.receipt.status, step: retained.receipt.step, steps: retained.receipt.steps, phases: retained.phases, home: retained.home, old: old.commit, next: next.commit }));
+  // The retry: the same plan revision and key, no fault.
+  const retry = spawnSync(process.execPath, args, { cwd: fx.dep, env: fx.env, encoding: "utf8" });
+  const answer = JSON.parse(retry.stdout.trim().split("\n").pop());
+  const now = pieces();
+  const readback = { exit: retry.status, ok: answer.ok, status: answer.result?.status, error: answer.error?.code,
+    modulesAreOld: now.modules === before.modules, skillsAreOld: now.skills === before.skills,
+    agentsIsOld: now.agents === before.agents, instanceCommit: json(join(home, "instance.json")).modules["acme.one"].commit,
+    receipt: existsSync(receiptFile) ? json(receiptFile).status : null,
+    stagingLeft: readdirSync(join(home, ".oats")).filter(n => n.startsWith(".staging-upgrade-")).length };
+  t.diagnostic("RETRY " + JSON.stringify(readback));
+  // What today's source answers: complete, over a home that is not the move's.
+  assert.equal(readback.status, "complete");
+  assert.equal(readback.modulesAreOld, true, "the module roots the rollback restored are the old ones, and the retry skipped them as placed");
+  assert.equal(readback.skillsAreOld, true);
+  assert.equal(readback.instanceCommit, next.commit, "the record names the new commit");
+});
