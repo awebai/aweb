@@ -3,7 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Readable, Writable } from "node:stream";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -418,4 +419,71 @@ test("path-bytes: a returned path over 1 024 bytes (a capability dir under a lon
   assert.deepEqual(await packagesOf(over, [{ id: "p", version: "v1.0.0" }]), [
     { id: "p", version: "v1.0.0", status: "incomplete", reason: "over-budget", pin: pinOf(over), limit: { name: "path-bytes", value: 1024 } },
   ]);
+});
+
+// ---------------------------------------------------------------------------
+// Interruption: SIGTERM and broken streams close the session, remove the handlers and write nothing (the seam,
+// 88e7672c): the entry rejects, and the guard turns a rejection into exit 70.
+// ---------------------------------------------------------------------------
+
+const listeners = (stdin, stdout) => ({ term: process.listenerCount("SIGTERM"), stdin: stdin.listenerCount("error"), stdout: stdout.listenerCount("error") });
+/** stdin's error-listener count after an identical stream is read to its end (or its error) by a bare `for await`:
+ *  Node's own iterator leaves its `finished` handler on a destroyed stream, so this is the count without the entry. */
+async function bareReadCount(makeStdin) {
+  const twin = makeStdin();
+  try { for await (const chunk of twin) void chunk; } catch { /* the broken twin */ }
+  return twin.listenerCount("error");
+}
+
+test("an answered request leaves no SIGTERM or stream-error handler behind", async () => {
+  const makeStdin = () => stdinOf(JSON.stringify(EMPTY));
+  const stdin = makeStdin(), out = stdoutDouble();
+  const before = listeners(stdin, out.stream);
+  assert.equal(await entry({ stdin, stdout: out.stream, env: {} }), 0);
+  assert.deepEqual(listeners(stdin, out.stream), { ...before, stdin: await bareReadCount(makeStdin) });
+});
+
+test("a broken stdout: the entry rejects, writes nothing more and removes its handlers", async () => {
+  const makeStdin = () => stdinOf(JSON.stringify(EMPTY));
+  const stdin = makeStdin();
+  let attempts = 0;
+  const stdout = new Writable({ write(_chunk, _encoding, callback) { attempts += 1; callback(Object.assign(new Error("write EPIPE"), { code: "EPIPE" })); } });
+  stdout.on("error", () => {}); // the test's own handler, so the count below is the entry's
+  const before = listeners(stdin, stdout);
+  await assert.rejects(entry({ stdin, stdout, env: {} }));
+  assert.equal(attempts, 1, "one write, never retried");
+  assert.deepEqual(listeners(stdin, stdout), { ...before, stdin: await bareReadCount(makeStdin) });
+});
+
+test("a broken stdin: the entry rejects, writes nothing and removes its handlers", async () => {
+  const makeStdin = () => {
+    const stream = new Readable({ read() { this.destroy(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" })); } });
+    stream.on("error", () => {}); // the test's own handler
+    return stream;
+  };
+  const stdin = makeStdin();
+  const out = stdoutDouble();
+  const before = listeners(stdin, out.stream);
+  await assert.rejects(entry({ stdin, stdout: out.stream, env: {} }));
+  assert.equal(out.writes(), 0);
+  assert.deepEqual(listeners(stdin, out.stream), { ...before, stdin: await bareReadCount(makeStdin) });
+});
+
+test("SIGTERM to the process while it waits for its request: nothing on stdout, and the entry rejects (exit 70 at the guard)", async () => {
+  const module = fileURLToPath(new URL("../lib/org-source-read.mjs", import.meta.url));
+  // A stand-in for the guard's handling of the promise only: 0/1 from a resolution, 70 from a rejection.
+  const driver = `import { entry } from ${JSON.stringify(module)};
+process.stderr.write("ready\\n");
+entry({ stdin: process.stdin, stdout: process.stdout, env: process.env }).then(
+  (code) => { process.exitCode = code; },
+  () => { process.stderr.write("rejected\\n"); process.exitCode = 70; process.stdin.destroy(); });`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", driver], { cwd: "/", env: { PATH: process.env.PATH, HOME: scratchDir() }, stdio: ["pipe", "pipe", "pipe"] });
+  let stdout = "", stderr = "";
+  child.stdout.on("data", (d) => { stdout += d; });
+  child.stderr.on("data", (d) => { stderr += d; if (stderr.includes("ready\n")) setTimeout(() => child.kill("SIGTERM"), 200); });
+  const [code, signal] = await once(child, "exit");
+  assert.equal(signal, null, "the entry handled the signal");
+  assert.equal(code, 70);
+  assert.equal(stdout, "");
+  assert.match(stderr, /rejected/);
 });
