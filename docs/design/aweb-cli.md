@@ -1735,8 +1735,17 @@ managed starts and worker starts.
     with no such check, and a check in the read-only mode alone would make
     `org check` refuse a cache that startup still reads and runs from.
   - **Readback.** The entry's result reports the cache root it read, and
-    its basis: `OATS_REMOTE_CACHE` or the default. The field's name is AW
-    Tests'.
+    its basis, in a required top-level member `"cache": {"root", "basis"}`.
+    `root` is an absolute path within the path bound. `basis` is
+    `"OATS_REMOTE_CACHE"` or `"default"`. An empty `OATS_REMOTE_CACHE` is
+    `default`, as startup treats it. The default's root comes from the
+    framework's own `defaultCacheRoot`, not a copy. The decoder admits
+    exactly these two members. Anything else in `cache`, or `cache`
+    missing, is `result-shape`.
+  - **A relative value** is refused by the entry with its own code,
+    `E_CACHE_ROOT_INVALID`, `details: {v, variable: "OATS_REMOTE_CACHE",
+    fault: "relative"}`. A cache root is part of the environment, not of
+    the request, so it is not `E_REQUEST_INVALID`.
   - **macOS.** `/usr/bin/git` is the system trampoline to the
     root-administered developer tools that `xcode-select` chose.
     `DEVELOPER_DIR` is not passed.
@@ -1870,6 +1879,7 @@ of it is a shipping decision.
     | --- | --- | --- |
     | `E_REQUEST_INVALID` | `error` | `request-refused` |
     | `E_DEPLOYMENT_INVALID` | `error` | `deployment-refused` |
+    | `E_CACHE_ROOT_INVALID` | `error` | `cache-root-refused` |
     | `E_NODE_UNSUPPORTED` (the guard) | `error` | `E_NODE_UNSUPPORTED`, with `{found, range, path}` |
     | any other code, in a well-formed refusal | `error` | `unmapped-refusal` |
 
@@ -1890,8 +1900,8 @@ of it is a shipping decision.
 **5. `org-source-read`, with AW Tests and the framework maintainer.** This
 part is proposed, pending AW Tests' agreement and the maintainer's.
 
-- stdin is AW Tests' request exactly (v3, as v4 amends it), keeping its own
-  `v`.
+- stdin is AW Tests' request exactly (v3, as v4 to v8 amend it), with
+  `v: 8`. Any other `v` is refused, `E_REQUEST_INVALID`, `details.v`.
 - `result` is that contract's result object exactly. The caller checks that its `v`
   equals the request's.
 - A request refusal (v3 §7.4) is the envelope's own error, exit 1, code
@@ -2026,7 +2036,23 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
 - These limits and statuses are written in both drafts: here, and in v3 §7.4
   and §8. They are agreed together, by AW Tests and the maintainer, before
   either is frozen.
-- The time limit is 120 s (proposed).
+- The time limit is 120 s (proposed). The entry gives its read session a
+  deadline of 110 s from its start, so each remote step past it becomes a
+  typed `timeout` row, and the entry still encodes and flushes its answer
+  before the launcher's ending.
+- **The internal callable**, agreed with AW Tests:
+  `framework/lib/org-source-read.mjs` exports
+  `entry({stdin, stdout, env})`, which resolves to 0 or 1.
+  - The guard dispatches the closed selector map, passes `process.env`, sets
+    the exit code from the result, and never writes stdout after the
+    import. A throw or a rejection becomes exit 70 with stderr only.
+  - The entry writes exactly one envelope and resolves after it is flushed.
+    It reads `OATS_REMOTE_CACHE` from `env` and never calls `process.exit`.
+    HOME and PATH reach git and the default root through the framework's
+    own process-environment reads, so in the launch both are the one
+    environment the launcher built.
+  - On SIGTERM, or a broken stdin or stdout, the entry closes its read
+    session, removes its handlers, writes nothing and rejects.
 
 **Proof of the amendment.**
 
@@ -2137,8 +2163,7 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
 - **Packaging (adzb.11, through Egress):** B1 (the clean line's names), B2
   (roots and the `<id>` form), B3 (the placed-install precondition), B5
   (Windows) and B6 (retention). The placer's Node selection step.
-- **Release coordination:** the readback member's name and the
-  `framework_entry_failed` code.
+- **Release coordination:** the `framework_entry_failed` code.
 - **Framework maintainer:** the shared range vector; the module-closure
   check in the packager; whether the read-only mode's git should ever be
   contained when cleanup cannot run (a new mechanism, not proposed here).
