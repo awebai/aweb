@@ -1495,10 +1495,10 @@ def mail_send_reply_show():
     )
 
 
-def stored_plaintext(message_id, *texts):
+def stored_plaintext(message_id, *texts, table="aweb.messages"):
     """Which of texts the service's stored row for the message contains."""
     row = server_row(
-        "SELECT row_to_json(t)::text AS row FROM aweb.messages t "
+        f"SELECT row_to_json(t)::text AS row FROM {table} t "
         "WHERE message_id = $1::uuid",
         message_id,
     )
@@ -1622,6 +1622,216 @@ def mail_encrypted_send_reply_show():
         reply=replied,
         continuation=continued,
         explicit_plaintext=chosen,
+        refused_keyless=dict(exit=refused.returncode, stdout=refused.stdout),
+    )
+
+
+CHAT_TABLES = (
+    "aweb.chat_sessions",
+    "aweb.chat_participants",
+    "aweb.chat_messages",
+    "aweb.chat_read_receipts",
+    "aweb.chat_message_reads",
+)
+
+
+def chat_history(reader, session_id, *args):
+    return aweb(*chat_args(reader, "history", "--session-id", session_id, *args))
+
+
+def history_read(
+    reader, author, recipient, session_id, message_id, body, encrypted=False
+):
+    """The exact message of a chat session through the reader's chat history:
+    verified, from the author's did:key, in its session. Plain chat's signed
+    payload, or encrypted chat's envelope, binds the same message and session.
+    The checks are aw's read_message for chat (main's scripts/e2e/user_paths.py)."""
+    shown = answer(
+        chat_history(reader, session_id, "--message-id", message_id),
+        "aweb chat history --message-id",
+    )
+    if shown.get("session_id") != session_id or len(shown.get("messages") or []) != 1:
+        raise AssertionError(f"chat history --message-id answered {shown}")
+    message = shown["messages"][0]
+    expected = dict(
+        message_id=message_id,
+        body=body,
+        content_mode="encrypted_v2" if encrypted else "legacy_plaintext_v1",
+        verification_status="verified",
+        from_did=author["did"],
+    )
+    got = {key: message.get(key) for key in expected}
+    if got != expected:
+        raise AssertionError(f"read {got}, expected {expected}")
+    if message.get("conversation_id") not in (None, session_id):
+        raise AssertionError(f"the message is in {message.get('conversation_id')}")
+    if encrypted:
+        envelope = message.get("encrypted_envelope") or {}
+        bound = (
+            envelope.get("kind"),
+            envelope.get("message_id"),
+            envelope.get("conversation_id"),
+            (envelope.get("from") or {}).get("did"),
+        )
+        if bound != ("chat", message_id, session_id, author["did"]):
+            raise AssertionError(f"the envelope binds {bound}")
+        wrapped = [
+            (r.get("did"), r.get("encryption_key_id"))
+            for r in envelope.get("recipients") or []
+        ]
+        if (recipient["did"], published_keys(recipient)["key_id"]) not in wrapped:
+            raise AssertionError(f"the envelope's recipients are {wrapped}")
+        return message
+    if not message.get("signed_payload"):
+        raise AssertionError(f"plain chat read with no signed payload: {message}")
+    proof = json.loads(message["signed_payload"])
+    if (proof.get("message_id"), proof.get("conversation_id")) != (
+        message_id,
+        session_id,
+    ):
+        raise AssertionError(f"the signed payload binds {proof}")
+    return message
+
+
+def chat_history_plain_and_encrypted():
+    """chat history reads a session's exact messages, plain and encrypted, on
+    one server, and changes no read state. A teammate who is no participant is
+    refused exactly as for a session that does not exist. Encrypted chat stores
+    no plaintext, the recipient's history opens it, and a continuation with no
+    flag stays encrypted; --e2ee to a teammate with no published key refuses
+    and stores nothing."""
+    member, sender, bystander = correspondents("chatter", "bystander")
+    # A plain session: the teammate starts it, the member continues it.
+    started = answer(
+        aweb(
+            *chat_args(
+                sender,
+                "send-and-leave",
+                member["alias"],
+                "--body-file",
+                body_file("p1"),
+            )
+        ),
+        "aweb chat send-and-leave",
+    )
+    session = started["session_id"]
+    continued = answer(
+        aweb(
+            *chat_args(
+                member, "send", "--session-id", session, "--body-file", body_file("p2")
+            )
+        ),
+        "aweb chat send --session-id",
+    )
+    rows = chat_rows(session)
+    if [(row["from"], row["body"]) for row in rows] != [
+        (sender["alias"], "p1"),
+        (member["alias"], "p2"),
+    ]:
+        raise AssertionError(f"the service stores {rows} for the session")
+    first = rows[0]["message_id"]
+    bound_message_id(continued, rows[1], "aweb chat send --session-id")
+    # History is read-only: the whole session, then each exact message.
+    before = store_digests(CHAT_TABLES)
+    whole = answer(chat_history(member, session), "aweb chat history")
+    if [m["message_id"] for m in whole["messages"]] != [r["message_id"] for r in rows]:
+        raise AssertionError(f"chat history read {whole}")
+    history_read(member, sender, member, session, first, "p1")
+    history_read(sender, member, sender, session, continued["message_id"], "p2")
+    if store_digests(CHAT_TABLES) != before:
+        raise AssertionError("chat history changed the chat store")
+    # A teammate who is no participant is refused as for a missing session.
+    bystander_home = home_bytes(bystander["home"])
+    absent = str(uuid.uuid4())
+    not_found = same_not_found(
+        chat_history(bystander, session),
+        session,
+        chat_history(bystander, absent),
+        absent,
+    )
+    if (
+        store_digests(CHAT_TABLES) != before
+        or home_bytes(bystander["home"]) != bystander_home
+    ):
+        raise AssertionError("a refused history changed the store or the reader's home")
+    # Encrypted chat with the bystander, once it has published its key.
+    answer(key_command(bystander, "setup"), "aweb id encryption-key setup")
+    sealed = f"sealed {secrets.token_hex(8)}"
+    opened = answer(
+        aweb(
+            *chat_args(
+                sender,
+                "send-and-leave",
+                bystander["alias"],
+                "--e2ee",
+                "--body-file",
+                body_file(sealed),
+            )
+        ),
+        "aweb chat send-and-leave --e2ee",
+    )
+    private = opened["session_id"]
+    sealed_rows = chat_rows(private)
+    if [(r["from"], r["body"]) for r in sealed_rows] != [(sender["alias"], "")]:
+        raise AssertionError(
+            f"the service stores {sealed_rows} for the encrypted session"
+        )
+    sealed_id = sealed_rows[0]["message_id"]
+    if stored_plaintext(sealed_id, sealed, table="aweb.chat_messages"):
+        raise AssertionError("the service stores the encrypted chat's plaintext")
+    history_read(bystander, sender, bystander, private, sealed_id, sealed, True)
+    # The continuation, with no flag, stays encrypted.
+    answered = answer(
+        aweb(
+            *chat_args(
+                bystander,
+                "send",
+                "--session-id",
+                private,
+                "--body-file",
+                body_file(sealed + "/reply"),
+            )
+        ),
+        "aweb chat send --session-id, encrypted session",
+    )
+    reply_row = chat_rows(private)[-1]
+    bound_message_id(answered, reply_row, "aweb chat send --session-id")
+    if reply_row["body"] != "" or stored_plaintext(
+        reply_row["message_id"], sealed + "/reply", table="aweb.chat_messages"
+    ):
+        raise AssertionError("the encrypted session's continuation stores plaintext")
+    history_read(
+        sender,
+        bystander,
+        sender,
+        private,
+        reply_row["message_id"],
+        sealed + "/reply",
+        True,
+    )
+    # --e2ee to the member, who has no published key: refused, nothing stored.
+    if published_keys(member)["keys"] != 0:
+        raise AssertionError("the member has a published key")
+    before = store_digests(CHAT_TABLES)
+    refused = aweb(
+        *chat_args(
+            sender,
+            "send-and-leave",
+            member["alias"],
+            "--e2ee",
+            "--body-file",
+            body_file("never sent"),
+        )
+    )
+    if refused.returncode == 0:
+        raise AssertionError(f"--e2ee chat to a keyless member sent: {refused.stdout}")
+    if store_digests(CHAT_TABLES) != before:
+        raise AssertionError("a refused encrypted chat changed the chat store")
+    return dict(
+        session=session,
+        rows=rows,
+        refused_non_participant_as_missing=not_found,
+        encrypted_session=private,
         refused_keyless=dict(exit=refused.returncode, stdout=refused.stdout),
     )
 
@@ -2251,6 +2461,7 @@ CASES = {
     "aweb/mail/inbox": mail_inbox,
     "aweb/mail/send-reply-show": mail_send_reply_show,
     "aweb/mail/encrypted-send-reply-show": mail_encrypted_send_reply_show,
+    "aweb/chat/history-plain-and-encrypted": chat_history_plain_and_encrypted,
     "aweb/chat/send-and-leave": chat_send_and_leave,
     "aweb/chat/send-and-wait": chat_send_and_wait,
     "aweb/chat/send": chat_send,

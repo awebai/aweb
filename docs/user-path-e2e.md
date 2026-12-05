@@ -93,6 +93,15 @@ It returns its evidence, or raises.
   conversation, stay encrypted with no flag; plaintext follows only an
   explicit `--plaintext`. `--e2ee` to a teammate with no published key refuses
   and changes no stored message.
+- `aweb/chat/history-plain-and-encrypted` has a teammate start a plain chat
+  session with a member, who continues it. `aweb chat history` reads the
+  session and each exact message (`--message-id`), verified and bound to its
+  session by the signed payload, and changes no chat read state. A teammate
+  who is no participant is refused exactly as for a session that does not
+  exist. An `--e2ee` session stores no plaintext; the recipient's history
+  opens it, its envelope bound to the session and the recipient's published
+  key, and a continuation with no flag stays encrypted. `--e2ee` to a
+  teammate with no published key refuses and changes no stored chat.
 - `aweb/id-create/no-address` creates a machine's registered identity with
   `aweb id create --no-address --registry`, reads its key back from the
   registry, and checks that a second create in the same home refuses with
