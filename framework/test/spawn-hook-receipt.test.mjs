@@ -36,7 +36,10 @@ const mark = (what) => appendFileSync(join(root, process.env.OATS_INSTANCE + "."
 const send = (seq, receipt) => {
   mark("sending-" + seq);
   writeSync(3, JSON.stringify({ seq, receipt }) + "\\n");
+  // The hook's own death around an ack (T11): before it reads ack n, or once it has, before effect n.
+  if (seq === 1 && control("die-before-ack")) process.kill(process.pid, "SIGKILL");
   const a = ack();
+  if (seq === 1 && control("die-after-ack")) process.kill(process.pid, "SIGKILL");
   if (a.seq !== seq) throw new Error("ack for " + a.seq + ", not " + seq);
 };
 // Frames the kernel refuses: each is sent, and the hook waits for an ack that never comes.
@@ -45,6 +48,8 @@ if (control("out-of-order")) { writeSync(3, JSON.stringify({ seq: 2, receipt: { 
 if (control("over-length")) { writeSync(3, JSON.stringify({ seq: 1, receipt: { pad: "x".repeat(17000) } }) + "\\n"); ack(); }
 if (control("duplicate")) { send(1, { step: "first" }); writeSync(3, JSON.stringify({ seq: 1, receipt: { step: "second" } }) + "\\n"); ack(); }
 send(1, { step: "intended" });
+// Effect 1 in flight (T12): its ack read, the effect started and not finished.
+if (control("slow-effect")) { appendFileSync(join(root, process.env.OATS_INSTANCE + ".effect-started"), String(process.pid)); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600000); }
 appendFileSync(join(root, "ledger"), process.env.OATS_INSTANCE + "\\n");
 if (control("hang")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600000);
 send(2, { step: "done", at: 1 });
@@ -63,8 +68,11 @@ console.log(JSON.stringify(control("final-equal") ? { meta: { at: 1, step: "done
 `;
 
 /** The retire hook: what it was handed, the receipt it undoes from. */
-const RETIRE = `import { appendFileSync, existsSync } from "node:fs"; import { join } from "node:path";
-appendFileSync(join(process.env.OATS_ROOT, "retire.jsonl"), JSON.stringify({ instance: process.env.OATS_INSTANCE, meta: JSON.parse(process.env.OATS_META) }) + "\\n");
+const RETIRE = `import { appendFileSync, existsSync, readFileSync } from "node:fs"; import { join } from "node:path";
+const started = join(process.env.OATS_ROOT, process.env.OATS_INSTANCE + ".effect-started");
+let hookAlive = null;
+if (existsSync(started)) { try { process.kill(Number(readFileSync(started, "utf8")), 0); hookAlive = true; } catch (e) { hookAlive = e.code === "EPERM"; } }
+appendFileSync(join(process.env.OATS_ROOT, "retire.jsonl"), JSON.stringify({ instance: process.env.OATS_INSTANCE, meta: JSON.parse(process.env.OATS_META), ...(hookAlive === null ? {} : { hookAlive }) }) + "\\n");
 if (existsSync(join(process.env.OATS_ROOT, "retire-fail"))) process.exit(1);
 `;
 
@@ -643,4 +651,74 @@ test("retire of a receipt-bearing home whose recorded group still has members th
   assert.equal(plain.status, 0, plain.stdout + plain.stderr);
   assert.ok((JSON.parse(plain.stdout).warnings || []).some((w) => w.includes(`hook process group ${group.pgid} was not signalled: its leader exited`)), plain.stdout);
   assert.equal(aliveProcess(group.member), true);
+});
+
+// ---- the hook's own death and the kernel's death around an effect (T11, T12, T13): the kernel's half ----
+
+for (const [control, what] of [["die-before-ack", "T11: killed after sending frame 1, before reading its ack"], ["die-after-ack", "T11, T13: killed once it read ack 1, before effect 1"]]) {
+  test(`the hook ${what}: the receipt the marker holds, frame 1, is kept and handed to the retire hook; the effect is the capability's to reconcile`, async (t) => {
+    const fx = deployment(t);
+    const name = `dev-${control}`;
+    const r = spawnWith(fx, name, [control]);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(r.json().error.code, "E_REQUIRED_HOOK_FAILED");
+    assert.deepEqual(retired(fx, name), [{ step: "intended" }]);
+    assert.deepEqual(lines(fx, "ledger"), [], "effect 1 was never made");
+    assert.equal(existsSync(homeOf(fx, name)), false);
+  });
+}
+
+test("the kernel killed while effect 1 is in flight (T12): retire ends the recorded group before any retire hook runs, hands it frame 1, and nothing is sent again", async (t) => {
+  const fx = deployment(t);
+  const name = "dev-t12";
+  writeFileSync(join(fx.root, "slow-effect"), "");
+  const kernel = spawnChild(process.execPath, [CLI, "spawn", "dev", "--name", name, "--no-launch", "--json"], { cwd: fx.dep, env: fx.env, stdio: "ignore" });
+  const exited = new Promise((resolve) => kernel.on("close", resolve));
+  const started = join(fx.root, `${name}.effect-started`);
+  await waitUntil(() => existsSync(started) && readFileSync(started, "utf8").length > 0, "effect 1 to start", 60000);
+  const hook = Number(readFileSync(started, "utf8"));
+  fx.beforeCleanup(() => { try { process.kill(hook, "SIGKILL"); } catch { /* gone */ } });
+  kernel.kill("SIGKILL");
+  await exited;
+  rmSync(join(fx.root, "slow-effect"));
+  assert.equal(aliveProcess(hook), true, "fixture premise: the hook outlived its kernel, inside effect 1");
+  const marker = readMarker(fx, name);
+  assert.deepEqual(marker.cleanup.capabilityMeta, { "test.rcpt": { step: "intended" } });
+  const rr = fx.cli(["retire", name, "--json"]);
+  assert.equal(rr.status, 0, rr.stdout + rr.stderr);
+  assert.deepEqual(lines(fx, "retire.jsonl").map((l) => JSON.parse(l)).filter((x) => x.instance === name).map(({ meta, hookAlive }) => ({ meta, hookAlive })), [{ meta: { step: "intended" }, hookAlive: false }], "the group was ended before the retire hook ran, and it was handed frame 1");
+  assert.deepEqual(lines(fx, "ledger"), [], "effect 1 never completed, and nothing was sent again");
+  assert.deepEqual(lines(fx, `${name}.sending-2`), [], "frame 2 was never sent");
+  assert.equal(existsSync(homeOf(fx, name)), false);
+});
+
+test("retire of a receipt-bearing home whose recorded group survives SIGTERM and SIGKILL (T21c): no retire hook, nothing removed, the marker and its receipt kept, the group named", async (t) => {
+  // What survives SIGKILL here is a group whose leader exited and was not reaped: its parent is this
+  // process, which reaps only from its event loop, and the retire below is run synchronously.
+  const probe = spawnChild("sleep", ["600"], { detached: true, stdio: "ignore" });
+  const probeExit = new Promise((resolve) => probe.on("exit", resolve));
+  process.kill(probe.pid, "SIGKILL");
+  for (const t0 = Date.now(); Date.now() - t0 < 200;) { /* no event loop turn: the probe stays unreaped */ }
+  const zombieIsAMember = groupAlive(probe.pid);
+  await probeExit;
+  if (!zombieIsAMember) { t.skip("on this host an unreaped leader does not keep its group: nothing can stand in for a group that survives SIGKILL"); return; }
+
+  const fx = deployment(t);
+  const name = "dev-t21c";
+  const killed = spawn(fx, name, { OATS_TEST_PROVIDER_DIE_AT: "receipt:committed" });
+  assert.equal(killed.signal ?? killed.status, killed.signal ? "SIGKILL" : 137, killed.stdout + killed.stderr);
+  const leader = spawnChild("sleep", ["600"], { detached: true, stdio: "ignore" });
+  fx.beforeCleanup(() => { try { process.kill(-leader.pid, "SIGKILL"); } catch { /* gone */ } });
+  const marker = readMarker(fx, name);
+  writeFileSync(markerOf(fx, name), JSON.stringify({ ...marker, inProgress: { ...marker.inProgress, hookPgid: leader.pid, hookStart: processStartToken(leader.pid), hookScope: thisScope() } }, null, 2) + "\n");
+  const before = readFileSync(markerOf(fx, name));
+  const r = fx.cli(["retire", name, "--json"]);
+  assert.equal(groupAlive(leader.pid), true, "the group still had a member when the retire returned");
+  assert.notEqual(r.status, 0, r.stdout + r.stderr);
+  const { error } = r.json();
+  assert.equal(error.code, "E_RUNTIME_QUIESCE_FAILED", error.message);
+  assert.match(error.message, new RegExp(`process group ${leader.pid} that an interrupted spawn left could not be ended \\(it survived SIGTERM and SIGKILL, and still runs\\); no session was stopped, no retire hook was run and nothing was removed`));
+  assert.deepEqual(retired(fx, name), [], "no retire hook ran");
+  assert.deepEqual(readFileSync(markerOf(fx, name)), before, "the marker and its receipt are kept");
+  assert.deepEqual(readMarker(fx, name).cleanup.capabilityMeta, { "test.rcpt": { step: "intended" } });
 });
