@@ -2197,15 +2197,59 @@ def chat_reads(session_id):
     return json.loads(row["reads"] or "[]")
 
 
-def chat_read_position(session_id, did):
-    """The message the reader's read receipt for the session points at."""
-    row = server_row(
-        "SELECT last_read_message_id::text AS message_id "
-        "FROM aweb.chat_read_receipts WHERE session_id = $1::uuid AND did = $2",
-        session_id,
-        did,
+def chat_repeat_then_refused(member, bystander, session, first, second, reads):
+    """The member's repeat of an exact chat read marks nothing new, then a
+    teammate outside the session is refused exactly as for a missing session.
+
+    The repeat marks 0, the contract's promise (aweb-sot.md:1123: exactly the
+    presented ids are marked), and leaves every recorded message read (its
+    time included) and every chat table but the receipts as they were. The
+    receipt row is not compared: the exact-id read stamps it on every call
+    (messaging/chat.py, mark_messages_read), and its stream numbering moves
+    with it (test_chat_session_seq.py); only the read_receipt wake is
+    conditional on a newly marked message (aw-hooks-sot.md:199-202). The
+    refused reads, against a baseline taken after the repeat, change no chat
+    table at all, the receipt included, and not the bystander's home."""
+    unchanged = tuple(t for t in CHAT_TABLES if t != "aweb.chat_read_receipts")
+    repeat_before = (store_digests(unchanged), reads)
+    again = answer(
+        aweb(
+            *chat_args(member, "read", "--session-id", session, "--message-id", first)
+        ),
+        "aweb chat read, repeated",
     )
-    return row and row["message_id"]
+    repeat_after = (store_digests(unchanged), chat_reads(session))
+    if again["messages_marked"] != 0 or repeat_after != repeat_before:
+        raise AssertionError(
+            f"a repeat chat read answered {again}; "
+            f"the store went from {repeat_before} to {repeat_after}"
+        )
+    absent = str(uuid.uuid4())
+    standing_cached(bystander)
+    refused_before = store_digests(CHAT_TABLES)
+    bystander_home = home_bytes(bystander["home"])
+    not_found = same_not_found(
+        aweb(
+            *chat_args(
+                bystander, "read", "--session-id", session, "--message-id", second
+            )
+        ),
+        session,
+        aweb(
+            *chat_args(
+                bystander, "read", "--session-id", absent, "--message-id", second
+            )
+        ),
+        absent,
+    )
+    if (
+        store_digests(CHAT_TABLES) != refused_before
+        or home_bytes(bystander["home"]) != bystander_home
+    ):
+        raise AssertionError(
+            "a refused chat read changed the store or the reader's home"
+        )
+    return again, not_found
 
 
 def chat_read_and_extend_wait():
@@ -2249,56 +2293,9 @@ def chat_read_and_extend_wait():
         (r["message_id"], r["did"]) for r in reads
     ] != [(first, member["did"])]:
         raise AssertionError(f"chat read answered {marked}; the store reads {reads}")
-    # A repeat reads nothing new: every message read stays as first recorded
-    # and the receipt still points at the same message. The receipt's time is
-    # not compared: the exact-id read records each read's time on it
-    # (messaging/chat.py, mark_messages_read), as server tests leave open
-    # (test_mcp_mutation_hook_parity.py: a repeat marks 0, publishes no receipt).
-    unchanged = tuple(t for t in CHAT_TABLES if t != "aweb.chat_read_receipts")
-    before = (
-        store_digests(unchanged),
-        reads,
-        chat_read_position(session, member["did"]),
+    _, not_found = chat_repeat_then_refused(
+        member, bystander, session, first, second, reads
     )
-    again = answer(
-        aweb(
-            *chat_args(member, "read", "--session-id", session, "--message-id", first)
-        ),
-        "aweb chat read, repeated",
-    )
-    after = (
-        store_digests(unchanged),
-        chat_reads(session),
-        chat_read_position(session, member["did"]),
-    )
-    if again["messages_marked"] != 0 or after != before or before[2] != first:
-        raise AssertionError(
-            f"a repeat chat read answered {again}; the store went from {before} to {after}"
-        )
-    absent = str(uuid.uuid4())
-    standing_cached(bystander)
-    bystander_home = home_bytes(bystander["home"])
-    not_found = same_not_found(
-        aweb(
-            *chat_args(
-                bystander, "read", "--session-id", session, "--message-id", second
-            )
-        ),
-        session,
-        aweb(
-            *chat_args(
-                bystander, "read", "--session-id", absent, "--message-id", second
-            )
-        ),
-        absent,
-    )
-    if (
-        store_digests(CHAT_TABLES) != before
-        or home_bytes(bystander["home"]) != bystander_home
-    ):
-        raise AssertionError(
-            "a refused chat read changed the store or the reader's home"
-        )
     # The member asks the sender to keep waiting, in their session.
     extended = answer(
         aweb(

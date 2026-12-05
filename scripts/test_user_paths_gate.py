@@ -786,6 +786,78 @@ class UserPathsAdmission(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 runner.same_not_found(foreign, "id-1", missing, "id-2")
 
+    def test_a_repeat_chat_read_hands_the_refused_reads_their_own_baseline(self):
+        # aweb/chat/read-and-extend-wait: a repeat read may move only the
+        # receipt row; the refused reads after it are measured from a
+        # baseline taken after the repeat and may move nothing, receipt
+        # included. One baseline for both makes every refusal fail.
+        saved = os.environ.get("AWEB_BIN")
+        os.environ["AWEB_BIN"] = "/unused"
+        try:
+            runner = load("user_paths_aweb")
+        finally:
+            if saved is None:
+                os.environ.pop("AWEB_BIN")
+            else:
+                os.environ["AWEB_BIN"] = saved
+        member = dict(home="/member", team_id="t", did="did:key:member")
+        bystander = dict(home="/bystander", team_id="t")
+        reads = [dict(message_id="m1", did="did:key:member", read_at="t0")]
+
+        def world(repeat_moves=(), refusal_moves=()):
+            # The store as the service holds it: one digest per chat table
+            # and the recorded reads.
+            state = {table: 0 for table in runner.CHAT_TABLES}
+            state.update(reads=list(reads))
+
+            def moved(changes):
+                for change in changes:
+                    if change in state and isinstance(state[change], int):
+                        state[change] += 1
+                    elif change == "reads":
+                        state["reads"] = [dict(reads[0], read_at="t1")]
+
+            def aweb(*args):
+                if args[args.index("--identity-home") + 1] == member["home"]:
+                    moved(("aweb.chat_read_receipts", *repeat_moves))
+                    out = dict(success=True, messages_marked=0)
+                    return subprocess.CompletedProcess([], 0, json.dumps(out), "")
+                moved(refusal_moves)
+                session = args[args.index("--session-id") + 1]
+                error = dict(
+                    code="http_error",
+                    message=f"Session not found: {session}",
+                    http_status=404,
+                )
+                return subprocess.CompletedProcess(
+                    [], 2, json.dumps(dict(error=error)), ""
+                )
+
+            runner.aweb = aweb
+            runner.standing_cached = lambda _member: None
+            runner.home_bytes = lambda _home: b"home"
+            runner.store_digests = lambda tables: {t: state[t] for t in tables}
+            runner.chat_reads = lambda _session: state["reads"]
+
+        def handoff():
+            return runner.chat_repeat_then_refused(
+                member, bystander, "s1", "m1", "m2", reads
+            )
+
+        world()
+        again, refused = handoff()
+        self.assertEqual(again["messages_marked"], 0)
+        self.assertEqual(refused["error"]["http_status"], 404)
+        for repeat_moves, refusal_moves in [
+            (("reads",), ()),
+            (("aweb.chat_messages",), ()),
+            ((), ("aweb.chat_read_receipts",)),
+            ((), ("aweb.chat_message_reads",)),
+        ]:
+            world(repeat_moves, refusal_moves)
+            with self.assertRaises(AssertionError):
+                handoff()
+
     def test_the_aweb_cases_name_only_what_their_module_defines(self):
         # A case that calls a name its module does not define (a missing
         # import, or a helper renamed away) fails only on the lane, and only
