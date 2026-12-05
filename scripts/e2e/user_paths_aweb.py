@@ -1459,6 +1459,156 @@ def id_team_members():
     return dict(roster=stored, refused=refused["message"])
 
 
+def who():
+    """A seat verifies its own identity with aweb who: its installed chain,
+    one agent leaf the namespace root signed, verifies against the namespace
+    evidence its pinned registry serves, with no human above it. Admission to
+    a team changes nothing in the answer. A seat with no installed chain is
+    answered offline as unknown, and a --registry other than the home's pin is
+    refused; neither changes a home."""
+    team = team_owned("who")
+    seat = joining(team, str(WORK / "aweb" / "who-ada"), "ada")
+    chain = json.loads((Path(seat["home"]) / "id-chain.json").read_text())
+    leaf = chain["certificates"][-1]["certificate"]
+    controller = registry_get(f"/v1/namespaces/{team['domain']}")["controller_did"]
+    if (len(chain["certificates"]), leaf["id"], leaf["kind"], leaf["issuer_key"]) != (
+        1,
+        seat["did"],
+        "agent",
+        controller,
+    ):
+        raise AssertionError(f"the seat's chain is not its root-signed leaf: {chain}")
+    verified = dict(
+        id=seat["did"],
+        domain=team["domain"],
+        outcome="no_human",
+        human_id=None,
+        identity_valid=True,
+        kind="agent",
+        reason="verified",
+        chain=[dict(id=seat["did"], kind="agent")],
+    )
+    unchanged = home_bytes(seat["home"])
+    joined = answer(aweb(*seat["flags"], "who"), "aweb who")
+    if joined != verified or home_bytes(seat["home"]) != unchanged:
+        raise AssertionError(
+            f"who answered {joined}, not {verified}, or changed the home"
+        )
+    admitted(team, seat)
+    member = answer(aweb(*seat["flags"], "who"), "aweb who after admission")
+    if member != verified:
+        raise AssertionError(f"admission changed who's answer: {member}")
+
+    unchanged = home_bytes(seat["home"])
+    crossed = refusal(
+        aweb(*seat["flags"], "who", "--registry", "http://registry.invalid:8010"),
+        "aweb who --registry another registry",
+    )
+    if (
+        "is not this home's pinned registry" not in crossed["message"]
+        or home_bytes(seat["home"]) != unchanged
+    ):
+        raise AssertionError(f"another registry answered {crossed} or changed the home")
+
+    bare = ["--json", "--identity-home", str(WORK / "aweb" / "who-bare")]
+    did = answer(aweb(*bare, "id", "create", "--local"), "aweb id create --local")[
+        "did_key"
+    ]
+    unchanged = home_bytes(bare[2])
+    offline = answer(aweb(*bare, "who"), "aweb who without a chain")
+    if (
+        offline
+        != dict(
+            id=did,
+            domain="",
+            outcome="unknown",
+            human_id=None,
+            identity_valid=None,
+            kind=None,
+            reason="legacy_no_chain",
+        )
+        or home_bytes(bare[2]) != unchanged
+    ):
+        raise AssertionError(f"a chainless seat answered {offline} or changed")
+    return dict(verified=member, chainless=offline, refused=crossed["message"])
+
+
+def workspace_status_roster():
+    """A member's workspace status shows its team's connected workspaces as a
+    bounded display roster: at a page that holds them all, every other
+    connected member, exactly the workspaces the server stores for the team,
+    and no admitted member that never connected, since the roster shows
+    workspaces, not membership; at a smaller page, no more than the page and
+    team_has_more set, so a truncated roster says so. A member home that never
+    connected has no service binding to read a roster with: refused, home
+    unchanged."""
+    team = team_owned("roster-view")
+    members = {}
+    for alias in ("ada", "bob", "carol", "dan"):
+        members[alias] = joining(
+            team, str(WORK / "aweb" / f"roster-view-{alias}"), alias
+        )
+        admitted(team, members[alias])
+    connected = {
+        alias: connect(members[alias]["home"], team["team_id"])
+        for alias in ("ada", "bob", "carol")
+    }
+    # The server's own rows: each workspace's alias, id and member key.
+    stored = server_row(
+        "SELECT COALESCE(jsonb_object_agg(w.alias, jsonb_build_array("
+        "w.workspace_id::text, a.did_key)), '{}'::jsonb) AS workspaces "
+        "FROM aweb.workspaces w JOIN aweb.agents a ON a.agent_id = w.agent_id "
+        "WHERE w.team_id = $1 AND w.deleted_at IS NULL",
+        team["team_id"],
+    )
+    stored = {
+        alias: tuple(row) for alias, row in json.loads(stored["workspaces"]).items()
+    }
+    expected = {
+        alias: (connected[alias]["workspace_id"], members[alias]["did"])
+        for alias in ("ada", "bob", "carol")
+    }
+    if stored != expected:
+        raise AssertionError(f"the server stores {stored}, connect answered {expected}")
+    ada = members["ada"]
+
+    def status(limit):
+        shown = answer(
+            aweb(*ada["flags"], "workspace", "status", "--limit", str(limit)),
+            f"aweb workspace status --limit {limit}",
+        )
+        if (
+            shown["selected_team"],
+            shown["workspace"]["alias"],
+            shown["workspace"]["workspace_id"],
+            shown["team_limit"],
+        ) != (team["team_id"], "ada", stored["ada"][0], limit):
+            raise AssertionError(f"status --limit {limit} answered {shown}")
+        return shown, sorted(
+            (each["alias"], each["workspace_id"]) for each in shown["team"]
+        )
+
+    others = sorted((alias, stored[alias][0]) for alias in ("bob", "carol"))
+    whole, listed = status(10)
+    if listed != others or whole["team_has_more"]:
+        raise AssertionError(f"the whole roster is {listed}, not {others}: {whole}")
+    page, listed = status(1)
+    if not page["team_has_more"] or len(listed) > 1 or not set(listed) <= set(others):
+        raise AssertionError(f"a one-entry roster page answered {page}")
+
+    unchanged = home_bytes(members["dan"]["home"])
+    refused = refusal(
+        aweb(*members["dan"]["flags"], "workspace", "status"),
+        "workspace status from a member that never connected",
+    )
+    if (
+        "service binding" not in refused["message"]
+        or home_bytes(members["dan"]["home"]) != unchanged
+    ):
+        raise AssertionError(f"an unconnected member answered {refused} or changed")
+    return dict(whole=whole, page=page, refused=refused["message"])
+
+
 def id_create_local():
     """A seat's key-only identity: aweb id create --local writes aw's
     identity.yaml and signing.key under the standing marker, registers
@@ -2644,6 +2794,8 @@ CASES = {
     "aweb/id-exchange/agent-cross-issuer-admission": id_exchange_cross_issuer_admission,
     "aweb/id-team/list": id_team_list,
     "aweb/id-team/members": id_team_members,
+    "aweb/who": who,
+    "aweb/workspace/status-roster": workspace_status_roster,
     "aweb/id-create/local": id_create_local,
     "aweb/id-create/no-address": id_create_no_address,
     "aweb/init/unsupported-zero-effects": init_unsupported_zero_effects,

@@ -102,6 +102,8 @@ class UserPathsAdmission(unittest.TestCase):
                 "aweb/id-exchange/agent-cross-issuer-admission",
                 "aweb/id-team/list",
                 "aweb/id-team/members",
+                "aweb/who",
+                "aweb/workspace/status-roster",
                 "aweb/id-create/local",
                 "aweb/id-create/no-address",
                 "aweb/init/unsupported-zero-effects",
