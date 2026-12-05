@@ -516,7 +516,7 @@ test("the entry's module closure: static imports only, of kernel modules, node: 
   assert.deepEqual([...external].filter((s) => !s.startsWith("node:") && !declared.includes(s)), [], "every bare import is a node: builtin or a declared dependency");
 });
 
-test("unresolved (v16 §1 item 5): mapped code/reason pairs, anything else null; repoKey only with E_NOT_A_MEMBER and a reason; a bad repoKey makes the reason null", () => {
+test("unresolved (v17 §1 item 5): mapped code/reason pairs, anything else null; repoKey only with E_NOT_A_MEMBER and a reason; a bad repoKey makes the reason null", () => {
   const err = (code, details, message = "m") => Object.assign(new Error(message), { code, details });
   const shape = (u) => ({ ...u, message: typeof u.message });
   // repoKey is the caller's: the matched requested key for not-read, the looked-up key for not-listed.
@@ -542,9 +542,10 @@ test("unresolved (v16 §1 item 5): mapped code/reason pairs, anything else null;
   assert.equal(unresolvedOf(err("E_WORKSPACE_SCHEMA", { reason: "local-teams-closed" })).reason, null);
   // A remote reason is its §4.2 row reason, with none of the diagnostic keys; an unnamed one is unreadable.
   assert.deepEqual(shape(unresolvedOf(err("E_REMOTE_UNREADABLE", { reason: "git-failed", status: 128 }))), { code: "E_REMOTE_UNREADABLE", reason: "git-failed", message: "string" });
-  assert.equal(unresolvedOf(err("E_REMOTE_UNREADABLE", { reason: "old-git", version: "2.39.5" })).reason, "old-git");
+  // A resolution carries none of a row's diagnostic fields (v17 §1 item 5): no git_version, no corrupt.
+  assert.deepEqual(shape(unresolvedOf(err("E_REMOTE_UNREADABLE", { reason: "old-git", version: "2.39.5" }))), { code: "E_REMOTE_UNREADABLE", reason: "old-git", message: "string" });
   assert.equal(unresolvedOf(err("E_REMOTE_UNREADABLE", { reason: "auth" })).reason, "unreadable");
-  assert.equal(unresolvedOf(err("E_REMOTE_UNREADABLE", { reason: "not-cached", corrupt: true })).reason, "not-cached");
+  assert.deepEqual(shape(unresolvedOf(err("E_REMOTE_UNREADABLE", { reason: "not-cached", corrupt: true }))), { code: "E_REMOTE_UNREADABLE", reason: "not-cached", message: "string" });
   // Every other code, now or later: reason null, no repoKey even when one is offered.
   assert.deepEqual(shape(unresolvedOf(err("E_CAPABILITY_PRIVATE", { owner: "a/b/c" }), { repoKey: "a/b/c" })), { code: "E_CAPABILITY_PRIVATE", reason: null, message: "string" });
   assert.deepEqual(shape(unresolvedOf(err("E_SOME_FUTURE_CODE", { reason: "x", repoKey: "a/b/c" }))), { code: "E_SOME_FUTURE_CODE", reason: null, message: "string" });
