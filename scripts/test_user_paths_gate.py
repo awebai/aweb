@@ -96,6 +96,15 @@ class UserPathsAdmission(unittest.TestCase):
                 "aweb/id-team-create/in-a-prepared-namespace",
                 "aweb/id-team-create/refused-without-the-controller",
                 "aweb/id-team/register-and-set-server",
+                "aweb/id-team/add-member",
+                "aweb/id-team/fetch-cert",
+                "aweb/id-team/install-cert",
+                "aweb/id-exchange/agent-cross-issuer-admission",
+                "aweb/id-team/list",
+                "aweb/id-team/members",
+                "aweb/who",
+                "aweb/workspace/status-roster",
+                "aweb/id-team/remove-member",
                 "aweb/id-create/local",
                 "aweb/id-create/no-address",
                 "aweb/init/unsupported-zero-effects",
@@ -295,7 +304,19 @@ class UserPathsAdmission(unittest.TestCase):
             stack.LOCAL_IMAGES.update(
                 runtime="runtime", postgres="postgres", redis="redis"
             )
-            server = stack.configuration()["services"]["server"]
+            services = stack.configuration()["services"]
+            server = services["server"]
+            # This disposable profile owns fresh registry rows. Both real
+            # servers require registered certificates; host defaults cannot
+            # silently turn a signature-only run into membership evidence.
+            for name in ("server", "peer"):
+                self.assertEqual(
+                    services[name]["environment"].get(
+                        "AWEB_REQUIRE_REGISTERED_CERTIFICATES"
+                    ),
+                    "true",
+                    name,
+                )
         origin = server["environment"]["AWEB_PUBLIC_ORIGIN"]
         self.assertEqual(origin, cases.SERVICE_ORIGIN)
         # The API is served under /api, as a hosted service mounts it: the

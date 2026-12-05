@@ -118,6 +118,7 @@ def configuration(dns=None):
         AWEB_HOST="0.0.0.0",
         AWEB_PORT="8000",
         AWEB_FEDERATION_TEST="1",
+        AWEB_REQUIRE_REGISTERED_CERTIFICATES="true",
         APP_ENV="development",
     )
     services = {

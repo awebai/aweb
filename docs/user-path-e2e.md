@@ -31,6 +31,14 @@ it: `aweb id team register`, a team server record and
 `aweb workspace connect` name the mounted base,
 `http://server.localhost:8000/api`, and the registration signs the origin.
 
+The disposable mounted OSS server and standalone OSS peer explicitly set
+`AWEB_REQUIRE_REGISTERED_CERTIFICATES=true`. Every positive member is registered
+at this run's own AWID before connection. This fixture has no existing customer
+membership to backfill. The setting selects the existing server verifier; it
+adds no Cloud startup guard and supplies no production backfill or activation
+permission. Registered/unregistered and revocation evidence for each hosted,
+self-hosted or federated profile remains specific to the operations actually run.
+
 ## Cases
 
 `scripts/e2e/user_paths_aweb.py` holds the cases. The stage runs it in the
@@ -77,6 +85,67 @@ It returns its evidence, or raises.
   the key the registry pins; it publishes the team's server record naming the
   mounted base with `aweb id team set-server`, and `aweb id team show-server`
   reads the same record back, verified.
+- `aweb/id-team/add-member` has the team key's owner admit a joining key with
+  `aweb id team add-member --did --local`, then reads the registry's own row:
+  exactly that certificate, active, signed by the team's current key and
+  naming the key, its alias and the local scope. No home changes. Two
+  neighbours store nothing and change no home: the member's own home, which
+  holds no team key, is refused before any request, and a home holding
+  another key where the team key belongs is refused by the registry with 403.
+- `aweb/id-team/fetch-cert` has the member fetch its own certificate. Its
+  home then holds exactly the certificate the registry stores and records the
+  membership at the registry, and a rerun answers `already_installed` with
+  the home unchanged. Another member's key fetching it is refused by the
+  registry with 403, and a reissued certificate is `certificate_conflict`
+  without `--force`, each with the home unchanged; `--force` installs it.
+- `aweb/id-team/install-cert` installs the certificate the registry issued,
+  as a file, with `aweb id team install-cert`, with the same read-backs and
+  rerun. The same file in another member's home is `member_mismatch`, and a
+  reissued certificate is `certificate_conflict`, each with the home
+  unchanged.
+- `aweb/id-exchange/agent-cross-issuer-admission` exercises an agent's native
+  root invitation/request/approval/import, exact retained-result retries, and
+  refusal of root A's signed response for another key on an outstanding
+  request, followed by valid import. A separate retained-response control
+  refuses differing bytes after import. Issuer A's local
+  agent is admitted to team B with its original key and chain. Independent
+  registry rows and certificate status, the installed artifacts, SDK signature
+  verification and the connected service row establish the separate effects.
+  Fetching B's certificate from A's team refuses at the scoped row lookup
+  (404, Certificate not found) and changes no home or store.
+  The fixture controls both namespace keys and DNS. This is a self-hosted
+  agent-only case; attended person enrollment, customer delegation, team
+  invitation acceptance and two-service federation remain separate coverage.
+- `aweb/id-team/list` has a member list its recorded memberships: one
+  membership, active, at its registry, naming the certificate its home holds,
+  with no service before `aweb workspace connect` and, after it, the service
+  and the workspace the server stores. A key that was never admitted is
+  refused, with its home unchanged.
+- `aweb/id-team/members` reads the roster by `--team-id` and by the active
+  team: exactly the active certificates the registry stores. The team is
+  private, so a key that was never admitted is refused by the registry even
+  when it names the registry, with its home unchanged.
+- `aweb/who` has a seat verify its own identity: its installed chain, one
+  agent leaf the namespace root signed, verifies against the namespace
+  evidence at its pinned registry as `no_human`, `identity_valid` true, before
+  and after the seat is admitted to a team. A `--registry` other than the
+  home's pin is refused, and a seat with no installed chain is answered
+  offline as `unknown`, `legacy_no_chain`; neither changes a home.
+- `aweb/workspace/status-roster` reads the display roster with
+  `aweb workspace status`. At a page that holds the team it lists every other
+  connected member, exactly the workspaces the server stores, and no admitted
+  member that never connected; at a one-entry page it shows at most one and
+  sets `team_has_more`. A member that never connected is refused, home
+  unchanged.
+- `aweb/id-team/remove-member` has the team controller revoke one admitted
+  member's exact certificate with `aweb id team remove-member`, the
+  controller and the members in their own homes. The registry's status
+  read is active before and revoked after, with the neighbour active, and a
+  repeat answers `already_revoked`. A home holding another team's key is
+  refused with nothing changed. The revoked member's install-cert of its
+  exact certificate file, `already_installed` before, is
+  `certificate_revoked` after, and its fetch-cert is the registry's 409,
+  each leaving the home and the stores unchanged.
 - `aweb/id-create/local` creates a seat's key-only identity with
   `aweb id create --local`, checks aw's `identity.yaml` and `signing.key` under
   the standing marker, and checks that a rerun returns the same identity.
@@ -145,8 +214,9 @@ with `aweb id team register` and publishes the mounted base with
 with `aweb id parent import --registry`, which pins its registry. The team
 owner then admits that key with `aweb id team add-member --did --local`, and
 the member installs its certificate with `aweb id team fetch-cert`. Each act
-runs in its own home. These steps qualify the lane's members only; the cases
-that cover these commands' own paths are listed below or pending.
+runs in its own home. These steps qualify the lane's members only; the
+`aweb/id-team/add-member`, `fetch-cert` and `install-cert` cases above cover
+these commands' own paths.
 
 **Adding a case.** An aweb head that adds a provisioning or messaging command
 adds its case in the same head:

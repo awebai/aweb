@@ -73,6 +73,14 @@ HOSTED_ENDPOINT_BASELINE = {
     # returns canonical team/scope/status/routing metadata, without hosted
     # account schemas. The new installed CLI capability requires Cloud support.
     "/api/v1/spawn/invite-preview",
+    # Fixed intended agent, before token publication (aweb-adyx.11.6;
+    # docs/design/aweb-cli.md section 3.2). Deliberate new public operator
+    # interface: legacy effect handlers discard unknown subject fields, so
+    # fixed-subject mint AND accept require distinct targets. The transport
+    # carries public identity/team proofs, never hosted account schemas.
+    "/api/v1/spawn/agent-invitations",
+    "/api/v1/spawn/agent-invitations/inspect",
+    "/api/v1/spawn/agent-invitations/accept",
     "/api/v1/teams/byoidt/projection-delete",
     # Public sibling-team creation (aweb-abkh.2): selected member certificate
     # authorizes a hosted service request; response is an ordinary invite plus
