@@ -866,7 +866,10 @@ def id_team_fetch_cert():
     crossed = refusal(
         fetch_cert(bob, team, first), "fetch-cert of another member's certificate"
     )
-    if crossed.get("http_status") != 403:
+    if (crossed.get("http_status"), crossed.get("detail")) != (
+        403,
+        "Certificate is not readable by this DID",
+    ):
         raise AssertionError(
             f"another member's fetch was not refused by the registry: {crossed}"
         )
