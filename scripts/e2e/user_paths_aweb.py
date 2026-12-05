@@ -129,10 +129,11 @@ def team_owned(name):
     return dict(owner=owner, root=root, domain=domain, team_id=team_id)
 
 
-def joining(team, home, alias):
+def joining(team, home, alias, *, before_import=None):
     """A key that may join team: a local did:key created in home, chained to
     the namespace root against the root's agent invitation, whose response
     the member imports, which pins its registry. It is not yet a member.
+    before_import may exercise the outstanding request before its normal import.
     -> home, alias, did and flags."""
     domain, root = team["domain"], team["root"]
     flags = ["--json", "--identity-home", home]
@@ -169,6 +170,10 @@ def joining(team, home, alias):
     if approved.returncode != 0:
         raise AssertionError(
             f"aweb id child --as-root approve exited {approved.returncode}: {approved.stderr}"
+        )
+    if before_import is not None:
+        before_import(
+            dict(home=home, alias=alias, did=did, flags=flags), request, response
         )
     imported = answer(
         aweb(
@@ -1011,8 +1016,87 @@ def id_exchange_cross_issuer_admission():
     """
     issuer = team_owned("exchange-issuer")
     team = team_owned("exchange-team")
-    member = joining(issuer, str(WORK / "aweb/exchange-agent"), "exchange-agent")
-    other = joining(team, str(WORK / "aweb/exchange-other"), "exchange-other")
+    other = joining(issuer, str(WORK / "aweb/exchange-other"), "exchange-other")
+
+    def substitute_request_id(path, request_id):
+        # Preserve canonical signed-response bytes; only the unsigned response
+        # request id changes. Default json.dumps whitespace is noncanonical.
+        raw = Path(path).read_bytes()
+        original = json.loads(raw)["request_id"].encode()
+        if raw.count(original) != 1:
+            raise AssertionError("response request id does not occur exactly once")
+        return raw.replace(original, request_id.encode(), 1)
+
+    fresh_refusals = []
+
+    def refuse_other_key(member, request, response):
+        request_id = json.loads(Path(request).read_bytes())["request"]["request_id"]
+        record = json.loads(
+            (Path(member["home"]) / "requests" / f"{request_id}.json").read_bytes()
+        )
+        if record["state"] != "outstanding" or record.get("response"):
+            raise AssertionError(
+                "the key-binding control is not an outstanding request"
+            )
+        # Both actual signed leaves came from A. Only the recipient key/id
+        # differs; the valid exact response is imported by joining afterwards.
+        good = json.loads(Path(response).read_bytes())["chain"]["certificates"][0][
+            "certificate"
+        ]
+        decoy = json.loads(Path(f"{other['home']}.response.json").read_bytes())[
+            "chain"
+        ]["certificates"][0]["certificate"]
+        if (
+            any(
+                good[field] != decoy[field]
+                for field in ("issuer_key", "domain", "parent", "kind")
+            )
+            or good["id"] == decoy["id"]
+        ):
+            raise AssertionError(
+                "the fresh control does not isolate the recipient binding"
+            )
+        bad = Path(f"{member['home']}.outstanding-crossed.json")
+        bad.write_bytes(
+            substitute_request_id(f"{other['home']}.response.json", request_id)
+        )
+        homes = [issuer["owner"][2], team["owner"][2], member["home"], other["home"]]
+        before = ([home_bytes(path) for path in homes], store_digests())
+        refused = refusal(
+            aweb(
+                *member["flags"],
+                "id",
+                "parent",
+                "import",
+                str(bad),
+                "--domain",
+                issuer["domain"],
+                "--registry",
+                REGISTRY,
+            ),
+            "import a same-issuer response for another key on an outstanding request",
+        )
+        if (refused["code"], refused["message"]) != (
+            "error",
+            "request_binding_mismatch",
+        ):
+            raise AssertionError(f"fresh key binding refused otherwise: {refused}")
+        if ([home_bytes(path) for path in homes], store_digests()) != before:
+            raise AssertionError(
+                "the fresh key-binding refusal changed a home or store"
+            )
+        fresh_refusals.append(
+            dict(request_id=request_id, state=record["state"], error=refused)
+        )
+
+    member = joining(
+        issuer,
+        str(WORK / "aweb/exchange-agent"),
+        "exchange-agent",
+        before_import=refuse_other_key,
+    )
+    if len(fresh_refusals) != 1:
+        raise AssertionError("the fresh key-binding control did not run once")
     home = Path(member["home"])
     request = Path(f"{home}.request.json")
     response = Path(f"{home}.response.json")
@@ -1087,12 +1171,12 @@ def id_exchange_cross_issuer_admission():
     if ([home_bytes(path) for path in homes], store_digests()) != before:
         raise AssertionError("crossed issuer changed a home or store")
 
-    # Keep the original request id, but substitute the other root's actual
-    # signed response for another key. No fabricated certificate is used.
-    crossed = json.loads(Path(f"{other['home']}.response.json").read_text())
-    crossed["request_id"] = issued["request_id"]
+    # Once imported, the exact retained response-byte comparison refuses
+    # any other response. This is distinct from the outstanding-key control.
     crossed_file = Path(f"{home}.crossed.json")
-    crossed_file.write_text(json.dumps(crossed))
+    crossed_file.write_bytes(
+        substitute_request_id(f"{other['home']}.response.json", issued["request_id"])
+    )
     refused_import = refusal(
         aweb(
             *member["flags"],
@@ -1105,7 +1189,7 @@ def id_exchange_cross_issuer_admission():
             "--registry",
             REGISTRY,
         ),
-        "import another issuer's response for another key",
+        "replace an already imported response",
     )
     if (refused_import["code"], refused_import["message"]) != (
         "error",
@@ -1183,9 +1267,14 @@ def id_exchange_cross_issuer_admission():
         fetch_cert(member, issuer, added["certificate_id"]),
         "fetch B's certificate from issuer A's team",
     )
-    if (refused_team.get("code"), refused_team.get("http_status")) != (
+    if (
+        refused_team.get("code"),
+        refused_team.get("http_status"),
+        refused_team.get("detail"),
+    ) != (
         "http_error",
         404,
+        "Certificate not found",
     ):
         raise AssertionError(f"crossed team fetch refused otherwise: {refused_team}")
     if ([home_bytes(path) for path in homes], store_digests()) != before:
@@ -1225,6 +1314,7 @@ def id_exchange_cross_issuer_admission():
         certificate_id=added["certificate_id"],
         status=status,
         verification=verification,
+        outstanding_key_refusal=fresh_refusals[0],
         refused_issuer=refused_issuer,
         refused_import=refused_import,
         refused_team=refused_team,

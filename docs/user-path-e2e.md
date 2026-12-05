@@ -94,11 +94,14 @@ It returns its evidence, or raises.
   unchanged.
 - `aweb/id-exchange/agent-cross-issuer-admission` exercises an agent's native
   root invitation/request/approval/import, exact retained-result retries, and
-  refusal of a substituted signed response for another key. Issuer A's local
+  refusal of root A's signed response for another key on an outstanding
+  request, followed by valid import. A separate retained-response control
+  refuses differing bytes after import. Issuer A's local
   agent is admitted to team B with its original key and chain. Independent
   registry rows and certificate status, the installed artifacts, SDK signature
   verification and the connected service row establish the separate effects.
-  Fetching B's certificate from A's team refuses and changes no home or store.
+  Fetching B's certificate from A's team refuses at the scoped row lookup
+  (404, Certificate not found) and changes no home or store.
   The fixture controls both namespace keys and DNS. This is a self-hosted
   agent-only case; attended person enrollment, customer delegation, team
   invitation acceptance and two-service federation remain separate coverage.
