@@ -99,6 +99,19 @@ class NativeFederationStack(unittest.TestCase):
         for name in ("awid", "aweb-alpha", "aweb-beta", "cli"):
             self.assertEqual(resolved[name]["dns"], ["10.0.0.2"])
 
+    def test_the_client_runs_in_explicit_development_mode_and_nothing_else(self):
+        cli = self.configuration("10.0.0.2")["services"]["cli"]
+        self.assertEqual(
+            cli["environment"], {"HOME": "/work/homes/user", "APP_ENV": "development"}
+        )
+
+    def test_the_journey_checks_the_clients_actual_environment_first(self):
+        self.assertEqual(probe.cases()[0][0], "head-build")
+        source = Path(probe.__file__).read_text()
+        body = source.split("def head_build", 1)[1].split("\ndef ", 1)[0]
+        self.assertIn('"printenv"', body)
+        self.assertIn('"APP_ENV"', body)
+
     def test_no_service_publishes_a_host_port(self):
         for name, service in self.configuration("10.0.0.2")["services"].items():
             self.assertNotIn("ports", service, name)
@@ -123,31 +136,22 @@ class NativeFederationRefusal(unittest.TestCase):
     def result(self, code, payload):
         return probe.Result(code, json.dumps(payload), "")
 
+    ABSENT = "Recipient address has no federated delivery origin"
+
     def test_the_absent_route_refusal_is_the_documented_one(self):
         refused = probe.absent_delivery_origin_refusal(
-            self.result(
-                2,
-                {
-                    "error": {
-                        "message": "Recipient address has no federated delivery origin"
-                    }
-                },
-            )
+            self.result(2, {"error": {"message": self.ABSENT, "http_status": 424}})
         )
         self.assertIn("no federated delivery origin", refused["message"])
 
     def test_any_other_outcome_is_not_the_negative_control(self):
         for code, payload in (
             (0, {"conversation_id": "c"}),
-            (2, {"error": {"message": "recipient not found"}}),
-            (
-                1,
-                {
-                    "error": {
-                        "message": "Recipient address has no federated delivery origin"
-                    }
-                },
-            ),
+            (2, {"error": {"message": "recipient not found", "http_status": 424}}),
+            (1, {"error": {"message": self.ABSENT, "http_status": 424}}),
+            (2, {"error": {"message": self.ABSENT, "http_status": 422}}),
+            (2, {"error": {"message": self.ABSENT}}),
+            (2, {"error": {"message": self.ABSENT, "http_status": "424"}}),
         ):
             with self.assertRaises(AssertionError):
                 probe.absent_delivery_origin_refusal(self.result(code, payload))

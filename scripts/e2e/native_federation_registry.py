@@ -1,11 +1,14 @@
 """The probe's registry: the real AWID app with its own standing signer.
 
-Every team-signed request carries the member's standing statement, which the
-client reads from the registry's standing feed. The service loads a
-configured signer only for an HTTPS issuer, and the probe's registry is plain
-HTTP inside its isolated stack, so, as the user-paths lane and the in-process
-fixture do, the app gets a StandingSigner for its own origin with a
-disposable seed. Its settings and validation are unchanged.
+The registry attaches signed standing statements to the member and identity
+lookups it answers (team certificate fetches, did:aw resolution) only when it
+has a signer, and native aweb carries those statements in its team-signed
+requests. The service loads a configured signer only for an HTTPS issuer,
+and the probe's registry is plain HTTP inside its isolated stack, so, as the
+user-paths lane and the in-process fixture do, the app gets a StandingSigner
+for its own origin with a disposable seed. Its settings and validation are
+unchanged. This probe makes no claim that any client verifies an applied
+standing feed.
 """
 
 import uvicorn

@@ -122,7 +122,10 @@ def configuration(work, source_sha, dns):
                 args=dict(SOURCE_SHA=source_sha),
             ),
             user=f"{os.getuid()}:{os.getgid()}",
-            environment=dict(HOME=f"{HOMES}/user"),
+            # A namespace's _awid record names the registry by plain http
+            # inside this isolated stack; aweb accepts an http registry only
+            # in explicit development mode (awid/registry_dns.go).
+            environment=dict(HOME=f"{HOMES}/user", APP_ENV="development"),
             volumes=[f"{work}:/work"],
         ),
     )
@@ -158,7 +161,7 @@ def absent_delivery_origin_refusal(result):
             f"the cross-server send exited {result.code}, not refused: {result.stdout} {result.stderr}"
         )
     error = json.loads(result.stdout)["error"]
-    if ABSENT_ROUTE not in error["message"]:
+    if ABSENT_ROUTE not in error["message"] or error.get("http_status") != 424:
         raise AssertionError(f"the send was refused for another reason: {error}")
     return error
 
@@ -478,13 +481,19 @@ class Probe:
 
 
 def head_build(probe):
+    """The client is this source's build, in the environment it is given."""
+    mode = probe.compose("exec", "-T", "cli", "printenv", "APP_ENV")
+    expect(
+        (mode.code, mode.stdout.strip()) == (0, "development"),
+        f"the client's APP_ENV is {mode.stdout!r} (exit {mode.code})",
+    )
     built = answer(probe.aweb(None, "version"), "aweb version")
     expect(
         (built["commit"], built["commit_repo"])
         == (probe.source_sha, "github.com/awebai/aweb"),
         f"the client was built from {built}, not {probe.source_sha}",
     )
-    return built
+    return dict(built, app_env=mode.stdout.strip())
 
 
 def namespace_team(probe, side):
