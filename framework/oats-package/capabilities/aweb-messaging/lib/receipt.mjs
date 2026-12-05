@@ -16,6 +16,9 @@ const LAST_FRAME = 1 + 2 * STEPS.length;
 
 export const ARTIFACT_DIR = ".aweb-seat-binding-v1";
 
+// The seat's own identity home, beside the artifact directory and disjoint from it.
+export const SEAT_HOME = ".aweb-standing-seat";
+
 /** The fixed public files of each step, under the instance home and outside every identity home. */
 export function artifactRefs(instanceHome) {
   const dir = join(instanceHome, ARTIFACT_DIR);

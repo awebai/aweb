@@ -7,11 +7,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { UnsafeArtifacts, ensureArtifactDir, writeDurable } from "./artifacts.mjs";
-import { artifactRefs, initialReceipt, receiptFits } from "./receipt.mjs";
+import { SEAT_HOME, artifactRefs, initialReceipt, receiptFits } from "./receipt.mjs";
 import { readHostSettings } from "./settings.mjs";
 
 const SURFACE = { name: "standing-seat-binding", version: 1 };
-const SEAT_HOME = ".aweb-standing-seat";
 
 const refuse = (code, message) => ({ ok: false, code, message });
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
