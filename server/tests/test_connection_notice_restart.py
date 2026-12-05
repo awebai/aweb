@@ -113,11 +113,17 @@ async def _mail_while_down(env, cid):
 
 
 def node_runtime_command(name, root):
-    """The Node runtime named channel, pi or core, from this worker's runtime tree."""
+    """The Node runtime named channel, pi-standing or core, from this worker's runtime tree."""
     if name == "channel":
         return ["node", str(REPO / "packages/channel/dist/index.js")]
-    host = "pi_extension_host.mjs" if name == "pi" else "channel_core_session_host.mjs"
-    package = "packages/pi-extension" if name == "pi" else "packages/channel-core"
+    host = (
+        "pi_extension_host.mjs"
+        if name == "pi-standing"
+        else "channel_core_session_host.mjs"
+    )
+    package = (
+        "packages/pi-standing" if name == "pi-standing" else "packages/channel-core"
+    )
     return [
         "node",
         str(Path(__file__).with_name(host)),
@@ -181,7 +187,7 @@ async def _runtime(name, root, binary, env):
         ]
     else:
         command = node_runtime_command(name, root)
-    if name == "pi":
+    if name == "pi-standing":
         run_env = standing_pi_env(run_env, root / "standing-seat")
     process = await asyncio.create_subprocess_exec(
         *command,
@@ -201,7 +207,7 @@ async def _runtime(name, root, binary, env):
             if name == "channel":
                 if item.get("method") == "notifications/claude/channel":
                     messages.append(item["params"])
-            elif name == "pi":
+            elif name == "pi-standing":
                 messages.append(item)
             elif name == "core":
                 messages.append(item)
@@ -233,7 +239,7 @@ async def _runtime(name, root, binary, env):
         yield inputs, messages, log_path, process
     finally:
         if process.returncode is None:
-            if name in ("core", "pi"):
+            if name in ("core", "pi-standing"):
                 process.stdin.close()
             else:
                 process.terminate()
@@ -250,12 +256,12 @@ async def _runtime(name, root, binary, env):
 
 @pytest.mark.usefixtures("source_cli_binary", "source_aweb_binary")
 @pytest.mark.asyncio
-@pytest.mark.parametrize("runtime", ["core", "channel", "pi", "wake"])
+@pytest.mark.parametrize("runtime", ["core", "channel", "pi-standing", "wake"])
 async def test_listener_restart_is_operator_only_and_catches_pending_mail(
     privacy_app, runtime_packages, tmp_path, runtime
 ):
     async with _local_sender_mail(
-        privacy_app, tmp_path, False, False, False, standing=runtime == "pi"
+        privacy_app, tmp_path, False, False, False, standing=runtime == "pi-standing"
     ) as (
         first_id,
         conversation_id,
@@ -280,7 +286,7 @@ async def test_listener_restart_is_operator_only_and_catches_pending_mail(
                 process,
             ):
                 await _until(lambda: first_id in inputs(), f"{runtime} first mail")
-                if runtime == "pi":
+                if runtime == "pi-standing":
                     await _until(
                         lambda: any(
                             row.get("customType") == "aweb-welcome" for row in messages

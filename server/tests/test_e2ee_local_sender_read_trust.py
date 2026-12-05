@@ -448,7 +448,7 @@ def runtime_packages(server_js_runtime):
     if REPO != SOURCE_REPO:
         assert server_js_runtime == REPO
         return
-    for package in ("packages/channel", "packages/pi-extension"):
+    for package in ("packages/channel", "packages/pi-standing"):
         build = subprocess.run(
             ["npm", "run", "build"], cwd=REPO / package, capture_output=True, text=True
         )
@@ -653,7 +653,7 @@ def pi_command(command_dir):
     return [
         "node",
         str(Path(__file__).with_name("pi_extension_host.mjs")),
-        str(REPO / "packages/pi-extension/dist/index.js"),
+        str(REPO / "packages/pi-standing/dist/index.js"),
         str(command_dir),
     ]
 
@@ -747,7 +747,7 @@ async def _present_by_pi(
 PRESENTERS = {
     "wake": _present_by_wake,
     "channel": _present_by_channel,
-    "pi": _present_by_pi,
+    "pi-standing": _present_by_pi,
 }
 
 
@@ -805,7 +805,7 @@ async def test_runtime_withholds_mail_whose_stored_text_fails_verification(
         False,
         False,
         plaintext=True,
-        standing=runtime == "pi",
+        standing=runtime == "pi-standing",
     ) as (message_id, conversation_id, binary, command_dir, command_env, _):
         # Simulate storage corruption after delivery, leaving the signature and
         # its input untouched. The actual runtime checks the stored projection.
@@ -871,7 +871,7 @@ async def test_channel_core_runtimes_present_local_sender_e2ee_mail_trust(
         global_resident,
         grant,
         sender_retired,
-        standing=runtime == "pi",
+        standing=runtime == "pi-standing",
     ) as (message_id, conversation_id, binary, command_dir, command_env, registry):
         runtime_env = dict(
             command_env,
