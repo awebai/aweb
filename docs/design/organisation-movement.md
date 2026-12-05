@@ -119,6 +119,18 @@ registry history and gives existing pinned clients a supported transition.
 It is not qualified merely by changing `_awid` or copying a database. The
 first hosted profile does not promise an arbitrary customer-selected registry
 with the hosted mail service; qualifying that combination is separate scope.
+The retained issuer is the identity's original issuing domain, not necessarily
+one physical server forever: changing its registry still requires that
+supported pin, standing-key and feed transition. Current native clients refuse
+a DNS registry that differs from the recorded pin; omission preserves the pin.
+Clearing a home or its pin is not a transition producer.
+
+Likewise, new-domain admission is not a generally available cross-registry
+first-admission path. A native home not yet admitted to the target team selects
+its identity's recorded registry; same-registry new-team admission is the
+supported neighbour. An unrelated target registry needs its own reviewed
+admission/evidence producer, not fabricated installed membership or a replaced
+identity issuer. Existing cross-registry memberships remain a distinct case.
 
 ## Privacy and history boundaries
 
@@ -154,7 +166,7 @@ Fixtures are labelled; a read-only plan is not a completed move.
 | Customer keys, different server operator | Customer signer publishes destination service record; destination independently accepts membership; no organisation or identity private key enters its storage. | Merely hosting a server or knowing the domain gives no controller/team signing authority. |
 | Custody/rotation | Separate namespace two-key continuity from team rotation and identity rotation; read back exact surviving/reissued credentials and unaffected neighbours. | Old-holder signatures refuse where rotation ends authority; key-loss recovery is reported as replacement, not continuity. |
 | Hosted child to customer domain | New namespace/team/address names; original registered IDs still verify at their original issuer; separately admitted new-team certificates work. | Taking the hosted child's key does not remove parent replacement power; old-team membership is not accepted as new-team membership. |
-| History with a lost response | Manifest and imported signed objects agree; retry with original operation yields the existing result without another remote message/event. | Partial/altered manifest, unauthorized team, changed participants and reused IDs with different payloads refuse without publishing partial imported history. |
+| History with a lost response | Manifest and imported signed objects agree; original-ID reconciliation returns the established outcome only after the operation's current signature, participant, encryption and admission checks, without another remote message/event. An unsettled or refused outcome stays with its reconciliation owner. | Partial/altered manifest, unauthorized team, changed participants and reused IDs with different payloads refuse without publishing partial imported history. |
 | Failure during cutover | Original operation resumes from independent readback and receipts; source retention is still explicit. | Fail before routing, after routing and after rotation separately. Never recreate a revoked credential or retry an uncertain effect with new IDs. |
 
 Use unaffected-person and unaffected-team controls beside each revocation or
