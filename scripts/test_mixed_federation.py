@@ -1,0 +1,340 @@
+"""The mixed federation probe runs released artifacts only: a self-hosted
+server image, the hosted image the gate loads, and the released aw."""
+
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE_SHA = "22b6d2b32c4c894057f7031eba5d4bf3fcedb311"
+
+
+def load(name):
+    sys.path.insert(0, str(ROOT / "scripts/e2e"))
+    try:
+        spec = importlib.util.spec_from_file_location(
+            name, ROOT / f"scripts/e2e/{name}.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        sys.path.remove(str(ROOT / "scripts/e2e"))
+
+
+probe = load("mixed_federation")
+native = load("native_federation")
+
+ALPHA_IMAGE = (
+    "ghcr.io/awebai/aweb-server@sha256:"
+    "8e80fb151d466e57fda07912b777bf76a879573bc6cba608f67d617010736597"
+)
+HOSTED_INDEX = "sha256:d914f16d55c5bffe7d0fd4840a0c8c5eeedf562d1babe81108742e13ec5df85d"
+HOSTED_MANIFEST = (
+    "sha256:ffda59e598ccbd1969a559147c6214c5387a840d1fe89da29b9dd973a9206ae7"
+)
+HOSTED_REVISION = "254c98ce087f5ce95ad57b7485b341309ea711ee"
+HOSTED_ORIGIN = "http://hosted.localhost:8000"
+
+
+class MixedFederationStack(unittest.TestCase):
+    def configuration(self, dns=None):
+        return probe.configuration(Path("/work"), SOURCE_SHA, dns)
+
+    def test_alpha_is_the_released_server_image_by_digest(self):
+        alpha = self.configuration()["services"]["aweb-alpha"]
+        self.assertEqual(alpha["image"], ALPHA_IMAGE)
+        self.assertNotIn("build", alpha)
+        self.assertEqual(
+            alpha["environment"]["AWEB_PUBLIC_ORIGIN"], probe.ORIGINS["alpha"]
+        )
+
+    def test_the_hosted_participant_is_the_loaded_image_never_pulled(self):
+        hosted = self.configuration()["services"]["aweb-beta"]
+        self.assertEqual(hosted["image"], HOSTED_INDEX)
+        self.assertEqual(hosted["pull_policy"], "never")
+        self.assertEqual(hosted["platform"], "linux/amd64")
+        self.assertNotIn("build", hosted)
+        self.assertNotIn("command", hosted)
+        self.assertNotIn("entrypoint", hosted)
+        self.assertEqual(
+            hosted["networks"], {"default": {"aliases": ["hosted.localhost"]}}
+        )
+
+    def test_the_hosted_service_gets_exactly_the_agreed_settings(self):
+        hosted = self.configuration()["services"]["aweb-beta"]
+        self.assertEqual(
+            hosted["environment"],
+            {
+                "AWEB_CLOUD_ENVIRONMENT": "development",
+                "APP_ENV": "development",
+                "AWEB_FEDERATION_TEST": "1",
+                "AWEB_CLOUD_DATABASE_URL": "postgresql://aweb:disposable@postgres-beta:5432/aweb",
+                "AWEB_CLOUD_REDIS_URL": "redis://redis-beta:6379/0",
+                "AWEB_CLOUD_AWID_REGISTRY_URL": native.REGISTRY,
+                "AWEB_CLOUD_PUBLIC_ORIGIN": HOSTED_ORIGIN,
+                "AWEB_REQUIRE_REGISTERED_CERTIFICATES": "true",
+                "AWEB_ENFORCE_TEAM_KEY_PINS": "true",
+            },
+        )
+
+    def test_the_registry_and_stores_are_the_fixtures_own(self):
+        mixed = self.configuration()["services"]
+        fixture = native.configuration(Path("/work"), SOURCE_SHA, None)["services"]
+        for name in (
+            "dns",
+            "awid",
+            "postgres-awid",
+            "redis-awid",
+            "postgres-alpha",
+            "redis-alpha",
+            "postgres-beta",
+            "redis-beta",
+        ):
+            self.assertEqual(mixed[name], fixture[name], name)
+
+    def test_the_client_is_the_released_aw_pinned_to_the_test_registry(self):
+        cli = self.configuration()["services"]["cli"]
+        self.assertEqual(
+            cli["build"],
+            {
+                "context": str(ROOT),
+                "dockerfile": "scripts/e2e/mixed-federation.Dockerfile",
+            },
+        )
+        self.assertEqual(
+            cli["environment"],
+            {
+                "HOME": f"{native.HOMES}/user",
+                "APP_ENV": "development",
+                "AWID_REGISTRY_URL": native.REGISTRY,
+            },
+        )
+
+    def test_dns_reaches_every_resolver_only_once_known(self):
+        services = self.configuration()["services"]
+        resolvers = ("awid", "aweb-alpha", "aweb-beta", "cli")
+        for name in resolvers:
+            self.assertNotIn("dns", services[name])
+        services = self.configuration("10.0.0.2")["services"]
+        for name in resolvers:
+            self.assertEqual(services[name]["dns"], ["10.0.0.2"], name)
+
+    def test_the_network_is_internal_and_no_service_publishes_a_port(self):
+        configuration = self.configuration("10.0.0.2")
+        self.assertEqual(configuration["networks"], {"default": {"internal": True}})
+        for name, service in configuration["services"].items():
+            self.assertNotIn("ports", service, name)
+
+    def test_the_stack_carries_no_skip_or_insecure_exception(self):
+        text = json.dumps(self.configuration("10.0.0.2"))
+        for exception in ("SKIP_DNS", "INSECURE", "RATE_LIMIT", "skip-dns"):
+            self.assertNotIn(exception, text)
+
+
+class MixedFederationClientBuild(unittest.TestCase):
+    def test_the_client_is_the_released_tarball_checked_by_digest(self):
+        text = (ROOT / "scripts/e2e/mixed-federation.Dockerfile").read_text()
+        self.assertIn(
+            "https://registry.npmjs.org/@awebai/aw-linux-x64/-/aw-linux-x64-1.36.60.tgz",
+            text,
+        )
+        self.assertIn(
+            "3d0eb42070c13798c697c77ffb39986803e6a4bb264b2a7acb9d251f39048f3a", text
+        )
+        self.assertRegex(text, r"sha256sum -c")
+        self.assertRegex(text, r"RUN aw version")
+        self.assertNotRegex(text, r"go build|COPY cli/")
+
+
+class MixedFederationArtifacts(unittest.TestCase):
+    def record(self, **changes):
+        record = dict(
+            id=HOSTED_INDEX,
+            platform_id=HOSTED_MANIFEST,
+            descriptor=HOSTED_MANIFEST,
+            revision=HOSTED_REVISION,
+        )
+        record.update(changes)
+        return record
+
+    def test_the_gates_load_record_names_the_agreed_image(self):
+        self.assertEqual(probe.hosted_record_findings(self.record()), [])
+
+    def test_any_other_loaded_image_is_a_finding(self):
+        for field, value in (
+            ("id", "sha256:" + "0" * 64),
+            ("descriptor", "sha256:" + "1" * 64),
+            ("revision", "0" * 40),
+            ("platform_id", "sha256:" + "3" * 64),
+        ):
+            findings = probe.hosted_record_findings(self.record(**{field: value}))
+            self.assertEqual(len(findings), 1, field)
+            self.assertIn(field, findings[0])
+
+    def test_a_record_without_the_fields_is_a_finding(self):
+        self.assertTrue(probe.hosted_record_findings({}))
+        self.assertTrue(probe.hosted_record_findings(None))
+
+    def test_the_client_is_the_released_version(self):
+        self.assertEqual(
+            probe.client_version_findings(
+                "aw 1.36.60\n  commit: 81e1f4ef9b1ca1f1e7cdd5611d4f5f80df1dbab5 (github.com/awebai/aw)\n"
+            ),
+            [],
+        )
+        self.assertTrue(probe.client_version_findings("aw 1.36.61\n"))
+        self.assertTrue(probe.client_version_findings("aweb dev\n"))
+
+    def test_the_self_hosted_server_runs_the_released_digest(self):
+        self.assertEqual(probe.alpha_image_findings([ALPHA_IMAGE]), [])
+        self.assertTrue(
+            probe.alpha_image_findings(
+                ["ghcr.io/awebai/aweb-server@sha256:" + "2" * 64]
+            )
+        )
+        self.assertTrue(probe.alpha_image_findings([]))
+
+
+class MixedFederationRefusal(unittest.TestCase):
+    """The v0.1.0 hosted service does not serve /v1/federation/ at its root,
+    so a self-hosted sender's delivery is relayed as an untyped peer 404."""
+
+    OBSERVED = json.dumps(
+        {
+            "error": {
+                "code": "http_error",
+                "message": "send failed",
+                "http_status": 404,
+                "detail": f"Federated mail delivery to {HOSTED_ORIGIN} failed: HTTP 404",
+            }
+        }
+    )
+
+    def result(self, stdout, code=1):
+        return native.Result(code, stdout, "")
+
+    def test_the_relayed_peer_404_is_the_hosted_gap(self):
+        error = probe.hosted_gap_refusal(self.result(self.OBSERVED))
+        self.assertEqual(error["http_status"], 404)
+
+    def test_any_other_outcome_is_not_the_hosted_gap(self):
+        def changed(**fields):
+            envelope = json.loads(self.OBSERVED)
+            envelope["error"].update(fields)
+            return json.dumps(envelope)
+
+        for stdout, code in (
+            (changed(http_status=424), 1),
+            (changed(http_status=404.0), 1),
+            (changed(http_status=True), 1),
+            (
+                changed(
+                    detail="Federated mail delivery to http://alpha.localhost:8000 failed: HTTP 404"
+                ),
+                1,
+            ),
+            (changed(detail="recipient_route_missing"), 1),
+            (changed(code="error"), 1),
+            (changed(reason="recipient_route_missing"), 1),
+            ("not json", 1),
+            (json.dumps({"status": "delivered"}), 0),
+            (self.OBSERVED, 0),
+        ):
+            with self.assertRaises(AssertionError, msg=stdout):
+                probe.hosted_gap_refusal(self.result(stdout, code))
+
+    def reads(self, **changes):
+        reads = dict(
+            hosted_messages=[dict(message_id="m1")],
+            hosted_deliveries=[],
+        )
+        reads.update(changes)
+        return reads
+
+    def test_the_hosted_store_holds_only_what_it_sent(self):
+        errors, _ = probe.hosted_gap_verdict(
+            [self.result(self.OBSERVED)] * 2, self.reads(), sent_ids=["m1"]
+        )
+        self.assertEqual(errors, [])
+
+    def test_a_refused_send_the_hosted_store_kept_is_a_finding(self):
+        errors, _ = probe.hosted_gap_verdict(
+            [self.result(self.OBSERVED)] * 2,
+            self.reads(hosted_messages=[dict(message_id="m1"), dict(message_id="m2")]),
+            sent_ids=["m1"],
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertIn("hosted store", errors[0])
+
+    def test_an_inbound_delivery_record_is_a_finding(self):
+        errors, _ = probe.hosted_gap_verdict(
+            [self.result(self.OBSERVED)] * 2,
+            self.reads(hosted_deliveries=[dict(message_id="m2")]),
+            sent_ids=["m1"],
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertIn("hosted deliveries", errors[0])
+
+    def test_each_refusal_and_each_read_is_its_own_finding(self):
+        delivered = self.result(json.dumps({"status": "delivered"}), 0)
+        errors, evidence = probe.hosted_gap_verdict(
+            [delivered, delivered],
+            self.reads(hosted_messages=[], hosted_deliveries=[dict(message_id="m2")]),
+            sent_ids=["m1"],
+        )
+        self.assertEqual(len(errors), 4)
+        self.assertEqual(
+            evidence["reads"]["hosted_deliveries"], [dict(message_id="m2")]
+        )
+
+
+class MixedFederationJourney(unittest.TestCase):
+    names = [name for name, _ in probe.cases()]
+
+    def test_the_artifacts_are_checked_before_anything_else(self):
+        self.assertEqual(self.names[0], "artifacts")
+
+    def test_both_origins_are_set_before_any_cross_server_mail(self):
+        last_origin = max(
+            i for i, n in enumerate(self.names) if n.endswith("/delivery_origin")
+        )
+        first_cross = self.names.index("hosted-to-self-hosted")
+        self.assertLess(last_origin, first_cross)
+
+    def test_the_hosted_outbound_leg_runs_before_the_refused_legs(self):
+        self.assertEqual(
+            self.names[-2:], ["hosted-to-self-hosted", "self-hosted-to-hosted"]
+        )
+
+    def test_each_side_is_provisioned_by_the_customer_path(self):
+        for step in (
+            "namespace_team",
+            "addressed_member",
+            "team_service",
+            "workspace_binding",
+            "delivery_origin",
+        ):
+            for side in ("alpha", "beta"):
+                self.assertIn(f"{side}/{step}", self.names)
+
+
+class MixedFederationServiceURLs(unittest.TestCase):
+    def test_the_hosted_service_is_reached_under_its_mount(self):
+        self.assertEqual(probe.ORIGINS["beta"], HOSTED_ORIGIN)
+        self.assertEqual(probe.SERVICE_URLS["beta"], HOSTED_ORIGIN + "/api")
+        self.assertEqual(probe.REGISTRATION_URLS["beta"], HOSTED_ORIGIN)
+
+    def test_the_self_hosted_service_is_reached_at_its_origin(self):
+        for urls in (probe.SERVICE_URLS, probe.REGISTRATION_URLS):
+            self.assertEqual(urls["alpha"], probe.ORIGINS["alpha"])
+
+    def test_no_origin_carries_a_path(self):
+        for origin in probe.ORIGINS.values():
+            self.assertRegex(origin, r"^http://[a-z]+\.localhost:8000$")
+
+
+if __name__ == "__main__":
+    unittest.main()
