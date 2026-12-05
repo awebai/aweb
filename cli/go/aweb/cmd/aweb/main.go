@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -32,6 +33,34 @@ func main() {
 }
 
 func run() int {
+	return runCLI(os.Args[1:], os.Stdout, os.Stderr)
+}
+
+// runCLI runs the command args name, writing to stdout and stderr, and
+// returns its exit status. An installed app's tool is dispatched before
+// cobra parses args.
+func runCLI(args []string, out, errOut io.Writer) int {
+	root := newRootCommand(out, errOut)
+	root.SetArgs(args)
+	// newRootCommand sets the root's output to its tracked stdout.
+	stdout := root.OutOrStdout().(*trackedWriter)
+	if code, dispatched, err := dispatchInstalledApp(root, args, stdout); dispatched {
+		if err == nil {
+			return code
+		}
+		globals, _ := parseDispatchGlobals(args)
+		return reportCommandError(root, stdout, err, globals.json)
+	}
+	if err := root.Execute(); err != nil {
+		jsonOutput, _ := root.PersistentFlags().GetBool("json")
+		return reportCommandError(root, stdout, err, jsonOutput)
+	}
+	return 0
+}
+
+// newRootCommand is aweb's root command and its subcommands, writing to out
+// and errOut.
+func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	var jsonOutput bool
 	root := &cobra.Command{
 		Use:           "aweb",
@@ -39,8 +68,9 @@ func run() int {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
-	stdout := &trackedWriter{w: os.Stdout}
+	stdout := &trackedWriter{w: out}
 	root.SetOut(stdout)
+	root.SetErr(errOut)
 	root.PersistentFlags().BoolVar(&jsonOutput, "json", false, "Output as JSON")
 	root.PersistentFlags().String("identity-home", "", "Use this absolute identity directory for commands that select an identity")
 	root.PersistentFlags().String("team", "", "Canonical AWID team id for team requests; defaults to the home's active team")
@@ -75,31 +105,33 @@ func run() int {
 	root.AddCommand(newMailCommand())
 	root.AddCommand(newChatCommand())
 	root.AddCommand(newEventsCommand())
+	root.AddCommand(newPluginCommand())
+	return root
+}
 
-	if err := root.Execute(); err != nil {
-		var retained *retainedResult
-		if errors.As(err, &retained) {
-			return retained.exit
-		}
-		var typed *refusal
-		if errors.As(err, &typed) {
-			if werr := reportRefusal(root.OutOrStdout(), root.ErrOrStderr(), typed, jsonOutput); werr != nil {
-				fmt.Fprintln(root.ErrOrStderr(), werr)
-				return 1
-			}
-			return typed.exit
-		}
-		if errors.Is(err, errVersionOutput) {
-			fmt.Fprintln(root.ErrOrStderr(), err)
-			return 1
-		}
-		if werr := reportCLIError(stdout, root.ErrOrStderr(), err, jsonOutput); werr != nil {
+// reportCommandError reports a command's error as its exit code.
+func reportCommandError(root *cobra.Command, stdout *trackedWriter, err error, jsonOutput bool) int {
+	var retained *retainedResult
+	if errors.As(err, &retained) {
+		return retained.exit
+	}
+	var typed *refusal
+	if errors.As(err, &typed) {
+		if werr := reportRefusal(root.OutOrStdout(), root.ErrOrStderr(), typed, jsonOutput); werr != nil {
 			fmt.Fprintln(root.ErrOrStderr(), werr)
 			return 1
 		}
-		return 2
+		return typed.exit
 	}
-	return 0
+	if errors.Is(err, errVersionOutput) {
+		fmt.Fprintln(root.ErrOrStderr(), err)
+		return 1
+	}
+	if werr := reportCLIError(stdout, root.ErrOrStderr(), err, jsonOutput); werr != nil {
+		fmt.Fprintln(root.ErrOrStderr(), werr)
+		return 1
+	}
+	return 2
 }
 
 // The human-readable report names the repository where a build's commit resolves.

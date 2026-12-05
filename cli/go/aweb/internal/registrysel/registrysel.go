@@ -118,3 +118,18 @@ func explicitRegistry(record string) string {
 	}
 	return ""
 }
+
+// Client is the registry client for a standing identity pinned to pin: it
+// refuses the frozen registry before any request, and trusts pin. It is aw's
+// newAWIDRegistryClient (cli/go/cmd/aw/registry_trust.go:53) with the
+// standing pin as the one origin the client adds.
+func Client(resolver awid.TXTResolver, pin string) (*awid.RegistryClient, error) {
+	if Frozen(pin) {
+		return nil, fmt.Errorf("the pinned registry %s is the frozen registry", pin)
+	}
+	client := awid.NewAWIDRegistryClient(nil, resolver)
+	if err := client.Resolver.TrustRegistryOrigin(pin); err != nil {
+		return nil, err
+	}
+	return client, nil
+}

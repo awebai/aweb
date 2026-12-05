@@ -1,7 +1,21 @@
 # Disposable real Folio/AWID/aweb acceptance stack. Run with --project-directory repository root.
 # The released Folio (folio-v0.1.0, awebai/naapp revision ee3666aa).
 x-folio-image: &folio-image ghcr.io/awebai/folio@sha256:760aef35a57ea750aa027ea9adb01e78644d5f307242199aae5bfaa5bf44d230
+# The released Tasks (tasks-v0.1.1, awebai/naapp revision fc42873b): the native
+# client's install, approval, grant mint and app dispatch. Its service is in
+# folio-wakes-apps.compose.yml.
+x-tasks-image: &tasks-image ghcr.io/awebai/tasks@sha256:529a8e44fe812c5ac354995526f10207fd139d87fec7361086d362b1344f44fe
 services:
+  # The lane's test. zone, as the user-path lane serves it: the native client
+  # checks each namespace's _awid record, which its runner publishes here.
+  dns:
+    mem_limit: "256m"
+    pids_limit: 128
+    image: coredns/coredns:1.11.3
+    command: ["-conf", "/zones/Corefile"]
+    volumes:
+      - zones:/zones:ro
+
   postgres:
     mem_limit: "1g"
     pids_limit: 512
@@ -81,6 +95,7 @@ services:
       AWID_PUBLIC_REGISTRY_URL: http://awid:8010
     volumes:
       - fixture:/fixture:ro
+      - barrier:/barrier
     networks:
       default:
         aliases: [folio-wakes.test]
@@ -141,6 +156,33 @@ services:
       aweb:
         condition: service_healthy
 
+  # The native aweb client, from this checkout, which makes its members with
+  # its own identity commands. It resolves through the lane's zone, and
+  # reaches the services by their compose names.
+  native:
+    mem_limit: "1g"
+    pids_limit: 512
+    build:
+      context: .
+      dockerfile: scripts/e2e/folio-wakes-native.Dockerfile
+    # The runner starts dns first and passes its address.
+    dns: ["${FOLIO_WAKES_DNS_IP:-127.0.0.11}"]
+    environment:
+      FOLIO_WAKES_PROJECT: ${FOLIO_WAKES_PROJECT:-abrm-folio}
+      FOLIO_WAKES_FOLIO_IMAGE: *folio-image
+      FOLIO_WAKES_TASKS_IMAGE: *tasks-image
+      SSL_CERT_FILE: /fixture/tls/ca.pem
+    volumes:
+      - fixture:/fixture:ro
+      - zones:/zones
+      - barrier:/barrier
+      # The released apps' secret files and TLS, which the runner writes for
+      # their services (folio-wakes-apps.compose.yml).
+      - tasks-secrets:/tasks-secrets
+      - folio-secrets:/folio-secrets
+      - apps-tls:/apps-tls
+      - /var/run/docker.sock:/var/run/docker.sock
+
   client:
     mem_limit: "1g"
     pids_limit: 512
@@ -165,4 +207,14 @@ services:
 volumes:
   fixture:
     name: ${FOLIO_WAKES_PROJECT:-abrm-folio}-fixture
+  zones:
+    name: ${FOLIO_WAKES_PROJECT:-abrm-folio}-zones
+  barrier:
+    name: ${FOLIO_WAKES_PROJECT:-abrm-folio}-barrier
   folio-source:
+  tasks-secrets:
+    name: ${FOLIO_WAKES_PROJECT:-abrm-folio}-tasks-secrets
+  folio-secrets:
+    name: ${FOLIO_WAKES_PROJECT:-abrm-folio}-folio-secrets
+  apps-tls:
+    name: ${FOLIO_WAKES_PROJECT:-abrm-folio}-apps-tls

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // canonicalTempDir resolves the platform's ambient temp symlinks (macOS
@@ -342,6 +343,41 @@ func TestFenceRefusesLinkedStateEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"linked delivered": func(t *testing.T, store, elsewhere string) {
+			if err := os.Symlink(elsewhere, filepath.Join(store, "delivered")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"linked delivered IDs": func(t *testing.T, store, elsewhere string) {
+			if err := os.Mkdir(filepath.Join(store, "delivered"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(elsewhere, "d.json"), filepath.Join(store, "delivered", "d.json")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"linked delivery lock": func(t *testing.T, store, elsewhere string) {
+			if err := os.Mkdir(filepath.Join(store, "delivered"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(elsewhere, filepath.Join(store, "delivered", deliveryLock)); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"delivery lock holding an entry": func(t *testing.T, store, elsewhere string) {
+			lock := filepath.Join(store, "delivered", deliveryLock)
+			if err := os.MkdirAll(lock, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(lock, "x"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"directory under delivered that is no delivery lock": func(t *testing.T, store, elsewhere string) {
+			if err := os.MkdirAll(filepath.Join(store, "delivered", "other.lock"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		},
 		"linked lock": func(t *testing.T, store, elsewhere string) {
 			if err := os.Symlink(filepath.Join(elsewhere, "daemon.lock"), filepath.Join(store, "daemon.lock")); err != nil {
 				t.Fatal(err)
@@ -357,11 +393,12 @@ func TestFenceRefusesLinkedStateEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		"hard-linked registration": hardLinkState(filepath.Join("registry.d", "r.json")),
-		"hard-linked instance":     hardLinkState(filepath.Join("instances.d", "i.json")),
-		"hard-linked lock":         hardLinkState("daemon.lock"),
-		"hard-linked lock pid":     hardLinkState("daemon.lock.pid"),
-		"hard-linked status":       hardLinkState("status.json"),
+		"hard-linked registration":  hardLinkState(filepath.Join("registry.d", "r.json")),
+		"hard-linked instance":      hardLinkState(filepath.Join("instances.d", "i.json")),
+		"hard-linked delivered IDs": hardLinkState(filepath.Join("delivered", "d.json")),
+		"hard-linked lock":          hardLinkState("daemon.lock"),
+		"hard-linked lock pid":      hardLinkState("daemon.lock.pid"),
+		"hard-linked status":        hardLinkState("status.json"),
 	}
 	for name, setup := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -395,7 +432,42 @@ func TestFenceRefusesLinkedStateEntries(t *testing.T) {
 			t.Fatalf("an ordinary store was fenced: %v", err)
 		}
 	})
+	// The delivery worker's writer (channel-core DeliveryStore.save) locks a
+	// delivered IDs file with proper-lockfile: an empty directory beside it,
+	// held while a save runs and left behind, aged, when a save is killed. Its
+	// atomic write stages a temporary file and a corrupt file is quarantined
+	// beside it. That layout is the store's own.
+	for name, age := range map[string]time.Duration{"active save": 0, "interrupted save": time.Minute} {
+		t.Run(name, func(t *testing.T) {
+			store := filepath.Join(canonicalTempDir(t), "store")
+			if err := Initialize(store); err != nil {
+				t.Fatal(err)
+			}
+			delivered := filepath.Join(store, "delivered")
+			lock := filepath.Join(delivered, deliveryLock)
+			if err := os.MkdirAll(lock, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			stem := strings.TrimSuffix(deliveryLock, ".lock")
+			for _, file := range []string{stem, stem + ".tmp-1-2-3", stem + ".corrupt-1-2-3"} {
+				if err := os.WriteFile(filepath.Join(delivered, file), []byte("{}"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			aged := time.Now().Add(-age)
+			if err := os.Chtimes(lock, aged, aged); err != nil {
+				t.Fatal(err)
+			}
+			if err := Fence(store, filepath.Join(store, "control.sock")); err != nil {
+				t.Fatalf("the delivery writer's own layout was fenced: %v", err)
+			}
+		})
+	}
 }
+
+// deliveryLock is a delivered IDs file's lock, as the wake runner names
+// the file (a SHA-256 hex) and proper-lockfile names its lock.
+const deliveryLock = "0000000000000000000000000000000000000000000000000000000000000000.json.lock"
 
 // hardLinkState plants name in the store as a hard link to a file of the
 // same name in another store.
@@ -414,5 +486,108 @@ func hardLinkState(name string) func(t *testing.T, store, elsewhere string) {
 		if err := os.Link(other, filepath.Join(store, name)); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// The writer releases its lock and renames its staged file while the fence
+// inspects the store: an entry that is gone by the time it is inspected is
+// not refused.
+func TestFenceToleratesTheWriterRemovingItsEntriesDuringInspection(t *testing.T) {
+	store := filepath.Join(canonicalTempDir(t), "store")
+	if err := Initialize(store); err != nil {
+		t.Fatal(err)
+	}
+	delivered := filepath.Join(store, "delivered")
+	lock := filepath.Join(delivered, deliveryLock)
+	staged := filepath.Join(delivered, strings.TrimSuffix(deliveryLock, ".lock")+".tmp-1-2-3")
+	if err := os.MkdirAll(lock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staged, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	afterStateDirRead = func(dir string) {
+		if dir == delivered {
+			_ = os.Remove(lock)
+			_ = os.Remove(staged)
+		}
+	}
+	t.Cleanup(func() { afterStateDirRead = nil })
+	if err := Fence(store, filepath.Join(store, "control.sock")); err != nil {
+		t.Fatalf("entries the writer removed during inspection were refused: %v", err)
+	}
+}
+
+// A delivery lock replaced by a link after the fence listed it is read as the
+// link it now is: refused, not followed to an empty directory elsewhere.
+func TestFenceRefusesADeliveryLockReplacedByALinkDuringInspection(t *testing.T) {
+	store := filepath.Join(canonicalTempDir(t), "store")
+	if err := Initialize(store); err != nil {
+		t.Fatal(err)
+	}
+	delivered := filepath.Join(store, "delivered")
+	lock := filepath.Join(delivered, deliveryLock)
+	if err := os.MkdirAll(lock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := canonicalTempDir(t)
+	afterStateDirRead = func(dir string) {
+		if dir != delivered {
+			return
+		}
+		if err := os.Remove(lock); err != nil {
+			t.Error(err)
+		}
+		if err := os.Symlink(elsewhere, lock); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { afterStateDirRead = nil })
+	wantRefusal(t, Fence(store, filepath.Join(store, "control.sock")), CodeNotStanding)
+}
+
+// A delivery lock replaced after it was checked as a directory, by a link or
+// by another directory, is refused: the directory read is the one checked.
+func TestFenceRefusesADeliveryLockReplacedAfterItWasChecked(t *testing.T) {
+	for name, replace := range map[string]func(t *testing.T, lock string){
+		"by a link": func(t *testing.T, lock string) {
+			if err := os.Symlink(canonicalTempDir(t), lock); err != nil {
+				t.Error(err)
+			}
+		},
+		"by another directory": func(t *testing.T, lock string) {
+			if err := os.Mkdir(lock, 0o755); err != nil {
+				t.Error(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := filepath.Join(canonicalTempDir(t), "store")
+			if err := Initialize(store); err != nil {
+				t.Fatal(err)
+			}
+			lock := filepath.Join(store, "delivered", deliveryLock)
+			if err := os.MkdirAll(lock, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// Keep the checked directory alive elsewhere, so another
+			// directory made at the path cannot reuse its identity.
+			kept := filepath.Join(canonicalTempDir(t), "kept")
+			afterDeliveryLockCheck = func(checked string) {
+				if checked != lock {
+					return
+				}
+				if err := os.Rename(lock, kept); err != nil {
+					t.Error(err)
+				}
+				replace(t, lock)
+			}
+			t.Cleanup(func() { afterDeliveryLockCheck = nil })
+			err := Fence(store, filepath.Join(store, "control.sock"))
+			wantRefusal(t, err, CodeNotStanding)
+			if !strings.Contains(err.Error(), "replaced while it was inspected") {
+				t.Fatalf("refused for another reason: %v", err)
+			}
+		})
 	}
 }

@@ -24,6 +24,7 @@ from dataclasses import dataclass
 import httpx
 from awid.db_config import build_database_config
 from awid.dns_verify import DomainVerifier
+from awid.registry import DomainRegistryResolver
 from awid_service.testing import ServiceTransport
 from fastapi import FastAPI
 from pgdbm import AsyncDatabaseManager
@@ -55,11 +56,14 @@ async def running_server(
     *,
     awid_transport: httpx.AsyncBaseTransport,
     domain_verifier: DomainVerifier | None = None,
+    domain_registry_resolver: DomainRegistryResolver | None = None,
     public_origin: str = SERVER_URL,
 ) -> AsyncIterator[Server]:
     """This server, with its migrations applied, on the empty database at ``database_url``.
     Its AWID client reaches AWID through ``awid_transport`` and looks up `_awid`
-    namespace authority through ``domain_verifier`` (real DNS when None)."""
+    namespace authority through ``domain_verifier`` (real DNS when None), and
+    each domain's registry through ``domain_registry_resolver`` (the configured
+    registry when None)."""
     # Many suites share one Postgres: keep the pool small, and name it so
     # pg_stat_activity shows whose connections these are.
     pool = await AsyncDatabaseManager.create_shared_pool(
@@ -78,6 +82,7 @@ async def running_server(
             redis=redis,
             awid_transport=awid_transport,
             domain_verifier=domain_verifier,
+            domain_registry_resolver=domain_registry_resolver,
             public_origin=public_origin,
         )
         async with app.router.lifespan_context(app):

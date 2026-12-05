@@ -12,7 +12,16 @@ HARNESS_CASES = ["aweb/version/head-build"]
 REQUIRED_CASES = [
     *HARNESS_CASES,
     "aweb/workspace/connect-and-status",
+    "aweb/id-create/in-a-prepared-namespace",
+    "aweb/id-create/refused-before-the-record",
+    "aweb/id-team-create/in-a-prepared-namespace",
+    "aweb/id-team-create/refused-without-the-controller",
+    "aweb/id-team/register-and-set-server",
+    "aweb/id-create/local",
+    "aweb/id-create/no-address",
     "aweb/init/unsupported-zero-effects",
+    "aweb/id-human/init-without-a-terminal",
+    "aweb/id-parent/request-as-a-person-without-a-terminal",
     "aweb/encryption-key/setup",
     "aweb/encryption-key/rotate",
     "aweb/encryption-key/show",
@@ -23,17 +32,25 @@ REQUIRED_CASES = [
     "aweb/chat/send-and-leave",
     "aweb/chat/send-and-wait",
     "aweb/chat/send",
+    "aweb/id-grant/mint",
+    "aweb/id-grant/list-show-revoke",
+    "aweb/plugin/install-refusals",
 ]
 PENDING_THROUGH_AWEB = [
-    "identity creation: aweb id create, global and team-member identities",
-    "namespace controller: aweb id namespace prepare-controller",
-    "team creation and membership: aweb id team create, add-member, fetch-cert, install-cert",
+    # add-member and fetch-cert run in every member's provisioning (seat in
+    # user_paths_aweb.py), which qualifies the lane's members, not these
+    # commands' own paths.
+    "team membership: aweb id team add-member, fetch-cert, install-cert as cases of their own",
     "workspace: aweb who, id team list and members",
     "mail: aweb mail send, reply, show --message-id; plain and encrypted; same team, global, cross-server",
     "chat: aweb chat history; encrypted chat",
     "delivery policy: same-team, contacts-only and nonresident controls",
     "retirement",
+    "apps: aweb plugin install and approval of a served app, and grant mint binding its tools (the server fetches manifests over HTTPS only; the folio-wakes lane runs them with Folio and Tasks)",
     "human paths: agent-to-human mail by address, human-to-agent mail, human chat refusal, hosted explicit encrypted refusal",
+    # No aweb command makes a chained registered issuer until the person lane;
+    # the person-to-machine head (aweb-adyx.5) adds the case that clears this.
+    "identity exchange: id child, id parent",
 ]
 COVERAGE_SUMMARY = (
     "covers no one-organisation user paths yet; aw's paths are covered by main's gate"

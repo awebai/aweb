@@ -123,6 +123,22 @@ func (c *IDStatusClient) IDChainEvidence(ctx context.Context, bundle map[string]
 		// The verifier refuses this request before it reads any evidence.
 		return &IDChainEvidence{Status: map[string]any{}, NamespaceAuthority: map[string]any{}}
 	}
+	return c.evidence(ctx, request)
+}
+
+// NamespaceEvidence is trusted status evidence for domain's namespace alone:
+// the request with an empty registered-ID list (docs/id-certificates.md
+// §4), the namespace root's evidence when it issues a local agent, whose
+// did:key is never submitted. Fetch failures never surface as errors.
+func (c *IDStatusClient) NamespaceEvidence(ctx context.Context, domain string) *IDChainEvidence {
+	if !idCertificateDomain(domain) {
+		return &IDChainEvidence{Status: map[string]any{}, NamespaceAuthority: map[string]any{}}
+	}
+	return c.evidence(ctx, map[string]any{"v": 1, "domain": domain, "ids": []string{}})
+}
+
+// evidence is the cached, shared answer to one status request.
+func (c *IDStatusClient) evidence(ctx context.Context, request map[string]any) *IDChainEvidence {
 	key, err := idStatusCacheKey(request)
 	if err != nil {
 		return &IDChainEvidence{Status: map[string]any{}, NamespaceAuthority: map[string]any{}}

@@ -22,7 +22,7 @@ func TestInstanceSetPausedBeforeStartAndAfterStopReturns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	broker, err := NewBroker(Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store)})
+	broker, err := NewBroker(Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestBrokerDerivesLiveStateFromChannelCoreReadinessForDowngrade(t *testing.T
 	if err := store.SaveRegistration(reg); err != nil {
 		t.Fatal(err)
 	}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), Log: (&logCapture{}).log})
+	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log})
 	defer cancel()
 	waitForInstance(t, broker, home, func(inst InstanceStatus) bool {
 		return inst.Phase == PhaseActive && !inst.LastInspectAt.IsZero() && inst.LastState == "idle"
@@ -113,7 +113,7 @@ func TestBrokerRestoresPauseBeforeChildDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := &logCapture{}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), Log: logs.log})
+	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: logs.log})
 	defer cancel()
 	waitForInstance(t, broker, home, func(inst InstanceStatus) bool { return inst.ChannelCore.Running })
 	broker.dispatch(grantHome, awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-1", ConversationID: "conv-1"})
@@ -157,7 +157,7 @@ func TestBrokerInitialSnapshotWaitsForAppliedRebind(t *testing.T) {
 	logs := &logCapture{}
 	var broker *Broker
 	openedNew := make(chan struct{}, 1)
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), Log: logs.log, OpenStream: func(_ context.Context, identityHome, teamID string) (run.EventStreamOpener, error) {
+	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: logs.log, OpenStream: func(_ context.Context, identityHome, teamID string) (run.EventStreamOpener, error) {
 		if identityHome != newHome {
 			return func(context.Context, time.Time) (awid.EventSource, error) {
 				return &oneEventSource{event: awid.AgentEvent{Type: awid.AgentEventChannelReconnected}}, nil
@@ -221,7 +221,7 @@ func TestBrokerBindingChangeRestartsChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := &logCapture{}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), Log: logs.log})
+	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: logs.log})
 	defer cancel()
 	if err := broker.Register(Registration{Home: home, IdentityHome: oldHome, Delivery: DeliverySession}); err != nil {
 		t.Fatal(err)
@@ -259,7 +259,7 @@ func TestBrokerPauseDuringChildCreationReachesNewChild(t *testing.T) {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), Log: (&logCapture{}).log})
+	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log})
 	defer cancel()
 	if err := broker.Register(Registration{Home: home, IdentityHome: grantHome, Delivery: DeliverySession}); err != nil {
 		t.Fatal(err)
@@ -302,7 +302,7 @@ func TestBrokerIgnoresStaleInactiveGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := &logCapture{}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), Log: logs.log})
+	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: logs.log})
 	defer cancel()
 	if err := broker.Register(Registration{Home: home, IdentityHome: oldHome, Delivery: DeliverySession}); err != nil {
 		t.Fatal(err)
@@ -342,7 +342,7 @@ func TestBrokerDeregisterStopsBeforeDeletingState(t *testing.T) {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), Log: (&logCapture{}).log})
+	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log})
 	defer cancel()
 	if err := broker.Register(Registration{Home: home, IdentityHome: grantHome, Delivery: DeliverySession}); err != nil {
 		t.Fatal(err)
@@ -380,7 +380,7 @@ func TestBrokerDeregisterThenSameHomeRegisterStartsFreshAndDelivers(t *testing.T
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), Log: (&logCapture{}).log})
+	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log})
 	defer cancel()
 	reg := Registration{Home: home, IdentityHome: grantHome, Delivery: DeliverySession}
 	if err := broker.Register(reg); err != nil {
@@ -422,7 +422,7 @@ func TestBrokerExplicitRegisterReactivatesInactiveHome(t *testing.T) {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), Log: (&logCapture{}).log})
+	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log})
 	defer cancel()
 	reg := Registration{Home: home, IdentityHome: grantHome, Delivery: DeliverySession}
 	if err := broker.Register(reg); err != nil {
@@ -462,7 +462,7 @@ func TestBrokerExplicitRegisterFencesStaleInactiveCallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := &logCapture{}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), Log: logs.log})
+	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: logs.log})
 	defer cancel()
 	reg := Registration{Home: home, IdentityHome: grantHome, Delivery: DeliverySession}
 	if err := broker.Register(reg); err != nil {
@@ -504,7 +504,7 @@ func TestBrokerDeregisterSerializesConcurrentReconcile(t *testing.T) {
 	if err := store.SaveRegistration(reg); err != nil {
 		t.Fatal(err)
 	}
-	broker, err := NewBroker(Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store)})
+	broker, err := NewBroker(Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -627,7 +627,7 @@ func TestBrokerInactiveStopsChildAndDropsLaterEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := &logCapture{}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), Log: logs.log})
+	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: logs.log})
 	defer cancel()
 	if err := broker.Register(Registration{Home: home, IdentityHome: grantHome, Delivery: DeliverySession}); err != nil {
 		t.Fatal(err)

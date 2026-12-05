@@ -1,5 +1,7 @@
 package awid
 
+import "strings"
+
 // IDCertificateKind identifies the subject certified by an ID certificate.
 type IDCertificateKind string
 
@@ -130,6 +132,19 @@ func (chain IDChain) Leaf() IDCertificateView {
 // Certificates returns checked views in signed namespace-to-subject order.
 func (chain IDChain) Certificates() []IDCertificateView {
 	return append([]IDCertificateView(nil), chain.certificates...)
+}
+
+// NearestRegistered is the chain's nearest registered identity's certificate:
+// its last did:aw certificate, the subject itself when registered, else its
+// nearest registered ancestor, such as a local seat's machine. It reads the
+// chain alone; VerifyIDChain decides whether that identity is current.
+func (chain IDChain) NearestRegistered() (IDCertificateView, bool) {
+	for index := len(chain.certificates) - 1; index >= 0; index-- {
+		if strings.HasPrefix(chain.certificates[index].ID(), "did:aw:") {
+			return chain.certificates[index], true
+		}
+	}
+	return IDCertificateView{}, false
 }
 
 // SignedCertificates supplies independent envelopes for existing map-based

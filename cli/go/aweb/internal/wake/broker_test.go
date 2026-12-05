@@ -70,7 +70,7 @@ func TestReconcileRetainsRunnerOnRegistrationReadError(t *testing.T) {
 	identityHome := filepath.Join(tempHome(t, "identity"), ".aw")
 	writeWakeTestTeamState(t, identityHome, "team:one")
 	logs := &logCapture{}
-	broker, err := NewBroker(Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), Log: logs.log})
+	broker, err := NewBroker(Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: logs.log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestReconcileRetainsRunnerWhenExistingRegistrationFileIsInvalid(t *testing.
 	identityHome := filepath.Join(tempHome(t, "identity"), ".aw")
 	writeWakeTestTeamState(t, identityHome, "team:one")
 	logs := &logCapture{}
-	broker, err := NewBroker(Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), Log: logs.log})
+	broker, err := NewBroker(Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: logs.log})
 	if err != nil {
 		t.Fatal(err)
 	}

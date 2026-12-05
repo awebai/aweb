@@ -2,6 +2,7 @@ package standinghome
 
 import (
 	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
@@ -64,7 +65,7 @@ func TestLoadServiceReturnsTheBoundBaseAndRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Service{Base: pilotBase, Audience: "https://pilot.example", Registry: pilotRegistry,
+	want := Service{Base: pilotBase, Audience: "https://pilot.example", Registry: pilotRegistry, IdentityRegistry: pilotRegistry,
 		Team: pilotTeam, RecordedIdentityRegistry: pilotRegistry, RecordedTeamRegistry: pilotRegistry, Alias: "seat"}
 	if service != want {
 		t.Fatalf("service %+v, want %+v", service, want)
@@ -553,5 +554,103 @@ func TestAdmissionRegistryOfAMemberIsTheTeamRegistry(t *testing.T) {
 	}
 	if _, err := AdmissionRegistry(boundHome(t, pilotBase, pilotRegistry, pilotBase, "https://other.example"), pilotTeam); err == nil || !strings.Contains(err.Error(), "crossed") {
 		t.Fatalf("crossed pins: %v, want them refused", err)
+	}
+}
+
+const teamRegistryElsewhere = "https://team-registry.example"
+
+// registeredHome is boundHome for a member that is its own nearest registered
+// identity: identity.yaml names the member's did:aw, and the installed chain
+// holds a namespace-signed ID certificate for it, under nearest, which is the
+// member's own did:aw unless a test names another registered identity.
+func registeredHome(t *testing.T, identityRegistry, teamRegistry string, nearest func(self string) string) Home {
+	t.Helper()
+	home := boundHome(t, pilotBase, identityRegistry, pilotBase, teamRegistry)
+	public, _, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	self := awid.ComputeStableID(public)
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity.StableID, identity.IdentityScope = self, string(awid.IdentityModeGlobal)
+	if err := awconfig.SaveWorktreeIdentityTo(filepath.Join(home.Root, "identity.yaml"), identity); err != nil {
+		t.Fatal(err)
+	}
+	namespacePublic, namespace, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate := map[string]any{"v": 1, "type": "aweb.id-certificate", "id": nearest(self), "domain": "awebai.org",
+		"parent": map[string]any{"kind": "namespace", "id": "awebai.org"}, "kind": "agent",
+		"issuer_key": awid.ComputeDIDKey(namespacePublic), "issued_at": "2026-11-30T12:00:00Z"}
+	payload, err := awid.IDCertificateSigningBytes(certificate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed := map[string]any{"certificate": certificate, "signature": base64.RawURLEncoding.EncodeToString(ed25519.Sign(namespace, payload))}
+	if err := awconfig.SaveInstalledIDChain(home.Root, map[string]any{"v": 1, "type": "aweb.id-chain", "certificates": []any{signed}}); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+func itself(self string) string { return self }
+
+// A member that is its own nearest registered identity may be a member of a
+// team another registry serves: requests for the team go to the membership's
+// pin, and the identity's own pin is kept separately for its ID statement
+// (docs/team-auth-envelope-v2.md, "Ordinary member standing").
+func TestLoadServiceKeepsARegisteredMembersTwoPins(t *testing.T) {
+	home := registeredHome(t, pilotRegistry, teamRegistryElsewhere, itself)
+	service, err := LoadService(home, pilotTeam)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if service.Registry != teamRegistryElsewhere || service.IdentityRegistry != pilotRegistry {
+		t.Fatalf("service %+v; want the team's pin for the team and the identity's pin kept apart", service)
+	}
+	if got, err := AdmissionRegistry(home, pilotTeam); err != nil || got != teamRegistryElsewhere {
+		t.Fatalf("AdmissionRegistry = %q, %v; want the membership's pin", got, err)
+	}
+}
+
+// One registry serves both: the two pins are the one pin.
+func TestLoadServiceOfTheSameIssuerHasOnePin(t *testing.T) {
+	service, err := LoadService(registeredHome(t, pilotRegistry, "https://api.awdid.org.", itself), pilotTeam)
+	if err != nil || service.Registry != pilotRegistry || service.IdentityRegistry != pilotRegistry {
+		t.Fatalf("service %+v, %v; want the identity's pin for both", service, err)
+	}
+}
+
+// Two different pins are not two authorities by themselves: they are refused
+// as crossed unless the installed chain shows the home is its own nearest
+// registered identity, and each must still be a usable registry.
+func TestLoadServiceRefusesTwoPinsWithoutTheirAuthority(t *testing.T) {
+	another := func(string) string {
+		public, _, err := awid.GenerateKeypair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return awid.ComputeStableID(public)
+	}
+	cases := map[string]struct {
+		home Home
+		want string
+	}{
+		"no installed chain":          {boundHome(t, pilotBase, pilotRegistry, pilotBase, teamRegistryElsewhere), "crossed"},
+		"another registered identity": {registeredHome(t, pilotRegistry, teamRegistryElsewhere, another), "crossed"},
+		"frozen identity pin":         {registeredHome(t, awid.DefaultAWIDRegistryURL, teamRegistryElsewhere, itself), "frozen"},
+		"frozen team pin":             {registeredHome(t, pilotRegistry, awid.DefaultAWIDRegistryURL, itself), "frozen"},
+		"malformed team pin":          {registeredHome(t, pilotRegistry, "https://user@team-registry.example", itself), "registry"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if service, err := LoadService(c.home, pilotTeam); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %+v, %v; want a refusal naming %q", service, err, c.want)
+			}
+		})
 	}
 }

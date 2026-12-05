@@ -35,6 +35,7 @@ from awid_service.id_tree_gate import (
 )
 from awid_service.id_status import verify_parent_chain
 from awid_service.namespace_epochs import latest_domain_event
+from awid_service.standing_feed import new_handle
 
 
 @dataclass(frozen=True)
@@ -331,8 +332,8 @@ async def register_certificate(
             INSERT INTO {{tables.id_certificates}}
                 (certificate_id, id, domain, parent_kind, parent_id, kind, issuer_key,
                  signed_json, supporting_chain_json, issuer_key_seq, invitation_id,
-                 registered_at, superseded_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::uuid, $12, NULL)
+                 registered_at, superseded_at, standing_handle)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::uuid, $12, NULL, $13)
             """,
             digest,
             cert["id"],
@@ -346,6 +347,7 @@ async def register_certificate(
             issuer_key_seq,
             invitation_id,
             registered_at,
+            new_handle(),
         )
     return {"certificate_id": digest, "registered_at": wire_time(registered_at)}
 

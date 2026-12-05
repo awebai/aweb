@@ -42,7 +42,7 @@ func TestBrokerShutdownStopsChildrenTogether(t *testing.T) {
 		}
 		registered = append(registered, home)
 	}
-	broker, err := NewBroker(Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), Log: (&logCapture{}).log, Reconcile: time.Hour})
+	broker, err := NewBroker(Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log, Reconcile: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}

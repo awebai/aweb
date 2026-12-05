@@ -10,7 +10,7 @@ import json
 import logging
 import time
 from collections.abc import Mapping
-from dataclasses import InitVar, asdict, dataclass, field
+from dataclasses import InitVar, asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from enum import StrEnum
@@ -415,6 +415,10 @@ class Address:
     delivery: AddressDelivery = field(
         default_factory=lambda: AddressDelivery(origin=None),
     )
+    # The registry origin that answered this read, or None when unknown (a
+    # cached copy). Provenance only: it changes no comparison and is not
+    # cached.
+    registry_origin: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -789,11 +793,17 @@ class RegistryClient:
         if verify_domain is None:
             verify_domain = dns_verify_domain
         authority = await verify_domain(domain)
+        answering_origin = canonical_server_origin(
+            registry_origin
+            if registry_origin is not None
+            else await self._registry_url_for_domain(domain)
+        )
         status = await self.fetch_id_certificate_status(
-            domain, request, registry_origin=registry_origin
+            domain, request, registry_origin=answering_origin
         )
         return {
             "status": status,
+            "registry_origin": answering_origin,
             "namespace_authority": {
                 "domain": domain,
                 "dns_name": authority.dns_name,
@@ -1461,11 +1471,19 @@ class RegistryClient:
                 did_aw=did_aw, existing_did_key=existing.current_did_key
             )
 
-    async def resolve_key(self, did_aw: str) -> KeyResolution:
-        """Read the current key and enrollment evidence; a missing DID raises DIDKeyNotFoundError."""
+    async def resolve_key(
+        self, did_aw: str, *, registry_url: str | None = None
+    ) -> KeyResolution:
+        """Read the current key and enrollment evidence; a missing DID raises DIDKeyNotFoundError.
+
+        ``registry_url`` reads it at that selected origin, which carries no
+        home credential; the configured registry otherwise.
+        """
         try:
             data = await self._request_json(
-                "GET", f"/v1/did/{quote(did_aw, safe=':')}/key"
+                "GET",
+                f"/v1/did/{quote(did_aw, safe=':')}/key",
+                registry_url=registry_url,
             )
         except RegistryError as refused:
             if refused.status_code == 404:
@@ -1478,9 +1496,11 @@ class RegistryClient:
             raise
         return _key_resolution_from_json(data)
 
-    async def resolve_key_fresh(self, did_aw: str) -> KeyResolution:
+    async def resolve_key_fresh(
+        self, did_aw: str, *, registry_url: str | None = None
+    ) -> KeyResolution:
         """Read current key and enrollment evidence without reusing a cached answer."""
-        return await self.resolve_key(did_aw)
+        return await self.resolve_key(did_aw, registry_url=registry_url)
 
     async def publish_encryption_key(
         self,
@@ -1857,7 +1877,10 @@ class RegistryClient:
             if is_address_not_found(exc.status_code, exc.body):
                 return None
             raise
-        return _address_from_json(data)
+        return replace(
+            _address_from_json(data),
+            registry_origin=canonical_server_origin(registry_url),
+        )
 
     async def resolve_address_fresh(
         self,
@@ -3041,8 +3064,18 @@ class CachedRegistryClient(RegistryClient):
             reusable=lambda value: value.id_tree is not None,
         )
 
-    async def resolve_key_fresh(self, did_aw: str) -> KeyResolution:
-        """Invalidate key evidence, fetch it live, and populate the cache only after success."""
+    async def resolve_key_fresh(
+        self, did_aw: str, *, registry_url: str | None = None
+    ) -> KeyResolution:
+        """Invalidate key evidence, fetch it live, and populate the cache only after success.
+
+        A read at another selected origin is live and populates nothing: the
+        cache holds the configured registry's answers, which its feed fences.
+        """
+        if registry_url is not None and canonical_server_origin(
+            registry_url
+        ) != canonical_server_origin(self.registry_url):
+            return await super().resolve_key(did_aw, registry_url=registry_url)
         cache_key = self._did_key_cache_key(did_aw)
         await self._invalidate_keys(cache_key)
         value = await super().resolve_key(did_aw)
@@ -4924,10 +4957,12 @@ async def _payload_signature(
 
 def _id_status_evidence(entry: dict[str, Any], *, age: int | None) -> IDChainEvidence:
     # The age is never clamped: a negative one is unavailable evidence to the verifier.
+    origin = entry.get("registry_origin")
     return IDChainEvidence(
         status=entry["status"],
         namespace_authority=entry["namespace_authority"],
         age_seconds=age,
+        registry_origin=origin if isinstance(origin, str) else None,
     )
 
 
@@ -5078,7 +5113,9 @@ def _namespace_to_json(value: Namespace) -> dict[str, Any]:
 
 
 def _address_to_json(value: Address) -> dict[str, Any]:
-    return asdict(value)
+    encoded = asdict(value)
+    encoded.pop("registry_origin")
+    return encoded
 
 
 def _team_to_json(value: Team) -> dict[str, Any]:

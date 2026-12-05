@@ -76,8 +76,21 @@ func signedTeamClient(ctx context.Context, home standinghome.Home, team string, 
 	if err := configureStandingClient(c, signed, pins, pinPath); err != nil {
 		return nil, standinghome.SignedService{}, err
 	}
+	c.SetMemberStandingSource(ordinaryStandingSource(home, signed))
 	return c, signed, nil
 }
+
+// ordinaryStandingSource is the resident's ordinary member evidence for the
+// selection the request is signed with: its kept team statement, and its ID
+// statement when its identity's registry is not the team's.
+func ordinaryStandingSource(home standinghome.Home, signed standinghome.SignedService) *teamStandingSource {
+	identity := newKeptIDStatementSource(home, signed, identityPinResolver)
+	return &teamStandingSource{home: home, signed: signed, cached: signed.Membership.Standing, identity: identity}
+}
+
+// identityPinResolver reads the _awid record that allows the identity's pin
+// before its ID statement is read; a test sets it to its own DNS.
+var identityPinResolver awid.TXTResolver = &awid.NetTXTResolver{}
 
 // pinnedRegistryResolver is aw's registry resolver for a selection
 // (cli/go/cmd/aw/helpers.go newSelectionRegistryResolver), trusting only the
@@ -201,13 +214,13 @@ func configureStandingClient(c *aweb.Client, signed standinghome.SignedService, 
 	c.SetPinStore(pins, pinPath)
 	c.SetPinStorePersister(compareAndSetPinStore)
 
-	registry, err := pinnedRegistryResolver(c, service.Registry, identity.Address)
+	registry, err := pinnedRegistryResolver(c, service.IdentityRegistry, identity.Address)
 	if err != nil {
 		return err
 	}
 	registry.TeamReadSigningKey = c.SigningKey()
 	// Received addressless identities are verified at the selected team's
-	// registry, which for a standing home is the same pinned registry.
+	// registry, which for a standing home is its team pin.
 	teamRegistry, err := pinnedRegistryResolver(c, service.Registry, "")
 	if err != nil {
 		return err

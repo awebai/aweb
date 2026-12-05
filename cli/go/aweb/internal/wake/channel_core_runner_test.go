@@ -87,11 +87,11 @@ func TestBundledGrantMailReadOnlyUsesManualAckAndDeliveryStore(t *testing.T) {
 	runner := NewChannelCoreRunner(store)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	child := runner.StartChild(ctx, reg, channelCoreChildConfig{OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
+	child := runner.StartChild(ctx, reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running && st.LastError == "" })
 	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-1", ConversationID: "conv-1"})
 	waitForFileContains(t, inputPath, "grant mail")
-	waitForFileContains(t, filepath.Join(grantHome, "channel-delivered-ids-backend_acme.com.json"), "mail-1")
+	waitForFileContains(t, deliveredIDsPath(t, store, reg), "mail-1")
 	child.Stop()
 
 	mu.Lock()
@@ -107,7 +107,7 @@ func TestBundledGrantMailReadOnlyUsesManualAckAndDeliveryStore(t *testing.T) {
 	before, _ := os.ReadFile(inputPath)
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	defer cancel2()
-	child2 := runner.StartChild(ctx2, reg, channelCoreChildConfig{OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
+	child2 := runner.StartChild(ctx2, reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
 	waitForStatus(t, child2, func(st ChannelCoreStatus) bool { return st.Running && st.LastError == "" })
 	child2.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-1", ConversationID: "conv-1"})
 	waitForStatus(t, child2, func(st ChannelCoreStatus) bool {
@@ -141,7 +141,7 @@ func TestBundledSafetyInspectFailureRetriesOnNormalDeliveryPath(t *testing.T) {
 	if err := os.MkdirAll(reg.Home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running })
 	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-wait", ConversationID: "conv"})
@@ -311,7 +311,7 @@ func TestBundledGrantChatReadMarksReadWithGrantAuth(t *testing.T) {
 	grantHome := writeGrantHome(t, root, server.URL, []string{"events.read", "chat.read"})
 	reg := Registration{Home: filepath.Join(root, "terminal"), IdentityHome: grantHome, Delivery: DeliverySession}
 	_ = os.MkdirAll(reg.Home, 0o700)
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running && st.LastError == "" })
 	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableChat, MessageID: "chat-1", SessionID: "sess-1", ConversationID: "sess-1"})
@@ -426,7 +426,7 @@ func TestBundledEncryptedSecondaryRootUsesBindingIdentityForDecrypt(t *testing.T
 	secondary := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read"})
 	reg := Registration{Home: terminalHome, Delivery: DeliverySession, RuntimeDelivery: RuntimeDeliveryExternalSession, ReceiveIdentities: []ReceiveIdentity{{IdentityHome: secondary, TeamID: "backend:acme.com", DeliveryOwner: ReceiveOwnerSessionHints, Controls: true}}}
 	_ = os.MkdirAll(terminalHome, 0o700)
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{OatsBin: oats, AWCommand: writeFakeAW(t, root, awLog)})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, awLog)})
 	defer child.Stop()
 	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running && st.LastError == "" })
 	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-enc", ConversationID: "conv-1"})
@@ -487,7 +487,8 @@ func TestBundledSecondaryIdentityFullMessage(t *testing.T) {
 					{IdentityHome: secondary, TeamID: "backend:acme.com", DeliveryOwner: ReceiveOwnerSessionHints},
 				}}
 				_ = os.MkdirAll(reg.Home, 0o700)
-				child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{OatsBin: writeStateOATS(t, root, inputPath, state), AWCommand: writeFakeAW(t, root, "")})
+				awCommand := writeFakeAW(t, root, "")
+				child := NewChannelCoreRunner(store).StartChild(context.Background(), reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: writeStateOATS(t, root, inputPath, state), AWCommand: awCommand})
 				defer child.Stop()
 				waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.ReadinessState != "" })
 				event := awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: messageID}
@@ -517,7 +518,17 @@ func TestBundledSecondaryIdentityFullMessage(t *testing.T) {
 					return acks == 1
 				})
 				canonicalSecondary, _ := filepath.EvalSymlinks(secondary)
-				command := "aw --identity-home " + shellQuoteForTest(canonicalSecondary)
+				// The notice teaches the executable the runner was bound to, never
+				// an aw found on PATH.
+				bound := shellQuoteForTest(awCommand)
+				teaching := "Use the " + bound + " CLI to respond"
+				if kind == "mail" {
+					teaching = "Answer in the conversation: " + bound + " mail reply <message_id>"
+				}
+				if !strings.Contains(string(data), teaching) {
+					t.Fatalf("missing the bound executable's teaching %q in %s", teaching, data)
+				}
+				command := bound + " --identity-home " + shellQuoteForTest(canonicalSecondary)
 				if kind == "mail" {
 					command += " mail show --message-id " + messageID
 				} else {
@@ -680,5 +691,89 @@ func TestFreshChildStatusIncludesZeroRestartCount(t *testing.T) {
 	}
 	if got := string(fields["restart_count"]); got != "0" {
 		t.Fatalf("restart_count=%q, want explicit 0 in fresh child status: %s", got, data)
+	}
+}
+
+// The worker never inherits the frozen client's selectors, which channel-core
+// would read before the binding's own configuration. The environment is
+// observed through the worker's own oats child, which inherits node's
+// environment unchanged (oats_command.ts). The worker still delivers, and a
+// neighbouring variable still reaches it.
+func TestBundledWorkerRunsWithoutTheFrozenSelectors(t *testing.T) {
+	if _, err := os.Stat("channel_core_runner_bundle.mjs"); err != nil {
+		t.Skipf("bundle unavailable: %v", err)
+	}
+	selectors := map[string]string{
+		"AWEB_URL":           "https://frozen.example",
+		"AWID_REGISTRY_URL":  "https://registry.frozen.example",
+		"AWEB_IDENTITY_HOME": "/frozen/.aw",
+		"AW_BIN":             "/frozen/bin/aw",
+		"AW_WAKE_STATE_DIR":  "/frozen/wake",
+	}
+	for name, value := range selectors {
+		t.Setenv(name, value)
+	}
+	t.Setenv("AWEB_WAKE_TEST_NEIGHBOUR", "kept")
+	root := t.TempDir()
+	store, err := NewStore(filepath.Join(root, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputPath := filepath.Join(root, "input.txt")
+	envPath := filepath.Join(root, "oats-env.txt")
+	oats := filepath.Join(root, "oats")
+	script := "#!/bin/sh\nif [ \"$1 $2\" = \"session inspect\" ]; then printf '{\"ok\":true,\"result\":{\"present\":true,\"state\":\"idle\"}}\\n'; exit 0; fi\nif [ \"$1 $2\" = \"session input\" ]; then env > " + shellQuoteForTest(envPath) + "; cat >> " + shellQuoteForTest(inputPath) + "; printf '{\"ok\":true,\"result\":{\"submitted\":true}}\\n'; exit 0; fi\nprintf '{\"ok\":false,\"error\":{\"message\":\"bad oats\"}}\\n'; exit 1\n"
+	if err := os.WriteFile(oats, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveWakeSender(w, r) {
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/messages/inbox":
+			_ = json.NewEncoder(w).Encode(map[string]any{"messages": []map[string]any{signedWakeMessage(t, "mail", map[string]any{
+				"message_id": "mail-env", "conversation_id": "conv-env", "from_agent_id": "agent-bob", "from_alias": "bob", "subject": "hello", "body": "scrubbed worker", "priority": "normal", "created_at": "2026-01-01T00:00:00Z",
+			})}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	grantHome := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read"})
+	reg := Registration{Home: filepath.Join(root, "terminal"), IdentityHome: grantHome, Delivery: DeliverySession}
+	if err := os.MkdirAll(reg.Home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := NewChannelCoreRunner(store)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	child := runner.StartChild(ctx, reg, channelCoreChildConfig{PinStorePath: testPinStore(t), OatsBin: oats, AWCommand: writeFakeAW(t, root, "")})
+	defer child.Stop()
+	waitForStatus(t, child, func(st ChannelCoreStatus) bool { return st.Running && st.LastError == "" })
+	child.Offer(reg.ReceiveBindings()[0], awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-env", ConversationID: "conv-env"})
+	waitForFileContains(t, inputPath, "scrubbed worker")
+
+	recorded, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	environment := map[string]string{}
+	for _, line := range strings.Split(string(recorded), "\n") {
+		if name, value, ok := strings.Cut(line, "="); ok {
+			environment[name] = value
+		}
+	}
+	for name := range selectors {
+		if value, ok := environment[name]; ok {
+			t.Errorf("the worker inherited %s=%s", name, value)
+		}
+	}
+	if environment["AWEB_WAKE_TEST_NEIGHBOUR"] != "kept" {
+		t.Errorf("the worker lost a neighbouring variable: %q", environment["AWEB_WAKE_TEST_NEIGHBOUR"])
+	}
+	if environment["PATH"] != os.Getenv("PATH") {
+		t.Errorf("the worker's PATH is %q, want the broker's %q", environment["PATH"], os.Getenv("PATH"))
 	}
 }

@@ -25,7 +25,11 @@ results left from an earlier invocation are removed before the stage starts.
 
 The server's public origin is `http://server.localhost:8000`, a network alias
 of the `server` service. A team server record names plain http only on a
-loopback host, and AWID counts every name under `.localhost` as one.
+loopback host, and AWID counts every name under `.localhost` as one. The stack
+serves the real app under `/api` at that origin, as a hosted service mounts
+it: `aweb id team register`, a team server record and
+`aweb workspace connect` name the mounted base,
+`http://server.localhost:8000/api`, and the registration signs the origin.
 
 ## Cases
 
@@ -47,16 +51,51 @@ It returns its evidence, or raises.
 - `aweb/workspace/connect-and-status` prepares a member, connects its standing
   home with `aweb workspace connect`, checks `aweb workspace status`, and reads
   the workspace back from the server's database.
+- `aweb/id-grant/mint` connects a member and mints a grant with
+  `aweb id grant mint`. It reads the seat back independently (its three files,
+  grant.yaml's verified service and team key, the session key's did:key) and
+  the grant's row from the server's database, held for that session key.
+- `aweb/id-grant/list-show-revoke` connects a member, mints a grant, and checks
+  `aweb id grant list`, `show` and `revoke --expect-subject` against the
+  server's stored grant: the confirmed release, the recorded revocation, and a
+  repeated revoke answering the original revocation.
+- `aweb/id-create/in-a-prepared-namespace` prepares a namespace controller in a
+  fresh home with `aweb id namespace prepare-controller --registry`, publishes
+  the `_awid` record it prints, creates `<domain>/alice` with `aweb id create`,
+  and reads the namespace and address back from the registry. Until CoreDNS
+  serves the record, each attempt must be the documented refusal naming it,
+  with the home and the registry unchanged; any other failure fails the case.
+- `aweb/id-create/refused-before-the-record` runs `aweb id create` before the
+  record is published: the refusal gives the record to publish, the home's
+  files are unchanged and the registry has no namespace.
+- `aweb/id-team/register-and-set-server` creates a team in a prepared
+  namespace, registers it with `aweb id team register --service` at the
+  mounted base, signing the server's origin, and reads the team back from the server's database under
+  the key the registry pins; it publishes the team's server record naming the
+  mounted base with `aweb id team set-server`, and `aweb id team show-server`
+  reads the same record back, verified.
+- `aweb/id-create/local` creates a seat's key-only identity with
+  `aweb id create --local`, checks aw's `identity.yaml` and `signing.key` under
+  the standing marker, and checks that a rerun returns the same identity.
+- `aweb/id-create/no-address` creates a machine's registered identity with
+  `aweb id create --no-address --registry`, reads its key back from the
+  registry, and checks that a second create in the same home refuses with
+  `identity_exists`, exit 1, and changes nothing.
 
-A member's standing home comes from `user-paths-seat` (`cli/go/aweb/cmd/user-paths-seat`),
-until aweb can make it itself. The tool registers a namespace, publishing its
-`_awid` TXT record in the stack's zone; creates a team; admits a local member;
-registers the team with the service; publishes the team's server record; and
-writes the home in aw's formats. It uses the library calls cmd/aweb's own tests
-use. It is a test tool for this lane, not a second way to make a member home:
-task aweb-aedb deletes it in the head where `aweb id create --local` and
-`aweb id team create` land, and the lane then makes members through those
-commands.
+A member's standing home is made through the head's aweb (`seat()`). A team
+owner's home prepares a namespace's controller with
+`aweb id namespace prepare-controller`, publishes the `_awid` record it prints,
+creates the team with `aweb id team create`, registers it with the service
+with `aweb id team register` and publishes the mounted base with
+`aweb id team set-server`. Each member creates its key with
+`aweb id create --local`, requests its certificate from the namespace root with
+`aweb id parent request --root-parent` against the root's
+`aweb id child --as-root invite --kind agent`, and imports the root's approval
+with `aweb id parent import --registry`, which pins its registry. The team
+owner then admits that key with `aweb id team add-member --did --local`, and
+the member installs its certificate with `aweb id team fetch-cert`. Each act
+runs in its own home. These steps qualify the lane's members only; the cases
+that cover these commands' own paths are listed below or pending.
 
 **Adding a case.** An aweb head that adds a provisioning or messaging command
 adds its case in the same head:
@@ -64,20 +103,17 @@ adds its case in the same head:
 1. add the function to `CASES` in `scripts/e2e/user_paths_aweb.py`;
 2. add its name to `REQUIRED_CASES` in `scripts/e2e/user_paths_result.py`;
 3. remove what it covers from `PENDING_THROUGH_AWEB`;
-4. when the command replaces a `user-paths-seat` step (identity, namespace or
-   team creation), make the case use the command; the head that lands
-   `aweb id create --local` and `aweb id team create` deletes the tool
-   (aweb-aedb).
+4. when the command changes how a member is made, change `seat()` to use it.
 
 Name cases `aweb/<command>/<case>`. A case uses `seat()` for a member, `aweb()`
 to run the binary and `server_row()` for a read-back. To publish a TXT record,
-a case appends to `/work/dns/test.zone` and advances its serial, as the seat
-tool does; CoreDNS reloads it within a second.
+a case appends to `/work/dns/test.zone` and advances its serial, as
+`publish_txt()` does; CoreDNS reloads it within a second.
 
 ## Artifacts, evidence and budget
 
 The candidate image build prepares the locked server/AWID environment, the
-head's aweb and `user-paths-seat` builds, and CoreDNS. `user-paths` consumes
+head's aweb build, and CoreDNS. `user-paths` consumes
 that image and the parent gate's already local `postgres:17` and `redis:7`,
 resolved to exact local image IDs. It checks the runtime's source-tree label,
 performs no image build or dependency installation, and uses `--pull=never`. A

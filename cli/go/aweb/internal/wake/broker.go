@@ -88,6 +88,10 @@ type Config struct {
 	Version string
 	Commit  string
 
+	// PinStorePath is the trust pin store the delivery workers read and
+	// write; the broker's caller names it.
+	PinStorePath string
+
 	Now func() time.Time
 	Log func(string, ...any)
 }

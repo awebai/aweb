@@ -15,30 +15,36 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import re
+import secrets
 import shlex
 import subprocess
 import tempfile
 import time
 import sys
+import urllib.error
+import urllib.request
 
 AWEB = os.environ["AWEB_BIN"]
-# Prepares a member's standing home on this stack until aweb can do it itself:
-# a test tool only. Task aweb-aedb deletes it when aweb id create --local and
-# aweb id team create land, and seat() then makes members through them.
-SEAT = "/opt/user-paths/user-paths-seat"
 SERVER_PYTHON = "/opt/candidate-browser/server/.venv/bin/python"
 REGISTRY = "http://awid:8010"
-# The server's public origin: a team server record may name it (see the stack).
-SERVICE = "http://server.localhost:8000"
+# The server's public origin, which a team registration signs: a team server
+# record may name it (see the stack). The API is mounted at /api under it, and
+# SERVICE, that mounted base, is where `aweb id team register` reaches it,
+# what a team server record names and what members connect to.
+SERVICE_ORIGIN = "http://server.localhost:8000"
+SERVICE = SERVICE_ORIGIN + "/api"
 WORK = Path("/work")
 
 
 def aweb(*args, timeout=60, cwd=None, env=None):
+    # No command reads the runner's input: a prompt sees no terminal.
     return subprocess.run(
         [AWEB, *args],
         capture_output=True,
         text=True,
         timeout=timeout,
+        stdin=subprocess.DEVNULL,
         cwd=cwd,
         env=None if env is None else dict(os.environ, **env),
     )
@@ -51,29 +57,194 @@ def answer(result, command):
 
 
 def seat(name, teammates=()):
-    """A member's standing home on this stack, made by the seat tool, with any
-    teammates admitted to the same team, each with its own home."""
-    result = subprocess.run(
-        [
-            SEAT,
-            "--home",
-            str(WORK / "aweb" / name),
-            "--zone",
-            str(WORK / "dns/test.zone"),
-            "--registry",
-            REGISTRY,
+    """A member's standing home on this stack, made through the built aweb,
+    with any teammates admitted to the same team, each with its own home.
+
+    A team owner's home prepares a namespace's controller, whose _awid record
+    the stack's zone then publishes, creates team crew, registers it with the
+    service at its origin and publishes the mounted base as the team's
+    server. Each member creates its own local did:key, asks the namespace
+    root for its certificate against the root's agent invitation and imports
+    the response, which pins its registry; the team key's owner then admits
+    that exact key, and the member fetches its team certificate."""
+    domain = f"seat-{secrets.token_hex(6)}.test"
+    owner = ["--json", "--identity-home", str(WORK / "aweb" / f"{name}-team-owner")]
+    root = [*owner, "id", "child", "--as-root", "--domain", domain]
+    created = team_created(owner, domain)
+    team_id = created["team_id"]
+    answer(
+        aweb(
+            *owner,
+            "id",
+            "team",
+            "register",
             "--service",
             SERVICE,
-            "--alias",
-            name,
-            "--teammates",
-            ",".join(teammates),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=150,
+            "--team",
+            team_id,
+        ),
+        "aweb id team register",
     )
-    return answer(result, "user-paths-seat")
+    answer(
+        aweb(
+            *owner,
+            "id",
+            "team",
+            "set-server",
+            "--team",
+            "crew",
+            "--namespace",
+            domain,
+            "--url",
+            SERVICE,
+        ),
+        "aweb id team set-server",
+    )
+    members = []
+    for alias in (name, *teammates):
+        home = str(WORK / "aweb" / (name if alias == name else f"{name}-{alias}"))
+        flags = ["--json", "--identity-home", home]
+        did = answer(aweb(*flags, "id", "create", "--local"), "aweb id create --local")[
+            "did_key"
+        ]
+        invitation = answer(
+            aweb(*root, "invite", "--kind", "agent", "--recipient", alias),
+            "aweb id child --as-root invite",
+        )
+        request, response = f"{home}.request.json", f"{home}.response.json"
+        answer(
+            aweb(
+                *flags,
+                "id",
+                "parent",
+                "request",
+                "--invitation-id",
+                invitation["invitation_id"],
+                "--root-parent",
+                "--domain",
+                domain,
+                "--out",
+                request,
+            ),
+            "aweb id parent request --root-parent",
+        )
+        received = answer(
+            aweb(*root, "receive", request), "aweb id child --as-root receive"
+        )
+        if received["id"] != did:
+            raise AssertionError(f"the root received {received}, not {did}'s request")
+        approved = aweb(*root, "approve", received["request_id"], "--out", response)
+        if approved.returncode != 0:
+            raise AssertionError(
+                f"aweb id child --as-root approve exited {approved.returncode}: {approved.stderr}"
+            )
+        imported = answer(
+            aweb(
+                *flags,
+                "id",
+                "parent",
+                "import",
+                response,
+                "--domain",
+                domain,
+                "--registry",
+                REGISTRY,
+            ),
+            "aweb id parent import",
+        )
+        if imported["id"] != did or imported["registration"] != "":
+            raise AssertionError(f"import answered {imported}, not {did}'s local chain")
+        added = answer(
+            aweb(
+                *owner,
+                "id",
+                "team",
+                "add-member",
+                "--team",
+                "crew",
+                "--namespace",
+                domain,
+                "--did",
+                did,
+                "--name",
+                alias,
+                "--local",
+                "--registry",
+                REGISTRY,
+            ),
+            "aweb id team add-member",
+        )
+        fetched = answer(
+            aweb(
+                *flags,
+                "id",
+                "team",
+                "fetch-cert",
+                "--namespace",
+                domain,
+                "--team",
+                "crew",
+                "--cert-id",
+                added["certificate_id"],
+            ),
+            "aweb id team fetch-cert",
+        )
+        if (fetched["status"], fetched["team_id"], fetched["alias"]) != (
+            "installed",
+            team_id,
+            alias,
+        ):
+            raise AssertionError(f"fetch-cert answered {fetched}")
+        identity = (Path(home) / "identity.yaml").read_text()
+        if did not in identity or "did:aw:" in identity:
+            raise AssertionError(
+                f"{alias}'s identity is not its local did:key: {identity}"
+            )
+        members.append(dict(home=home, alias=alias, did=did))
+    member, others = members[0], members[1:]
+    return dict(
+        member,
+        domain=domain,
+        team_id=team_id,
+        service=SERVICE,
+        registry=REGISTRY,
+        teammates=others,
+    )
+
+
+def team_created(flags, domain):
+    """Team crew created in domain by the home flags name, whose namespace
+    controller that home prepares. Until DNS serves the published record,
+    team create refuses with the record to publish; any other failure fails
+    the case."""
+    prepared = answer(
+        aweb(
+            *flags,
+            "id",
+            "namespace",
+            "prepare-controller",
+            "--domain",
+            domain,
+            "--registry",
+            REGISTRY,
+        ),
+        "aweb id namespace prepare-controller",
+    )
+    publish_txt(prepared["dns_name"], prepared["dns_value"])
+    deadline = time.monotonic() + 30
+    command = ["id", "team", "create", "--name", "crew", "--namespace", domain]
+    while True:
+        result = aweb(*flags, *command)
+        if result.returncode == 0:
+            return answer(result, "aweb id team create")
+        refused = refusal(result, "aweb id team create")
+        if prepared["dns_value"] not in refused["message"]:
+            raise AssertionError(
+                f"id team create failed, not awaiting the record: {refused}"
+            )
+        if time.monotonic() > deadline:
+            raise AssertionError(f"DNS never served the record: {refused}")
+        time.sleep(0.5)
 
 
 def server_row(sql, *args):
@@ -97,6 +268,48 @@ def server_row(sql, *args):
         timeout=30,
     )
     return answer(result, "server read-back")
+
+
+def refusal(result, command):
+    """A refused command's documented --json error, exit 2."""
+    if result.returncode != 2:
+        raise AssertionError(
+            f"{command} exited {result.returncode}, not a refusal: {result.stdout}"
+        )
+    return json.loads(result.stdout)["error"]
+
+
+def registry_get(path):
+    """One record read from the stack's AWID, or None when it has none."""
+    try:
+        with urllib.request.urlopen(REGISTRY + path, timeout=30) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return None
+        raise
+
+
+def home_bytes(home):
+    """The files of a home, with their bytes, to compare before and after."""
+    root = Path(home)
+    return {
+        str(path.relative_to(root)): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def publish_txt(name, value):
+    """Publish a TXT record in the stack's zone: the SOA serial advances and
+    the record is appended; CoreDNS reloads it."""
+    zone = WORK / "dns/test.zone"
+    text = re.sub(
+        r"\((\d+) 1 1 1 1\)",
+        lambda match: f"({int(match.group(1)) + 1} 1 1 1 1)",
+        zone.read_text(),
+    )
+    zone.write_text(text + f"{name}. 1 IN TXT {json.dumps(value)}\n")
 
 
 def head_build():
@@ -151,41 +364,405 @@ def workspace_connect_and_status():
     return dict(seat=member, connect=connected, status=status, stored=stored)
 
 
-def init_unsupported_zero_effects():
-    """The two specified unsupported admission forms refuse without state changes."""
-    # These are independent real-store read-backs, including updates as well as
-    # inserts. Only counts and fingerprints leave the store, never key material.
-    tables = (
-        "aweb.agents",
-        "aweb.teams",
-        "aweb.workspaces",
-        "awid.dns_namespaces",
-        "awid.id_identities",
-        "awid.did_aw_mappings",
-        "awid.public_addresses",
-        "awid.team_certificates",
-        "awid.teams",
+def id_create_in_a_prepared_namespace():
+    """An operator prepares a namespace controller in a fresh home, publishes
+    the record it prints, and creates an addressed identity: the registry then
+    holds the namespace under that controller and the address for that key."""
+    domain = f"create-{secrets.token_hex(6)}.test"
+    home = str(WORK / "aweb" / "creator")
+    flags = ["--json", "--identity-home", home]
+    prepared = answer(
+        aweb(
+            *flags,
+            "id",
+            "namespace",
+            "prepare-controller",
+            "--domain",
+            domain,
+            "--registry",
+            REGISTRY,
+        ),
+        "aweb id namespace prepare-controller",
+    )
+    if prepared["status"] != "prepared" or prepared["registry_url"] != REGISTRY:
+        raise AssertionError(f"prepare-controller answered {prepared}")
+    publish_txt(prepared["dns_name"], prepared["dns_value"])
+    # CoreDNS reloads the zone within a second. Until it serves the record,
+    # create gives its documented refusal: exit 2, naming the record to
+    # publish, with nothing written in the home or at the registry. Each
+    # attempt is checked to be exactly that before the same command runs
+    # again; any other failure fails the case.
+    before = home_bytes(home)
+    deadline = time.monotonic() + 30
+    awaiting = 0
+    while True:
+        result = aweb(*flags, "id", "create", "--name", "alice", "--domain", domain)
+        if result.returncode == 0:
+            break
+        refused = refusal(result, "aweb id create")
+        if prepared["dns_value"] not in refused["message"]:
+            raise AssertionError(
+                f"id create failed, not awaiting the record: {refused}"
+            )
+        if home_bytes(home) != before:
+            raise AssertionError("a create awaiting the record changed the home")
+        if registry_get(f"/v1/namespaces/{domain}") is not None:
+            raise AssertionError(
+                "a create awaiting the record registered the namespace"
+            )
+        awaiting += 1
+        if time.monotonic() > deadline:
+            raise AssertionError(f"DNS never served the record: {refused}")
+        time.sleep(0.5)
+    created = answer(result, "aweb id create")
+    if (
+        created["status"] != "created"
+        or created["address"] != f"{domain}/alice"
+        or created["controller_did"] != prepared["controller_did"]
+        or created["registry_url"] != REGISTRY
+    ):
+        raise AssertionError(f"id create answered {created}")
+    namespace = registry_get(f"/v1/namespaces/{domain}")
+    if namespace is None or namespace["controller_did"] != prepared["controller_did"]:
+        raise AssertionError(f"the registry holds the namespace as {namespace}")
+    address = registry_get(f"/v1/namespaces/{domain}/addresses/alice")
+    if address is None or (address["did_aw"], address["current_did_key"]) != (
+        created["did_aw"],
+        created["did_key"],
+    ):
+        raise AssertionError(f"the registry holds the address as {address}")
+    return dict(
+        prepared=prepared,
+        refusals_awaiting_the_record=awaiting,
+        created=created,
+        namespace=namespace,
+        address=address,
     )
 
-    def stored():
-        fields = []
-        for index, table in enumerate(tables):
-            fields.append(
-                f"(SELECT jsonb_build_object('rows', count(*), 'digest', "
-                f"md5(COALESCE(string_agg(row_to_json(t)::text, '' "
-                f"ORDER BY row_to_json(t)::text), ''))) FROM {table} t) AS s{index}"
-            )
-        return server_row("SELECT " + ", ".join(fields))
 
-    def files(root):
-        return {
-            str(path.relative_to(root)): (
-                path.stat().st_mode,
-                path.read_bytes() if path.is_file() else None,
-            )
-            for path in root.rglob("*")
-        }
+def id_create_refused_before_the_record():
+    """Before the namespace's record names the controller, create refuses with
+    the record to publish, and nothing changes: no file in the home and no
+    namespace at the registry."""
+    domain = f"unpublished-{secrets.token_hex(6)}.test"
+    home = str(WORK / "aweb" / "unpublished")
+    flags = ["--json", "--identity-home", home]
+    prepared = answer(
+        aweb(
+            *flags,
+            "id",
+            "namespace",
+            "prepare-controller",
+            "--domain",
+            domain,
+            "--registry",
+            REGISTRY,
+        ),
+        "aweb id namespace prepare-controller",
+    )
+    before = home_bytes(home)
+    refused = refusal(
+        aweb(*flags, "id", "create", "--name", "alice", "--domain", domain),
+        "aweb id create",
+    )
+    if prepared["dns_value"] not in refused["message"]:
+        raise AssertionError(f"the refusal does not give the record: {refused}")
+    if home_bytes(home) != before:
+        raise AssertionError("a refused create changed the home")
+    namespace = registry_get(f"/v1/namespaces/{domain}")
+    if namespace is not None:
+        raise AssertionError(f"a refused create registered the namespace: {namespace}")
+    return dict(prepared=prepared, refused=refused)
 
+
+def id_team_create_in_a_prepared_namespace():
+    """The namespace controller's home creates a team: the registry then pins
+    the team to the key saved in that home, under that controller's act, and
+    the same command again answers the same team with the same key."""
+    domain = f"team-{secrets.token_hex(6)}.test"
+    home = str(WORK / "aweb" / "team-controller")
+    flags = ["--json", "--identity-home", home]
+    prepared = answer(
+        aweb(
+            *flags,
+            "id",
+            "namespace",
+            "prepare-controller",
+            "--domain",
+            domain,
+            "--registry",
+            REGISTRY,
+        ),
+        "aweb id namespace prepare-controller",
+    )
+    publish_txt(prepared["dns_name"], prepared["dns_value"])
+    # As for id create: until DNS serves the record, team create refuses with
+    # the record to publish and changes nothing; each attempt is checked.
+    before = home_bytes(home)
+    deadline = time.monotonic() + 30
+    awaiting = 0
+    command = ["id", "team", "create", "--name", "crew", "--namespace", domain]
+    while True:
+        result = aweb(*flags, *command)
+        if result.returncode == 0:
+            break
+        refused = refusal(result, "aweb id team create")
+        if prepared["dns_value"] not in refused["message"]:
+            raise AssertionError(
+                f"id team create failed, not awaiting the record: {refused}"
+            )
+        if home_bytes(home) != before:
+            raise AssertionError("a team create awaiting the record changed the home")
+        if registry_get(f"/v1/namespaces/{domain}") is not None:
+            raise AssertionError(
+                "a team create awaiting the record registered the namespace"
+            )
+        awaiting += 1
+        if time.monotonic() > deadline:
+            raise AssertionError(f"DNS never served the record: {refused}")
+        time.sleep(0.5)
+    created = answer(result, "aweb id team create")
+    key_path = Path(home) / "team-keys" / domain / "crew.key"
+    if created != {
+        "status": "created",
+        "team_id": f"crew:{domain}",
+        "team_did_key": created.get("team_did_key"),
+        "team_key_path": str(key_path),
+        "registry_url": REGISTRY,
+    } or not str(created.get("team_did_key", "")).startswith("did:key:"):
+        raise AssertionError(f"id team create answered {created}")
+    if not key_path.is_file() or key_path.stat().st_mode & 0o777 != 0o600:
+        raise AssertionError(f"the team key file is {key_path}: not a 0600 file")
+    act = registry_get(f"/v1/namespaces/{domain}/teams/crew/key-act")
+    if act is None or (act["team_did_key"], act["signer_did_key"]) != (
+        created["team_did_key"],
+        prepared["controller_did"],
+    ):
+        raise AssertionError(f"the registry's team key act is {act}")
+    key_bytes = key_path.read_bytes()
+    again = answer(aweb(*flags, *command), "aweb id team create (again)")
+    if again != created or key_path.read_bytes() != key_bytes:
+        raise AssertionError(f"the same create again answered {again}")
+    return dict(
+        prepared=prepared,
+        refusals_awaiting_the_record=awaiting,
+        created=created,
+        key_act=act,
+        again=again,
+    )
+
+
+def id_team_register_and_set_server():
+    """The team controller's home registers its team with the service at the
+    service's origin and publishes the team's server record naming the
+    mounted base: the service stores the team under the key the registry
+    pins, and show-server reads the same base back, verified."""
+    domain = f"service-{secrets.token_hex(6)}.test"
+    flags = ["--json", "--identity-home", str(WORK / "aweb" / "service-controller")]
+    created = team_created(flags, domain)
+    team_id = created["team_id"]
+    registered = answer(
+        aweb(
+            *flags,
+            "id",
+            "team",
+            "register",
+            "--service",
+            SERVICE,
+            "--team",
+            team_id,
+        ),
+        "aweb id team register",
+    )
+    if (
+        registered["status"],
+        registered["awid_team_id"],
+        registered["service_url"],
+        registered["controller_did"],
+    ) != ("created", team_id, SERVICE_ORIGIN, created["team_did_key"]):
+        raise AssertionError(f"id team register answered {registered}")
+    # The service names the base it answers at, its mount included.
+    if SERVICE not in json.dumps(registered.get("next_steps")):
+        raise AssertionError(
+            f"the service's next steps do not name {SERVICE}: {registered}"
+        )
+    stored = server_row(
+        "SELECT team_id, team_did_key FROM aweb.teams WHERE team_id = $1",
+        team_id,
+    )
+    if stored != {"team_id": team_id, "team_did_key": created["team_did_key"]}:
+        raise AssertionError(f"the server stores the team as {stored}")
+    published = answer(
+        aweb(
+            *flags,
+            "id",
+            "team",
+            "set-server",
+            "--team",
+            "crew",
+            "--namespace",
+            domain,
+            "--url",
+            SERVICE,
+        ),
+        "aweb id team set-server",
+    )
+    if (
+        published["status"],
+        published["team_id"],
+        published["server_url"],
+        published["team_did_key"],
+        published["registry_url"],
+    ) != ("published", team_id, SERVICE, created["team_did_key"], REGISTRY):
+        raise AssertionError(f"id team set-server answered {published}")
+    shown = answer(
+        aweb(
+            *flags, "id", "team", "show-server", "--team", "crew", "--namespace", domain
+        ),
+        "aweb id team show-server",
+    )
+    if shown != dict(published, status="verified"):
+        raise AssertionError(f"show-server answered {shown}, not {published}")
+    return dict(
+        created=created,
+        registered=registered,
+        stored=stored,
+        published=published,
+        shown=shown,
+    )
+
+
+def id_team_create_refused_without_the_controller():
+    """A home that holds no controller for the namespace refuses
+    controller_key_missing, and nothing changes: no file in the home and no
+    namespace at the registry."""
+    domain = f"uncontrolled-{secrets.token_hex(6)}.test"
+    home = str(WORK / "aweb" / "other-controller")
+    flags = ["--json", "--identity-home", home]
+    answer(
+        aweb(
+            *flags,
+            "id",
+            "namespace",
+            "prepare-controller",
+            "--domain",
+            f"other-{domain}",
+            "--registry",
+            REGISTRY,
+        ),
+        "aweb id namespace prepare-controller",
+    )
+    before = home_bytes(home)
+    refused = refusal(
+        aweb(*flags, "id", "team", "create", "--name", "crew", "--namespace", domain),
+        "aweb id team create",
+    )
+    if refused["code"] != "controller_key_missing":
+        raise AssertionError(f"the refusal is not controller_key_missing: {refused}")
+    if home_bytes(home) != before:
+        raise AssertionError("a refused team create changed the home")
+    namespace = registry_get(f"/v1/namespaces/{domain}")
+    if namespace is not None:
+        raise AssertionError(
+            f"a refused team create registered the namespace: {namespace}"
+        )
+    return dict(refused=refused)
+
+
+def id_create_local():
+    """A seat's key-only identity: aweb id create --local writes aw's
+    identity.yaml and signing.key under the standing marker, registers
+    nothing, and a rerun returns the same identity."""
+    home = str(WORK / "aweb" / "local-seat")
+    flags = ["--json", "--identity-home", home]
+    created = answer(aweb(*flags, "id", "create", "--local"), "aweb id create --local")
+    if created["status"] != "created" or not created["did_key"].startswith("did:key:"):
+        raise AssertionError(f"id create --local answered {created}")
+    files = home_bytes(home)
+    for name in ("standing-home.json", "identity.yaml", "signing.key"):
+        if name not in files:
+            raise AssertionError(f"the home lacks {name}: {sorted(files)}")
+    if created["did_key"].encode() not in files["identity.yaml"]:
+        raise AssertionError("identity.yaml does not name the created key")
+    again = answer(
+        aweb(*flags, "id", "create", "--local"), "aweb id create --local again"
+    )
+    if again["status"] != "already_exists" or again["did_key"] != created["did_key"]:
+        raise AssertionError(f"the rerun answered {again}")
+    return dict(created=created, again=again)
+
+
+def id_create_no_address():
+    """A machine's registered identity: aweb id create --no-address registers
+    its own did:aw at the named registry, which then resolves it to the created
+    key; a second create in the same home refuses with identity_exists, exit 1,
+    and changes nothing."""
+    home = str(WORK / "aweb" / "machine")
+    flags = ["--json", "--identity-home", home]
+    created = answer(
+        aweb(*flags, "id", "create", "--no-address", "--registry", REGISTRY),
+        "aweb id create --no-address",
+    )
+    if created["status"] != "created" or created["registry_url"] != REGISTRY:
+        raise AssertionError(f"id create --no-address answered {created}")
+    key = registry_get(f"/v1/did/{created['did_aw']}/key")
+    if key is None or key.get("current_did_key") != created["did_key"]:
+        raise AssertionError(f"the registry resolves {created['did_aw']} as {key}")
+    before = home_bytes(home)
+    result = aweb(*flags, "id", "create", "--no-address", "--registry", REGISTRY)
+    if (
+        result.returncode != 1
+        or json.loads(result.stdout)["error"]["code"] != "identity_exists"
+    ):
+        raise AssertionError(
+            f"a second create exited {result.returncode}: {result.stdout}"
+        )
+    if home_bytes(home) != before:
+        raise AssertionError("a refused create changed the home")
+    return dict(created=created, key=key)
+
+
+# The server and registry tables a refused command must leave as they were.
+STORE_TABLES = (
+    "aweb.agents",
+    "aweb.teams",
+    "aweb.workspaces",
+    "awid.dns_namespaces",
+    "awid.id_identities",
+    "awid.did_aw_mappings",
+    "awid.public_addresses",
+    "awid.team_certificates",
+    "awid.teams",
+)
+
+
+def store_digests():
+    """Each of STORE_TABLES as its row count and digest: independent real-store
+    read-backs that see updates as well as inserts. Only counts and
+    fingerprints leave the store, never key material."""
+    fields = []
+    for index, table in enumerate(STORE_TABLES):
+        fields.append(
+            f"(SELECT jsonb_build_object('rows', count(*), 'digest', "
+            f"md5(COALESCE(string_agg(row_to_json(t)::text, '' "
+            f"ORDER BY row_to_json(t)::text), ''))) FROM {table} t) AS s{index}"
+        )
+    return server_row("SELECT " + ", ".join(fields))
+
+
+def tree_snapshot(root):
+    """Every path under root, with its mode and, for a file, its bytes."""
+    return {
+        str(path.relative_to(root)): (
+            path.stat().st_mode,
+            path.read_bytes() if path.is_file() else None,
+        )
+        for path in root.rglob("*")
+    }
+
+
+def init_unsupported_zero_effects():
+    """The two specified unsupported admission forms refuse without state changes."""
     forms = (
         (
             "init_global_resident",
@@ -226,7 +803,7 @@ def init_unsupported_zero_effects():
                         AWID_REGISTRY_URL=REGISTRY,
                         AWEB_URL=SERVICE,
                     )
-                    before_files, before_store = files(root), stored()
+                    before_files, before_store = tree_snapshot(root), store_digests()
                     selector = (
                         ["--identity-home", str(root / "fresh home")]
                         if explicit
@@ -259,9 +836,9 @@ def init_unsupported_zero_effects():
                         raise AssertionError(
                             f"{name} did not print a readable refusal: {result}"
                         )
-                    if files(root) != before_files:
+                    if tree_snapshot(root) != before_files:
                         raise AssertionError(f"{name} changed local files")
-                    after_store = stored()
+                    after_store = store_digests()
                     if after_store != before_store:
                         raise AssertionError(f"{name} changed server or registry state")
                     evidence.append(
@@ -278,7 +855,103 @@ def init_unsupported_zero_effects():
                             stores_unchanged=True,
                         )
                     )
-    return dict(controls=evidence, checked_tables=tables)
+    return dict(controls=evidence, checked_tables=STORE_TABLES)
+
+
+# A person's key signs only at a human's interactive terminal; the lane runs
+# every command with no terminal and outside an agent runtime.
+NO_TERMINAL = (
+    "this command needs a human at an interactive terminal: human_approval_required"
+)
+
+
+def refused_without_a_terminal(scenario, args, message):
+    """A person-path command run with no terminal refuses with message, exit 2,
+    in JSON and human modes, and changes no local file, server or registry
+    state. The JSON envelope is the ordinary error report: the message on
+    stderr and in the envelope; the refusal's reason is in its message."""
+    evidence = []
+    for json_output in (True, False):
+        with tempfile.TemporaryDirectory(
+            prefix="no-terminal-", dir=WORK / "aweb"
+        ) as directory:
+            root = Path(directory)
+            env = dict(
+                HOME=str(root / "user"),
+                XDG_CONFIG_HOME=str(root / "config"),
+                XDG_STATE_HOME=str(root / "state"),
+                AWEB_STANDING_IDENTITY_HOME="",
+                AWEB_IDENTITY_HOME="",
+                AWID_REGISTRY_URL=REGISTRY,
+                AWEB_URL=SERVICE,
+            )
+            before_files, before_store = tree_snapshot(root), store_digests()
+            run_args = [*args(root), *(["--json"] if json_output else [])]
+            result = aweb(*run_args, cwd=root, env=env)
+            if result.returncode != 2:
+                raise AssertionError(
+                    f"{scenario} exit={result.returncode}, stderr={result.stderr!r}"
+                )
+            if result.stderr != message + "\n":
+                raise AssertionError(
+                    f"{scenario} did not print its refusal: {result.stderr!r}"
+                )
+            reported = None
+            if json_output:
+                reported = json.loads(result.stdout)
+                if reported["error"]["message"] != message:
+                    raise AssertionError(f"{scenario} answered {reported}")
+            elif result.stdout:
+                raise AssertionError(f"{scenario} wrote stdout: {result.stdout!r}")
+            if tree_snapshot(root) != before_files:
+                raise AssertionError(f"{scenario} changed local files")
+            if store_digests() != before_store:
+                raise AssertionError(f"{scenario} changed server or registry state")
+            evidence.append(
+                dict(
+                    scenario=scenario,
+                    mode="json" if json_output else "human",
+                    exit=result.returncode,
+                    answer=reported,
+                    human_message=result.stderr.strip(),
+                    files_unchanged=True,
+                    stores_unchanged=True,
+                )
+            )
+    return dict(controls=evidence, checked_tables=STORE_TABLES)
+
+
+def id_human_init_without_a_terminal():
+    """aweb id human init prepares a person only at a human's terminal."""
+    return refused_without_a_terminal(
+        "id_human_init",
+        lambda root: ["id", "human", "init", "--domain", "example.com"],
+        NO_TERMINAL,
+    )
+
+
+def id_parent_request_as_a_person_without_a_terminal():
+    """aweb id parent request --human signs as the person only at a human's
+    terminal, and asks before it reads the person or writes --out."""
+    person = "did:aw:3YDAM5ZLRKg7eHH1Zs6sSMwkga8w"
+    return refused_without_a_terminal(
+        "id_parent_request_human",
+        lambda root: [
+            "id",
+            "parent",
+            "request",
+            "--human",
+            person,
+            "--human-domain",
+            "example.com",
+            "--invitation-id",
+            "11111111-1111-4111-8111-111111111111",
+            "--root-parent",
+            "--out",
+            str(root / "request.json"),
+        ],
+        f"--human signs as {person}: {NO_TERMINAL}",
+    )
 
 
 def connect(home, team_id):
@@ -332,7 +1005,7 @@ def published_keys(member):
     )
 
 
-def home_files(member):
+def member_file_stats(member):
     """Every file under the member's home with its size and modification time."""
     root = Path(member["home"])
     return {
@@ -346,7 +1019,7 @@ def encryption_key_setup():
     """setup creates the member's key and publishes it to the service; a repeat
     publishes the same key. Before it, show refuses a home with no keyring."""
     member = connected("keyholder")
-    before = home_files(member)
+    before = member_file_stats(member)
     refused = key_command(member, "show")
     if (
         refused.returncode != 2
@@ -355,7 +1028,7 @@ def encryption_key_setup():
         raise AssertionError(
             f"show with no keyring: {refused.returncode} {refused.stdout}"
         )
-    if home_files(member) != before:
+    if member_file_stats(member) != before:
         raise AssertionError("show with no keyring changed the home")
 
     created = answer(key_command(member, "setup"), "aweb id encryption-key setup")
@@ -412,7 +1085,7 @@ def encryption_key_show():
     the home nor the service's keys."""
     member = connected("inspector")
     created = answer(key_command(member, "setup"), "aweb id encryption-key setup")
-    files, stored = home_files(member), published_keys(member)
+    files, stored = member_file_stats(member), published_keys(member)
     shown = answer(key_command(member, "show"), "aweb id encryption-key show")
     for field in (
         "key_id",
@@ -427,7 +1100,7 @@ def encryption_key_show():
             )
     if shown["status"] != "present":
         raise AssertionError(f"show answered {shown}")
-    if home_files(member) != files or published_keys(member) != stored:
+    if member_file_stats(member) != files or published_keys(member) != stored:
         raise AssertionError("show changed the home or the service's keys")
     return dict(seat=member, shown=shown)
 
@@ -858,10 +1531,328 @@ def mail_inbox():
     return dict(member=member, first=first, rest=rest, listed=listed)
 
 
+def seat_files(home):
+    """A grant seat's files as stored: its grant.yaml and its session key's
+    did:key, read independently of aweb."""
+    result = subprocess.run(
+        [
+            SERVER_PYTHON,
+            "-c",
+            "import base64,json,sys,yaml\n"
+            "from pathlib import Path\n"
+            "from awid.did import did_key_from_signing_key\n"
+            "home=Path(sys.argv[1])\n"
+            "pem=(home/'grant-signing.key').read_text().splitlines()\n"
+            "assert pem[0]=='-----BEGIN ED25519 PRIVATE KEY-----', pem[0]\n"
+            "seed=base64.b64decode(''.join(pem[1:-1]))\n"
+            "grant=yaml.safe_load((home/'grant.yaml').read_text())\n"
+            "print(json.dumps(dict(grant=grant,session_did=did_key_from_signing_key(seed))))",
+            str(home),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    return answer(result, "grant seat read-back")
+
+
+def id_grant_mint():
+    """A connected resident mints a grant: the seat holds aw's grant home under
+    the standing marker, naming the verified service and team key, and the
+    server holds the grant for the seat's own session key."""
+    member = seat("resident")
+    home = ["--json", "--identity-home", member["home"]]
+    answer(
+        aweb(
+            *home,
+            "workspace",
+            "connect",
+            "--service",
+            SERVICE,
+            "--team",
+            member["team_id"],
+        ),
+        "aweb workspace connect",
+    )
+    out = WORK / "aweb" / "resident-grant-seat"
+    minted = answer(
+        aweb(
+            *home,
+            "--team",
+            member["team_id"],
+            "id",
+            "grant",
+            "mint",
+            "--scope",
+            "mail.read",
+            "--ttl",
+            "5m",
+            "--label",
+            "user-paths",
+            "--out",
+            str(out),
+        ),
+        "aweb id grant mint",
+    )
+    if (minted["team_id"], minted["out"], minted["alias"]) != (
+        member["team_id"],
+        str(out),
+        member["alias"],
+    ) or (minted["apps"], minted["skipped_apps"]) != ([], []):
+        raise AssertionError(f"mint answered {minted}")
+    names = sorted(os.listdir(out))
+    if names != ["grant-signing.key", "grant.yaml", "standing-home.json"]:
+        raise AssertionError(f"the grant seat holds {names}")
+    files = seat_files(out)
+    grant = files["grant"]
+    team = server_row(
+        "SELECT team_did_key FROM aweb.teams WHERE team_id = $1", member["team_id"]
+    )
+    expected = dict(
+        grant_id=minted["grant_id"],
+        team_id=member["team_id"],
+        aweb_url=SERVICE,
+        team_did_key=team and team["team_did_key"],
+    )
+    if {key: grant.get(key) for key in expected} != expected:
+        raise AssertionError(f"grant.yaml holds {grant}, want {expected}")
+    if (grant["subject"]["alias"], grant["subject"]["did_key"]) != (
+        member["alias"],
+        member["did"],
+    ):
+        raise AssertionError(f"grant.yaml names subject {grant['subject']}")
+    stored = server_row(
+        "SELECT team_id, grant_did_key, scopes, label, revoked_at "
+        "FROM aweb.identity_session_grants WHERE grant_id = $1::uuid",
+        minted["grant_id"],
+    )
+    if stored != dict(
+        team_id=member["team_id"],
+        grant_did_key=files["session_did"],
+        scopes=["mail.read"],
+        label="user-paths",
+        revoked_at=None,
+    ):
+        raise AssertionError(
+            f"the server stores {stored} for the grant, not the seat's session key "
+            f"{files['session_did']}"
+        )
+    return dict(seat=member, mint=minted, grant=grant, stored=stored)
+
+
+def id_grant_list_show_revoke():
+    """A resident lists, shows and revokes its own grant: each answer matches
+    the server's stored grant, and the revoke's release is confirmed only
+    when the server records the revocation."""
+    member = seat("revoker")
+    home = ["--json", "--identity-home", member["home"]]
+    answer(
+        aweb(
+            *home,
+            "workspace",
+            "connect",
+            "--service",
+            SERVICE,
+            "--team",
+            member["team_id"],
+        ),
+        "aweb workspace connect",
+    )
+    team = ["--team", member["team_id"], "id", "grant"]
+    minted = answer(
+        aweb(
+            *home,
+            *team,
+            "mint",
+            "--scope",
+            "mail.read",
+            "--out",
+            str(WORK / "aweb" / "revoker-grant-seat"),
+        ),
+        "aweb id grant mint",
+    )
+    grant_id = minted["grant_id"]
+    listed = answer(aweb(*home, *team, "list"), "aweb id grant list")
+    if [grant["grant_id"] for grant in listed["grants"]] != [grant_id]:
+        raise AssertionError(f"list answered {listed}, not the one minted grant")
+    shown = answer(aweb(*home, *team, "show", grant_id), "aweb id grant show")
+    stored = server_row(
+        "SELECT grant_did_key, scopes, revoked_at "
+        "FROM aweb.identity_session_grants WHERE grant_id = $1::uuid",
+        grant_id,
+    )
+    if (
+        shown["grant_id"],
+        shown["team_id"],
+        shown["status"],
+        shown["grant_did_key"],
+        shown["scopes"],
+    ) != (
+        grant_id,
+        member["team_id"],
+        "active",
+        stored and stored["grant_did_key"],
+        ["mail.read"],
+    ) or stored["revoked_at"] is not None:
+        raise AssertionError(f"show answered {shown}; the server stores {stored}")
+    revoked = answer(
+        aweb(*home, *team, "revoke", grant_id, "--expect-subject", member["alias"]),
+        "aweb id grant revoke",
+    )
+    release = revoked["release"]
+    if (
+        revoked["status"],
+        revoked["grant_id"],
+        release["effect"],
+        release["team_id"],
+        release["subject"]["alias"],
+        release["subject"]["did"],
+        release["target"],
+        release["outcome"],
+        release["code"],
+        release["next_step"],
+    ) != (
+        "revoked",
+        grant_id,
+        "revoke_grant",
+        member["team_id"],
+        member["alias"],
+        member["did"],
+        {"grant_id": grant_id},
+        "confirmed",
+        "",
+        "",
+    ):
+        raise AssertionError(f"revoke answered {revoked}")
+    after = server_row(
+        "SELECT revoked_at FROM aweb.identity_session_grants WHERE grant_id = $1::uuid",
+        grant_id,
+    )
+    if not after or after["revoked_at"] is None:
+        raise AssertionError(f"the server stores {after} after a confirmed revoke")
+    repeated = answer(
+        aweb(*home, *team, "revoke", grant_id), "aweb id grant revoke (repeat)"
+    )
+    if (repeated["revoked_at"], repeated["release"]["outcome"]) != (
+        revoked["revoked_at"],
+        "confirmed",
+    ):
+        raise AssertionError(
+            f"a repeated revoke answered {repeated}, not the original revocation"
+        )
+    return dict(seat=member, list=listed, show=shown, revoke=revoked, stored=after)
+
+
+def app_tables():
+    """The server's app installation state, as counts and digests only."""
+    tables = (
+        "aweb.team_app_installs",
+        "aweb.app_installation_requests",
+        "aweb.app_event_subscriptions",
+        "aweb.app_install_admin_audit",
+    )
+    fields = [
+        f"(SELECT jsonb_build_object('rows', count(*), 'digest', "
+        f"md5(COALESCE(string_agg(row_to_json(t)::text, '' "
+        f"ORDER BY row_to_json(t)::text), ''))) FROM {table} t) AS s{index}"
+        for index, table in enumerate(tables)
+    ]
+    return server_row("SELECT " + ", ".join(fields))
+
+
+def tree(root):
+    """Every entry under root with its mode and, for a file, its bytes."""
+    root = Path(root)
+    return {
+        str(path.relative_to(root)): (
+            path.stat().st_mode,
+            path.read_bytes() if path.is_file() else None,
+        )
+        for path in root.rglob("*")
+    }
+
+
+def plugin_install_refusals():
+    """A connected resident lists no apps. An executable plugin source is
+    refused, and so is any install from the resident's own grant seat. Neither
+    refusal changes the resident's home, the seat or the server's app state."""
+    member = connected("app-resident")
+    resident = [
+        "--json",
+        "--identity-home",
+        member["home"],
+        "--team",
+        member["team_id"],
+    ]
+    listed = answer(aweb(*resident, "plugin", "list"), "aweb plugin list")
+    if listed != {"plugins": []}:
+        raise AssertionError(f"a fresh resident lists {listed}")
+    seat_home = WORK / "aweb" / "app-resident-grant-seat"
+    minted = answer(
+        aweb(
+            *resident,
+            "id",
+            "grant",
+            "mint",
+            "--scope",
+            "mail.read",
+            "--ttl",
+            "5m",
+            "--out",
+            str(seat_home),
+        ),
+        "aweb id grant mint",
+    )
+    refusals = (
+        (
+            "executable source",
+            resident,
+            "./aw-notes",
+            "executable_plugin_refused",
+        ),
+        (
+            "grant seat",
+            ["--json", "--identity-home", str(seat_home)],
+            "https://folio.example.test",
+            "app_management_denied",
+        ),
+    )
+    evidence = []
+    for name, selector, source, code in refusals:
+        before = (tree(member["home"]), tree(seat_home), app_tables())
+        result = aweb(*selector, "plugin", "install", source)
+        if result.returncode != 2:
+            raise AssertionError(
+                f"{name}: exit {result.returncode}, stdout {result.stdout!r}, "
+                f"stderr {result.stderr!r}"
+            )
+        refused = json.loads(result.stdout)["error"]
+        if refused["code"] != code:
+            raise AssertionError(f"{name}: refused {refused}, want {code}")
+        if (tree(member["home"]), tree(seat_home), app_tables()) != before:
+            raise AssertionError(f"{name}: a refused install changed state")
+        evidence.append(dict(refusal=name, error=refused, unchanged=True))
+    for name in ("app-approvals.json", "plugins", "grants"):
+        if (Path(member["home"]) / name).exists():
+            raise AssertionError(
+                f"the resident home holds {name} with no app installed"
+            )
+    return dict(seat=member, listed=listed, grant=minted["grant_id"], refusals=evidence)
+
+
 CASES = {
     "aweb/version/head-build": head_build,
     "aweb/workspace/connect-and-status": workspace_connect_and_status,
+    "aweb/id-create/in-a-prepared-namespace": id_create_in_a_prepared_namespace,
+    "aweb/id-create/refused-before-the-record": id_create_refused_before_the_record,
+    "aweb/id-team-create/in-a-prepared-namespace": id_team_create_in_a_prepared_namespace,
+    "aweb/id-team-create/refused-without-the-controller": id_team_create_refused_without_the_controller,
+    "aweb/id-team/register-and-set-server": id_team_register_and_set_server,
+    "aweb/id-create/local": id_create_local,
+    "aweb/id-create/no-address": id_create_no_address,
     "aweb/init/unsupported-zero-effects": init_unsupported_zero_effects,
+    "aweb/id-human/init-without-a-terminal": id_human_init_without_a_terminal,
+    "aweb/id-parent/request-as-a-person-without-a-terminal": id_parent_request_as_a_person_without_a_terminal,
     "aweb/encryption-key/setup": encryption_key_setup,
     "aweb/encryption-key/rotate": encryption_key_rotate,
     "aweb/encryption-key/show": encryption_key_show,
@@ -872,6 +1863,9 @@ CASES = {
     "aweb/chat/send-and-leave": chat_send_and_leave,
     "aweb/chat/send-and-wait": chat_send_and_wait,
     "aweb/chat/send": chat_send,
+    "aweb/id-grant/mint": id_grant_mint,
+    "aweb/id-grant/list-show-revoke": id_grant_list_show_revoke,
+    "aweb/plugin/install-refusals": plugin_install_refusals,
 }
 
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,10 +33,26 @@ type teamWorld struct {
 
 func newTeamWorld(t *testing.T, ctx context.Context, env ...string) *teamWorld {
 	t.Helper()
-	domain := freshDomain(t)
+	return newTeamWorldIn(t, ctx, freshDomain(t), env...)
+}
+
+// newTeamWorldIn is newTeamWorld for the namespace domain.
+func newTeamWorldIn(t *testing.T, ctx context.Context, domain string, env ...string) *teamWorld {
+	t.Helper()
 	namespaceKey := newKey(t)
-	stack := startRealStack(t, ctx, domain, didOf(namespaceKey), "", env...)
-	registry := awid.NewAWIDRegistryClient(nil, stack.TXTResolver())
+	settings := append([]string{"AW_COMMAND_STANDING=true"}, env...)
+	stack := startRealStack(t, ctx, domain, didOf(namespaceKey), "", settings...)
+	t.Setenv("SSL_CERT_FILE", stack.RegistryCAFile)
+	// The module's Go 1.26 language version retains the older platform-root
+	// default, even with a Go 1.27 compiler. Opt the test into file-based CA
+	// verification; older Linux toolchains already use SSL_CERT_FILE.
+	t.Setenv("GODEBUG", strings.Trim(os.Getenv("GODEBUG")+",x509sslcertoverrideplatform=1", ","))
+	if client := stack.RegistryHTTPClient(t); client != nil {
+		previous := http.DefaultClient
+		http.DefaultClient = client
+		t.Cleanup(func() { http.DefaultClient = previous })
+	}
+	registry := awid.NewAWIDRegistryClient(stack.RegistryHTTPClient(t), stack.TXTResolver())
 	if err := registry.Resolver.TrustRegistryOrigin(stack.RegistryURL); err != nil {
 		t.Fatal(err)
 	}

@@ -46,6 +46,7 @@ from awid.identity_observation import IdentityKindObservation
 from aweb.id_chain_auth import (
     authenticate_id_chain,
     read_id_chain_header,
+    selected_id_registry,
     stored_id_chain,
 )
 from aweb.identity_address import AddressResolution, AddressResolutionState
@@ -608,7 +609,9 @@ async def resolve_team_membership(
                     "standing_certificate_sha256 = NULL, standing_issuer = NULL, "
                     "standing_did_aw = NULL, standing_address = NULL, "
                     "standing_identity_issuer = NULL, standing_id_chain = NULL, "
-                    "standing_id_chain_result = NULL WHERE agent_id = $1",
+                    "standing_id_chain_result = NULL, standing_id_certificate_sha256 = NULL, "
+                    "standing_id_did_key = NULL, standing_id_handle = NULL "
+                    "WHERE agent_id = $1",
                     row["agent_id"],
                     presented_certificate_id,
                     verified_team_did_key,
@@ -826,13 +829,30 @@ async def verify_request_certificate(
         cert_info["_identity_evidence_fallback"] = fallback
         cert_info["_identity_evidence_deadline"] = deadline
     else:
+        # An identity whose verified chain selects another registry is read
+        # there: a 404 at this server's own registry does not say it is
+        # unknown or unenrolled (docs/id-certificates.md:965-1011).
+        selected = await selected_id_registry(
+            request,
+            did_key=did_key,
+            did_aw=cert_info.get("member_did_aw", "") or "",
+            live=live,
+        )
         binding = await verify_identity_binding(
             request,
             did_key=did_key,
             did_aw=cert_info.get("member_did_aw", ""),
             address=cert_info.get("member_address", ""),
             fresh=fresh,
+            registry_origin=selected.origin if selected is not None else None,
         )
+        if selected is not None and (
+            binding.id_tree is None
+            or not binding.id_tree.enrolled
+            or binding.id_tree.domain != selected.domain
+        ):
+            # The selected registry's own enrollment must agree with the chain.
+            raise IdentityBindingError(IdentityBindingCode.MISMATCH)
         await authenticate_id_chain(request, binding, live=live)
     cert_info["_identity_evidence"] = identity_evidence
     cert_info["identity_kind"] = getattr(request.state, "identity_kind", None)
@@ -843,6 +863,9 @@ async def verify_request_certificate(
     cert_info["did_aw_verified_key"] = did_key if binding.did_aw else ""
     # Include the registry-resolved team key (not the certificate's claim)
     cert_info["verified_team_did_key"] = team_did_key
+    # The standing value the member signed, for an act that consumes it
+    # outside ordinary admission (cross-issuer connect records its handle).
+    cert_info["signed_standing"] = envelope.payload.get("standing")
     if live:
         cert_info["live_authority"] = LiveAuthority(
             team_id=cert_info["team_id"],
@@ -882,7 +905,8 @@ async def _admit_by_standing(
         """
         SELECT accepted_team_did_key, standing_certificate_sha256, standing_issuer,
                standing_did_aw, standing_address, standing_identity_issuer,
-               standing_id_chain, standing_id_chain_result
+               standing_id_chain, standing_id_chain_result,
+               standing_id_certificate_sha256, standing_id_did_key, standing_id_handle
         FROM {{tables.agents}}
         WHERE team_id = $1 AND did_key = $2 AND deleted_at IS NULL
         """,
@@ -902,15 +926,20 @@ async def _admit_by_standing(
     request.state.member_standing = (feeds, admitted)
     cert_info = project_verified_team_certificate(admitted.certificate.claims)
     cert_info["certificate_fingerprint"] = admitted.certificate.fingerprint
-    return cert_info, row["accepted_team_did_key"], _reusable_identity(row, cert_info)
+    return (
+        cert_info,
+        row["accepted_team_did_key"],
+        _reusable_identity(row, cert_info, admitted),
+    )
 
 
-def _reusable_identity(row, cert_info: dict) -> dict | None:
-    """The row's live-connect identity evidence, where its issuer covers it.
+def _reusable_identity(row, cert_info: dict, admitted) -> dict | None:
+    """The row's live-connect identity evidence, where an admitted statement covers it.
 
-    Reused only for a local identity or one whose own registry is the team's
-    standing issuer, and only when the certificate claims that identity. An
-    identity committed by another registry keeps its live checks.
+    Reused only when the certificate claims that identity, and the identity
+    is local, or its registry is the team's standing issuer, or this request's
+    ID statement from that registry was admitted. Otherwise the identity
+    keeps its live checks.
     """
     result = stored_id_chain(row["standing_id_chain_result"])
     if result is None:
@@ -918,10 +947,14 @@ def _reusable_identity(row, cert_info: dict) -> dict | None:
     did_aw = row["standing_did_aw"] or ""
     if (cert_info.get("member_did_aw") or "") != did_aw:
         return None
-    # Any global fact, or a chain a local seat carries, must be committed by
-    # the team's standing issuer (docs/awid-sot.md, the commit rule).
+    # Any global fact, or a chain a local seat carries, must be committed by a
+    # registry whose admitted statement this request carries (docs/awid-sot.md,
+    # the commit rule).
     has_facts = bool(did_aw or row["standing_address"] or row["standing_id_chain"])
-    if has_facts and row["standing_identity_issuer"] != row["standing_issuer"]:
+    covering = {admitted.team.statement.issuer}
+    if admitted.identity is not None:
+        covering.add(admitted.identity.statement.issuer)
+    if has_facts and row["standing_identity_issuer"] not in covering:
         return None
     return {
         "did_aw": did_aw,

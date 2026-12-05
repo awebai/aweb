@@ -67,6 +67,11 @@ type DIDMapping struct {
 	CurrentDIDKey string    `json:"current_did_key"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
+	// Standing is the registry-signed ID statement for the holder's exact
+	// current registered ID certificate, present when the registry can attest
+	// it (docs/awid-sot.md, "Acquiring the statement"). The holder verifies it
+	// before use.
+	Standing json.RawMessage `json:"standing,omitempty"`
 }
 
 type RegistryNamespace struct {

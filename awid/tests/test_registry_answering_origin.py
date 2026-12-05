@@ -168,9 +168,9 @@ async def test_status_refresh_records_its_origin_and_fresh_hits_do_no_discovery(
         domain_registry_resolver=resolve,
     )
     try:
-        assert (
-            await client.id_chain_evidence(BUNDLE, SUBJECT, domain=DOMAIN)
-        ).status == {"registry": "a"}
+        evidence = await client.id_chain_evidence(BUNDLE, SUBJECT, domain=DOMAIN)
+        assert evidence.status == {"registry": "a"}
+        assert evidence.registry_origin == first.origin
         a_entries = {
             key: value
             for key, value in redis.values.items()
@@ -179,9 +179,10 @@ async def test_status_refresh_records_its_origin_and_fresh_hits_do_no_discovery(
         selected = fallback.origin
         # A fresh hit retains the recorded origin; no discovery or HTTP work.
         clock[0] += 60
-        assert (
-            await client.id_chain_evidence(BUNDLE, SUBJECT, domain=DOMAIN)
-        ).status == {"registry": "a"}
+        evidence = await client.id_chain_evidence(BUNDLE, SUBJECT, domain=DOMAIN)
+        assert evidence.status == {"registry": "a"}
+        # The cached answer keeps the origin that answered it.
+        assert evidence.registry_origin == first.origin
         assert (
             len(routes)
             == len(registry_audience_dns.queries)
@@ -190,9 +191,9 @@ async def test_status_refresh_records_its_origin_and_fresh_hits_do_no_discovery(
         )
         assert fallback.requests == []
         clock[0] += 1
-        assert (
-            await client.id_chain_evidence(BUNDLE, SUBJECT, domain=DOMAIN)
-        ).status == {"registry": "b"}
+        evidence = await client.id_chain_evidence(BUNDLE, SUBJECT, domain=DOMAIN)
+        assert evidence.status == {"registry": "b"}
+        assert evidence.registry_origin == fallback.origin
         assert all(redis.values[key] == value for key, value in a_entries.items())
         assert any(
             fallback.origin in key for key in redis.values if ":registry_cache:" in key
@@ -316,3 +317,101 @@ async def test_id_write_fences_other_clients_using_the_same_canonical_origin(
     finally:
         await reader.aclose()
         await writer.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_key_read_at_a_selected_origin_answers_from_there_without_the_home_credential(
+    peer_factory,
+):
+    """docs/identity-messaging-contract.md:251-262 keeps an identity's data on
+    its selected origin; the home service token goes only to the home
+    registry (registry.py _request_json), and no home cache entry is written
+    for another origin's answer."""
+    home, selected = peer_factory(), peer_factory()
+    stable = "did:aw:2CpQ8mJ9hK1eLvYz8Q4mJ9hK1eLvYz8"
+    current = did_from_public_key(generate_keypair()[1])
+    home.status, home.response = 404, b'{"detail":"not found"}'
+    selected.response = json.dumps(
+        {
+            "did_aw": stable,
+            "current_did_key": current,
+            "id_tree": {"enrolled": True, "domain": "id.example"},
+        }
+    ).encode()
+    redis = FakeRedis()
+    client = CachedRegistryClient(
+        home.origin,
+        redis,
+        transport=httpx.AsyncHTTPTransport(trust_env=False),
+        service_token="unit-home-service-capability-at-least-32-bytes",
+    )
+    try:
+        resolution = await client.resolve_key_fresh(
+            stable, registry_url=selected.origin
+        )
+    finally:
+        await client.aclose()
+    assert (resolution.did_aw, resolution.current_did_key) == (stable, current)
+    assert resolution.id_tree.enrolled and resolution.id_tree.domain == "id.example"
+    assert home.requests == []
+    assert [(method, path) for method, path, _ in selected.requests] == [
+        ("GET", f"/v1/did/{stable}/key")
+    ]
+    assert "authorization" not in selected.request_headers[0]
+    assert not any(":did_key:" in key for key in redis.values)
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_address_read_keeps_the_origin_that_answered_it(peer_factory):
+    """An address is read at the registry its domain selects, independently of
+    the key's. The fresh read and the binding observation keep that answering
+    origin; a cached copy names none, and the cache entry is unchanged."""
+    from awid.identity_observation import observe_identity_binding
+    from awid.log import canonical_server_origin
+
+    home, selected = peer_factory(), peer_factory()
+    stable = "did:aw:2CpQ8mJ9hK1eLvYz8Q4mJ9hK1eLvYz8"
+    current = did_from_public_key(generate_keypair()[1])
+    domain = "addresses.example"
+    home.replies[("GET", f"/v1/did/{stable}/key")] = (
+        200,
+        json.dumps({"did_aw": stable, "current_did_key": current}).encode(),
+    )
+    selected.replies[("GET", f"/v1/namespaces/{domain}/addresses/member")] = (
+        200,
+        json.dumps(
+            {
+                "address_id": "address",
+                "domain": domain,
+                "name": "member",
+                "did_aw": stable,
+                "current_did_key": current,
+                "created_at": "2026-01-01T00:00:00Z",
+            }
+        ).encode(),
+    )
+
+    async def route(requested):
+        assert requested == domain
+        return selected.origin
+
+    redis = FakeRedis()
+    client = CachedRegistryClient(
+        home.origin,
+        redis,
+        transport=httpx.AsyncHTTPTransport(trust_env=False),
+        domain_registry_resolver=route,
+    )
+    try:
+        fresh = await client.resolve_address_fresh(domain, "member")
+        cached = await client.resolve_address(domain, "member")
+        binding = await observe_identity_binding(
+            client, did_key=current, did_aw=stable, address=f"{domain}/member"
+        )
+    finally:
+        await client.aclose()
+    assert fresh.registry_origin == canonical_server_origin(selected.origin)
+    assert cached == fresh and cached.registry_origin is None
+    assert not any("registry_origin" in str(value) for value in redis.values.values())
+    assert binding.registry_origin == canonical_server_origin(home.origin)
+    assert binding.address_registry_origin == canonical_server_origin(selected.origin)

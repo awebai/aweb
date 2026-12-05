@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from dataclasses import dataclass
 from time import monotonic
 from types import SimpleNamespace
 from typing import Any
@@ -13,7 +14,10 @@ from awid.id_certificates import (
     IDCertificateError,
     decode_id_chain_header,
     request_disposition,
+    status_request,
+    verify_id_chain,
 )
+from awid.log import canonical_server_origin
 from fastapi import HTTPException, Request
 
 from aweb.application_state import (
@@ -155,6 +159,55 @@ async def authenticate_id_chain(
         )
     request.state.id_chain = bundle
     return result
+
+
+@dataclass(frozen=True)
+class SelectedIDRegistry:
+    """The identity registry a verified presented chain selects."""
+
+    origin: str
+    domain: str
+
+
+async def selected_id_registry(
+    request: Request, *, did_key: str, did_aw: str, live: bool
+) -> SelectedIDRegistry | None:
+    """The registry the presented chain selects for did_aw, when it is not home.
+
+    docs/team-auth-envelope-v2.md:109-124: the registry selected for the
+    member's nearest registered identity owns its ID statement. The chain
+    names only a candidate domain (status_request). The evidence owner
+    acquires that domain's status at the registry its DNS authority routes
+    to, and the existing verifier (DNS/controller agreement, DID continuity,
+    the subject's current key, current heads, the whole chain) establishes
+    the answer; the origin that answered is the selection. Anything less
+    selects nothing, and the binding is read at the configured registry.
+    The caller must still read the key and enrollment at the selection and
+    require them to agree with the chain (docs/id-certificates.md:965-1011).
+    """
+    if not did_aw:
+        return None
+    subject = {"id": did_aw, "did_key": did_key}
+    try:
+        bundle = read_id_chain_header(request)
+        plan = status_request(bundle, subject) if bundle is not None else None
+    except IDCertificateError:
+        return None
+    if plan is None:
+        return None
+    client = application_registry_client(request.app.state)
+    read_evidence = getattr(client, "id_chain_evidence", None)
+    if not callable(read_evidence):
+        return None
+    domain = plan["domain"]
+    evidence = await read_evidence(bundle, subject, domain=domain, fresh=live)
+    result = verify_id_chain(bundle, subject=subject, evidence=evidence, domain=domain)
+    origin = getattr(evidence, "registry_origin", None)
+    if result["identity_valid"] is not True or not origin:
+        return None
+    if origin == canonical_server_origin(client.registry_url):
+        return None
+    return SelectedIDRegistry(origin=origin, domain=domain)
 
 
 def stored_id_chain(value):
