@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -18,7 +19,14 @@ import (
 const (
 	nodeProbeTimeout = 10 * time.Second
 	nodeProbeLimit   = 64
+	// nodeProbeWaitDelay bounds the wait for the answer pipe after the probe
+	// exits or is killed, which a descendant could otherwise hold open.
+	nodeProbeWaitDelay = 2 * time.Second
 )
+
+// nodeVersionAnswer is what Node prints for --version: v and a release, or a
+// pre-release, which is a version found but never in SupportedNode.
+var nodeVersionAnswer = regexp.MustCompile(`^v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)$`)
 
 // CheckNode admits the host interpreter at path before it is used for the
 // launcher: an absolute canonical path (a path that now resolves elsewhere is
@@ -53,12 +61,16 @@ func CheckNode(path string) (Interpreter, error) {
 	if err != nil {
 		return Interpreter{}, err
 	}
-	version, release := strings.CutPrefix(answer, "v")
-	if !release || !inSupportedRange(version) {
+	found := nodeVersionAnswer.FindStringSubmatch(answer)
+	if found == nil {
+		return Interpreter{}, refuse(StepInterpreter, "the interpreter %s did not answer a Node.js version to --version (it answered %q)", path, answer)
+	}
+	version := found[1]
+	if !inSupportedRange(version) {
 		return Interpreter{}, &Refusal{
 			Step:   StepInterpreter,
 			Reason: ReasonNodeUnsupported,
-			Detail: ReasonNodeUnsupported + ": the framework needs Node.js " + SupportedNode + "; " + path + " is Node.js " + displayVersion(answer),
+			Detail: ReasonNodeUnsupported + ": the framework needs Node.js " + SupportedNode + "; " + path + " is Node.js " + version,
 		}
 	}
 	return Interpreter{Path: path, Version: version}, nil
@@ -97,19 +109,13 @@ func probeNodeVersion(path string) (string, error) {
 	cmd := exec.CommandContext(ctx, path, "--version")
 	cmd.Env = []string{}
 	cmd.Dir = "/"
+	cmd.WaitDelay = nodeProbeWaitDelay
 	var stdout bytes.Buffer
 	cmd.Stdout = &limitedBuffer{buffer: &stdout, limit: nodeProbeLimit}
 	if err := cmd.Run(); err != nil {
 		return "", refuse(StepInterpreter, "the interpreter %s did not answer --version: %v", path, err)
 	}
 	return strings.TrimSuffix(stdout.String(), "\n"), nil
-}
-
-func displayVersion(version string) string {
-	if version == "" {
-		return "of no version"
-	}
-	return version
 }
 
 // limitedBuffer fails a write past its limit, which ends the probe.

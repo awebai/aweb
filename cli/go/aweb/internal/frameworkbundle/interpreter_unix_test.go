@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeNode writes an executable that answers --version with version, standing
@@ -56,8 +57,6 @@ func TestCheckNodeAdmitsEachVersionInRangeAndRefusesTheRest(t *testing.T) {
 		{"v21.99.99", false},
 		{"v20.18.0", false},
 		{"v24.0.0-nightly20260101", false},
-		{"22.13.0", false},
-		{"", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.version, func(t *testing.T) {
@@ -105,6 +104,9 @@ func TestCheckNodeRefusesAnUnusableInterpreter(t *testing.T) {
 			}
 			return node
 		}, "is not an executable regular file"},
+		{"an answer without the v", func(t *testing.T, dir string) string { return fakeNode(t, dir, "22.13.0") }, "did not answer a Node.js version"},
+		{"an empty answer", func(t *testing.T, dir string) string { return fakeNode(t, dir, "") }, "did not answer a Node.js version"},
+		{"a word for an answer", func(t *testing.T, dir string) string { return fakeNode(t, dir, "vnext") }, "did not answer a Node.js version"},
 		{"no version answer", func(t *testing.T, dir string) string {
 			node := filepath.Join(dir, "node")
 			if err := os.WriteFile(node, []byte("#!/bin/sh\nexit 3\n"), 0o755); err != nil {
@@ -118,7 +120,29 @@ func TestCheckNodeRefusesAnUnusableInterpreter(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := CheckNode(tc.node(t, canonicalTempDir(t)))
 			wantRefusal(t, err, StepInterpreter, tc.detail)
+			var refusal *Refusal
+			_ = errors.As(err, &refusal)
+			if refusal.Reason != "" || strings.Contains(err.Error(), ReasonNodeUnsupported) {
+				t.Fatalf("an unusable interpreter is reported as an unsupported version: %v (reason %q)", err, refusal.Reason)
+			}
 		})
+	}
+}
+
+// A probe whose descendant keeps the answer pipe open is bounded by the time
+// limit and its wait delay, not by the descendant's lifetime.
+func TestCheckNodeProbeIsBoundedWhenADescendantHoldsTheAnswer(t *testing.T) {
+	dir := canonicalTempDir(t)
+	node := filepath.Join(dir, "node")
+	script := "#!/bin/sh\necho v22.13.0\n(sleep 60) &\nexit 0\n"
+	if err := os.WriteFile(node, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chmod(t, node, 0o755)
+	started := time.Now()
+	_, _ = CheckNode(node)
+	if elapsed := time.Since(started); elapsed > nodeProbeTimeout+nodeProbeWaitDelay+2*time.Second {
+		t.Fatalf("the probe took %s, past its limit", elapsed)
 	}
 }
 
