@@ -1713,10 +1713,17 @@ managed starts and worker starts.
     `bin/oats.mjs` and the entry call it. The entry applies it to its own
     environment. This is AW Tests' proposal (`cd193ae0`), under the
     maintainer's review.
-  - **Trusted path data.** In the read-only mode, the selected root, and
-    every directory above it, passes the ownership rule: owned by the
-    operator or root, and not writable by group or others. A root that fails
-    is a typed refusal, never a fallback.
+  - **Trusted path data.** The launcher checks only the bounded input
+    above. Whether the framework checks the cache root's ownership is an
+    open maintainer decision, not part of this amendment.
+    - Startup reads the cache with no such check today.
+    - A check only in the read-only mode would make `org check` refuse a
+      cache that startup still reads and runs from.
+    - If adopted, it belongs in the framework's read-only mode
+      (`lib/remote.mjs`). It would share the one existing rule of that kind,
+      the ssh directory check (`lib/servers.mjs:91-104`), as one helper. It
+      would refuse with `E_REMOTE_UNREADABLE {reason: "cache-unsafe", path}`
+      (AW Tests, `9a89a6b2`).
   - **Readback.** The result reports the cache root that was read: a v3
     field, AW Tests'.
   - This is a proposal for the maintainer and AW Tests to agree, before
@@ -1880,23 +1887,31 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
   computed, not assumed. These are the fields of v3 §7.1's `incomplete` and
   `not-verified` rows, repository and package. The caller checks each bound,
   and a field over its bound is `malformed`, reason `result-shape`.
-  - **Agreed:** paths of at most 1 024 bytes (v4 §3), and `message` at most
-    300 bytes (v3 §7.1).
-  - **Proposed here,** for AW Tests and the maintainer to agree with v4:
+  - Agreed with AW Tests (v4 §3, v3 §7.1 and `9a89a6b2`, to be recorded
+    in their next paper); the maintainer's agreement is still open.
 
-  | Field | Bound | |
-  | --- | --- | --- |
-  | `source` (repository; byte-equal to the request) | 1 024 bytes | proposed |
-  | `id`, `version` (package; byte-equal to the request) | 256 bytes each | proposed |
-  | `pin.source` | 1 024 bytes | proposed |
-  | `pin.commit` | 40 or 64 lower-case hex | proposed |
-  | `pin.path` | a path: 1 024 bytes | agreed |
-  | `pin.integrity` | 256 bytes | proposed |
-  | `pin.lock`, `lock` | a path: 1 024 bytes | agreed |
-  | `message` | 300 bytes | agreed |
-  | `reason`, `why` | their closed sets | agreed |
-  | `corrupt` | a boolean | agreed |
-  | `limit` | a closed object of at most 256 bytes | proposed; its shape is v3's to define |
+  | Field | Bound |
+  | --- | --- |
+  | `source` (repository; byte-equal to the request) | 1 024 bytes |
+  | `id`, `version` (package; byte-equal to the request) | 256 bytes each |
+  | `pin.source` | 1 024 bytes |
+  | `pin.commit` | 40 or 64 lower-case hex |
+  | `pin.path` | a path: 1 024 bytes |
+  | `pin.integrity` | 256 bytes |
+  | `pin.lock`, `lock` | a path: 1 024 bytes |
+  | `message` | 300 bytes |
+  | `reason`, `why` | their closed sets |
+  | `corrupt` | a boolean |
+  | `limit` | the closed object `{"name": "items" \| "path-bytes", "value": integer}` |
+
+  - `limit.name` names the only row-level limits of v4 §3:
+    - `items` means a row's souls, capabilities, resolutions, problems and
+      skipped entries together exceed 4 096;
+    - `path-bytes` means a returned path exceeds 1 024 bytes.
+  - The request's limits refuse the request, and the envelope's limit makes
+    the whole result malformed, so neither appears in a row. A file over
+    `FILE_BUDGET` stays an `E_REMOTE_FILE_OVERSIZE` entry in that row's
+    `problems`.
 
   - **The worst case.** Bounds count the decoded UTF-8 value. The largest
     failure row, a package `incomplete`, holds under 5 KiB of string values.
@@ -1957,8 +1972,7 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
 - **The cache root:** for one value of `OATS_REMOTE_CACHE`, startup and the
   entry select the same root; unset, both select the default. A relative
   value, one over 1 024 bytes, and one with a NUL are each refused at
-  preflight. A root writable by another user is refused by the read-only
-  mode.
+  preflight.
 - **Row bounds:** each bounded field one byte over its bound is
   `result-shape`.
 - **The launcher:** the extensionless `aweb-framework` loads as ESM on Node
@@ -1999,7 +2013,9 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
   `framework_entry_failed` code.
 - **Framework maintainer:** the shared range vector; the module-closure
   check in the packager; whether the read-only mode's git should ever be
-  contained when cleanup cannot run (a new mechanism, not proposed here).
+  contained when cleanup cannot run (a new mechanism, not proposed here);
+  whether the cache root's ownership is checked, in the framework for
+  startup and the read-only mode alike (see "The cache root").
 - **AW Tests, PR #393:** the read-only mode's own git environment and its
   typed refusal of an older git; the entry's signal handler.
 - **aweb-adyk.2.1:** the full-range check and the imports after it, under
