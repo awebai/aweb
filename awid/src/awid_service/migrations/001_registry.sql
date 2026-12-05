@@ -128,7 +128,6 @@ CREATE TABLE {{tables.dns_namespaces}} (
     default_delivery_origin text,
     parent_domain text,
     parent_controller_key text,
-    organisation_record jsonb,
     CONSTRAINT chk_dns_namespaces_status CHECK ((verification_status = ANY (ARRAY['verified'::text, 'unverified'::text, 'revoked'::text]))),
     CONSTRAINT namespace_delegation_complete CHECK ((((parent_domain IS NULL) AND (parent_controller_key IS NULL)) OR ((parent_domain IS NOT NULL) AND (parent_controller_key IS NOT NULL) AND (domain <> parent_domain) AND (domain ~~ ('%.'::text || parent_domain)))))
 );
