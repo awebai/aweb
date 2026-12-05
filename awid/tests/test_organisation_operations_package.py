@@ -128,6 +128,15 @@ TYPED_REFUSALS = {
         "    return context.signing_bytes()\n",
         ['Argument 3 to "ControllerRequest" has incompatible type', "[return-value]"],
     ),
+    "non_dict_mapping.py": (
+        "from types import MappingProxyType\n"
+        "from awid.controller_signing import ControllerRequest\n"
+        'parameters = MappingProxyType({"name": "crew"})\n'
+        'request = ControllerRequest("team_read", "example.com", parameters)\n',
+        [
+            'Argument 3 to "ControllerRequest" has incompatible type "MappingProxyType[str, str]"; expected "dict[str, Any]"'
+        ],
+    ),
 }
 MYPY_IN_ENV = """
 import subprocess, sys

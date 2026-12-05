@@ -13,9 +13,8 @@ import hashlib
 import inspect
 import json
 import re
-from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, Literal
+from typing import Any, Awaitable, Callable, Literal
 from urllib.parse import quote, urlencode
 
 from awid.did import public_key_from_did
@@ -404,9 +403,7 @@ class ControllerRequest:
     domain: str
     _parameters: bytes = field(repr=False)
 
-    def __init__(
-        self, operation: str, domain: str, parameters: Mapping[str, object]
-    ) -> None:
+    def __init__(self, operation: str, domain: str, parameters: dict[str, Any]) -> None:
         raw = _snapshot(parameters)
         _validate(operation, domain, json.loads(raw), _REQUESTS)
         object.__setattr__(self, "operation", operation)
