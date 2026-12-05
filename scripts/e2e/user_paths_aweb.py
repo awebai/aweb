@@ -16,11 +16,13 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import secrets
 import shlex
 import subprocess
 import tempfile
+import threading
 import time
 import sys
 import urllib.error
@@ -3845,6 +3847,134 @@ def chat_read_and_extend_wait():
     )
 
 
+def shell_quoted(value):
+    """value single-quoted as the wake notice quotes the command and home
+    (packages/channel-core/src/terminal.ts, quotedAbsolutePath)."""
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+def chat_pending_and_held_recovery():
+    """chat pending lists every pending session of the member and changes
+    nothing: a session sealed to a key the member has lost keeps its row,
+    blank with encryption_key_missing, beside the readable ones, plain and
+    encrypted (aw's partial list, cli/go/cmd/aw/e2ee_rotation_real_test.go:
+    346-360). The command a held or session-less chat notice teaches,
+    `<command> --identity-home <home> chat pending`
+    (packages/channel-core/src/terminal.ts:286-291), run through a shell as
+    typed with this exact binary, lists the sessions each with its history
+    hint, and the hinted read, run with the same binary and home, opens the
+    session's message verified."""
+    member, plain_sender, lost_sender, sealed_sender = correspondents(
+        "pending", "lost", "sealed"
+    )
+    first = answer(key_command(member, "setup"), "aweb id encryption-key setup")
+
+    def started(sender, body, *flags):
+        return answer(
+            aweb(
+                *chat_args(
+                    sender,
+                    "send-and-leave",
+                    member["alias"],
+                    *flags,
+                    "--body-file",
+                    body_file(body),
+                )
+            ),
+            "aweb chat send-and-leave",
+        )["session_id"]
+
+    plain_body = f"pending plain {secrets.token_hex(8)}"
+    lost_body = f"pending lost {secrets.token_hex(8)}"
+    sealed_body = f"pending sealed {secrets.token_hex(8)}"
+    plain = started(plain_sender, plain_body)
+    lost = started(lost_sender, lost_body, "--e2ee")
+    rotated = answer(key_command(member, "rotate"), "aweb id encryption-key rotate")
+    if rotated["key_id"] == first["key_id"]:
+        raise AssertionError(f"rotate answered {rotated} after {first}")
+    sealed = started(sealed_sender, sealed_body, "--e2ee")
+    # The member loses the key the first sealed chat was sent to.
+    Path(first["private_key_path"]).unlink()
+    before = store_digests(CHAT_TABLES)
+    listed = answer(aweb(*chat_args(member, "pending")), "aweb chat pending")
+    got = {
+        row["session_id"]: (
+            row.get("last_message"),
+            row.get("last_from"),
+            row.get("last_decrypt_error"),
+        )
+        for row in listed.get("pending") or []
+    }
+    expected = {
+        plain: (plain_body, plain_sender["alias"], None),
+        lost: ("", lost_sender["alias"], "encryption_key_missing"),
+        sealed: (sealed_body, sealed_sender["alias"], None),
+    }
+    if got != expected or len(listed["pending"]) != len(expected):
+        raise AssertionError(f"chat pending listed {got}, expected {expected}")
+    # The held notice's command, typed into a shell.
+    taught = f"{shell_quoted(AWEB)} --identity-home {shell_quoted(member['home'])} chat pending"
+    recovery = subprocess.run(
+        ["/bin/sh", "-c", taught],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        stdin=subprocess.DEVNULL,
+    )
+    if recovery.returncode != 0:
+        raise AssertionError(
+            f"{taught} exited {recovery.returncode}: {recovery.stdout}{recovery.stderr}"
+        )
+    hints = {
+        session: f'Run "aweb chat history --session-id {session}"'
+        for session in expected
+    }
+    missing = [
+        text
+        for text in ["CHATS: 3 unread conversation(s)", *hints.values()]
+        if text not in recovery.stdout
+    ]
+    if missing:
+        raise AssertionError(f"{taught} printed {recovery.stdout!r}, without {missing}")
+    if store_digests(CHAT_TABLES) != before:
+        raise AssertionError("chat pending changed the chat store")
+    # The read each readable hint teaches, with the same binary and home.
+    opened = {}
+    for session, body, sender, encrypted in [
+        (plain, plain_body, plain_sender, False),
+        (sealed, sealed_body, sealed_sender, True),
+    ]:
+        read = answer(
+            aweb(
+                "--identity-home",
+                member["home"],
+                "chat",
+                "history",
+                "--session-id",
+                session,
+                "--json",
+            ),
+            "aweb chat history --session-id",
+        )
+        rows = [
+            (m.get("body"), m.get("verification_status"))
+            for m in read.get("messages") or []
+        ]
+        if rows != [(body, "verified")]:
+            raise AssertionError(f"the hinted read of {session} answered {rows}")
+        (message,) = chat_rows(session)
+        history_read(
+            member, sender, member, session, message["message_id"], body, encrypted
+        )
+        opened[session] = message["message_id"]
+    return dict(
+        pending=listed,
+        recovery_command=taught,
+        recovery_stdout=recovery.stdout,
+        opened=opened,
+    )
+
+
 def body_file(body):
     path = WORK / "aweb" / f"chat-{os.getpid()}-{abs(hash(body))}.md"
     path.write_text(body + "\n")
@@ -3900,6 +4030,215 @@ def launched(args):
         finally:
             if process.poll() is None:
                 process.kill()
+
+
+def printed_lines(process):
+    """A queue of the process's stdout lines as it prints them, ended by
+    None when its stdout closes."""
+    lines = queue.Queue()
+
+    def pump():
+        for line in process.stdout:
+            lines.put(line)
+        lines.put(None)
+
+    threading.Thread(target=pump, daemon=True).start()
+    return lines
+
+
+def next_event(lines, process, what, predicate, seen, timeout=30):
+    """The first event the stream prints that matches predicate, within
+    timeout seconds; every event read is kept in seen."""
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AssertionError(
+                f"no {what} within {timeout}s; the stream printed {seen}"
+            )
+        try:
+            line = lines.get(timeout=remaining)
+        except queue.Empty:
+            continue
+        if line is None:
+            raise AssertionError(
+                f"the stream ended before {what}: exit {process.wait()}, "
+                f"stderr {process.stderr.read()!r}; it printed {seen}"
+            )
+        event = json.loads(line)
+        seen.append(event)
+        if predicate(event):
+            return event
+
+
+def events_stream_wakes_and_the_reply_continues():
+    """A teammate uses a live event to find a message, reads it and answers
+    in the same conversation, for mail and for chat. The member listens
+    with aweb events stream --json; once the stream prints its connected
+    event the sender sends one mail and one chat. The mail event is matched
+    to the sent message by its ID and conversation, and the chat event, which
+    names a session and no message, by its session. The member reads the
+    original by those IDs through mail show or chat history, where its sender
+    and content are verified, and replies
+    with mail reply or chat send --session-id; the sender reads the reply
+    verified and reads both messages, oldest first, in the conversation
+    (mail show --conversation-id) or the session (chat history). The event
+    gives identifiers only: verification is the durable reads'. One
+    connected stream makes no exactly-once claim across reconnects."""
+    member, sender = correspondents("woken")
+    sender = dict(sender, domain=member["domain"])
+    args = [
+        AWEB,
+        "--json",
+        "--identity-home",
+        member["home"],
+        "--team",
+        member["team_id"],
+        "events",
+        "stream",
+        "--timeout",
+        "120",
+    ]
+    seen = []
+    with launched(args) as stream:
+        lines = printed_lines(stream)
+        connected = next_event(
+            lines,
+            stream,
+            "connected event",
+            lambda e: e.get("type") == "connected",
+            seen,
+        )
+        # Mail: the event finds the message and its conversation.
+        subject = f"woken {secrets.token_hex(4)}"
+        body = f"mail {secrets.token_hex(8)}"
+        sent = send(sender, "--to", member["alias"], "--subject", subject, body=body)
+        mail_event = next_event(
+            lines,
+            stream,
+            f"actionable_mail for {sent['message_id']}",
+            lambda e: (
+                e.get("type") == "actionable_mail"
+                and e.get("message_id") == sent["message_id"]
+            ),
+            seen,
+        )
+        conversation = mail_event.get("conversation_id") or sent["conversation_id"]
+        if conversation != sent["conversation_id"]:
+            raise AssertionError(f"the mail event names {mail_event}, not {sent}")
+        exact_read(
+            member,
+            sender,
+            member,
+            mail_event["message_id"],
+            conversation,
+            subject,
+            body,
+        )
+        replied = answer(
+            mail(
+                member,
+                "reply",
+                mail_event["message_id"],
+                "--body-file",
+                body_file(body + "/reply"),
+            ),
+            "aweb mail reply",
+        )
+        if replied["conversation_id"] != conversation:
+            raise AssertionError(f"the reply went to {replied}")
+        exact_read(
+            sender,
+            member,
+            sender,
+            replied["message_id"],
+            conversation,
+            f"Re: {subject}",
+            body + "/reply",
+        )
+        thread = answer(
+            mail(sender, "show", "--conversation-id", conversation),
+            "aweb mail show --conversation-id",
+        )
+        read_back = [(m.get("message_id"), m.get("body")) for m in thread["messages"]]
+        if read_back != [
+            (sent["message_id"], body),
+            (replied["message_id"], body + "/reply"),
+        ]:
+            raise AssertionError(f"the sender read the conversation as {read_back}")
+        # Chat: the event finds the message and its session.
+        chat_body = f"chat {secrets.token_hex(8)}"
+        started = answer(
+            aweb(
+                *chat_args(
+                    sender,
+                    "send-and-leave",
+                    member["alias"],
+                    "--body-file",
+                    body_file(chat_body),
+                )
+            ),
+            "aweb chat send-and-leave",
+        )
+        # A chat event names its session, not a message
+        # (server/src/aweb/routes/events.py, _current_actionable_chat): the
+        # member finds the message by reading the session it names.
+        chat_event = next_event(
+            lines,
+            stream,
+            f"actionable_chat for session {started['session_id']}",
+            lambda e: (
+                e.get("type") == "actionable_chat"
+                and e.get("session_id") == started["session_id"]
+            ),
+            seen,
+        )
+        session = chat_event["session_id"]
+        found = answer(chat_history(member, session), "aweb chat history")
+        (first,) = chat_rows(session)
+        listed = [
+            (m.get("message_id"), m.get("body"), m.get("verification_status"))
+            for m in found.get("messages") or []
+        ]
+        if listed != [(first["message_id"], chat_body, "verified")]:
+            raise AssertionError(f"the member read the event's session as {listed}")
+        history_read(member, sender, member, session, first["message_id"], chat_body)
+        answered = answer(
+            aweb(
+                *chat_args(
+                    member,
+                    "send",
+                    "--session-id",
+                    session,
+                    "--body-file",
+                    body_file(chat_body + "/reply"),
+                )
+            ),
+            "aweb chat send --session-id",
+        )
+        rows = chat_rows(session)
+        if [(r["from"], r["body"]) for r in rows] != [
+            (sender["alias"], chat_body),
+            (member["alias"], chat_body + "/reply"),
+        ]:
+            raise AssertionError(f"the service stores {rows} for the session")
+        reply_id = bound_message_id(answered, rows[1], "aweb chat send --session-id")
+        history_read(sender, member, sender, session, reply_id, chat_body + "/reply")
+        whole = answer(chat_history(sender, session), "aweb chat history")
+        ordered = [(m.get("message_id"), m.get("body")) for m in whole["messages"]]
+        if ordered != [
+            (first["message_id"], chat_body),
+            (reply_id, chat_body + "/reply"),
+        ]:
+            raise AssertionError(f"the sender read the session as {ordered}")
+    return dict(
+        connected=connected,
+        mail_event=mail_event,
+        mail_reply=replied,
+        chat_event=chat_event,
+        chat_reply=answered,
+        events=seen,
+    )
 
 
 def chat_session_of(alias, body):
@@ -4487,6 +4826,8 @@ CASES = {
     "aweb/inbound-mode/contacts-only-refuses-a-non-contact": inbound_mode_contacts_only_refuses_a_non_contact,
     "aweb/contacts/admit-under-contacts-only-until-removed": contacts_admit_under_contacts_only_until_removed,
     "aweb/mail/nonresident-refused": mail_and_chat_to_a_nonresident_refused,
+    "aweb/chat/pending-and-held-recovery": chat_pending_and_held_recovery,
+    "aweb/events/stream-wakes-and-the-reply-continues": events_stream_wakes_and_the_reply_continues,
     "aweb/chat/send-and-leave": chat_send_and_leave,
     "aweb/chat/send-and-wait": chat_send_and_wait,
     "aweb/chat/send": chat_send,
