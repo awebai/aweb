@@ -33,6 +33,26 @@ func TestAgentInvitationResponseFormattingWithholdsBody(t *testing.T) {
 	if string(response.Body()) != secret {
 		t.Fatal("explicit body accessor did not retain the response")
 	}
+	// fmt cannot invoke a method through another package's unexported field.
+	// Check the private representation as well as the public method sets.
+	container := struct {
+		response awid.AgentInvitationHTTPResponse
+	}{*response}
+	pointerContainer := struct {
+		response *awid.AgentInvitationHTTPResponse
+	}{response}
+	hexBody := fmt.Sprintf("%#v", []byte(secret))
+	hexBody = hexBody[strings.IndexByte(hexBody, '{'):]
+	for _, verb := range []string{"%s", "%q", "%v", "%+v", "%#v"} {
+		t.Run("private-container/"+verb, func(t *testing.T) {
+			for _, value := range []any{container, &container, pointerContainer, &pointerContainer} {
+				got := fmt.Sprintf(verb, value)
+				if strings.Contains(got, secret) || strings.Contains(got, fmt.Sprint([]byte(secret))) || strings.Contains(got, hexBody) {
+					t.Fatal("formatting an unexported container field exposed the retained body")
+				}
+			}
+		})
+	}
 	for _, form := range []struct {
 		name  string
 		value any

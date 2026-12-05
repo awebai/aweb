@@ -28,11 +28,18 @@ const (
 // Normal formatting and JSON encoding deliberately omit the body.
 type AgentInvitationHTTPResponse struct {
 	status int
-	body   []byte
+	// A closure's captured bytes cannot be expanded by fmt through a caller's
+	// unexported container field, where fmt cannot invoke our Format method.
+	body func() []byte
 }
 
 func (r *AgentInvitationHTTPResponse) StatusCode() int { return r.status }
-func (r *AgentInvitationHTTPResponse) Body() []byte    { return bytes.Clone(r.body) }
+func (r *AgentInvitationHTTPResponse) Body() []byte {
+	if r.body == nil {
+		return nil
+	}
+	return bytes.Clone(r.body())
+}
 func (r AgentInvitationHTTPResponse) Format(s fmt.State, _ rune) {
 	fmt.Fprintf(s, "agent invitation HTTP status %d (body withheld)", r.status)
 }
@@ -115,7 +122,7 @@ func (c *Client) PostAgentInvitation(ctx context.Context, operation AgentInvitat
 	if err != nil {
 		return nil, invitationRequestError(ctx, err, "invitation response is unusable; reconcile the original invitation before retrying")
 	}
-	return &AgentInvitationHTTPResponse{status: resp.StatusCode, body: data}, nil
+	return &AgentInvitationHTTPResponse{status: resp.StatusCode, body: func() []byte { return data }}, nil
 }
 
 // Transport, parser, signer and service errors may reflect a token. Keep only
