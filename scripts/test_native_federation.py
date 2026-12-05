@@ -1,0 +1,197 @@
+"""The native federation probe owns a strict two-server stack and a stamped aweb."""
+
+import importlib.util
+import json
+from pathlib import Path
+import re
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE_SHA = "22b6d2b32c4c894057f7031eba5d4bf3fcedb311"
+
+
+def load(name):
+    sys.path.insert(0, str(ROOT / "scripts/e2e"))
+    try:
+        spec = importlib.util.spec_from_file_location(
+            name, ROOT / f"scripts/e2e/{name}.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        sys.path.remove(str(ROOT / "scripts/e2e"))
+
+
+probe = load("native_federation")
+
+
+class NativeFederationStack(unittest.TestCase):
+    def configuration(self, dns=None):
+        return probe.configuration(Path("/work"), SOURCE_SHA, dns)
+
+    def test_the_stack_carries_no_skip_or_insecure_exception(self):
+        text = json.dumps(self.configuration("10.0.0.2"))
+        for exception in (
+            "SKIP_DNS",
+            "INSECURE",
+            "RATE_LIMIT",
+            "skip-dns",
+        ):
+            self.assertNotIn(exception, text)
+
+    def test_services_build_from_this_checkout_and_the_client_is_stamped(self):
+        services = self.configuration()["services"]
+        self.assertEqual(
+            services["awid"]["build"],
+            {"context": str(ROOT), "dockerfile": "awid/Dockerfile"},
+        )
+        for side in ("alpha", "beta"):
+            self.assertEqual(
+                services[f"aweb-{side}"]["build"],
+                {"context": str(ROOT), "dockerfile": "server/Dockerfile"},
+            )
+        self.assertEqual(
+            services["cli"]["build"],
+            {
+                "context": str(ROOT),
+                "dockerfile": "scripts/e2e/native-federation.Dockerfile",
+                "args": {"SOURCE_SHA": SOURCE_SHA},
+            },
+        )
+
+    def test_each_server_has_its_own_store_and_loopback_origin(self):
+        services = self.configuration()["services"]
+        for side in ("alpha", "beta"):
+            server = services[f"aweb-{side}"]
+            origin = probe.ORIGINS[side]
+            self.assertEqual(origin, f"http://{side}.localhost:8000")
+            self.assertEqual(server["environment"]["AWEB_PUBLIC_ORIGIN"], origin)
+            self.assertEqual(
+                server["networks"], {"default": {"aliases": [f"{side}.localhost"]}}
+            )
+            self.assertIn(
+                f"@postgres-{side}:5432/", server["environment"]["AWEB_DATABASE_URL"]
+            )
+            self.assertIn(f"redis-{side}:6379", server["environment"]["AWEB_REDIS_URL"])
+            self.assertEqual(server["environment"]["AWID_REGISTRY_URL"], probe.REGISTRY)
+
+    def test_the_registry_runs_the_real_app_with_its_own_standing_signer(self):
+        awid = self.configuration()["services"]["awid"]
+        self.assertEqual(
+            awid["entrypoint"], ["python", "/launch/native_federation_registry.py"]
+        )
+        self.assertEqual(awid["environment"]["AWID_PUBLIC_ORIGINS"], probe.REGISTRY)
+        launcher = (ROOT / "scripts/e2e/native_federation_registry.py").read_text()
+        self.assertIn("from awid_service.main import create_app", launcher)
+        self.assertIn("StandingSigner(", launcher)
+        self.assertIn('"http://awid:8010"', launcher)
+
+    def test_dns_reaches_every_resolver_only_once_known(self):
+        without = self.configuration()["services"]
+        for name in ("awid", "aweb-alpha", "aweb-beta", "cli"):
+            self.assertNotIn("dns", without[name])
+        resolved = self.configuration("10.0.0.2")["services"]
+        for name in ("awid", "aweb-alpha", "aweb-beta", "cli"):
+            self.assertEqual(resolved[name]["dns"], ["10.0.0.2"])
+
+    def test_no_service_publishes_a_host_port(self):
+        for name, service in self.configuration("10.0.0.2")["services"].items():
+            self.assertNotIn("ports", service, name)
+
+
+class NativeFederationZone(unittest.TestCase):
+    def test_the_zone_serves_each_published_record_under_a_new_serial(self):
+        first = probe.zone_text(1, {})
+        second = probe.zone_text(
+            2, {"_awid.alpha.test.local": "awid=v1; controller=did:key:z6Mk;"}
+        )
+        self.assertIn("(1 1 1 1 1)", first)
+        self.assertIn("(2 1 1 1 1)", second)
+        self.assertIn(
+            '_awid.alpha.test.local. 1 IN TXT "awid=v1; controller=did:key:z6Mk;"',
+            second,
+        )
+        self.assertTrue(second.startswith("$ORIGIN test.local.\n"))
+
+
+class NativeFederationRefusal(unittest.TestCase):
+    def result(self, code, payload):
+        return probe.Result(code, json.dumps(payload), "")
+
+    def test_the_absent_route_refusal_is_the_documented_one(self):
+        refused = probe.absent_delivery_origin_refusal(
+            self.result(
+                2,
+                {
+                    "error": {
+                        "message": "Recipient address has no federated delivery origin"
+                    }
+                },
+            )
+        )
+        self.assertIn("no federated delivery origin", refused["message"])
+
+    def test_any_other_outcome_is_not_the_negative_control(self):
+        for code, payload in (
+            (0, {"conversation_id": "c"}),
+            (2, {"error": {"message": "recipient not found"}}),
+            (
+                1,
+                {
+                    "error": {
+                        "message": "Recipient address has no federated delivery origin"
+                    }
+                },
+            ),
+        ):
+            with self.assertRaises(AssertionError):
+                probe.absent_delivery_origin_refusal(self.result(code, payload))
+
+
+class NativeFederationBuild(unittest.TestCase):
+    def test_the_client_is_built_as_the_candidate_gate_builds_aweb(self):
+        dockerfile = (ROOT / "scripts/e2e/native-federation.Dockerfile").read_text()
+        gate = (ROOT / "candidate-gate/Dockerfile").read_text()
+        build = r"go build -trimpath\s+(?:\\\s+)?-ldflags \"([^\"]+)\"\s+(?:\\\s+)?-o (\S+) ./aweb/cmd/aweb"
+        gate_build = re.search(build, gate)
+        self.assertIsNotNone(gate_build)
+        ours = re.search(build, dockerfile)
+        self.assertIsNotNone(ours)
+        self.assertEqual(ours.group(2), "/out/aweb")
+        self.assertEqual(
+            ours.group(1),
+            gate_build.group(1).replace("USER_PATHS_SOURCE_SHA", "SOURCE_SHA"),
+        )
+        self.assertIn("CGO_ENABLED=0", dockerfile)
+
+
+class NativeFederationProbeWorkflow(unittest.TestCase):
+    def setUp(self):
+        self.text = (ROOT / ".github/workflows/native-federation-probe.yml").read_text()
+
+    def test_only_a_push_to_the_probe_ref_runs_it(self):
+        trigger = self.text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertEqual(
+            trigger.strip(), "push:\n    branches: [probe/native-federation]"
+        )
+
+    def test_it_holds_no_secret_and_reads_only(self):
+        self.assertNotIn("secrets.", self.text)
+        self.assertIn("permissions:\n  contents: read\n", self.text)
+
+    def test_it_runs_the_probe_and_keeps_its_evidence_whatever_the_outcome(self):
+        self.assertIn("run: python3 scripts/e2e/native_federation.py", self.text)
+        upload = self.text.split("uses: actions/upload-artifact@", 1)[1]
+        self.assertIn(
+            "if: always()",
+            self.text.split("uses: actions/upload-artifact@", 1)[0].rsplit(
+                "- name:", 1
+            )[1],
+        )
+        self.assertIn("path: ${{ runner.temp }}/native-federation-evidence", upload)
+
+
+if __name__ == "__main__":
+    unittest.main()

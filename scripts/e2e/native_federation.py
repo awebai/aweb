@@ -1,0 +1,1015 @@
+#!/usr/bin/env python3
+"""Native aweb on two federating servers: provisioning and the absent route.
+
+One disposable Compose project holds a standing AWID, two aweb servers with
+separate stores (alpha and beta), the CoreDNS zone that publishes each
+namespace's _awid record, and a client container running aweb built from this
+exact checkout. Every product act is an aweb command; each effect is read
+back independently, from the registry or from the server's own Postgres.
+
+The journey proves, in order: the build is this source; each namespace's team
+exists under its controller's key act; each side's addressed member and local
+teammate hold their team certificates; each team is registered with, and
+publishes, its own server; each member's workspace is bound to its own server
+and to no other; plaintext mail and its reply are stored on the members' own
+server only. Then the cross-server control: native aweb has no command that
+sets a namespace's delivery origin, so alpha's send to beta's address is
+refused as having no federated delivery origin, nothing is stored on either
+server, and the registry shows the address without one.
+
+Evidence (commands, results, service logs and the cleanup receipt) goes to
+NATIVE_FEDERATION_EVIDENCE. The probe exits 0 only when every case passed and
+the project left nothing behind.
+"""
+
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+REPO = Path(__file__).resolve().parents[2]
+REGISTRY = "http://awid:8010"
+SIDES = ("alpha", "beta")
+ORIGINS = {side: f"http://{side}.localhost:8000" for side in SIDES}
+DOMAINS = {side: f"{side}.test.local" for side in SIDES}
+MEMBERS = {"alpha": "alice", "beta": "bob"}
+TEAMMATES = {"alpha": "ann", "beta": "bea"}
+SERVICE_TOKEN = "native-federation-probe-service-token-32-bytes"
+ABSENT_ROUTE = "Recipient address has no federated delivery origin"
+ZONE_HEAD = (
+    "$ORIGIN test.local.\n$TTL 1\n"
+    "@ IN SOA ns.test.local. hostmaster.test.local. ({serial} 1 1 1 1)\n"
+    "@ IN NS ns.test.local.\nns IN A 127.0.0.1\n"
+)
+COREFILE = ".:53 {\n  errors\n  file /zones/test.local.zone test.local {\n    reload 1s\n  }\n  forward . 127.0.0.11\n}\n"
+HOMES = "/work/homes"
+
+
+@dataclass
+class Result:
+    code: int
+    stdout: str
+    stderr: str
+
+
+def zone_text(serial, records):
+    """The test.local zone serving each published TXT record."""
+    lines = [
+        f"{name}. 1 IN TXT {json.dumps(value)}\n" for name, value in records.items()
+    ]
+    return ZONE_HEAD.format(serial=serial) + "".join(lines)
+
+
+def configuration(work, source_sha, dns):
+    """The probe's Compose project. dns, once known, is CoreDNS's address,
+    the resolver of every service that reads a namespace's _awid record."""
+
+    def store(side, user):
+        return {
+            f"postgres-{side}": dict(
+                image="postgres:16-alpine",
+                environment=dict(
+                    POSTGRES_USER=user, POSTGRES_PASSWORD="disposable", POSTGRES_DB=user
+                ),
+                tmpfs=["/var/lib/postgresql/data"],
+                healthcheck=dict(
+                    test=["CMD-SHELL", f"pg_isready -U {user} -d {user}"],
+                    interval="1s",
+                    timeout="2s",
+                    retries=60,
+                ),
+            ),
+            f"redis-{side}": dict(image="redis:7-alpine"),
+        }
+
+    services = dict(
+        dns=dict(
+            image="coredns/coredns:1.11.3",
+            command=["-conf", "/zones/Corefile"],
+            volumes=[f"{work}/dns:/zones:ro"],
+        ),
+        **store("awid", "awid"),
+        **store("alpha", "aweb"),
+        **store("beta", "aweb"),
+        awid=dict(
+            build=dict(context=str(REPO), dockerfile="awid/Dockerfile"),
+            entrypoint=["python", "/launch/native_federation_registry.py"],
+            environment=dict(
+                AWID_DATABASE_URL="postgresql://awid:disposable@postgres-awid:5432/awid",
+                AWID_REDIS_URL="redis://redis-awid:6379/0",
+                AWID_DB_SCHEMA="awid",
+                AWID_HOST="0.0.0.0",
+                AWID_PORT="8010",
+                AWID_SERVICE_TOKEN=SERVICE_TOKEN,
+                AWID_PUBLIC_ORIGINS=REGISTRY,
+                APP_ENV="development",
+            ),
+            volumes=[
+                f"{REPO}/scripts/e2e/native_federation_registry.py:/launch/native_federation_registry.py:ro"
+            ],
+        ),
+        cli=dict(
+            build=dict(
+                context=str(REPO),
+                dockerfile="scripts/e2e/native-federation.Dockerfile",
+                args=dict(SOURCE_SHA=source_sha),
+            ),
+            user=f"{os.getuid()}:{os.getgid()}",
+            environment=dict(HOME=f"{HOMES}/user"),
+            volumes=[f"{work}:/work"],
+        ),
+    )
+    for side in SIDES:
+        services[f"aweb-{side}"] = dict(
+            build=dict(context=str(REPO), dockerfile="server/Dockerfile"),
+            environment=dict(
+                AWEB_DATABASE_URL=f"postgresql://aweb:disposable@postgres-{side}:5432/aweb",
+                AWEB_REDIS_URL=f"redis://redis-{side}:6379/0",
+                AWID_REGISTRY_URL=REGISTRY,
+                AWID_SERVICE_TOKEN=SERVICE_TOKEN,
+                AWEB_PUBLIC_ORIGIN=ORIGINS[side],
+                AWEB_HOST="0.0.0.0",
+                AWEB_PORT="8000",
+                AWEB_FEDERATION_TEST="1",
+                APP_ENV="development",
+            ),
+            # A team server record names plain http only on a loopback host,
+            # and every name under .localhost is one; the alias resolves on
+            # the project's network like any service name.
+            networks={"default": {"aliases": [f"{side}.localhost"]}},
+        )
+    if dns:
+        for name in ("awid", "aweb-alpha", "aweb-beta", "cli"):
+            services[name]["dns"] = [dns]
+    return dict(services=services, networks={"default": {"internal": True}})
+
+
+def absent_delivery_origin_refusal(result):
+    """The send's documented refusal for an address with no delivery origin."""
+    if result.code != 2:
+        raise AssertionError(
+            f"the cross-server send exited {result.code}, not refused: {result.stdout} {result.stderr}"
+        )
+    error = json.loads(result.stdout)["error"]
+    if ABSENT_ROUTE not in error["message"]:
+        raise AssertionError(f"the send was refused for another reason: {error}")
+    return error
+
+
+def answer(result, command):
+    if result.code != 0:
+        raise AssertionError(
+            f"{command} exited {result.code}: {result.stdout} {result.stderr}"
+        )
+    return json.loads(result.stdout)
+
+
+def expect(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+class Probe:
+    def __init__(self, evidence, work, source_sha):
+        self.evidence = evidence
+        self.work = work
+        self.source_sha = source_sha
+        self.project = "aweb-native-fed-" + secrets.token_hex(6)
+        self.compose_file = work / "compose.json"
+        self.records = {}
+        self.serial = 1
+        self.facts = {side: {} for side in SIDES}
+
+    # --- the project ---
+
+    def run(self, *args, input=None, timeout=600):
+        completed = subprocess.run(
+            args,
+            input=input,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            cwd=REPO,
+        )
+        return Result(completed.returncode, completed.stdout, completed.stderr)
+
+    def compose(self, *args, input=None, timeout=600):
+        return self.run(
+            "docker",
+            "compose",
+            "-p",
+            self.project,
+            "-f",
+            str(self.compose_file),
+            *args,
+            input=input,
+            timeout=timeout,
+        )
+
+    def require(self, result, what):
+        if result.code != 0:
+            raise RuntimeError(f"{what} exited {result.code}: {result.stderr[-2000:]}")
+        return result.stdout
+
+    def write_configuration(self, dns):
+        self.compose_file.write_text(
+            json.dumps(configuration(self.work, self.source_sha, dns), indent=2)
+        )
+
+    def publish(self, name, value):
+        """Publish a TXT record: the zone is replaced whole under a new
+        serial, and CoreDNS reloads it."""
+        self.records[name.rstrip(".")] = value
+        self.serial += 1
+        zone = self.work / "dns/test.local.zone"
+        staged = zone.with_suffix(".next")
+        staged.write_text(zone_text(self.serial, self.records))
+        staged.chmod(0o644)
+        staged.replace(zone)
+
+    def await_record(self, name, value):
+        """Wait until the project's resolver serves the record, so the
+        registry is asked once, after DNS names the controller."""
+        deadline = time.monotonic() + 60
+        while True:
+            looked = self.compose("exec", "-T", "cli", "nslookup", "-type=TXT", name)
+            if value in looked.stdout:
+                return
+            expect(
+                time.monotonic() < deadline, f"DNS never served {name}: {looked.stdout}"
+            )
+            time.sleep(0.5)
+
+    def start(self):
+        dns = self.work / "dns"
+        dns.mkdir()
+        dns.chmod(0o755)
+        (dns / "Corefile").write_text(COREFILE)
+        (dns / "test.local.zone").write_text(zone_text(self.serial, {}))
+        for path in (dns / "Corefile", dns / "test.local.zone"):
+            path.chmod(0o644)
+        (self.work / "homes/user").mkdir(parents=True)
+        self.write_configuration(None)
+        self.require(self.compose("build"), "compose build")
+        self.require(
+            self.compose(
+                "up",
+                "-d",
+                "--wait",
+                "dns",
+                "postgres-awid",
+                "postgres-alpha",
+                "postgres-beta",
+                "redis-awid",
+                "redis-alpha",
+                "redis-beta",
+            ),
+            "compose up (stores)",
+        )
+        container = self.require(self.compose("ps", "-q", "dns"), "compose ps").strip()
+        address = self.require(
+            self.run(
+                "docker",
+                "inspect",
+                "-f",
+                "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                container,
+            ),
+            "docker inspect",
+        ).strip()
+        expect(address, "CoreDNS has no address on the project's network")
+        self.write_configuration(address)
+        self.require(
+            self.compose("up", "-d", "awid", "aweb-alpha", "aweb-beta", "cli"),
+            "compose up (services)",
+        )
+        self.require(
+            self.compose(
+                "exec",
+                "-T",
+                "awid",
+                "python",
+                "-c",
+                "import time,urllib.request\n"
+                "for origin in ['http://awid:8010','http://aweb-alpha:8000','http://aweb-beta:8000']:\n"
+                " end=time.monotonic()+180\n"
+                " while True:\n"
+                "  try:\n"
+                "   with urllib.request.urlopen(origin+'/health',timeout=2) as r:\n"
+                "    if r.status==200:break\n"
+                "  except OSError:pass\n"
+                "  assert time.monotonic()<end,origin\n"
+                "  time.sleep(0.5)\n",
+                timeout=240,
+            ),
+            "services ready",
+        )
+        images = json.loads(
+            self.require(self.compose("images", "--format", "json"), "compose images")
+        )
+        return dict(dns=address, images=images)
+
+    def stop(self):
+        """Tear the project down and prove nothing of it is left."""
+        receipt = dict(project=self.project)
+        logs = self.compose("logs", "--no-color", "--timestamps", timeout=120)
+        (self.evidence / "services.log").write_text(logs.stdout + logs.stderr)
+        down = self.compose(
+            "down", "-v", "--rmi", "local", "--remove-orphans", timeout=300
+        )
+        receipt["down"] = dict(code=down.code, stderr=down.stderr[-2000:])
+        label = f"label=com.docker.compose.project={self.project}"
+        for kind, command in (
+            ("containers", ("docker", "ps", "-aq", "--filter", label)),
+            ("volumes", ("docker", "volume", "ls", "-q", "--filter", label)),
+            ("networks", ("docker", "network", "ls", "-q", "--filter", label)),
+            ("images", ("docker", "images", "-q", "--filter", label)),
+        ):
+            left = self.run(*command)
+            receipt[kind] = (
+                left.stdout.split() if left.code == 0 else f"unread: {left.stderr}"
+            )
+        receipt["clean"] = down.code == 0 and all(
+            receipt[kind] == []
+            for kind in ("containers", "volumes", "networks", "images")
+        )
+        return receipt
+
+    # --- reading and acting ---
+
+    def aweb(self, home, *args):
+        """One aweb command in the client container, as home when one is
+        named; every invocation is kept in the evidence."""
+        selected = ["--identity-home", f"{HOMES}/{home}"] if home else []
+        argv = ["aweb", "--json", *selected, *args]
+        result = self.compose("exec", "-T", "cli", *argv, timeout=120)
+        with (self.evidence / "commands.jsonl").open("a") as log:
+            log.write(
+                json.dumps(
+                    dict(
+                        argv=argv,
+                        code=result.code,
+                        stdout=result.stdout,
+                        stderr=result.stderr,
+                    )
+                )
+                + "\n"
+            )
+        return result
+
+    def registry_get(self, path):
+        """One record as the registry serves it, or None when it has none."""
+        result = self.compose(
+            "exec",
+            "-T",
+            "awid",
+            "python",
+            "-c",
+            "import sys,urllib.request,urllib.error\n"
+            "try:\n"
+            " with urllib.request.urlopen(sys.argv[1],timeout=30) as r:print(r.read().decode())\n"
+            "except urllib.error.HTTPError as e:\n"
+            " if e.code!=404:raise\n"
+            " print('null')\n",
+            REGISTRY + path,
+        )
+        return json.loads(self.require(result, f"registry read {path}"))
+
+    def rows(self, side, sql, *values):
+        """Rows read from a server's own Postgres; values bind as :'v1'..."""
+        bindings = []
+        for index, value in enumerate(values, 1):
+            bindings += ["-v", f"v{index}={value}"]
+        result = self.compose(
+            "exec",
+            "-T",
+            f"postgres-{side}",
+            "psql",
+            "-X",
+            "-At",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-U",
+            "aweb",
+            "-d",
+            "aweb",
+            *bindings,
+            "-f",
+            "-",
+            input=f"SELECT coalesce(json_agg(row_to_json(q)), '[]') FROM ({sql}) q;\n",
+        )
+        return json.loads(self.require(result, f"{side} read-back"))
+
+
+# --- the journey ---
+
+
+def head_build(probe):
+    built = answer(probe.aweb(None, "version"), "aweb version")
+    expect(
+        (built["commit"], built["commit_repo"])
+        == (probe.source_sha, "github.com/awebai/aweb"),
+        f"the client was built from {built}, not {probe.source_sha}",
+    )
+    return built
+
+
+def namespace_team(probe, side):
+    """The side's owner prepares its namespace's controller, DNS publishes it,
+    and the owner creates the side's team: the registry pins the team key
+    under the controller's act."""
+    facts = probe.facts[side]
+    owner, domain = f"{side}-owner", DOMAINS[side]
+    prepared = answer(
+        probe.aweb(
+            owner,
+            "id",
+            "namespace",
+            "prepare-controller",
+            "--domain",
+            domain,
+            "--registry",
+            REGISTRY,
+        ),
+        "aweb id namespace prepare-controller",
+    )
+    expect(
+        (prepared["status"], prepared["registry_url"]) == ("prepared", REGISTRY),
+        f"prepare-controller answered {prepared}",
+    )
+    probe.publish(prepared["dns_name"], prepared["dns_value"])
+    probe.await_record(prepared["dns_name"], prepared["dns_value"])
+    created = answer(
+        probe.aweb(
+            owner, "id", "team", "create", "--name", side, "--namespace", domain
+        ),
+        "aweb id team create",
+    )
+    team_id = f"{side}:{domain}"
+    expect(
+        (created["status"], created["team_id"], created["registry_url"])
+        == ("created", team_id, REGISTRY)
+        and str(created["team_did_key"]).startswith("did:key:"),
+        f"id team create answered {created}",
+    )
+    act = probe.registry_get(f"/v1/namespaces/{domain}/teams/{side}/key-act")
+    expect(
+        act is not None
+        and (act["team_did_key"], act["signer_did_key"])
+        == (created["team_did_key"], prepared["controller_did"]),
+        f"the registry's team key act is {act}",
+    )
+    facts.update(
+        owner=owner,
+        domain=domain,
+        team_id=team_id,
+        team_did_key=created["team_did_key"],
+        controller_did=prepared["controller_did"],
+    )
+    return dict(prepared=prepared, created=created, key_act=act)
+
+
+def addressed_member(probe, side):
+    """The owner's home creates the side's addressed identity, which the team
+    key's owner admits as a global member; it fetches its certificate."""
+    facts = probe.facts[side]
+    person, domain = MEMBERS[side], facts["domain"]
+    created = answer(
+        probe.aweb(
+            facts["owner"], "id", "create", "--name", person, "--domain", domain
+        ),
+        "aweb id create",
+    )
+    address = f"{domain}/{person}"
+    expect(
+        (
+            created["status"],
+            created["address"],
+            created["controller_did"],
+            created["registry_url"],
+        )
+        == ("created", address, facts["controller_did"], REGISTRY),
+        f"id create answered {created}",
+    )
+    registered = probe.registry_get(f"/v1/namespaces/{domain}/addresses/{person}")
+    expect(
+        registered is not None
+        and (registered["did_aw"], registered["current_did_key"])
+        == (created["did_aw"], created["did_key"]),
+        f"the registry holds the address as {registered}",
+    )
+    added = answer(
+        probe.aweb(
+            facts["owner"],
+            "id",
+            "team",
+            "add-member",
+            "--team",
+            side,
+            "--namespace",
+            domain,
+            "--did",
+            created["did_key"],
+            "--did-aw",
+            created["did_aw"],
+            "--address",
+            address,
+            "--global",
+            "--name",
+            person,
+        ),
+        "aweb id team add-member --global",
+    )
+    fetched = fetch_certificate(probe, side, facts["owner"], added, person)
+    facts.update(
+        member=dict(
+            home=facts["owner"], alias=person, address=address, did_aw=created["did_aw"]
+        )
+    )
+    return dict(created=created, registered=registered, added=added, fetched=fetched)
+
+
+def fetch_certificate(probe, side, home, added, alias):
+    facts = probe.facts[side]
+    fetched = answer(
+        probe.aweb(
+            home,
+            "id",
+            "team",
+            "fetch-cert",
+            "--namespace",
+            facts["domain"],
+            "--team",
+            side,
+            "--cert-id",
+            added["certificate_id"],
+        ),
+        "aweb id team fetch-cert",
+    )
+    expect(
+        (fetched["status"], fetched["team_id"], fetched["alias"])
+        == ("installed", facts["team_id"], alias),
+        f"fetch-cert answered {fetched}",
+    )
+    return fetched
+
+
+def local_teammate(probe, side):
+    """A teammate's own local did:key, certified by the namespace root against
+    the root's agent invitation, admitted to the team by its key's owner."""
+    facts = probe.facts[side]
+    mate, domain, owner = TEAMMATES[side], facts["domain"], facts["owner"]
+    home = f"{side}-{mate}"
+    root = ["id", "child", "--as-root", "--domain", domain]
+    did = answer(probe.aweb(home, "id", "create", "--local"), "aweb id create --local")[
+        "did_key"
+    ]
+    invitation = answer(
+        probe.aweb(owner, *root, "invite", "--kind", "agent", "--recipient", mate),
+        "aweb id child --as-root invite",
+    )
+    request, response = f"{HOMES}/{home}.request.json", f"{HOMES}/{home}.response.json"
+    answer(
+        probe.aweb(
+            home,
+            "id",
+            "parent",
+            "request",
+            "--invitation-id",
+            invitation["invitation_id"],
+            "--root-parent",
+            "--domain",
+            domain,
+            "--out",
+            request,
+        ),
+        "aweb id parent request --root-parent",
+    )
+    received = answer(
+        probe.aweb(owner, *root, "receive", request), "aweb id child --as-root receive"
+    )
+    expect(received["id"] == did, f"the root received {received}, not {did}'s request")
+    approved = probe.aweb(
+        owner, *root, "approve", received["request_id"], "--out", response
+    )
+    expect(approved.code == 0, f"approve exited {approved.code}: {approved.stderr}")
+    imported = answer(
+        probe.aweb(
+            home,
+            "id",
+            "parent",
+            "import",
+            response,
+            "--domain",
+            domain,
+            "--registry",
+            REGISTRY,
+        ),
+        "aweb id parent import",
+    )
+    expect(
+        imported["id"] == did and imported["registration"] == "",
+        f"import answered {imported}, not {did}'s local chain",
+    )
+    added = answer(
+        probe.aweb(
+            owner,
+            "id",
+            "team",
+            "add-member",
+            "--team",
+            side,
+            "--namespace",
+            domain,
+            "--did",
+            did,
+            "--name",
+            mate,
+            "--local",
+            "--registry",
+            REGISTRY,
+        ),
+        "aweb id team add-member --local",
+    )
+    fetched = fetch_certificate(probe, side, home, added, mate)
+    facts.update(teammate=dict(home=home, alias=mate, did=did))
+    return dict(did=did, added=added, fetched=fetched)
+
+
+def other(side):
+    return "beta" if side == "alpha" else "alpha"
+
+
+def team_service(probe, side):
+    """The team key's owner registers the team with its own server and
+    publishes that server as the team's: the server stores the team under the
+    registry's key, the other server has no such team, and show-server reads
+    the record back verified."""
+    facts = probe.facts[side]
+    owner, team_id, origin = facts["owner"], facts["team_id"], ORIGINS[side]
+    registered = answer(
+        probe.aweb(
+            owner, "id", "team", "register", "--service", origin, "--team", team_id
+        ),
+        "aweb id team register",
+    )
+    expect(
+        (
+            registered["status"],
+            registered["awid_team_id"],
+            registered["service_url"],
+            registered["controller_did"],
+        )
+        == ("created", team_id, origin, facts["team_did_key"]),
+        f"id team register answered {registered}",
+    )
+    query = "SELECT team_id, team_did_key FROM aweb.teams WHERE team_id = :'v1'"
+    stored = probe.rows(side, query, team_id)
+    expect(
+        stored == [dict(team_id=team_id, team_did_key=facts["team_did_key"])],
+        f"{side} stores the team as {stored}",
+    )
+    expect(
+        probe.rows(other(side), query, team_id) == [],
+        f"{other(side)} also stores {team_id}",
+    )
+    published = answer(
+        probe.aweb(
+            owner,
+            "id",
+            "team",
+            "set-server",
+            "--team",
+            side,
+            "--namespace",
+            facts["domain"],
+            "--url",
+            origin,
+        ),
+        "aweb id team set-server",
+    )
+    expect(
+        (
+            published["status"],
+            published["team_id"],
+            published["server_url"],
+            published["team_did_key"],
+            published["registry_url"],
+        )
+        == ("published", team_id, origin, facts["team_did_key"], REGISTRY),
+        f"id team set-server answered {published}",
+    )
+    shown = answer(
+        probe.aweb(
+            owner,
+            "id",
+            "team",
+            "show-server",
+            "--team",
+            side,
+            "--namespace",
+            facts["domain"],
+        ),
+        "aweb id team show-server",
+    )
+    expect(shown == dict(published, status="verified"), f"show-server answered {shown}")
+    return dict(registered=registered, stored=stored, published=published, shown=shown)
+
+
+def workspace_bindings(probe, side):
+    """Both of the side's members connect to their own server: each status
+    shows its workspace, the side's server holds the row, the other none."""
+    facts = probe.facts[side]
+    evidence = {}
+    for role in ("member", "teammate"):
+        seat = facts[role]
+        connected = answer(
+            probe.aweb(
+                seat["home"],
+                "workspace",
+                "connect",
+                "--service",
+                ORIGINS[side],
+                "--team",
+                facts["team_id"],
+            ),
+            "aweb workspace connect",
+        )
+        expect(
+            (connected["team_id"], connected["alias"])
+            == (facts["team_id"], seat["alias"]),
+            f"connect answered {connected} for {seat}",
+        )
+        status = answer(
+            probe.aweb(seat["home"], "workspace", "status"), "aweb workspace status"
+        )
+        expect(
+            status["selected_team"] == facts["team_id"]
+            and (status["workspace"]["alias"], status["workspace"]["workspace_id"])
+            == (seat["alias"], connected["workspace_id"]),
+            f"status shows {status}, not the connected workspace",
+        )
+        query = (
+            "SELECT team_id, alias FROM aweb.workspaces "
+            "WHERE workspace_id = :'v1'::uuid AND deleted_at IS NULL"
+        )
+        stored = probe.rows(side, query, connected["workspace_id"])
+        expect(
+            stored == [dict(team_id=facts["team_id"], alias=seat["alias"])],
+            f"{side} stores {stored} for {seat['alias']}'s workspace",
+        )
+        elsewhere = probe.rows(other(side), query, connected["workspace_id"])
+        expect(
+            elsewhere == [], f"{other(side)} also stores {seat['alias']}'s workspace"
+        )
+        evidence[role] = dict(connected=connected, status=status, stored=stored)
+    return evidence
+
+
+def send(probe, side, sender, *args, body):
+    facts = probe.facts[side]
+    path = f"body-{secrets.token_hex(6)}.md"
+    (probe.work / "homes" / path).write_text(body + "\n")
+    return probe.aweb(
+        sender["home"],
+        "--team",
+        facts["team_id"],
+        "mail",
+        "send",
+        *args,
+        "--body-file",
+        f"{HOMES}/{path}",
+    )
+
+
+def inbox_holds(probe, side, seat, message_id, body):
+    facts = probe.facts[side]
+    listed = answer(
+        probe.aweb(
+            seat["home"], "--team", facts["team_id"], "mail", "inbox", "--show-all"
+        ),
+        "aweb mail inbox --show-all",
+    )
+    found = [m for m in listed["messages"] if m["message_id"] == message_id]
+    expect(
+        len(found) == 1 and found[0]["body"].strip() == body,
+        f"{seat['alias']}'s inbox holds {found} for {message_id}",
+    )
+    return found[0]
+
+
+def same_server_mail(probe, side):
+    """The teammate mails the addressed member plaintext and the member
+    replies in the conversation: both are in the recipients' inboxes and
+    stored, in one conversation, on the side's server only."""
+    facts = probe.facts[side]
+    member, mate = facts["member"], facts["teammate"]
+    subject, first, second = f"{side} plans", f"{side} one", f"{side} two"
+    sent = answer(
+        send(
+            probe,
+            side,
+            mate,
+            "--plaintext",
+            "--to",
+            member["alias"],
+            "--subject",
+            subject,
+            body=first,
+        ),
+        "aweb mail send",
+    )
+    received = inbox_holds(probe, side, member, sent["message_id"], first)
+    replied = answer(
+        send(
+            probe,
+            side,
+            member,
+            "--conversation-id",
+            sent["conversation_id"],
+            body=second,
+        ),
+        "aweb mail send --conversation-id",
+    )
+    expect(
+        replied["conversation_id"] == sent["conversation_id"],
+        f"the reply answered {replied}, not conversation {sent['conversation_id']}",
+    )
+    answered = inbox_holds(probe, side, mate, replied["message_id"], second)
+    query = (
+        "SELECT body, content_mode FROM aweb.messages "
+        "WHERE conversation_id = :'v1'::uuid ORDER BY created_at"
+    )
+    stored = probe.rows(side, query, sent["conversation_id"])
+    expect(
+        [(row["body"].strip(), row["content_mode"]) for row in stored]
+        == [(first, "legacy_plaintext_v1"), (second, "legacy_plaintext_v1")],
+        f"{side} stores the conversation as {stored}",
+    )
+    elsewhere = probe.rows(other(side), query, sent["conversation_id"])
+    expect(elsewhere == [], f"{other(side)} also stores the conversation: {elsewhere}")
+    return dict(
+        sent=sent, received=received, replied=replied, answered=answered, stored=stored
+    )
+
+
+def absent_cross_server_route(probe):
+    """alpha's member mails beta's member at its address. No native command
+    sets a namespace's delivery origin, so the send is refused as having
+    none; neither server stores it; the registry shows the address and its
+    namespace without one."""
+    alpha, beta = probe.facts["alpha"], probe.facts["beta"]
+    subject = f"cross-server {secrets.token_hex(4)}"
+    result = send(
+        probe,
+        "alpha",
+        alpha["member"],
+        "--plaintext",
+        "--to-address",
+        beta["member"]["address"],
+        "--subject",
+        subject,
+        body="across",
+    )
+    refused = absent_delivery_origin_refusal(result)
+    query = "SELECT message_id FROM aweb.messages WHERE subject = :'v1'"
+    for side in SIDES:
+        stored = probe.rows(side, query, subject)
+        expect(stored == [], f"{side} stores the refused send: {stored}")
+    domain, person = beta["domain"], MEMBERS["beta"]
+    address = probe.registry_get(f"/v1/namespaces/{domain}/addresses/{person}")
+    expect(
+        address is not None
+        and address["did_aw"] == beta["member"]["did_aw"]
+        and address["delivery"] == {"origin": None, "source": "namespace"},
+        f"the registry holds beta's address as {address}",
+    )
+    namespace = probe.registry_get(f"/v1/namespaces/{domain}")
+    expect(
+        namespace is not None
+        and namespace["controller_did"] == beta["controller_did"]
+        and namespace["default_delivery_origin"] is None,
+        f"the registry holds beta's namespace as {namespace}",
+    )
+    return dict(refused=refused, address=address, namespace=namespace)
+
+
+def cases():
+    each = lambda step: [
+        (f"{side}/{step.__name__}", lambda p, s=side: step(p, s)) for side in SIDES
+    ]
+    return [
+        ("head-build", head_build),
+        *each(namespace_team),
+        *each(addressed_member),
+        *each(local_teammate),
+        *each(team_service),
+        *each(workspace_bindings),
+        *each(same_server_mail),
+        ("absent-cross-server-route", absent_cross_server_route),
+    ]
+
+
+def journey(probe):
+    """Run the cases in order; a case depends on the ones before it, so the
+    first failure ends the journey and the rest are recorded as not run."""
+    outcomes = []
+    failed = False
+    for name, case in cases():
+        if failed:
+            outcomes.append(dict(case=name, status="NOT_RUN"))
+            continue
+        try:
+            outcomes.append(dict(case=name, status="PASSED", evidence=case(probe)))
+        except Exception as error:
+            failed = True
+            outcomes.append(dict(case=name, status="FAILED", error=repr(error)))
+        print(f"native-federation {name}: {outcomes[-1]['status']}", flush=True)
+    return outcomes
+
+
+def source():
+    def git(*args):
+        return subprocess.run(
+            ["git", *args], cwd=REPO, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    return dict(
+        sha=git("rev-parse", "HEAD"),
+        tree=git("rev-parse", "HEAD^{tree}"),
+        status=git("status", "--porcelain"),
+    )
+
+
+def main():
+    evidence = Path(
+        os.environ.get("NATIVE_FEDERATION_EVIDENCE")
+        or Path(tempfile.gettempdir()) / "native-federation-evidence"
+    ).resolve()
+    shutil.rmtree(evidence, ignore_errors=True)
+    evidence.mkdir(parents=True)
+    checkout = source()
+    (evidence / "source.json").write_text(json.dumps(checkout, indent=2) + "\n")
+    work = Path(tempfile.mkdtemp(prefix="aweb-native-fed-"))
+    probe = Probe(evidence, work, checkout["sha"])
+
+    def interrupted(signum, _frame):
+        raise InterruptedError(
+            f"native federation probe interrupted by signal {signum}"
+        )
+
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGINT, interrupted)
+    outcomes, started, receipt = [], None, None
+    try:
+        if checkout["status"]:
+            raise RuntimeError(
+                "the checkout is not clean; the build would not be its source"
+            )
+        started = probe.start()
+        (evidence / "stack.json").write_text(json.dumps(started, indent=2) + "\n")
+        outcomes = journey(probe)
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        if probe.compose_file.exists():
+            shutil.copy2(probe.compose_file, evidence / "compose.json")
+        receipt = probe.stop()
+        (evidence / "cleanup.json").write_text(json.dumps(receipt, indent=2) + "\n")
+        # The homes hold private keys; only commands and read-backs are evidence.
+        shutil.rmtree(work, ignore_errors=True)
+        receipt["work_removed"] = not work.exists()
+        (evidence / "cleanup.json").write_text(json.dumps(receipt, indent=2) + "\n")
+        passed = (
+            started is not None
+            and len(outcomes) == len(cases())
+            and all(row["status"] == "PASSED" for row in outcomes)
+        )
+        (evidence / "results.json").write_text(
+            json.dumps(
+                dict(source=checkout, passed=passed, outcomes=outcomes), indent=2
+            )
+            + "\n"
+        )
+        print(
+            json.dumps(
+                dict(
+                    passed=passed,
+                    clean=receipt["clean"],
+                    work_removed=receipt["work_removed"],
+                )
+            ),
+            flush=True,
+        )
+    return 0 if passed and receipt["clean"] and receipt["work_removed"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
