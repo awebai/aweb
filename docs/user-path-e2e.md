@@ -134,6 +134,15 @@ It returns its evidence, or raises.
   member that never connected; at a one-entry page it shows at most one and
   sets `team_has_more`. A member that never connected is refused, home
   unchanged.
+- `aweb/id-team/remove-member` has the team controller revoke one admitted
+  member's exact certificate with `aweb id team remove-member`, the
+  controller and the members in their own homes. The registry's status
+  read is active before and revoked after, with the neighbour active, and a
+  repeat answers `already_revoked`. A home holding another team's key is
+  refused with nothing changed. The revoked member's install-cert of its
+  exact certificate file, `already_installed` before, is
+  `certificate_revoked` after, and its fetch-cert is the registry's 409,
+  each leaving the home and the stores unchanged.
 - `aweb/id-create/local` creates a seat's key-only identity with
   `aweb id create --local`, checks aw's `identity.yaml` and `signing.key` under
   the standing marker, and checks that a rerun returns the same identity.
