@@ -1,7 +1,8 @@
-"""Strict membership intake with real Hermes; only aw I/O is in memory."""
+"""Strict membership intake with real Hermes; only the seat client's I/O is in memory."""
 
 import asyncio
 import importlib.util
+import json
 import os
 import sys
 import tempfile
@@ -20,18 +21,19 @@ spec = importlib.util.spec_from_file_location(
     "team_adapter", Path(__file__).resolve().parents[1] / "adapter.py"
 )
 adapter_module = importlib.util.module_from_spec(spec)
+assert spec.loader is not None
 spec.loader.exec_module(adapter_module)
 platform_registry.register(
     PlatformEntry(
-        name="aweb",
-        label="Aweb",
+        name="aweb_standing",
+        label="Aweb (standing)",
         adapter_factory=lambda cfg: None,
         check_fn=lambda: True,
     )
 )
 TEAM = "demo:example.test"
 NO_HEALTH_FRAME = (
-    f"WARNING:{adapter_module.__name__}:Aweb: no connected/heartbeat frame "
+    f"WARNING:{adapter_module.__name__}:Aweb: no connected stream state "
     "within 0.0s; background reconnect continues"
 )
 INACTIVE_REFUSED = (
@@ -43,7 +45,9 @@ INACTIVE_REFUSED = (
 class MemoryTransport(adapter_module.AwebAdapter):
     def __init__(self):
         super().__init__(
-            PlatformConfig(extra={"workdir": ".", "aw_bin": sys.executable})
+            PlatformConfig(
+                extra={"identity_home": tempfile.gettempdir(), "client": sys.executable}
+            )
         )
         self._own_team_id = TEAM
         self.inbound = {}
@@ -55,7 +59,7 @@ class MemoryTransport(adapter_module.AwebAdapter):
     async def model_turn(self, event):
         await self.turns.put(event)
 
-    async def _run_aw_json(self, *args):
+    async def _run_client_json(self, *args):
         self.commands.append(args)
         if args[:2] == ("workspace", "status"):
             return {"selected_team": TEAM}
@@ -81,9 +85,9 @@ class TeamPolicyTests(HermesTestCase):
             os.environ,
             {
                 "HERMES_HOME": home.name,
-                "AWEB_ALLOW_TEAM": "true",
-                "AWEB_ALLOW_ALL_USERS": "false",
-                "AWEB_ALLOWED_USERS": "",
+                "AWEB_STANDING_ALLOW_TEAM": "true",
+                "AWEB_STANDING_ALLOW_ALL_USERS": "false",
+                "AWEB_STANDING_ALLOWED_USERS": "",
             },
         )
         env.start()
@@ -93,6 +97,7 @@ class TeamPolicyTests(HermesTestCase):
         self.addAsyncCleanup(self.adapter.disconnect)
 
     async def deliver(self, kind, membership, message_id="input"):
+        # What the seat client shows later, for reauthorization.
         raw = {
             "message_id": message_id,
             "conversation_id": "conversation",
@@ -100,24 +105,42 @@ class TeamPolicyTests(HermesTestCase):
             "from_address": "example.test/alice",
             "body": "PRIVATE /approve",
             "subject": "Title",
+            "verification_status": "verified",
         }
         if membership is not None:
             raw["sender_membership"] = membership
         self.adapter.inbound[message_id] = raw
-        if kind == "mail":
-            await self.adapter._dispatch_mail_event(
-                {
-                    "message_id": message_id,
-                    "sender_membership": {"state": "active", "team_id": TEAM},
-                }
-            )
+        # What the channel presents: its meta carries the server's
+        # sender_membership as two string fields, or neither.
+        meta = {
+            "type": kind,
+            "message_id": message_id,
+            "conversation_id": "conversation",
+            "from": "example.test/alice",
+            "trust_status": "verified",
+            "verified": "true",
+        }
+        if kind == "chat":
+            meta["session_id"] = "conversation"
         else:
-            await self.adapter._dispatch_chat_event(
+            meta["subject"] = "Title"
+        if (
+            isinstance(membership, dict)
+            and isinstance(membership.get("team_id"), str)
+            and isinstance(membership.get("state"), str)
+        ):
+            meta["sender_team_id"] = membership["team_id"]
+            meta["sender_membership_state"] = membership["state"]
+        await self.adapter._handle_stdio_line(
+            json.dumps(
                 {
-                    "session_id": "conversation",
-                    "sender_membership": {"state": "active", "team_id": TEAM},
+                    "kind": kind,
+                    "content": "PRIVATE /approve",
+                    "deliveryIntent": "wake",
+                    "meta": meta,
                 }
             )
+        )
         # Give the actual asynchronous intake and ordinary lane an opportunity.
         await asyncio.sleep(0.08)
 
@@ -175,7 +198,7 @@ class TeamPolicyTests(HermesTestCase):
                     self.assertIn("team", "\n".join(logs.output).lower())
 
     async def test_legacy_mode_does_not_apply_membership_gate(self):
-        with patch.dict(os.environ, {"AWEB_ALLOW_TEAM": "false"}):
+        with patch.dict(os.environ, {"AWEB_STANDING_ALLOW_TEAM": "false"}):
             adapter = MemoryTransport()
         await self.adapter.disconnect()
         self.adapter = adapter
@@ -186,8 +209,8 @@ class TeamPolicyTests(HermesTestCase):
 
     async def test_conflicting_broad_settings_fail_before_stream_start(self):
         for settings in (
-            {"AWEB_ALLOW_ALL_USERS": "true"},
-            {"AWEB_ALLOWED_USERS": "example.test/alice"},
+            {"AWEB_STANDING_ALLOW_ALL_USERS": "true"},
+            {"AWEB_STANDING_ALLOWED_USERS": "example.test/alice"},
         ):
             with self.subTest(settings=settings), patch.dict(os.environ, settings):
                 adapter = MemoryTransport()
@@ -214,17 +237,7 @@ class TeamPolicyTests(HermesTestCase):
         for kind in ("mail", "chat"):
             with self.subTest(kind=kind):
                 mid = kind + "-durable"
-                if kind == "chat":
-                    # The chat history still holds the mail revoked in the first pass.
-                    with self.assertLogs(
-                        adapter_module.logger, level="WARNING"
-                    ) as logs:
-                        await self.deliver(
-                            kind, {"state": "active", "team_id": TEAM}, mid
-                        )
-                    self.assertEqual(logs.output, [INACTIVE_REFUSED])
-                else:
-                    await self.deliver(kind, {"state": "active", "team_id": TEAM}, mid)
+                await self.deliver(kind, {"state": "active", "team_id": TEAM}, mid)
                 event = await asyncio.wait_for(self.adapter.turns.get(), 0.5)
                 check = getattr(self.adapter, "reauthorize_native_roles", None)
                 self.assertIsNotNone(
@@ -248,7 +261,7 @@ class TeamPolicyTests(HermesTestCase):
             with self.subTest(response=response):
                 adapter = MemoryTransport()
                 adapter._write_runtime_status_safe = lambda *a, **k: None
-                original = adapter._run_aw_json
+                original = adapter._run_client_json
 
                 async def missing(*args, response=response, original=original):
                     return (
@@ -257,7 +270,7 @@ class TeamPolicyTests(HermesTestCase):
                         else await original(*args)
                     )
 
-                adapter._run_aw_json = missing
+                adapter._run_client_json = missing
                 try:
                     with self.assertLogs(
                         adapter_module.logger, level="WARNING"
@@ -293,7 +306,7 @@ class TeamPolicyTests(HermesTestCase):
         self.addCleanup(runner.close_all_session_db_handles)
         if hasattr(runner.session_store, "close_all_db_handles"):
             self.addCleanup(runner.session_store.close_all_db_handles)
-        runner.adapters[Platform("aweb")] = self.adapter
+        runner.adapters[Platform(adapter_module.PLATFORM)] = self.adapter
         self.adapter.gateway_runner = runner
         source = retained.source
         self.assertTrue(source.role_authorized)
@@ -315,8 +328,10 @@ class TeamPolicyTests(HermesTestCase):
             ):
                 store = runner.pairing_store
                 if grant == "pairing":
-                    code = store.generate_code("aweb", source.user_id)
-                    self.assertIsNotNone(store.approve_code("aweb", code))
+                    code = store.generate_code(adapter_module.PLATFORM, source.user_id)
+                    self.assertIsNotNone(
+                        store.approve_code(adapter_module.PLATFORM, code)
+                    )
                 try:
                     self.assertTrue(
                         direct(source, allow_adapter_delegation=False),
@@ -356,7 +371,7 @@ class TeamPolicyTests(HermesTestCase):
                 finally:
                     await self.adapter.disconnect()
                     if grant == "pairing":
-                        store.revoke("aweb", source.user_id)
+                        store.revoke(adapter_module.PLATFORM, source.user_id)
         self.assertIs(runner._is_user_authorized_for_source.__func__, direct.__func__)
         # No global/pairing overlap: the existing strict positive remains valid.
         with (
@@ -423,7 +438,7 @@ class TeamPolicyTests(HermesTestCase):
         )
         self.adapter.gateway_runner = runner
         (secondary / ".env").write_text(
-            "AWEB_ALLOW_TEAM=true\nGATEWAY_ALLOW_ALL_USERS=true\n"
+            "AWEB_STANDING_ALLOW_TEAM=true\nGATEWAY_ALLOW_ALL_USERS=true\n"
         )
         with patch.dict(
             os.environ,
@@ -434,7 +449,7 @@ class TeamPolicyTests(HermesTestCase):
                 from gateway.run import _profile_runtime_scope
 
                 with (
-                    patch.dict(os.environ, {"AWEB_ALLOW_TEAM": "false"}),
+                    patch.dict(os.environ, {"AWEB_STANDING_ALLOW_TEAM": "false"}),
                     _profile_runtime_scope(secondary),
                 ):
                     scoped_adapter = MemoryTransport()
@@ -452,8 +467,8 @@ class TeamPolicyTests(HermesTestCase):
         (secondary / ".env").write_text("")
         with patch.dict(os.environ, {"HERMES_HOME": str(secondary)}):
             store = PairingStore()
-            code = store.generate_code("aweb", "example.test/alice")
-            self.assertIsNotNone(store.approve_code("aweb", code))
+            code = store.generate_code(adapter_module.PLATFORM, "example.test/alice")
+            self.assertIsNotNone(store.approve_code(adapter_module.PLATFORM, code))
         try:
             self.assertFalse(
                 await self.adapter.connect(),
@@ -464,7 +479,7 @@ class TeamPolicyTests(HermesTestCase):
                 await self.adapter.connect(), "served profile pairing was ignored"
             )
         finally:
-            store.revoke("aweb", "example.test/alice")
+            store.revoke(adapter_module.PLATFORM, "example.test/alice")
         with (
             patch.object(adapter_module, "CONNECT_TIMEOUT", 0.01, create=True),
             self.assertLogs(adapter_module.logger, level="WARNING") as logs,

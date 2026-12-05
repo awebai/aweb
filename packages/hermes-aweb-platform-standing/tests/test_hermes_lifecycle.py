@@ -19,6 +19,7 @@ spec = importlib.util.spec_from_file_location(
     "aweb_lifecycle_adapter", Path(__file__).resolve().parents[1] / "adapter.py"
 )
 adapter_module = importlib.util.module_from_spec(spec)
+assert spec.loader is not None
 spec.loader.exec_module(adapter_module)
 
 
@@ -30,23 +31,29 @@ class HermesLifecycleTests(HermesTestCase):
         manager = PluginManager()
         context = PluginContext(PluginManifest(name="aweb-lifecycle-test"), manager)
         adapter_module.register(context)
-        platform = Platform("aweb")
+        platform = Platform(adapter_module.PLATFORM)
         lifecycle = GatewayAdapterLifecycleMixin()
         with tempfile.TemporaryDirectory() as root:
-            # An absent workdir makes real adapter validation fail before any aw
-            # subprocess starts. No gateway method or transport is substituted.
+            # An absent standing home makes real adapter validation fail before
+            # any client subprocess starts. No gateway method or transport is
+            # substituted.
             config = PlatformConfig(
-                extra={"aw_bin": sys.executable, "workdir": str(Path(root) / "absent")}
+                extra={
+                    "identity_home": str(Path(root) / "absent"),
+                    "client": sys.executable,
+                }
             )
             for reconnect in (False, True):
                 with self.subTest(is_reconnect=reconnect):
-                    adapter = platform_registry.create_adapter("aweb", config)
+                    adapter = platform_registry.create_adapter(
+                        adapter_module.PLATFORM, config
+                    )
                     self.assertIsInstance(adapter, adapter_module.AwebAdapter)
                     connected = await lifecycle._connect_adapter_with_timeout(
                         adapter, platform, is_reconnect=reconnect, initial=not reconnect
                     )
                     self.assertFalse(connected)
-                    self.assertEqual(adapter.fatal_error_code, "workdir_missing")
+                    self.assertEqual(adapter.fatal_error_code, "identity_home_missing")
                     self.assertIsNone(adapter._stream_task)
                     await lifecycle._safe_adapter_disconnect(adapter, platform)
 

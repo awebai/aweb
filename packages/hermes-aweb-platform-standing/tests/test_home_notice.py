@@ -17,7 +17,8 @@ class HomeNoticeTests(HermesTestCase):
         self.addCleanup(self.home.cleanup)
         prepare_hermes_home(self.home.name)
         env = patch.dict(
-            os.environ, {"HERMES_HOME": self.home.name, "AWEB_HOME_CHANNEL": ""}
+            os.environ,
+            {"HERMES_HOME": self.home.name, "AWEB_STANDING_HOME_CHANNEL": ""},
         )
         env.start()
         self.addCleanup(env.stop)
@@ -46,7 +47,7 @@ class HomeNoticeTests(HermesTestCase):
 
     async def first_turn(self, chat_id):
         source = SimpleNamespace(
-            platform=adapter_module.Platform("aweb"),
+            platform=adapter_module.Platform(adapter_module.PLATFORM),
             chat_type="dm",
             chat_id=chat_id,
             user_id="alice",
@@ -76,12 +77,18 @@ class HomeNoticeTests(HermesTestCase):
         self.assertEqual(self.adapter.outbound, ["ordinary model reply"] * 2)
         self.assertEqual(len(logs.records), 1)
         self.assertEqual(logs.records[0].levelname, "INFO")
-        for hint in ("optional", "hermes config set AWEB_HOME_CHANNEL", "restart"):
+        for hint in (
+            "optional",
+            "hermes config set AWEB_STANDING_HOME_CHANNEL",
+            "restart",
+        ):
             self.assertIn(hint, logs.records[0].getMessage())
 
     async def test_successful_suppression_is_not_retried(self):
         notice = t(
-            "gateway.notify.no_home_channel", platform="Aweb", sethome_cmd="/sethome"
+            "gateway.notify.no_home_channel",
+            platform=adapter_module.PLATFORM.title(),
+            sethome_cmd="/sethome",
         )
         with patch.object(self.adapter, "send", wraps=self.adapter.send) as send:
             result = await self.adapter._send_with_retry(
@@ -93,7 +100,9 @@ class HomeNoticeTests(HermesTestCase):
 
     async def test_quoted_notice_is_delivered_unchanged(self):
         notice = t(
-            "gateway.notify.no_home_channel", platform="Aweb", sethome_cmd="/sethome"
+            "gateway.notify.no_home_channel",
+            platform=adapter_module.PLATFORM.title(),
+            sethome_cmd="/sethome",
         )
         quoted = "The model quotes this text:\n" + notice + "\nEnd quote."
         result = await self.adapter.send("chat:first", quoted, reply_to="input")
@@ -102,7 +111,7 @@ class HomeNoticeTests(HermesTestCase):
 
     async def test_configured_home_sends_reply_without_a_local_hint(self):
         with (
-            patch.dict(os.environ, {"AWEB_HOME_CHANNEL": "alice"}),
+            patch.dict(os.environ, {"AWEB_STANDING_HOME_CHANNEL": "alice"}),
             self.assertNoLogs(adapter_module.logger, level="INFO"),
         ):
             await self.first_turn("chat:first")
@@ -112,7 +121,9 @@ class HomeNoticeTests(HermesTestCase):
         other = MemoryTransport()
         self.addAsyncCleanup(other.disconnect)
         notice = t(
-            "gateway.notify.no_home_channel", platform="Aweb", sethome_cmd="/sethome"
+            "gateway.notify.no_home_channel",
+            platform=adapter_module.PLATFORM.title(),
+            sethome_cmd="/sethome",
         )
         with self.assertLogs(adapter_module.logger, level="INFO") as logs:
             await self.adapter.send("chat:first", notice)

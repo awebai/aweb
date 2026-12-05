@@ -1,7 +1,10 @@
-"""Real Hermes lifecycle, controlled child stream; no server or identity fixture."""
+"""Real Hermes lifecycle, a controlled `channel stdio` child; no server or identity fixture.
+
+Health comes only from the channel's typed stream_state lines."""
 
 import asyncio
 import importlib.util
+import json
 import os
 import sys
 import tempfile
@@ -21,14 +24,22 @@ spec = importlib.util.spec_from_file_location(
     "startup_adapter", Path(__file__).resolve().parents[1] / "adapter.py"
 )
 adapter_module = importlib.util.module_from_spec(spec)
+assert spec.loader is not None
 spec.loader.exec_module(adapter_module)
 platform_registry.register(
     PlatformEntry(
-        name="aweb",
-        label="Aweb",
+        name="aweb_standing",
+        label="Aweb (standing)",
         adapter_factory=lambda cfg: None,
         check_fn=lambda: True,
     )
+)
+
+
+CONNECTED = '{"type":"stream_state","state":"connected"}'
+RECONNECTED = '{"type":"stream_state","state":"reconnected"}'
+DISCONNECTED = (
+    '{"type":"stream_state","state":"disconnected","cause":"EOF","retry_in_ms":1000}'
 )
 
 
@@ -45,12 +56,12 @@ class StartupHealthTests(HermesTestCase):
         self.root = Path(self.temp.name)
         self.frames = self.root / "frames"
         self.frames.touch()
-        self.child = self.root / "aw-unit-stream"
+        self.child = self.root / "aweb-unit-client"
         self.child.write_text(
             f"#!{sys.executable}\n"
-            + """import pathlib, sys, time
-root = pathlib.Path.cwd()
-(root / "ready").touch()
+            + """import json, pathlib, sys, time
+root = pathlib.Path(__file__).resolve().parent
+(root / "argv").write_text(json.dumps(sys.argv[1:]))
 with (root / "frames").open() as source:
     while True:
         line = source.readline()
@@ -66,13 +77,15 @@ with (root / "frames").open() as source:
             os.environ,
             {
                 "HERMES_HOME": str(prepare_hermes_home(self.root / "profile")),
-                "AWEB_ALLOW_TEAM": "false",
+                "AWEB_STANDING_ALLOW_TEAM": "false",
             },
         )
         self.env.start()
         self.addCleanup(self.env.stop)
         self.adapter = adapter_module.AwebAdapter(
-            PlatformConfig(extra={"workdir": str(self.root), "aw_bin": str(self.child)})
+            PlatformConfig(
+                extra={"identity_home": str(self.root), "client": str(self.child)}
+            )
         )
         self.adapter._write_runtime_status_safe = lambda *a, **k: None
         self.addAsyncCleanup(self.adapter.disconnect)
@@ -85,22 +98,26 @@ with (root / "frames").open() as source:
     async def connect_snapshot(self, reconnect=False):
         connected = await self.lifecycle._connect_adapter_with_timeout(
             self.adapter,
-            Platform("aweb"),
+            Platform(adapter_module.PLATFORM),
             is_reconnect=reconnect,
             initial=not reconnect,
         )
         return connected, self.adapter.send_path_degraded
 
-    async def test_connected_and_heartbeat_prove_health_before_return(self):
-        for reconnect, frame in ((False, "connected"), (True, "heartbeat")):
+    async def test_connected_and_reconnected_states_prove_health_before_return(self):
+        for reconnect, frame in ((False, CONNECTED), (True, RECONNECTED)):
             with self.subTest(reconnect=reconnect):
                 operation = asyncio.create_task(self.connect_snapshot(reconnect))
                 try:
                     await until(lambda: self.adapter._proc is not None)
-                    self.frame('{"type":"' + frame + '"}')
+                    self.frame(frame)
                     connected, degraded = await asyncio.wait_for(operation, 3)
                     self.assertTrue(connected)
                     self.assertFalse(degraded, "connect must await parsed health proof")
+                    self.assertEqual(
+                        json.loads((self.root / "argv").read_text()),
+                        ["--identity-home", str(self.root), "channel", "stdio"],
+                    )
                 finally:
                     operation.cancel()
                     await asyncio.gather(operation, return_exceptions=True)
@@ -115,8 +132,8 @@ with (root / "frames").open() as source:
         self.assertEqual(
             logs.output,
             [
-                f"WARNING:{adapter_module.__name__}:Aweb: no connected/heartbeat "
-                "frame within 5.0s; background reconnect continues"
+                f"WARNING:{adapter_module.__name__}:Aweb: no connected stream "
+                "state within 5.0s; background reconnect continues"
             ],
         )
         self.assertTrue(connected)
@@ -124,10 +141,10 @@ with (root / "frames").open() as source:
         self.assertGreaterEqual(elapsed, 4.9)
         self.assertLess(elapsed, 6.5)
         self.assertFalse(self.adapter._stream_task.done())
-        self.frame('{"type":"heartbeat"}')
+        self.frame(RECONNECTED)
         await until(lambda: not self.adapter.send_path_degraded)
 
-    async def test_nonproof_frames_and_reconnect_diagnostic_do_not_admit_stale_health(
+    async def test_only_a_typed_connected_state_admits_health_and_disconnected_revokes_it(
         self,
     ):
         # Internal constant patch accelerates the same deadline; no operator knob.
@@ -136,9 +153,11 @@ with (root / "frames").open() as source:
             await until(lambda: self.adapter._proc is not None)
             for line in (
                 "not json",
-                '{"type":"unknown"}',
-                '{"type":"actionable_chat"}',
-                '{"type":"error"}',
+                '{"type":"connected"}',
+                '{"type":"heartbeat"}',
+                '{"type":"stream_state","state":"connected","retry_in_ms":-1}',
+                '{"kind":"room","content":"connected","deliveryIntent":"wake","meta":{}}',
+                DISCONNECTED,
             ):
                 self.frame(line)
             with self.assertLogs(adapter_module.logger, level="WARNING") as logs:
@@ -146,20 +165,23 @@ with (root / "frames").open() as source:
             self.assertEqual(
                 logs.output,
                 [
-                    f"WARNING:{adapter_module.__name__}:Aweb: no connected/heartbeat "
-                    "frame within 0.1s; background reconnect continues"
+                    f"WARNING:{adapter_module.__name__}:Aweb: no connected stream "
+                    "state within 0.1s; background reconnect continues"
                 ],
             )
             self.assertTrue(connected)
             self.assertTrue(degraded)
             self.assertFalse(self.adapter._stream_task.done())
-        self.frame('{"type":"connected"}')
+        self.frame(CONNECTED)
         await until(lambda: not self.adapter.send_path_degraded)
+        # The channel's stderr is a diagnostic, never a state.
         diagnostic = asyncio.StreamReader()
-        diagnostic.feed_data(b"aw events stream: reconnecting after EOF\n")
+        diagnostic.feed_data(b"aweb channel: reconnecting after EOF\n")
         diagnostic.feed_eof()
         await self.adapter._log_stderr(diagnostic)
-        self.assertTrue(self.adapter.send_path_degraded)
+        self.assertFalse(self.adapter.send_path_degraded)
+        self.frame(DISCONNECTED)
+        await until(lambda: self.adapter.send_path_degraded)
 
     async def test_cancelling_connect_joins_its_child_and_tasks(self):
         # Hermes lifecycle detaches cancelled connect tasks; test adapter cleanup
@@ -197,7 +219,7 @@ with (root / "frames").open() as source:
             self.adapter._stream_health(True)
             await asyncio.Event().wait()
 
-        self.adapter._run_aw_json = lookup
+        self.adapter._run_client_json = lookup
         self.adapter._run_event_stream = stream
         operation = asyncio.create_task(self.adapter.connect())
         try:
@@ -218,7 +240,7 @@ with (root / "frames").open() as source:
             f"#!{sys.executable}\n"
             + """import os, pathlib, signal, time
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
-pathlib.Path("query-pid").write_text(str(os.getpid()))
+(pathlib.Path(__file__).resolve().parent / "query-pid").write_text(str(os.getpid()))
 while True:
     time.sleep(.01)
 """

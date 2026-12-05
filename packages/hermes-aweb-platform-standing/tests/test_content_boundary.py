@@ -1,13 +1,16 @@
 """Content/control boundary against the real, pinned Hermes implementation.
 
-Only aw transport is in memory here. Message construction, base-adapter turn
-scheduling, control predicates, approval notifier and pending registries are real.
-The opt-in gateway probe separately exercises real aw/server transport.
+Only the seat client's transport is in memory here: each message arrives as the
+awakening line `aweb channel stdio` writes. Message construction, base-adapter
+turn scheduling, control predicates, approval notifier and pending registries
+are real. The opt-in gateway probe separately exercises real client/server
+transport.
 """
 
 import ast
 import asyncio
 import importlib.util
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -32,11 +35,12 @@ spec = importlib.util.spec_from_file_location(
     "aweb_content_adapter", Path(__file__).resolve().parents[1] / "adapter.py"
 )
 adapter_module = importlib.util.module_from_spec(spec)
+assert spec.loader is not None
 spec.loader.exec_module(adapter_module)
 platform_registry.register(
     PlatformEntry(
-        name="aweb",
-        label="Aweb",
+        name="aweb_standing",
+        label="Aweb (standing)",
         adapter_factory=lambda cfg: None,
         check_fn=lambda: True,
     )
@@ -45,9 +49,13 @@ platform_registry.register(
 
 class MemoryTransport(adapter_module.AwebAdapter):
     def __init__(self):
-        super().__init__(PlatformConfig(extra={"workdir": ".", "aw_bin": "aw"}))
+        super().__init__(
+            PlatformConfig(
+                extra={"identity_home": "/seats/hermes", "client": "/opt/aweb/bin/aweb"}
+            )
+        )
         self._running = True
-        self.inbound = {}
+        self.acked = []
         self.outbound = []
         self.turns = asyncio.Queue()
         self.set_message_handler(self.model_turn)
@@ -58,11 +66,7 @@ class MemoryTransport(adapter_module.AwebAdapter):
         await self.turns.put(event)
         return None
 
-    async def _run_aw_json(self, *args):
-        if args[:2] == ("mail", "show"):
-            return {"messages": [self.inbound[args[3]]]}
-        if args[:2] == ("chat", "history"):
-            return {"messages": list(self.inbound.values())}
+    async def _run_client_json(self, *args):
         if args[:2] in (
             ("mail", "reply"),
             ("chat", "send"),
@@ -74,8 +78,8 @@ class MemoryTransport(adapter_module.AwebAdapter):
                 body = args[-1]
             self.outbound.append(body)
             return {"message_id": "outbound"}
-        if args[:2] in (("mail", "ack"), ("chat", "read")):
-            self.inbound.pop(args[-1], None)
+        if args[:2] == ("mail", "ack"):
+            self.acked.append(args[-1])
         return {}
 
 
@@ -92,26 +96,28 @@ class ContentBoundaryTests(HermesTestCase):
 
     async def inbound(self, kind, body, subject=""):
         message_id = f"{kind}-{len(self.adapter._seen)}"
-        raw = {
+        meta = {
+            "type": kind,
             "message_id": message_id,
             "conversation_id": "conversation",
-            "from_agent": "alice",
-            "from_address": "team.example/alice",
-            "subject": subject,
-            "body": body,
-            "created_at": "2026-11-13T23:00:00Z",
-            "timestamp": "2026-11-13T23:00:00Z",
+            "from": "team.example/alice",
+            "trust_status": "verified",
+            "verified": "true",
         }
-        self.adapter.inbound[message_id] = raw
         if kind == "chat":
-            await self.adapter._dispatch_chat_event({"session_id": "conversation"})
-        else:
-            await self.adapter._dispatch_mail_event({"message_id": message_id})
+            meta["session_id"] = "conversation"
+        elif subject:
+            meta["subject"] = subject
+        await self.adapter._handle_stdio_line(
+            json.dumps(
+                {"kind": kind, "content": body, "deliveryIntent": "wake", "meta": meta}
+            )
+        )
         event = await asyncio.wait_for(self.adapter.turns.get(), 2)
         tasks = list(self.adapter._session_tasks.values())
         if tasks:
             await asyncio.gather(*tasks)
-        self.assertEqual(event.raw_message["body"].encode(), body.encode())
+        self.assertEqual(event.raw_message["content"].encode(), body.encode())
         return event
 
     async def test_chat_slashes_and_whitespace_are_model_content_without_losing_body(
@@ -406,7 +412,7 @@ class ContentBoundaryTests(HermesTestCase):
                     "HOME": Path(self.home.name),
                     "ingress": {
                         event.message_id: {
-                            "body": event.raw_message["body"],
+                            "body": event.raw_message["content"],
                             "subject": None,
                             "text": event.text,
                             "control": event.allow_gateway_control,
@@ -481,7 +487,9 @@ class ContentBoundaryTests(HermesTestCase):
 
     async def test_exact_home_notice_suppressed_without_rewriting_other_text(self):
         notice = t(
-            "gateway.notify.no_home_channel", platform="Aweb", sethome_cmd="/sethome"
+            "gateway.notify.no_home_channel",
+            platform=adapter_module.PLATFORM.title(),
+            sethome_cmd="/sethome",
         )
         result = await self.adapter.send("chat:conversation", notice, reply_to="input")
         self.assertTrue(result.success, result.error)
