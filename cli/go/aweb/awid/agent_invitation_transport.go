@@ -33,7 +33,7 @@ type AgentInvitationHTTPResponse struct {
 
 func (r *AgentInvitationHTTPResponse) StatusCode() int { return r.status }
 func (r *AgentInvitationHTTPResponse) Body() []byte    { return bytes.Clone(r.body) }
-func (r *AgentInvitationHTTPResponse) Format(s fmt.State, _ rune) {
+func (r AgentInvitationHTTPResponse) Format(s fmt.State, _ rune) {
 	fmt.Fprintf(s, "agent invitation HTTP status %d (body withheld)", r.status)
 }
 
