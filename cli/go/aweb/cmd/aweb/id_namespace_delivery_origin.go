@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
@@ -128,7 +129,9 @@ func executeIDNamespaceSetDeliveryOrigin(ctx context.Context, home standinghome.
 }
 
 // registeredNamespace is domain as the registry at pin records it, refused
-// unless it is registered to controllerDID.
+// unless the registry's answer is for domain and names controllerDID: a
+// controller may hold several namespaces, so its key alone does not make
+// the answer this namespace's.
 func registeredNamespace(ctx context.Context, registry *awid.RegistryClient, pin, domain, controllerDID string) (*awid.RegistryNamespace, error) {
 	namespace, _, err := registry.GetNamespaceAt(ctx, pin, domain)
 	if code, ok := awid.HTTPStatusCode(err); ok && code == http.StatusNotFound {
@@ -136,6 +139,9 @@ func registeredNamespace(ctx context.Context, registry *awid.RegistryClient, pin
 	}
 	if err != nil {
 		return nil, fmt.Errorf("fetch namespace %s at %s: %w", domain, pin, err)
+	}
+	if answered := awconfig.NormalizeDomain(namespace.Domain); answered != domain {
+		return nil, refuse("namespace_mismatch", "the registry at %s answered for namespace %q when asked for %s", pin, answered, domain)
 	}
 	if registered := strings.TrimSpace(namespace.ControllerDID); registered != controllerDID {
 		return nil, refuse("namespace_controller_mismatch", "this home's controller for %s does not match the registered controller (local=%s, registry=%s)", domain, controllerDID, registered)

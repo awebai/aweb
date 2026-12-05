@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -353,4 +355,45 @@ func TestIDNamespaceSetDeliveryOriginThroughTheBinaryNeedsAnExplicitHome(t *test
 		t.Fatalf("exit %d\nstdout: %s\nstderr: %s", run.exit, run.stdout, run.stderr)
 	}
 	wantUnchanged(t, root, before)
+}
+
+// The namespace the registry answers with must be the one asked for: the
+// same controller may hold several namespaces, so an answer naming another
+// domain, or none, is not the selected namespace's state and is refused,
+// for the unchanged decision and the readback after the write alike. The
+// registry is a stand-in here because the real one never answers for
+// another domain.
+func TestIDNamespaceSetDeliveryOriginBindsTheRegistrysAnswerToTheDomain(t *testing.T) {
+	controller := didOf(newKey(t))
+	for _, answered := range []string{"selected.example", "Selected.Example.", "other.example", ""} {
+		t.Run(answered, func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if r.Method != http.MethodGet || r.URL.Path != "/v1/namespaces/selected.example" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+				}
+				fmt.Fprintf(w, `{"domain":%q,"controller_did":%q,"default_delivery_origin":"https://route.example"}`, answered, controller)
+			}))
+			defer server.Close()
+			registry := awid.NewAWIDRegistryClient(server.Client(), nil)
+			if err := registry.TrustRegistryOrigin(server.URL); err != nil {
+				t.Fatal(err)
+			}
+			namespace, err := registeredNamespace(context.Background(), registry, server.URL, "selected.example", controller)
+			if calls != 1 {
+				t.Fatalf("%d registry requests, want 1", calls)
+			}
+			if answered == "other.example" || answered == "" {
+				var refused *refusal
+				if !errors.As(err, &refused) || refused.code != "namespace_mismatch" {
+					t.Fatalf("an answer for %q was taken as selected.example's: %+v (%v)", answered, namespace, err)
+				}
+				return
+			}
+			if err != nil || namespace.DefaultDeliveryOrigin != "https://route.example" {
+				t.Fatalf("the selected namespace's answer: %+v (%v)", namespace, err)
+			}
+		})
+	}
 }
