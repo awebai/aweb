@@ -4,6 +4,7 @@ server image, the hosted image the gate loads, and the released aw."""
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 
@@ -433,14 +434,25 @@ class HostedWorld:
         release="v0.1.0",
         sends=None,
         inbox=(),
+        alpha_messages=None,
+        interrupted_at=None,
     ):
         self.hosted = probe.HOSTED[release]
         self.sends = list(sends or [])
+        self.interrupted_at = interrupted_at
+        self.send_calls = 0
         self.observed = []
         self.inbox = list(inbox)
         self.tables = dict(
             beta=dict(messages=hosted_messages, deliveries=list(hosted_deliveries)),
-            alpha=dict(messages=[], deliveries=[]),
+            alpha=dict(
+                messages=list(
+                    MixedFederationRefusal.SENT
+                    if alpha_messages is None
+                    else alpha_messages
+                ),
+                deliveries=[],
+            ),
         )
         self.facts = dict(
             alpha=dict(member=dict(home="alpha-alice", did_aw="did:aw:alice")),
@@ -460,17 +472,24 @@ class HostedWorld:
         self.baseline(MixedFederationRefusal.SENT)
 
     def baseline(self, messages, deliveries=()):
-        """The hosted store as the probe reads it once bob's sends are stored,
-        taken through the probe's own query; the world then holds its tables
+        """Both stores as the probe reads them once bob's sends are stored,
+        taken through the probe's own queries; the world then holds its tables
         as they are after alice's sends."""
-        after = self.tables["beta"]
+        after = dict(self.tables)
         self.tables["beta"] = dict(messages=list(messages), deliveries=list(deliveries))
+        self.tables["alpha"] = dict(
+            messages=list(MixedFederationRefusal.SENT), deliveries=[]
+        )
         self.facts["exchange"]["hosted_baseline"] = probe.hosted_store(self)
-        self.tables["beta"] = after
+        self.facts["exchange"]["alpha_baseline"] = probe.alpha_store(self)
+        self.tables = after
 
     def aw(self, home, *args):
         if "inbox" in args:
             return native.Result(0, json.dumps(dict(messages=self.inbox)), "")
+        call, self.send_calls = self.send_calls, self.send_calls + 1
+        if call == self.interrupted_at:
+            raise subprocess.TimeoutExpired(["aw", *args], 120)
         if self.sends:
             return native.Result(0, json.dumps(self.sends.pop(0)), "")
         return native.Result(1, MixedFederationRefusal.OBSERVED, "")
@@ -682,14 +701,24 @@ class MixedFederationHostedInbound(unittest.TestCase):
             body=body + "\n",
         )
 
-    def delivery(self, message_id):
+    def delivery(self, message_id, conversation_id, kind="mail"):
         return dict(
+            message_type=kind,
             message_id=message_id,
+            conversation_id=conversation_id,
             sender_did_aw="did:aw:alice",
             target_did_aw="did:aw:bob",
         )
 
-    def world(self, messages=None, deliveries=None, sends=None):
+    def outgoing(self, message_id, conversation_id, body, mode="legacy_plaintext_v1"):
+        return dict(
+            message_id=message_id,
+            conversation_id=conversation_id,
+            body=body + "\n",
+            content_mode=mode,
+        )
+
+    def world(self, messages=None, deliveries=None, sends=None, alpha=None):
         good_messages = list(MixedFederationRefusal.SENT) + [
             self.inbound("m3", "c1", probe.REPLY_BODY),
             self.inbound("m4", "c2", probe.FRESH_BODY),
@@ -700,13 +729,45 @@ class MixedFederationHostedInbound(unittest.TestCase):
         ]
         return HostedWorld(
             good_messages if messages is None else messages,
-            [self.delivery("m3"), self.delivery("m4")]
+            [self.delivery("m3", "c1"), self.delivery("m4", "c2")]
             if deliveries is None
             else deliveries,
             release="v0.1.1-candidate",
             sends=[dict(s) for s in (self.SENDS if sends is None else sends)],
             inbox=inbox,
+            alpha_messages=list(MixedFederationRefusal.SENT)
+            + [
+                self.outgoing("m3", "c1", probe.REPLY_BODY),
+                self.outgoing("m4", "c2", probe.FRESH_BODY),
+            ]
+            if alpha is None
+            else alpha,
         )
+
+    def test_a_missing_outgoing_row_on_alices_server_fails(self):
+        alpha = list(MixedFederationRefusal.SENT) + [
+            self.outgoing("m3", "c1", probe.REPLY_BODY)
+        ]
+        with self.assertRaisesRegex(AssertionError, "alpha store"):
+            probe.self_hosted_to_hosted(self.world(alpha=alpha))
+
+    def test_an_outgoing_row_in_another_mode_fails(self):
+        alpha = list(MixedFederationRefusal.SENT) + [
+            self.outgoing("m3", "c1", probe.REPLY_BODY),
+            self.outgoing("m4", "c2", probe.FRESH_BODY, mode="e2ee_v1"),
+        ]
+        with self.assertRaisesRegex(AssertionError, "alpha store"):
+            probe.self_hosted_to_hosted(self.world(alpha=alpha))
+
+    def test_a_delivery_under_another_conversation_fails(self):
+        deliveries = [self.delivery("m3", "c1"), self.delivery("m4", "c9")]
+        with self.assertRaisesRegex(AssertionError, "hosted deliveries"):
+            probe.self_hosted_to_hosted(self.world(deliveries=deliveries))
+
+    def test_a_delivery_of_another_kind_fails(self):
+        deliveries = [self.delivery("m3", "c1"), self.delivery("m4", "c2", "chat")]
+        with self.assertRaisesRegex(AssertionError, "hosted deliveries"):
+            probe.self_hosted_to_hosted(self.world(deliveries=deliveries))
 
     def test_both_sends_delivered_and_stored_once_each_pass(self):
         evidence = probe.self_hosted_to_hosted(self.world())
@@ -721,7 +782,9 @@ class MixedFederationHostedInbound(unittest.TestCase):
 
     def test_a_missing_inbound_delivery_record_fails(self):
         with self.assertRaisesRegex(AssertionError, "hosted deliveries"):
-            probe.self_hosted_to_hosted(self.world(deliveries=[self.delivery("m3")]))
+            probe.self_hosted_to_hosted(
+                self.world(deliveries=[self.delivery("m3", "c1")])
+            )
 
     def test_an_inbound_row_naming_another_sender_fails(self):
         messages = list(MixedFederationRefusal.SENT) + [
@@ -814,6 +877,28 @@ class MixedFederationObserved(unittest.TestCase):
         self.assertEqual(
             [(s["outcome"], s["http_status"]) for s in record["sends"]],
             [("refused", 404)],
+        )
+
+    def test_an_interrupted_second_send_is_recorded_as_indeterminate(self):
+        world = HostedWorld(list(MixedFederationRefusal.SENT), interrupted_at=1)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            probe.self_hosted_to_hosted(world)
+        (record,) = world.observed
+        self.assertEqual(record["direction"], "self-hosted-to-hosted")
+        self.assertEqual(
+            [s["outcome"] for s in record["sends"]], ["refused", "indeterminate"]
+        )
+        self.assertIn("TimeoutExpired", record["sends"][1]["error"])
+
+    def test_an_interrupted_hosted_send_is_recorded_as_indeterminate(self):
+        world = HostedWorld(list(MixedFederationRefusal.SENT), interrupted_at=0)
+        world.facts["alpha"]["member"]["address"] = "alpha.test.local/alice"
+        with self.assertRaises(subprocess.TimeoutExpired):
+            probe.hosted_to_self_hosted(world)
+        (record,) = world.observed
+        self.assertEqual(
+            (record["direction"], [s["outcome"] for s in record["sends"]]),
+            ("hosted-to-self-hosted", ["indeterminate"]),
         )
 
     def test_the_accepted_direction_is_recorded_with_its_ids(self):
