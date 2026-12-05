@@ -1725,9 +1725,14 @@ it remains separate from the joining subject's body chain. The new closed mint
 DTO must refuse a body `id_chain` as an unknown key. Its live certificate owner
 must verify one exact starter identity/key/chain observation and uses that same
 positive result for current same-team membership and the verified nearest-human
-default. Missing or advisory header proof refuses even with explicit
-`for_human`; unavailable evidence remains unavailable, never a null default.
-The builder itself resolves no human default or current authority.
+default. Missing positive proof or an advisory chain result refuses even with
+explicit `for_human`; unavailable evidence remains unavailable, never a null
+default. An enrolled registered starter may omit the header only when the
+existing identity verifier resolves its current chain through the authoritative
+enrollment domain and returns a positive current identity verdict for the
+certificate-bound ID and key (the [enrolled identity omission
+rule](../id-certificates.md)). Omission alone and an ordinary legacy/chainless
+authentication success supply no such verdict. The builder itself resolves no human default or current authority.
 
 This header-only carrier supersedes the initial optional body carrier for this
 new profile (Protocol `c744dd35`, Pilot `51fb6e87`). Consumer accounting: the
