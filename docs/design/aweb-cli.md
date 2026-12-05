@@ -1590,6 +1590,50 @@ the ID statement through the same v2 signer.
     AWID answers a byte-identical retry of the registration with its original
     digest and registration time (`id-certificates.md`:541).
 
+### 3.2 Fixed-subject agent invitation transport (.11.6)
+
+The intended eligible agent is fixed before an invitation token is published.
+The actual creator signs its child's identity chain. The subject's original
+identity and key, immediate creator, issuing namespace, kind and target team
+remain distinct from the authenticated starter. Current subject/issuer evidence
+and the starter's current same-team membership must each be verified. A local
+`did:key` uses its carried chain and current namespace evidence without a subject
+registration row; a registered `did:aw` also needs its exact current key/status.
+The existing admission preparation component supplies the original subject
+snapshot; preparation alone authorizes no membership.
+
+The public operator interface uses three new POST targets:
+
+- `/api/v1/spawn/agent-invitations` for mint;
+- `/api/v1/spawn/agent-invitations/inspect` for bearer-only inspection;
+- `/api/v1/spawn/agent-invitations/accept` for acceptance.
+
+This deliberately adds three hosted endpoint instances to the private-boundary
+baseline. Released unbound handlers ignore unknown subject fields, so adding
+fields or a support preflight to their old targets cannot prevent an unbound
+effect during a mixed-version deployment. The fixed profile never aliases,
+redirects or falls back to those handlers. Released requests and DTOs keep their
+existing behavior. Implementing these targets is an operator responsibility;
+their presence in the native client does not establish service support.
+
+The native AWID transport component selects only these targets at the selected
+API base, preserving its mount. Mint reuses the existing team request signer;
+accept uses the prepared key's existing possession-proof envelope over the
+actual mounted method, path and body. Inspection borrows no ambient identity,
+team or session-cookie authority. The original complete `aw_inv_v1_` token is
+forwarded unchanged in JSON; its locator is routing data, not authority. The
+transport makes one POST attempt with bounded response reads, no redirects,
+body tracing, credential-refresh replay or automatic retry. Its raw response is
+not a verified invitation or admission answer and normal formatting withholds
+its potentially secret body.
+
+Closed request/response DTOs, native command wiring, fresh authority and
+commitment comparisons, durable publication and acceptance remain subsequent
+work. One invitation slot must bind one original admission result. A different
+subject or changed operands refuse; a missing or uncertain result never permits
+a replacement effect. The transport's component tests do not establish this
+storage/recovery boundary or a hosted end-to-end admission.
+
 ## Appendix A. The released provider's calls into `aw`
 
 The calls shipped oats-aweb v1.49.2 (commit `1c5c972382`) makes, with the
