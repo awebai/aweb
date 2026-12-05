@@ -166,6 +166,7 @@ def _drop(path):
             _drop(["namespace", "delegation", "parent_domain"]), id="delegation-shape"
         ),
         pytest.param(_set(["observed_at"], "yesterday"), id="observed-at"),
+        pytest.param(_set(["namespace", "delegation"], None), id="delegation-null"),
     ],
 )
 async def test_malformed_child_answer_is_typed_malformed(delegation_world, rewrite):
