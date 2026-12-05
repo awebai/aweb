@@ -2,7 +2,8 @@
 // how a reader (the aweb-channel plugin's standing mode, the Pi extension)
 // tells them apart.
 //
-// - An awakening, exactly as the channel loop presents it (ChannelAwakening):
+// - An awakening as the channel loop presents it (ChannelAwakening), with the
+//   one command it can teach naming the seat's client (stdioAwakening):
 //   `kind`, `content`, `meta`, `deliveryIntent`, and never a top-level `type`.
 // - A change of the event stream's state: `{"type":"stream_state", ...}` with
 //   the fields of EventStreamState under the wire names below. Times are
@@ -15,6 +16,8 @@
 // ignored: it is never presented and never acknowledges mail.
 import type { EventStreamState } from "./api/events.js";
 import type { ChannelAwakening, ChannelAwakeningKind, ChannelDeliveryIntent } from "./channel.js";
+import { withheldMessageNotice } from "./message_presentation.js";
+import { quotedAbsolutePath } from "./terminal.js";
 
 export interface StreamStateLine {
   type: "stream_state";
@@ -101,4 +104,16 @@ function readAwakening(line: Record<string, unknown>): ChannelAwakening | null {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// The awakening as `aweb channel stdio` writes it for a standing seat. The one
+// command an awakening teaches, the withheld notice's recovery, names the
+// seat's bound client and home, quoted, as the readers' reply lines do: aw is
+// not the seat's client. Every other awakening is written as presented.
+export function stdioAwakening(awakening: ChannelAwakening, seat: { client: string; identityHome: string }): ChannelAwakening {
+  const client = quotedAbsolutePath(seat.client);
+  const home = quotedAbsolutePath(seat.identityHome);
+  if (!client || !home) throw new Error("the bound client and the identity home must be absolute paths without control characters");
+  const content = withheldMessageNotice(awakening, `${client} --identity-home ${home}`);
+  return content === undefined ? awakening : { ...awakening, content };
 }

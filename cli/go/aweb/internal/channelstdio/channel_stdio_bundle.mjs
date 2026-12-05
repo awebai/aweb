@@ -11934,6 +11934,10 @@ function isSelfSender(alias, address, stableID, did, self) {
 function terminalInputSafeText(text2) {
   return text2.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u0080-\u009F]/g, "");
 }
+function quotedAbsolutePath(path) {
+  if (!path.startsWith("/") || /[\x00-\x1F\x7F-\u009F\u2028\u2029]/.test(path)) return void 0;
+  return "'" + path.replace(/'/g, "'\\''") + "'";
+}
 
 // packages/channel-core/src/stdio_wire.ts
 function streamStateLine(state) {
@@ -11945,6 +11949,13 @@ function streamStateLine(state) {
   if (state.endedRefusal !== void 0) line.ended_refusal = state.endedRefusal;
   if (state.startsEpisode) line.starts_episode = true;
   return line;
+}
+function stdioAwakening(awakening, seat) {
+  const client = quotedAbsolutePath(seat.client);
+  const home = quotedAbsolutePath(seat.identityHome);
+  if (!client || !home) throw new Error("the bound client and the identity home must be absolute paths without control characters");
+  const content = withheldMessageNotice(awakening, `${client} --identity-home ${home}`);
+  return content === void 0 ? awakening : { ...awakening, content };
 }
 
 // cli/go/aweb/internal/channelstdio/channel_stdio_entry.ts
@@ -12001,9 +12012,11 @@ async function main() {
 `);
       if (state.state !== "connected") console.error(formatEventStreamState(state));
     },
-    // Writing the line is the presentation: the reader owns the agent.
+    // Writing the line is the presentation: the reader owns the agent. A
+    // command the awakening teaches names this seat's client and home.
     onAwakening: (awakening) => new Promise((resolve2, reject) => {
-      process.stdout.write(`${JSON.stringify(awakening)}
+      const line = stdioAwakening(awakening, { client: init.aw_command, identityHome: init.identity_home });
+      process.stdout.write(`${JSON.stringify(line)}
 `, (error) => error ? reject(error) : resolve2());
     }),
     // The integration acks mail itself once it has handled the message

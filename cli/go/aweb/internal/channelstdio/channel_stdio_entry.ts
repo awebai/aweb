@@ -22,6 +22,7 @@ import {
   SenderTrustManager,
   startChannelLoop,
   startPresenceHeartbeat,
+  stdioAwakening,
   streamStateLine,
 } from "../../../../../packages/channel-core/src/index.js";
 
@@ -108,9 +109,11 @@ async function main(): Promise<void> {
       process.stdout.write(`${JSON.stringify(streamStateLine(state))}\n`);
       if (state.state !== "connected") console.error(formatEventStreamState(state));
     },
-    // Writing the line is the presentation: the reader owns the agent.
+    // Writing the line is the presentation: the reader owns the agent. A
+    // command the awakening teaches names this seat's client and home.
     onAwakening: (awakening) => new Promise<void>((resolve, reject) => {
-      process.stdout.write(`${JSON.stringify(awakening)}\n`, (error) => (error ? reject(error) : resolve()));
+      const line = stdioAwakening(awakening, { client: init.aw_command, identityHome: init.identity_home });
+      process.stdout.write(`${JSON.stringify(line)}\n`, (error) => (error ? reject(error) : resolve()));
     }),
     // The integration acks mail itself once it has handled the message
     // (aweb mail ack), so refused or failed mail stays unread and can be

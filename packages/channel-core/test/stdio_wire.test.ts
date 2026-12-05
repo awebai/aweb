@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { eventStreamRefusedAwakening, parseStdioLine, streamStateLine, type EventStreamState } from "../src/index.js";
+import { eventStreamRefusedAwakening, parseStdioLine, stdioAwakening, streamStateLine, type ChannelAwakening, type EventStreamState } from "../src/index.js";
+import { presentMessageAwakening } from "../src/message_presentation.js";
 
 // The lines `aweb channel stdio` writes on stdout: each awakening as it is, and
 // each change of the stream's state as a typed line. A reader tells them apart
@@ -72,5 +74,55 @@ describe("an awakening line", () => {
     ]) {
       expect(parseStdioLine(line).kind, line).toBe("ignored");
     }
+  });
+});
+
+// A standing seat reads its mail with its own client and home, never aw: the
+// one command an awakening teaches (the withheld notice's recovery) names the
+// bound client and the seat's home, quoted.
+describe("an awakening on the stdio wire", () => {
+  const vector = JSON.parse(readFileSync(new URL("../../../test-vectors/message-presentation-v1.json", import.meta.url), "utf8")) as {
+    cases: { name: string; kind: "mail" | "chat"; status: string; sender?: string; from_address?: string; message_id?: string; session_id?: string; recovery: string; decrypt_failed?: boolean }[];
+  };
+  const seat = { client: "/opt/aweb's tools/aweb", identityHome: "/seats/one home" };
+  const taught = `'/opt/aweb'\\''s tools/aweb' --identity-home '/seats/one home'`;
+  const presented = (row: (typeof vector.cases)[number]): ChannelAwakening => presentMessageAwakening({
+    kind: row.kind,
+    content: "private sample body",
+    deliveryIntent: "wake",
+    meta: {
+      from: row.from_address ?? row.sender ?? "",
+      subject: "private sample subject",
+      trust_status: row.status,
+      message_id: row.message_id ?? "",
+      session_id: row.session_id ?? "",
+      ...(row.decrypt_failed ? { decrypted: "false", decrypt_error: "private fixture diagnostic" } : {}),
+    },
+  });
+
+  test.each(vector.cases.filter((row) => row.recovery))("withheld, $name: teaches the bound client and home", (row) => {
+    const awakening = presented(row);
+    const line = stdioAwakening(awakening, seat);
+    expect(line.content).toBe(awakening.content.replace(`use ${row.recovery}.`, `use ${taught} ${row.recovery.replace(/^aw /, "")}.`));
+    expect(line.content).not.toContain(" aw ");
+    expect(line.meta).toEqual(awakening.meta);
+    expect(line.kind).toBe(awakening.kind);
+    expect(line.deliveryIntent).toBe(awakening.deliveryIntent);
+  });
+
+  test.each(vector.cases.filter((row) => !row.recovery))("$name: written as presented", (row) => {
+    const awakening = presented(row);
+    expect(stdioAwakening(awakening, seat)).toBe(awakening);
+  });
+
+  test("a refusal awakening is written as presented", () => {
+    const awakening = eventStreamRefusedAwakening({ state: "refused", cause: "403", nextAttemptAt: 1_765_000_000_000, startsEpisode: true });
+    expect(stdioAwakening(awakening, seat)).toBe(awakening);
+  });
+
+  test("refuses a client or home that is not an absolute path without control characters", () => {
+    const withheld = presented(vector.cases.find((row) => row.recovery)!);
+    expect(() => stdioAwakening(withheld, { ...seat, client: "aweb" })).toThrow(/absolute/);
+    expect(() => stdioAwakening(withheld, { ...seat, identityHome: "/seats/one\nhome" })).toThrow(/absolute/);
   });
 });

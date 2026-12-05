@@ -257,6 +257,80 @@ func TestChannelStdioWritesTheStreamStateAsATypedLine(t *testing.T) {
 	}
 }
 
+// mailService serves one mail to a standing seat: the event stream announces
+// it, the roster names its sender, and the inbox returns it with a signature
+// that does not verify, so the channel withholds its content.
+func newMailService(t *testing.T) string {
+	t.Helper()
+	sender := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	senderDID := awid.ComputeDIDKey(sender.Public().(ed25519.PublicKey))
+	// Copied from internal/wake/signed_message_test.go (signedMessageFrom),
+	// with a zero signature: a message that claims bob and does not verify.
+	payload := map[string]any{"type": "mail", "subject": "", "body": "withheld body", "from": "bob", "from_did": senderDID,
+		"message_id": "mail-1", "conversation_id": "conv-1", "timestamp": "2026-01-01T00:00:00Z"}
+	canonical, err := awid.CanonicalJSONValue(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := map[string]any{"message_id": "mail-1", "conversation_id": "conv-1", "from_alias": "bob", "body": "withheld body",
+		"created_at": "2026-01-01T00:00:00Z", "from_did": senderDID, "signed_payload": canonical,
+		"signature": base64.RawStdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/mount/v1/events/stream":
+			rw.Header().Set("Content-Type", "text/event-stream")
+			rw.WriteHeader(http.StatusOK)
+			_, _ = rw.Write([]byte("event: connected\ndata: {\"agent_id\":\"a-1\",\"team_id\":\"" + channelTeam + "\"}\n\n" +
+				"event: actionable_mail\ndata: {\"message_id\":\"mail-1\",\"conversation_id\":\"conv-1\",\"from_alias\":\"bob\",\"wake_mode\":\"prompt\"}\n\n"))
+			rw.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case r.Method == http.MethodGet && r.URL.Path == "/mount/v1/agents":
+			_ = json.NewEncoder(rw).Encode(map[string]any{"team_id": channelTeam, "agents": []map[string]any{{
+				"alias": "bob", "did_key": senderDID, "identity_scope": "local"}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/mount/v1/messages/inbox":
+			_ = json.NewEncoder(rw).Encode(map[string]any{"messages": []map[string]any{message}})
+		default:
+			rw.WriteHeader(http.StatusServiceUnavailable)
+		}
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return "http://" + listener.Addr().String()
+}
+
+// A standing seat reads its mail with its own client and home: the withheld
+// notice teaches the aweb binary that runs the channel, with the seat's home,
+// quoted, and never aw.
+func TestChannelStdioTeachesTheBoundClientInAWithheldNotice(t *testing.T) {
+	w := newWakeWorld(t)
+	base, frozen := newMailService(t), newRecordingService(t)
+	seat := w.boundSeat("seat", base+"/mount", base+"/mount")
+	_, stdout, stderr := w.runChannel(seat, frozen, 10*time.Second, os.Getenv("PATH"))
+	var notice string
+	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
+		var record struct {
+			Kind    string            `json:"kind"`
+			Content string            `json:"content"`
+			Meta    map[string]string `json:"meta"`
+		}
+		if json.Unmarshal([]byte(line), &record) == nil && record.Kind == "mail" && record.Meta["content_withheld"] == "true" {
+			notice = record.Content
+		}
+	}
+	if notice == "" {
+		t.Fatalf("no withheld mail awakening on stdout: %q (stderr %q)", stdout, stderr)
+	}
+	quote := func(path string) string { return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'" }
+	want := "To read it deliberately, use " + quote(awebBinary(t)) + " --identity-home " + quote(seat) + " mail "
+	if !strings.Contains(notice, want) || strings.Contains(notice, "use aw ") || strings.Contains(notice, "withheld body") {
+		t.Fatalf("withheld notice does not teach the bound client and home:\n%s\nwant it to contain %q", notice, want)
+	}
+}
+
 // A crossed binding, a team naming another service than workspace.yaml, is
 // refused before node starts: nothing is sent to either service.
 func TestChannelStdioRefusesAnUnverifiedBindingBeforeAnyRequest(t *testing.T) {
