@@ -32,6 +32,9 @@ import (
 const (
 	idLinkCodePrefix = "aw_link_v1_"
 	idLinkPath       = "/auth/id-link"
+	// idLinkCodeMaxBytes bounds a pasted code: a dashboard's code is a few
+	// hundred bytes.
+	idLinkCodeMaxBytes = 4096
 )
 
 func newIDHumanLinkCommand() *cobra.Command {
@@ -89,10 +92,14 @@ func invalidLinkCode(format string, args ...any) *refusal {
 	return refuse("link_code_invalid", "the link code is not the dashboard's: "+format+"; copy it again from the dashboard", args...)
 }
 
-// parseIDLinkCode reads a code exactly. Its service must be a bare origin,
+// parseIDLinkCode reads a code exactly, at most idLinkCodeMaxBytes. Its service must be a bare origin,
 // https except on a loopback host, and every field printable text.
 func parseIDLinkCode(code string) (idLinkCode, error) {
-	encoded, ok := strings.CutPrefix(strings.TrimSpace(code), idLinkCodePrefix)
+	code = strings.TrimSpace(code)
+	if len(code) > idLinkCodeMaxBytes {
+		return idLinkCode{}, invalidLinkCode("it is longer than %d bytes", idLinkCodeMaxBytes)
+	}
+	encoded, ok := strings.CutPrefix(code, idLinkCodePrefix)
 	if !ok {
 		return idLinkCode{}, invalidLinkCode("it does not start with %s", idLinkCodePrefix)
 	}

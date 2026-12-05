@@ -233,32 +233,37 @@ func TestPersonLinkRefusesACodeThatIsNotTheDashboards(t *testing.T) {
 		"a service with a path":  with("service", service.origin+"/auth"),
 		"plain http elsewhere":   with("service", "http://dashboard.example.com"),
 		"a service with a query": with("service", service.origin+"?next=x"),
+		"longer than any code":   with("address", strings.Repeat("a", idLinkCodeMaxBytes)+"@example.com"),
+		"a control character":    with("address", "person@example.com\x1b[2J"),
 	}
 	for name, code := range cases {
 		t.Run(name, func(t *testing.T) {
 			term := &linkTerminal{code: code, confirm: true}
 			p, read := w.linkingAt(term)
+			before := len(service.requests)
 			_, err := executePersonIDLink(ctx, p, read, w.Resolver)
 			var r *refusal
 			if !errors.As(err, &r) || r.code != "link_code_invalid" {
 				t.Fatalf("%s: %v, want link_code_invalid", name, err)
 			}
-			if term.prompts != 0 || len(term.questions) != 1 || len(service.requests) != 0 {
-				t.Fatalf("prompts %d, questions %d, requests %d; want only the code asked for", term.prompts, len(term.questions), len(service.requests))
+			if term.prompts != 0 || len(term.questions) != 1 || len(service.requests) != before {
+				t.Fatalf("prompts %d, questions %d, requests %d; want only the code asked for", term.prompts, len(term.questions), len(service.requests)-before)
 			}
 		})
 	}
 }
 
 // Nothing is unlocked, signed or sent until the person confirms what they
-// see; a person not at a terminal is refused before the code is asked for.
-func TestPersonLinkNeedsTheConfirmationAtATerminal(t *testing.T) {
+// see; a person not at a terminal is refused before the code is asked for,
+// and a person whose ID is no longer current before they are asked to
+// confirm.
+func TestPersonLinkNeedsTheConfirmationOfACurrentPersonAtATerminal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	w := newPersonWorld(t, ctx)
-	service := newLinkService(t)
 
 	t.Run("declined", func(t *testing.T) {
+		service := newLinkService(t)
 		term := &linkTerminal{code: service.code(t), confirm: false}
 		p, read := w.linkingAt(term)
 		_, err := executePersonIDLink(ctx, p, read, w.Resolver)
@@ -272,6 +277,7 @@ func TestPersonLinkNeedsTheConfirmationAtATerminal(t *testing.T) {
 	})
 
 	t.Run("not at a terminal", func(t *testing.T) {
+		service := newLinkService(t)
 		term := &linkTerminal{code: service.code(t), confirm: true}
 		p, read := w.linkingAt(term)
 		p.Terminal = func() error { return &awid.IDCertificateError{Code: "human_approval_required"} }
@@ -280,6 +286,35 @@ func TestPersonLinkNeedsTheConfirmationAtATerminal(t *testing.T) {
 		}
 		if len(term.questions) != 0 || term.prompts != 0 || len(service.requests) != 0 {
 			t.Fatalf("questions %d, prompts %d, requests %d without a terminal", len(term.questions), term.prompts, len(service.requests))
+		}
+	})
+
+	// Last: it revokes the world's person.
+	t.Run("a person whose ID certificate is revoked", func(t *testing.T) {
+		dir, err := awconfig.HumanRecordDir(w.Domain, w.Person.StableID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		installed, err := awconfig.LoadInstalledIDChain(dir)
+		if err != nil || installed == nil {
+			t.Fatalf("the person's chain: %v", err)
+		}
+		head := leafIDOfChain(t, installed.Bundle)
+		registry := awid.NewAWIDRegistryClient(nil, w.Resolver)
+		if err := registry.Resolver.TrustRegistryOrigin(w.Stack.RegistryURL); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := registry.RevokeIDCertificateAt(ctx, w.Stack.RegistryURL, w.Domain, w.Person.StableID, awid.KeySigner(w.NamespaceKey), &head, nil); err != nil {
+			t.Fatalf("revoke the person: %v", err)
+		}
+		service := newLinkService(t)
+		term := &linkTerminal{code: service.code(t), confirm: true}
+		p, read := w.linkingAt(term)
+		if _, err := executePersonIDLink(ctx, p, read, w.Resolver); err == nil || !strings.Contains(err.Error(), "is not current") {
+			t.Fatalf("a revoked person: %v", err)
+		}
+		if len(term.questions) != 1 || term.prompts != 0 || len(service.requests) != 0 {
+			t.Fatalf("questions %d, prompts %d, requests %d for a revoked person", len(term.questions), term.prompts, len(service.requests))
 		}
 	})
 }
