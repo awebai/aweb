@@ -21,7 +21,7 @@ import { LOCK_FILE, bindRemote, packageProviding, readLockIfPresent, readPackage
 import * as kernelRemote from "./remote.mjs";
 import { createReadSession, defaultCacheRoot, parseRepoRef, remoteCacheDirOf, treeVerification } from "./remote.mjs";
 import { packageRef, resolveCapabilityChoice } from "./resolve.mjs";
-import { discoverPackageSouls, memberRowByKey } from "./workspace.mjs";
+import { discoverPackageSouls, discoverRepo, memberRowByKey } from "./workspace.mjs";
 
 /** The request's version, which the result repeats. */
 export const VERSION = 8;
@@ -210,15 +210,79 @@ function cacheOf(env) {
 
 /** The v8 result for a decoded request, read under `session` from the cache at `cache.root`. */
 async function readSources(request, { cache, session }) {
-  if (request.repositories.length) throw new Error("org-source-read: reading repositories is not built yet");
+  if (request.repositories.length && request.deployment !== undefined) throw new Error("org-source-read: reading repositories under a deployment is not built yet");
   const remoteOptions = { cacheDir: cache.root, session };
   const remote = bindRemote(kernelRemote, remoteOptions);
+  const reads = [];
+  for (const { source } of request.repositories) reads.push(await readRepository(source, `git:${source}`, { remote, remoteOptions }));
   const packages = [];
   const lock = lockOf(request.deployment);
   const read = new Map();
   for (const row of request.packages) packages.push(await packageRow(row, lock, { remote, remoteOptions, read }));
-  if (read.size) await describePackageSouls(packages, read, lock.lock, request, { remoteOptions });
-  return { v: VERSION, cache, repositories: [], packages: packages.map(boundedPackageRow) };
+  const context = resolutionContext(request, reads, lock, packages, { remoteOptions });
+  if (read.size) await describePackageSouls(read, lock.lock, context);
+  const repositories = [];
+  for (const repo of reads) repositories.push(boundedRepositoryRow(await repositoryRow(repo, context)));
+  return { v: VERSION, cache, repositories, packages: packages.map(boundedPackageRow) };
+}
+
+/** One requested repository read offline under `ref`: its head as this host recorded it, then startup's own
+ *  discoverRepo at that head in the same session (which reuses the one observation), or the refusal that ended it. */
+async function readRepository(source, ref, { remote, remoteOptions }) {
+  try {
+    const obs = await remote.observeRemote(ref);
+    const repo = await discoverRepo(ref, { remote: kernelRemote, remoteOptions });
+    if (repo.commit !== obs.commit) throw new Error(`org-source-read: ${source} was observed at two heads in one session`);
+    return { source, ref, obs, repo };
+  } catch (error) {
+    if (!isRefusal(error)) throw error;
+    return { source, ref, error };
+  }
+}
+
+/** What every soul's resolutions are decided against (v4 §1.1, v5 §1): the requested repositories as discovery
+ *  member rows (read: confirmed; not read: unconfirmed, `not-read`) with their problems, the requested packages as
+ *  the declared ones, the deployment's lock, and each requested package row's status (the gate). */
+function resolutionContext(request, reads, lock, packageRows, { remoteOptions }) {
+  const members = reads.map((r) => r.error
+    ? { key: r.source, ref: r.ref, commit: null, confirmed: false, reason: "not-read", souls: [], capabilities: [], publishes: null }
+    : { key: r.obs.key, ref: r.ref, commit: r.obs.commit, confirmed: true, souls: r.repo.souls, capabilities: r.repo.capabilities, publishes: r.repo.publishes ?? null });
+  const requested = Object.fromEntries(request.packages.map((p) => [p.id, p.version]));
+  return {
+    discovery: { key: null, standalone: false, workspace: { packages: requested }, members, problems: reads.flatMap((r) => r.repo?.problems ?? []) },
+    lock: lock.state === "read" ? lock.lock : null,
+    lockError: lock.state === "lock-invalid" ? lock.error : null,
+    requested,
+    status: new Map(packageRows.map((row) => [row.id, row.status])),
+    remoteOptions,
+  };
+}
+
+/** A requested repository's row (v3 §3, v4 §2): `read`, exactly discoverRepo's catalogue at the recorded head with
+ *  each soul's resolutions, or `incomplete` with the §4.2 reason of the read's refusal. */
+async function repositoryRow(repo, context) {
+  if (repo.error) return { source: repo.source, status: "incomplete", ...incompleteOf(repo.error, { message: true }) };
+  const souls = [];
+  for (const soul of repo.repo.souls) souls.push({ name: soul.name, path: soul.path, private: soul.private === true, resolutions: await resolutionsOf(soul, context) });
+  return {
+    source: repo.source, status: "read", key: repo.obs.key, commit: repo.obs.commit, observed_at: repo.obs.observedAt,
+    souls,
+    capabilities: repo.repo.capabilities.map((c) => ({ name: c.name, path: c.path, private: c.private === true })),
+    problems: repo.repo.problems.map((p) => problemOf(p.code, p.path, p.message)),
+    souls_skipped: [...(repo.repo.soulsSkipped ?? [])],
+  };
+}
+
+/** A read repository row within its enumeration bounds (v3 §7.4), else `over-budget` with one `limit`: `items`
+ *  (souls, capabilities, resolutions, problems and skipped entries) first, then `path-bytes`. */
+function boundedRepositoryRow(row) {
+  if (row.status !== "read") return row;
+  const over = (limit) => ({ source: row.source, status: "incomplete", reason: "over-budget", limit });
+  const items = row.souls.length + row.capabilities.length + row.problems.length + row.souls_skipped.length + row.souls.reduce((n, soul) => n + soul.resolutions.length, 0);
+  if (items > ITEM_LIMIT) return over({ name: "items", value: ITEM_LIMIT });
+  const paths = [...row.souls.map((soul) => soul.path), ...row.capabilities.map((c) => c.path), ...row.problems.map((p) => p.path), ...row.souls_skipped];
+  if (paths.some((path) => bytesOf(path) > PATH_BYTES)) return over({ name: "path-bytes", value: PATH_BYTES });
+  return row;
 }
 
 /** The deployment's lock as the package rows see it: none asked for, absent, invalid, or read (readLockIfPresent,
@@ -230,7 +294,7 @@ function lockOf(deployment) {
     const lock = readLockIfPresent(deployment);
     return lock === null ? { state: "no-lock", file } : { state: "read", file, lock };
   } catch (error) {
-    if (error?.code === "E_LOCK_SCHEMA") return { state: "lock-invalid", file };
+    if (error?.code === "E_LOCK_SCHEMA") return { state: "lock-invalid", file, error };
     throw error;
   }
 }
@@ -281,19 +345,13 @@ async function packageRow({ id, version }, lock, { remote, remoteOptions, read }
 /** The souls, problems and skipped flag of every package whose manifests were read: one startup discovery
  *  (discoverPackageSouls) over exactly those packages, so a collision between two of them is seen as startup sees
  *  it; then each soul's resolutions, once every requested row's status is known (the gate, v9 §1.2). */
-async function describePackageSouls(rows, read, lock, request, { remoteOptions }) {
+async function describePackageSouls(read, lock, context) {
   const ids = [...read.keys()];
   const discovered = await discoverPackageSouls(
     { packages: Object.fromEntries(ids.map((id) => [id, read.get(id).entry.version])) },
     { lockfileVersion: lock.lockfileVersion, packages: Object.fromEntries(ids.map((id) => [id, read.get(id).entry])) },
-    { remote: kernelRemote, remoteOptions },
+    { remote: kernelRemote, remoteOptions: context.remoteOptions },
   );
-  const context = {
-    lock,
-    requested: Object.fromEntries(request.packages.map((p) => [p.id, p.version])),
-    status: new Map(rows.map((row) => [row.id, row.status])),
-    remoteOptions,
-  };
   for (const [id, { manifests, row }] of read) {
     const definitions = new Map(discovered.souls.filter((soul) => soul.package === id).map((soul) => [soul.name, soul]));
     row.problems = discovered.problems.filter((p) => p.package === id).map((p) => problemOf(p.code, p.path, p.message));
@@ -308,14 +366,18 @@ async function describePackageSouls(rows, read, lock, request, { remoteOptions }
 /** One resolution per choice in the soul's own `capabilities`, in its declared order (v4 §1): `off`, or the startup
  *  resolver's answer for that one choice (resolveCapabilityChoice), with nothing composed. A choice whose selected
  *  package is requested but not verified is refused before the resolver runs (v9 §1.2). */
-async function resolutionsOf(soulEntry, { lock, requested, status, remoteOptions }) {
-  // Only the packages the request names are declared (v3 §7.5); no member was read, so a member choice is not-listed.
-  const discovery = { key: null, standalone: false, workspace: { packages: requested }, members: [], problems: [] };
+async function resolutionsOf(soulEntry, { discovery, lock, lockError, requested, status, remoteOptions }) {
   const choices = isObject(soulEntry.definition?.capabilities) ? soulEntry.definition.capabilities : {};
   const out = [];
   for (const [name, choice] of Object.entries(choices)) {
     if (choice === "off") { out.push({ name, choice: "off" }); continue; }
     const head = { name, choice: { from: choice.from } };
+    // An invalid lock is the resolver's own E_LOCK_SCHEMA for every package choice, as resolveSoul validates the lock
+    // before any choice; never a misleading no-lock.
+    if (lockError && (choice.from === "package" || (choice.from === "here" && typeof soulEntry.package === "string"))) {
+      out.push({ ...head, unresolved: unresolvedOf(lockError) });
+      continue;
+    }
     const selected = selectedPackageOf(soulEntry, name, choice.from, lock);
     if (selected !== null && Object.hasOwn(requested, selected) && status.get(selected) !== "verified") {
       out.push({ ...head, unresolved: unresolvedOf(Object.assign(new Error(`${name}: package ${selected} provides it, and its pinned tree is not verified on this host`), { code: "E_PACKAGE_MISSING", details: { reason: "not-verified", id: selected } })) });

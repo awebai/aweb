@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { oatsError } from "../lib/errors.mjs";
 import { OATS_ALIAS_SYMLINK, createReadSession, defaultCacheRoot, fetchRemoteTree, observeRemote, parseRepoRef, treeVerification } from "../lib/remote.mjs";
 import { LOCK_FILE, LOCK_VERSION, verifyLockedPackage } from "../lib/packages.mjs";
+import { discoverRepo } from "../lib/workspace.mjs";
 import { entry, incompleteOf, REQUEST_LIMIT, unresolvedOf } from "../lib/org-source-read.mjs";
 
 /** stdin as the guard hands it: a byte stream that ends. */
@@ -542,4 +543,71 @@ test("unresolved (v16 §1 item 5): mapped code/reason pairs, anything else null;
   assert.deepEqual(shape(unresolvedOf(err("E_CAPABILITY_PRIVATE", { owner: "a/b/c" }), { repoKey: "a/b/c" })), { code: "E_CAPABILITY_PRIVATE", reason: null, message: "string" });
   assert.deepEqual(shape(unresolvedOf(err("E_SOME_FUTURE_CODE", { reason: "x", repoKey: "a/b/c" }))), { code: "E_SOME_FUTURE_CODE", reason: null, message: "string" });
   assert.ok(Buffer.byteLength(unresolvedOf(err("E_CAPABILITY_MISSING", {}, "é".repeat(400))).message) <= 300);
+});
+
+// ---------------------------------------------------------------------------
+// Repository rows (v3 §3, v4 §2, v14 §2.1): read offline from the cache startup's own discovery filled
+// ---------------------------------------------------------------------------
+
+/** A temporary global git config whose `insteadOf` sends each of `urls` to the local `bare` (real git, ordinary
+ *  sessions only: a read-only session runs git with no global config). → restore(). */
+function insteadOf(base, bare, urls) {
+  const cfg = join(base, `gitconfig-${createHash("sha256").update(bare).digest("hex").slice(0, 8)}`);
+  writeFileSync(cfg, urls.map((u) => `[url "${bare}"]\n\tinsteadOf = ${u}\n`).join(""));
+  const saved = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = cfg;
+  return () => { if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = saved; };
+}
+
+/** A member repository at the forge URL `url`, discovered online by startup's own discoverRepo into `cacheDir`.
+ *  → { key, commit, observedAt, discovered }. */
+async function discoveredMember(base, cacheDir, name, url, files) {
+  const { bare } = bareRepo(base, name, files);
+  const restore = insteadOf(base, bare, [url]);
+  const session = createReadSession();
+  try {
+    const obs = await observeRemote(url, { cacheDir, session });
+    const discovered = await discoverRepo(url, { remoteOptions: { cacheDir, session } });
+    assert.equal(discovered.commit, obs.commit);
+    return { key: obs.key, commit: obs.commit, observedAt: obs.observedAt, discovered };
+  } finally { restore(); await session.close(); }
+}
+const MEMBER_FILES = {
+  "souls/a/soul.yaml": SOUL_YAML("a", "capabilities:\n  x: { from: here }\n  y: { from: example.invalid/o/gone }\n"),
+  "souls/a/AGENTS.md": "# a\n",
+  "capabilities/x/oats.json": JSON.stringify({ capability: "x", version: "1.0.0" }),
+  "capabilities/hidden/oats.json": JSON.stringify({ capability: "hidden", version: "1.0.0", private: true }),
+};
+
+test("no deployment: a requested source is read under git:<source>, exactly discoverRepo's catalogue at the recorded head, with its resolutions; the read writes nothing", async () => {
+  const base = scratchDir(), cacheDir = join(base, "cache");
+  const m = await discoveredMember(base, cacheDir, "r", "https://example.invalid/o/r.git", MEMBER_FILES);
+  assert.equal(m.key, "example.invalid/o/r");
+  const before = snapshotOf(cacheDir);
+  const r = await run({ v: 8, repositories: [{ source: "example.invalid/o/r" }], packages: [] }, { OATS_REMOTE_CACHE: cacheDir });
+  assert.deepEqual(snapshotOf(cacheDir), before, "the read writes nothing under the cache root");
+  assert.equal(r.code, 0, r.text);
+  const [row] = r.envelope.result.repositories;
+  const shape = (x) => x.unresolved ? { ...x, unresolved: { ...x.unresolved, message: typeof x.unresolved.message } } : x;
+  assert.deepEqual({ ...row, souls: row.souls.map((s) => ({ ...s, resolutions: s.resolutions.map(shape) })) }, {
+    source: "example.invalid/o/r", status: "read", key: m.key, commit: m.commit, observed_at: m.observedAt,
+    souls: m.discovered.souls.map((s) => ({ name: s.name, path: s.path, private: s.private, resolutions: [
+      { name: "x", choice: { from: "here" }, resolved: { kind: "member", repoKey: m.key, commit: m.commit } },
+      { name: "y", choice: { from: "example.invalid/o/gone" }, unresolved: { code: "E_NOT_A_MEMBER", reason: "not-listed", repoKey: "example.invalid/o/gone", message: "string" } },
+    ] })),
+    capabilities: m.discovered.capabilities.map((c) => ({ name: c.name, path: c.path, private: c.private })),
+    problems: [], souls_skipped: [],
+  });
+  assert.deepEqual(row.capabilities.map((c) => [c.name, c.private]).sort(), [["hidden", true], ["x", false]]);
+});
+
+test("a requested source this host never observed is not-cached; one whose head was recorded under another URL is not-cached too (no second URL)", async () => {
+  const base = scratchDir(), cacheDir = join(base, "cache");
+  await discoveredMember(base, cacheDir, "r", "ssh://git@example.invalid/o/r.git", MEMBER_FILES);
+  const r = await run({ v: 8, repositories: [{ source: "example.invalid/o/r" }, { source: "example.invalid/o/never" }], packages: [] }, { OATS_REMOTE_CACHE: cacheDir });
+  assert.equal(r.code, 0, r.text);
+  assert.deepEqual(r.envelope.result.repositories.map((x) => ({ ...x, message: typeof x.message })), [
+    { source: "example.invalid/o/r", status: "incomplete", reason: "not-cached", message: "string" },
+    { source: "example.invalid/o/never", status: "incomplete", reason: "not-cached", message: "string" },
+  ]);
 });
