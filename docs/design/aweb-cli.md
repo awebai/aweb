@@ -1366,8 +1366,11 @@ owner, and the framework maintainer through OATS Integration, with Install
 reviewing independently. Nothing is implemented from it, and it brings no
 release dependency, tag or payload. Sources: coordinator `85742a3f`,
 `142b093a` and `c88287ab`; framework maintainer `5bcea3f6`; AW Tests' reader
-contract v3 (`7821dc97`, and its §8 agreement `8cbfce07`); Egress's
-packaging source fit at `0a1018f7` (decisions D1–D9 there). The release
+contract v3 (`7821dc97`, and its §8 agreement `8cbfce07`) and v4
+(`80770d23`); Egress's packaging source fit at `0a1018f7` (decisions D1–D9)
+and its same-release packaging proposal at `788f0895` (choices B1–B6);
+framework maintainer `9c539c2c`, `f4b179ba` and `c84fcf00`; Install
+`eb3d2aec` and `67f1b60b`. The release
 coordination owner owns the release, and Wake owns the native launcher
 design handoff.
 
@@ -1480,23 +1483,70 @@ on each platform, with no budget set.
 - **Bounded reads, without deadlock or a second run.** The caller writes the
   request to stdin from its own goroutine, then closes stdin, so a child that
   never reads cannot block it. stdout and stderr are drained concurrently by
-  separate goroutines from the moment of start.
-  - At the first byte past stdout's limit, the outcome is fixed as
-    `over-limit` and the entry's process group is sent `SIGKILL`.
-  - The caller then keeps reading and discarding to EOF, so the child is
-    never left blocked on a full pipe, and reaps it.
-  - A death that follows does not change the fixed outcome.
-  - stderr past its 64 KiB is discarded and counted, and never ends the
-    entry.
-  - At the time limit, the group is sent `SIGKILL`, drained to EOF and
-    reaped. The entry is write-free, so it has nothing to clean up.
-  - The version probe follows the same rules: stdin `/dev/null`, at most 64
-    bytes, 10 s.
+  separate goroutines from the moment of start. stderr past its 64 KiB is
+  discarded and counted, and never ends the entry.
+- **Ending an entry: one order for every reason.** The time limit, the first
+  stdout byte past the limit, and a broken stream (a failed write of the
+  request, or a read error on stdout or stderr) each end the entry in the
+  same order. No reason needs different handling: in every case the entry is
+  write-free, and the caller keeps draining while it waits.
+  1. The reason is fixed at the moment it is decided. Nothing that happens
+     during cleanup changes it. What cleanup finds is reported beside it
+     (`details.cleanup`).
+  2. The entry's process group is sent `SIGTERM`.
+  3. The caller keeps draining both streams and discards what it reads.
+  4. It waits for the entry to exit for at most `TERM_GRACE_MS +
+     EXIT_GRACE_MS + 300 ms`: 2 500 ms with the framework's values
+     (`TERM_GRACE_MS` = 2 000 ms in `lib/process-group.mjs`, `EXIT_GRACE_MS`
+     = 200 ms in `lib/remote.mjs` at `b149b34a`). This is the entry's own
+     cleanup, below, plus 300 ms.
+  5. If the entry is still there, its group is sent `SIGKILL`.
+  6. The caller drains to EOF for at most 1 s more. If it reaches EOF, it
+     closes its ends; if it does not, it closes them and reports
+     `cleanup: "undrained"`. It then reaps the entry.
+  - The version probe has the same order, with its own 10 s limit and 64
+    bytes, and stdin `/dev/null`.
   - Whatever the outcome, an entry is started at most once per command.
-- **The launcher's guard.** The launcher's first module imports only `node:`
-  built-ins, and runs the in-bundle half of the version check (part 3). The
-  entry's own modules are loaded by dynamic import, only after the guard
-  passes.
+- **The entry's half: the existing owner, no new killing mechanism.** The
+  kernel starts every git detached, as the leader of its own process group
+  (`runGit`, `lib/remote.mjs:427`; the `cat-file --batch` readers, `:2452`,
+  at `59dd0776`). So the git groups are not in the entry's group, and the
+  launcher's group signals alone never reach them.
+  - Their owner is the read session. On `SIGTERM`, or an error on stdin or
+    stdout, the entry's handler calls `session.close()`. That stops the
+    queue, aborts every running git (each git group gets `SIGTERM`, then
+    `SIGKILL` after `TERM_GRACE_MS`) and ends every batch reader.
+  - The entry then exits nonzero, with no envelope. Node's exit path runs
+    `reapOnExit`: every git still live gets `SIGTERM`, a synchronous
+    `EXIT_GRACE_MS`, then `SIGKILL`.
+  - This is AW Tests' v4 §5, the entry's half. The framework's ordinary git
+    cancellation is not changed.
+- **When that cleanup cannot run.** If the entry dies before its handler
+  completes (it reaches step 5's `SIGKILL`, or crashes), neither
+  `session.close()` nor `reapOnExit` runs. Its detached git groups are then
+  outside every owner, and they outlive it.
+  - What bounds them is their own pipes to the dead entry. A
+    `cat-file --batch` reader reaches EOF on stdin and exits. Any git that
+    writes gets `SIGPIPE`. Otherwise, a read-only local command that writes
+    nothing ends when its read completes.
+  - This is a property of read-only local git, stated and not proven. It is
+    no containment, and this amendment claims none for that case.
+  - Containing it would mean keeping the read-only mode's git in the entry's
+    group, or a subreaper. Either is a new mechanism, and so a separate
+    maintainer decision, not proposed here.
+- **The launcher's guard.** `framework/aweb-framework` is an extensionless
+  ES module in the bundle's `"type": "module"` scope. It imports, statically,
+  only `node:` built-ins and `lib/node-version.mjs`, the same check
+  `bin/oats.mjs` runs first (aweb-adyk.2.1). After that check passes, it
+  imports the selector's entry module dynamically.
+  - It never enables the compile cache: that is `bin/oats.mjs`'s own step,
+    which a private entry never runs, and `NODE_DISABLE_COMPILE_CACHE=1` is
+    set as well.
+  - Node 26.14 loads an extensionless file in a `"type": "module"` scope as
+    ESM. That is checked here on one host only, so each supported boundary
+    needs its own CI control (Proof). If a supported Node refuses it, the
+    launcher's name becomes `aweb-framework.mjs`, which is an amendment of
+    section 2.8.1's name.
 
 **3. One host-Node selection.** One rule selects the host interpreter, for
 every framework entry: foreground private entries, `wake service install`,
@@ -1505,27 +1555,38 @@ managed starts and worker starts.
 - **The selection** is one canonical absolute path. The normal install of a
   release chooses it once and records it. No entry looks Node up for
   itself.
-- **Where it is chosen.** The release's normal install, as its last step,
-  takes `node` from the installing operator's `PATH` and resolves it to its
-  real path. It runs the admissibility check, the probe and the range check
-  below, and on success writes the record. The selection is made only by
-  the native executable's own selection code, so there is one implementation
-  of the rule. How the installer calls it is the packaging owner's to name
-  (open, below).
-- **The record:** `framework-node.json` in the release directory, beside
-  `framework/` and the executable. Its content is
+- **Where it is chosen.** The placer of Egress's proposal chooses it at
+  placement (`788f0895` §3.1–3.2), as one of its steps. The rule is the real
+  path of the Node the installing operator's environment runs:
+  - `install.sh` resolves `node` on its `PATH`;
+  - `install.js` uses its own `process.execPath`, the Node running the npm
+    postinstall.
+
+  The placer only selects. The native executable checks the selection at
+  every use (admissibility, the probe and the range, below), so there is
+  one checking implementation. Running the placer again chooses again.
+- **The record:** `<root>/framework-node.json`, at the root of the placed
+  releases (`<root>/releases/<id>/…`), outside every sealed `<id>`. It is
+  shared by the releases under that root, and each use checks it against
+  its own release's range. Its content is
   `{"schemaVersion": 1, "path": ABS_NODE, "version": "vX.Y.Z"}`, a closed
   object decoded strictly, with no duplicate members.
   - It falls under section 2.8.1's ownership and permission rule.
-  - It is outside the digest, because it is written on the host after
-    packaging.
+  - It is outside the digest, because it is written on the host at
+    placement.
   - It names a selection and is never a trust input: every use rechecks the
     path as below.
   - `version` is readback of what was observed when the record was written,
     never compared for equality.
-- **Foreground** entries read the record at the sibling layout. A missing or
-  malformed record refuses, naming the reinstall, and never falls back to
-  `PATH`.
+- **Foreground** entries read the record of the root their placed release
+  is in. A missing or malformed record refuses, naming the reinstall, and
+  never falls back to `PATH`.
+- **When Node moves.** A Node whose real path changes, as a Homebrew upgrade
+  moves its versioned cellar path, is retargeted. Foreground entries and the
+  managed recheck both refuse it, as section 2.8.1 refuses a retargeted
+  path. The remedy is to run the placer again, and for a unit, to reinstall
+  it. That is the cost of pinning the canonical path. It is named here, not
+  hidden.
 - **Wake.** This replaces one sentence of section 2.8.1. `install` no longer
   takes `node` from the operator's `PATH`: it takes the record's path. It
   runs the same checks and pins the path as `--framework-node ABS_NODE`,
@@ -1551,7 +1612,9 @@ managed starts and worker starts.
   - Any other result is an unusable interpreter.
 - **The range** has one source of truth: `engines.node` in the framework
   package's own `package.json` inside the verified bundle, today
-  `^22.13.0 || >=23.4.0`.
+  `^22.13.0 || >=23.4.0`. `lib/node-version.mjs`'s `SUPPORTED_NODE` is the
+  same string, held equal by a unit test (aweb-adyk.2.1, candidate
+  `e8e63bce`).
   - The accepted grammar is alternatives joined by ` || `, each
     `^MAJOR.MINOR.PATCH` or `>=MAJOR.MINOR.PATCH`, with npm's meaning
     (`^X.Y.Z`, X > 0, is `>=X.Y.Z <X+1.0.0`).
@@ -1559,13 +1622,13 @@ managed starts and worker starts.
   - The native preflight and the in-bundle guard parse the same file with
     the same grammar, against one shared vector (proposed:
     `framework-node-range-v1.json`).
-  - The guard compares `process.versions.node`. It replaces
-    `framework/lib/node-version.mjs`'s major-only check, which today admits
-    22.0–22.12 and 23.0–23.3. `bin/oats.mjs` gets the same rule, because its
-    static framework imports evaluate before its check runs today.
-- **The refusal** is `E_NODE_UNSUPPORTED` with
-  `details: {found, range, path}`, the same at the native preflight and in
-  the guard. Its wrapping is set out in part 4.
+  - The guard compares `process.versions.node`. aweb-adyk.2.1 replaces the
+    major-only check, which admitted 22.0–22.12 and 23.0–23.3. It also
+    moves `bin/oats.mjs`'s framework imports after the check.
+- **The refusal** is `E_NODE_UNSUPPORTED`. The native preflight gives
+  `details: {found, range, path}`. The guard gives `{found, range}`, the
+  shape aweb-adyk.2.1 gives every CLI path. Its wrapping is set out in
+  part 4.
 - **Readback.** On success, the calling command's JSON answer carries the
   `framework` facts it verified: `{bundle_sha256, node: {path, version}}`.
   On failure, its error details carry only the facts that the steps before
@@ -1596,17 +1659,17 @@ managed starts and worker starts.
     reader refuses an older git with its own typed error, using the
     framework's existing version probe as the one source. The native side
     does not duplicate the constant.
-  - **The supported assumption.** The operator's own git configuration is
-    trusted host configuration, as it is for the framework today: `HOME` is
-    passed, so git reads the user's global config. A config that would make
-    git write is caught by the write snapshots in qualification, not
-    prevented at launch.
+  - **git's configuration is isolated by the reader's read-only mode,** not
+    trusted. In that mode the framework runs git with its own short
+    environment: system and global configuration off, and no lookup of an
+    SSH command (`core.sshCommand`). That mode also refuses, with a typed
+    error, a git older than 2.45 and a partial cache that would need it.
+    These are framework changes, owned by AW Tests in PR #393 under the
+    maintainer's review (`f4b179ba`). `HOME` is passed for the cache root
+    only. The write snapshots still cover it.
   - **macOS.** `/usr/bin/git` is the system trampoline to the
     root-administered developer tools that `xcode-select` chose.
     `DEVELOPER_DIR` is not passed.
-  - **Undecided:** whether private entries should also isolate git's
-    configuration (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`)
-    is for the maintainer and AW Tests.
 - **The interpreter of the embedded runners.** The wake channel-core runner
   (`cli/go/aweb/internal/wake/channel_core_runner.go:352`) and
   `channelstdio` (`cli/go/aweb/internal/channelstdio/runner.go:49`) each
@@ -1619,32 +1682,49 @@ managed starts and worker starts.
 **Platforms, the executable and the component version.** This part answers
 the concerns in Egress's packaging fit.
 
-- **Basename (D8).** A private entry finds the bundle from the real path of
-  the running executable (`os.Executable`, resolved), with no basename rule.
-  Version 1's `aweb`-only basename stays the wake unit's own until the
-  host-migration amendment. Which executable carries the binding, `aweb` or
-  the public `aw`, and which owner builds it, is D8: release coordination
-  and packaging decide it. This amendment holds for whichever executable
-  carries the binding.
-- **Where the sibling sits (D1, D2).** The sibling layout needs a directory
-  that belongs to the release. Today's installers do not give one:
-  `install.sh` places the binary in a shared bin directory, and npm's
-  physical executable moves with its hard-link fallback. The record
-  `framework-node.json` sits in that same release directory. Until D1 and
-  D2 are decided there is no supported install of the pair, and nothing
-  here assumes one.
-- **`component_version` (D7).** No check in this amendment reads it. The
-  executable and the bundle are paired by the digest alone, and the
-  readback does not carry the component version. Today it names the
-  `oats.framework` capability package (1.32.0 at `59dd0776`), which is not
-  in the bundle. The bundle's runtime is `framework/package.json`
-  (`@awebai/oats` 0.70.8). The proposal, for Egress and the maintainer, is
-  that it name that runtime version. The decision is theirs.
-- **Windows (D5).** As written, this amendment is POSIX: owners, modes,
+This part fits Egress's same-release packaging proposal (`788f0895`). None
+of it is a shipping decision.
+
+- **The placed pair.** A release is placed as `<root>/releases/<id>/aweb`
+  with `framework/` beside it, sealed read-only. An upgrade places a new
+  `<id>` and moves the public link; an old unit keeps its old pair.
+  - A private entry finds its bundle from the real path of the running
+    executable (`os.Executable`, resolved). It runs from the release that
+    executable belongs to, with no basename rule of its own.
+  - The physical `aweb`, behind a public `aw` link at the cut, satisfies
+    version 2's basename rule as written.
+- **The added placed-install precondition.** Private entries run only from a
+  **placed** executable, by Egress's detector (`788f0895` §5): its directory
+  is the `<id>` its own stamps derive, `framework/` is present, and the
+  ownership rule holds. An unplaced one refuses as `framework_entry_failed`,
+  phase `preflight`, step `placement`, naming installation through the
+  archive or npm path. Unplaced executables are the npm shim fallback, a bare
+  binary and a `go install`. This precondition is B3, open for review; the
+  wake unit's own version of it is the same choice.
+- **Retention.** A release a unit names is never removed (B6). The Node
+  record is outside every `<id>`, so retention never touches it.
+- **The runtime version, and the capability pin.**
+  - `component_version` means the bundled runtime: `framework/package.json`
+    `version` (`@awebai/oats` 0.70.8 at `59dd0776`), advanced at release
+    preparation. That is the maintainer's reading, and Egress's B4.
+  - The `oats.framework` capability package stays an external pin. Its
+    catalog entry (`package-catalog.json`, url, ref and path) is inside the
+    bundle, so `bundle_sha256` binds it. Its content is verified by the
+    framework's own Git resolution, as it is today, and needs no binding
+    field. No check in this amendment reads either version: the executable
+    and the bundle are paired by the digest alone.
+- **The closure.** The staged closure holds the lock-pinned bytes of `yaml`
+  2.9.1 and `croner` 10.0.1, and the digest covers them. Equality across
+  targets is measured by Egress's per-target receipts (`788f0895` §4.3),
+  not assumed.
+- **Package scope.** The bundle is never published as a package of its own:
+  there is no publication to `@awebai/oats`. It ships only inside the
+  release's own archive and platform package, under names B1 sets.
+- **Windows (D5, B5).** As written, this amendment is POSIX: owners, modes,
   process groups and `/dev/null`. Windows is not silently dropped. Until a
   Windows rule is agreed, a private entry on Windows refuses by name
   (`framework_entry_failed`, phase `preflight`, step `platform`). Whether
-  Windows gets a bundle, or the refusal stands, is D5.
+  Windows gets a bundle, or the refusal stands, is D5 and B5.
 
 **4. One request, one envelope, bounded streams.**
 
@@ -1665,8 +1745,8 @@ the concerns in Egress's packaging fit.
 - **stderr** is diagnostics only. It is drained continuously into a
   64 KiB buffer, never parsed and never carried into an answer. Its byte
   count and whether it overflowed are kept.
-- **Time:** each selector has a limit. At the limit the entry's process
-  group is ended.
+- **Time:** each selector has a limit. At the limit, the entry is ended in
+  part 2's order.
 - **Outcomes.** The caller tells apart the outcomes of section 1.2: preflight
   refused (the entry was never started), could not start, timed out or
   signalled, malformed, a typed error, and a result.
@@ -1680,8 +1760,11 @@ the concerns in Egress's packaging fit.
   one error of the calling command: `framework_entry_failed`, exit 1, with
   `details: {selector, phase, reason, …}`. `phase` is one of `preflight`,
   `start`, `timeout`, `malformed` or `error`.
-  - In phase `error`, `reason` is the entry's own `error.code`, so "the
-    entry refused this request" stays distinct from "the entry did not run".
+  - Phase `error` means the entry ran and refused the request. The entry's
+    own codes (`E_REQUEST_INVALID`, `E_DEPLOYMENT_INVALID`) are private,
+    between the executable and the bundle, so the public answer carries the
+    phase and never the code. "The entry refused this request" stays
+    distinct from "the entry did not run".
   - An unsupported interpreter is phase `preflight`, or phase `error` when
     the guard refused, with reason `E_NODE_UNSUPPORTED` and its
     `{found, range, path}`.
@@ -1733,11 +1816,27 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
 - **Nothing loaded before the refusal:** under an unsupported version, a
   sentinel module of the framework is never loaded. Under the native
   refusal, the launcher is never executed.
-- **Bounded reads:** a child writing endlessly to stdout is killed at the
-  first byte past the limit and reaped, and the answer is `over-limit`. A
-  child that never reads stdin, and one that floods stderr, neither blocks
-  the caller nor is started a second time. A probe with 65 bytes of output
-  is refused.
+- **Ending, one order:** for each of the time limit, the first byte past
+  stdout's limit, and a broken stream, the order is `SIGTERM`, a wait of
+  `TERM_GRACE_MS + EXIT_GRACE_MS + 300 ms` while draining, `SIGKILL`, a
+  final drain of at most 1 s, then the reap.
+  - The reason decided first is the reason answered.
+  - A child that never reads stdin, and one that floods stderr, neither
+    blocks the caller nor is started a second time.
+  - A probe with 65 bytes of output is refused.
+- **Detached git, graceful:** a read is held mid-flight in a git that the
+  test admits, and the timeout comes. Every git pid descended from that
+  entry, found by recorded ancestry rather than by name, is gone within the
+  wait. The write snapshots are unchanged.
+- **Detached git, when cleanup cannot run:** the distinguishing control. The
+  entry is killed before its handler can run, and the same recorded pids
+  show what outlives it and when it ends. Until that control exists, no
+  launch or runtime evidence is claimed.
+- **The launcher:** the extensionless `aweb-framework` loads as ESM on Node
+  22.13.0, 23.4.0 and the latest of each supported line.
+- **Placement:** an unplaced executable is refused at step `placement`. A
+  placed one with no Node record is refused, naming the reinstall. After
+  placement, the record names the installing operator's Node.
 - **Host tools:** a `git` shadowed earlier on the caller's `PATH` by an
   inadmissible one (writable by another user) is refused before execution.
   The entry's `PATH` holds only the admitted tool's directory. A git older
@@ -1764,15 +1863,18 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
 
 **Open, with owners.**
 
-- **Packaging (adzb.11, through Egress):** D1, D2, D5, D7 and D8 as named
-  above, and how the normal install calls the selection.
+- **Packaging (adzb.11, through Egress):** B1 (the clean line's names), B2
+  (roots and the `<id>` form), B3 (the placed-install precondition), B5
+  (Windows) and B6 (retention). The placer's Node selection step.
 - **Release coordination:** the readback member's name and the
   `framework_entry_failed` code.
-- **Framework maintainer:** the guard's move ahead of `bin/oats.mjs`'s
-  imports; the shared range vector; the module-closure check in the
-  packager.
-- **Maintainer and AW Tests:** git configuration isolation, and the
-  reader's typed refusal of git below 2.45.
+- **Framework maintainer:** the shared range vector; the module-closure
+  check in the packager; whether the read-only mode's git should ever be
+  contained when cleanup cannot run (a new mechanism, not proposed here).
+- **AW Tests, PR #393:** the read-only mode's own git environment and its
+  typed refusal of an older git; the entry's signal handler.
+- **aweb-adyk.2.1:** the full-range check and the imports after it, under
+  its own review.
 
 ## 3. Identity commands for B10
 
