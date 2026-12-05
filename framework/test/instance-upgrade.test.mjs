@@ -3,10 +3,12 @@
  * checked against effects rather than a mocked composer or lifecycle implementation. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, renameSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, renameSync, symlinkSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { killAndReap, oatsSocket } from "./helpers/host-fixture.mjs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { resetKernelNode } from "../lib/stable-node.mjs";
 import { CLI, v2Deployment, git, insideFixture, writeFixtureExecutable } from "./helpers/v2-deployment.mjs";
 import { runFaulted, startGated } from "./helpers/fs-gate-preload.mjs";
 import { recordLaunch } from "./helpers/recorded-tmux-server.mjs";
@@ -140,6 +142,23 @@ test("package upgrade acceptance: read-only plan; whole-module apply, replay and
   assert.match(readFileSync(join(home, ".agents/skills/acme.one/SKILL.md"), "utf8"), /1.0.0/);
   assert.equal(contentDigest(join(home, ".oats/modules")), oldModuleBytes, "undo restores the previous module bytes");
   assert.equal(contentDigest(join(home, ".agents/skills")), oldSkillBytes, "undo restores the previous skill copies");
+});
+
+test("package upgrade acceptance: with a poisoned node first on PATH, the upgrade hook runs the kernel's interpreter (release-maintainer 40c641b2)", async t => {
+  const f = await fixture(t); const { home } = f;
+  const bin = mkdtempSync(join(tmpdir(), "oats-upgrade-poison-")), poisoned = join(bin, "poisoned.log");
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  writeFileSync(join(bin, "node"), `#!/bin/sh\necho "$@" >> ${JSON.stringify(poisoned)}\nexit 97\n`);
+  chmodSync(join(bin, "node"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  resetKernelNode();
+  try {
+    const plan = await f.plan();
+    assert.equal((await f.apply({ planRevision: plan.planRevision, idempotencyKey: "poisoned" })).status, "complete");
+  } finally { process.env.PATH = path; resetKernelNode(); }
+  assert.equal(existsSync(poisoned), false, "the poisoned node never ran");
+  assert.ok(existsSync(join(home, "adopt-acme.one")), "the upgrade hook ran");
 });
 
 test("package upgrade acceptance: the recomposed AGENTS.md keeps the home's recorded capability order and puts the kernel's blocks last", async t => {
