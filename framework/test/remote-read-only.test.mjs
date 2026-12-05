@@ -391,6 +391,9 @@ test("offline: the version probe the cache read runs first fails as the peel doe
     await assert.rejects(read(versionFails(exited(128, "fatal: odd\n")), session()), gitFailed({ status: 128 }));
     // Exit 1 is the peel's quiet "no such commit" only; a version probe ending with 1 is git-failed with status 1.
     await assert.rejects(read(versionFails(exited(1)), session()), gitFailed({ status: 1 }));
+    // A probe git answers with output that is no git version: no exit status, signal or start to name, so all null.
+    const unparsable = () => Promise.resolve({ stdout: Buffer.from("not a version\n"), stderr: Buffer.alloc(0) });
+    await assert.rejects(read(versionFails(unparsable), session()), gitFailed({}));
     await assert.rejects(read(versionFails(clocked), session()), reason("timeout"));
   }
   // A probe the command cancelled (real runGit under an already-aborted signal): nothing was answered, as for a
