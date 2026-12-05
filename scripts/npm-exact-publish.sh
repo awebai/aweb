@@ -20,10 +20,9 @@
 # bytes (channel: package-dist markers + sentinel via
 # packages/channel/scripts/check-package-dist.mjs, plus the .mcp.json mcpServers
 # wrapper with the exact aweb-channel server name; pi:
-# packages/pi-extension/scripts/check-package-dist.mjs markers - including the
-# authenticated trust boundary and the bundled channel-core deadline,
-# byte-inactivity watchdog, and settled-backoff listener cleanup - with no
-# bundled skills; skills: plugin version equals the package version, Pi skills
+# packages/pi-extension/scripts/check-package-dist.mjs markers - the seat's
+# bound client and its channel stdio, acknowledgment through that client, and
+# no event stream or aw client of its own - with no bundled skills; skills: plugin version equals the package version, Pi skills
 # discovery metadata, and exactly the shipped skill directories).
 
 set -euo pipefail
@@ -121,7 +120,7 @@ PYPLUGIN
     pi)
       node "$SOURCE_ROOT/packages/pi-extension/scripts/check-package-dist.mjs" \
         --dist "$unpack/package/dist/index.js" \
-        || fail "pi package-dist contract (bundled channel-core markers) failed"
+        || fail "pi package-dist contract (standing client markers) failed"
       [[ ! -d "$unpack/package/skills" ]] || fail "pi tgz must not bundle skills"
       python3 - "$unpack/package/package.json" <<'PYPI'
 import json, sys
