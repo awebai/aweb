@@ -636,7 +636,8 @@ function cacheFailure(ref, error, extra = {}) {
 // cache
 // ---------------------------------------------------------------------------
 
-function defaultCacheRoot() { return join(homedir(), ".cache", "oats", "remotes"); }
+/** The cache root when OATS_REMOTE_CACHE selects none (remoteCacheDirOf): `~/.cache/oats/remotes`. */
+export function defaultCacheRoot() { return join(homedir(), ".cache", "oats", "remotes"); }
 
 /** Per-cache-dir in-process mutex: operations on one bare cache repo run one at a time. */
 const cacheLocks = new Map();
@@ -857,6 +858,12 @@ const cacheRootOf = (options) => options.cacheDir ?? defaultCacheRoot();
 export function remoteCacheDirOf(env) {
   const cacheDir = env.OATS_REMOTE_CACHE;
   return cacheDir ? resolve(cacheDir) : undefined;
+}
+/** Whether OATS_REMOTE_CACHE of `env` is set to a relative path: one remoteCacheDirOf resolves against the working
+ *  directory, so a caller whose working directory is not its caller's can refuse it. */
+export function remoteCacheDirIsRelative(env) {
+  const cacheDir = env.OATS_REMOTE_CACHE;
+  return typeof cacheDir === "string" && cacheDir !== "" && !isAbsolute(cacheDir);
 }
 const cacheDirOf = (root, ref) => join(root, sha256(ref.key));
 
