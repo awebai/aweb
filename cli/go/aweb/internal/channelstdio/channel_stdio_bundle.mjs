@@ -11935,6 +11935,18 @@ function terminalInputSafeText(text2) {
   return text2.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u0080-\u009F]/g, "");
 }
 
+// packages/channel-core/src/stdio_wire.ts
+function streamStateLine(state) {
+  const line = { type: "stream_state", state: state.state };
+  if (state.cause !== void 0) line.cause = state.cause;
+  if (state.detail !== void 0) line.detail = state.detail;
+  if (state.retryInMs !== void 0) line.retry_in_ms = state.retryInMs;
+  if (state.nextAttemptAt !== void 0) line.next_attempt_at_ms = state.nextAttemptAt;
+  if (state.endedRefusal !== void 0) line.ended_refusal = state.endedRefusal;
+  if (state.startsEpisode) line.starts_episode = true;
+  return line;
+}
+
 // cli/go/aweb/internal/channelstdio/channel_stdio_entry.ts
 function parseInit(raw) {
   if (!raw) throw new Error("missing init");
@@ -11980,6 +11992,15 @@ async function main() {
     trust,
     self,
     signal: abort.signal,
+    // Each change of the stream's state is also a typed line, for the
+    // reader's status (packages/channel-core/src/stdio_wire.ts). It is not
+    // an awakening: the refusal that starts an episode is presented on its
+    // own, as the channel loop's awakening. stderr keeps the text.
+    onStreamState: (state) => {
+      process.stdout.write(`${JSON.stringify(streamStateLine(state))}
+`);
+      if (state.state !== "connected") console.error(formatEventStreamState(state));
+    },
     // Writing the line is the presentation: the reader owns the agent.
     onAwakening: (awakening) => new Promise((resolve2, reject) => {
       process.stdout.write(`${JSON.stringify(awakening)}

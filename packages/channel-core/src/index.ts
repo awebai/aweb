@@ -100,3 +100,4 @@ export {
 
 export { IdStatusClient } from "./identity/id_status.js";
 export { readReceivedIdChain, type ReceivedIdChain } from "./identity/received_id_chain.js";
+export { parseStdioLine, streamStateLine, type StdioLine, type StreamStateLine } from "./stdio_wire.js";

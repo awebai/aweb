@@ -190,6 +190,14 @@ func (w *wakeWorld) startChannel(home string, frozen *recordingService, wait tim
 
 func (w *wakeWorld) startChannelWithPath(home string, frozen *recordingService, wait time.Duration, path string) (int, string) {
 	w.t.Helper()
+	exit, _, stderr := w.runChannel(home, frozen, wait, path)
+	return exit, stderr
+}
+
+// runChannel is startChannelWithPath that also answers what the channel wrote
+// on stdout.
+func (w *wakeWorld) runChannel(home string, frozen *recordingService, wait time.Duration, path string) (int, string, string) {
+	w.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, awebBinary(w.t), "channel", "stdio", "--identity-home", home)
@@ -199,8 +207,8 @@ func (w *wakeWorld) startChannelWithPath(home string, frozen *recordingService, 
 	cmd.WaitDelay = 5 * time.Second
 	cmd.Env = []string{"HOME=" + w.home, "PATH=" + path,
 		"AWEB_URL=" + frozen.URL, "AWID_REGISTRY_URL=" + frozen.URL, "AWEB_IDENTITY_HOME=" + w.frozen, "AW_BIN=/nonexistent/aw"}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		w.t.Fatal(err)
@@ -214,7 +222,39 @@ func (w *wakeWorld) startChannelWithPath(home string, frozen *recordingService, 
 			w.t.Fatal(err)
 		}
 	}
-	return exit, stderr.String()
+	return exit, stdout.String(), stderr.String()
+}
+
+// Each change of the stream's state is a typed line on stdout, beside the
+// awakenings (packages/channel-core/src/stdio_wire.ts): a service that answers
+// 503 leaves the stream disconnected, and the reader is told so in a line it
+// can never take for an awakening.
+func TestChannelStdioWritesTheStreamStateAsATypedLine(t *testing.T) {
+	w := newWakeWorld(t)
+	bound, frozen := newRecordingService(t), newRecordingService(t)
+	seat := w.boundSeat("seat", bound.URL+"/mount", bound.URL+"/mount")
+	_, stdout, stderr := w.runChannel(seat, frozen, 8*time.Second, os.Getenv("PATH"))
+	var states []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("stdout line is not JSON: %q (stdout %q, stderr %q)", line, stdout, stderr)
+		}
+		if record["type"] != "stream_state" {
+			t.Fatalf("a failing stream wrote a line that is not its state: %q", line)
+		}
+		states = append(states, record)
+	}
+	if len(states) == 0 || states[0]["state"] != "disconnected" {
+		t.Fatalf("no disconnected state line on stdout: %q (stderr %q)", stdout, stderr)
+	}
+	retry, ok := states[0]["retry_in_ms"].(float64)
+	if !ok || retry <= 0 || retry != float64(int64(retry)) {
+		t.Fatalf("the disconnected line carries no retry in whole milliseconds: %v", states[0])
+	}
+	if !strings.Contains(stderr, "aweb: event stream disconnected") {
+		t.Fatalf("stderr lost its text diagnostic: %q", stderr)
+	}
 }
 
 // A crossed binding, a team naming another service than workspace.yaml, is
