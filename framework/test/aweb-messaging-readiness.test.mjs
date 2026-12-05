@@ -1,7 +1,7 @@
 // aweb.messaging's readiness check: from configuration and local state only. Missing or wrong host
 // settings, and a client whose bytes are not the pinned digest, are their own problems; while the
 // native client offers no guarded create, a complete configuration still reports that the seat
-// cannot start, so an operator learns it before spawning.
+// cannot start, as unavailable (no setting fixes it), so an operator learns it before spawning.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -39,9 +39,10 @@ const envelope = (answer) => {
 test("a complete configuration still cannot start a seat, and says why", (t) => {
   const c = configured(t);
   const result = envelope(checkReadiness(request(c.settings), c.env));
-  assert.equal(result.status, "needs-configuration");
+  assert.equal(result.status, "unavailable");
   assert.deepEqual(result.problems.map((p) => p.code), ["seat_effect_guard_unavailable"]);
   assert.match(result.problems[0].message, /create/);
+  assert.match(result.problems[0].message, /no setting changes this/i);
 });
 
 test("missing host settings are the problem, named", (t) => {

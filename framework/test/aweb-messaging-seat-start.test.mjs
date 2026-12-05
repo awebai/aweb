@@ -110,6 +110,20 @@ test("a client whose bytes are not the pinned digest refuses before it is run", 
   assert.deepEqual(w.calls, []);
 });
 
+test("the client's bytes are checked before every run: a change after the first call stops the next", (t) => {
+  const w = world(t);
+  const run = w.run;
+  const changing = (argv) => {
+    const answer = run(argv);
+    if (w.calls.length === 1) writeFileSync(w.client.path, "#!/bin/sh\necho swapped\n");
+    return answer;
+  };
+  const answer = startSeat({ env: w.env, run: changing, publish: w.publish });
+  assert.equal(answer.code, "seat_client_mismatch");
+  assert.deepEqual(w.calls.map(subcommand), ["id team show-server"]);
+  assert.deepEqual(w.frames, []);
+});
+
 test("an enrollment result or membership whose bytes changed refuses before any call", (t) => {
   for (const key of ["enrollment_result", "membership_handback"]) {
     const w = world(t);

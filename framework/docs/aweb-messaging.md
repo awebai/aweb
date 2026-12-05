@@ -8,9 +8,8 @@ executable, from the homes the host settings name. Nothing is selected from
 `PATH` or from an ambient identity variable.
 
 The design is `docs/design/oats-machine-identity.md` §4 in the aweb
-repository and the B9 seat-binding proposal r4. Its G5 membership input is
-as `docs/design/aweb-cli.md` (the `id seat-binding preflight` row)
-describes.
+repository. The membership input is as `docs/design/aweb-cli.md` (the `id
+seat-binding preflight` row) describes.
 
 ## Host settings
 
@@ -53,8 +52,9 @@ order:
    the membership artifact.
 6. It stops, with `seat_effect_guard_unavailable`.
 
-The client's `id create --local` does not yet bind the expected home,
-intent and attempt (r4 §4), so the start goes no further. Nothing has been
+This version of the aweb client has no guarded create: its `id create
+--local` does not bind the expected seat home, intent and attempt. So the
+start goes no further, and no setting changes that. Nothing has been
 dispatched, so the spawn fails and rolls back, and no seat exists anywhere.
 The same stop holds in every environment. When the client offers a guarded
 create, the start continues to create, and then to the next check, by the
@@ -86,9 +86,14 @@ nothing.
 ## Readiness
 
 The check answers from local state only. A missing or wrong host setting, a
-changed client or an unmapped team is its own problem. A complete
-configuration still reports `seat_effect_guard_unavailable`, so an operator
-learns of the stop before spawning.
+changed client or an unmapped team is its own problem, with the status
+`needs-configuration`. A complete configuration still reports
+`seat_effect_guard_unavailable` with the status `unavailable`, because no
+setting fixes it, so an operator learns of the stop before spawning.
+
+Nothing selects `aweb.messaging` by default, and no seat starts with this
+version: the capability is for testing the seat's start until the client
+offers a guarded create.
 
 ## Hooks and the interpreter
 

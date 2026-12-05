@@ -10,8 +10,10 @@
   - `id seat-binding preflight`, in `resolve` and then `before_create`.
 
   It publishes the binding as receipt frame 1, then stops before create with
-  `seat_effect_guard_unavailable`, because the client's create does not yet
-  bind the expected home, intent and attempt. Nothing is dispatched, and the
-  spawn rolls back. Readiness reports the same stop before a spawn. Retire
-  reconciles only within the receipt and revokes nothing. See
+  `seat_effect_guard_unavailable`: this version of the aweb client has no
+  guarded create, one that binds the expected seat home, intent and attempt.
+  Nothing is dispatched, and the spawn rolls back. **It starts no seat yet**,
+  and nothing selects it by default. Readiness reports the same stop before
+  a spawn, as `unavailable`, since no setting fixes it. Retire reconciles
+  only within the receipt and revokes nothing. See
   [aweb-messaging.md](../aweb-messaging.md).

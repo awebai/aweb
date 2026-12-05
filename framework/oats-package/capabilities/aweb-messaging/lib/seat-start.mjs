@@ -37,7 +37,7 @@ function nativeAnswer(what, answer) {
 /** The stop before an effect whose native guard does not exist. */
 export const GUARD_UNAVAILABLE = (step) => refuse(
   "seat_effect_guard_unavailable",
-  `the seat stops before ${step}: the native client does not yet bind the expected home, intent and attempt for ${step} (seat-binding r4 §4; producer: aweb-protocol-expert-install). The reads passed; nothing was dispatched, and no seat exists.`,
+  `the seat stops before ${step}: this version of the aweb client has no guarded ${step}, one that binds the expected seat home, intent and attempt. The reads passed; nothing was dispatched, and no seat exists. No setting changes this; a client version with a guarded ${step} does.`,
 );
 
 /** The checks that need no command and no service: the host settings, the team, and the bytes of
@@ -54,13 +54,18 @@ export function checkLocal(settings, env) {
   }
   const team = { id: teamId, name: teamId.slice(0, at), namespace: teamId.slice(at + 1) };
 
-  if (fileDigest(s.client_path) !== s.client_sha256) {
-    return refuse("seat_client_mismatch", `${s.client_path} is not the client whose digest the host settings pin; it was not run`);
-  }
+  const changed = clientChanged(s);
+  if (changed) return changed;
   for (const [path, digest] of [["enrollment_result", "enrollment_result_sha256"], ["membership_handback", "membership_handback_sha256"]]) {
     if (fileDigest(s[path]) !== s[digest]) return refuse("seat_settings_mismatch", `${path} ${s[path]} does not hold the bytes ${digest} pins`);
   }
   return { ok: true, settings: s, team };
+}
+
+/** The refusal for a client whose bytes are not the pinned digest, or null when they are. */
+function clientChanged(s) {
+  if (fileDigest(s.client_path) === s.client_sha256) return null;
+  return refuse("seat_client_mismatch", `${s.client_path} is not the client whose digest the host settings pin; it was not run`);
 }
 
 /**
@@ -77,7 +82,10 @@ export function startSeat({ env, run, publish }) {
   try { revision = JSON.parse(readFileSync(join(home, "instance.json"), "utf8")).resolutionRevision; } catch { revision = undefined; }
   if (typeof revision !== "string" || !revision) return refuse("seat_soul_unresolved", "the instance record holds no resolution revision for this soul");
 
-  const shown = nativeAnswer("team server record", run([s.client_path, "--identity-home", s.team_reader_home, "id", "team", "show-server", "--team", team.name, "--namespace", team.namespace, "--json"]));
+  // Every run of the client goes through here, so none runs without its bytes checked first.
+  const native = (what, args) => clientChanged(s) ?? nativeAnswer(what, run([s.client_path, ...args]));
+
+  const shown = native("team server record", ["--identity-home", s.team_reader_home, "id", "team", "show-server", "--team", team.name, "--namespace", team.namespace, "--json"]);
   if (!shown.ok) return shown;
   if (shown.json.team_id !== team.id) return refuse("seat_team_mismatch", `the reader home's server record is for ${shown.json.team_id}, not ${team.id}`);
   let origin;
@@ -102,14 +110,14 @@ export function startSeat({ env, run, publish }) {
   };
 
   const refs = artifactRefs(home);
-  const check = (name, document) => {
+  const check = (what, name, document) => {
     const file = writeDurable(refs.dir, name, JSON.stringify(document, null, 2) + "\n");
-    return run([s.client_path, "id", "seat-binding", "preflight", "--expected-binding-file", file, "--json"]);
+    return native(what, ["id", "seat-binding", "preflight", "--expected-binding-file", file, "--json"]);
   };
   try {
     ensureArtifactDir(refs.dir);
 
-    const resolved = nativeAnswer("seat binding resolve", check("binding-resolve.json", { surface: SURFACE, mode: "resolve", expected: candidate }));
+    const resolved = check("seat binding resolve", "binding-resolve.json", { surface: SURFACE, mode: "resolve", expected: candidate });
     if (!resolved.ok) return resolved;
     const binding = resolved.json.binding;
     const asCandidate = { ...binding, issuer: { ...binding?.issuer, did_key: null } };
@@ -121,10 +129,10 @@ export function startSeat({ env, run, publish }) {
     if (!fits.ok) return refuse("seat_receipt_too_large", fits.message);
     publish(initialReceipt(binding));
 
-    const created = nativeAnswer("seat binding before_create", check("binding-before_create.json", {
+    const created = check("seat binding before_create", "binding-before_create.json", {
       surface: SURFACE, mode: "check", stage: "before_create", binding,
       membership: { path: s.membership_handback, sha256: s.membership_handback_sha256 },
-    }));
+    });
     if (!created.ok) return created;
   } catch (e) {
     if (e instanceof UnsafeArtifacts) return refuse("seat_artifacts_unsafe", e.message);

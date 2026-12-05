@@ -8,6 +8,7 @@ const echo = (req) => ({ schemaVersion: 1, phase: req.phase, slot: req.slot, cap
 export function checkReadiness(req, env) {
   if (req?.phase !== "check") return { ...echo(req ?? {}), ok: false, error: { code: "phase-not-supported", message: "aweb.messaging answers only the readiness check" } };
   const local = checkLocal(req.settings ?? {}, env);
-  const problem = local.ok ? GUARD_UNAVAILABLE("create") : local;
-  return { ...echo(req), ok: true, result: { status: "needs-configuration", problems: [{ code: problem.code, message: problem.message }], warnings: [] } };
+  // A local problem is the operator's to configure; the missing guarded create is not.
+  const [status, problem] = local.ok ? ["unavailable", GUARD_UNAVAILABLE("create")] : ["needs-configuration", local];
+  return { ...echo(req), ok: true, result: { status, problems: [{ code: problem.code, message: problem.message }], warnings: [] } };
 }
