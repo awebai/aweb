@@ -1,16 +1,11 @@
 package awid
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strconv"
 	"strings"
-	"unicode/utf8"
-
-	"github.com/gowebpki/jcs"
 )
 
 // AgentAdmissionResponseKind classifies a service's wire claim. Even the
@@ -179,55 +174,8 @@ func admissionResponseOneOf(value string, choices ...string) bool {
 	return false
 }
 
-// All response variants are flat, scalar objects. Read their tokens once so
-// duplicate keys refuse, including escaped aliases, and reject nested values
-// immediately. Signed-artifact JSON retains its separate canonical policy.
+// Admission has no nullable fields. Its allowed keys and strict scalar policy
+// are unchanged when using the shared flat response owner.
 func admissionResponseObject(body []byte) (map[string]any, bool) {
-	if len(body) > MaxResponseSize || !utf8.Valid(body) {
-		return nil, false
-	}
-	d := json.NewDecoder(bytes.NewReader(body))
-	d.UseNumber()
-	start, err := d.Token()
-	if err != nil || start != json.Delim('{') {
-		return nil, false
-	}
-	values := map[string]any{}
-	for d.More() {
-		key, err := d.Token()
-		if err != nil {
-			return nil, false
-		}
-		name, ok := key.(string)
-		if !ok || !admissionResponseOneOf(name, "status", "invite_id", "admission_id", "certificate_id", "team_id", "server_url", "subject_id", "subject_did_key", "identity_scope", "name", "alias", "team_cert", "certificate_status", "retry_after_seconds", "code") {
-			return nil, false
-		}
-		if _, duplicate := values[name]; duplicate {
-			return nil, false
-		}
-		value, err := d.Token()
-		if err != nil {
-			return nil, false
-		}
-		switch value.(type) {
-		case string, json.Number:
-			values[name] = value
-		default:
-			return nil, false
-		}
-	}
-	end, err := d.Token()
-	if err != nil || end != json.Delim('}') {
-		return nil, false
-	}
-	_, err = d.Token()
-	if err != io.EOF {
-		return nil, false
-	}
-	// The standard decoder replaces unpaired surrogate escapes. Validate with
-	// the existing JCS dependency to refuse that loss before retaining fields.
-	// The object is already flat/bounded; do not use the canonicalized output
-	// or require canonical HTTP JSON formatting.
-	_, err = jcs.Transform(body)
-	return values, err == nil
+	return flatResponseObject(body, strings.Fields("status invite_id admission_id certificate_id team_id server_url subject_id subject_did_key identity_scope name alias team_cert certificate_status retry_after_seconds code"), nil)
 }

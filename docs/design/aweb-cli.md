@@ -1745,6 +1745,54 @@ new paths. Rebuilding a body alone supplies no retry safety, current starter or
 subject/creator/issuer/human authority, or slot/journal recovery. There is no
 CLI or hosted-route caller in this component.
 
+### 3.6 Closed mint and inspect claims (.11.6)
+
+Mint and inspect share a required, flat commitment claim: `invite_id`, `team_id`,
+`server_url`, `subject_id`, `subject_did_key`, `creator_id`,
+`subject_issuer_domain`, `subject_kind` (`agent`), `identity_scope` (`local` or
+`global`), `issuer_kind` (`agent` or `person`), `issuer_did_key`,
+`issuer_certificate_id`, `issuer_did_aw`, `alias_hint`, `for_human`, and
+`expires_at`. All keys are present. Only `issuer_did_aw`, `alias_hint` and the
+resolved `for_human` permit null; every string value is nonempty. A person
+starter cannot have null `issuer_did_aw`. The subject's scope and issuer context
+are separate from the starter's class and team.
+
+`server_url` claims the configured canonical API base with its actual mount;
+it is not a universal origin-to-`/api` rewrite. Expiry has this profile's known
+UTC spelling: RFC3339 with `Z` or `+00:00`, optional fractional seconds and a
+valid calendar time. The original string is preserved. Excluding `-00:00` and
+nonzero offsets is the selected producer subset, not a claim that those
+spellings are malformed RFC3339. Decoding performs no local-clock expiry or
+current-state decision.
+
+Mint HTTP200 adds only `token` and `token_prefix`. The token is the whole
+unchanged shareable carrier, at most 256 encoded bytes. The prefix is the eight
+characters **after** its inner `aw_inv_` marker and must match that bearer.
+Inspect HTTP200 instead adds only `status`: `open`, `accepted`, `revoked` or
+`expired`. It returns no bearer or original admission/certificate result IDs.
+The serving owner's display precedence is held slot (`accepted`), then revoked,
+expired, open. Inspection never decides admission or frees a retained attempt;
+accepted means held, not currently a member. Exact-slot recovery follows the
+accept contract even after expiry or revocation.
+
+Code-only mint refusals are HTTP400 `malformed`; 401 `request_unauthenticated`;
+403 `starter_not_a_current_member`; 409 `commitment_mismatch` or
+`human_condition_mismatch`; 503 `evidence_unavailable`. Inspect's code-only
+refusals are only HTTP400 `malformed` and 404 `invitation_unknown`. The starter's
+same-team gate always needs current valid, unexpired chain evidence, even for
+an explicit human condition. Human resolution consumes that same verified
+authority; missing proof never means no human. There is no
+`starter_human_unproved` wire variant.
+
+The native decoder classifies only unverified claims. Its value snapshots and
+default formatting/JSON withhold fields; retrieving fields or the mint token
+is explicit. It shares admission's bounded duplicate-aware scalar JSON owner,
+with null enabled only for the three listed fields; admission's no-null policy
+is unchanged. A code-only refusal or inspection proves no previous uncertain
+mint absent. There is no automatic re-mint, new idempotency selector, request
+dispatch, current-authority join or persisted recovery in this component.
+Uniqueness across distinct open invitations remains a separate owner decision.
+
 ## Appendix A. The released provider's calls into `aw`
 
 The calls shipped oats-aweb v1.49.2 (commit `1c5c972382`) makes, with the
