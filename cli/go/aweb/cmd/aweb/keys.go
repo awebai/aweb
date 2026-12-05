@@ -21,6 +21,9 @@ import (
 // publish-if-needed mode, and a send refused when no discovery target has the
 // key.
 func (c *messaging) prepareToEncrypt(ctx context.Context) error {
+	if c.person != nil {
+		return personPlaintextOnly()
+	}
 	out, assertion, err := c.prepareEncryptionKey(ctx, false, true)
 	if err != nil {
 		return err

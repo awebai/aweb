@@ -26,7 +26,7 @@ const maxBodyFileBytes int64 = 10 << 20
 // The client is the team client; aw's identity-only fallback for a rotated
 // global key, and its local communication logs, are not in this client.
 func newMailReplyCmd() *cobra.Command {
-	var subject, body, bodyFile, priority string
+	var subject, body, bodyFile, priority, human, humanDomain string
 	var e2ee, plaintext bool
 	cmd := &cobra.Command{
 		Use:   "reply <message-id>",
@@ -62,6 +62,8 @@ func newMailReplyCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			defer c.Close()
+			c.describeMail("reply source "+messageID, "read source to determine reply subject", text)
 			inbox, err := c.Inbox(ctx, awid.InboxParams{Limit: 1, MessageID: messageID})
 			if err != nil {
 				return fmt.Errorf("read mail %s: %w", messageID, err)
@@ -124,6 +126,7 @@ func newMailReplyCmd() *cobra.Command {
 	cmd.Flags().StringVar(&priority, "priority", "normal", "Priority: low|normal|high|urgent")
 	cmd.Flags().BoolVar(&plaintext, "plaintext", false, "Send explicit server-readable plaintext mail, even when replying to encrypted mail")
 	cmd.Flags().BoolVar(&e2ee, "e2ee", false, "Send E2E encrypted mail (default for an encrypted source); fails closed if encryption keys are missing")
+	addPersonFlags(cmd, &human, &humanDomain, "Reply")
 	return cmd
 }
 

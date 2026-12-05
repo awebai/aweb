@@ -14,6 +14,10 @@ import (
 // teamStandingSource keeps the original issuer evidence across requests and
 // CLI processes. The home's one locked reading supplies all credential inputs.
 // The source never discovers a replacement service, registry or credential.
+//
+// For a person (sign set), the certificate's member key signs the fetch
+// through the person's command-scoped signing session, and the evidence is
+// kept for that command only: a person has no home to keep it in.
 type teamStandingSource struct {
 	mu       sync.Mutex
 	home     standinghome.Home
@@ -21,6 +25,7 @@ type teamStandingSource struct {
 	cached   *awid.CachedMemberStanding
 	identity awid.IDStatementSource
 	registry *awid.RegistryClient
+	sign     awid.InteractiveSigner
 }
 
 func (s *teamStandingSource) Statements(ctx context.Context) ([]json.RawMessage, error) {
@@ -49,7 +54,13 @@ func (s *teamStandingSource) Statements(ctx context.Context) ([]json.RawMessage,
 		if err != nil {
 			return nil, err
 		}
-		cert, statement, err := registry.FetchTeamCertificateStanding(ctx, s.signed.Registry, domain, team, s.signed.Certificate.CertificateID, s.signed.SigningKey)
+		var cert *awid.TeamCertificate
+		var statement json.RawMessage
+		if s.sign != nil {
+			cert, statement, err = registry.FetchTeamCertificateStandingWithSigner(ctx, s.signed.Registry, domain, team, s.signed.Certificate.CertificateID, s.signed.Certificate.MemberDIDKey, s.sign)
+		} else {
+			cert, statement, err = registry.FetchTeamCertificateStanding(ctx, s.signed.Registry, domain, team, s.signed.Certificate.CertificateID, s.signed.SigningKey)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("fetch exact member statement: %w", err)
 		}
@@ -68,8 +79,10 @@ func (s *teamStandingSource) Statements(ctx context.Context) ([]json.RawMessage,
 		if !usable(evidence) {
 			return nil, fmt.Errorf("the selected registry did not supply a usable statement for this exact credential")
 		}
-		if err := standinghome.StoreMemberStanding(s.home, s.signed, evidence); err != nil {
-			return nil, err
+		if s.sign == nil {
+			if err := standinghome.StoreMemberStanding(s.home, s.signed, evidence); err != nil {
+				return nil, err
+			}
 		}
 		s.cached = evidence
 	}
