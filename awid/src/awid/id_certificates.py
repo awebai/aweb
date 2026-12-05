@@ -634,8 +634,11 @@ def decode_namespace_epoch_snapshot(
         epochs = validated_namespace_epochs(
             status["namespace"], _witness(status["observed_at"])
         )
-        delegation = status["namespace"].get("delegation")
-        if delegation is not None:
+        # An omitted delegation is the valid no-delegation answer; a present
+        # one, including null, must be the closed witness object.
+        delegation = None
+        if "delegation" in status["namespace"]:
+            delegation = status["namespace"]["delegation"]
             _fields(delegation, "parent_domain parent_controller_key controller_key")
             _domain(delegation["parent_domain"])
             _id(delegation["parent_controller_key"], key_only=True)
