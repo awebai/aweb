@@ -1988,9 +1988,32 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
       or null), the key present. aw names the needed version from the reason,
       so the row carries no `git_needed`, and the framework's constant is not
       frozen into the wire.
+  - **`workspace-unread`** (AW Tests' reader contract v10 §2.1), on
+    repository rows only. With a deployment supplied, each requested
+    repository is observed under the ref that the deployment's declaration
+    gives it. When that declaration cannot be used, every repository row is
+    `incomplete`, `workspace-unread`, with `fault`:
+    - `local-missing`, `local-invalid` or `host-invalid`, with no `host`;
+    - or `host-unread`, with a required `host`: the workspace host's own
+      typed diagnostic. `host` is decoded by exactly the closed rules above:
+      one of `not-cached` (with `corrupt: true` or without it), `old-git`
+      (with `git_version`), `timeout`, `git-failed` (with its three keys),
+      `damaged`, `cache` or `unreadable`. Defensively, it may also be
+      `unknown` with `cancelled: true`. It carries no `message`.
+    - aw renders the remedy from `fault` and `host.reason` alone. The
+      deployment's local file for the two `local-` faults; the host's
+      `oats-workspace.yaml` for `host-invalid`; bring the host into this
+      host's cache for `not-cached`; upgrade git for `old-git`; retry for
+      `timeout`; this host's cache of the workspace host for the rest.
+  - **The resolution's `reason`** is closed: `not-read`, `not-listed`, and
+    `not-verified` (v9 §1.2), a requested package that was selected but
+    not verified, so no manifest was read.
   - **The reason set is closed.** A reason outside it, a diagnostic key on any
     other reason, a value out of its pattern, or two non-null diagnostics
-    break the closed schema. The whole result is then `malformed`,
+    break the closed schema. So do `fault` on any other reason or outside
+    its four values, `host` without `host-unread`, `host-unread` without
+    `host`, and a `host` that breaks these rules. The whole result is then
+    `malformed`,
     `result-shape`, and no row of it is consumed. A well-formed `incomplete`
     row costs only that row.
   - **A correct producer cannot break it.** It sends an out-of-pattern
@@ -2111,6 +2134,11 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
   The decoder accepts each `field-bytes` row as `incomplete` and refuses
   each shape listed under "At the source: an oversized pin" as
   `result-shape`.
+- **Workspace rows:** the decoder accepts each `fault`, and `host-unread`
+  with each `host` reason. It refuses as `result-shape`: `fault` on another
+  reason; a fifth `fault`; `host` with another fault; `host-unread` without
+  `host`; a `host` with two non-null diagnostics, an out-of-pattern value or
+  a `message`; and a resolution `reason` outside its three.
 - **Diagnostic rows:** the decoder accepts each of `git-failed` (one non-null
   diagnostic, and all null), `timeout`, `unknown` with `cancelled: true`, and
   `old-git` (with a version, and null). It refuses as `result-shape`: two
