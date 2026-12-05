@@ -167,10 +167,11 @@ test("a refused before_create stops after frame 1, with create still unstarted",
 test("an artifact directory that is a link refuses and writes nothing through it", (t) => {
   const w = world(t);
   const elsewhere = join(w.root, "elsewhere");
-  mkdirSync(elsewhere);
+  mkdirSync(elsewhere, { mode: 0o700 });
   symlinkSync(elsewhere, join(w.home, ".aweb-seat-binding-v1"));
   const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
   assert.equal(answer.code, "seat_artifacts_unsafe");
+  assert.match(answer.message, /is not a real directory/);
   assert.deepEqual(readdirSync(elsewhere), []);
 });
 
