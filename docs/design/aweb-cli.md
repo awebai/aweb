@@ -2030,15 +2030,7 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
     repository is observed under the ref that the deployment's declaration
     gives it. When that declaration cannot be used, every repository row is
     `incomplete`, `workspace-unread`, with `fault`:
-    - `local-missing`, `local-invalid`, `host-invalid` or `not-a-host`,
-      with no `host`;
-    - `not-a-host`: `workspace:` names a repository with no
-      `oats-workspace.yaml`. A start follows such a member to its real host
-      (`discoverOrStandalone`). The reader does not, because that would read
-      an unrequested repository's tree and a second host. This is stated as
-      a non-parity, as the custom catalogue is. It is not `host-invalid`,
-      because the deployment is valid for a start and has no host file to
-      fix;
+    - `local-missing`, `local-invalid` or `host-invalid`, with no `host`;
     - or `host-unread`, with a required `host`: the workspace host's own
       typed diagnostic. `host` is decoded by exactly the closed rules above:
       one of `not-cached` (with `corrupt: true` or without it), `old-git`
@@ -2047,9 +2039,7 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
       `unknown` with `cancelled: true`. It carries no `message`.
     - aw renders the remedy from `fault` and `host.reason` alone. The
       deployment's local file for the two `local-` faults; the host's
-      `oats-workspace.yaml` for `host-invalid`; for `not-a-host`, name the
-      workspace host itself in `workspace:`, since `org check` reads only
-      that; bring the host into this
+      `oats-workspace.yaml` for `host-invalid`; bring the host into this
       host's cache for `not-cached`; upgrade git for `old-git`; retry for
       `timeout`; this host's cache of the workspace host for the rest.
   - **The resolution's `reason`** is closed: `not-read`, `not-listed`, and
@@ -2058,7 +2048,7 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
   - **The reason set is closed.** A reason outside it, a diagnostic key on any
     other reason, a value out of its pattern, or two non-null diagnostics
     break the closed schema. So do `fault` on any other reason or outside
-    its five values, `host` without `host-unread`, `host-unread` without
+    its four values, `host` without `host-unread`, `host-unread` without
     `host`, and a `host` that breaks these rules. The whole result is then
     `malformed`,
     `result-shape`, and no row of it is consumed. A well-formed `incomplete`
@@ -2190,7 +2180,7 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
   as a `not-verified` `why`, and refuses any `why` outside the closed set.
 - **Workspace rows:** the decoder accepts each `fault`, and `host-unread`
   with each `host` reason. It refuses as `result-shape`: `fault` on another
-  reason; a sixth `fault`; `host` with another fault; `host-unread` without
+  reason; a fifth `fault`; `host` with another fault; `host-unread` without
   `host`; a `host` with two non-null diagnostics, an out-of-pattern value or
   a `message`; and a resolution `reason` outside its three.
 - **Diagnostic rows:** the decoder accepts each of `git-failed` (one non-null
