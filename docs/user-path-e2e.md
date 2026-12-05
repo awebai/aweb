@@ -74,6 +74,46 @@ It returns its evidence, or raises.
   the key the registry pins; it publishes the team's server record naming the
   mounted base with `aweb id team set-server`, and `aweb id team show-server`
   reads the same record back, verified.
+- `aweb/id-team/add-member` has the team key's owner admit a joining key with
+  `aweb id team add-member --did --local`, then reads the registry's own row:
+  exactly that certificate, active, signed by the team's current key and
+  naming the key, its alias and the local scope. No home changes. Two
+  neighbours store nothing and change no home: the member's own home, which
+  holds no team key, is refused before any request, and a home holding
+  another key where the team key belongs is refused by the registry with 403.
+- `aweb/id-team/fetch-cert` has the member fetch its own certificate. Its
+  home then holds exactly the certificate the registry stores and records the
+  membership at the registry, and a rerun answers `already_installed` with
+  the home unchanged. Another member's key fetching it is refused by the
+  registry with 403, and a reissued certificate is `certificate_conflict`
+  without `--force`, each with the home unchanged; `--force` installs it.
+- `aweb/id-team/install-cert` installs the certificate the registry issued,
+  as a file, with `aweb id team install-cert`, with the same read-backs and
+  rerun. The same file in another member's home is `member_mismatch`, and a
+  reissued certificate is `certificate_conflict`, each with the home
+  unchanged.
+- `aweb/id-exchange/agent-cross-issuer-admission` exercises an agent's native
+  root invitation/request/approval/import, exact retained-result retries, and
+  refusal of root A's signed response for another key on an outstanding
+  request, followed by valid import. A separate retained-response control
+  refuses differing bytes after import. Issuer A's local
+  agent is admitted to team B with its original key and chain. Independent
+  registry rows and certificate status, the installed artifacts, SDK signature
+  verification and the connected service row establish the separate effects.
+  Fetching B's certificate from A's team refuses at the scoped row lookup
+  (404, Certificate not found) and changes no home or store.
+  The fixture controls both namespace keys and DNS. This is a self-hosted
+  agent-only case; attended person enrollment, customer delegation, team
+  invitation acceptance and two-service federation remain separate coverage.
+- `aweb/id-team/list` has a member list its recorded memberships: one
+  membership, active, at its registry, naming the certificate its home holds,
+  with no service before `aweb workspace connect` and, after it, the service
+  and the workspace the server stores. A key that was never admitted is
+  refused, with its home unchanged.
+- `aweb/id-team/members` reads the roster by `--team-id` and by the active
+  team: exactly the active certificates the registry stores. The team is
+  private, so a key that was never admitted is refused by the registry even
+  when it names the registry, with its home unchanged.
 - `aweb/id-create/local` creates a seat's key-only identity with
   `aweb id create --local`, checks aw's `identity.yaml` and `signing.key` under
   the standing marker, and checks that a rerun returns the same identity.
@@ -94,8 +134,9 @@ with `aweb id team register` and publishes the mounted base with
 with `aweb id parent import --registry`, which pins its registry. The team
 owner then admits that key with `aweb id team add-member --did --local`, and
 the member installs its certificate with `aweb id team fetch-cert`. Each act
-runs in its own home. These steps qualify the lane's members only; the cases
-that cover these commands' own paths are listed below or pending.
+runs in its own home. These steps qualify the lane's members only; the
+`aweb/id-team/add-member`, `fetch-cert` and `install-cert` cases above cover
+these commands' own paths.
 
 **Adding a case.** An aweb head that adds a provisioning or messaging command
 adds its case in the same head:
