@@ -323,6 +323,19 @@ def refusal(result, command):
     return json.loads(result.stdout)["error"]
 
 
+def registry_refused(refused, status, text):
+    """Whether a refusal envelope is the registry's own refusal: http_error at
+    status, whose message ends with the registry's text. The client reduces a
+    registry's string detail to its text before the envelope is built, so the
+    envelope's detail field stays empty and the text is in message only
+    (cli/go/aweb/awid/registry_resolver.go readBodyString)."""
+    return (
+        refused.get("code") == "http_error"
+        and refused.get("http_status") == status
+        and refused.get("message", "").endswith(f"registry http {status}: {text}")
+    )
+
+
 def registry_get(path):
     """One record read from the stack's AWID, or None when it has none."""
     try:
@@ -800,9 +813,8 @@ def id_team_add_member():
         add_member(["--json", "--identity-home", crossed], team, member),
         "add-member with another key",
     )
-    if (other.get("http_status"), other.get("detail")) != (
-        403,
-        "Only the team controller can perform this action",
+    if not registry_refused(
+        other, 403, "Only the team controller can perform this action"
     ):
         raise AssertionError(f"the registry did not refuse another key: {other}")
     if registered(team, member["did"])[1]:
@@ -871,10 +883,7 @@ def id_team_fetch_cert():
     crossed = refusal(
         fetch_cert(bob, team, first), "fetch-cert of another member's certificate"
     )
-    if (crossed.get("http_status"), crossed.get("detail")) != (
-        403,
-        "Certificate is not readable by this DID",
-    ):
+    if not registry_refused(crossed, 403, "Certificate is not readable by this DID"):
         raise AssertionError(
             f"another member's fetch was not refused by the registry: {crossed}"
         )
@@ -1270,15 +1279,7 @@ def id_exchange_cross_issuer_admission():
         fetch_cert(member, issuer, added["certificate_id"]),
         "fetch B's certificate from issuer A's team",
     )
-    if (
-        refused_team.get("code"),
-        refused_team.get("http_status"),
-        refused_team.get("detail"),
-    ) != (
-        "http_error",
-        404,
-        "Certificate not found",
-    ):
+    if not registry_refused(refused_team, 404, "Certificate not found"):
         raise AssertionError(f"crossed team fetch refused otherwise: {refused_team}")
     if ([home_bytes(path) for path in homes], store_digests()) != before:
         raise AssertionError("crossed team fetch changed a home or store")
