@@ -1699,7 +1699,7 @@ async function ensureCommit(ref, oid, options) {
     let peeled = false; // the object store was asked already, and said no
     const usable = async (repo) => {
       if (!existsSync(join(dir, "HEAD")) || toRebuild(dir, session)) return null;
-      const version = await readVersion(repo, ref);
+      const version = await readVersion(repo, ref, oid);
       if (!keepsPartialCache(version) && await fetchMode(repo) === "partial") {
         if (session?.readOnly) throw oldGitCache(ref, oid, version);
         return null;
@@ -1867,14 +1867,18 @@ export function gitVersion(exec = runGit, opts = undefined) {
 }
 
 /** A read keeps the probe's failure facts, including a timeout before its session's deadline. Unknown
- *  versions never reach the old-git rebuild decision. Each waiter uses its own session's remaining time. */
-async function readVersion(repo, ref) {
+ *  versions never reach the old-git rebuild decision. Each waiter uses its own session's remaining time.
+ *  Offline, the probe is the first git a cache read runs, so its failure is answered as the peel's is: a
+ *  cancelled probe is cancelled, and any other failure of git itself (an exit status, a signal, git that could not
+ *  start) is git-failed naming which; a probe the clock ended stays the read's timeout. */
+async function readVersion(repo, ref, oid) {
   const session = repo.session;
   try {
     const timeout = session?.remaining(GIT_TIMEOUT_MS) ?? GIT_TIMEOUT_MS;
     if (timeout <= 0) throw deadlineError(["--version"]);
     return await probeGitVersion(repo.exec, { timeout, signal: session?.signal, ...(session?.readOnly ? { env: sessionGitEnv(session) } : {}) });
   } catch (error) {
+    if (session?.offline && !error?.timedOut) throw error?.code === "ABORT_ERR" ? cacheReadCancelled(ref, oid) : cacheGitFailed(ref, oid, error);
     throw unreadable(ref, error, { cacheDir: repo.dir, stage: "fetch" });
   }
 }
