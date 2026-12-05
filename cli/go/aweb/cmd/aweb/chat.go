@@ -17,6 +17,8 @@ func newChatCommand() *cobra.Command {
 	chatCmd.AddCommand(newChatSendAndWaitCmd())
 	chatCmd.AddCommand(newChatSendAndLeaveCmd())
 	chatCmd.AddCommand(newChatSendCmd())
+	chatCmd.AddCommand(newChatReadCmd())
+	chatCmd.AddCommand(newChatExtendWaitCmd())
 	return chatCmd
 }
 

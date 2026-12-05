@@ -25,6 +25,7 @@ import time
 import sys
 import urllib.error
 import urllib.request
+import uuid
 
 AWEB = os.environ["AWEB_BIN"]
 SERVER_PYTHON = "/opt/candidate-browser/server/.venv/bin/python"
@@ -52,8 +53,11 @@ def aweb(*args, timeout=60, cwd=None, env=None):
 
 
 def answer(result, command):
+    # With --json a refusal is the error envelope on stdout.
     if result.returncode != 0:
-        raise AssertionError(f"{command} exited {result.returncode}: {result.stderr}")
+        raise AssertionError(
+            f"{command} exited {result.returncode}: {result.stdout}{result.stderr}"
+        )
     return json.loads(result.stdout)
 
 
@@ -96,36 +100,8 @@ def team_owned(name):
     domain = f"seat-{secrets.token_hex(6)}.test"
     owner = ["--json", "--identity-home", str(WORK / "aweb" / f"{name}-team-owner")]
     root = [*owner, "id", "child", "--as-root", "--domain", domain]
-    created = team_created(owner, domain)
-    team_id = created["team_id"]
-    answer(
-        aweb(
-            *owner,
-            "id",
-            "team",
-            "register",
-            "--service",
-            SERVICE,
-            "--team",
-            team_id,
-        ),
-        "aweb id team register",
-    )
-    answer(
-        aweb(
-            *owner,
-            "id",
-            "team",
-            "set-server",
-            "--team",
-            "crew",
-            "--namespace",
-            domain,
-            "--url",
-            SERVICE,
-        ),
-        "aweb id team set-server",
-    )
+    team_id = team_created(owner, domain)["team_id"]
+    serve_team(owner, team_id, domain)
     return dict(owner=owner, root=root, domain=domain, team_id=team_id)
 
 
@@ -256,6 +232,39 @@ def fetch_cert(member, team, certificate_id, *more):
     )
 
 
+def serve_team(owner, team_id, domain):
+    """Team crew registered with the service at its origin by the owner's
+    home, and its server record published naming the mounted base."""
+    answer(
+        aweb(
+            *owner,
+            "id",
+            "team",
+            "register",
+            "--service",
+            SERVICE,
+            "--team",
+            team_id,
+        ),
+        "aweb id team register",
+    )
+    answer(
+        aweb(
+            *owner,
+            "id",
+            "team",
+            "set-server",
+            "--team",
+            "crew",
+            "--namespace",
+            domain,
+            "--url",
+            SERVICE,
+        ),
+        "aweb id team set-server",
+    )
+
+
 def team_created(flags, domain):
     """Team crew created in domain by the home flags name, whose namespace
     controller that home prepares. Until DNS serves the published record,
@@ -275,17 +284,26 @@ def team_created(flags, domain):
         "aweb id namespace prepare-controller",
     )
     publish_txt(prepared["dns_name"], prepared["dns_value"])
+    return once_served(
+        flags,
+        ["id", "team", "create", "--name", "crew", "--namespace", domain],
+        prepared["dns_value"],
+    )
+
+
+def once_served(flags, command, record):
+    """The command's answer once DNS serves the namespace's published record.
+    Until then the command refuses naming the record; any other failure fails
+    the case."""
+    name = "aweb " + " ".join(command[:3])
     deadline = time.monotonic() + 30
-    command = ["id", "team", "create", "--name", "crew", "--namespace", domain]
     while True:
         result = aweb(*flags, *command)
         if result.returncode == 0:
-            return answer(result, "aweb id team create")
-        refused = refusal(result, "aweb id team create")
-        if prepared["dns_value"] not in refused["message"]:
-            raise AssertionError(
-                f"id team create failed, not awaiting the record: {refused}"
-            )
+            return answer(result, name)
+        refused = refusal(result, name)
+        if record not in refused["message"]:
+            raise AssertionError(f"{name} failed, not awaiting the record: {refused}")
         if time.monotonic() > deadline:
             raise AssertionError(f"DNS never served the record: {refused}")
         time.sleep(0.5)
@@ -359,14 +377,21 @@ def home_bytes(home):
 
 def publish_txt(name, value):
     """Publish a TXT record in the stack's zone: the SOA serial advances and
-    the record is appended; CoreDNS reloads it."""
+    the record replaces any the name held, as an operator's DNS holds one
+    _awid record a name; CoreDNS reloads it. Two records at one name would be
+    refused by a reader that sees both (aweb: multiple awid TXT records)."""
     zone = WORK / "dns/test.zone"
     text = re.sub(
         r"\((\d+) 1 1 1 1\)",
         lambda match: f"({int(match.group(1)) + 1} 1 1 1 1)",
         zone.read_text(),
     )
-    zone.write_text(text + f"{name}. 1 IN TXT {json.dumps(value)}\n")
+    kept = "".join(
+        line
+        for line in text.splitlines(keepends=True)
+        if not line.startswith(f"{name}. ")
+    )
+    zone.write_text(kept + f"{name}. 1 IN TXT {json.dumps(value)}\n")
 
 
 def head_build():
@@ -1794,18 +1819,29 @@ STORE_TABLES = (
 )
 
 
-def store_digests():
-    """Each of STORE_TABLES as its row count and digest: independent real-store
+def store_digests(tables=STORE_TABLES):
+    """Each of tables as its row count and digest: independent real-store
     read-backs that see updates as well as inserts. Only counts and
     fingerprints leave the store, never key material."""
     fields = []
-    for index, table in enumerate(STORE_TABLES):
+    for index, table in enumerate(tables):
         fields.append(
             f"(SELECT jsonb_build_object('rows', count(*), 'digest', "
             f"md5(COALESCE(string_agg(row_to_json(t)::text, '' "
             f"ORDER BY row_to_json(t)::text), ''))) FROM {table} t) AS s{index}"
         )
     return server_row("SELECT " + ", ".join(fields))
+
+
+def standing_cached(member):
+    """The member's home with its member-standing statement cached. A home's
+    first authenticated request caches the registry's statement in its
+    membership record (cmd/aweb/member_standing.go, StoreMemberStanding),
+    valid for 30 minutes and renewed with under a minute left: credential
+    upkeep, not a read's effect. A case that requires a refused read to leave
+    the reader's home unchanged makes this read, which acknowledges nothing,
+    before its snapshot."""
+    answer(mail(member, "inbox", "--count-only"), "aweb mail inbox --count-only")
 
 
 def tree_snapshot(root):
@@ -2046,6 +2082,7 @@ def key_command(member, *args):
         "id",
         "encryption-key",
         *args,
+        env=member.get("env"),
     )
 
 
@@ -2163,14 +2200,15 @@ def encryption_key_show():
     return dict(seat=member, shown=shown)
 
 
-def correspondents(name):
+def correspondents(name, *others):
     """A connected member and a connected teammate of the same team, who sends
-    the member mail through aweb."""
-    member = seat(name, teammates=("sender",))
-    sender = dict(member["teammates"][0], team_id=member["team_id"])
+    the member mail through aweb, then any further connected teammates named."""
+    member = seat(name, teammates=("sender", *others))
+    teammates = [dict(t, team_id=member["team_id"]) for t in member["teammates"]]
     connect(member["home"], member["team_id"])
-    connect(sender["home"], member["team_id"])
-    return member, sender
+    for teammate in teammates:
+        connect(teammate["home"], member["team_id"])
+    return (member, *teammates)
 
 
 def send(sender, *args, body):
@@ -2188,6 +2226,7 @@ def send(sender, *args, body):
             *args,
             "--body-file",
             str(path),
+            env=sender.get("env"),
         ),
         "aweb mail send",
     )
@@ -2202,6 +2241,7 @@ def mail(member, *args):
         member["team_id"],
         "mail",
         *args,
+        env=member.get("env"),
     )
 
 
@@ -2293,6 +2333,1171 @@ def mail_unread_count():
     if again["unread_count"] != 3 or unread_rows(*ids) != 3:
         raise AssertionError("counting acknowledged mail")
     return dict(member=member, counted=counted, stored=stored)
+
+
+def message_row(message_id):
+    """One message as the service stores it, read independently of aweb."""
+    return server_row(
+        "SELECT conversation_id::text AS conversation_id, from_did, to_did, "
+        "subject, body, team_id, content_mode, message_version, "
+        "signature IS NOT NULL AS signed, "
+        "read_at IS NOT NULL AS read FROM aweb.messages WHERE message_id = $1::uuid",
+        message_id,
+    )
+
+
+def exact_read(
+    reader, author, recipient, message_id, conversation, subject, body, encrypted=False
+):
+    """mail show --message-id through the reader's home: the exact message,
+    verified, from the author's did:key to the recipient's, as the service
+    stores it. Plain mail's signed payload, or encrypted mail's envelope, binds
+    the same message. The checks are aw's read_message (main's
+    scripts/e2e/user_paths.py) and the v1 delivery probe's two bindings
+    (docs/design/aweb-cli.md, A.5)."""
+    shown = answer(
+        mail(reader, "show", "--message-id", message_id),
+        "aweb mail show --message-id",
+    )
+    if len(shown["messages"]) != 1:
+        raise AssertionError(f"show --message-id answered {shown}")
+    message = shown["messages"][0]
+    expected = dict(
+        message_id=message_id,
+        conversation_id=conversation,
+        subject=subject,
+        body=body,
+        content_mode="encrypted_v2" if encrypted else "legacy_plaintext_v1",
+        verification_status="verified",
+        from_did=author["did"],
+        to_did=recipient["did"],
+        message_version=message_row(message_id)["message_version"],
+    )
+    got = {key: message.get(key) for key in expected}
+    # An empty subject may be omitted.
+    got["subject"] = message.get("subject") or ""
+    if got != expected or message.get("type") not in (None, "mail"):
+        raise AssertionError(f"read {got} ({message.get('type')}), expected {expected}")
+    if encrypted:
+        envelope = message.get("encrypted_envelope") or {}
+        bound = dict(
+            message_version=envelope.get("message_version"),
+            envelope_type=envelope.get("envelope_type"),
+            kind=envelope.get("kind"),
+            message_id=envelope.get("message_id"),
+            conversation_id=envelope.get("conversation_id"),
+            from_did=(envelope.get("from") or {}).get("did"),
+            from_stable_id=(envelope.get("from") or {}).get("stable_id"),
+            recipients=[
+                (r.get("did"), r.get("encryption_key_id"))
+                for r in envelope.get("recipients") or []
+            ],
+        )
+        binds = dict(
+            message_version=2,
+            envelope_type="aweb.e2ee.message",
+            kind="mail",
+            message_id=message_id,
+            conversation_id=conversation,
+            from_did=author["did"],
+            from_stable_id=None,
+            recipients=[(recipient["did"], published_keys(recipient)["key_id"])],
+        )
+        if bound != binds:
+            raise AssertionError(f"the envelope binds {bound}, not {binds}")
+        return message
+    if not message.get("signed_payload"):
+        raise AssertionError(f"plain mail read with no signed payload: {message}")
+    proof = json.loads(message["signed_payload"])
+    fields = ("type", "body", "message_id", "conversation_id", "from_did", "to_did")
+    signed = {key: proof.get(key) for key in fields}
+    binds = dict(
+        type="mail",
+        body=body,
+        message_id=message_id,
+        conversation_id=conversation,
+        from_did=author["did"],
+        to_did=recipient["did"],
+    )
+    if signed != binds:
+        raise AssertionError(f"the signed payload binds {signed}, not {binds}")
+    # A local identity's label is team-scoped, never a global address.
+    if message.get("from_address") not in (
+        None,
+        "",
+        f"{author['domain']}/{author['alias']}",
+        f"members:{author['domain']}/{author['alias']}",
+    ):
+        raise AssertionError(f"from_address {message.get('from_address')}")
+    return message
+
+
+def refusal_of(result, *ids):
+    """A refused command's exit and error envelope, each of ids replaced by
+    <id>, to compare two refusals."""
+    if result.returncode == 0:
+        raise AssertionError(f"not refused: {result.stdout}")
+    error = json.loads(result.stdout)["error"]
+    for value in ids:
+        error = {
+            k: v.replace(value, "<id>") if isinstance(v, str) else v
+            for k, v in error.items()
+        }
+    return result.returncode, error
+
+
+def same_not_found(foreign, foreign_id, missing, missing_id):
+    """A non-participant's exact read refused as the service's 404 for an id
+    that does not exist (the matrix's durable row 2): both exit 2, the
+    ordinary error's status, with http_status 404 and the same envelope once
+    each id is masked. Returns that envelope."""
+    refused = []
+    for result, value in ((foreign, foreign_id), (missing, missing_id)):
+        code, error = refusal_of(result, value)
+        if code != 2 or error.get("http_status") != 404:
+            raise AssertionError(f"not the service's 404: exit {code}, {error}")
+        refused.append(error)
+    if refused[0] != refused[1]:
+        raise AssertionError(
+            f"a non-participant's read {refused[0]}, a missing id's {refused[1]}"
+        )
+    return dict(exit=2, error=refused[0])
+
+
+def mail_send_reply_show():
+    """mail send, reply and show --message-id between members of one team on
+    one server: each message is read back from the service's store and through
+    each participant's exact read, which marks nothing read. A teammate who
+    is no participant is refused exactly as for an id that does not exist,
+    and a --team the home is no member of is refused, neither changing the
+    store, the messages or the home."""
+    member, sender, bystander = correspondents("replier", "bystander")
+    elsewhere = connected("elsewhere")
+    # Teammates are admitted under the member's namespace.
+    sender = dict(sender, domain=member["domain"])
+    subject = f"plans {secrets.token_hex(4)}"
+    body = f"send {secrets.token_hex(8)}"
+    sent = send(sender, "--to", member["alias"], "--subject", subject, body=body)
+    first, conversation = sent["message_id"], sent["conversation_id"]
+    if not (
+        isinstance(first, str)
+        and first
+        and isinstance(conversation, str)
+        and conversation
+    ):
+        raise AssertionError(f"send answered {sent}")
+    stored = message_row(first)
+    expected = dict(
+        conversation_id=conversation,
+        from_did=sender["did"],
+        to_did=member["did"],
+        subject=subject,
+        body=body,
+        team_id=member["team_id"],
+        content_mode="legacy_plaintext_v1",
+        message_version=1,
+        signed=True,
+        read=False,
+    )
+    if stored != expected:
+        raise AssertionError(f"the service holds {stored}, expected {expected}")
+    # Exact reads, by the recipient and by the author, mark nothing read.
+    exact_read(member, sender, member, first, conversation, subject, body)
+    exact_read(sender, sender, member, first, conversation, subject, body)
+    if message_row(first)["read"]:
+        raise AssertionError("an exact read marked the message read")
+    # A teammate who is no participant, and an id that does not exist, are
+    # refused alike, and neither read changes the store or the messages.
+    tables = (*STORE_TABLES, "aweb.messages")
+    standing_cached(bystander)
+    before = store_digests(tables)
+    bystander_home = home_bytes(bystander["home"])
+    absent = str(uuid.uuid4())
+    not_found = same_not_found(
+        mail(bystander, "show", "--message-id", first),
+        first,
+        mail(bystander, "show", "--message-id", absent),
+        absent,
+    )
+    if home_bytes(bystander["home"]) != bystander_home:
+        raise AssertionError("a refused read changed the reader's home")
+    # A --team the home is no member of: refused, nothing written anywhere.
+    home = home_bytes(member["home"])
+    wrong = mail(
+        dict(member, team_id=elsewhere["team_id"]), "show", "--message-id", first
+    )
+    code, error = refusal_of(wrong)
+    if code != 2 or "is not a member of team" not in error["message"]:
+        raise AssertionError(f"a wrong --team answered {code} {error}")
+    if store_digests(tables) != before or home_bytes(member["home"]) != home:
+        raise AssertionError(
+            "a refused read changed the store, the messages or the home"
+        )
+    # The recipient replies in the conversation; the author reads the reply,
+    # and replies to it in turn (aw's flow: send, reply, continuation).
+    replied = answer(
+        mail(member, "reply", first, "--body-file", body_file(body + "/reply")),
+        "aweb mail reply",
+    )
+    if replied["conversation_id"] != conversation:
+        raise AssertionError(f"the reply went to {replied}")
+    reply_row = message_row(replied["message_id"])
+    if (reply_row["conversation_id"], reply_row["from_did"], reply_row["to_did"]) != (
+        conversation,
+        member["did"],
+        sender["did"],
+    ):
+        raise AssertionError(f"the service holds the reply as {reply_row}")
+    exact_read(
+        sender,
+        member,
+        sender,
+        replied["message_id"],
+        conversation,
+        f"Re: {subject}",
+        body + "/reply",
+    )
+    continued = answer(
+        mail(
+            sender,
+            "reply",
+            replied["message_id"],
+            "--body-file",
+            body_file(body + "/continuation"),
+        ),
+        "aweb mail reply, continued",
+    )
+    if continued["conversation_id"] != conversation:
+        raise AssertionError(f"the continuation went to {continued}")
+    exact_read(
+        member,
+        sender,
+        member,
+        continued["message_id"],
+        conversation,
+        f"Re: {subject}",
+        body + "/continuation",
+    )
+    return dict(
+        member=member["alias"],
+        sender=sender["alias"],
+        sent=sent,
+        stored=stored,
+        reply=replied,
+        continuation=continued,
+        # Reply acknowledges its source best-effort (the matrix's durable row 5).
+        source_read_after_reply=message_row(first)["read"],
+        refused_non_participant_as_missing=not_found,
+        refused_wrong_team=dict(exit=code, error=error),
+    )
+
+
+def read_at(message_id):
+    """When the service recorded the message read, or None."""
+    return server_row(
+        "SELECT read_at::text AS read_at FROM aweb.messages WHERE message_id = $1::uuid",
+        message_id,
+    )["read_at"]
+
+
+def mail_ack():
+    """aweb mail ack: the recipient marks one exact message read; a repeat
+    keeps the first read time; the sender acknowledging its own message is
+    refused exactly as for an id that does not exist, and changes nothing
+    (docs/messaging-contract-matrix.md:130-138)."""
+    member, sender = correspondents("acker")
+    ids = [
+        send(sender, "--to", member["alias"], "--subject", f"ack {n}", body=f"ack {n}")[
+            "message_id"
+        ]
+        for n in (1, 2)
+    ]
+    acked = answer(mail(member, "ack", ids[0]), "aweb mail ack")
+    if acked["message_id"] != ids[0] or not acked.get("acknowledged_at"):
+        raise AssertionError(f"mail ack answered {acked}")
+    first = read_at(ids[0])
+    if first is None or read_at(ids[1]) is not None:
+        raise AssertionError(
+            f"after one ack the store reads {first}, {read_at(ids[1])}"
+        )
+    answer(mail(member, "ack", ids[0]), "aweb mail ack, repeated")
+    if read_at(ids[0]) != first:
+        raise AssertionError(
+            f"a repeat ack moved read_at from {first} to {read_at(ids[0])}"
+        )
+    tables = (*STORE_TABLES, "aweb.messages")
+    before = store_digests(tables)
+    absent = str(uuid.uuid4())
+    not_found = same_not_found(
+        mail(sender, "ack", ids[1]), ids[1], mail(sender, "ack", absent), absent
+    )
+    if store_digests(tables) != before or read_at(ids[1]) is not None:
+        raise AssertionError("a refused ack changed the store")
+    return dict(
+        acked=acked,
+        read_at=first,
+        refused_own_message_as_missing=not_found,
+    )
+
+
+def stored_plaintext(message_id, *texts, table="aweb.messages"):
+    """Which of texts the service's stored row for the message contains."""
+    row = server_row(
+        f"SELECT row_to_json(t)::text AS row FROM {table} t "
+        "WHERE message_id = $1::uuid",
+        message_id,
+    )
+    return [text for text in texts if text in row["row"]]
+
+
+def encrypted_row(message_id, *plaintexts):
+    """An encrypted message as the service stores it: v2, its body withheld,
+    and none of its nonempty plaintexts (subject, body) in any stored field."""
+    row = message_row(message_id)
+    if (row["content_mode"], row["message_version"], row["body"]) != (
+        "encrypted_v2",
+        2,
+        "",
+    ):
+        raise AssertionError(f"the service holds {row}")
+    leaked = stored_plaintext(message_id, *(text for text in plaintexts if text))
+    if leaked:
+        raise AssertionError(f"the service stores the plaintext {leaked}")
+    return row
+
+
+def mail_encrypted_send_reply_show():
+    """Encrypted mail between members of one team on one server: --e2ee
+    encrypts to the recipient's published key, the service stores no plaintext
+    of it, and the recipient's exact read opens it. A reply, and a send that
+    continues the conversation, stay encrypted with no flag (no downgrade);
+    plaintext follows only an explicit --plaintext. --e2ee to a teammate with no
+    published key refuses, storing nothing and sending no plaintext instead."""
+    member, sender, keyless = correspondents("cipher", "keyless")
+    sender = dict(sender, domain=member["domain"])
+    answer(key_command(member, "setup"), "aweb id encryption-key setup")
+    subject = f"sealed {secrets.token_hex(4)}"
+    body = f"secret {secrets.token_hex(8)}"
+    sent = send(
+        sender, "--e2ee", "--to", member["alias"], "--subject", subject, body=body
+    )
+    first, conversation = sent["message_id"], sent["conversation_id"]
+    stored = encrypted_row(first, subject, body)
+    if (stored["from_did"], stored["to_did"], stored["conversation_id"]) != (
+        sender["did"],
+        member["did"],
+        conversation,
+    ):
+        raise AssertionError(f"the service holds {stored}")
+    exact_read(member, sender, member, first, conversation, subject, body, True)
+    # The reply, with no flag, is encrypted: a reply never downgrades.
+    replied = answer(
+        mail(member, "reply", first, "--body-file", body_file(body + "/reply")),
+        "aweb mail reply",
+    )
+    if replied["conversation_id"] != conversation:
+        raise AssertionError(f"the reply went to {replied}")
+    encrypted_row(replied["message_id"], f"Re: {subject}", body + "/reply")
+    exact_read(
+        sender,
+        member,
+        sender,
+        replied["message_id"],
+        conversation,
+        f"Re: {subject}",
+        body + "/reply",
+        True,
+    )
+    # A send that names the conversation inherits its encryption.
+    continued = send(sender, "--conversation-id", conversation, body=body + "/more")
+    encrypted_row(continued["message_id"], body + "/more")
+    exact_read(
+        member,
+        sender,
+        member,
+        continued["message_id"],
+        conversation,
+        # send --conversation-id with no --subject sends none.
+        "",
+        body + "/more",
+        True,
+    )
+    # Plaintext only by the explicit choice.
+    chosen = answer(
+        mail(
+            member,
+            "reply",
+            continued["message_id"],
+            "--plaintext",
+            "--body-file",
+            body_file(body + "/plain"),
+        ),
+        "aweb mail reply --plaintext",
+    )
+    if message_row(chosen["message_id"])["content_mode"] != "legacy_plaintext_v1":
+        raise AssertionError("an explicit --plaintext reply was not plaintext")
+    # --e2ee to a teammate with no published key fails closed: nothing stored,
+    # no plaintext sent in its place.
+    keyless = dict(keyless, domain=member["domain"])
+    if published_keys(keyless)["keys"] != 0:
+        raise AssertionError("the keyless teammate has a published key")
+    before = store_digests((*STORE_TABLES, "aweb.messages"))
+    path = WORK / "aweb" / f"body-keyless-{secrets.token_hex(4)}.md"
+    path.write_text("never sent\n")
+    refused = mail(
+        sender,
+        "send",
+        "--e2ee",
+        "--to",
+        keyless["alias"],
+        "--subject",
+        "never",
+        "--body-file",
+        str(path),
+    )
+    if refused.returncode == 0:
+        raise AssertionError(f"--e2ee to a keyless teammate sent: {refused.stdout}")
+    if store_digests((*STORE_TABLES, "aweb.messages")) != before:
+        raise AssertionError("a refused encrypted send changed the store")
+    return dict(
+        member=member["alias"],
+        sender=sender["alias"],
+        sent=sent,
+        stored=stored,
+        reply=replied,
+        continuation=continued,
+        explicit_plaintext=chosen,
+        refused_keyless=dict(exit=refused.returncode, stdout=refused.stdout),
+    )
+
+
+CHAT_TABLES = (
+    "aweb.chat_sessions",
+    "aweb.chat_participants",
+    "aweb.chat_messages",
+    "aweb.chat_read_receipts",
+    "aweb.chat_message_reads",
+)
+
+
+def chat_history(reader, session_id, *args):
+    return aweb(*chat_args(reader, "history", "--session-id", session_id, *args))
+
+
+def history_read(
+    reader, author, recipient, session_id, message_id, body, encrypted=False
+):
+    """The exact message of a chat session through the reader's chat history:
+    verified, from the author's did:key, in its session. Plain chat's signed
+    payload, or encrypted chat's envelope, binds the same message and session.
+    The checks are aw's read_message for chat (main's scripts/e2e/user_paths.py)."""
+    shown = answer(
+        chat_history(reader, session_id, "--message-id", message_id),
+        "aweb chat history --message-id",
+    )
+    if shown.get("session_id") != session_id or len(shown.get("messages") or []) != 1:
+        raise AssertionError(f"chat history --message-id answered {shown}")
+    message = shown["messages"][0]
+    expected = dict(
+        message_id=message_id,
+        body=body,
+        content_mode="encrypted_v2" if encrypted else "legacy_plaintext_v1",
+        verification_status="verified",
+        from_did=author["did"],
+    )
+    got = {key: message.get(key) for key in expected}
+    if got != expected:
+        raise AssertionError(f"read {got}, expected {expected}")
+    if message.get("conversation_id") not in (None, session_id):
+        raise AssertionError(f"the message is in {message.get('conversation_id')}")
+    if encrypted:
+        envelope = message.get("encrypted_envelope") or {}
+        bound = (
+            envelope.get("kind"),
+            envelope.get("message_id"),
+            envelope.get("conversation_id"),
+            (envelope.get("from") or {}).get("did"),
+        )
+        if bound != ("chat", message_id, session_id, author["did"]):
+            raise AssertionError(f"the envelope binds {bound}")
+        wrapped = [
+            (r.get("did"), r.get("encryption_key_id"))
+            for r in envelope.get("recipients") or []
+        ]
+        if (recipient["did"], published_keys(recipient)["key_id"]) not in wrapped:
+            raise AssertionError(f"the envelope's recipients are {wrapped}")
+        return message
+    if not message.get("signed_payload"):
+        raise AssertionError(f"plain chat read with no signed payload: {message}")
+    proof = json.loads(message["signed_payload"])
+    if (proof.get("message_id"), proof.get("conversation_id")) != (
+        message_id,
+        session_id,
+    ):
+        raise AssertionError(f"the signed payload binds {proof}")
+    return message
+
+
+def chat_history_plain_and_encrypted():
+    """chat history reads a session's exact messages, plain and encrypted, on
+    one server, and changes no read state. A teammate who is no participant is
+    refused exactly as for a session that does not exist. Encrypted chat stores
+    no plaintext, the recipient's history opens it, and a continuation with no
+    flag stays encrypted; --e2ee to a teammate with no published key refuses
+    and stores nothing."""
+    member, sender, bystander = correspondents("chatter", "bystander")
+    # A plain session: the teammate starts it, the member continues it.
+    started = answer(
+        aweb(
+            *chat_args(
+                sender,
+                "send-and-leave",
+                member["alias"],
+                "--body-file",
+                body_file("p1"),
+            )
+        ),
+        "aweb chat send-and-leave",
+    )
+    session = started["session_id"]
+    continued = answer(
+        aweb(
+            *chat_args(
+                member, "send", "--session-id", session, "--body-file", body_file("p2")
+            )
+        ),
+        "aweb chat send --session-id",
+    )
+    rows = chat_rows(session)
+    if [(row["from"], row["body"]) for row in rows] != [
+        (sender["alias"], "p1"),
+        (member["alias"], "p2"),
+    ]:
+        raise AssertionError(f"the service stores {rows} for the session")
+    first = rows[0]["message_id"]
+    bound_message_id(continued, rows[1], "aweb chat send --session-id")
+    # History is read-only: the whole session, then each exact message.
+    before = store_digests(CHAT_TABLES)
+    whole = answer(chat_history(member, session), "aweb chat history")
+    if [m["message_id"] for m in whole["messages"]] != [r["message_id"] for r in rows]:
+        raise AssertionError(f"chat history read {whole}")
+    history_read(member, sender, member, session, first, "p1")
+    history_read(sender, member, sender, session, continued["message_id"], "p2")
+    if store_digests(CHAT_TABLES) != before:
+        raise AssertionError("chat history changed the chat store")
+    # A teammate who is no participant is refused as for a missing session.
+    standing_cached(bystander)
+    bystander_home = home_bytes(bystander["home"])
+    absent = str(uuid.uuid4())
+    not_found = same_not_found(
+        chat_history(bystander, session),
+        session,
+        chat_history(bystander, absent),
+        absent,
+    )
+    if (
+        store_digests(CHAT_TABLES) != before
+        or home_bytes(bystander["home"]) != bystander_home
+    ):
+        raise AssertionError("a refused history changed the store or the reader's home")
+    # Encrypted chat with the bystander, once it has published its key.
+    answer(key_command(bystander, "setup"), "aweb id encryption-key setup")
+    sealed = f"sealed {secrets.token_hex(8)}"
+    opened = answer(
+        aweb(
+            *chat_args(
+                sender,
+                "send-and-leave",
+                bystander["alias"],
+                "--e2ee",
+                "--body-file",
+                body_file(sealed),
+            )
+        ),
+        "aweb chat send-and-leave --e2ee",
+    )
+    private = opened["session_id"]
+    sealed_rows = chat_rows(private)
+    if [(r["from"], r["body"]) for r in sealed_rows] != [(sender["alias"], "")]:
+        raise AssertionError(
+            f"the service stores {sealed_rows} for the encrypted session"
+        )
+    sealed_id = sealed_rows[0]["message_id"]
+    if stored_plaintext(sealed_id, sealed, table="aweb.chat_messages"):
+        raise AssertionError("the service stores the encrypted chat's plaintext")
+    history_read(bystander, sender, bystander, private, sealed_id, sealed, True)
+    # The continuation, with no flag, stays encrypted.
+    answered = answer(
+        aweb(
+            *chat_args(
+                bystander,
+                "send",
+                "--session-id",
+                private,
+                "--body-file",
+                body_file(sealed + "/reply"),
+            )
+        ),
+        "aweb chat send --session-id, encrypted session",
+    )
+    reply_row = chat_rows(private)[-1]
+    bound_message_id(answered, reply_row, "aweb chat send --session-id")
+    if reply_row["body"] != "" or stored_plaintext(
+        reply_row["message_id"], sealed + "/reply", table="aweb.chat_messages"
+    ):
+        raise AssertionError("the encrypted session's continuation stores plaintext")
+    history_read(
+        sender,
+        bystander,
+        sender,
+        private,
+        reply_row["message_id"],
+        sealed + "/reply",
+        True,
+    )
+    # --e2ee to the member, who has no published key: refused, nothing stored.
+    if published_keys(member)["keys"] != 0:
+        raise AssertionError("the member has a published key")
+    before = store_digests(CHAT_TABLES)
+    refused = aweb(
+        *chat_args(
+            sender,
+            "send-and-leave",
+            member["alias"],
+            "--e2ee",
+            "--body-file",
+            body_file("never sent"),
+        )
+    )
+    if refused.returncode == 0:
+        raise AssertionError(f"--e2ee chat to a keyless member sent: {refused.stdout}")
+    if store_digests(CHAT_TABLES) != before:
+        raise AssertionError("a refused encrypted chat changed the chat store")
+    return dict(
+        session=session,
+        rows=rows,
+        refused_non_participant_as_missing=not_found,
+        encrypted_session=private,
+        refused_keyless=dict(exit=refused.returncode, stdout=refused.stdout),
+    )
+
+
+def global_member(name):
+    """A connected global identity with its own address, team and namespace on
+    this stack, made through the built aweb as aw's user-path actors are
+    (main's scripts/e2e/user_paths.py): the home prepares its namespace's
+    controller and creates its addressed identity there, creates team crew,
+    serves it, admits its own address as a global member and fetches the
+    certificate, then connects."""
+    domain = f"global-{secrets.token_hex(6)}.test"
+    home = str(WORK / "aweb" / name)
+    flags = ["--json", "--identity-home", home]
+    prepared = answer(
+        aweb(
+            *flags,
+            "id",
+            "namespace",
+            "prepare-controller",
+            "--domain",
+            domain,
+            "--registry",
+            REGISTRY,
+        ),
+        "aweb id namespace prepare-controller",
+    )
+    publish_txt(prepared["dns_name"], prepared["dns_value"])
+    created = once_served(
+        flags,
+        ["id", "create", "--name", name, "--domain", domain],
+        prepared["dns_value"],
+    )
+    address = f"{domain}/{name}"
+    if (created["status"], created["address"]) != ("created", address):
+        raise AssertionError(f"id create answered {created}")
+    team_id = team_created(flags, domain)["team_id"]
+    serve_team(flags, team_id, domain)
+    added = answer(
+        aweb(
+            *flags,
+            "id",
+            "team",
+            "add-member",
+            "--team",
+            "crew",
+            "--namespace",
+            domain,
+            "--member",
+            address,
+            "--registry",
+            REGISTRY,
+        ),
+        "aweb id team add-member --member",
+    )
+    if added["member_address"] != address:
+        raise AssertionError(f"add-member answered {added}")
+    fetched = answer(
+        aweb(
+            *flags,
+            "id",
+            "team",
+            "fetch-cert",
+            "--namespace",
+            domain,
+            "--team",
+            "crew",
+            "--cert-id",
+            added["certificate_id"],
+        ),
+        "aweb id team fetch-cert",
+    )
+    if (fetched["status"], fetched["team_id"], fetched["alias"]) != (
+        "installed",
+        team_id,
+        name,
+    ):
+        raise AssertionError(f"fetch-cert answered {fetched}")
+    connect(home, team_id)
+    return dict(
+        home=home,
+        alias=name,
+        domain=domain,
+        team_id=team_id,
+        address=address,
+        did=created["did_key"],
+        did_aw=created["did_aw"],
+        # The stack's registry is private and served over http on an isolated
+        # host, so its mail commands carry the environment aw's user-path
+        # actors carry (main's scripts/e2e/user_paths.py, Lane.environment): a
+        # reader checks another namespace's sender at the registry DNS names,
+        # which a client trusts as AWID_REGISTRY_URL and reaches over http only
+        # in isolated development (cli/go/aweb/awid/registry_pin.go).
+        env=dict(
+            AWID_REGISTRY_URL=REGISTRY,
+            APP_ENV="development",
+            AWEB_FEDERATION_TEST="1",
+        ),
+    )
+
+
+def sender_discovery(reader, author, message_id, message, shown_stderr):
+    """What the reader's side saw of the author's namespace when a read is not
+    as expected: the read's own warnings and message row, the _awid record
+    this container's DNS answers, the stack registry's record of the author's
+    address and of its did:aw's key and audit log, what the standing trust
+    store under this container's HOME, which every lane actor shares, holds
+    of the author (the pins and addresses naming its did:aw or address, and
+    its received identity heads: public keys, addresses and log heads), and
+    the same read again with Go's host lookups (GODEBUG netdns=go+2) and the
+    server calls (AW_TRACE) written to its stderr."""
+    probe = subprocess.run(
+        [
+            SERVER_PYTHON,
+            "-c",
+            "import json,os,sys,urllib.parse,urllib.request,dns.resolver,yaml\n"
+            "out={}\n"
+            "try:\n"
+            " out['txt']=[b''.join(r.strings).decode() for r in "
+            "dns.resolver.resolve('_awid.'+sys.argv[1],'TXT')]\n"
+            "except Exception as e:\n"
+            " out['txt']=repr(e)\n"
+            "try:\n"
+            " out['address']=json.load(urllib.request.urlopen("
+            "sys.argv[2]+'/v1/namespaces/'+sys.argv[1]+'/addresses/'+sys.argv[3],"
+            "timeout=10))\n"
+            "except Exception as e:\n"
+            " out['address']=repr(e)\n"
+            "did=out['address'].get('did_aw','') if isinstance(out['address'],dict) else ''\n"
+            "for part in ('key','log'):\n"
+            " try:\n"
+            "  out[part]=json.load(urllib.request.urlopen(sys.argv[2]+'/v1/did/'"
+            "+urllib.parse.quote(did,safe='')+'/'+part,timeout=10))\n"
+            " except Exception as e:\n"
+            "  out[part]=repr(e)\n"
+            "author=sys.argv[1]+'/'+sys.argv[3]\n"
+            "def names(entry):\n"
+            " text=json.dumps(entry,default=str)\n"
+            " return bool(did) and did in text or author in text\n"
+            "try:\n"
+            " store=yaml.safe_load(open(os.path.expanduser("
+            "'~/.config/aweb-standing/known_agents.yaml'))) or {}\n"
+            " heads=store.get('received_identity_heads') or {}\n"
+            " out['trust_store']={\n"
+            "  'pins':{k:v for k,v in (store.get('pins') or {}).items() if names([k,v])},\n"
+            "  'addresses':{k:v for k,v in (store.get('addresses') or {}).items() if names([k,v])},\n"
+            "  'received_identity_heads':{r:m.get(did) for r,m in heads.items() if did in m},\n"
+            " }\n"
+            "except Exception as e:\n"
+            " out['trust_store']=repr(e)\n"
+            "print(json.dumps(out,default=str))",
+            author["domain"],
+            REGISTRY,
+            author["alias"],
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    traced = aweb(
+        "--json",
+        "--identity-home",
+        reader["home"],
+        "--team",
+        reader["team_id"],
+        "mail",
+        "show",
+        "--message-id",
+        message_id,
+        env=dict(reader.get("env") or {}, GODEBUG="netdns=go+2", AW_TRACE="1"),
+    )
+    return (
+        f"the reader's warnings {shown_stderr.strip()!r}; "
+        f"the reader's message {json.dumps(message)[:4000]}; "
+        f"from the reader's side {probe.stdout.strip() or probe.stderr.strip()}; "
+        f"the read again, exit {traced.returncode}, traced "
+        f"{traced.stderr.strip()[-4000:]!r}"
+    )
+
+
+def global_read(reader, author, message_id, conversation, subject, body, encrypted):
+    """mail show --message-id through the global reader's home: the exact
+    message, verified, from the author's address, its signed payload or
+    envelope binding the same message. The service stores it between the
+    parties' stable identities. The checks are aw's read_message for a sender
+    with an address (main's scripts/e2e/user_paths.py)."""
+    result = mail(reader, "show", "--message-id", message_id)
+    shown = answer(result, "aweb mail show --message-id")
+    if len(shown["messages"]) != 1:
+        raise AssertionError(f"show --message-id answered {shown}")
+    message = shown["messages"][0]
+    expected = dict(
+        message_id=message_id,
+        conversation_id=conversation,
+        subject=subject,
+        body=body,
+        content_mode="encrypted_v2" if encrypted else "legacy_plaintext_v1",
+        verification_status="verified",
+        from_address=author["address"],
+    )
+    got = {key: message.get(key) for key in expected}
+    got["subject"] = message.get("subject") or ""
+    if got != expected:
+        raise AssertionError(
+            f"read {got}, expected {expected}; "
+            f"{sender_discovery(reader, author, message_id, message, result.stderr)}"
+        )
+    if encrypted:
+        proof = message.get("encrypted_envelope") or {}
+        if proof.get("kind") != "mail":
+            raise AssertionError(f"the envelope is {proof}")
+    else:
+        proof = json.loads(message.get("signed_payload") or "{}")
+    if (proof.get("message_id"), proof.get("conversation_id")) != (
+        message_id,
+        conversation,
+    ):
+        raise AssertionError(f"the message's proof binds {proof}")
+    # A global party is stored by its stable identity: the sender's did:aw
+    # (mail_send.py, sender_did) and the address's (mail_target_decision.py,
+    # _did).
+    row = message_row(message_id)
+    if (row["from_did"], row["to_did"]) != (author["did_aw"], reader["did_aw"]):
+        raise AssertionError(f"the service stores the message as {row}")
+    if encrypted:
+        encrypted_row(message_id, subject, body)
+    return message
+
+
+def mail_global_send_by_address():
+    """Two global identities, each with its own address, team and namespace on
+    one server, mail each other by address: send --to-address, the reply and
+    its reply, plain and then encrypted, as aw's user-path flow does for its
+    g1 and g2. Each read is the exact message, verified, from the sender's
+    address; the encrypted conversation stores no plaintext."""
+    first, second = global_member("g1"), global_member("g2")
+    for member in (first, second):
+        answer(key_command(member, "setup"), "aweb id encryption-key setup")
+    flows = []
+    for sender, receiver, mode in (
+        (first, second, "--plaintext"),
+        (second, first, "--e2ee"),
+    ):
+        encrypted = mode == "--e2ee"
+        subject = f"global {sender['alias']} to {receiver['alias']} {mode}"
+        body = f"{subject}/{uuid.uuid4().hex}"
+        sent = send(
+            sender,
+            mode,
+            "--to-address",
+            receiver["address"],
+            "--subject",
+            subject,
+            body=body,
+        )
+        conversation = sent["conversation_id"]
+        global_read(
+            receiver, sender, sent["message_id"], conversation, subject, body, encrypted
+        )
+        replied = answer(
+            mail(
+                receiver,
+                "reply",
+                sent["message_id"],
+                "--body-file",
+                body_file(body + "/reply"),
+            ),
+            "aweb mail reply",
+        )
+        if replied["conversation_id"] != conversation:
+            raise AssertionError(f"the reply went to {replied}")
+        global_read(
+            sender,
+            receiver,
+            replied["message_id"],
+            conversation,
+            f"Re: {subject}",
+            body + "/reply",
+            encrypted,
+        )
+        continued = answer(
+            mail(
+                sender,
+                "reply",
+                replied["message_id"],
+                "--body-file",
+                body_file(body + "/continuation"),
+            ),
+            "aweb mail reply",
+        )
+        global_read(
+            receiver,
+            sender,
+            continued["message_id"],
+            conversation,
+            f"Re: {subject}",
+            body + "/continuation",
+            encrypted,
+        )
+        flows.append(
+            dict(
+                sender=sender["address"],
+                receiver=receiver["address"],
+                mode=mode,
+                conversation=conversation,
+                messages=[
+                    sent["message_id"],
+                    replied["message_id"],
+                    continued["message_id"],
+                ],
+            )
+        )
+    return dict(members=[first["address"], second["address"]], flows=flows)
+
+
+def chat_reads(session_id):
+    """Which messages of the session the service records read, by whom and
+    when."""
+    row = server_row(
+        "SELECT json_agg(json_build_object('message_id', message_id, 'did', did, "
+        "'read_at', read_at::text) ORDER BY message_id) AS reads "
+        "FROM aweb.chat_message_reads WHERE session_id = $1::uuid",
+        session_id,
+    )
+    return json.loads(row["reads"] or "[]")
+
+
+def chat_repeat_digests(session_id, did):
+    """The chat tables as store_digests reads them, less what an exact repeat
+    read may move: the read position, time and stream number of the reader's
+    own receipt for the session (messaging/chat.py, mark_messages_read), and
+    that session's last_seq, from which the receipt's update takes its
+    number. The receipt's row, session, did and agent, every other field and
+    row of the sessions, and every other receipt are read whole."""
+
+    def digest(rows):
+        return (
+            "(SELECT jsonb_build_object('rows', count(*), 'digest', "
+            "md5(COALESCE(string_agg(x, '' ORDER BY x), ''))) "
+            f"FROM ({rows}) r)"
+        )
+
+    fields = [
+        digest(f"SELECT row_to_json(t)::text AS x FROM {table} t") + f" AS s{index}"
+        for index, table in enumerate(
+            ("aweb.chat_participants", "aweb.chat_messages", "aweb.chat_message_reads")
+        )
+    ]
+    fields.append(
+        digest(
+            "SELECT CASE WHEN session_id = $1::uuid "
+            "THEN (to_jsonb(t) - 'last_seq')::text ELSE row_to_json(t)::text END AS x "
+            "FROM aweb.chat_sessions t"
+        )
+        + " AS sessions"
+    )
+    fields.append(
+        digest(
+            "SELECT row_to_json(t)::text AS x FROM aweb.chat_read_receipts t "
+            "WHERE NOT (session_id = $1::uuid AND did = $2)"
+        )
+        + " AS receipts"
+    )
+    fields.append(
+        digest(
+            "SELECT (to_jsonb(t) - ARRAY['last_read_message_id', 'last_read_at', "
+            "'seq'])::text AS x FROM aweb.chat_read_receipts t "
+            "WHERE session_id = $1::uuid AND did = $2"
+        )
+        + " AS receipt"
+    )
+    return server_row("SELECT " + ", ".join(fields), session_id, did)
+
+
+def chat_repeat_then_refused(member, bystander, session, first, second, reads):
+    """The member's repeat of an exact chat read marks nothing new, then a
+    teammate outside the session is refused exactly as for a missing session.
+
+    The repeat marks 0, the contract's promise (aweb-sot.md:1123: exactly the
+    presented ids are marked), and leaves every recorded message read (its
+    time included) and the chat tables as they were, but for the reader's
+    receipt for the session and that session's last_seq. The exact-id read
+    stamps the receipt on every call (messaging/chat.py, mark_messages_read),
+    and the receipt's update trigger allocates it a new stream number from
+    the session's last_seq (migrations/aweb/001_initial.sql,
+    assign_chat_session_seq; aweb-sot.md:1122; test_chat_session_seq.py);
+    only the read_receipt wake is conditional on a newly marked message
+    (aw-hooks-sot.md:199-202). The refused reads,
+    against a baseline taken after the repeat, change no chat table at all,
+    the receipt and last_seq included, and not the bystander's home."""
+    repeat_before = (chat_repeat_digests(session, member["did"]), reads)
+    again = answer(
+        aweb(
+            *chat_args(member, "read", "--session-id", session, "--message-id", first)
+        ),
+        "aweb chat read, repeated",
+    )
+    repeat_after = (chat_repeat_digests(session, member["did"]), chat_reads(session))
+    if again["messages_marked"] != 0 or repeat_after != repeat_before:
+        raise AssertionError(
+            f"a repeat chat read answered {again}; "
+            f"the store went from {repeat_before} to {repeat_after}"
+        )
+    absent = str(uuid.uuid4())
+    standing_cached(bystander)
+    refused_before = store_digests(CHAT_TABLES)
+    bystander_home = home_bytes(bystander["home"])
+    not_found = same_not_found(
+        aweb(
+            *chat_args(
+                bystander, "read", "--session-id", session, "--message-id", second
+            )
+        ),
+        session,
+        aweb(
+            *chat_args(
+                bystander, "read", "--session-id", absent, "--message-id", second
+            )
+        ),
+        absent,
+    )
+    if (
+        store_digests(CHAT_TABLES) != refused_before
+        or home_bytes(bystander["home"]) != bystander_home
+    ):
+        raise AssertionError(
+            "a refused chat read changed the store or the reader's home"
+        )
+    return again, not_found
+
+
+def chat_read_and_extend_wait():
+    """aweb chat read marks one exact message of a session read for the
+    reader, and a repeat marks nothing; a teammate outside the session is
+    refused exactly as for a session that does not exist, and nothing
+    changes. aweb chat extend-wait answers in the existing session with that
+    teammate, flagged as asking them to wait, and with no session refuses
+    without starting one."""
+    member, sender, bystander = correspondents("chat-reader", "bystander")
+    started = answer(
+        aweb(
+            *chat_args(
+                sender,
+                "send-and-leave",
+                member["alias"],
+                "--body-file",
+                body_file("c1"),
+            )
+        ),
+        "aweb chat send-and-leave",
+    )
+    session = started["session_id"]
+    answer(
+        aweb(
+            *chat_args(
+                sender, "send", "--session-id", session, "--body-file", body_file("c2")
+            )
+        ),
+        "aweb chat send --session-id",
+    )
+    first, second = [row["message_id"] for row in chat_rows(session)]
+    marked = answer(
+        aweb(
+            *chat_args(member, "read", "--session-id", session, "--message-id", first)
+        ),
+        "aweb chat read",
+    )
+    reads = chat_reads(session)
+    if marked["messages_marked"] != 1 or [
+        (r["message_id"], r["did"]) for r in reads
+    ] != [(first, member["did"])]:
+        raise AssertionError(f"chat read answered {marked}; the store reads {reads}")
+    _, not_found = chat_repeat_then_refused(
+        member, bystander, session, first, second, reads
+    )
+    # The member asks the sender to keep waiting, in their session.
+    extended = answer(
+        aweb(
+            *chat_args(
+                member,
+                "extend-wait",
+                sender["alias"],
+                "--body-file",
+                body_file("one more minute"),
+            )
+        ),
+        "aweb chat extend-wait",
+    )
+    if extended["session_id"] != session:
+        raise AssertionError(f"extend-wait went to {extended}, not {session}")
+    last = server_row(
+        "SELECT from_alias, body, hang_on FROM aweb.chat_messages "
+        "WHERE session_id = $1::uuid ORDER BY created_at DESC LIMIT 1",
+        session,
+    )
+    if last != {
+        "from_alias": member["alias"],
+        "body": "one more minute",
+        "hang_on": True,
+    }:
+        raise AssertionError(f"the session's last message is {last}")
+    # With no session with the bystander there is nothing to extend.
+    before = store_digests(CHAT_TABLES)
+    refused = aweb(
+        *chat_args(
+            member, "extend-wait", bystander["alias"], "--body-file", body_file("never")
+        )
+    )
+    if refused.returncode == 0 or store_digests(CHAT_TABLES) != before:
+        raise AssertionError(
+            f"extend-wait with no session: {refused.returncode} {refused.stdout}"
+        )
+    return dict(
+        session=session,
+        marked=marked,
+        reads=reads,
+        refused_non_participant_as_missing=not_found,
+        extended=extended,
+        refused_without_a_session=dict(exit=refused.returncode, stdout=refused.stdout),
+    )
 
 
 def body_file(body):
@@ -2927,6 +4132,12 @@ CASES = {
     "aweb/mail/threads": mail_threads,
     "aweb/mail/unread-count": mail_unread_count,
     "aweb/mail/inbox": mail_inbox,
+    "aweb/mail/send-reply-show": mail_send_reply_show,
+    "aweb/mail/encrypted-send-reply-show": mail_encrypted_send_reply_show,
+    "aweb/mail/global-send-by-address": mail_global_send_by_address,
+    "aweb/mail/ack": mail_ack,
+    "aweb/chat/history-plain-and-encrypted": chat_history_plain_and_encrypted,
+    "aweb/chat/read-and-extend-wait": chat_read_and_extend_wait,
     "aweb/chat/send-and-leave": chat_send_and_leave,
     "aweb/chat/send-and-wait": chat_send_and_wait,
     "aweb/chat/send": chat_send,

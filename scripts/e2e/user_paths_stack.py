@@ -15,6 +15,7 @@ from user_paths_result import PENDING_THROUGH_AWEB, qualification
 
 REPO = Path(__file__).resolve().parents[2]
 CLIENT_USER = f"{os.getuid()}:{os.getgid()}"
+CLIENT_HOME = "/home/user-paths"
 PROJECT = "aweb-user-paths-" + uuid.uuid4().hex[:12]
 EVIDENCE = Path(
     os.environ.get(
@@ -193,7 +194,12 @@ def configuration(dns=None):
             image=LOCAL_IMAGES["runtime"],
             user=CLIENT_USER,
             entrypoint=["sleep", "infinity"],
-            environment={"APP_ENV": "development"},
+            # CLIENT_USER has no passwd entry, so the default HOME is /, which
+            # it cannot write; aweb keeps its trust store under HOME and
+            # reports a sender stale when it cannot save a pin. The client's
+            # HOME is a tmpfs, shared by the lane's actors and gone with it.
+            environment={"APP_ENV": "development", "HOME": CLIENT_HOME},
+            tmpfs=[f"{CLIENT_HOME}:mode=1777"],
             volumes=[f"{WORK}:/work", "identities:/identities"],
         ),
     }
@@ -268,8 +274,10 @@ def start_stack():
 def prepare_container_inputs() -> None:
     (WORK / "dns").mkdir()
     (WORK / "dns").chmod(0o755)
+    # The test zone logs every query with its answer's code to the service
+    # log, the evidence of which names a client asked for and when.
     (WORK / "dns/Corefile").write_text(
-        "test:53 {\n file /zones/test.zone { reload 1s }\n}\n.:53 {\n forward . 127.0.0.11\n}\n"
+        "test:53 {\n log\n file /zones/test.zone { reload 1s }\n}\n.:53 {\n forward . 127.0.0.11\n}\n"
     )
     (WORK / "dns/test.zone").write_text(EMPTY_ZONE)
     (WORK / "init.sql").write_text(

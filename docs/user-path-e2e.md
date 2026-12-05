@@ -43,7 +43,10 @@ self-hosted or federated profile remains specific to the operations actually run
 
 `scripts/e2e/user_paths_aweb.py` holds the cases. The stage runs it in the
 stack's `cli` container, with `AWEB_BIN` naming the head's aweb build and
-`USER_PATHS_SOURCE_SHA` its source. Each case is a function in `CASES`: it runs
+`USER_PATHS_SOURCE_SHA` its source. The container runs as the host's uid with
+`HOME` on a tmpfs that uid can write: aweb keeps its trust store there, shared
+by the lane's actors, and reports a sender `verification_stale` when it cannot
+save a pin. Each case is a function in `CASES`: it runs
 real aweb commands, checks their exit and documented JSON, and checks the
 effect against the store or the registry, never only the command's own output.
 It returns its evidence, or raises.
@@ -146,6 +149,54 @@ It returns its evidence, or raises.
 - `aweb/id-create/local` creates a seat's key-only identity with
   `aweb id create --local`, checks aw's `identity.yaml` and `signing.key` under
   the standing marker, and checks that a rerun returns the same identity.
+- `aweb/mail/send-reply-show` has a teammate send a member plain mail by
+  alias, the member reply and the teammate reply to that, on one server. Each
+  message is read back from the service's store (conversation, sender and
+  recipient did:key, subject, body, signed, unread) and through each
+  participant's `aweb mail show --message-id` (signed for its id and thread,
+  verified), which marks nothing read. A teammate who is no participant is
+  refused exactly as for an id that does not exist, and a `--team` the home is
+  no member of is refused; neither changes the store, the messages or the home.
+- `aweb/mail/encrypted-send-reply-show` has a teammate send a member mail
+  with `--e2ee` once the member has published its key. The service stores the
+  message as encrypted v2 with no plaintext of it anywhere in its row, and the
+  member's exact read opens it, its envelope bound to the message, both
+  parties and the member's published key. A reply, and a send naming the
+  conversation, stay encrypted with no flag; plaintext follows only an
+  explicit `--plaintext`. `--e2ee` to a teammate with no published key refuses
+  and changes no stored message.
+- `aweb/mail/global-send-by-address` gives two global identities each its
+  own namespace, addressed identity (`aweb id create --name --domain`) and
+  team, admitting its own address (`aweb id team add-member --member`) and
+  fetching the certificate, both on one server. They mail each other by
+  address (`aweb mail send --to-address`), then reply and reply again, plain
+  one way and `--e2ee` the other. Each exact read is verified and from the
+  sender's address, its signed payload or envelope binds the message, the
+  service stores it between the parties' did:aw, and the encrypted
+  conversation stores no plaintext.
+- `aweb/mail/ack` has a teammate send a member two messages. `aweb mail ack`
+  marks the first read in the store and leaves the second unread; a repeat
+  keeps the first read time. The sender acknowledging its own message is
+  refused exactly as for an id that does not exist, and changes nothing.
+- `aweb/chat/history-plain-and-encrypted` has a teammate start a plain chat
+  session with a member, who continues it. `aweb chat history` reads the
+  session and each exact message (`--message-id`), verified and bound to its
+  session by the signed payload, and changes no chat read state. A teammate
+  who is no participant is refused exactly as for a session that does not
+  exist. An `--e2ee` session stores no plaintext; the recipient's history
+  opens it, its envelope bound to the session and the recipient's published
+  key, and a continuation with no flag stays encrypted. `--e2ee` to a
+  teammate with no published key refuses and changes no stored chat.
+- `aweb/chat/read-and-extend-wait` has a teammate send a member two chat
+  messages. `aweb chat read` marks the first read for the member in the store
+  and only it; a repeat marks nothing, leaves every recorded read as it was
+  and changes nothing in the chat tables but two things: the reader's receipt
+  for the session, which the server stamps on every exact read, and that
+  session's `last_seq`, from which the receipt's update takes its stream
+  number. A teammate outside
+  the session is refused exactly as for a session that does not exist. `aweb
+  chat extend-wait` answers in the existing session, stored as asking the
+  sender to wait, and with no session refuses and starts none.
 - `aweb/id-create/no-address` creates a machine's registered identity with
   `aweb id create --no-address --registry`, reads its key back from the
   registry, and checks that a second create in the same home refuses with
@@ -177,8 +228,10 @@ adds its case in the same head:
 
 Name cases `aweb/<command>/<case>`. A case uses `seat()` for a member, `aweb()`
 to run the binary and `server_row()` for a read-back. To publish a TXT record,
-a case appends to `/work/dns/test.zone` and advances its serial, as
-`publish_txt()` does; CoreDNS reloads it within a second.
+a case writes it to `/work/dns/test.zone` in place of any record the name held
+and advances the serial, as `publish_txt()` does; CoreDNS reloads it within a
+second. A name holds one record, as an operator's DNS holds one `_awid` record:
+aweb refuses a name that answers with two.
 
 ## Artifacts, evidence and budget
 

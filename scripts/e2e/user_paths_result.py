@@ -38,6 +38,12 @@ REQUIRED_CASES = [
     "aweb/mail/threads",
     "aweb/mail/unread-count",
     "aweb/mail/inbox",
+    "aweb/mail/send-reply-show",
+    "aweb/mail/encrypted-send-reply-show",
+    "aweb/mail/global-send-by-address",
+    "aweb/mail/ack",
+    "aweb/chat/history-plain-and-encrypted",
+    "aweb/chat/read-and-extend-wait",
     "aweb/chat/send-and-leave",
     "aweb/chat/send-and-wait",
     "aweb/chat/send",
@@ -46,8 +52,7 @@ REQUIRED_CASES = [
     "aweb/plugin/install-refusals",
 ]
 PENDING_THROUGH_AWEB = [
-    "mail: aweb mail send, reply, show --message-id; plain and encrypted; same team, global, cross-server",
-    "chat: aweb chat history; encrypted chat",
+    "mail: cross-server",
     "delivery policy: same-team, contacts-only and nonresident controls",
     "retirement",
     "apps: aweb plugin install and approval of a served app, and grant mint binding its tools (the server fetches manifests over HTTPS only; the folio-wakes lane runs them with Folio and Tasks)",
