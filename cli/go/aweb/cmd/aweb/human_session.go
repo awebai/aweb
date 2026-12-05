@@ -2,11 +2,12 @@ package main
 
 // The self-held person's signing session is aw's (cmd/aw/human_participation.go
 // and id_human.go at 8a93651be7), for the person issuer of the ID-child
-// exchange only: the key stays in the person's keychain, encrypted under
-// their passphrase. The command's first signature asks for the passphrase at
-// the terminal, checks the unlocked key is the selected person's, and keeps it
-// for that command alone; it is wiped on close, error or interruption. aw's
-// mail, team and app participation is not carried.
+// exchange and for the person's own membership export, install, connect and
+// mail (person_participation.go): the key stays in the person's keychain,
+// encrypted under their passphrase. The command's first signature asks for
+// the passphrase at the terminal, checks the unlocked key is the selected
+// person's, and keeps it for that command alone; it is wiped on close, error
+// or interruption. aw's app participation is not carried.
 
 import (
 	"crypto/ed25519"
