@@ -356,10 +356,10 @@ func TestTeamFetchCertExportSelectorGuards(t *testing.T) {
 		extra  []string
 		refuse string
 	}{
-		"a person without --export":          {[]string{"--human", person, "--human-domain", "person.example"}, "only for --export FILE"},
-		"empty person selectors":             {[]string{"--human", "", "--human-domain", ""}, "only for --export FILE"},
-		"an empty --human":                   {[]string{"--human", ""}, "only for --export FILE"},
-		"an empty --human-domain":            {[]string{"--human-domain", ""}, "only for --export FILE"},
+		"a person installing beside a home":  {[]string{"--human", person, "--human-domain", "person.example"}, personHomeConflict},
+		"empty person selectors":             {[]string{"--human", "", "--human-domain", ""}, "--human and --human-domain are both required"},
+		"an empty --human":                   {[]string{"--human", ""}, "--human and --human-domain are both required"},
+		"an empty --human-domain":            {[]string{"--human-domain", ""}, "--human and --human-domain are both required"},
 		"--export without a person":          {[]string{"--export", path}, "needs both --human and --human-domain"},
 		"--export with --human alone":        {[]string{"--export", path, "--human", person}, "needs both --human and --human-domain"},
 		"--export with --human-domain alone": {[]string{"--export", path, "--human-domain", "person.example"}, "needs both --human and --human-domain"},

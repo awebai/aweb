@@ -915,3 +915,58 @@ func TestFetchTeamCertificateHeaderWithSignerReturnsTheRegisteredBytes(t *testin
 		t.Fatalf("certificate %s for %s", got.CertificateID, got.MemberDIDAW)
 	}
 }
+
+// A member whose key stays in interactive custody reads a private team with
+// the same path signature a key-held member's read carries, and the signer is
+// told what it signs. A signature by another key is refused before any
+// request.
+func TestGetTeamWithSignerSignsTheReadThroughTheSigner(t *testing.T) {
+	memberPub, memberKey, err := GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, otherKey, err := GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	did := ComputeDIDKey(memberPub)
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		fields := strings.Fields(r.Header.Get("Authorization"))
+		if len(fields) != 3 || fields[0] != "DIDKey" || fields[1] != did {
+			http.Error(w, "unsigned", http.StatusForbidden)
+			return
+		}
+		signature, err := base64.RawStdEncoding.DecodeString(fields[2])
+		payload := r.Header.Get("X-AWEB-Timestamp") + "\nGET\n" + r.URL.Path
+		if err != nil || r.URL.Path != "/v1/namespaces/acme.com/teams/backend" || !ed25519.Verify(memberPub, []byte(payload), signature) {
+			http.Error(w, "bad signature", http.StatusForbidden)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"team_id": "backend:acme.com", "team_did_key": "did:key:z6Mkteam"})
+	}))
+	defer server.Close()
+
+	client := NewAWIDRegistryClient(nil, nil)
+	routeUntrustedRegistriesToInjectedClient(client)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var described []string
+	team, err := client.GetTeamWithSigner(ctx, server.URL, "acme.com", "backend", did, func(payload []byte, description string) (string, []byte, error) {
+		described = append(described, description)
+		return KeySigner(memberKey)(payload)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if team.TeamDIDKey != "did:key:z6Mkteam" || len(described) != 1 || !strings.Contains(described[0], "read team acme.com/backend") {
+		t.Fatalf("team %+v; described %q", team, described)
+	}
+	if _, err := client.GetTeamWithSigner(ctx, server.URL, "acme.com", "backend", did, func(payload []byte, _ string) (string, []byte, error) {
+		return KeySigner(otherKey)(payload)
+	}); err == nil || requests != 1 {
+		t.Fatalf("another key's signature: %v after %d requests", err, requests)
+	}
+}
