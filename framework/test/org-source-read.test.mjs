@@ -8,7 +8,7 @@ import { once } from "node:events";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { oatsError } from "../lib/errors.mjs";
 import { OATS_ALIAS_SYMLINK, createReadSession, defaultCacheRoot, fetchRemoteTree, observeRemote, parseRepoRef, treeVerification } from "../lib/remote.mjs";
@@ -486,4 +486,25 @@ entry({ stdin: process.stdin, stdout: process.stdout, env: process.env }).then(
   assert.equal(code, 70);
   assert.equal(stdout, "");
   assert.match(stderr, /rejected/);
+});
+
+test("the entry's module closure: static imports only, of kernel modules, node: builtins or declared dependencies, and no process.exit call", () => {
+  const seen = new Set(), todo = [fileURLToPath(new URL("../lib/org-source-read.mjs", import.meta.url))];
+  const external = new Set();
+  while (todo.length) {
+    const file = todo.pop();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const source = readFileSync(file, "utf8");
+    assert.doesNotMatch(source, /\bimport\s*\(/, `${file}: a dynamic import`);
+    assert.doesNotMatch(source, /\bprocess\.exit\s*\(/, `${file}: calls process.exit`);
+    for (const [, specifier] of source.matchAll(/^\s*(?:import|export)\b[^;]*?\bfrom\s+"([^"]+)"|^\s*import\s+"([^"]+)"/gms)) {
+      if (specifier === undefined) continue;
+      if (specifier.startsWith(".")) todo.push(join(dirname(file), specifier));
+      else external.add(specifier);
+    }
+  }
+  assert.ok(seen.size > 1);
+  const declared = Object.keys(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).dependencies ?? {});
+  assert.deepEqual([...external].filter((s) => !s.startsWith("node:") && !declared.includes(s)), [], "every bare import is a node: builtin or a declared dependency");
 });
