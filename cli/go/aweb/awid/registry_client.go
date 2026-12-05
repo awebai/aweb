@@ -83,6 +83,9 @@ type RegistryNamespace struct {
 	DefaultDeliveryOrigin string         `json:"default_delivery_origin,omitempty"`
 	LastVerifiedAt        string         `json:"last_verified_at,omitempty"`
 	CreatedAt             string         `json:"created_at"`
+	// OrganisationRecord is the signed applied record as served; verify it
+	// with GetOrganisationRecordAt or VerifyOrganisationRecord before use.
+	OrganisationRecord map[string]any `json:"organisation_record,omitempty"`
 }
 
 type RegistryDelivery struct {
