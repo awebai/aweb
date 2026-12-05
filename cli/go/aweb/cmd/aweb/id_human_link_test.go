@@ -40,7 +40,7 @@ type linkRequest struct {
 
 func newLinkService(t *testing.T) *linkService {
 	t.Helper()
-	s := &linkService{status: http.StatusOK}
+	s := &linkService{status: http.StatusAccepted, body: `{"code":"confirm_in_browser"}`}
 	s.server = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		s.requests = append(s.requests, &linkRequest{path: r.URL.Path, header: r.Header.Clone(), body: body})
@@ -103,18 +103,19 @@ func (w personWorld) linkingAt(term *linkTerminal) (*personSelection, func(strin
 	return p, read
 }
 
-// The person links their registered ID to the dashboard account whose code
-// they paste: after confirming the service, account and address they see,
-// their current key signs one v2 identity request to the code's service,
-// whose audience is that service and whose body is exactly the account,
-// address and challenge. Their key is unlocked once, and the challenge is
-// never shown.
-func TestPersonLinksTheirIDToADashboardAccount(t *testing.T) {
+// The person proposes their registered ID to the dashboard account whose
+// code they paste: after confirming the service, account and address they
+// see, their current key signs one v2 identity request to the code's
+// service, whose audience is that service and whose body is exactly the
+// account, address and challenge. The service records a candidate, and the
+// person is told to confirm it in the browser that asked: nothing is linked
+// yet. Their key is unlocked once, and the challenge is never shown.
+func TestPersonProposesTheirIDToADashboardAccount(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	w := newPersonWorld(t, ctx)
 	service := newLinkService(t)
-	service.body = `{"link_id":"link-1","account":"` + linkAccount + `","did_aw":"` + w.Person.StableID + `"}`
+	service.status, service.body = http.StatusAccepted, `{"code":"confirm_in_browser"}`
 	term := &linkTerminal{code: service.code(t), confirm: true}
 	p, read := w.linkingAt(term)
 
@@ -122,9 +123,12 @@ func TestPersonLinksTheirIDToADashboardAccount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("link: %v", err)
 	}
-	want := idLinkOutput{Status: "linked", Service: service.origin, Account: linkAccount, LinkID: "link-1", DIDAW: w.Person.StableID}
+	want := idLinkOutput{Status: "pending", Service: service.origin, Account: linkAccount, Address: linkAddress, DIDAW: w.Person.StableID}
 	if out != want {
 		t.Fatalf("link answered %+v, want %+v", out, want)
+	}
+	if text := formatIDLink(out); !strings.Contains(text, "confirm it in the dashboard") || !strings.Contains(text, "Nothing is linked yet") || strings.HasPrefix(text, "Linked") {
+		t.Fatalf("the person was not told to confirm in the browser: %q", text)
 	}
 	if term.prompts != 1 || len(service.requests) != 1 {
 		t.Fatalf("prompts %d, requests %d; want one unlock and one request", term.prompts, len(service.requests))
@@ -334,7 +338,7 @@ func TestPersonLinkReportsTheServicesRefusal(t *testing.T) {
 	}{
 		{http.StatusBadRequest, "malformed", "malformed"},
 		{http.StatusUnauthorized, "request_unauthenticated", "did not accept the signature"},
-		{http.StatusForbidden, "not_a_person", "as a person"},
+		{http.StatusForbidden, "not_a_person", "as a current person"},
 		{http.StatusNotFound, "challenge_unknown", "ask the dashboard for a new code"},
 		{http.StatusConflict, "id_linked_elsewhere", "another account"},
 		{http.StatusServiceUnavailable, "evidence_unavailable", "try again"},
@@ -376,14 +380,27 @@ func TestPersonLinkReportsTheServicesRefusal(t *testing.T) {
 		}
 	})
 
-	t.Run("a success that names another ID", func(t *testing.T) {
-		service.status, service.body = http.StatusOK, `{"link_id":"link-1","account":"`+linkAccount+`","did_aw":"did:aw:someoneelse"}`
-		term := &linkTerminal{code: service.code(t), confirm: true}
-		p, read := w.linkingAt(term)
-		if _, err := executePersonIDLink(ctx, p, read, w.Resolver); err == nil || !strings.Contains(err.Error(), "did:aw:someoneelse") {
-			t.Fatalf("another ID: %v", err)
-		}
-	})
+	// Only the browser links; an answer that claims a link, or a 202 that
+	// is not exactly confirm_in_browser, is not a recorded candidate.
+	for name, answer := range map[string]struct {
+		status int
+		body   string
+	}{
+		"a 200 claiming a link":     {http.StatusOK, `{"link_id":"link-1","account":"` + linkAccount + `","did_aw":"` + w.Person.StableID + `"}`},
+		"a 202 with another code":   {http.StatusAccepted, `{"code":"linked"}`},
+		"a 202 with an extra field": {http.StatusAccepted, `{"code":"confirm_in_browser","link_id":"link-1"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service.status, service.body = answer.status, answer.body
+			term := &linkTerminal{code: service.code(t), confirm: true}
+			p, read := w.linkingAt(term)
+			_, err := executePersonIDLink(ctx, p, read, w.Resolver)
+			var r *refusal
+			if !errors.As(err, &r) || r.code != "link_failed" {
+				t.Fatalf("%s: %v, want link_failed", name, err)
+			}
+		})
+	}
 }
 
 // The command takes no code argument: a code given on the command line is
