@@ -32,19 +32,29 @@ defaults:
 
 jobs:
   unsupported-node:
-    name: Node 20 / unsupported-node refusal
+    name: Node ${{ matrix.node }} / startup Node check (${{ matrix.expect }})
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      # Each side of each boundary of engines.node (^22.13.0 || >=23.4.0), and a major below it.
+      matrix:
+        include:
+          - { node: "20", expect: refuse }
+          - { node: "22.12.0", expect: refuse }
+          - { node: "22.13.0", expect: accept }
+          - { node: "23.3.0", expect: refuse }
+          - { node: "23.4.0", expect: accept }
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: ${{ matrix.node }}
 
-      # No install: the refusal must load without the kernel or its dependencies.
-      - name: Unsupported Node refuses every CLI path before startup
-        run: node scripts/check-unsupported-node.mjs
+      # No install: the check must load without the kernel or its dependencies.
+      - name: The Node check refuses every CLI path before any framework module, or lets the entry answer
+        run: node scripts/check-unsupported-node.mjs ${{ matrix.expect }}
 
   # The suite is ~470s serial on a 2-vCPU runner; six shards run it in parallel
   # (node --test --test-shard). Every shard installs the desktop deps, so no

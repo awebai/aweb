@@ -51,12 +51,21 @@ test("direct main pushes retain the same read-only CI gates as pull requests", (
   }
 });
 
-test("CI exercises the early refusal on real Node 20 without installing the kernel's dependencies", () => {
+test("CI exercises the early check on real Node at each patch boundary, without installing the kernel's dependencies", () => {
   const workflow = parseConfigData(readFileSync(new URL("../.github/workflows/pull-request.yml", import.meta.url))).value;
   const job = workflow.jobs["unsupported-node"];
+  // Each side of each boundary of engines.node (^22.13.0 || >=23.4.0), and a major below it.
+  assert.deepEqual(job.strategy.matrix.include.map((row) => ({ ...row })), [
+    { node: "20", expect: "refuse" },
+    { node: "22.12.0", expect: "refuse" },
+    { node: "22.13.0", expect: "accept" },
+    { node: "23.3.0", expect: "refuse" },
+    { node: "23.4.0", expect: "accept" },
+  ]);
+  assert.equal(job.strategy["fail-fast"], false);
   const setup = job.steps.find((step) => step.uses?.startsWith("actions/setup-node@"));
-  assert.equal(Number(setup.with["node-version"]), 20);
-  assert.deepEqual(job.steps.filter((step) => step.run).map((step) => step.run), ["node scripts/check-unsupported-node.mjs"]);
+  assert.equal(setup.with["node-version"], "${{ matrix.node }}");
+  assert.deepEqual(job.steps.filter((step) => step.run).map((step) => step.run), ["node scripts/check-unsupported-node.mjs ${{ matrix.expect }}"]);
   for (const part of [job, ...job.steps]) {
     assert.equal(part.if, undefined);
     assert.equal(part["continue-on-error"], undefined);
