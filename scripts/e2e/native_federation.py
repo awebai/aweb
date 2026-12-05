@@ -47,7 +47,6 @@ SERVICE_TOKEN = "native-federation-probe-service-token-32-bytes"
 # with no delivery origin as sender_route_missing (424), whichever party the
 # address names (awid/external_registry.py, federation_errors.py).
 ABSENT_ROUTE_REASON = "sender_route_missing"
-EMBEDDED_RESPONSE = "aweb: http 424: "
 ZONE_HEAD = (
     "$ORIGIN test.local.\n$TTL 1\n"
     "@ IN SOA ns.test.local. hostmaster.test.local. ({serial} 1 1 1 1)\n"
@@ -160,8 +159,10 @@ def configuration(work, source_sha, dns):
 
 
 def absent_delivery_origin_refusal(result):
-    """The send's structured refusal for an address with no delivery origin:
-    exit 2, numeric HTTP 424 and its reason. The message is not judged."""
+    """The send's typed refusal for an address with no delivery origin: exit
+    2, error code http_error, the integer HTTP status 424, and reason and
+    detail sender_route_missing. The message is not judged; the command
+    receipt keeps it."""
     if result.code != 2:
         raise AssertionError(
             f"the cross-server send exited {result.code}, not refused: {result.stdout} {result.stderr}"
@@ -178,25 +179,14 @@ def absent_delivery_origin_refusal(result):
     status = error.get("http_status")
     # An integer exactly: 424.0 or True would compare equal to a number.
     if (
-        type(status) is not int
+        error.get("code") != "http_error"
+        or type(status) is not int
         or status != 424
         or error.get("reason") != ABSENT_ROUTE_REASON
+        or error.get("detail") != ABSENT_ROUTE_REASON
     ):
         raise AssertionError(f"the send was refused for another reason: {error}")
     return error
-
-
-def embedded_response(error):
-    """The service's own response, as the CLI envelope at this head embeds it
-    in its message, when it is there to read; evidence, labelled apart."""
-    message = str((error or {}).get("message", ""))
-    if not message.startswith(EMBEDDED_RESPONSE):
-        return None
-    try:
-        response = json.loads(message[len(EMBEDDED_RESPONSE) :])
-    except ValueError:
-        return None
-    return response if isinstance(response, dict) else None
 
 
 def absent_route_verdict(result, reads, *, recipient_did_aw, controller_did):
@@ -232,20 +222,7 @@ def absent_route_verdict(result, reads, *, recipient_did_aw, controller_did):
         errors.append(
             f"registry namespace: {namespace}, not {controller_did}'s without an origin"
         )
-    response = embedded_response(error)
-    if response is None:
-        embedded = dict(retained=False)
-    else:
-        embedded = dict(
-            retained=True,
-            did_aw=response.get("did_aw"),
-            matches_registered_recipient=response.get("did_aw") == recipient_did_aw,
-        )
-        if not embedded["matches_registered_recipient"]:
-            errors.append(
-                f"embedded response: names {response.get('did_aw')}, not the registered {recipient_did_aw}"
-            )
-    return errors, dict(refused=error, reads=reads, embedded_response=embedded)
+    return errors, dict(refused=error, reads=reads)
 
 
 def answer(result, command):
@@ -1022,7 +999,8 @@ def absent_cross_server_route(probe):
     sets a namespace's delivery origin, so the send is refused as having
     none: exit 2, HTTP 424, sender_route_missing. Neither server stores it,
     and the registry shows the requested address bound to beta's registered
-    member and, like its namespace, without an origin. The reads are taken
+    member and, like its namespace, without an origin. The verdict rests on
+    the typed refusal and those independent reads only; the reads are taken
     whatever the refusal was, so a divergence carries them."""
     alpha, beta = probe.facts["alpha"], probe.facts["beta"]
     subject = f"cross-server {secrets.token_hex(4)}"

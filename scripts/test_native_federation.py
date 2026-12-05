@@ -155,7 +155,13 @@ class NativeFederationRefusal(unittest.TestCase):
     def test_the_observed_structured_refusal_is_the_absent_route(self):
         refused = probe.absent_delivery_origin_refusal(self.result(2, self.OBSERVED))
         self.assertEqual(
-            (refused["http_status"], refused["reason"]), (424, "sender_route_missing")
+            (
+                refused["code"],
+                refused["http_status"],
+                refused["reason"],
+                refused["detail"],
+            ),
+            ("http_error", 424, "sender_route_missing", "sender_route_missing"),
         )
 
     def test_prose_is_no_pass_criterion(self):
@@ -169,6 +175,10 @@ class NativeFederationRefusal(unittest.TestCase):
         del without_reason["error"]["reason"]
         without_status = {"error": dict(self.OBSERVED["error"])}
         del without_status["error"]["http_status"]
+        without_code = {"error": dict(self.OBSERVED["error"])}
+        del without_code["error"]["code"]
+        without_detail = {"error": dict(self.OBSERVED["error"])}
+        del without_detail["error"]["detail"]
         for code, payload in (
             (0, {"conversation_id": "c"}),
             (1, self.OBSERVED),
@@ -180,6 +190,10 @@ class NativeFederationRefusal(unittest.TestCase):
             (2, without_reason),
             (2, self.error(reason="recipient_identity_not_found")),
             (2, self.error(reason="")),
+            (2, without_code),
+            (2, self.error(code="refusal")),
+            (2, without_detail),
+            (2, self.error(detail="recipient_identity_not_found")),
         ):
             with self.assertRaises(AssertionError):
                 probe.absent_delivery_origin_refusal(self.result(code, payload))
@@ -204,20 +218,11 @@ class NativeFederationRefusal(unittest.TestCase):
             result, reads, recipient_did_aw=self.BOB, controller_did=self.CONTROLLER
         )
 
-    def test_the_observed_run_with_its_reads_passes_and_labels_the_embedded_response(
-        self,
-    ):
+    def test_the_observed_run_with_its_reads_passes_on_structure_and_reads(self):
         errors, evidence = self.verdict(self.result(2, self.OBSERVED), self.reads())
         self.assertEqual(errors, [])
         self.assertEqual(evidence["reads"], self.reads())
-        self.assertEqual(
-            evidence["embedded_response"],
-            {
-                "retained": True,
-                "did_aw": self.BOB,
-                "matches_registered_recipient": True,
-            },
-        )
+        self.assertEqual(set(evidence), {"refused", "reads"})
 
     def test_a_wrong_refusal_still_carries_every_independent_read(self):
         errors, evidence = self.verdict(
@@ -300,23 +305,23 @@ class NativeFederationRefusal(unittest.TestCase):
             self.assertEqual(len(errors), 1, stdout)
             self.assertIn("refusal", errors[0])
             self.assertEqual(evidence["reads"], self.reads())
-            self.assertEqual(evidence["embedded_response"], {"retained": False})
 
-    def test_an_embedded_did_aw_for_another_identity_fails(self):
+    def test_prose_naming_another_identity_does_not_decide_the_verdict(self):
         message = self.OBSERVED["error"]["message"].replace(self.BOB, "did:aw:other")
         errors, evidence = self.verdict(
             self.result(2, self.error(message=message)), self.reads()
         )
-        self.assertEqual(len(errors), 1)
-        self.assertIn("embedded", errors[0])
-        self.assertFalse(evidence["embedded_response"]["matches_registered_recipient"])
-
-    def test_an_unretained_embedded_response_is_labelled_not_failed(self):
-        errors, evidence = self.verdict(
-            self.result(2, self.error(message="no embedded response")), self.reads()
-        )
         self.assertEqual(errors, [])
-        self.assertEqual(evidence["embedded_response"], {"retained": False})
+        self.assertEqual(evidence["refused"]["message"], message)
+        unbound = dict(
+            address={
+                "did_aw": "did:aw:other",
+                "delivery": {"origin": None, "source": "namespace"},
+            }
+        )
+        errors, _ = self.verdict(self.result(2, self.OBSERVED), self.reads(**unbound))
+        self.assertEqual(len(errors), 1)
+        self.assertIn("registry address", errors[0])
 
 
 class NativeFederationBuild(unittest.TestCase):
