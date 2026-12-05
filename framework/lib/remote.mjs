@@ -176,6 +176,22 @@
  * (ensureCommit), a file whose blob the cache does not hold (ensureBlobs). Local git reads of the
  * cache (peel, ls-tree, cat-file) are what they always are.
  *
+ * READ-ONLY (`createReadSession({ offline: true, readOnly: true })`, private: aw's organisation check): an
+ * offline read that changes nothing under the cache root. It neither reads nor writes the parsed cache, and never
+ * touches, removes or prunes an entry. It writes no damage mark: a repository that carries one is
+ * E_REMOTE_UNREADABLE { reason: "damaged" }, left as it is, and damage a read finds fails that read as it does
+ * today. A record that does not parse is kept, and read as the record not there: an observation as not observed
+ * (E_REMOTE_UNREADABLE { reason: "not-cached", corrupt: true }), a verification as not verified (`holds()` false).
+ * A record of any kind that does not parse (an observation, a verification, a fact, an ls-remote record) is
+ * kept: the store reader removes nothing for a read-only session. A partial cache this git cannot read
+ * (PARTIAL_FETCH_GIT) is E_REMOTE_UNREADABLE { reason: "old-git", version }, neither rebuilt nor reported as a
+ * missing object. A verification is believed (`holds()`), never recorded. Every git it starts (cache-repo
+ * commands, the batch readers and the version probe) runs in the mode's own short environment
+ * (lib/instance-git.mjs readOnlyGitEnv): no inherited variable, no system or global configuration, no ssh
+ * command looked up, and optional locks off (GIT_OPTIONAL_LOCKS=0); cache-repo and batch commands also pass
+ * `--no-optional-locks`. What OFFLINE already refuses (observation, fetch, init, config, pins, locks) it never
+ * reaches.
+ *
  * VERIFIED STORE (`treeVerification`; kernel-private, not a contract):
  * `<cacheRoot>/.verified/<sha256([key, commit, dir, digest])>.json` records that the tree `dir` of
  * (repo key, commit), read from this cache, had the content digest `digest`:
@@ -198,6 +214,7 @@ import { fileURLToPath } from "node:url";
 import { oatsError } from "./errors.mjs";
 import { REFUSED_TEXT } from "./refused-text.mjs";
 import { killGroup, signalGroup, terminateGroup, watchGroup } from "./process-group.mjs";
+import { readOnlyGitEnv } from "./instance-git.mjs";
 import { identityHolderState, thisBoot, validPid } from "./session-seen.mjs";
 import { writeThroughPrivateFile } from "./write-through-private-file.mjs";
 import { processStartToken } from "./worktree-hooks.mjs";
@@ -377,6 +394,11 @@ export function gitEnv() {
     GIT_NO_LAZY_FETCH: "1",
   };
 }
+/** The environment a session's git runs under. A read-only session's is its own short one (READ-ONLY): no
+ *  inherited variable, no system or global configuration, and no ssh command, so none is looked up. */
+function sessionGitEnv(session) {
+  return session?.readOnly ? { ...readOnlyGitEnv(), GIT_ASKPASS: "/usr/bin/false", GIT_LITERAL_PATHSPECS: "1" } : gitEnv();
+}
 
 /** Every git child this module started that has not exited yet (runGit's and the batch readers'): what
  *  reapOnExit still has to end when the process exits. */
@@ -411,11 +433,11 @@ function reapOnExit() {
  * as its own process group: a timeout, an overflow or an abort kills the group, so
  * git's ssh or remote helper dies with it (a kill of git alone left them running until
  * their connection ended). `input` is written to git's stdin, which is then closed. Injectable via options.exec. */
-export function runGit(args, { cwd, maxBuffer = 16 * 1024 * 1024, timeout = GIT_TIMEOUT_MS, input, signal } = {}) {
+export function runGit(args, { cwd, maxBuffer = 16 * 1024 * 1024, timeout = GIT_TIMEOUT_MS, input, signal, env } = {}) {
   return new Promise((resolvePromise, reject) => {
     if (signal?.aborted) { reject(abortError(signal)); return; }
     // stdin is a pipe: written with `input` and closed, else never written, as execFile gave it.
-    const child = watchGroup(spawn("git", args, { cwd, env: gitEnv(), detached: true, stdio: ["pipe", "pipe", "pipe"] }));
+    const child = watchGroup(spawn("git", args, { cwd, env: env ?? gitEnv(), detached: true, stdio: ["pipe", "pipe", "pipe"] }));
     liveChildren.add(child);
     child.once("close", () => liveChildren.delete(child));
     if (input !== undefined) { child.stdin.on("error", () => { /* EPIPE after the child died: 'close' reports it */ }); child.stdin.end(input); }
@@ -479,6 +501,7 @@ function deadlineError(args) {
 /** `exec(args, opts)` under the session's deadline: its timeout (opts.timeout, else GIT_TIMEOUT_MS) cut to what is
  *  left, and no git started once nothing is. Without a deadline, exactly `exec(args, opts)`. */
 function sessionExec(exec, session, args, opts = {}) {
+  if (session?.readOnly) opts = { ...opts, env: sessionGitEnv(session) };
   if (session?.deadline == null) return exec(args, opts);
   const timeout = session.remaining(opts.timeout ?? GIT_TIMEOUT_MS);
   if (timeout <= 0) return Promise.reject(deadlineError(args));
@@ -1026,7 +1049,7 @@ function renderRemoteDisplay(value, source, { reference = false, fragment = fals
 function repoHandle(dir, exec, session) {
   // The cache is the kernel's own: no gc, and no `git maintenance run --auto --detach` (Git >= 2.47) left
   // repacking it after the command that fetched has returned (awebai/oats#451).
-  const local = (args, opts = {}) => sessionExec(exec, session, ["-C", dir, "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args], { cwd: dir, ...(session ? { signal: session.signal } : {}), ...opts });
+  const local = (args, opts = {}) => sessionExec(exec, session, [...(session?.readOnly ? ["--no-optional-locks"] : []), "-C", dir, "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args], { cwd: dir, ...(session ? { signal: session.signal } : {}), ...opts });
   return { dir, exec, local, session };
 }
 
@@ -1092,10 +1115,13 @@ function pinRef(oid) { return `refs/oats/commits/${oid}`; }
 
 class ReadSession {
   constructor({ maxAge = 0, now = Date.now, fingerprint = null, treeIndexBudget = TREE_INDEX_BUDGET, parsedLimits = null, batchTimeoutMs = GIT_TIMEOUT_MS,
-    cacheWriteWaitMs = CACHE_WRITE_WAIT_MS, fetchTimeoutMs = GIT_FETCH_TIMEOUT_MS, deadline = null, v0AdvertisementBudget = V0_ADVERTISEMENT_BUDGET, offline = false } = {}) {
+    cacheWriteWaitMs = CACHE_WRITE_WAIT_MS, fetchTimeoutMs = GIT_FETCH_TIMEOUT_MS, deadline = null, v0AdvertisementBudget = V0_ADVERTISEMENT_BUDGET, offline = false, readOnly = false } = {}) {
     if (!Number.isInteger(maxAge) || maxAge < 0 || maxAge > MAX_AGE_LIMIT) throw new TypeError(`maxAge must be an integer from 0 to ${MAX_AGE_LIMIT}`);
     if (typeof offline !== "boolean") throw new TypeError("offline must be true or false");
+    if (typeof readOnly !== "boolean") throw new TypeError("readOnly must be true or false");
+    if (readOnly && !offline) throw new TypeError("readOnly needs offline: a session that may fetch writes the cache");
     this.offline = offline;                // never reach a remote: the module header's OFFLINE
+    this.readOnly = readOnly;              // change nothing under the cache root: the module header's READ-ONLY
     if (deadline !== null && !Number.isFinite(deadline)) throw new TypeError("deadline must be null or a time in Date.now() milliseconds");
     this.maxAge = maxAge;
     this.now = now;
@@ -1203,6 +1229,15 @@ class ReadSession {
 export function createReadSession(options = {}) { return new ReadSession(options); }
 /** What an offline session (the module header's OFFLINE) answers for what this host's cache does not
  *  hold: the repository is named, and nothing was asked of it. */
+/** A read-only session's answer for a partial cache this git cannot read without fetching what it lacks on its
+ *  own: neither rebuilt nor reported as an object it does not hold. */
+function oldGitCache(ref, oid, version) {
+  return fail("E_REMOTE_UNREADABLE", `cannot read ${displayRepoRef(ref.url)}: its cache is partial, and git ${version?.text ?? "(unknown version)"} cannot read a partial cache (it needs ${PARTIAL_FETCH_GIT.join(".")}); a read-only read leaves it as it is`, { url: ref.url, key: ref.key, reason: "old-git", commit: oid, version: version?.text ?? null });
+}
+/** A read-only session's answer for a cache repository that carries a damage mark: left as it is, not read. */
+function damagedCache(ref, commit) {
+  return fail("E_REMOTE_UNREADABLE", `cannot read ${displayRepoRef(ref.url)}: this host's cache of it is marked damaged, and a read-only read leaves it as it is`, { url: ref.url, key: ref.key, reason: "damaged", commit });
+}
 function notCached(ref, what, extra = {}) {
   return fail("E_REMOTE_UNREADABLE", `cannot read ${displayRepoRef(ref.url)} without reaching it: ${what}. Any oats command that reads the workspace (oats status, oats spawn --preview) brings it to this host`, { url: ref.url, key: ref.key, reason: "not-cached", ...extra });
 }
@@ -1350,11 +1385,18 @@ function writeAtomicQuiet(file, text) {
 }
 /** Read and parse a JSON store file → value | undefined (absent, unreadable, corrupt: a corrupt or partial
  *  file is removed when it can be). */
-function readStoreFile(file) {
+/** A record that is there but does not parse: what readStoreFile answers for it when told to keep it. */
+const CORRUPT_RECORD = Symbol("corrupt record");
+function readStoreFile(file, session) {
   let text;
   try { text = readFileSync(file, "utf8"); } catch { return undefined; }
   try { return JSON.parse(text); }
-  catch { try { rmSync(file, { force: true }); } catch { /* nothing */ } return undefined; }
+  catch {
+    // A read-only session removes nothing: whatever reads a record, the corrupt one is kept (READ-ONLY).
+    if (session?.readOnly) return CORRUPT_RECORD;
+    try { rmSync(file, { force: true }); } catch { /* nothing */ }
+    return undefined;
+  }
 }
 
 function parsedDir(root, session) { return join(root, ".parsed", session.fingerprint ?? kernelFingerprint()); }
@@ -1384,7 +1426,8 @@ export async function memoAtCommit(refText, commit, item, compute, options = {})
  *  a corrupt or mismatched entry removed (a miss). */
 function parsedSlot(refText, commit, item, options) {
   const session = sessionOf(options);
-  if (!session || typeof commit !== "string" || !OID_RE.test(commit) || typeof item !== "string") return null;
+  // A read-only session neither reads nor writes the parsed cache: it computes from the cache repo.
+  if (!session || session.readOnly || typeof commit !== "string" || !OID_RE.test(commit) || typeof item !== "string") return null;
   let key;
   try { key = parseRepoRef(refText, options).key; } catch { return null; }
   const root = cacheRootOf(options);
@@ -1392,7 +1435,7 @@ function parsedSlot(refText, commit, item, options) {
   const fingerprint = session.fingerprint ?? kernelFingerprint();
   const file = join(dir, `${sha256(JSON.stringify([key, commit, item]))}.json`);
   const slot = { session, key, root, dir, fingerprint, file, hit: false };
-  const entry = readStoreFile(file);
+  const entry = readStoreFile(file, session);
   if (entry !== undefined) {
     const intact = entry && typeof entry === "object" && entry.v === 1 && entry.fingerprint === fingerprint && entry.key === key
       && entry.commit === commit && entry.item === item && Object.hasOwn(entry, "value") && Array.isArray(entry.nullProto);
@@ -1507,10 +1550,11 @@ export function treeVerification(refText, commit, dir, digest, options = {}) {
   return {
     holds() {
       if (entry === null) return false;
-      const rec = readStoreFile(file);
+      const rec = readStoreFile(file, sessionOf(options));
       return Boolean(rec) && typeof rec === "object" && rec.v === 1 && rec.key === ref.key && rec.commit === commit && rec.dir === rel && rec.digest === digest && rec.entry === entry;
     },
     record() {
+      if (sessionOf(options)?.readOnly) return false;
       return entry !== null && state() === entry && writeAtomicQuiet(file, JSON.stringify({ v: 1, key: ref.key, commit, dir: rel, digest, entry }));
     },
   };
@@ -1525,7 +1569,8 @@ const observationFile = (root, ref, atArgs) => join(root, ".observed", `${sha256
 /** A recorded observation of (ref.key, atArgs) reusable now under session.maxAge, else null. With
  *  `anyAge`, an intact record of any age (what the prefetch learns the last-read commit from). */
 function readObservation(root, ref, atArgs, session, { anyAge = false } = {}) {
-  const rec = readStoreFile(observationFile(root, ref, atArgs));
+  const rec = readStoreFile(observationFile(root, ref, atArgs), session);
+  if (rec === CORRUPT_RECORD) throw notCached(ref, "this host's record of its head does not parse, and a read-only read leaves it as it is", { corrupt: true });
   if (!rec || typeof rec !== "object" || rec.v !== 1 || rec.key !== ref.key || rec.urlDigest !== sha256(ref.url)) return null;
   if (!Array.isArray(rec.args) || rec.args.length !== atArgs.length || rec.args.some((a, i) => a !== atArgs[i])) return null;
   if (typeof rec.commit !== "string" || !OID_RE.test(rec.commit) || (rec.ref !== null && typeof rec.ref !== "string")) return null;
@@ -1555,7 +1600,7 @@ export function factObservation(options, kind, parts) {
   return {
     reuse() {
       if (session.maxAge <= 0) return undefined;
-      const rec = readStoreFile(file);
+      const rec = readStoreFile(file, session);
       if (!rec || typeof rec !== "object" || rec.v !== 1 || rec.kind !== kind || rec.digest !== digest || !("value" in rec)) return undefined;
       const at = typeof rec.observedAt === "string" ? Date.parse(rec.observedAt) : NaN, now = session.now();
       if (!Number.isFinite(at) || at > now + 5000 || now - at > session.maxAge * 1000) return undefined;
@@ -1563,9 +1608,11 @@ export function factObservation(options, kind, parts) {
       return rec.value;
     },
     record(value) {
+      if (session.readOnly) return;
       writeAtomicQuiet(file, JSON.stringify({ v: 1, kind, digest, value, observedAt: new Date(session.now()).toISOString() }));
     },
     forget() {
+      if (session.readOnly) return;
       try { rmSync(file, { force: true }); } catch { /* a record that cannot be removed is still read only within --max-age */ }
     },
   };
@@ -1601,6 +1648,7 @@ async function ensureCommit(ref, oid, options) {
   // A session keeps POSITIVE peels: a commit present in the cache stays present for the command
   // (pinned, and nothing here runs gc). A negative answer is never kept.
   const session = sessionOf(options);
+  if (session?.readOnly && existsSync(join(dir, DAMAGED_MARK))) throw damagedCache(ref, oid);
   const known = session?.peels.get(`${dir}\0${oid}`);
   if (known) return { repo: repoHandle(dir, options.exec ?? runGit, session), commit: known };
   const remember = (commit) => { if (session) { session.peels.set(`${dir}\0${oid}`, commit); session.peels.set(`${dir}\0${commit}`, commit); } return commit; };
@@ -1612,7 +1660,11 @@ async function ensureCommit(ref, oid, options) {
     let peeled = false; // the object store was asked already, and said no
     const usable = async (repo) => {
       if (!existsSync(join(dir, "HEAD")) || toRebuild(dir, session)) return null;
-      if (!keepsPartialCache(await readVersion(repo, ref)) && await fetchMode(repo) === "partial") return null;
+      const version = await readVersion(repo, ref);
+      if (!keepsPartialCache(version) && await fetchMode(repo) === "partial") {
+        if (session?.readOnly) throw oldGitCache(ref, oid, version);
+        return null;
+      }
       peeled = true;
       return asReadTimeout(repo, peelCommit(repo, oid));
     };
@@ -1781,7 +1833,7 @@ async function readVersion(repo, ref) {
   try {
     const timeout = session?.remaining(GIT_TIMEOUT_MS) ?? GIT_TIMEOUT_MS;
     if (timeout <= 0) throw deadlineError(["--version"]);
-    return await probeGitVersion(repo.exec, { timeout, signal: session?.signal });
+    return await probeGitVersion(repo.exec, { timeout, signal: session?.signal, ...(session?.readOnly ? { env: sessionGitEnv(session) } : {}) });
   } catch (error) {
     throw unreadable(ref, error, { cacheDir: repo.dir, stage: "fetch" });
   }
@@ -1826,7 +1878,8 @@ function forgetCacheRepo(repo) {
  *  asks for a rebuild, and a rebuild that already happened took the mark with it. */
 const DAMAGED_MARK = "oats-damaged";
 function markCacheDamaged(repo, why) {
-  try { writeFileSync(join(repo.dir, DAMAGED_MARK), `${why}\n`); } catch { /* the read's problem stands either way */ }
+  // A read-only session leaves the repository as it is; the read's problem stands.
+  if (!repo.session?.readOnly) { try { writeFileSync(join(repo.dir, DAMAGED_MARK), `${why}\n`); } catch { /* the read's problem stands either way */ } }
   // The finding session keeps its reader, peels and tree indexes of the repository: they are still true, and
   // freshCache forgets them when the repository actually goes.
   repo.session?.damaged.add(repo.dir);
@@ -2156,9 +2209,9 @@ function protocolPinned(exec, session) {
  *  that cannot be read, is corrupt or has expired is no record: v0 is tried, never an error. */
 const LS_REMOTE_TIMEOUT_RECORD_MS = 7 * 24 * 3600 * 1000;
 const lsRemoteRecordFile = (root, ref, reason) => join(root, ".ls-remote", `${sha256(ref.key)}.${reason}.json`);
-function lsRemoteV2Recorded(root, ref, now) {
+function lsRemoteV2Recorded(root, ref, now, session) {
   const record = (reason) => {
-    const rec = readStoreFile(lsRemoteRecordFile(root, ref, reason));
+    const rec = readStoreFile(lsRemoteRecordFile(root, ref, reason), session);
     return rec && typeof rec === "object" && rec.protocol === "v2" && rec.reason === reason ? rec : null;
   };
   if (record("overflow")) return true;
@@ -2200,7 +2253,7 @@ async function observeLive(ref, args, at, options) {
   const url = displayRepoRef(ref.url);
   const say = (notice) => { if (session && !session.notices.includes(notice)) session.notices.push(notice); };
   let out = null, retried = null;
-  const v0 = isHeadAt(at) && !lsRemoteV2Recorded(root, ref, now()) && !(await protocolPinned(exec, session));
+  const v0 = isHeadAt(at) && !lsRemoteV2Recorded(root, ref, now(), session) && !(await protocolPinned(exec, session));
   // A command given up while its protocol was asked starts no ls-remote.
   if (signal?.aborted) throw unreadable(ref, abortError(signal), { at: at ?? null });
   if (v0) {
@@ -2420,7 +2473,7 @@ function killChild(child) {
  */
 function openBatch(dir, timeoutMs = GIT_TIMEOUT_MS, session = null) {
   // Detached, as its own process group: killChild's group kill also ends anything git started.
-  const child = watchGroup(spawn("git", ["-C", dir, "-c", "gc.auto=0", "cat-file", "--batch"], { cwd: dir, env: gitEnv(), detached: true, stdio: ["pipe", "pipe", "pipe"] }));
+  const child = watchGroup(spawn("git", [...(session?.readOnly ? ["--no-optional-locks"] : []), "-C", dir, "-c", "gc.auto=0", "cat-file", "--batch"], { cwd: dir, env: sessionGitEnv(session), detached: true, stdio: ["pipe", "pipe", "pipe"] }));
   liveChildren.add(child);
   child.once("close", () => liveChildren.delete(child));
   const queue = [];                    // { resolve, reject, budget, size? }
