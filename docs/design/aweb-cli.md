@@ -1710,6 +1710,41 @@ validation and retained recovery. This parser performs no network or home
 operation; its HTTP fixture only proves byte-preserving composition with the
 new inspect transport, not a real invitation or hosted admission.
 
+### 3.5 Native fixed-subject request construction (.11.6)
+
+The internal native request builder consumes the existing checked
+`idexchange.AdmissionSubject`, not another key inferred from a certificate's
+issuer or a later registry response. Mint carries only `subject_id`,
+`subject_did_key`, `subject_id_chain`, optional starter `id_chain`, optional
+`for_human`, `alias_hint` and `expires_in_seconds`. The subject and starter
+chains remain separate. An omitted body starter chain is only an omitted
+carrier: the later adapter/service must still obtain current starter evidence,
+bind its exact identity/key and compare strict canonical chains if both body
+and header carriers are supplied. The builder resolves no human default.
+
+Inspect carries only the whole original `token`. Accept carries that token,
+the prepared subject's three fields, derived `identity_scope`, and exactly one
+final `alias` (local) or `name` (global). The constructors take ASCII labels in
+the frozen wire alphabet, trim them, and lowercase global names. They are
+producers of that supported selection, not replacements for the service's full
+input validators. `alias_hint` is never used as the final accept label. The
+whole encoded token is bounded at 256 bytes for these request DTOs, separately
+from the shareable parser's stdin limit. Explicit `for_human` must be a
+canonical registered-ID spelling; that syntax establishes no person's current
+authority. Omission is distinct from a supplied empty value. A selected
+lifetime is an integer from 60 through 2592000 seconds; omission leaves the
+service's 86400-second default unresolved in the body.
+
+Construction returns an immutable operation/body snapshot; explicit body
+retrieval clones its bytes and ordinary formatting/JSON withhold them. Invalid
+construction returns neither an operation nor a body. Construction neither
+dispatches nor persists an attempt. A caller must retain the same original
+bytes and operands across uncertain outcomes, join the original selected
+service/team/home/key with current evidence before effects, and use only the
+new paths. Rebuilding a body alone supplies no retry safety, current starter or
+subject/creator/issuer/human authority, or slot/journal recovery. There is no
+CLI or hosted-route caller in this component.
+
 ## Appendix A. The released provider's calls into `aw`
 
 The calls shipped oats-aweb v1.49.2 (commit `1c5c972382`) makes, with the
