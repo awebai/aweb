@@ -92,6 +92,16 @@ It returns its evidence, or raises.
   rerun. The same file in another member's home is `member_mismatch`, and a
   reissued certificate is `certificate_conflict`, each with the home
   unchanged.
+- `aweb/id-exchange/agent-cross-issuer-admission` exercises an agent's native
+  root invitation/request/approval/import, exact retained-result retries, and
+  refusal of a substituted signed response for another key. Issuer A's local
+  agent is admitted to team B with its original key and chain. Independent
+  registry rows and certificate status, the installed artifacts, SDK signature
+  verification and the connected service row establish the separate effects.
+  Fetching B's certificate from A's team refuses and changes no home or store.
+  The fixture controls both namespace keys and DNS. This is a self-hosted
+  agent-only case; attended person enrollment, customer delegation, team
+  invitation acceptance and two-service federation remain separate coverage.
 - `aweb/id-create/local` creates a seat's key-only identity with
   `aweb id create --local`, checks aw's `identity.yaml` and `signing.key` under
   the standing marker, and checks that a rerun returns the same identity.

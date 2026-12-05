@@ -1002,6 +1002,236 @@ def id_team_install_cert():
     )
 
 
+def id_exchange_cross_issuer_admission():
+    """A root-A local agent joins team B with its original key and chain.
+
+    Identity issuance and membership have different owners. This is a
+    fixture-controlled agent path, not attended person enrollment, invitation
+    acceptance, customer delegation or federation between services.
+    """
+    issuer = team_owned("exchange-issuer")
+    team = team_owned("exchange-team")
+    member = joining(issuer, str(WORK / "aweb/exchange-agent"), "exchange-agent")
+    other = joining(team, str(WORK / "aweb/exchange-other"), "exchange-other")
+    home = Path(member["home"])
+    request = Path(f"{home}.request.json")
+    response = Path(f"{home}.response.json")
+    issued = json.loads(response.read_text())
+    chain = json.loads((home / "id-chain.json").read_text())
+    if chain != issued["chain"] or len(chain["certificates"]) != 1:
+        raise AssertionError("the installed chain differs from the exact issued leaf")
+    leaf = chain["certificates"][0]["certificate"]
+    namespace = registry_get(f"/v1/namespaces/{issuer['domain']}")
+    controller = namespace["controller_did"]
+    if (
+        leaf["id"],
+        leaf["domain"],
+        leaf["parent"],
+        leaf["kind"],
+        leaf["issuer_key"],
+    ) != (
+        member["did"],
+        issuer["domain"],
+        {"kind": "namespace", "id": issuer["domain"]},
+        "agent",
+        controller,
+    ):
+        raise AssertionError(f"the issued leaf has another binding: {leaf}")
+    if registered(issuer, member["did"])[1] or registered(team, member["did"])[1]:
+        raise AssertionError("identity issuance conferred team membership")
+
+    # Retained result: root approval returns the same signed response, and
+    # reimport of that exact response changes no home or registry/server row.
+    homes = [issuer["owner"][2], team["owner"][2], member["home"], other["home"]]
+    before = ([home_bytes(path) for path in homes], store_digests())
+    replay = Path(f"{home}.replay.json")
+    approved = aweb(
+        *issuer["root"], "approve", issued["request_id"], "--out", str(replay)
+    )
+    if approved.returncode != 0 or replay.read_bytes() != response.read_bytes():
+        raise AssertionError(
+            "approval retry did not return the exact retained response"
+        )
+    imported = answer(
+        aweb(
+            *member["flags"],
+            "id",
+            "parent",
+            "import",
+            str(response),
+            "--domain",
+            issuer["domain"],
+            "--registry",
+            REGISTRY,
+        ),
+        "reimport the retained response",
+    )
+    if (imported["id"], imported["request_id"], imported["registration"]) != (
+        member["did"],
+        issued["request_id"],
+        "",
+    ):
+        raise AssertionError(f"reimport selected another attempt: {imported}")
+    if ([home_bytes(path) for path in homes], store_digests()) != before:
+        raise AssertionError("retained-result retry changed a home or store")
+
+    refused_issuer = refusal(
+        aweb(*team["root"], "receive", str(request)),
+        "receive A's request in B's controller home",
+    )
+    if (refused_issuer["code"], refused_issuer["message"]) != (
+        "error",
+        "request_binding_mismatch",
+    ):
+        raise AssertionError(f"crossed issuer refused otherwise: {refused_issuer}")
+    if ([home_bytes(path) for path in homes], store_digests()) != before:
+        raise AssertionError("crossed issuer changed a home or store")
+
+    # Keep the original request id, but substitute the other root's actual
+    # signed response for another key. No fabricated certificate is used.
+    crossed = json.loads(Path(f"{other['home']}.response.json").read_text())
+    crossed["request_id"] = issued["request_id"]
+    crossed_file = Path(f"{home}.crossed.json")
+    crossed_file.write_text(json.dumps(crossed))
+    refused_import = refusal(
+        aweb(
+            *member["flags"],
+            "id",
+            "parent",
+            "import",
+            str(crossed_file),
+            "--domain",
+            issuer["domain"],
+            "--registry",
+            REGISTRY,
+        ),
+        "import another issuer's response for another key",
+    )
+    if (refused_import["code"], refused_import["message"]) != (
+        "error",
+        "request_binding_mismatch",
+    ):
+        raise AssertionError(
+            f"response substitution refused otherwise: {refused_import}"
+        )
+    if ([home_bytes(path) for path in homes], store_digests()) != before:
+        raise AssertionError("a refused response substitution changed a home or store")
+
+    added = admitted(team, member)
+    team_key, rows = registered(team, member["did"])
+    if len(rows) != 1 or rows[0]["revoked"] or rows[0]["identity_scope"] != "local":
+        raise AssertionError(f"the registry holds unexpected membership: {rows}")
+    cert = held_as_registered(member, team, rows, added["certificate_id"])
+    if (cert["team_id"], cert["team_did_key"], cert["member_did_key"]) != (
+        team["team_id"],
+        team_key,
+        member["did"],
+    ) or len({controller, team_key, member["did"], other["did"]}) != 4:
+        raise AssertionError(
+            "identity issuer, team authority and recipient keys were conflated"
+        )
+    if json.loads((home / "id-chain.json").read_text()) != chain:
+        raise AssertionError("admission replaced the identity's original chain")
+    if registered(issuer, member["did"])[1]:
+        raise AssertionError("joining B also admitted the agent to issuer A's team")
+    status = registry_get(
+        f"/v1/namespaces/{team['domain']}/teams/crew/certificates/{added['certificate_id']}/status"
+    )
+    if (status["status"], status["team_did_key"]) != ("active", team_key):
+        raise AssertionError(
+            f"membership is not current under the team's key: {status}"
+        )
+
+    # An independent SDK verifier checks the signed artifacts, not the CLI's
+    # claim of success. Current namespace and team keys above come from the
+    # real registry. This is signature/binding proof, not a person-kind claim.
+    verified = subprocess.run(
+        [
+            SERVER_PYTHON,
+            "-c",
+            "import json,sys\n"
+            "from pathlib import Path\n"
+            "from awid.id_certificate_request import parse_id_certificate_response\n"
+            "from awid.id_certificates import verify_id_certificate,IDCertificateError\n"
+            "from awid.team_certificate import verify_team_certificate_signature\n"
+            "x=json.load(sys.stdin)\n"
+            "r=parse_id_certificate_response(Path(x['response']).read_bytes(),request=Path(x['request']).read_bytes())\n"
+            "verify_id_certificate(r['chain']['certificates'][0],issuer_key=x['controller'])\n"
+            "verify_team_certificate_signature(x['certificate'],x['team_key'])\n"
+            "try: verify_id_certificate(r['chain']['certificates'][0],issuer_key=x['team_key'])\n"
+            "except IDCertificateError: pass\n"
+            "else: raise AssertionError('a team key passed as identity issuer')\n"
+            "print(json.dumps({'signatures_verified':True,'wrong_issuer_refused':True}))",
+        ],
+        input=json.dumps(
+            dict(
+                request=str(request),
+                response=str(response),
+                controller=controller,
+                certificate=cert,
+                team_key=team_key,
+            )
+        ),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    verification = answer(verified, "independent SDK artifact verification")
+
+    before = ([home_bytes(path) for path in homes], store_digests())
+    refused_team = refusal(
+        fetch_cert(member, issuer, added["certificate_id"]),
+        "fetch B's certificate from issuer A's team",
+    )
+    if (refused_team.get("code"), refused_team.get("http_status")) != (
+        "http_error",
+        404,
+    ):
+        raise AssertionError(f"crossed team fetch refused otherwise: {refused_team}")
+    if ([home_bytes(path) for path in homes], store_digests()) != before:
+        raise AssertionError("crossed team fetch changed a home or store")
+    connected = answer(
+        aweb(
+            *member["flags"],
+            "workspace",
+            "connect",
+            "--service",
+            SERVICE,
+            "--team",
+            team["team_id"],
+        ),
+        "connect cross-issuer member",
+    )
+    stored = server_row(
+        "SELECT w.team_id, w.alias, a.did_key FROM aweb.workspaces w "
+        "JOIN aweb.agents a ON a.agent_id = w.agent_id "
+        "WHERE w.workspace_id = $1::uuid AND w.deleted_at IS NULL",
+        connected["workspace_id"],
+    )
+    if stored != {
+        "team_id": team["team_id"],
+        "alias": member["alias"],
+        "did_key": member["did"],
+    }:
+        raise AssertionError(f"the server connected another member: {stored}")
+    return dict(
+        pairing="self-hosted",
+        identity_issuer=issuer["domain"],
+        team_id=team["team_id"],
+        subject_key=member["did"],
+        controller=controller,
+        team_key=team_key,
+        request_id=issued["request_id"],
+        certificate_id=added["certificate_id"],
+        status=status,
+        verification=verification,
+        refused_issuer=refused_issuer,
+        refused_import=refused_import,
+        refused_team=refused_team,
+        stored=stored,
+    )
+
+
 def id_create_local():
     """A seat's key-only identity: aweb id create --local writes aw's
     identity.yaml and signing.key under the standing marker, registers
@@ -2184,6 +2414,7 @@ CASES = {
     "aweb/id-team/add-member": id_team_add_member,
     "aweb/id-team/fetch-cert": id_team_fetch_cert,
     "aweb/id-team/install-cert": id_team_install_cert,
+    "aweb/id-exchange/agent-cross-issuer-admission": id_exchange_cross_issuer_admission,
     "aweb/id-create/local": id_create_local,
     "aweb/id-create/no-address": id_create_no_address,
     "aweb/init/unsupported-zero-effects": init_unsupported_zero_effects,

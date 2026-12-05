@@ -20,6 +20,7 @@ REQUIRED_CASES = [
     "aweb/id-team/add-member",
     "aweb/id-team/fetch-cert",
     "aweb/id-team/install-cert",
+    "aweb/id-exchange/agent-cross-issuer-admission",
     "aweb/id-create/local",
     "aweb/id-create/no-address",
     "aweb/init/unsupported-zero-effects",
@@ -50,9 +51,7 @@ PENDING_THROUGH_AWEB = [
     "retirement",
     "apps: aweb plugin install and approval of a served app, and grant mint binding its tools (the server fetches manifests over HTTPS only; the folio-wakes lane runs them with Folio and Tasks)",
     "human paths: agent-to-human mail by address, human-to-agent mail, human chat refusal, hosted explicit encrypted refusal",
-    # No aweb command makes a chained registered issuer until the person lane;
-    # the person-to-machine head (aweb-adyx.5) adds the case that clears this.
-    "identity exchange: id child, id parent",
+    "identity exchange: attended person, person-to-machine and machine-to-seat (root-to-local-agent is covered)",
 ]
 COVERAGE_SUMMARY = (
     "covers no one-organisation user paths yet; aw's paths are covered by main's gate"
