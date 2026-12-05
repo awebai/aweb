@@ -21,14 +21,14 @@ const HostedInvitationTokenInputLimit = 64 * 1024
 type HostedInvitationToken struct {
 	// Keep bearer bytes out of ordinary formatting even when this value occurs
 	// in a caller's unexported container, where fmt cannot call our Formatter.
-	fields func() (encoded, service string)
+	fields func() (encoded, service, inner string)
 }
 
 func (t HostedInvitationToken) Encoded() string {
 	if t.fields == nil {
 		return ""
 	}
-	encoded, _ := t.fields()
+	encoded, _, _ := t.fields()
 	return encoded
 }
 
@@ -36,7 +36,7 @@ func (t HostedInvitationToken) ServiceURL() string {
 	if t.fields == nil {
 		return ""
 	}
-	_, service := t.fields()
+	_, service, _ := t.fields()
 	return service
 }
 
@@ -137,7 +137,7 @@ func ParseHostedInvitationToken(input string) (HostedInvitationToken, error) {
 	if err != nil || strings.Contains(service, envelope.Token) || strings.Contains(service, strings.TrimPrefix(envelope.Token, "aw_inv_")) {
 		return HostedInvitationToken{}, malformedInvitationToken()
 	}
-	return HostedInvitationToken{fields: func() (string, string) { return token, service }}, nil
+	return HostedInvitationToken{fields: func() (string, string, string) { return token, service, envelope.Token }}, nil
 }
 
 // Port the generic released selection normalization (service_url.go:10-30),
@@ -152,4 +152,14 @@ func invitationServiceURL(raw string) (string, error) {
 	u.Path = strings.TrimSuffix(u.Path, "/")
 	u.RawPath = ""
 	return strings.TrimSuffix(u.String(), "/"), nil
+}
+
+// Match the serving encoder's public eight-character diagnostic prefix without
+// exposing or separately forwarding the inner bearer.
+func (t HostedInvitationToken) hasDiagnosticPrefix(prefix string) bool {
+	if t.fields == nil || len(prefix) != 8 {
+		return false
+	}
+	_, _, inner := t.fields()
+	return strings.HasPrefix(inner, "aw_inv_"+prefix)
 }
