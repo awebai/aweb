@@ -1,0 +1,42 @@
+{
+  "generated_by": "awid.organisation_record (Python SDK) at aeal.7 0fa9c5e5; seed = sha256('aweb organisation record v1 controller')",
+  "controller_seed_hex": "77859bfd614b5e52cac8a02c9ed4ca054cbf21e5b72b203b964f0078f114752b",
+  "controller_did_key": "did:key:z6MkfvW2RV783Ec4qezwjx3nStV4VxpaBY6GmN2VYUBAdCgt",
+  "domain": "oats.example",
+  "registry_origin": "https://registry.oats.example",
+  "signing_bytes_hex": "617765622e6f7267616e69736174696f6e2d7265636f72642f310a7b2261646d696e5f7465616d5f6964223a2261646d696e3a6f6174732e6578616d706c65222c22646566696e6974696f6e5f636f6d6d6974223a2230313233343536373839616263646566303132333435363738396162636465663031323334353637222c22646f6d61696e223a226f6174732e6578616d706c65222c2265766572795f6167656e745f616e73776572735f746f5f615f706572736f6e223a747275652c22697373756572223a2268747470733a2f2f72656769737472792e6f6174732e6578616d706c65222c227465616d73223a5b7b226d616368696e655f696473223a5b5d2c226f7065726174696f6e73223a5b5d2c227065726d616e656e745f6167656e7473223a5b5d2c227465616d5f6964223a2261646d696e3a6f6174732e6578616d706c65227d2c7b226d616368696e655f696473223a5b2272656c656173652d31225d2c226f7065726174696f6e73223a5b227465616d732e726f74617465225d2c227065726d616e656e745f6167656e7473223a5b7b226469645f6177223a226469643a61773a327a3676336b68777a7779486b73674a6a626e7a756b70564e333536222c226f776e65725f6469645f6177223a226469643a61773a3443367370765848575a6a6633457659756d71427a796a7a43644148227d5d2c227465616d5f6964223a2272656c656173653a6f6174732e6578616d706c65227d5d2c2276223a317d",
+  "signed": {
+    "record": {
+      "v": 1,
+      "domain": "oats.example",
+      "issuer": "https://registry.oats.example",
+      "definition_commit": "0123456789abcdef0123456789abcdef01234567",
+      "every_agent_answers_to_a_person": true,
+      "admin_team_id": "admin:oats.example",
+      "teams": [
+        {
+          "team_id": "admin:oats.example",
+          "machine_ids": [],
+          "permanent_agents": [],
+          "operations": []
+        },
+        {
+          "team_id": "release:oats.example",
+          "machine_ids": [
+            "release-1"
+          ],
+          "permanent_agents": [
+            {
+              "did_aw": "did:aw:2z6v3khwzwyHksgJjbnzukpVN356",
+              "owner_did_aw": "did:aw:4C6spvXHWZjf3EvYumqBzyjzCdAH"
+            }
+          ],
+          "operations": [
+            "teams.rotate"
+          ]
+        }
+      ]
+    },
+    "signature": "oOpV1ouCf1DKdp1cP9yz8KZWdFhgzaM4ajpEsVRejC6CJCJzqzr5YsdmwtSUmjJwmhfHVvxvDhrQHvS8VKF9BQ"
+  }
+}
