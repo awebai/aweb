@@ -5,6 +5,7 @@ import json
 import socket
 import ssl
 import struct
+import time
 
 import pytest
 import trustme
@@ -385,3 +386,103 @@ async def test_a_reset_during_the_tls_handshake_is_never_retried() -> None:
     assert error.value.reason == "sender_registry_unavailable"
     assert seen == ["ipv6"]
     assert client.selected_ip == "::1"
+
+
+def _stall_tcp_connects_to(monkeypatch, stalled_ip: str) -> list[str]:
+    """The TCP connect to stalled_ip never completes, as to an address that
+    drops every SYN; every other connect is the real one. The production pool,
+    backend, connect timeout and deadline run unchanged."""
+    import anyio
+
+    attempts: list[str] = []
+    real_connect = anyio.connect_tcp
+
+    async def connect_tcp(remote_host, remote_port, **kwargs):
+        attempts.append(str(remote_host))
+        if str(remote_host) == stalled_ip:
+            await anyio.sleep_forever()
+        return await real_connect(remote_host, remote_port, **kwargs)
+
+    monkeypatch.setattr(anyio, "connect_tcp", connect_tcp)
+    return attempts
+
+
+@pytest.mark.asyncio
+async def test_a_connect_that_times_out_leaves_time_for_the_next_address(
+    monkeypatch,
+) -> None:
+    # The first admitted address never answers the TCP connect: its connect
+    # times out within part of the one deadline, and the second address,
+    # reachable, answers before that deadline.
+    server_context, client_context = _tls_contexts()
+    seen: list[str] = []
+    server = await asyncio.start_server(
+        _json_handler(b"200 OK", b'{"ok":true}', seen, "ipv4"),
+        "127.0.0.1",
+        0,
+        ssl=server_context,
+    )
+    port = server.sockets[0].getsockname()[1]
+    attempts = _stall_tcp_connects_to(monkeypatch, "::1")
+    client = PinnedRegistryHTTP(
+        origin=f"https://registry.test:{port}",
+        approved_ips=("::1", "127.0.0.1"),
+        authority_generation=7,
+        ssl_context=client_context,
+        timeout_seconds=1.0,
+    )
+    started = time.monotonic()
+    try:
+        assert await client.get_json("/v1/test") == {"ok": True}
+    finally:
+        await client.aclose()
+        server.close()
+        await server.wait_closed()
+    assert time.monotonic() - started < 1.0
+    assert attempts == ["::1", "127.0.0.1"]
+    assert seen == ["ipv4"]
+    assert client.selected_ip == "127.0.0.1"
+
+
+@pytest.mark.asyncio
+async def test_the_next_address_gets_only_what_remains_of_the_one_deadline(
+    monkeypatch,
+) -> None:
+    # The first address's connect times out and the second connects but never
+    # answers: the request is refused when the one deadline ends, not after a
+    # fresh deadline for the second address.
+    server_context, client_context = _tls_contexts()
+    seen: list[str] = []
+
+    async def never_answer(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        seen.append("ipv4")
+        await asyncio.sleep(30)
+
+    server = await asyncio.start_server(
+        never_answer, "127.0.0.1", 0, ssl=server_context
+    )
+    port = server.sockets[0].getsockname()[1]
+    attempts = _stall_tcp_connects_to(monkeypatch, "::1")
+    client = PinnedRegistryHTTP(
+        origin=f"https://registry.test:{port}",
+        approved_ips=("::1", "127.0.0.1"),
+        authority_generation=7,
+        ssl_context=client_context,
+        timeout_seconds=1.0,
+    )
+    started = time.monotonic()
+    try:
+        with pytest.raises(FederationAuthorityError) as error:
+            await client.get_json("/v1/test")
+    finally:
+        await client.aclose()
+        server.close()
+        await server.wait_closed()
+    elapsed = time.monotonic() - started
+    assert error.value.reason == "sender_registry_unavailable"
+    assert 1.0 <= elapsed < 1.3
+    assert attempts == ["::1", "127.0.0.1"]
+    assert seen == ["ipv4"]

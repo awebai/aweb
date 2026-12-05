@@ -15,6 +15,14 @@ import httpcore
 from awid.federation_errors import FederationAuthorityError
 
 
+# An address that is not the last gets at most this long, and at most half of
+# what remains of the request's one deadline, to accept a TCP connection, so
+# that a silent address leaves time for the next. It is the federated delivery
+# transport's connect budget (aweb server, federation/transport.py,
+# FALLBACK_CONNECT_TIMEOUT_SECONDS).
+FALLBACK_CONNECT_TIMEOUT_SECONDS = 2.0
+
+
 class _TCPConnectFailed(httpcore.ConnectError):
     """The TCP connect itself failed: no connection to the address was made."""
 
@@ -159,12 +167,22 @@ class PinnedRegistryHTTP:
         # later requests.
         selected = self.selected_ip
         candidates = [selected] + [ip for ip in self.approved_ips if ip != selected]
+        loop = asyncio.get_running_loop()
         try:
-            async with asyncio.timeout(self.timeout_seconds):
+            async with asyncio.timeout(self.timeout_seconds) as deadline:
                 for index, ip in enumerate(candidates):
+                    attempt_timeout = timeout
+                    if index < len(candidates) - 1:
+                        remaining = deadline.when() - loop.time()
+                        attempt_timeout = {
+                            **timeout,
+                            "connect": min(
+                                FALLBACK_CONNECT_TIMEOUT_SECONDS, remaining / 2
+                            ),
+                        }
                     try:
                         response, body = await self._exchange(
-                            self._request(path, ip, headers, timeout)
+                            self._request(path, ip, headers, attempt_timeout)
                         )
                     except (_TCPConnectFailed, _TCPConnectTimedOut):
                         if index == len(candidates) - 1:
