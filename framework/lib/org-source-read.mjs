@@ -31,6 +31,8 @@ export const REQUEST_LIMIT = 64 * 1024;
 export const ROW_LIMIT = 64;
 /** The bound of a returned path, a source and a lock path, in UTF-8 bytes (v8 §3). */
 export const PATH_BYTES = 1024;
+/** At most this many items per row: souls, capabilities, resolutions, problems and skipped entries (v4 §3). */
+const ITEM_LIMIT = 4096;
 /** The bound of a package id and of a version, in UTF-8 bytes (v8 §3). */
 export const NAME_BYTES = 256;
 /** The bound of an untrusted diagnostic message, in UTF-8 bytes (v8 §3). */
@@ -184,7 +186,7 @@ async function readSources(request, { cache, session }) {
   const read = new Map();
   for (const row of request.packages) packages.push(await packageRow(row, lock, { remote, remoteOptions, read }));
   if (read.size) await describePackageSouls(packages, read, lock.lock, request, { remoteOptions });
-  return { v: VERSION, cache, repositories: [], packages };
+  return { v: VERSION, cache, repositories: [], packages: packages.map(boundedPackageRow) };
 }
 
 /** The deployment's lock as the package rows see it: none asked for, absent, invalid, or read (readLockIfPresent,
@@ -307,6 +309,18 @@ function selectedPackageOf(soulEntry, name, from, lock) {
   if (from === "here" && typeof soulEntry.package === "string") return soulEntry.package;
   if (from !== "package") return null;
   try { return packageProviding(lock, name)?.id ?? null; } catch { return null; }
+}
+
+/** A verified package row within its enumeration bounds (v3 §7.4, v8 §3), else the over-budget row with its full
+ *  pin and one `limit`: `items` first, then `path-bytes`. */
+function boundedPackageRow(row) {
+  if (row.status !== "verified") return row;
+  const over = (limit) => ({ id: row.id, version: row.version, status: "incomplete", reason: "over-budget", pin: row.pin, limit });
+  const items = row.souls.length + row.capabilities.length + row.problems.length + row.souls.reduce((n, soul) => n + soul.resolutions.length, 0);
+  if (items > ITEM_LIMIT) return over({ name: "items", value: ITEM_LIMIT });
+  const paths = [...row.capabilities.map((c) => c.dir), ...row.souls.flatMap((soul) => [soul.path, soul.dir]), ...row.problems.map((p) => p.path)];
+  if (paths.some((path) => bytesOf(path) > PATH_BYTES)) return over({ name: "path-bytes", value: PATH_BYTES });
+  return row;
 }
 
 /** A relative path as the result carries one (v5 §2): `/`-separated, not absolute, no empty, `.` or `..` segment. */

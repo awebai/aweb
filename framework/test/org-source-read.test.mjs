@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { oatsError } from "../lib/errors.mjs";
-import { OATS_ALIAS_SYMLINK, createReadSession, defaultCacheRoot, fetchRemoteTree, observeRemote, parseRepoRef } from "../lib/remote.mjs";
+import { OATS_ALIAS_SYMLINK, createReadSession, defaultCacheRoot, fetchRemoteTree, observeRemote, parseRepoRef, treeVerification } from "../lib/remote.mjs";
 import { LOCK_FILE, LOCK_VERSION, verifyLockedPackage } from "../lib/packages.mjs";
 import { entry, incompleteOf, REQUEST_LIMIT } from "../lib/org-source-read.mjs";
 
@@ -367,4 +367,55 @@ test("a lock entry whose path is not a wire path is that row's lock-invalid, wit
     assert.deepEqual(rows[i], { id, version: "v1", status: "not-verified", why: "lock-invalid", lock: f.lockFile });
   }
   assert.doesNotMatch(JSON.stringify(rows), /\/abs\/oats-package|\.\.\//, "the raw path never reaches the envelope");
+});
+
+test("items: a package row over 4 096 items (souls, capabilities, resolutions, problems) is over-budget with its pin; at 4 096 the ordinary row", async () => {
+  const soulWith = (n) => SOUL_YAML("s", `capabilities:\n${Array.from({ length: n }, (_, i) => `  k${i}: off\n`).join("")}`);
+  const at = await verifiedPackage({ soul: soulWith(4094) });
+  const [ordinary] = await packagesOf(at, [{ id: "p", version: "v1.0.0" }]);
+  assert.equal(ordinary.status, "verified");
+  assert.equal(ordinary.souls[0].resolutions.length, 4094);
+  const over = await verifiedPackage({ soul: soulWith(4095) });
+  assert.deepEqual(await packagesOf(over, [{ id: "p", version: "v1.0.0" }]), [
+    { id: "p", version: "v1.0.0", status: "incomplete", reason: "over-budget", pin: pinOf(over), limit: { name: "items", value: 4096 } },
+  ]);
+});
+
+/** A package whose pin path is `path` bytes long, built with git plumbing (a checkout of a path near 1 024 bytes
+ *  fails on macOS, PATH_MAX 1 024), cached, and with its verification recorded through the kernel's own
+ *  treeVerification record, as a host whose filesystem allows the copy records it. */
+async function deepPackage(path) {
+  const base = scratchDir(), cacheDir = join(base, "cache"), deployment = join(base, "deployment"), bare = join(base, "p.git");
+  git(base, "init", "-q", "--bare", "-b", "main", bare);
+  const blob = (text) => execFileSync("git", ["--git-dir", bare, "hash-object", "-w", "--stdin"], { input: text }).toString().trim();
+  const tree = (entries) => execFileSync("git", ["--git-dir", bare, "mktree"], { input: entries.map((e) => `${e}\n`).join("") }).toString().trim();
+  let node = tree([
+    `100644 blob ${blob(JSON.stringify({ package: "p", version: "1.0.0", capabilities: ["c"] }))}\toats-package.json`,
+    `040000 tree ${tree([`100644 blob ${blob(JSON.stringify({ capability: "c", version: "1.0.0" }))}\toats.json`])}\tc`,
+  ]);
+  for (const segment of path.split("/").reverse()) node = tree([`040000 tree ${node}\t${segment}`]);
+  const commit = execFileSync("git", ["--git-dir", bare, "commit-tree", node, "-m", "c"], { env: GIT_ENV }).toString().trim();
+  git(base, "--git-dir", bare, "update-ref", "refs/heads/main", commit);
+  const integrity = `sha256-${"c".repeat(64)}`;
+  const session = createReadSession();
+  try {
+    await observeRemote(bare, { cacheDir, session });
+    assert.equal(treeVerification(bare, commit, path, integrity, { cacheDir, session }).record(), true);
+  } finally { await session.close(); }
+  const entry = { source: "catalog:p", url: bare, version: "v1.0.0", commit, path, integrity, capabilities: ["c"] };
+  mkdirSync(deployment);
+  writeFileSync(join(deployment, LOCK_FILE), `${JSON.stringify({ lockfileVersion: LOCK_VERSION, packages: { p: entry } }, null, 2)}\n`);
+  return { deployment, lockFile: join(deployment, LOCK_FILE), cacheDir, bare, entry };
+}
+
+test("path-bytes: a returned path over 1 024 bytes (a capability dir under a long pin path) is over-budget with its pin; at 1 024 the ordinary row", async () => {
+  const pinPath = (bytes) => `${"d/".repeat((bytes - 4) / 2)}pkgx`;
+  const at = await deepPackage(pinPath(1022));
+  const [ordinary] = await packagesOf(at, [{ id: "p", version: "v1.0.0" }]);
+  assert.equal(ordinary.status, "verified", JSON.stringify(ordinary).slice(0, 300));
+  assert.equal(Buffer.byteLength(ordinary.capabilities[0].dir), 1024);
+  const over = await deepPackage(`${pinPath(1022)}y`);
+  assert.deepEqual(await packagesOf(over, [{ id: "p", version: "v1.0.0" }]), [
+    { id: "p", version: "v1.0.0", status: "incomplete", reason: "over-budget", pin: pinOf(over), limit: { name: "path-bytes", value: 1024 } },
+  ]);
 });
