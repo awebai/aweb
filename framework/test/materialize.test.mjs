@@ -932,6 +932,46 @@ test("staged materialize: a commit killed between placing a row and recording it
   assert.deepEqual(readdirSync(join(home, ".oats", "modules")), ["nw-house-style"]);
 });
 
+// release-maintainer c8e80114 finding 2: the receipt-bearing record (instance.json of a home whose
+// record bears a spawn receipt) with its home copy there and neither staged record nor backup is the
+// original only while the journal says it was never replaced (`pending`); otherwise it is kept.
+async function receiptBearingReplacement() {
+  const home = makeHome(scratch());
+  await materialize(resolution(), home, { fetch: memoryFetch(), lock: LOCK });
+  const record = join(home, "instance.json");
+  writeFileSync(record, JSON.stringify({ ...JSON.parse(readFileSync(record, "utf8")), capabilityRuntime: [{ id: "acme.receipt", spawnReceipt: true }] }, null, 2) + "\n");
+  const original = readFileSync(record, "utf8");
+  const next = resolution({ modules: [resolution().modules[1]], skills: [], injects: [resolution().injects[1]] });
+  const tx = await stageMaterialize(next, home, { replace: true, soulAgentsMd: "# Upgraded\n", fetch: memoryFetch() });
+  return { home, tx, record, original, backup: join(tx.staging, "previous", "instance.json"), src: join(tx.staging, "instance.json") };
+}
+for (const phase of ["backed", "placed"]) test(`staged materialize: a receipt-bearing record ${phase}, its backup lost, is kept, never counted restored`, async () => {
+  const { home, tx, record, backup, src } = await receiptBearingReplacement();
+  if (phase === "backed") commitKilledAt(home, tx.staging, "materialize:placed-renamed:instance.json");
+  else tx.commit({ preserveOnFailure: true, retainStaging: true });
+  assert.equal(journalRow(tx.staging, "instance.json").phase, phase);
+  const replacement = readFileSync(record, "utf8");
+  rmSync(backup);
+  assert.deepEqual([existsSync(src), existsSync(record), existsSync(backup)], [false, true, false]);
+  const resumed = await stageMaterialize(null, home, { staging: tx.staging, resume: true });
+  assert.throws(() => resumed.rollback(), (e) => e.code === "E_MATERIALIZE_HOME" && e.details.rolledBack === false && /instance\.json cannot be rolled back from what is there/.test(e.message));
+  assert.notEqual(journalRow(tx.staging, "instance.json").phase, "restored");
+  assert.equal(readFileSync(record, "utf8"), replacement, "the home's record is kept as it is");
+});
+test("staged materialize: a receipt-bearing record still pending, its staged record gone and never backed, is the original and is counted restored", async () => {
+  const { home, tx, record, original, backup, src } = await receiptBearingReplacement();
+  // The journal as a commit leaves it between recording the row `pending` and making its backup.
+  const journal = join(tx.staging, ".materialize-transaction.json"), state = JSON.parse(readFileSync(journal, "utf8"));
+  state.operations = [{ label: "instance.json", had: true, phase: "pending" }];
+  writeFileSync(journal, JSON.stringify(state));
+  rmSync(src);
+  const resumed = await stageMaterialize(null, home, { staging: tx.staging, resume: true });
+  resumed.rollback({ keepStaging: true });
+  assert.equal(journalRow(tx.staging, "instance.json").phase, "restored");
+  assert.equal(readFileSync(record, "utf8"), original);
+  assert.equal(existsSync(backup), false);
+});
+
 // Install's forward-checkpoint witness on 5dabd19b, carried as the distinguishing positive: the real
 // rename, paused after it by an fs gate (no seam of the kernel's), killed before `placed` is saved.
 test("staged materialize: a real forward rename killed before its checkpoint is rolled back by its recorded digest", async () => {

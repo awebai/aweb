@@ -718,15 +718,17 @@ function materializationTransaction(staging, state, callbacks = {}) {
           // witness), and it is restored by a synced copy of that, `restored` recorded only once the
           // home's directory is synced, and the backup removed last.
           const f = facts();
-          if (!f.D) unsupported(f);
+          // With neither the staged record nor its backup, the home's copy is the original only while
+          // the journal says it was never replaced: once `backed`, the backup goes only after a
+          // durable restore, so a lost backup leaves the replacement, which is kept.
+          if (!f.D || (!f.S && !f.B && saved.phase !== "pending")) unsupported(f);
           if (f.B && !f.S) {
             const restore = `${backup}.restore`;
             copyFileSync(backup, restore);
             syncFile(restore);
             renameSync(restore, op.dest);
           }
-          // With the staged record still staged the home's copy is the original, never replaced; with
-          // no backup, it is the original put back (a backup goes only after a durable restore).
+          // With the staged record still staged the home's copy is the original, never replaced.
           syncDirectory(home);
           restored();
           rmSync(backup, { force: true });

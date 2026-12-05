@@ -413,6 +413,41 @@ for (const [point, version, pair] of [["upgrade:copies-made", "1.0.0", "the old 
   });
 }
 
+// aweb-aedy, release-maintainer c8e80114 finding 1: a retried rollback must never put the staging's
+// copy of the receipt, which the home can write, over a provider home's receipt.
+test("a provider home's rollback killed before its baseline step is not finished from the staging's copy of the receipt: the retry refuses, and the receipt is the kernel's", async (t) => {
+  const { fx, home, plan } = await upgradable(t, "rolled");
+  // The new version's upgrade hook reports failure at apply: no hook has succeeded, so the move rolls back.
+  const failing = packageFiles("2.0.0");
+  failing[`oats-package/capabilities/${PACKAGED}/upgrade.mjs`] = `console.log(JSON.stringify(process.env.OATS_UPGRADE_PHASE === "plan" ? { adopt: true } : { ok: false, error: "refused" }));\nprocess.exitCode = process.env.OATS_UPGRADE_PHASE === "plan" ? 0 : 1;\n`;
+  fx.commit(failing);
+  lockPackage(fx, "2.0.0");
+  const planned = await plan();
+  const args = [CLI, "instance", "upgrade", "rolled", "--plan-revision", planned.planRevision, "--idempotency-key", "roll-1", "--json"];
+  const killed = spawnSync(process.execPath, args, { cwd: fx.dep, env: { ...fx.env, OATS_TEST_PROVIDER_DIE_AT: "upgrade-rollback:history" }, encoding: "utf8" });
+  assert.equal(killed.signal, "SIGKILL", killed.stdout + killed.stderr);
+  const journal = readJson(join(home, ".oats", "upgrade-receipt.roll-1.json"));
+  assert.deepEqual([journal.status, journal.rollback?.intent, journal.rollback?.history, journal.rollback?.baseline], ["partial", true, true, undefined], "killed after the history step, before the baseline step");
+  const staging = join(home, ".oats", readdirSync(join(home, ".oats")).find((n) => n.startsWith(".staging-upgrade-")));
+  const copy = join(staging, "retirement-baseline.json");
+  assert.equal(existsSync(copy), true);
+  const receiptBefore = readFileSync(receiptOf(home));
+  // The home rewrites the copy: a receipt that says it is on no provider at all.
+  const forged = readJson(copy); delete forged.runtime.provider; writeFileSync(copy, JSON.stringify(forged));
+  const previousOf = () => (existsSync(join(home, ".oats", "previous")) ? readdirSync(join(home, ".oats", "previous")).sort() : null);
+  const history = previousOf();
+  const again = fx.cli(args.slice(1)).json();
+  assert.deepEqual([again.ok, again.error?.code], [false, "E_UPGRADE_PARTIAL"], JSON.stringify(again));
+  assert.match(again.error.message, /retire the instance/);
+  assert.notEqual(again.error?.details?.rolledBack, true);
+  assert.deepEqual(readFileSync(receiptOf(home)), receiptBefore, "the receipt is not rewritten from the staging's copy");
+  assert.equal(typeof runtimeOf(home).provider, "string");
+  // The recovery state is kept as it was: the partial journal, the staging and the earlier version's entry.
+  assert.deepEqual(readJson(join(home, ".oats", "upgrade-receipt.roll-1.json")), journal, "the partial journal is kept");
+  assert.equal(existsSync(staging), true, "the staging is kept");
+  assert.deepEqual(previousOf(), history, "the earlier version's entries are as the history step left them");
+});
+
 test("a retire removes the kernel's copies with the home, and one that does not finish leaves the home and the copies; the recovery it keeps holds none of them", async (t) => {
   const fx = providerDeployment(t, withHooked());
   const kept = await fx.launch("kept");

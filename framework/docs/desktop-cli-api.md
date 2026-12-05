@@ -5621,7 +5621,12 @@ and a link's target. A `.git` entry and an empty directory are covered too:
 it is not a package's integrity digest. A copy that does not match, or a
 row of an older journal with no digest, is kept as it is, with the backup,
 the staging and the receipt, and the rollback is retained. A retry that
-resumes the move forward counts a row placed by the same rule. Once the rows, the previous history and the
+resumes the move forward counts a row placed by the same rule. The `instance.json`
+of a home whose record bears a spawn receipt never leaves the home: it is
+restored from its synced backup. With neither that backup nor its staged
+record there, the home's copy is taken for the original only while the
+journal records the row `pending`, never replaced; once `backed` or `placed`,
+it is the replacement, and it is kept. Once the rows, the previous history and the
 retirement baseline are back, the receipt records `rollback.completed`. The
 staging is then removed, and seen to be gone, and only then the receipt.
 
@@ -5635,6 +5640,13 @@ staging is then removed, and seen to be gone, and only then the receipt.
   roll back materialization; staging retained", with `details.why:
   "rollback"` and `rolledBack: false`. The receipt stays `partial`, so start
   refuses until a retry finishes it.
+- A provider home's interrupted upgrade, a rollback included, is never
+  finished from its home: its journal and its staged copy of the retirement
+  receipt are writable by the home. A retry answers `E_UPGRADE_PARTIAL`
+  ("is not resumed from the journal in its home"; retire and spawn the
+  instance again) and moves nothing: the receipt, the partial upgrade
+  receipt, the staging and `.oats/previous/` stay as the interruption left
+  them.
 - A staging that cannot be removed after a completed rollback answers
   `E_UPGRADE_PARTIAL`, `details.step: "rollback-cleanup"`; the retry only
   cleans up.

@@ -1386,12 +1386,14 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
         replayed: true,
       };
     if (stored?.status === "partial") {
-      // (Its journal and its staged copies are in the home, which its agent can write.)
+      // (Its journal and its staged copies are in the home, which its agent can write.) Settled:
+      // nothing is resumed, rolled back or cleaned up, so its partial journal, staging and history
+      // stay as the interruption left them.
       if (providerHomeTrust(home))
-        throw fail(
+        throw settled(fail(
           "E_UPGRADE_PARTIAL",
           `${name} is on a session provider, and its upgrade was interrupted at ${stored.step ?? "an unrecorded step"}: a provider home's upgrade is not resumed from the journal in its home. The kernel still runs its own copies of the modules, the ones its receipt names; retire the instance (oats retire ${name}) and spawn it again`,
-        );
+        ));
       if (
         !Array.isArray(stored.steps?.hooks) ||
         !object(stored.priorMeta) ||

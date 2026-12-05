@@ -19,7 +19,15 @@
   bits, bytes and link targets). A rollback or a resumed move takes the home's copy for the
   replacement only when it matches. Otherwise, or for a row of an older
   journal with no digest, the row is kept with the backup, the staging and
-  the receipt, and the rollback is retained.
+  the receipt, and the rollback is retained. The receipt-bearing
+  `instance.json` with no backup and no staged record is taken for the
+  original only while its row is `pending`; once `backed` or `placed` it is
+  kept.
+- **A provider home's interrupted upgrade keeps its recovery state**
+  (aweb-aedy). A retry is refused (retire and spawn again), as before, and
+  now leaves the partial upgrade receipt, the staging and the previous
+  history as they were, instead of removing them; the retirement receipt is
+  never rewritten from the copy in the home's staging.
 
 ## Changed
 
