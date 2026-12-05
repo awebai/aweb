@@ -36,10 +36,6 @@ async def test_cached_key_refresh_admits_only_the_real_controller_rotation(pinni
             assert (await _row(env, member))["accepted_team_did_key"] == env.team_did
 
             next_sk, next_did = await _change_key(env)
-            assert (
-                await cached.get_team_public_key("example.test", TEAM.split(":", 1)[0])
-                == next_did
-            )
             pin = await env.db.fetch_one(
                 "SELECT team_did_key,team_key_act_at FROM {{tables.teams}} WHERE team_id=$1",
                 TEAM,
@@ -50,6 +46,15 @@ async def test_cached_key_refresh_admits_only_the_real_controller_rotation(pinni
             current = await _connect(env, member, reissued)
             assert current.status_code == 200, current.text
             assert (await _row(env, member))["accepted_team_did_key"] == next_did
+
+            # Connect reads the team key live (docs/team-auth-envelope-v2.md,
+            # "Ordinary member standing"), and an ordinary request reading the
+            # stale cached key is admitted through the pin the act moved.
+            ordinary = await env.client.get(
+                "/v1/agents",
+                headers=_signed_team_headers(member[0], member[1], TEAM, reissued),
+            )
+            assert ordinary.status_code == 200, ordinary.text
 
             obsolete = await env.client.get(
                 "/v1/agents",
