@@ -1,4 +1,5 @@
-"""Enforce one public conformance-vector authority and explicit local fixtures."""
+"""Enforce one public conformance-vector authority and explicit local fixtures,
+and keep each runtime catalogue's package resources equal to its authority."""
 
 from __future__ import annotations
 
@@ -57,6 +58,52 @@ MANAGED_PUBLIC_COPIES = {
     ),
 }
 
+
+@dataclass(frozen=True)
+class RuntimeCatalogue:
+    """Production catalogue data, not a test vector: its authority in
+    docs/vectors is held to exact bytes, and each package that reads it at run
+    time ships a tracked, byte-identical resource (written by
+    --sync-runtime-catalogues). Each reader states the edition and digest it
+    accepts with these exact markers."""
+
+    size: int
+    sha256: str
+    resources: tuple[PurePosixPath, ...]
+    readers: Mapping[PurePosixPath, tuple[str, ...]]
+
+
+ORGANISATION_OPERATIONS_SHA256 = (
+    "64c7780e98f8f41ad62e1fa937c57bd709583cd354377dfabc9a78010f51af82"
+)
+RUNTIME_CATALOGUES = {
+    PUBLIC_ROOT / "organisation-operations-v1.json": RuntimeCatalogue(
+        size=180,
+        sha256=ORGANISATION_OPERATIONS_SHA256,
+        resources=(
+            PurePosixPath("awid/src/awid/data/organisation-operations-v1.json"),
+            PurePosixPath("cli/go/aweb/awid/data/organisation-operations-v1.json"),
+        ),
+        readers={
+            PurePosixPath("awid/src/awid/organisation_operations.py"): (
+                "EDITION = 1\n",
+                f'SHA256 = "{ORGANISATION_OPERATIONS_SHA256}"\n',
+                'files(__package__) / "data" / RESOURCE',
+            ),
+            PurePosixPath("cli/go/aweb/awid/organisation_operations.go"): (
+                "const OrganisationOperationsEdition = 1\n",
+                f'const OrganisationOperationsSHA256 = "{ORGANISATION_OPERATIONS_SHA256}"\n',
+                "//go:embed data/organisation-operations-v1.json\n",
+            ),
+        },
+    ),
+}
+RUNTIME_RESOURCES = {
+    resource: authority
+    for authority, catalogue in RUNTIME_CATALOGUES.items()
+    for resource in catalogue.resources
+}
+
 # Copies of a public vector as main's frozen aw reads it, held to the exact
 # bytes of origin/main. The authority in docs/vectors moves with the new
 # registry; aw is frozen with the released one, so its test keeps these.
@@ -84,6 +131,18 @@ def _consumer(names: str | Iterable[str], *root_markers: str) -> ConsumerSpec:
 SERVER_CONSUMER = PurePosixPath("server/tests/test_identity_conformance_vectors.py")
 GO_CONSUMER = PurePosixPath("cli/go/internal/conformance/conformance_test.go")
 ROOT_CONSUMERS = {
+    PurePosixPath("awid/tests/test_organisation_operations.py"): _consumer(
+        "organisation-operations-v1.json",
+        'Path(__file__).resolve().parents[2] / "docs" / "vectors" / "organisation-operations-v1.json"',
+    ),
+    PurePosixPath("awid/tests/test_organisation_operations_package.py"): _consumer(
+        "organisation-operations-v1.json",
+        'Path(__file__).resolve().parents[2] / "docs" / "vectors" / "organisation-operations-v1.json"',
+    ),
+    PurePosixPath("cli/go/aweb/awid/organisation_operations_test.go"): _consumer(
+        "organisation-operations-v1.json",
+        'filepath.Join("..", "..", "..", "..", "docs", "vectors", "organisation-operations-v1.json")',
+    ),
     PurePosixPath("awid/tests/test_unowned_team_claim.py"): _consumer(
         "team-control-requests-v1.json",
         'Path(__file__).resolve().parents[2] / "docs" / "vectors"',
@@ -987,6 +1046,7 @@ def check(
             path.parent == PUBLIC_ROOT
             or path.suffix != ".json"
             or path in MANAGED_PUBLIC_COPIES
+            or path in RUNTIME_RESOURCES
             or path in frozen_released_copies
         ):
             continue
@@ -1059,6 +1119,11 @@ def check(
     classified_code_references = (
         set(root_consumers)
         | set(non_consuming_code_references)
+        | {
+            reader
+            for catalogue in RUNTIME_CATALOGUES.values()
+            for reader in catalogue.readers
+        }
         | {PurePosixPath("scripts/check_vector_provenance.py")}
     )
     for path in tracked_files:
@@ -1135,6 +1200,8 @@ def check(
         if len(body) != size or hashlib.sha256(body).hexdigest() != digest:
             failures.append(f"pre-activation input changed: {path}")
 
+    failures.extend(_runtime_catalogue_failures(tracked_set, read))
+
     for copy, (authority, size, digest) in frozen_released_copies.items():
         if copy not in tracked_set:
             failures.append(f"missing frozen released copy: {copy}")
@@ -1146,6 +1213,55 @@ def check(
             failures.append(f"frozen released copy changed: {copy}")
 
     return sorted(set(failures))
+
+
+def _runtime_catalogue_failures(
+    tracked: set[PurePosixPath], read: Callable[[PurePosixPath], bytes]
+) -> list[str]:
+    failures: list[str] = []
+    for authority, catalogue in RUNTIME_CATALOGUES.items():
+        if authority not in tracked:
+            failures.append(f"missing runtime catalogue authority: {authority}")
+            continue
+        body = read(authority)
+        if (
+            len(body) != catalogue.size
+            or hashlib.sha256(body).hexdigest() != catalogue.sha256
+        ):
+            failures.append(f"runtime catalogue authority changed: {authority}")
+        for resource in catalogue.resources:
+            if resource not in tracked:
+                failures.append(f"missing runtime catalogue resource: {resource}")
+            elif read(resource) != body:
+                failures.append(
+                    f"runtime catalogue resource differs from its authority: {resource}"
+                )
+        for reader, markers in catalogue.readers.items():
+            if reader not in tracked:
+                failures.append(f"missing runtime catalogue reader: {reader}")
+                continue
+            source = read(reader).decode("utf-8")
+            for marker in markers:
+                if marker not in source:
+                    failures.append(
+                        f"runtime catalogue reader does not state {marker.strip()!r}: {reader}"
+                    )
+    return failures
+
+
+def sync_runtime_catalogues(root: Path) -> list[PurePosixPath]:
+    """Write each runtime resource from its authority; return the ones changed."""
+    written = []
+    for authority, catalogue in RUNTIME_CATALOGUES.items():
+        body = read_bytes(root, authority)
+        for resource in catalogue.resources:
+            target = root / Path(*resource.parts)
+            if target.is_file() and target.read_bytes() == body:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(body)
+            written.append(resource)
+    return written
 
 
 def _expect_mutation(
@@ -1327,6 +1443,7 @@ def self_test(root: Path) -> None:
         },
         expected="does not resolve the repository-root authority",
     )
+    _expect_runtime_catalogue_mutations_refused(root, tracked)
     frozen_copy = next(iter(FROZEN_RELEASED_COPIES))
     _expect_mutation(
         "rewritten frozen released copy",
@@ -1336,6 +1453,76 @@ def self_test(root: Path) -> None:
         expected="frozen released copy changed",
     )
     _expect_rewritten_input_refused(root, tracked)
+
+
+def _expect_runtime_catalogue_mutations_refused(
+    root: Path, tracked: tuple[PurePosixPath, ...]
+) -> None:
+    for authority, catalogue in RUNTIME_CATALOGUES.items():
+        body = read_bytes(root, authority)
+        _expect_mutation(
+            f"runtime catalogue authority edited {authority}",
+            root,
+            tracked,
+            overrides={authority: body.replace(b'"v":1', b'"v":2')},
+            expected=f"runtime catalogue authority changed: {authority}",
+        )
+        for resource in catalogue.resources:
+            _expect_mutation(
+                f"runtime resource of another edition {resource}",
+                root,
+                tracked,
+                overrides={resource: body.replace(b'"v":1', b'"v":2')},
+                expected=f"runtime catalogue resource differs from its authority: {resource}",
+            )
+            _expect_mutation(
+                f"runtime resource missing {resource}",
+                root,
+                tuple(path for path in tracked if path != resource),
+                expected=f"missing runtime catalogue resource: {resource}",
+            )
+        extra = PurePosixPath("cli/go/aweb/internal/catalogue") / authority.name
+        _expect_mutation(
+            f"extra runtime resource {extra}",
+            root,
+            tracked,
+            add=(extra,),
+            overrides={extra: body},
+            expected="public vector mirror is forbidden",
+        )
+        renamed = PurePosixPath("awid/src/awid/data/operations.json")
+        _expect_mutation(
+            f"renamed runtime resource {renamed}",
+            root,
+            tracked,
+            add=(renamed,),
+            overrides={renamed: body},
+            expected="public vector content mirror is forbidden",
+        )
+        for reader, markers in catalogue.readers.items():
+            source = read_bytes(root, reader)
+            for marker in markers:
+                stale = source.replace(marker.encode(), b"")
+                if stale == source:
+                    raise AssertionError(f"{reader} does not hold {marker!r}")
+                _expect_mutation(
+                    f"runtime reader without {marker.strip()!r}",
+                    root,
+                    tracked,
+                    overrides={reader: stale},
+                    expected=f"runtime catalogue reader does not state {marker.strip()!r}",
+                )
+        unclassified = PurePosixPath("awid/src/awid/other_reader.py")
+        _expect_mutation(
+            "unclassified runtime catalogue reader",
+            root,
+            tracked,
+            add=(unclassified,),
+            overrides={
+                unclassified: f'(files("awid") / "data" / "{authority.name}")\n'.encode()
+            },
+            expected="unclassified public-vector code reference",
+        )
 
 
 def _expect_rewritten_input_refused(
@@ -1378,8 +1565,18 @@ def read_bytes(root: Path, path: PurePosixPath) -> bytes:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument(
+        "--sync-runtime-catalogues",
+        action="store_true",
+        help="write each runtime catalogue's package resources from its authority",
+    )
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
+
+    if args.sync_runtime_catalogues:
+        for resource in sync_runtime_catalogues(root):
+            print(f"wrote {resource}")
+        return 0
 
     if args.self_test:
         self_test(root)
