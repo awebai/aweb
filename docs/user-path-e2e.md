@@ -118,8 +118,9 @@ It returns its evidence, or raises.
 - `aweb/chat/read-and-extend-wait` has a teammate send a member two chat
   messages. `aweb chat read` marks the first read for the member in the store
   and only it; a repeat marks nothing, leaves every recorded read as it was
-  and changes no chat table but the reader's receipt, which the server stamps
-  on every exact read. A teammate outside
+  and changes nothing in the chat tables but the reader's receipt, which the
+  server stamps on every exact read, and the session's `last_seq`, from which
+  the receipt's update takes its stream number. A teammate outside
   the session is refused exactly as for a session that does not exist. `aweb
   chat extend-wait` answers in the existing session, stored as asking the
   sender to wait, and with no session refuses and starts none.

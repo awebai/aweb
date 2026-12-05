@@ -788,9 +788,11 @@ class UserPathsAdmission(unittest.TestCase):
 
     def test_a_repeat_chat_read_hands_the_refused_reads_their_own_baseline(self):
         # aweb/chat/read-and-extend-wait: a repeat read may move only the
-        # receipt row; the refused reads after it are measured from a
-        # baseline taken after the repeat and may move nothing, receipt
-        # included. One baseline for both makes every refusal fail.
+        # receipt row and, through its update trigger, the session's
+        # last_seq (migrations/aweb/001_initial.sql, assign_chat_session_seq);
+        # the refused reads after it are measured from a baseline taken after
+        # the repeat and may move nothing, receipt and last_seq included. One
+        # baseline for both makes every refusal fail.
         saved = os.environ.get("AWEB_BIN")
         os.environ["AWEB_BIN"] = "/unused"
         try:
@@ -805,10 +807,11 @@ class UserPathsAdmission(unittest.TestCase):
         reads = [dict(message_id="m1", did="did:key:member", read_at="t0")]
 
         def world(repeat_moves=(), refusal_moves=()):
-            # The store as the service holds it: one digest per chat table
-            # and the recorded reads.
+            # The store as the service holds it: one digest per chat table,
+            # the session's last_seq apart from its other fields, and the
+            # recorded reads.
             state = {table: 0 for table in runner.CHAT_TABLES}
-            state.update(reads=list(reads))
+            state.update(last_seq=0, reads=list(reads))
 
             def moved(changes):
                 for change in changes:
@@ -819,7 +822,7 @@ class UserPathsAdmission(unittest.TestCase):
 
             def aweb(*args):
                 if args[args.index("--identity-home") + 1] == member["home"]:
-                    moved(("aweb.chat_read_receipts", *repeat_moves))
+                    moved(("aweb.chat_read_receipts", "last_seq", *repeat_moves))
                     out = dict(success=True, messages_marked=0)
                     return subprocess.CompletedProcess([], 0, json.dumps(out), "")
                 moved(refusal_moves)
@@ -836,7 +839,20 @@ class UserPathsAdmission(unittest.TestCase):
             runner.aweb = aweb
             runner.standing_cached = lambda _member: None
             runner.home_bytes = lambda _home: b"home"
-            runner.store_digests = lambda tables: {t: state[t] for t in tables}
+
+            def store_digests(tables, omit=None):
+                omit = omit or {}
+                return {
+                    t: (
+                        state[t],
+                        None
+                        if t != "aweb.chat_sessions" or "last_seq" in omit.get(t, ())
+                        else state["last_seq"],
+                    )
+                    for t in tables
+                }
+
+            runner.store_digests = store_digests
             runner.chat_reads = lambda _session: state["reads"]
 
         def handoff():
@@ -851,7 +867,11 @@ class UserPathsAdmission(unittest.TestCase):
         for repeat_moves, refusal_moves in [
             (("reads",), ()),
             (("aweb.chat_messages",), ()),
+            (("aweb.chat_sessions",), ()),
+            (("aweb.chat_participants",), ()),
             ((), ("aweb.chat_read_receipts",)),
+            ((), ("last_seq",)),
+            ((), ("aweb.chat_sessions",)),
             ((), ("aweb.chat_message_reads",)),
         ]:
             world(repeat_moves, refusal_moves)
