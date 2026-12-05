@@ -36,12 +36,10 @@ func newTeamWorld(t *testing.T, ctx context.Context, env ...string) *teamWorld {
 	return newTeamWorldIn(t, ctx, freshDomain(t), env...)
 }
 
-// newTeamWorldIn is newTeamWorld for the namespace domain.
-func newTeamWorldIn(t *testing.T, ctx context.Context, domain string, env ...string) *teamWorld {
+// trustStackRegistry makes this test process, and the commands it runs,
+// trust the certificate authority of the stack's HTTPS registry.
+func trustStackRegistry(t *testing.T, stack realStack) {
 	t.Helper()
-	namespaceKey := newKey(t)
-	settings := append([]string{"AW_COMMAND_STANDING=true"}, env...)
-	stack := startRealStack(t, ctx, domain, didOf(namespaceKey), "", settings...)
 	t.Setenv("SSL_CERT_FILE", stack.RegistryCAFile)
 	// The module's Go 1.26 language version retains the older platform-root
 	// default, even with a Go 1.27 compiler. Opt the test into file-based CA
@@ -52,6 +50,15 @@ func newTeamWorldIn(t *testing.T, ctx context.Context, domain string, env ...str
 		http.DefaultClient = client
 		t.Cleanup(func() { http.DefaultClient = previous })
 	}
+}
+
+// newTeamWorldIn is newTeamWorld for the namespace domain.
+func newTeamWorldIn(t *testing.T, ctx context.Context, domain string, env ...string) *teamWorld {
+	t.Helper()
+	namespaceKey := newKey(t)
+	settings := append([]string{"AW_COMMAND_STANDING=true"}, env...)
+	stack := startRealStack(t, ctx, domain, didOf(namespaceKey), "", settings...)
+	trustStackRegistry(t, stack)
 	registry := awid.NewAWIDRegistryClient(stack.RegistryHTTPClient(t), stack.TXTResolver())
 	if err := registry.Resolver.TrustRegistryOrigin(stack.RegistryURL); err != nil {
 		t.Fatal(err)

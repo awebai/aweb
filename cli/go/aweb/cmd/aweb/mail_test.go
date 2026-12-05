@@ -735,3 +735,77 @@ func TestMailInboxCursorContinuesWithoutOverlap(t *testing.T) {
 		t.Fatalf("the pages listed %v (more: %v), want %v", listed, second.HasMore, want)
 	}
 }
+
+// mail ack is aw's (cli/go/cmd/aw/mail.go:927-949; TestAwMailAckByMessageIDJSON,
+// cmd/aw/mail_test.go:1220): the recipient marks one exact message read
+// (messaging-contract-matrix.md:130-138). A repeat changes nothing, keeping
+// the first read time; the sender's own message is the service's 404, and
+// stays unread.
+func TestMailAckMarksOneReceivedMessageReadOnce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, _, aliceClient := member(t, ctx, w, "alice")
+	bobHome, _, bob := member(t, ctx, w, "bob")
+	var ids []string
+	for _, body := range []string{"one", "two"} {
+		sent, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: body, Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, sent.MessageID)
+	}
+	readAt := func(id string) string {
+		shown, err := aliceClient.Message(ctx, id)
+		if err != nil || shown == nil || len(shown.Messages) != 1 {
+			t.Fatalf("read %s: %v %+v", id, err, shown)
+		}
+		if shown.Messages[0].ReadAt == nil {
+			return ""
+		}
+		return *shown.Messages[0].ReadAt
+	}
+	ack := func(home standinghome.Home, id string) awebRun {
+		return runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+			"--identity-home", home.Root, "--team", w.teamID, "mail", "ack", id, "--json")
+	}
+
+	r := ack(alice, ids[0])
+	var answered awid.AckResponse
+	if r.exit != 0 || json.Unmarshal(r.stdout, &answered) != nil || answered.MessageID != ids[0] || answered.AcknowledgedAt == "" {
+		t.Fatalf("mail ack: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+	}
+	first := readAt(ids[0])
+	if first == "" || readAt(ids[1]) != "" {
+		t.Fatalf("after one ack: read_at %q and %q", first, readAt(ids[1]))
+	}
+	if got := unreadCount(t, ctx, bin, w, alice); got != 1 {
+		t.Fatalf("unread count %d after one ack, want 1", got)
+	}
+
+	if r := ack(alice, ids[0]); r.exit != 0 {
+		t.Fatalf("repeat ack: exit %d; stdout=%s", r.exit, r.stdout)
+	}
+	if again := readAt(ids[0]); again != first {
+		t.Fatalf("a repeat ack moved read_at from %q to %q", first, again)
+	}
+
+	r = ack(bobHome, ids[1])
+	var refused struct {
+		Error struct {
+			HTTPStatus int `json:"http_status"`
+		} `json:"error"`
+	}
+	if r.exit != 2 || json.Unmarshal(r.stdout, &refused) != nil || refused.Error.HTTPStatus != 404 {
+		t.Fatalf("the sender's ack: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+	}
+	if readAt(ids[1]) != "" {
+		t.Fatal("the sender's refused ack marked the message read")
+	}
+
+	if r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", alice.Root, "--team", w.teamID, "mail", "ack", "--json"); r.exit == 0 {
+		t.Fatalf("mail ack with no id: exit 0; stdout=%s", r.stdout)
+	}
+}

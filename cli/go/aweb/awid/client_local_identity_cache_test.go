@@ -308,3 +308,46 @@ func TestNormalizeSenderTrustFailsClosedForLocalSenderWithoutRosterReference(t *
 		t.Fatalf("failed signature status=%q, want %q", got, Failed)
 	}
 }
+
+// A person's client signs its requests through an interactive signer, holding
+// no raw key: the live team roster is read through that signer, certificate
+// authenticated, so a local teammate's mail is verified for the person as it
+// is for an agent of the team.
+func TestTeamRosterResolverReadsThroughAnInteractiveSigner(t *testing.T) {
+	_, personKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	personDID := ComputeDIDKey(personKey.Public().(ed25519.PublicKey))
+	_, aliceKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceDID := ComputeDIDKey(aliceKey.Public().(ed25519.PublicKey))
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.URL.Path != "/v1/agents" || !strings.HasPrefix(r.Header.Get("Authorization"), "DIDKey "+personDID+" ") || r.Header.Get("X-AWID-Team-Certificate") == "" {
+			t.Fatalf("roster request %s was not certificate authenticated as the person", r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(ListAgentsResponse{TeamID: "backend:acme.com", Agents: []AgentView{{Alias: "alice", DIDKey: aliceDID, IdentityScope: IdentityModeLocal}}})
+	}))
+	t.Cleanup(server.Close)
+	signatures := 0
+	client, err := NewWithInteractiveSigner(server.URL, personDID, testTeamCertificate(t, personKey, "person"), func(payload []byte, _ string) (string, []byte, error) {
+		signatures++
+		return personDID, ed25519.Sign(personKey, payload), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.SetAddress("acme.com/person")
+	client.SetPinStore(NewPinStore(), "")
+	client.SetResolver(&ChainResolver{Team: &TeamRosterResolver{Client: client, TeamID: "backend:acme.com"}})
+	if got, _ := client.NormalizeSenderTrust(context.Background(), Verified, "acme.com/alice", aliceDID, "", nil, nil, nil); got != Verified {
+		t.Fatalf("status %q, want %q", got, Verified)
+	}
+	if requests != 1 || signatures != 1 {
+		t.Fatalf("roster requests %d, signatures %d; want one signed read", requests, signatures)
+	}
+}
