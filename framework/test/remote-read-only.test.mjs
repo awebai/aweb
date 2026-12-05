@@ -130,11 +130,11 @@ test("read-only, absent cache: not-cached, and no cache root is made", async () 
   assert.equal(existsSync(cacheDir), false);
 });
 
-test("read-only, corrupt observation record: kept as it is and surfaced as corrupt-cache, not checked; the ordinary offline session removes it and reads it as not observed", async () => {
+test("read-only, corrupt observation record: kept as it is and answered as not observed, with the corruption in its diagnostic; the ordinary offline session removes it", async () => {
   const c = await cached();
   const records = join(c.cacheDir, ".observed"), file = join(records, readdirSync(records)[0]);
   writeFileSync(file, "{");
-  await unchanged(c.cacheDir, () => assert.rejects(observeRemote(c.url, { cacheDir: c.cacheDir, session: readOnly() }), reason("corrupt-cache")));
+  await unchanged(c.cacheDir, () => assert.rejects(observeRemote(c.url, { cacheDir: c.cacheDir, session: readOnly() }), (e) => reason("not-cached")(e) && e.details.corrupt === true && /does not parse/.test(e.message)));
   assert.equal(readFileSync(file, "utf8"), "{");
   // The distinguishing negative: the ordinary offline session removes the corrupt record.
   await assert.rejects(observeRemote(c.url, { cacheDir: c.cacheDir, session: createReadSession({ offline: true }) }), reason("not-cached"));
@@ -214,4 +214,30 @@ test("the lock is read without a write: readLockIfPresent on an explicit deploym
     await unchanged(deployment, () => assert.deepEqual(readLockIfPresent(deployment), { lockfileVersion: LOCK_VERSION, packages: {} }));
     await unchanged(empty, () => assert.equal(readLockIfPresent(empty), null));
   } finally { resetLocalInputs(); }
+});
+
+test("read-only, corrupt verification record: kept as it is and answered as not verified; the ordinary session removes it", async () => {
+  const c = await cached();
+  const digest = `sha256-${"1".repeat(64)}`;
+  assert.equal(treeVerification(c.url, c.commit, "", digest, { cacheDir: c.cacheDir, session: createReadSession() }).record(), true);
+  const records = join(c.cacheDir, ".verified"), file = join(records, readdirSync(records)[0]);
+  writeFileSync(file, "{");
+  await unchanged(c.cacheDir, () => assert.equal(treeVerification(c.url, c.commit, "", digest, { cacheDir: c.cacheDir, session: readOnly() }).holds(), false));
+  assert.equal(readFileSync(file, "utf8"), "{");
+  // The distinguishing negative: the ordinary session's holds() removes the corrupt record.
+  assert.equal(treeVerification(c.url, c.commit, "", digest, { cacheDir: c.cacheDir, session: createReadSession({ offline: true }) }).holds(), false);
+  assert.equal(existsSync(file), false);
+});
+
+test("read-only, an intact parsed-cache entry: the read computes from the cache repo and the entry's time is untouched; the ordinary session's hit touches it", async () => {
+  const c = await cached();
+  const opts = (session) => ({ cacheDir: c.cacheDir, session });
+  await memoAtCommit(c.url, c.commit, "kept", () => ({ n: 1 }), opts(createReadSession()));
+  const parsed = join(c.cacheDir, ".parsed"), fp = join(parsed, readdirSync(parsed)[0]), entry = join(fp, readdirSync(fp)[0]);
+  execFileSync("touch", ["-t", "202001010000", entry]);
+  const then = statSync(entry).mtimeMs;
+  await unchanged(c.cacheDir, async () => assert.deepEqual(await memoAtCommit(c.url, c.commit, "kept", () => ({ n: 2 }), opts(readOnly())), { n: 2 }));
+  assert.equal(statSync(entry).mtimeMs, then);
+  assert.deepEqual(await memoAtCommit(c.url, c.commit, "kept", () => ({ n: 3 }), opts(createReadSession({ offline: true }))), { n: 1 });
+  assert.ok(statSync(entry).mtimeMs > then);
 });
