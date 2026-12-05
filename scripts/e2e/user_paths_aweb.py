@@ -2000,12 +2000,53 @@ def global_member(name):
         address=address,
         did=created["did_key"],
         did_aw=created["did_aw"],
-        # The stack's registry is private, so its mail commands name it as
-        # trusted, the setting aw's user-path actors carry (main's
-        # scripts/e2e/user_paths.py, Lane.environment): a reader checks another
-        # namespace's sender at the registry DNS names, which a client trusts
-        # only as AWID_REGISTRY_URL (cli/go/aweb/awid/registry_pin.go).
-        env=dict(AWID_REGISTRY_URL=REGISTRY),
+        # The stack's registry is private and served over http on an isolated
+        # host, so its mail commands carry the environment aw's user-path
+        # actors carry (main's scripts/e2e/user_paths.py, Lane.environment): a
+        # reader checks another namespace's sender at the registry DNS names,
+        # which a client trusts as AWID_REGISTRY_URL and reaches over http only
+        # in isolated development (cli/go/aweb/awid/registry_pin.go).
+        env=dict(
+            AWID_REGISTRY_URL=REGISTRY,
+            APP_ENV="development",
+            AWEB_FEDERATION_TEST="1",
+        ),
+    )
+
+
+def sender_discovery(author, shown_stderr):
+    """What the reader's side saw of the author's namespace when a read is not
+    as expected: the read's own warnings, the _awid record this container's
+    DNS answers, and the stack registry's record of the author's address."""
+    probe = subprocess.run(
+        [
+            SERVER_PYTHON,
+            "-c",
+            "import json,sys,urllib.request,dns.resolver\n"
+            "out={}\n"
+            "try:\n"
+            " out['txt']=[b''.join(r.strings).decode() for r in "
+            "dns.resolver.resolve('_awid.'+sys.argv[1],'TXT')]\n"
+            "except Exception as e:\n"
+            " out['txt']=repr(e)\n"
+            "try:\n"
+            " out['address']=json.load(urllib.request.urlopen("
+            "sys.argv[2]+'/v1/namespaces/'+sys.argv[1]+'/addresses/'+sys.argv[3],"
+            "timeout=10))\n"
+            "except Exception as e:\n"
+            " out['address']=repr(e)\n"
+            "print(json.dumps(out))",
+            author["domain"],
+            REGISTRY,
+            author["alias"],
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    return (
+        f"the reader's warnings {shown_stderr.strip()!r}; "
+        f"from the reader's side {probe.stdout.strip() or probe.stderr.strip()}"
     )
 
 
@@ -2015,10 +2056,8 @@ def global_read(reader, author, message_id, conversation, subject, body, encrypt
     envelope binding the same message. The service stores it between the
     parties' stable identities. The checks are aw's read_message for a sender
     with an address (main's scripts/e2e/user_paths.py)."""
-    shown = answer(
-        mail(reader, "show", "--message-id", message_id),
-        "aweb mail show --message-id",
-    )
+    result = mail(reader, "show", "--message-id", message_id)
+    shown = answer(result, "aweb mail show --message-id")
     if len(shown["messages"]) != 1:
         raise AssertionError(f"show --message-id answered {shown}")
     message = shown["messages"][0]
@@ -2034,7 +2073,10 @@ def global_read(reader, author, message_id, conversation, subject, body, encrypt
     got = {key: message.get(key) for key in expected}
     got["subject"] = message.get("subject") or ""
     if got != expected:
-        raise AssertionError(f"read {got}, expected {expected}")
+        raise AssertionError(
+            f"read {got}, expected {expected}; "
+            f"{sender_discovery(author, result.stderr)}"
+        )
     if encrypted:
         proof = message.get("encrypted_envelope") or {}
         if proof.get("kind") != "mail":
@@ -2155,6 +2197,17 @@ def chat_reads(session_id):
     return json.loads(row["reads"] or "[]")
 
 
+def chat_read_position(session_id, did):
+    """The message the reader's read receipt for the session points at."""
+    row = server_row(
+        "SELECT last_read_message_id::text AS message_id "
+        "FROM aweb.chat_read_receipts WHERE session_id = $1::uuid AND did = $2",
+        session_id,
+        did,
+    )
+    return row and row["message_id"]
+
+
 def chat_read_and_extend_wait():
     """aweb chat read marks one exact message of a session read for the
     reader, and a repeat marks nothing; a teammate outside the session is
@@ -2196,16 +2249,31 @@ def chat_read_and_extend_wait():
         (r["message_id"], r["did"]) for r in reads
     ] != [(first, member["did"])]:
         raise AssertionError(f"chat read answered {marked}; the store reads {reads}")
-    before = store_digests(CHAT_TABLES)
+    # A repeat reads nothing new: every message read stays as first recorded
+    # and the receipt still points at the same message. The receipt's time is
+    # not compared: the exact-id read records each read's time on it
+    # (messaging/chat.py, mark_messages_read), as server tests leave open
+    # (test_mcp_mutation_hook_parity.py: a repeat marks 0, publishes no receipt).
+    unchanged = tuple(t for t in CHAT_TABLES if t != "aweb.chat_read_receipts")
+    before = (
+        store_digests(unchanged),
+        reads,
+        chat_read_position(session, member["did"]),
+    )
     again = answer(
         aweb(
             *chat_args(member, "read", "--session-id", session, "--message-id", first)
         ),
         "aweb chat read, repeated",
     )
-    if again["messages_marked"] != 0 or store_digests(CHAT_TABLES) != before:
+    after = (
+        store_digests(unchanged),
+        chat_reads(session),
+        chat_read_position(session, member["did"]),
+    )
+    if again["messages_marked"] != 0 or after != before or before[2] != first:
         raise AssertionError(
-            f"a repeat chat read answered {again} or changed the store"
+            f"a repeat chat read answered {again}; the store went from {before} to {after}"
         )
     absent = str(uuid.uuid4())
     standing_cached(bystander)
