@@ -199,14 +199,22 @@ class NativeFederationProbeWorkflow(unittest.TestCase):
 class NativeFederationEvidence(unittest.TestCase):
     def test_an_existing_evidence_path_is_refused_and_left_as_it_was(self):
         with tempfile.TemporaryDirectory() as directory:
-            evidence = Path(directory) / "evidence"
+            evidence, nothing = (
+                Path(directory) / "evidence",
+                Path(directory) / "empty-path",
+            )
+            nothing.mkdir()
             evidence.mkdir()
             (evidence / "results.json").write_text("an earlier receipt\n")
             (evidence / "decoy").write_text("not the probe's\n")
             before = {p.name: p.read_text() for p in evidence.iterdir()}
             run = subprocess.run(
                 [sys.executable, str(ROOT / "scripts/e2e/native_federation.py")],
-                env=dict(os.environ, NATIVE_FEDERATION_EVIDENCE=str(evidence)),
+                env=dict(
+                    os.environ,
+                    PATH=str(nothing),
+                    NATIVE_FEDERATION_EVIDENCE=str(evidence),
+                ),
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -216,6 +224,35 @@ class NativeFederationEvidence(unittest.TestCase):
             self.assertEqual(
                 {p.name: p.read_text() for p in evidence.iterdir()}, before
             )
+
+    def test_an_existing_dangling_link_is_refused_and_its_target_never_made(self):
+        with tempfile.TemporaryDirectory() as directory:
+            evidence, target = (
+                Path(directory) / "evidence",
+                Path(directory) / "elsewhere",
+            )
+            nothing = Path(directory) / "empty-path"
+            nothing.mkdir()
+            evidence.symlink_to(target)
+            run = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/e2e/native_federation.py")],
+                env=dict(
+                    os.environ,
+                    PATH=str(nothing),
+                    NATIVE_FEDERATION_EVIDENCE=str(evidence),
+                ),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn(str(evidence), run.stderr)
+            self.assertTrue(evidence.is_symlink())
+            self.assertEqual(os.readlink(evidence), str(target))
+            self.assertFalse(target.exists())
+            with self.assertRaises(FileExistsError):
+                probe.claim_evidence(evidence)
+            self.assertFalse(target.exists())
 
     def test_a_new_evidence_path_is_claimed_for_this_run(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -248,11 +285,15 @@ class Commands:
 
 
 class NativeFederationTeardown(unittest.TestCase):
-    def teardown(self, commands, compose_is_directory=False):
+    def teardown(
+        self, commands, compose_is_directory=False, receipt_is_directory=False
+    ):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             evidence, work = root / "evidence", root / "work"
             evidence.mkdir()
+            if receipt_is_directory:
+                (evidence / "cleanup.json").mkdir()
             (work / "homes/owner").mkdir(parents=True)
             (work / "homes/owner/signing.key").write_text("private\n")
             if compose_is_directory:
@@ -261,7 +302,8 @@ class NativeFederationTeardown(unittest.TestCase):
                 (work / "compose.json").write_text("{}\n")
             subject = probe.Probe(evidence, work, SOURCE_SHA, runner=commands)
             receipt = subject.teardown()
-            recorded = json.loads((evidence / "cleanup.json").read_text())
+            written = evidence / "cleanup.json"
+            recorded = json.loads(written.read_text()) if written.is_file() else None
             return receipt, recorded, work.exists()
 
     def test_a_clean_teardown_is_reported_clean(self):
@@ -288,6 +330,25 @@ class NativeFederationTeardown(unittest.TestCase):
         self.assertFalse(work_left)
         self.assertFalse(receipt["clean"])
         self.assertIn("compose receipt", json.dumps(receipt["errors"]))
+
+    def test_an_unwritten_cleanup_receipt_is_not_clean_and_fails_the_run(self):
+        commands = Commands()
+        receipt, recorded, work_left = self.teardown(
+            commands, receipt_is_directory=True
+        )
+        self.assertIsNone(recorded)
+        self.assertFalse(work_left)
+        self.assertTrue(commands.ran("down"))
+        self.assertFalse(receipt["clean"])
+        self.assertIn("cleanup receipt", json.dumps(receipt["errors"]))
+        self.assertEqual(probe.exit_status(True, receipt), 1)
+
+    def test_only_passed_cases_with_a_clean_receipt_exit_zero(self):
+        clean = dict(clean=True, work_removed=True)
+        self.assertEqual(probe.exit_status(True, clean), 0)
+        self.assertEqual(probe.exit_status(False, clean), 1)
+        self.assertEqual(probe.exit_status(True, dict(clean, clean=False)), 1)
+        self.assertEqual(probe.exit_status(True, dict(clean, work_removed=False)), 1)
 
     def test_a_failed_down_still_checks_what_is_left_and_removes_the_homes(self):
         commands = Commands(fail={"down": OSError("docker is gone")})

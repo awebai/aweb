@@ -190,7 +190,9 @@ def run_command(args, input=None, timeout=None):
 
 def claim_evidence(path):
     """This run's own evidence directory: created new, never one that exists,
-    so no earlier receipt or unrelated content is replaced or removed."""
+    so no earlier receipt or unrelated content is replaced or removed. The
+    final entry is created as named, never followed: an existing entry of any
+    kind, a dangling link included, is refused (mkdir does not follow it)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.mkdir()
 
@@ -385,7 +387,7 @@ class Probe:
             receipt[kind] = None if left is None else left.stdout.split()
         attempt("work removal", lambda: shutil.rmtree(self.work))
         receipt["work_removed"] = not self.work.exists()
-        receipt["clean"] = (
+        clean = (
             not receipt["errors"]
             and receipt["work_removed"]
             and all(
@@ -393,12 +395,17 @@ class Probe:
                 for kind in ("containers", "volumes", "networks", "images")
             )
         )
-        attempt(
+        # The receipt states clean only once it is written: if the write fails,
+        # the run has no cleanup receipt, and is not clean.
+        receipt["clean"] = clean
+        written = attempt(
             "cleanup receipt",
             lambda: (self.evidence / "cleanup.json").write_text(
                 json.dumps(receipt, indent=2) + "\n"
             ),
         )
+        if written is None:
+            receipt["clean"] = False
         return receipt
 
     # --- reading and acting ---
@@ -1007,11 +1014,18 @@ def source():
     )
 
 
+def exit_status(passed, receipt):
+    """0 only for passed cases with a written, clean cleanup receipt."""
+    return 0 if passed and receipt["clean"] and receipt["work_removed"] else 1
+
+
 def main():
-    evidence = Path(
+    named = Path(
         os.environ.get("NATIVE_FEDERATION_EVIDENCE")
         or Path(tempfile.gettempdir()) / "native-federation-evidence"
-    ).resolve()
+    )
+    # Only the parent is resolved; the entry itself is claimed as named.
+    evidence = named.parent.resolve() / named.name
     try:
         claim_evidence(evidence)
     except FileExistsError:
@@ -1067,7 +1081,7 @@ def main():
             ),
             flush=True,
         )
-    return 0 if passed and receipt["clean"] and receipt["work_removed"] else 1
+    return exit_status(passed, receipt)
 
 
 if __name__ == "__main__":
