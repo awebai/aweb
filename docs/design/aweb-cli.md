@@ -2042,15 +2042,32 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
       membership to its real host (`discoverOrStandalone`). The reader does
       not: there is no redirect, no enumeration of the member, no second
       host and no retry under a default. This is a stated difference from a
-      start. Package rows keep their lock path.
-    - aw renders the remedy from `fault` and `host.reason` alone. The
-      deployment's local file for the two `local-` faults; the host's
-      `oats-workspace.yaml` for `host-invalid`. That remedy names what
-      `org check` reads: the host that `workspace:` names must itself hold
-      `oats-workspace.yaml`. A deployment that relies on a start's redirect
-      is told to name its real host in `workspace:`; bring the host into this
-      host's cache for `not-cached`; upgrade git for `old-git`; retry for
-      `timeout`; this host's cache of the workspace host for the rest.
+      start, for a supported kind of deployment, so it is visible: the
+      control asserts the rows and the fault, and the docs of `org check`
+      say it. Package rows keep their lock path.
+    - **`host-invalid` covers both cases,** a host whose
+      `oats-workspace.yaml` is missing or invalid, and a `workspace:` that
+      names a member. One fault was chosen (aweb), so aw cannot tell them
+      apart, and its remedy must be true in both.
+    - If such deployments later need the check, the route is one shared
+      function extracted from `discoverOrStandalone`, in its own commit,
+      with the extra reads admitted into §2.1 by both sides. It is not part
+      of this entry.
+    - aw renders the remedy from `fault` and `host.reason` alone:
+      - the deployment's local file, for the two `local-` faults;
+      - for `host-invalid`: the workspace could not be read from the
+        repository `workspace:` names, so these repositories were not
+        checked (the offline check's "not checked" outcome, with its own exit
+        code). It names both causes: that repository's
+        `oats-workspace.yaml` is missing or invalid, or `workspace:` names a
+        member, which a start follows to its host and `org check` does not.
+        It never tells the operator to change `workspace:`, since a
+        deployment points at a member when its operator cannot read the
+        host;
+      - bring the host into this host's cache, for `not-cached`;
+      - upgrade git, for `old-git`;
+      - retry, for `timeout`;
+      - this host's cache of the workspace host, for the rest.
   - **The resolution's `reason`** is closed: `not-read`, `not-listed`, and
     `not-verified` (v9 §1.2), a requested package that was selected but
     not verified, so no manifest was read.
