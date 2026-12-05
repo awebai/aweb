@@ -83,11 +83,12 @@ class PinnedRegistryHTTP:
     def pool_key(self) -> tuple[str, tuple[str, ...], int]:
         return (self.origin, self.approved_ips, self.authority_generation)
 
-    def _url(self, path: str) -> str:
+    def _url(self, path: str, ip: str | None = None) -> str:
         if not path.startswith("/") or path.startswith("//"):
             raise FederationAuthorityError("sender_registry_protocol_invalid")
-        assert self.selected_ip is not None
-        host = f"[{self.selected_ip}]" if ":" in self.selected_ip else self.selected_ip
+        ip = ip or self.selected_ip
+        assert ip is not None
+        host = f"[{ip}]" if ":" in ip else ip
         default_port = 443 if self._scheme == "https" else 80
         authority = host if self._port == default_port else f"{host}:{self._port}"
         return f"{self._scheme}://{authority}{path}"
@@ -114,55 +115,25 @@ class PinnedRegistryHTTP:
             "write": self.timeout_seconds,
             "pool": self.timeout_seconds,
         }
-        request = httpcore.Request(
-            method=b"GET",
-            url=self._url(path),
-            headers=headers,
-            extensions={
-                "sni_hostname": self._hostname,
-                "timeout": timeout,
-            },
-        )
+        # A refused or timed-out connection, before any HTTP response, moves
+        # to the next admitted address of this same origin and generation,
+        # within the one deadline; a TLS failure or any HTTP response never
+        # does. A reachable address stays selected for later requests.
+        selected = self.selected_ip
+        candidates = [selected] + [ip for ip in self.approved_ips if ip != selected]
         try:
             async with asyncio.timeout(self.timeout_seconds):
-                response = await self._pool.handle_async_request(request)
-                try:
-                    response_headers = {
-                        key.decode("ascii").lower(): value.decode("latin-1")
-                        for key, value in response.headers
-                    }
-                    encoding = (
-                        response_headers.get("content-encoding", "").strip().lower()
-                    )
-                    if encoding not in {"", "identity"}:
-                        raise FederationAuthorityError(
-                            "sender_registry_protocol_invalid"
+                for index, ip in enumerate(candidates):
+                    try:
+                        response, body = await self._exchange(
+                            self._request(path, ip, headers, timeout)
                         )
-                    limit = (
-                        self.max_response_bytes
-                        if 200 <= response.status < 300
-                        else self.max_error_bytes
-                    )
-                    length = response_headers.get("content-length")
-                    if length is not None:
-                        try:
-                            if int(length) > limit:
-                                raise FederationAuthorityError(
-                                    "sender_identity_evidence_too_large"
-                                )
-                        except ValueError as exc:
-                            raise FederationAuthorityError(
-                                "sender_registry_protocol_invalid"
-                            ) from exc
-                    body = bytearray()
-                    async for chunk in response.aiter_stream():
-                        if len(body) + len(chunk) > limit:
-                            raise FederationAuthorityError(
-                                "sender_identity_evidence_too_large"
-                            )
-                        body.extend(chunk)
-                finally:
-                    await response.aclose()
+                    except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+                        if _contains_tls_error(exc) or index == len(candidates) - 1:
+                            raise
+                        continue
+                    self.selected_ip = ip
+                    break
         except FederationAuthorityError:
             raise
         except (
@@ -195,6 +166,60 @@ class PinnedRegistryHTTP:
             return json.loads(body)
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise FederationAuthorityError("sender_registry_protocol_invalid") from exc
+
+    def _request(
+        self,
+        path: str,
+        ip: str,
+        headers: list[tuple[bytes, bytes]],
+        timeout: dict[str, float],
+    ) -> httpcore.Request:
+        return httpcore.Request(
+            method=b"GET",
+            url=self._url(path, ip),
+            headers=headers,
+            extensions={
+                "sni_hostname": self._hostname,
+                "timeout": timeout,
+            },
+        )
+
+    async def _exchange(
+        self, request: httpcore.Request
+    ) -> tuple[httpcore.Response, bytearray]:
+        response = await self._pool.handle_async_request(request)
+        try:
+            response_headers = {
+                key.decode("ascii").lower(): value.decode("latin-1")
+                for key, value in response.headers
+            }
+            encoding = response_headers.get("content-encoding", "").strip().lower()
+            if encoding not in {"", "identity"}:
+                raise FederationAuthorityError("sender_registry_protocol_invalid")
+            limit = (
+                self.max_response_bytes
+                if 200 <= response.status < 300
+                else self.max_error_bytes
+            )
+            length = response_headers.get("content-length")
+            if length is not None:
+                try:
+                    if int(length) > limit:
+                        raise FederationAuthorityError(
+                            "sender_identity_evidence_too_large"
+                        )
+                except ValueError as exc:
+                    raise FederationAuthorityError(
+                        "sender_registry_protocol_invalid"
+                    ) from exc
+            body = bytearray()
+            async for chunk in response.aiter_stream():
+                if len(body) + len(chunk) > limit:
+                    raise FederationAuthorityError("sender_identity_evidence_too_large")
+                body.extend(chunk)
+        finally:
+            await response.aclose()
+        return response, body
 
     async def aclose(self) -> None:
         await self._pool.aclose()
