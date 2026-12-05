@@ -105,6 +105,7 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(newMailCommand())
 	root.AddCommand(newChatCommand())
 	root.AddCommand(newInboundModeCmd())
+	root.AddCommand(newContactsCmd())
 	root.AddCommand(newEventsCommand())
 	root.AddCommand(newPluginCommand())
 	return root
