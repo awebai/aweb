@@ -52,8 +52,11 @@ def aweb(*args, timeout=60, cwd=None, env=None):
 
 
 def answer(result, command):
+    # With --json a refusal is the error envelope on stdout.
     if result.returncode != 0:
-        raise AssertionError(f"{command} exited {result.returncode}: {result.stderr}")
+        raise AssertionError(
+            f"{command} exited {result.returncode}: {result.stdout}{result.stderr}"
+        )
     return json.loads(result.stdout)
 
 
@@ -1014,6 +1017,7 @@ def key_command(member, *args):
         "id",
         "encryption-key",
         *args,
+        env=member.get("env"),
     )
 
 
@@ -1157,6 +1161,7 @@ def send(sender, *args, body):
             *args,
             "--body-file",
             str(path),
+            env=sender.get("env"),
         ),
         "aweb mail send",
     )
@@ -1171,6 +1176,7 @@ def mail(member, *args):
         member["team_id"],
         "mail",
         *args,
+        env=member.get("env"),
     )
 
 
@@ -1994,6 +2000,12 @@ def global_member(name):
         address=address,
         did=created["did_key"],
         did_aw=created["did_aw"],
+        # The stack's registry is private, so its mail commands name it as
+        # trusted, the setting aw's user-path actors carry (main's
+        # scripts/e2e/user_paths.py, Lane.environment): a reader checks another
+        # namespace's sender at the registry DNS names, which a client trusts
+        # only as AWID_REGISTRY_URL (cli/go/aweb/awid/registry_pin.go).
+        env=dict(AWID_REGISTRY_URL=REGISTRY),
     )
 
 
@@ -2150,7 +2162,7 @@ def chat_read_and_extend_wait():
     changes. aweb chat extend-wait answers in the existing session with that
     teammate, flagged as asking them to wait, and with no session refuses
     without starting one."""
-    member, sender, bystander = correspondents("reader", "bystander")
+    member, sender, bystander = correspondents("chat-reader", "bystander")
     started = answer(
         aweb(
             *chat_args(

@@ -696,6 +696,23 @@ class UserPathsAdmission(unittest.TestCase):
         ]
         self.assertEqual(sorted({name for name in names if names.count(name) > 1}), [])
 
+    def test_each_case_seats_its_members_in_homes_of_their_own(self):
+        # A member's home is WORK/aweb/<name>: two cases naming the same seat
+        # meet one home, and the second's id create --local is refused there.
+        import ast
+
+        tree = ast.parse((ROOT / "scripts/e2e/user_paths_aweb.py").read_text())
+        named = [
+            node.args[0].value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in {"seat", "correspondents", "global_member"}
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+        ]
+        self.assertEqual(sorted({name for name in named if named.count(name) > 1}), [])
+
     def test_the_home_snapshots_read_a_real_home(self):
         saved = os.environ.get("AWEB_BIN")
         os.environ["AWEB_BIN"] = "/unused"
