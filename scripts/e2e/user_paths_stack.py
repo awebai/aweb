@@ -267,8 +267,10 @@ def start_stack():
 def prepare_container_inputs() -> None:
     (WORK / "dns").mkdir()
     (WORK / "dns").chmod(0o755)
+    # The test zone logs every query with its answer's code to the service
+    # log, the evidence of which names a client asked for and when.
     (WORK / "dns/Corefile").write_text(
-        "test:53 {\n file /zones/test.zone { reload 1s }\n}\n.:53 {\n forward . 127.0.0.11\n}\n"
+        "test:53 {\n log\n file /zones/test.zone { reload 1s }\n}\n.:53 {\n forward . 127.0.0.11\n}\n"
     )
     (WORK / "dns/test.zone").write_text(EMPTY_ZONE)
     (WORK / "init.sql").write_text(
