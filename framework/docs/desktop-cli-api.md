@@ -5608,6 +5608,37 @@ and recorded in the same invocation to permit this rollback. A hook reporting
 failure must leave no effects of its own; provider host effects are its
 responsibility.
 
+The rollback records its progress, so a rollback that cannot finish is
+finished by a retry and never resumed forward. Before anything moves back,
+the staging's journal records the rollback's direction, and the receipt
+records `rollback.intent`. Each row is then put back from what is there,
+recorded as it is done. Once the rows, the previous history and the
+retirement baseline are back, the receipt records `rollback.completed`. The
+staging is then removed, and seen to be gone, and only then the receipt.
+
+- A failed attempt whose rollback completes keeps its own error, code and
+  message, with `details.rolledBack: true`.
+- A retry with the same `--idempotency-key` that completes a rollback answers
+  `E_MATERIALIZE_HOME` with `details: {why: "rollback", rolledBack: true,
+  path, instance, idempotencyKey, receipt}`, because no original failure is in
+  hand. The move can then be planned again.
+- A rollback that cannot finish answers `E_MATERIALIZE_HOME`, "cannot fully
+  roll back materialization; staging retained", with `details.why:
+  "rollback"` and `rolledBack: false`. The receipt stays `partial`, so start
+  refuses until a retry finishes it.
+- A staging that cannot be removed after a completed rollback answers
+  `E_UPGRADE_PARTIAL`, `details.step: "rollback-cleanup"`; the retry only
+  cleans up.
+- **An absent `details.rolledBack` means false.** An older kernel's answer, or
+  any other error, never says that the home is clean.
+
+A partial upgrade left by an earlier kernel with no effect outside the home
+is rolled back by a retry, never resumed forward. One with a hook that
+succeeded or whose outcome is uncertain is finished forward, as before. A
+receipt or journal that cannot be read, a rollback mark beside an effect
+outside the home, or a rollback whose staging is missing is refused with
+`E_UPGRADE_PARTIAL`, and nothing is moved.
+
 Before spawning a hook, the receipt records `step: "hook <capability>"` and
 `hooks.inFlight: <capability>`. Resuming an unknown in-flight outcome durably
 records `uncertain: [<capability>]` before retry work. Even a kill before spawn
