@@ -421,8 +421,8 @@ async function resolutionsOf(soulEntry, { discovery, lock, lockError, requested,
   for (const [name, choice] of Object.entries(choices)) {
     if (choice === "off") { out.push({ name, choice: "off" }); continue; }
     const head = { name, choice: { from: choice.from } };
-    // An invalid lock is the resolver's own E_LOCK_SCHEMA for every package choice, as resolveSoul validates the lock
-    // before any choice; never a misleading no-lock.
+    // An invalid lock is the lock reader's own E_LOCK_SCHEMA for every package choice (v16 §1 item 2), never a
+    // misleading no-lock. A member choice reads the lock only for a hint (lookupMember), so it keeps its answer.
     if (lockError && (choice.from === "package" || (choice.from === "here" && typeof soulEntry.package === "string"))) {
       out.push({ ...head, unresolved: unresolvedOf(lockError) });
       continue;

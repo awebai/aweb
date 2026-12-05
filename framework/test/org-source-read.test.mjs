@@ -635,14 +635,14 @@ const WS_URL = "https://example.invalid/o/ws.git";
 /** A workspace host at WS_URL listing an https, an ssh and a git:-form member, each confirming membership, all
  *  discovered online by startup's own discoverWorkspace; and a deployment whose oats-local.yaml names the host.
  *  → { base, cacheDir, deployment, host, members: { https, ssh, git } (startup's rows), bares }. */
-async function workspaceFixture({ local = `schemaVersion: 2\nworkspace: ${WS_URL}\n` } = {}) {
+async function workspaceFixture({ local = `schemaVersion: 2\nworkspace: ${WS_URL}\n`, memberFiles = MEMBER_FILES } = {}) {
   const base = scratchDir(), cacheDir = join(base, "cache"), deployment = join(base, "parent", "deployment");
   const refs = { https: "https://example.invalid/o/h.git", ssh: "ssh://git@example.invalid/o/s.git", git: "git:example.invalid/o/g" };
   const urls = { https: refs.https, ssh: refs.ssh, git: "https://example.invalid/o/g.git" };
   const bares = {};
   const pairs = [];
   for (const kind of ["https", "ssh", "git"]) {
-    const { bare } = bareRepo(base, kind, { ...MEMBER_FILES, "oats-membership.yaml": `schemaVersion: 2\nworkspace: ${WS_URL}\n` });
+    const { bare } = bareRepo(base, kind, { ...memberFiles, "oats-membership.yaml": `schemaVersion: 2\nworkspace: ${WS_URL}\n` });
     bares[kind] = bare;
     pairs.push([bare, urls[kind]]);
   }
@@ -925,4 +925,17 @@ test("path-bytes: a repository row returning a path over 1 024 bytes (a capabili
   assert.equal(at.status, "read");
   assert.equal(Buffer.byteLength(at.capabilities[0].path), 1024);
   assert.deepEqual(await rowOf(1025 - "capabilities/".length), { source: "example.invalid/o/r", status: "incomplete", reason: "over-budget", limit: { name: "path-bytes", value: 1024 } });
+});
+
+test("an invalid lock: a repository soul's package choice is the lock's own E_LOCK_SCHEMA (never no-lock); its member choice keeps the resolver's answer, which reads the lock only for a hint", async () => {
+  const soul = SOUL_YAML("a", "capabilities:\n  x: { from: here }\n  pk: { from: package }\n");
+  const f = await workspaceFixture({ memberFiles: { "souls/a/soul.yaml": soul, "souls/a/AGENTS.md": "# a\n", "capabilities/x/oats.json": JSON.stringify({ capability: "x", version: "1.0.0" }) } });
+  writeFileSync(join(f.deployment, LOCK_FILE), "{ not json");
+  const [row] = await reposOf(f, ["example.invalid/o/h"]);
+  assert.equal(row.status, "read");
+  const shape = (x) => x.unresolved ? { ...x, unresolved: { ...x.unresolved, message: typeof x.unresolved.message } } : x;
+  assert.deepEqual(row.souls[0].resolutions.map(shape), [
+    { name: "x", choice: { from: "here" }, resolved: { kind: "member", repoKey: row.key, commit: row.commit } },
+    { name: "pk", choice: { from: "package" }, unresolved: { code: "E_LOCK_SCHEMA", reason: null, message: "string" } },
+  ]);
 });
