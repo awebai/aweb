@@ -1,14 +1,15 @@
 // A standing seat's channel: the seat's pinned aweb client runs the channel
 // (`aweb channel stdio`: its one resolver, its verified binding, its stores and
-// its presence), and this plugin relays what it writes to Claude. The plugin
-// keeps no copy of the client's home selection or binding checks, and never
+// its presence), and the Claude Code standing edition (packages/channel-standing)
+// relays what it writes to Claude. The relay keeps no copy of the client's home selection or binding checks, and never
 // falls back to aw or ./.aw.
 import { execFile, spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
-import { parseStdioLine, type ChannelAwakening } from "@awebai/channel-core";
-import { channelInstructions, externalDeliveryInstructions, type ChannelCLI } from "./instructions.js";
-import { handleClaudeStreamState } from "./claude.js";
+import type { ChannelAwakening } from "./channel.js";
+import { channelInstructions, externalDeliveryInstructions, type ChannelCLI } from "./channel_instructions.js";
+import { handleClaudeStreamState } from "./claude_channel.js";
+import { parseStdioLine } from "./stdio_wire.js";
 
 export interface StandingSeat {
   /** The seat's standing home, as the framework selected it. */
@@ -29,7 +30,7 @@ export function standingExternalDeliveryInstructions(): string {
 }
 
 /**
- * The standing seat this plugin serves, or null for the legacy aw channel.
+ * The standing seat a plugin serves, or null when none is selected.
  * The seat is both AWEB_STANDING_IDENTITY_HOME and AWEB_STANDING_CLIENT, as
  * absolute paths; one without the other is refused, never completed from aw.
  */

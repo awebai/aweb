@@ -7,12 +7,17 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
+  AW_CLI,
   CHANNEL_CORE_SECURITY_CONTRACT,
+  channelInstructions,
   createChannelClient,
   createChannelCredentialReload,
   createRegistryResolver,
   dispatchAgentEvent,
+  externalDeliveryInstructions,
+  handleClaudeStreamState,
   loadSessionPinStore,
+  notifyClaudeAwakening,
   type ChannelTraceEntry,
   type RegistryIdentityConfig,
   type ResolveTxt,
@@ -26,8 +31,6 @@ import {
   startChannelLoop,
   startPresenceHeartbeat,
 } from "@awebai/channel-core";
-import { AW_CLI, channelInstructions, externalDeliveryInstructions } from "./instructions.js";
-import { handleClaudeStreamState, notifyClaudeAwakening } from "./claude.js";
 
 export { handleClaudeStreamState, notifyClaudeAwakening };
 

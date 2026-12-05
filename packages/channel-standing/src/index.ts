@@ -7,14 +7,14 @@
 // framework selected.
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { selectDeliveryMode } from "@awebai/channel-core";
-import { notifyClaudeAwakening } from "../../channel/src/claude.js";
 import {
+  notifyClaudeAwakening,
   runStandingRelay,
+  selectDeliveryMode,
   selectStandingSeat,
   standingChannelInstructions,
   standingExternalDeliveryInstructions,
-} from "../../channel/src/standing.js";
+} from "@awebai/channel-core";
 
 const SERVER_NAME = "aweb-channel-standing";
 

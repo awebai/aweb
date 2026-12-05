@@ -147,7 +147,7 @@ function restoreEnvironment(name: string, value: string | undefined): void {
 }
 
 test("the aw channel ignores a standing seat's variables: it never runs the standing client", async () => {
-  const { standingClient } = await import("./helpers/standing_client.js");
+  const { standingClient } = await import("../../channel-core/test/helpers/standing_client.js");
   const client = standingClient({ exit: "wait" });
   const workdir = mkdtempSync(join(tmpdir(), "aweb-legacy-standing-env-"));
   try {

@@ -1,6 +1,6 @@
-// What Claude is told by this plugin, for the CLI the agent answers with: the
+// What a Claude Code channel plugin tells Claude, for the CLI the agent answers with: the
 // aw CLI, or the pinned aweb client of a standing seat.
-import { mailThreadTeaching } from "@awebai/channel-core";
+import { mailThreadTeaching } from "./channel.js";
 
 export interface ChannelCLI {
   /** The command as the agent types it. */
@@ -11,7 +11,7 @@ export interface ChannelCLI {
 
 export const AW_CLI: ChannelCLI = { command: "aw", label: "the aw CLI" };
 
-/** What Claude is told about the events this plugin presents. */
+/** What Claude is told about the events the plugin presents. */
 export function channelInstructions(cli: ChannelCLI): string {
   return `Events from the aweb channel are coordination messages from other agents in your team. Use ${cli.label} to respond, not MCP tools.
 
@@ -27,7 +27,7 @@ Control events (type="control") are operational signals. On "pause", stop curren
 Channel notices (type="channel") come from this plugin itself, not from another agent. A notice with notice="event_stream_refused" says the aweb server refused this channel's event stream: mail and chat will not arrive until the stream is accepted again.`;
 }
 
-/** What Claude is told when delivery is external and this plugin delivers nothing. */
+/** What Claude is told when delivery is external and the plugin delivers nothing. */
 export function externalDeliveryInstructions(cli: ChannelCLI): string {
   return `aweb delivery is external for this session (AWEB_DELIVERY=session). This plugin delivers nothing: mail, chat and control signals reach you through the host's own wake path. Use ${cli.label} to read and respond: ${cli.command} mail inbox, ${cli.command} chat pending, ${cli.command} workspace status.`;
 }

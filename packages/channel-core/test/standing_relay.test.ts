@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from "vitest";
-import { eventStreamRefusedAwakening, streamStateLine, type ChannelAwakening } from "@awebai/channel-core";
-import { runStandingRelay, selectStandingSeat, standingChannelInstructions } from "../src/standing.js";
+import { eventStreamRefusedAwakening, runStandingRelay, selectStandingSeat, standingChannelInstructions, streamStateLine, type ChannelAwakening } from "../src/index.js";
 import { standingClient, type StandingClient, type StandingClientScript } from "./helpers/standing_client.js";
 
 const clients: StandingClient[] = [];

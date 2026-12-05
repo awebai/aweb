@@ -10,7 +10,7 @@ import { afterEach, expect, test } from "vitest";
 import { streamStateLine } from "@awebai/channel-core";
 import { childEnvironment } from "../../channel/test/helpers/child_env.js";
 import { launchPackagedMCPChild, type PackagedMCPChild } from "../../channel/test/helpers/packaged_mcp.js";
-import { standingClient, type StandingClient, type StandingClientScript } from "../../channel/test/helpers/standing_client.js";
+import { standingClient, type StandingClient, type StandingClientScript } from "../../channel-core/test/helpers/standing_client.js";
 
 const standingRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const cleanups: (() => void)[] = [];
