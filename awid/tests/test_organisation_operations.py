@@ -10,6 +10,7 @@ only the guard under test can refuse it.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 from enum import StrEnum
 from importlib.resources import files
@@ -22,6 +23,7 @@ from awid.organisation_operations import (
     SHA256,
     Operation,
     OperationCatalogueUnavailable,
+    _read_operations,
     read_operations,
 )
 
@@ -53,7 +55,7 @@ def _digest(data: bytes) -> str:
 
 def _unavailable(data: bytes, *, sha256: str | None = None) -> None:
     with pytest.raises(OperationCatalogueUnavailable) as caught:
-        read_operations(data, sha256=_digest(data) if sha256 is None else sha256)
+        _read_operations(data, sha256=_digest(data) if sha256 is None else sha256)
     assert caught.value.code == "operation_catalogue_unavailable"
 
 
@@ -92,9 +94,24 @@ def test_the_digest_refuses_a_changed_name_set_the_decoder_would_accept():
     names = json.loads(authority)["operations"]
     for changed in (sorted([*names, "people.invite"]), names[1:]):
         data = _canonical({"operations": changed, "v": 1})
-        assert read_operations(data, sha256=_digest(data))  # well-formed
+        assert _read_operations(data, sha256=_digest(data))  # well-formed
         _unavailable(data, sha256=SHA256)
     _unavailable(authority + b" ", sha256=SHA256)
+
+
+def test_the_public_reader_admits_only_the_pinned_edition():
+    authority = AUTHORITY.read_bytes()
+    assert read_operations(authority) == tuple(sorted(EXISTING_MEMBERS.values()))
+    names = json.loads(authority)["operations"]
+    for alternate in (
+        sorted([*names, "people.invite"]),
+        names[1:],
+        ["a.b", "teams.rotate"],
+    ):
+        with pytest.raises(OperationCatalogueUnavailable):
+            read_operations(_canonical({"operations": alternate, "v": 1}))
+    # The digest is the edition's, never the caller's.
+    assert list(inspect.signature(read_operations).parameters) == ["data"]
 
 
 def _canonical(value: object) -> bytes:
@@ -152,4 +169,4 @@ def test_each_decoder_guard_refuses_on_its_own(data):
 
 def test_one_well_formed_neighbour_is_accepted_by_the_same_reader():
     data = b'{"operations":["a.b","teams.rotate"],"v":1}\n'
-    assert read_operations(data, sha256=_digest(data)) == ("a.b", "teams.rotate")
+    assert _read_operations(data, sha256=_digest(data)) == ("a.b", "teams.rotate")

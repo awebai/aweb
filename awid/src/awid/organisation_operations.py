@@ -54,9 +54,16 @@ def _no_float(text: str) -> object:
     raise _refuse(f"non-integer number {text}")
 
 
-def read_operations(data: bytes, *, sha256: str = SHA256) -> tuple[str, ...]:
+def read_operations(data: bytes) -> tuple[str, ...]:
+    """The operation names of catalogue ``data``, refused unless it is exactly this
+    edition's bytes (``SHA256``)."""
+    return _read_operations(data, sha256=SHA256)
+
+
+def _read_operations(data: bytes, *, sha256: str) -> tuple[str, ...]:
     """The operation names of catalogue ``data``, refused unless its digest is ``sha256``
-    and it is exactly the canonical edition-1 catalogue followed by one LF."""
+    and it is exactly the canonical edition-1 catalogue followed by one LF. ``sha256``
+    other than SHA256 exists so that each structural guard can be shown on its own."""
     if hashlib.sha256(data).hexdigest() != sha256:
         raise _refuse("digest differs")
     try:
