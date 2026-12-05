@@ -995,9 +995,9 @@ def same_server_mail(probe, side):
 
 
 def absent_cross_server_route(probe):
-    """alpha's member mails beta's member at its address. No native command
-    sets a namespace's delivery origin, so the send is refused as having
-    none: exit 2, HTTP 424, sender_route_missing. Neither server stores it,
+    """alpha's member mails beta's member at its address before either
+    namespace has a delivery origin, so the send is refused as having none:
+    exit 2, HTTP 424, sender_route_missing. Neither server stores it,
     and the registry shows the requested address bound to beta's registered
     member and, like its namespace, without an origin. The verdict rests on
     the typed refusal and those independent reads only; the reads are taken
@@ -1045,6 +1045,132 @@ def absent_cross_server_route(probe):
     return evidence
 
 
+def delivery_origin(probe, side):
+    """The side's owner, holding its namespace's controller, sets the
+    namespace's delivery origin to its own server: the registry records it
+    on the namespace, the member's address inherits it, and the same origin
+    again is unchanged."""
+    facts = probe.facts[side]
+    domain, origin = facts["domain"], ORIGINS[side]
+    command = (
+        "id",
+        "namespace",
+        "set-delivery-origin",
+        "--domain",
+        domain,
+        "--origin",
+        origin,
+    )
+    want = dict(
+        domain=domain,
+        origin=origin,
+        controller_did=facts["controller_did"],
+        registry_url=REGISTRY,
+    )
+    updated = answer(
+        probe.aweb(facts["owner"], *command), "aweb id namespace set-delivery-origin"
+    )
+    expect(
+        updated == dict(want, status="updated"),
+        f"set-delivery-origin answered {updated}",
+    )
+    again = answer(
+        probe.aweb(facts["owner"], *command),
+        "aweb id namespace set-delivery-origin again",
+    )
+    expect(
+        again == dict(want, status="unchanged"),
+        f"set-delivery-origin again answered {again}",
+    )
+    namespace = probe.registry_get(f"/v1/namespaces/{domain}")
+    expect(
+        namespace is not None
+        and namespace["controller_did"] == facts["controller_did"]
+        and namespace["default_delivery_origin"] == origin,
+        f"the registry holds {side}'s namespace as {namespace}",
+    )
+    member = facts["member"]
+    address = probe.registry_get(f"/v1/namespaces/{domain}/addresses/{MEMBERS[side]}")
+    expect(
+        address is not None
+        and address["did_aw"] == member["did_aw"]
+        and address["delivery"] == {"origin": origin, "source": "namespace"},
+        f"the registry holds {side}'s member address as {address}",
+    )
+    return dict(updated=updated, again=again, namespace=namespace, address=address)
+
+
+def cross_server_mail(probe):
+    """With both origins set, alpha's member mails beta's member at its
+    address and beta's member replies in the conversation: each reaches the
+    other's inbox, and each server stores both messages under the same ids
+    in that one conversation, the receiver's row naming the sender's and
+    recipient's registered identities."""
+    alpha, beta = probe.facts["alpha"], probe.facts["beta"]
+    alice, bob = alpha["member"], beta["member"]
+    subject = f"cross-server {secrets.token_hex(4)}"
+    first, second = "across to beta", "back to alpha"
+    sent = answer(
+        send(
+            probe,
+            "alpha",
+            alice,
+            "--plaintext",
+            "--to-address",
+            bob["address"],
+            "--subject",
+            subject,
+            body=first,
+        ),
+        "aweb mail send --to-address",
+    )
+    expect(sent["status"] == "delivered", f"the cross-server send answered {sent}")
+    received = inbox_holds(probe, "beta", bob, sent["message_id"], first)
+    replied = answer(
+        send(
+            probe,
+            "beta",
+            bob,
+            "--conversation-id",
+            sent["conversation_id"],
+            body=second,
+        ),
+        "aweb mail send --conversation-id",
+    )
+    expect(
+        replied["conversation_id"] == sent["conversation_id"]
+        and replied["status"] == "delivered",
+        f"the reply answered {replied}, not delivery in conversation {sent['conversation_id']}",
+    )
+    answered = inbox_holds(probe, "alpha", alice, replied["message_id"], second)
+    query = (
+        "SELECT message_id, from_did, to_did, body, content_mode FROM aweb.messages "
+        "WHERE conversation_id = :'v1'::uuid ORDER BY created_at"
+    )
+    stored = {side: probe.rows(side, query, sent["conversation_id"]) for side in SIDES}
+    for side in SIDES:
+        expect(
+            [
+                (row["message_id"], row["body"].strip(), row["content_mode"])
+                for row in stored[side]
+            ]
+            == [
+                (sent["message_id"], first, "legacy_plaintext_v1"),
+                (replied["message_id"], second, "legacy_plaintext_v1"),
+            ],
+            f"{side} stores the conversation as {stored[side]}",
+        )
+    inbound = (stored["beta"][0], stored["alpha"][1])
+    expect(
+        [(row["from_did"], row["to_did"]) for row in inbound]
+        == [(alice["did_aw"], bob["did_aw"]), (bob["did_aw"], alice["did_aw"])],
+        f"the receivers record the parties as {inbound}",
+    )
+    return dict(
+        sent=sent, received=received, replied=replied, answered=answered, stored=stored
+    )
+
+
 def cases():
     each = lambda step: [
         (f"{side}/{step.__name__}", lambda p, s=side: step(p, s)) for side in SIDES
@@ -1058,6 +1184,8 @@ def cases():
         *each(workspace_bindings),
         *each(same_server_mail),
         ("absent-cross-server-route", absent_cross_server_route),
+        *each(delivery_origin),
+        ("cross-server-mail", cross_server_mail),
     ]
 
 

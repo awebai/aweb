@@ -324,6 +324,32 @@ class NativeFederationRefusal(unittest.TestCase):
         self.assertIn("registry address", errors[0])
 
 
+class NativeFederationJourney(unittest.TestCase):
+    def names(self):
+        return [name for name, _ in probe.cases()]
+
+    def test_the_missing_origin_negative_runs_before_either_origin_is_set(self):
+        names = self.names()
+        self.assertLess(
+            names.index("absent-cross-server-route"),
+            min(
+                names.index("alpha/delivery_origin"),
+                names.index("beta/delivery_origin"),
+            ),
+        )
+
+    def test_cross_server_mail_runs_last_once_both_origins_are_set(self):
+        names = self.names()
+        self.assertEqual(names[-1], "cross-server-mail")
+        self.assertLess(
+            max(
+                names.index("alpha/delivery_origin"),
+                names.index("beta/delivery_origin"),
+            ),
+            names.index("cross-server-mail"),
+        )
+
+
 class NativeFederationBuild(unittest.TestCase):
     def test_the_client_is_built_as_the_candidate_gate_builds_aweb(self):
         dockerfile = (ROOT / "scripts/e2e/native-federation.Dockerfile").read_text()
