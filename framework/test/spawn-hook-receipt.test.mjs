@@ -8,7 +8,9 @@ import { dirname, join } from "node:path";
 import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
 import { runFaulted } from "./helpers/fs-gate-preload.mjs";
 import { FAKE_CAPABILITY, providerDeployment } from "./helpers/session-provider-fixture.mjs";
-import { thisScope } from "../lib/worktree-hooks.mjs";
+import { processStartToken, thisScope } from "../lib/worktree-hooks.mjs";
+import { spawn as spawnChild } from "node:child_process";
+import { waitUntil } from "./helpers/host-fixture.mjs";
 
 /** The fixture's publisher: one frame per step, each sent only after the previous ack was read, and
  *  the ledger (outside the home) written only after the `intended` ack. A control file in the
@@ -48,6 +50,13 @@ if (control("hang")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0
 send(2, { step: "done", at: 1 });
 // A process of the hook's group that keeps fd 3 once the hook has exited.
 if (control("leak")) spawn("sleep", ["60"], { stdio: ["ignore", "ignore", "ignore", 3] }).unref();
+// A member of the hook's group that outlives SIGKILL: a zombie whose parent, in a group of its own in
+// the hook's session, never reaps it (no kernel seam: the group the kernel signals really survives).
+if (control("zombie")) {
+  const ready = join(root, process.env.OATS_INSTANCE + ".zombie");
+  spawn("perl", ["-e", 'my $g = getpgrp(); setpgrp(0, 0) or die "setpgrp: $!"; my $z = fork(); if (!$z) { setpgrp(0, $g) or die "join: $!"; exit 0; } select(undef, undef, undef, 0.3); open(my $f, ">", "$ARGV[0].tmp") or die; print $f "$$ $z"; close($f); rename("$ARGV[0].tmp", $ARGV[0]); exec("sleep", "120");', ready], { stdio: "ignore" }).unref();
+  for (const t0 = Date.now(); !existsSync(ready) && Date.now() - t0 < 10000;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+}
 mark("hook-done");
 if (control("fail")) { console.log(JSON.stringify({ warning: "the step broke", ...(control("final-other") ? { meta: { step: "other" } } : {}) })); process.exit(3); }
 console.log(JSON.stringify(control("final-equal") ? { meta: { at: 1, step: "done" } } : control("final-other") ? { meta: { step: "other" } } : { brief: "receipt published" }));
@@ -507,4 +516,106 @@ test("the directory fallback of a quarantine follows the marker's writer: durabl
       assert.equal(existsSync(fallback), true);
     }
   }
+});
+
+// ---- quiescence (finding A): a receipt's hook group is never taken as stopped without proof ----
+
+const groupAlive = (pgid) => { try { process.kill(-pgid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+const aliveProcess = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+
+test("a receipt hook's group that survives SIGTERM and SIGKILL: a required failure that keeps the group's record and the receipt in the marker, runs no retire hook and removes nothing; retire refuses while the group still has members, and completes once it is gone", async (t) => {
+  const fx = deployment(t);
+  const name = "dev-survivor";
+  const r = spawnWith(fx, name, ["zombie"]);
+  const [parent] = readFileSync(join(fx.root, `${name}.zombie`), "utf8").split(" ").map(Number);
+  fx.beforeCleanup(() => { try { process.kill(parent, "SIGKILL"); } catch { /* gone */ } });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const { error } = r.json();
+  assert.equal(error.code, "E_REQUIRED_HOOK_FAILED", error.message);
+  const marker = readMarker(fx, name);
+  const pgid = marker.inProgress.hookPgid;
+  assert.equal(typeof pgid, "number", "the group's record is kept in the marker");
+  assert.equal(groupAlive(pgid), true, "fixture premise: the group still has a member");
+  assert.match(error.message, new RegExp(`test\\.rcpt spawn receipt contract: its process group still had members after it exited; its process group ${pgid} survived SIGTERM and SIGKILL and still runs`));
+  assert.match(error.message, new RegExp(`no retire hook was run and nothing was removed: the home is retained at .*${name} with the group's record and the receipt in its marker; end process group ${pgid} by hand \\(kill -KILL -- -${pgid}\\), then retire ${name}`));
+  assert.equal(error.details.unconfirmed, true);
+  assert.deepEqual(error.details.hooks, [{ capability: "test.rcpt", ok: false, required: true, log: null, contract: "receipt" }]);
+  assert.deepEqual(marker.cleanup.capabilityMeta, { "test.rcpt": { step: "done", at: 1 } });
+  assert.deepEqual(retired(fx, name), [], "no retire hook ran");
+  assert.equal(existsSync(join(homeOf(fx, name), "instance.json")), true, "nothing was removed");
+
+  const before = readFileSync(markerOf(fx, name));
+  const refused = fx.cli(["retire", name, "--json"]);
+  assert.notEqual(refused.status, 0, refused.stdout + refused.stderr);
+  const e = refused.json().error;
+  assert.equal(e.code, "E_LIFECYCLE_BUSY", e.message);
+  assert.match(e.message, new RegExp(`the spawn hook process group ${pgid} that an interrupted spawn left still has members though its leader is gone: whether it is still that hook's cannot be told, and this home bears a spawn receipt; nothing was retired`));
+  assert.deepEqual(retired(fx, name), []);
+  assert.deepEqual(readFileSync(markerOf(fx, name)), before, "the marker and its receipt are unchanged");
+
+  process.kill(parent, "SIGKILL");
+  await waitUntil(() => !groupAlive(pgid), "the group to be gone once its member's parent is", 10000);
+  const rr = fx.cli(["retire", name, "--json"]);
+  assert.equal(rr.status, 0, rr.stdout + rr.stderr);
+  assert.deepEqual(retired(fx, name), [{ step: "done", at: 1 }]);
+  assert.equal(existsSync(homeOf(fx, name)), false);
+});
+
+/** A group whose leader is gone and whose member lives: `{ pgid, hookStart, member }`, recorded while
+ *  its leader ran. The member is ended when the test is. */
+async function leaderlessGroup(fx) {
+  const leader = spawnChild("sh", ["-c", "sleep 120 </dev/null >/dev/null 2>&1 & echo $!; read x"], { detached: true, stdio: ["pipe", "pipe", "ignore"] });
+  let out = "";
+  leader.stdout.on("data", (c) => { out += c; });
+  await waitUntil(() => out.includes("\n"), "the group's member to start", 10000);
+  const member = Number(out.trim());
+  fx.beforeCleanup(() => { try { process.kill(member, "SIGKILL"); } catch { /* gone */ } });
+  const hookStart = processStartToken(leader.pid);
+  const exited = new Promise((resolve) => leader.on("exit", resolve));
+  leader.stdin.end("\n");
+  await exited;
+  assert.equal(groupAlive(leader.pid), true, "fixture premise: the group outlived its leader");
+  return { pgid: leader.pid, hookStart, member };
+}
+
+test("retire of a receipt-bearing home whose recorded group still has members though its leader is gone refuses as an unreadable one does, and --force is the operator's act, never evidence: every other home keeps today's warning", async (t) => {
+  // A receipt-bearing home's marker, of a spawn killed once its hook's group was recorded.
+  const fx = deployment(t);
+  const killed = spawn(fx, "dev-unverified", { OATS_TEST_PROVIDER_DIE_AT: "receipt:group-recorded" });
+  assert.equal(killed.signal ?? killed.status, killed.signal ? "SIGKILL" : 137, killed.stdout + killed.stderr);
+  const group = await leaderlessGroup(fx);
+  const inProgress = { ...readMarker(fx, "dev-unverified").inProgress, hookPgid: group.pgid, hookStart: group.hookStart, hookScope: thisScope() };
+  const place = (f, name) => writeFileSync(markerOf(f, name), JSON.stringify({ ...readMarker(f, name), inProgress }, null, 2) + "\n");
+  place(fx, "dev-unverified");
+
+  const before = readFileSync(markerOf(fx, "dev-unverified"));
+  const r = fx.cli(["retire", "dev-unverified", "--json"]);
+  assert.notEqual(r.status, 0, r.stdout + r.stderr);
+  const { error } = r.json();
+  assert.equal(error.code, "E_LIFECYCLE_BUSY", error.message);
+  assert.match(error.message, new RegExp(`the spawn hook process group ${group.pgid} that an interrupted spawn left still has members though its leader is gone`));
+  assert.match(error.message, new RegExp(`check process group ${group.pgid} by hand: if it is that hook's, end it \\(kill -KILL -- -${group.pgid}\\) and retire again; if it is not, run \`oats retire dev-unverified --force\``));
+  assert.deepEqual(retired(fx, "dev-unverified"), [], "no retire hook ran");
+  assert.deepEqual(readFileSync(markerOf(fx, "dev-unverified")), before, "nothing was written");
+  assert.equal(aliveProcess(group.member), true, "the group was not signalled");
+
+  const forced = fx.cli(["retire", "dev-unverified", "--force", "--json"]);
+  assert.equal(forced.status, 0, forced.stdout + forced.stderr);
+  const warnings = JSON.parse(forced.stdout).warnings || [];
+  assert.ok(warnings.some((w) => w.includes(`retired with --force although the spawn hook process group ${group.pgid} that an interrupted spawn left still has members though its leader is gone; it was not signalled, and nothing shows that it stopped`)), JSON.stringify(warnings));
+  assert.deepEqual(retired(fx, "dev-unverified"), [{}]);
+  assert.equal(aliveProcess(group.member), true, "--force signals nothing either");
+
+  // Every other home: the same marker, rows without a receipt, keeps today's warning and retires.
+  const other = deployment(t, { spawnReceipt: false });
+  writeFileSync(join(other.root, "legacy-answer"), "");
+  writeFileSync(join(other.root, "fail"), "");
+  writeFileSync(join(other.root, "retire-fail"), "");
+  assert.equal(spawn(other, "dev-plain-unverified").status, 1);
+  rmSync(join(other.root, "retire-fail"));
+  place(other, "dev-plain-unverified");
+  const plain = other.cli(["retire", "dev-plain-unverified", "--json"]);
+  assert.equal(plain.status, 0, plain.stdout + plain.stderr);
+  assert.ok((JSON.parse(plain.stdout).warnings || []).some((w) => w.includes(`hook process group ${group.pgid} was not signalled: its leader exited`)), plain.stdout);
+  assert.equal(aliveProcess(group.member), true);
 });

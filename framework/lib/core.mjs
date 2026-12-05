@@ -1474,7 +1474,7 @@ function receiptHookTimeoutMs(env = process.env) {
  *  capability's in `results.meta`. A write that renamed the marker and failed after (its directory
  *  sync) leaves the receipt there, so it is the capability's too: it is what the marker shows.
  *  `receipts.onStart` records the hook's group, `{ hookPgid, hookStart, hookScope }`, before it can
- *  do anything long.
+ *  do anything long; `receipts.survived` is told when that group survived SIGTERM and SIGKILL.
  *  → what takeHookAnswer takes (`receipt: true`), with `receiptFailure` for a broken contract. */
 async function runReceiptHook(cap, command, { home, env, results, receipts }) {
   const commit = (seq, receipt) => {
@@ -1489,12 +1489,20 @@ async function runReceiptHook(cap, command, { home, env, results, receipts }) {
     results.meta[cap.id] = receipt;
   };
   const timeoutMs = receiptHookTimeoutMs();
+  let group = null;
   const run = await runHookGroup({ id: cap.id, command }, {
     env, cwd: home, label: `${cap.id} spawn hook`, timeoutMs, receipt: { commit },
-    onStart: ({ pgid, hookStart }) => receipts.onStart({ hookPgid: pgid, hookStart, hookScope: thisScope() }),
+    onStart: ({ pgid, hookStart }) => { group = pgid; receipts.onStart({ hookPgid: pgid, hookStart, hookScope: thisScope() }); },
   });
   results.warnings.push(...run.warnings);
   const stdout = run.stdout.trim();
+  // A group that survived SIGTERM and SIGKILL is not shown to have stopped: the spawn keeps its
+  // record and the receipt, and undoes nothing (receipts.survived).
+  if (run.survived) {
+    receipts.survived();
+    const base = run.timedOut ? `timed out after ${Math.round(timeoutMs / 1000)} s` : run.receiptFailure ?? "its process group was signalled to end";
+    return { receipt: true, receiptFailure: `${base}; its process group ${group} survived SIGTERM and SIGKILL and still runs`, stdout };
+  }
   if (run.timedOut) return { receipt: true, receiptFailure: `timed out after ${Math.round(timeoutMs / 1000)} s; its process group was ended`, stdout };
   if (run.receiptFailure) return { receipt: true, receiptFailure: run.receiptFailure, stdout };
   if (run.spawnError) return { receipt: true, error: Object.assign(new Error(`could not start: ${run.spawnError.message}`), { stdout: "" }) };
@@ -1512,8 +1520,9 @@ export function runLifecycleHooks(event, o) {
 /** The hooks of `event` in capability order (reversed for retire), each answer taken by
  *  takeHookAnswer. A generator, as spawnBody is: each hook runs in this call, except the spawn hook
  *  of a capability that publishes its receipt (`spawnReceipt`), which it yields for (runReceiptHook).
- *  `receipts` (the spawn's): `{ commit(meta), onStart(group) }`, the marker's writer for each
- *  frame, handed the hooks' meta with that frame's receipt in it, and for the hook's group. */
+ *  `receipts` (the spawn's): `{ commit(meta), onStart(group), survived() }`, the marker's writer for
+ *  each frame, handed the hooks' meta with that frame's receipt in it, for the hook's group, and
+ *  what is told when that group survived its ending. */
 function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta = {}, extraEnv = {}, assertRoots, finished, onFinished, receipts }) {
   const results = { meta: {}, briefs: [], warnings: [], order: [], launch: {}, env: {}, failures: [], contributions: [], volatileEnv: {}, dialogClaims: {} };
   // OATS_SOUL is set for EVERY hook: a caller that does not name the soul (launch,
@@ -5178,6 +5187,8 @@ function* spawnBody(root, agent, o = {}) {
     catch (e) { refusedBeforeHooks = oatsError("E_SPAWN_FAILED", `${instance}: the directories made for its home could not be synced (${e.code || e.message}); no hook ran`); }
   }
   dieAt("spawn:hooks");
+  // The group of a hook that publishes its receipt, and whether it survived its ending (runReceiptHook).
+  let receiptGroup = {}, receiptGroupSurvived = false;
   if (refusedBeforeHooks) {
     // No hook runs for a spawn its backend refused: the spawn is undone below as one whose hooks
     // never ran (the home and its work are removed; nothing was registered outside them).
@@ -5192,9 +5203,9 @@ function* spawnBody(root, agent, o = {}) {
   if (resolvedCfg.capabilities.some((c) => c.hooks?.spawn && c.hooks?.retire)) writeSpawnInProgressMarker("spawn", {});
   // A hook that publishes its receipt: its group, recorded before it can do anything long, stays
   // in every marker written while it runs; each frame is in the marker, durably, before its ack.
-  let receiptGroup = {};
   const receipts = {
     onStart: (group) => { receiptGroup = group; writeSpawnInProgressMarker("spawn", receiptGroup); dieAt("receipt:group-recorded"); },
+    survived: () => { receiptGroupSurvived = true; },
     commit: (meta) => {
       try { writeSpawnInProgressMarker("spawn", receiptGroup, { meta }); }
       catch (e) { dieAt("receipt:not-committed"); throw e; }
@@ -5212,8 +5223,9 @@ function* spawnBody(root, agent, o = {}) {
   }
   // The spawn hooks' receipt (their `meta`), on disk as soon as there is one: a retire after a kill
   // from here on hands it to the retire hooks.
+  // A group that survived its ending keeps its record there: a retire ends it, or refuses, first.
   if (inProgressMarker) {
-    try { writeSpawnInProgressMarker("spawn", {}); } catch { /* the marker written before the hooks stands: it owes the same retire hooks, without the receipt */ }
+    try { writeSpawnInProgressMarker("spawn", receiptGroupSurvived ? receiptGroup : {}); } catch { /* the marker written before the hooks stands: it owes the same retire hooks, without the receipt */ }
   }
   warnings.push(...hookRes.warnings);
   if (kernelNode().warning) warnings.push(kernelNode().warning);
@@ -5882,9 +5894,17 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       }
     }
     try {
-      const compensation = compensateSpawn();
-      error.message += compensation.note;
-      if (compensation.unconfirmed) unconfirmedSpawn(error);
+      // A receipt hook's group that survived SIGTERM and SIGKILL is not shown to have stopped: its
+      // retire hook could race what it still does. Nothing is undone; the marker keeps the group's
+      // record and the receipt, and a retire runs the hook once the group is shown gone.
+      if (receiptGroupSurvived) {
+        error.message += ` — no retire hook was run and nothing was removed: the home is retained at ${home} with the group's record and the receipt in its marker; end process group ${receiptGroup.hookPgid} by hand (kill -KILL -- -${receiptGroup.hookPgid}), then retire ${instance}`;
+        unconfirmedSpawn(error);
+      } else {
+        const compensation = compensateSpawn();
+        error.message += compensation.note;
+        if (compensation.unconfirmed) unconfirmedSpawn(error);
+      }
     } catch (cleanupError) {
       // An interrupted compensation pass cannot establish that effects ended.
       error.message += ` — rollback INCOMPLETE: cleanup could not be completed: ${cleanupError.message}`;
@@ -11551,7 +11571,16 @@ function retireSteps(root, name, o, found, at) {
     else if (ended !== "survived") { spawnGroupSaid = null; at.phase = "before-effects"; } // nothing was signalled
     // Two signals were sent by now: never a code that says nothing happened (awebai/oats#895).
     if (ended === "survived") throw oatsError("E_RUNTIME_QUIESCE_FAILED", `${name}: the worktree hook process group ${p.hookPgid} that an interrupted spawn left could not be ended (it survived SIGTERM and SIGKILL, and still runs); no session was stopped, no retire hook was run and nothing was removed. End that group by hand (kill -KILL -- -${p.hookPgid}), then retire again.`);
-    if (ended === "unverified") spawnGroupWarnings.push(unverifiedGroupWarning(p.hookPgid));
+    // A home that bears a spawn receipt: a group whose leader is gone and that still has members is
+    // not shown to have stopped, so its retire hooks do not run, as for an unreadable one below; --force
+    // is the operator's own act, never evidence that it stopped. Any other home: a warning, as before.
+    if (ended === "unverified" && bearsSpawnReceipt(quarantine.cleanup?.capabilityRuntime)) {
+      const left = `the spawn hook process group ${p.hookPgid} that an interrupted spawn left still has members though its leader is gone`;
+      if (!o.force) throw lifecycleBusy("unknown", `${name}: ${left}: whether it is still that hook's cannot be told, and this home bears a spawn receipt; nothing was retired`,
+        `check process group ${p.hookPgid} by hand: if it is that hook's, end it (kill -KILL -- -${p.hookPgid}) and retire again; if it is not, run \`oats retire ${name} --force\``, { hookPgid: p.hookPgid, hookStart: p.hookStart ?? null, remedy: `oats retire ${name} --force` });
+      inProgressUnverified = true;
+      spawnGroupWarnings.push(`retired with --force although ${left}; it was not signalled, and nothing shows that it stopped`);
+    } else if (ended === "unverified") spawnGroupWarnings.push(unverifiedGroupWarning(p.hookPgid));
     // A group whose leader's start cannot be read may still be that spawn's hook: never signalled,
     // and refused like an unreadable spawn above, with the same way out.
     if (ended === "unknown") {

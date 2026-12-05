@@ -294,8 +294,10 @@ export const RECEIPT_FRAME_MAX_BYTES = 16 * 1024;
  *    refused: no commit, no ack, and the group is ended; so is any frame once `commit` has thrown.
  *    The receipt is about the hook's whole group: one that still has members after the hook exited
  *    is ended too, and both are `receiptFailure`.
- *  → { code, signal, signalled, timedOut, spawnError, stdout, stderr, warnings, receiptFailure }:
- *    `stdout` and `stderr` are their last 64 KiB; `receiptFailure` a message, or null. */
+ *  → { code, signal, signalled, timedOut, spawnError, stdout, stderr, warnings, receiptFailure, survived }:
+ *    `stdout` and `stderr` are their last 64 KiB; `receiptFailure` a message, or null; `survived`
+ *    true when a group this call ended still had members after SIGTERM and SIGKILL (endOwnGroupSync),
+ *    so nothing shows that it stopped. */
 export function runHookGroup(hook, { env, cwd, log, sink, closed, guard, onStart, timeoutMs, label, receipt }) {
   return new Promise((resolve) => {
     const warnings = [];
@@ -318,11 +320,12 @@ export function runHookGroup(hook, { env, cwd, log, sink, closed, guard, onStart
       child = spawnProcess(hook.command, { cwd, env, shell: true, detached: true, stdio: receipt ? ["ignore", "pipe", "pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"] });
     } catch (e) {
       if (fd !== null) closeSync(fd);
-      resolve({ code: null, signal: null, signalled: null, timedOut: false, spawnError: e, stdout: "", stderr: "", warnings, receiptFailure: null });
+      resolve({ code: null, signal: null, signalled: null, timedOut: false, spawnError: e, stdout: "", stderr: "", warnings, receiptFailure: null, survived: false });
       return;
     }
     watchGroup(child);
-    let timedOut = false, signalled = null, settled = false, drain = null, receiptFailure = null;
+    let timedOut = false, signalled = null, settled = false, drain = null, receiptFailure = null, survived = false;
+    const endGroup = () => { if (endOwnGroupSync(child.pid) === "survived") survived = true; };
     const end = () => terminateGroup(child);
     const timer = setTimeout(() => { timedOut = true; end(); }, timeoutMs);
     const unwatch = guard ? guard.onSignal((sig) => { signalled = sig; end(); }) : () => {};
@@ -379,15 +382,15 @@ export function runHookGroup(hook, { env, cwd, log, sink, closed, guard, onStart
       clearTimeout(timer); clearTimeout(drain); unwatch();
       // A receipt's hook ends with its group: a member left behind is a failure, and is ended here.
       if (receipt && !receiptFailure && !timedOut && !signalled && child.pid && groupHasMembers(child.pid)) {
-        receiptFailure = "its process group still had members after it exited; the group was ended";
-        endOwnGroupSync(child.pid);
+        endGroup();
+        receiptFailure = survived ? "its process group still had members after it exited" : "its process group still had members after it exited; the group was ended";
       }
       // An ended hook's group is ended for certain before the answer: terminateGroup's SIGKILL is a timer the
       // process may exit before, and a member that ignores SIGTERM would outlive it.
-      if ((timedOut || signalled || receiptFailure) && child.pid) endOwnGroupSync(child.pid);
+      if ((timedOut || signalled || receiptFailure) && child.pid) endGroup();
       for (const c of channels) c.destroy();
       if (fd !== null) { try { closeSync(fd); } catch { /* closed */ } }
-      resolve({ code: code ?? null, signal: signal ?? null, signalled, timedOut, spawnError: spawnError ?? null, stdout: stdoutTail, stderr: stderrTail, warnings, receiptFailure });
+      resolve({ code: code ?? null, signal: signal ?? null, signalled, timedOut, spawnError: spawnError ?? null, stdout: stdoutTail, stderr: stderrTail, warnings, receiptFailure, survived });
     };
     child.on("error", (e) => finish(null, null, e));
     child.on("close", (code, signal) => finish(code, signal));
