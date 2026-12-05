@@ -851,6 +851,13 @@ async function cacheGit(repo, args, opts = {}) {
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 const cacheRootOf = (options) => options.cacheDir ?? defaultCacheRoot();
+/** Where startup (bin/oats.mjs) and the reader (lib/reader.mjs) keep the remote cache: OATS_REMOTE_CACHE of `env`,
+ *  resolved against the working directory, when it is set and not empty; else undefined, which cacheRootOf takes
+ *  as the default root. The one reader of that variable. */
+export function remoteCacheDirOf(env) {
+  const cacheDir = env.OATS_REMOTE_CACHE;
+  return cacheDir ? resolve(cacheDir) : undefined;
+}
 const cacheDirOf = (root, ref) => join(root, sha256(ref.key));
 
 /** Display selected repository references or rejected values, including nested keys/values.

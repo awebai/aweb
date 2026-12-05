@@ -30,6 +30,7 @@ import { hotRead } from "./hot-reads.mjs";
 import { installStamp } from "./install-stamp.mjs";
 import { READER_API } from "./kernel-features.mjs";
 import { callSession, parseMaxAge, readBudget, refusalAnswer, resetReadState } from "./read-call.mjs";
+import { remoteCacheDirOf } from "./remote.mjs";
 import { statusAnswer } from "./roster-read.mjs";
 import { OATS_VERSION, PKG_ROOT } from "./version.mjs";
 import { workspaceStatusAnswer } from "./workspace-read.mjs";
@@ -189,7 +190,7 @@ async function answer(argv, track) {
     const session = callSession({ maxAge, budgetMs: readBudget(process.env) });
     track(session);
     try {
-      const cacheDir = process.env.OATS_REMOTE_CACHE ? resolve(process.env.OATS_REMOTE_CACHE) : undefined;
+      const cacheDir = remoteCacheDirOf(process.env);
       const ctx = { dir, maxAge, session: () => session, cacheDir, deployments: listResolved };
       if (read.form === "workspace status") return said(await workspaceStatusAnswer(ctx));
       const team = args.includes("--team");

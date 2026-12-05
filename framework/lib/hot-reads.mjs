@@ -20,8 +20,9 @@ const DISPATCH = { argv: ["argv"], "command-flags": ["command-flags"], deprecati
 /** A read that lists its deployment (LISTS_ITS_DEPLOYMENT in bin/oats.mjs): the observer and the list. */
 const LISTS = { "resolved-deployment": ["resolved-deployment"], deployments: ["deployments"] };
 /** The deployment reads (status and workspace status): their call scope (lib/read-call.mjs: the remote budget,
- *  the read session, `--max-age`'s parse) and the local-input revision `--max-age` records. */
-const OBSERVES = { "read-call": ["read-call"], "local-inputs": ["local-inputs"] };
+ *  the read session, `--max-age`'s parse), the local-input revision `--max-age` records, and the remote cache's
+ *  location (lib/remote.mjs remoteCacheDirOf, a module read-call loads already). */
+const OBSERVES = { "read-call": ["read-call"], "local-inputs": ["local-inputs"], remote: ["remote"] };
 
 const READS = {
   version: { ...DISPATCH, core: ["version"], version: ["version"], "kernel-features": ["kernel-features"], schedule: ["automation-api"], automations: ["automation-api"], "session-viewer": ["session-viewer"] },
@@ -53,6 +54,7 @@ const LEAVES = {
   "local-inputs": () => import("./local-inputs.mjs"),
   "read-call": () => import("./read-call.mjs"),
   "refused-text": () => import("./refused-text.mjs"),
+  remote: () => import("./remote.mjs"),
   "resolved-deployment": () => import("./resolved-deployment.mjs"),
   "roster-read": () => import("./roster-read.mjs"),
   servers: () => import("./servers.mjs"),
