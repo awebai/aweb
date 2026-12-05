@@ -719,6 +719,52 @@ class UserPathsAdmission(unittest.TestCase):
             )
             self.assertEqual(files["controllers/example.test.key"][0], 3)
 
+    def test_a_non_participants_read_is_the_missing_ids_404_and_nothing_else(self):
+        # aweb/mail/send-reply-show: a non-participant's exact read must be the
+        # same not-found refusal as an id that does not exist: exit 2,
+        # http_status 404, the same envelope once ids are masked. Matching
+        # failures of any other kind are no proof.
+        saved = os.environ.get("AWEB_BIN")
+        os.environ["AWEB_BIN"] = "/unused"
+        try:
+            runner = load("user_paths_aweb")
+        finally:
+            if saved is None:
+                os.environ.pop("AWEB_BIN")
+            else:
+                os.environ["AWEB_BIN"] = saved
+
+        def result(code, status, message):
+            error = dict(code="http_error", message=message)
+            if status is not None:
+                error["http_status"] = status
+            return subprocess.CompletedProcess(
+                [], code, stdout=json.dumps(dict(error=error)), stderr=""
+            )
+
+        refused = runner.same_not_found(
+            result(2, 404, "Message not found: id-1"),
+            "id-1",
+            result(2, 404, "Message not found: id-2"),
+            "id-2",
+        )
+        self.assertEqual(refused["error"]["http_status"], 404)
+        for foreign, missing in [
+            (result(2, 500, "boom"), result(2, 500, "boom")),
+            (
+                result(1, 404, "Message not found: id-1"),
+                result(1, 404, "Message not found: id-2"),
+            ),
+            (result(2, None, "no status"), result(2, None, "no status")),
+            (
+                result(2, 404, "Message not found: id-1"),
+                result(2, 404, "Forbidden: id-2"),
+            ),
+            (result(0, 404, "x"), result(2, 404, "x")),
+        ]:
+            with self.assertRaises(AssertionError):
+                runner.same_not_found(foreign, "id-1", missing, "id-2")
+
     def test_the_aweb_cases_name_only_what_their_module_defines(self):
         # A case that calls a name its module does not define (a missing
         # import, or a helper renamed away) fails only on the lane, and only

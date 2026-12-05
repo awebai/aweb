@@ -1350,6 +1350,24 @@ def refusal_of(result, *ids):
     return result.returncode, error
 
 
+def same_not_found(foreign, foreign_id, missing, missing_id):
+    """A non-participant's exact read refused as the service's 404 for an id
+    that does not exist (the matrix's durable row 2): both exit 2, the
+    ordinary error's status, with http_status 404 and the same envelope once
+    each id is masked. Returns that envelope."""
+    refused = []
+    for result, value in ((foreign, foreign_id), (missing, missing_id)):
+        code, error = refusal_of(result, value)
+        if code != 2 or error.get("http_status") != 404:
+            raise AssertionError(f"not the service's 404: exit {code}, {error}")
+        refused.append(error)
+    if refused[0] != refused[1]:
+        raise AssertionError(
+            f"a non-participant's read {refused[0]}, a missing id's {refused[1]}"
+        )
+    return dict(exit=2, error=refused[0])
+
+
 def mail_send_reply_show():
     """mail send, reply and show --message-id between members of one team on
     one server: each message is read back from the service's store and through
@@ -1396,20 +1414,23 @@ def mail_send_reply_show():
     # refused alike, and neither read changes the store or the messages.
     tables = (*STORE_TABLES, "aweb.messages")
     before = store_digests(tables)
+    bystander_home = home_bytes(bystander["home"])
     absent = str(uuid.uuid4())
-    foreign = refusal_of(mail(bystander, "show", "--message-id", first), first)
-    missing = refusal_of(mail(bystander, "show", "--message-id", absent), absent)
-    if foreign != missing:
-        raise AssertionError(
-            f"a non-participant's read {foreign}, a missing id's {missing}"
-        )
+    not_found = same_not_found(
+        mail(bystander, "show", "--message-id", first),
+        first,
+        mail(bystander, "show", "--message-id", absent),
+        absent,
+    )
+    if home_bytes(bystander["home"]) != bystander_home:
+        raise AssertionError("a refused read changed the reader's home")
     # A --team the home is no member of: refused, nothing written anywhere.
     home = home_bytes(member["home"])
     wrong = mail(
         dict(member, team_id=elsewhere["team_id"]), "show", "--message-id", first
     )
     code, error = refusal_of(wrong)
-    if "is not a member of team" not in error["message"]:
+    if code != 2 or "is not a member of team" not in error["message"]:
         raise AssertionError(f"a wrong --team answered {code} {error}")
     if store_digests(tables) != before or home_bytes(member["home"]) != home:
         raise AssertionError(
@@ -1469,8 +1490,7 @@ def mail_send_reply_show():
         continuation=continued,
         # Reply acknowledges its source best-effort (the matrix's durable row 5).
         source_read_after_reply=message_row(first)["read"],
-        refused_non_participant=foreign,
-        refused_missing=missing,
+        refused_non_participant_as_missing=not_found,
         refused_wrong_team=dict(exit=code, error=error),
     )
 
