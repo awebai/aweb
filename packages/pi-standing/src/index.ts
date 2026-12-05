@@ -112,8 +112,10 @@ function welcomeMessage(alias: string, teamID: string, client: string): string {
 async function sendFirstSessionWelcome(pi: ExtensionAPI, cwd: string, teamID: string, alias: string, client: string, signal: AbortSignal): Promise<void> {
   const key = welcomeKey(cwd, teamID, alias);
   const state = await loadWelcomeState();
+  // Presented before it is marked, with no await between this check and the
+  // presentation: a stopped session presents nothing, and a welcome it never
+  // presented is never marked seen.
   if (signal.aborted || state.seen?.[key]) return;
-  await markWelcomeSeen(key);
   pi.sendMessage(
     {
       customType: "aweb-welcome",
@@ -123,6 +125,7 @@ async function sendFirstSessionWelcome(pi: ExtensionAPI, cwd: string, teamID: st
     },
     { deliverAs: "followUp", triggerTurn: true },
   );
+  await markWelcomeSeen(key);
 }
 
 export function createPiAwakeningHandler(wakeDispatcher: WakeDispatcher | undefined) {
@@ -152,14 +155,25 @@ export default function awebPiExtension(pi: ExtensionAPI) {
   const wakeLog = createWakeLogger();
   installWakeDiagnostics(wakeLog);
 
-  async function stopSession(reason: string): Promise<void> {
-    const stopping = session;
-    session = undefined;
-    if (!stopping) return;
+  // Every stop begun so far, joined by each later stop and start, so none
+  // returns while an earlier session still has commands running.
+  let teardown: Promise<void> = Promise.resolve();
+
+  async function stop(stopping: Session, reason: string): Promise<void> {
     stopping.controller.abort();
     await stopping.startup;
     stopping.dispatcher?.close(new Error(reason));
     await Promise.all([stopping.welcome, stopping.channelLoop]);
+  }
+
+  function stopSession(reason: string): Promise<void> {
+    const stopping = session;
+    session = undefined;
+    if (stopping) {
+      const earlier = teardown;
+      teardown = Promise.all([earlier, stop(stopping, reason)]).then(() => undefined);
+    }
+    return teardown;
   }
 
   pi.on("tool_call", (event) => {
