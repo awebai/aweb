@@ -109,7 +109,6 @@ interface PendingWake {
 export function createWakeDispatcher(
   pi: ExtensionAPI,
   log: WakeLogger,
-  cliName: string,
 ): WakeDispatcher {
   const queue: PendingWake[] = [];
   let draining = false;
@@ -118,8 +117,8 @@ export function createWakeDispatcher(
   let inFlight: PendingWake | undefined;
 
   // Pi owns active-turn queueing through deliveryOptionsForAwakening. Submit
-  // immediately here so acceptance is observed as soon as Pi takes the wake;
-  // a second hold would last for the agent's entire turn.
+  // immediately here so channel-core can observe acceptance and unblock its
+  // delivery lane; a second hold would last for the agent's entire turn.
   const nextDeliverableIndex = (): number => queue.length > 0 ? 0 : -1;
 
   const drain = () => {
@@ -138,15 +137,15 @@ export function createWakeDispatcher(
           try {
             // Pi's public extension type currently declares sendMessage as void,
             // but the runtime implementation is async. Await thenables here so
-            // mail is not acknowledged until Pi accepted the injection at
-            // idle/turn-end.
+            // the channel core does not acknowledge mail until Pi accepted the
+            // injection at idle/turn-end.
             const result = (pi.sendMessage as unknown as (
               message: Parameters<ExtensionAPI["sendMessage"]>[0],
               options: SendMessageOptions,
             ) => unknown)(
               {
                 customType: "aweb-channel",
-                content: formatAwakeningForAgent(next, cliName),
+                content: formatAwakeningForAgent(next),
                 display: true,
                 details: next.meta,
               },

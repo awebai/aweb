@@ -15,33 +15,52 @@ for (let index = 2; index < process.argv.length; index += 1) {
 
 const dist = readFileSync(selectedDistPath, "utf8");
 
-// The seat's bound client owns the event stream, decryption and sender
-// verification (its own bundle checks guard them). Pi's dist must run that
-// client, acknowledge only mail the session took, and open no stream of its own.
-const requiredMarkers = [
-  ["the seat's bound client", "AWEB_STANDING_CLIENT"],
-  ["the client's channel stdio", '"channel", "stdio"'],
-  ["acknowledgment through the client", '"mail", "ack"'],
-  ["no acknowledgment of mail the channel could not decrypt", 'decrypted === "false"'],
+const certificateFirst = "const stableID = certificateStableID || identityStableID";
+const staleIdentityFirst = "const stableID = (identity?.stable_id || \"\").trim() || (certificate.member_did_aw || \"\").trim()";
+const appEventConsumer = 'case "app_event"';
+const appAwakeningKind = 'kind: "app"';
+const authenticatedTrustCodeMarkers = [
+  "msg.encrypted_envelope != null",
+  "msg.subject = decrypted.subject",
+  "msg.body = decrypted.body",
+  '["--team", options.teamID.trim()]',
+  "is missing certificate signing authentication",
 ];
-const forbiddenMarkers = [
-  ["a second event stream for the seat's identity", "event stream heartbeat timed out"],
-  ["a second event stream for the seat's identity", "event stream local deadline reached"],
-  ["the frozen aw client", "@awebai/aw"],
-];
+const unsafeDecryptMerge = "Object.assign(msg, decrypted)";
+const localStreamDeadline = "event stream local deadline reached";
+const streamInactivityWatchdog = "event stream heartbeat timed out";
+const settledBackoffCleanup = /function sleep\([^)]*\)\s*\{[\s\S]{0,1000}?signal\.removeEventListener\("abort", onAbort\);/;
 
 function validatePackageDist(candidate) {
-  for (const [what, marker] of requiredMarkers) {
+  if (!candidate.includes(certificateFirst)) {
+    throw new Error(`pi-extension dist is missing certificate-first stable_id resolution: ${certificateFirst}`);
+  }
+  if (candidate.includes(staleIdentityFirst)) {
+    throw new Error("pi-extension dist still contains stale identity.yaml-first stable_id resolution");
+  }
+  if (!candidate.includes(appEventConsumer) || !candidate.includes(appAwakeningKind)) {
+    throw new Error("pi-extension dist is missing bundled app_event consumer wake dispatch");
+  }
+  for (const marker of authenticatedTrustCodeMarkers) {
     if (!candidate.includes(marker)) {
-      throw new Error(`pi-extension dist is missing ${what} (marker: ${JSON.stringify(marker)})`);
+      throw new Error(
+        `pi-extension dist is missing authenticated trust-boundary behavior (marker: ${JSON.stringify(marker)})`,
+      );
     }
   }
-  for (const [what, marker] of forbiddenMarkers) {
-    if (candidate.includes(marker)) {
-      throw new Error(`pi-extension dist contains ${what} (marker: ${JSON.stringify(marker)})`);
-    }
+  if (candidate.includes(unsafeDecryptMerge)) {
+    throw new Error("pi-extension dist permits decrypted child output to overwrite trust fields");
+  }
+  if (!candidate.includes(localStreamDeadline)) {
+    throw new Error("pi-extension dist is missing the local event-stream deadline");
+  }
+  if (!candidate.includes(streamInactivityWatchdog)) {
+    throw new Error("pi-extension dist is missing the event-stream byte-inactivity watchdog");
+  }
+  if (!settledBackoffCleanup.test(candidate)) {
+    throw new Error("pi-extension dist is missing settled backoff abort-listener cleanup");
   }
 }
 
 validatePackageDist(dist);
-console.log("pi-extension package dist runs the seat's bound client and opens no event stream of its own");
+console.log("pi-extension package dist preserves authenticated trust behavior and bounds half-open event streams");

@@ -103,12 +103,12 @@ After a first install, an already-running current Pi can load the package with
 
 - **Real-time wake-ups.** When mail or chat arrives, the running Pi session wakes with the message and sender. No polling.
 - **Sender verification.** Each message is signed by the sender. The wake-up includes verification status; a prominent warning surfaces if verification fails or is unknown.
-- **No custom tools.** Pi already has a bash tool, so the agent replies and coordinates by running the seat's bound aweb client directly, at the exact path the wake-up names:
+- **No custom tools.** Pi already has a bash tool, so the agent replies and coordinates by running the `aw` CLI directly:
 
   ```bash
-  "$AWEB_STANDING_CLIENT" mail reply <message-id> --body-file reply.md
-  "$AWEB_STANDING_CLIENT" chat pending
-  "$AWEB_STANDING_CLIENT" workspace status
+  aw mail reply <message-id> --body "..."
+  aw chat send-and-wait <alias> "..."
+  aw workspace status
   ```
 
 ## Delivery behavior
@@ -127,8 +127,8 @@ loop are mutually exclusive.
 
 In that mode the extension opens no event stream and delivers no wake-ups. It
 prints one line at startup saying delivery is external and its status line reads
-`aweb delivery external`. Everything else is unchanged: the seat, the
-one-time welcome, and the seat's aweb client. Because nothing is
+`aweb delivery external`. Everything else is unchanged: identity resolution, the
+one-time welcome, and the `aw` CLI. Because nothing is
 presented here, nothing is acknowledged here either — the external path owns
 presentation and acknowledgement.
 
@@ -136,20 +136,21 @@ Unset or `AWEB_DELIVERY=channel` keeps the behaviour above. Any other value is a
 typo rather than a third mode: the extension reports it once and delivers
 through its own channel, so a misspelling never leaves the agent deaf.
 
-On the first ready session for a workspace/team, the extension injects a one-time welcome that orients the agent to the aweb session loop and explains how to install the optional skills. The welcome is sentinel-gated under `~/.config/aweb-standing/pi-welcome.json` so reloads do not repeat it.
+On the first ready session for a workspace/team, the extension injects a one-time welcome that orients the agent to the aweb session loop and explains how to install the optional skills. The welcome is sentinel-gated under `~/.config/aw/pi-welcome.json` so reloads do not repeat it.
 
 ## Encryption posture
 
 In the current `aw` CLI release, mail and chat are server-readable plaintext by default and signed by the sender. Add `--e2ee` for end-to-end encryption (opt-in; fails closed if recipient encryption keys are missing). Hosted custodial / server-side MCP messaging is server-readable hosted messaging, not E2E. For encrypted v2 messages, plaintext is shown or injected only after local decryption in the Pi process.
 
-## The seat and its client
+## How the CLI is resolved
 
-The extension runs as a standing aweb seat. The seat's launch sets two variables:
+This package depends on `@awebai/aw`, so a fresh `pi install npm:@awebai/pi@latest` can resolve an `aw` binary even when `aw` is not globally installed.
 
-- `AWEB_STANDING_CLIENT`: the absolute path of the seat's bound `aweb` executable. The extension runs exactly this file. It never searches `PATH` and never falls back to `aw`.
-- `AWEB_STANDING_IDENTITY_HOME`: the seat. The client selects it and checks its service binding.
+Resolution order:
 
-At startup the extension runs `"$AWEB_STANDING_CLIENT" workspace status --json`. If that fails, the session shows the client's own refusal. Otherwise the extension runs `"$AWEB_STANDING_CLIENT" channel stdio` as a child process for the life of the session. Each stdout line is one wake-up. Once the session has taken a mail, the extension marks it read with `"$AWEB_STANDING_CLIENT" mail ack <message-id>`.
+1. `aw` on `PATH`
+2. bundled `@awebai/aw` dependency binary
+3. friendly onboarding message if neither is available
 
 ## Where the skill bodies live
 
@@ -160,4 +161,4 @@ tarball contain no skills.
 
 ## Shared core
 
-The seat's client runs `@awebai/channel-core`, shared with `@awebai/claude-channel`, for the signed API, the event stream and its reconnects, mail and chat fetch, local decryption, and sender verification. The extension uses channel-core to format each wake-up, trust warnings included.
+The extension uses `@awebai/channel-core`, shared with `@awebai/claude-channel`, for the aweb signed API, SSE event subscription/reconnect, mail/chat fetch + read/ack behavior, encrypted-message event handling (server notifications stay metadata-only; plaintext display happens in the local process), sender signature verification, and awakening formatting with trust warnings.

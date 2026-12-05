@@ -228,6 +228,8 @@ test("a ready seat welcomes with the alias and team from workspace status and op
     const quoted = `'${harness.client}'`;
     assert.ok(String(welcome.content).includes(`${quoted} mail inbox`), String(welcome.content));
     assert.doesNotMatch(String(welcome.content), /`aw /);
+    // The aw skills package and tutorial teach the frozen client, not this seat's.
+    assert.doesNotMatch(String(welcome.content), /claude-skills|@latest|cli-tutorial/);
     assert.equal(harness.awInvoked(), false);
   } finally { await harness.close(); }
 });
