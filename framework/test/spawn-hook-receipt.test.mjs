@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
-import { CLI, v2Deployment } from "./helpers/v2-deployment.mjs";
+import { CLI, git, v2Deployment } from "./helpers/v2-deployment.mjs";
+import { contentDigest } from "../lib/remote.mjs";
+import { writeLock } from "../lib/packages.mjs";
 import { runFaulted } from "./helpers/fs-gate-preload.mjs";
 import { FAKE_CAPABILITY, providerDeployment } from "./helpers/session-provider-fixture.mjs";
 import { processStartToken, thisScope } from "../lib/worktree-hooks.mjs";
@@ -180,9 +182,9 @@ test("the hook's last-line meta: left out keeps the committed receipt, the same 
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.deepEqual(record(fx, "dev-equal").capabilityMeta, { "test.rcpt": { step: "done", at: 1 } });
   r = spawnWith(fx, "dev-other", ["final-other"]);
-  brokeReceipt(fx, "dev-other", r, /its last line answered a meta that is not its committed receipt, which is kept/, { step: "done", at: 1 });
+  brokeReceipt(fx, "dev-other", r, /its last line answered a meta that is not the receipt its marker holds, which is kept/, { step: "done", at: 1 });
   r = spawnWith(fx, "dev-fail-other", ["fail", "final-other"]);
-  brokeReceipt(fx, "dev-fail-other", r, /the step broke; its last line answered a meta that is not its committed receipt, which is kept/, { step: "done", at: 1 });
+  brokeReceipt(fx, "dev-fail-other", r, /the step broke; its last line answered a meta that is not the receipt its marker holds, which is kept/, { step: "done", at: 1 });
 });
 
 test("a failed hook that published a receipt is a failed hook as declared, its retire handed the committed receipt", async (t) => {
@@ -721,4 +723,85 @@ test("retire of a receipt-bearing home whose recorded group survives SIGTERM and
   assert.deepEqual(retired(fx, name), [], "no retire hook ran");
   assert.deepEqual(readFileSync(markerOf(fx, name)), before, "the marker and its receipt are kept");
   assert.deepEqual(readMarker(fx, name).cleanup.capabilityMeta, { "test.rcpt": { step: "intended" } });
+});
+
+// ---- an upgrade of a stopped home: the record's rows still carry the opt-in, and a receipt-bearing
+// home's record is durable through the upgrade's swap and through its undo ----
+
+/** A package of one capability, at `version`: skills only and no hook (stateless), or with
+ *  `upgradeHook` an upgrade hook that adopts every move, which an undo needs. */
+const acmePackage = (version, { upgradeHook = false } = {}) => ({
+  "oats-package/oats-package.json": { json: { package: "acme.pkg", version, capabilities: ["capabilities/acme.one"] } },
+  "oats-package/capabilities/acme.one/oats.json": { json: { capability: "acme.one", version, description: "Fixture capability", skills: ["skills"], ...(upgradeHook ? { hooks: { upgrade: "upgrade.mjs" } } : {}) } },
+  "oats-package/capabilities/acme.one/skills/acme.one/SKILL.md": `---\nname: acme.one\ndescription: fixture\n---\n${version}`,
+  ...(upgradeHook ? { "oats-package/capabilities/acme.one/upgrade.mjs": `console.log(JSON.stringify(process.env.OATS_UPGRADE_PHASE === "plan" ? { adopt: true } : { meta: { version: ${JSON.stringify(version)} } }));\n` } : {}),
+});
+function lockPackage(fx, version) {
+  writeLock(fx.dep, { lockfileVersion: 3, packages: { "acme.pkg": { source: `git:${fx.key}@main`, url: fx.ref, path: "oats-package", version,
+    commit: git(fx.member, "rev-parse", "HEAD"), integrity: contentDigest(join(fx.member, "oats-package")), capabilities: ["acme.one"] } } });
+}
+/** A deployment whose soul has the receipt capability (or, with `spawnReceipt: false`, the same
+ *  capability without the opt-in) and the package's stateless capability, with homes `names` spawned
+ *  at 1.0.0 and the package then moved to 2.0.0: each home has one move to make. */
+function upgradeDeployment(t, names, { spawnReceipt = true, upgradeHook = false } = {}) {
+  const manifest = { hooks: { spawn: { command: "publish.mjs", required: true }, retire: "retire.mjs" }, ...(spawnReceipt ? { spawnReceipt: true } : {}) };
+  const fx = v2Deployment({ souls: { dev: { soul: { work: "directory", capabilities: { "oats.core": "off", "test.rcpt": { from: "here" }, "acme.one": { from: "package" } } } } },
+    capabilities: { "test.rcpt": { manifest, files: { "publish.mjs": PUBLISHER, "retire.mjs": RETIRE } } }, files: acmePackage("1.0.0", { upgradeHook }), t });
+  if (!spawnReceipt) writeFileSync(join(fx.root, "legacy-answer"), "");
+  fx.commit({ "oats-workspace.yaml": { yaml: { schemaVersion: 2, name: "fixture", members: [fx.ref], defaults: { knowledge: "none", messaging: "none", tasks: "none" }, packages: { "acme.pkg": `git:${fx.key}@main` } } } });
+  lockPackage(fx, "1.0.0");
+  for (const name of names) { const r = spawn(fx, name); assert.equal(r.status, 0, r.stdout + r.stderr); }
+  fx.commit(acmePackage("2.0.0", { upgradeHook }));
+  lockPackage(fx, "2.0.0");
+  return fx;
+}
+/** `oats instance upgrade` of `name` (with `undo`, its undo), planned, then applied with `gates`. */
+function upgradeWith(fx, name, gates, { undo = false } = {}) {
+  const plan = fx.cli(["instance", "upgrade", name, ...(undo ? ["--undo"] : []), "--plan", "--json"]);
+  assert.equal(plan.status, 0, plan.stdout + plan.stderr);
+  const key = `${name}${undo ? "-undo" : ""}`;
+  return runFaulted([CLI, "instance", "upgrade", name, ...(undo ? ["--undo"] : []), "--plan-revision", plan.json().result.planRevision, "--idempotency-key", key, "--json"],
+    { cwd: fx.dep, env: fx.env, gateDir: join(fx.base, `faults-upgrade-${key}`), gates: gates.map((g) => ({ armed: join(homeOf(fx, name), ".oats", `upgrade-receipt.${key}.json`), ...g })) });
+}
+const rcptRow = (fx, name) => ROW_KEYS_OF(record(fx, name).capabilityRuntime);
+
+test("an upgrade of a stopped receipt-bearing home, and its undo, keep the record's row and the receipt, and each writes the record durably: the record before, the record staged, the home's directory once it is in", async (t) => {
+  const fx = upgradeDeployment(t, ["dev-up"], { upgradeHook: true });
+  const before = record(fx, "dev-up");
+  assert.equal(rcptRow(fx, "dev-up").spawnReceipt, true);
+  for (const undo of [false, true]) {
+    const r = upgradeWith(fx, "dev-up", [{ name: "fourth", fn: "fsyncSync", prefix: "", nth: 4, throws: "EIO" }], { undo });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.json().result.status, "complete");
+    assert.deepEqual(r.fired, [], "three syncs, and no more");
+    assert.equal(rcptRow(fx, "dev-up").spawnReceipt, true, `the ${undo ? "undo's" : "upgrade's"} rows carry the opt-in`);
+    assert.deepEqual(record(fx, "dev-up").capabilityMeta["test.rcpt"], before.capabilityMeta["test.rcpt"], "the receipt is the record's still");
+  }
+  const third = upgradeDeployment(t, ["dev-up-3"]);
+  const r = upgradeWith(third, "dev-up-3", [{ name: "third", fn: "fsyncSync", prefix: "", nth: 3, throws: "EIO" }]);
+  assert.deepEqual(r.fired, ["third"], "the third is the home's directory, once the record is in");
+});
+
+test("a sync of the upgrade's swap that fails rolls the record back durably: the original, whole, and the receipt's row, the backup synced before it is put back and the directory after", async (t) => {
+  const fx = upgradeDeployment(t, ["dev-rb", "dev-rb-2"]);
+  const original = readFileSync(join(homeOf(fx, "dev-rb"), "instance.json")), original2 = readFileSync(join(homeOf(fx, "dev-rb-2"), "instance.json"));
+  const rolled = upgradeWith(fx, "dev-rb", [{ name: "dirsync", fn: "fsyncSync", prefix: "", nth: 3, throws: "EIO" }, { name: "sixth", fn: "fsyncSync", prefix: "", nth: 6, throws: "EIO" }]);
+  assert.deepEqual(rolled.fired, ["dirsync"], "the rollback makes two syncs, and no more");
+  assert.notEqual(rolled.status, 0, rolled.stdout + rolled.stderr);
+  assert.notEqual(rolled.json().error.code, "E_UPGRADE_PARTIAL", "no hook ran: the move rolls back whole");
+  assert.deepEqual(readFileSync(join(homeOf(fx, "dev-rb"), "instance.json")), original, "the original record, byte for byte");
+  assert.equal(rcptRow(fx, "dev-rb").spawnReceipt, true);
+  const second = upgradeWith(fx, "dev-rb-2", [{ name: "dirsync", fn: "fsyncSync", prefix: "", nth: 3, throws: "EIO" }, { name: "fifth", fn: "fsyncSync", prefix: "", nth: 5, throws: "EIO" }]);
+  assert.deepEqual(second.fired, ["dirsync", "fifth"], "the rollback's second sync is the home's directory, once the original is back");
+  assert.deepEqual(readFileSync(join(homeOf(fx, "dev-rb-2"), "instance.json")), original2, "the original record is in: the rename back happened before the failed directory sync");
+  assert.equal(rcptRow(fx, "dev-rb-2").spawnReceipt, true);
+});
+
+test("an upgrade of a home that bears no receipt runs today's operations: it syncs nothing", async (t) => {
+  const fx = upgradeDeployment(t, ["dev-plain-up"], { spawnReceipt: false });
+  const r = upgradeWith(fx, "dev-plain-up", [{ name: "anysync", fn: "fsyncSync", prefix: "", throws: "EIO", every: true }]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.json().result.status, "complete");
+  assert.deepEqual(r.fired, []);
+  assert.equal(Object.hasOwn(rcptRow(fx, "dev-plain-up"), "spawnReceipt"), false);
 });

@@ -21,7 +21,9 @@
   Its capability row records `spawnReceipt: true`, and every write of its
   marker and its record is synced, decided by their writers from the rows:
   the commit point removes the marker only once the record is durable, and a
-  retire's lineage repair never writes such a record in place. Every other
+  retire's lineage repair never writes such a record in place. An
+  `oats instance upgrade` of such a home, and its undo, keep the row and swap
+  the record durably, never leaving the home without one. Every other
   home is written as before. A retire of such a home refuses a recorded group
   whose leader is gone and that still has members, as it refuses one it
   cannot read.

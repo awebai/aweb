@@ -12,8 +12,12 @@
 import { chmodSync, closeSync, fsyncSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
+const fsyncPath = (path) => { const fd = openSync(path, "r"); try { fsyncSync(fd); } finally { closeSync(fd); } };
 /** fsync a directory: what makes an entry renamed into it survive the death of the host. */
-export function syncDirectory(path) { const fd = openSync(path, "r"); try { fsyncSync(fd); } finally { closeSync(fd); } }
+export function syncDirectory(path) { fsyncPath(path); }
+/** fsync a file's bytes: what makes the bytes a later rename publishes survive the death of the
+ *  host. */
+export function syncFile(path) { fsyncPath(path); }
 
 /** Write `bytes` to `privatePath`, created with `mode` when one is given (as writeFileSync applies
  *  it: on creation, less the umask; with `exact`, that mode whatever the umask), and rename it over

@@ -63,6 +63,8 @@ import * as defaultRemote from "./remote.mjs";
 import { renderInstructionText } from "./instruction-composition.mjs";
 import { DEFAULT_PACKAGE_PATH, validateLock } from "./packages.mjs";
 import { clone, plainObject } from "./drift.mjs";
+import { bearsSpawnReceipt } from "./spawn-receipt-rows.mjs";
+import { syncDirectory, syncFile } from "./write-through-private-file.mjs";
 export { driftOf, soulDriftOf } from "./drift.mjs";
 
 export const MODULES_DIR = join(".oats", "modules");
@@ -580,7 +582,7 @@ export async function stageMaterialize(resolution, home, options = {}) {
     if (!plainObject(merged)) throw fail("E_MATERIALIZE_RESOLUTION", "options.instanceJson must return an object");
     outcome.instanceJson = merged;
     writeFileSync(join(staging, "instance.json"), JSON.stringify(merged, null, 2) + "\n", { mode: 0o644 });
-    const state = { api: 1, home: homeAbs, replace: options.replace === true, outcome, operations: [], initialParents: [".claude", SKILLS_DIR, ".agents", MODULES_DIR].filter(p => linkPresent(join(homeAbs, p))) };
+    const state = { api: 1, home: homeAbs, replace: options.replace === true, outcome, operations: [], previousBearsReceipt: bearsSpawnReceipt(previous?.capabilityRuntime), initialParents: [".claude", SKILLS_DIR, ".agents", MODULES_DIR].filter(p => linkPresent(join(homeAbs, p))) };
     saveMaterialization(staging, state);
     return materializationTransaction(staging, state, { assertHomeShape, discard });
   } catch (error) {
@@ -658,6 +660,12 @@ function materializationTransaction(staging, state, callbacks = {}) {
     if (!state.replace) { ensureDir(join(home, MODULES_DIR)); ensureDir(join(home, SKILLS_DIR)); }
   };
   const safeBackup = (label) => join(staging, "previous", ...label.split("/"));
+  /** The record of a home that bears a spawn receipt, before or after this swap (bearsSpawnReceipt),
+   *  is never absent from the home and never put there undurably: its backup is a copy, the
+   *  original is synced before it, the record staged is synced before its rename over the
+   *  original, and the home's directory after it. A rollback does the same with the backup. Every
+   *  other file of the swap, and every other home's record, is moved as it always was. */
+  const durableRecord = (op) => op.label === "instance.json" && (state.previousBearsReceipt === true || bearsSpawnReceipt(outcome.instanceJson?.capabilityRuntime));
   const safeSource = (label) => join(staging, ...label.split("/"));
   const updateInstance = (json) => {
     if (!plainObject(json) || state.operations.length || committed) throw fail("E_MATERIALIZE_HOME", "instance metadata can only be updated before the materialization swap");
@@ -676,6 +684,15 @@ function materializationTransaction(staging, state, callbacks = {}) {
       if (!saved) continue;
       const src = safeSource(op.label), backup = safeBackup(op.label);
       try {
+        if (durableRecord(op) && saved.had) {
+          // With no backup left, the original is in the home: never copied out yet, or put back.
+          if (linkPresent(backup)) {
+            syncFile(backup);
+            renameSync(backup, op.dest);
+            syncDirectory(home);
+          }
+          continue;
+        }
         if (!linkPresent(src) && linkPresent(op.dest)) { mkdirSync(resolve(src, ".."), { recursive: true }); renameSync(op.dest, src); }
         if (linkPresent(backup)) renameSync(backup, op.dest);
       } catch (e) { failures.push(e.message); }
@@ -706,14 +723,21 @@ function materializationTransaction(staging, state, callbacks = {}) {
         if (saved.phase === "pending") {
           if (saved.had && !linkPresent(backup)) {
             mkdirSync(resolve(backup, ".."), { recursive: true });
-            renameSync(op.dest, backup);
+            if (durableRecord(op)) {
+              syncFile(op.dest);
+              copyFileSync(op.dest, `${backup}.tmp`);
+              renameSync(`${backup}.tmp`, backup);
+            } else renameSync(op.dest, backup);
           }
           saved.phase = "backed"; saveMaterialization(staging, state);
         }
         if (saved.phase === "backed") {
           if (linkPresent(src)) {
-            if (linkPresent(op.dest)) throw fail("E_MATERIALIZE_HOME", `${op.dest} appeared while materializing`, { path: op.dest, why: "busy" });
+            const durable = durableRecord(op) && saved.had;
+            if (linkPresent(op.dest) && !durable) throw fail("E_MATERIALIZE_HOME", `${op.dest} appeared while materializing`, { path: op.dest, why: "busy" });
+            if (durable) syncFile(src);
             renameSync(src, op.dest);
+            if (durable) syncDirectory(home);
           }
           else if (!linkPresent(op.dest)) throw fail("E_MATERIALIZE_HOME", `staged materialization is missing ${src}`, { path: src });
           saved.phase = "placed"; saveMaterialization(staging, state);
