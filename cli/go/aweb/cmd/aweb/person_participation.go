@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/registrysel"
@@ -64,10 +65,89 @@ func selectPerson(cmd *cobra.Command, human, humanDomain string) (*personSelecti
 			return nil, usage(personHomeConflict)
 		}
 	}
-	return &personSelection{
-		ID: human, Domain: humanDomain, Keychain: awconfig.HumanKeychain{},
-		Prompt: awid.TerminalPassphrasePrompt(), Terminal: humanAtTerminal, Show: cmd.ErrOrStderr(),
-	}, nil
+	p := &personSelection{ID: human, Domain: humanDomain, Show: cmd.ErrOrStderr()}
+	personAt(p)
+	return p, nil
+}
+
+// personAt gives a selected person this machine's keychain, the controlling
+// terminal's passphrase prompt and the check that a person is at that
+// terminal (humanAtTerminal); a test gives its own.
+var personAt = func(p *personSelection) {
+	p.Keychain, p.Prompt, p.Terminal = awconfig.HumanKeychain{}, awid.TerminalPassphrasePrompt(), humanAtTerminal
+}
+
+// personPlaintextOnly refuses an encrypted send for a person: their
+// encryption keys are not held on this machine, and nothing falls back to
+// plaintext.
+func personPlaintextOnly() error {
+	return refuse("e2ee_unavailable", "--human sends plaintext only: no encryption key of the person's is on this machine. Nothing was sent; without --e2ee the mail is server-readable")
+}
+
+// newPersonMessaging is the mail client of the person --human and
+// --human-domain select, for cmd's team (the record's active team when
+// --team is not given), as aw's humanParticipation.client builds it
+// (cmd/aw/human_participation.go:261-284): their installed and connected
+// membership, signed through the command's one signing session with their
+// chain, at the service recorded for the membership, with the standing
+// client's trust pins and resolvers at the person's pin. It has no home and
+// no encryption keys: an encrypted send (use keysForSending) is refused
+// before anything is read. The caller closes it.
+func newPersonMessaging(ctx context.Context, cmd *cobra.Command, use keyUse) (messaging, error) {
+	if use == keysForSending {
+		return messaging{}, personPlaintextOnly()
+	}
+	p, err := selectPerson(cmd, cmd.Flag("human").Value.String(), cmd.Flag("human-domain").Value.String())
+	if err != nil {
+		return messaging{}, err
+	}
+	id := strings.TrimSpace(p.ID)
+	personDomain := awconfig.NormalizeDomain(p.Domain)
+	if err := p.Terminal(); err != nil {
+		return messaging{}, fmt.Errorf("--human signs as %s: %w", id, err)
+	}
+	selected, err := loadHumanParent(personDomain, id)
+	if err != nil {
+		return messaging{}, err
+	}
+	record := selected.record
+	membership, err := readPersonMembership(selected, selectedTeam(cmd))
+	if err != nil {
+		return messaging{}, err
+	}
+	if membership.awebURL == "" {
+		return messaging{}, usage("human %s's membership of %s is not connected; run `aweb workspace connect --human %s --human-domain %s --service <url>` first", record.StableID, membership.teamID, record.StableID, record.Domain)
+	}
+	pins, pinPath, err := loadTrustPins()
+	if err != nil {
+		return messaging{}, err
+	}
+	session := newHumanSigningSession(record, p.Keychain, p.Prompt, personOutput(p))
+	session.operation = cmd.CommandPath()
+	session.watchSignals()
+	raw, err := awid.NewWithInteractiveSigner(membership.awebURL, record.DIDKey, membership.cert, personSigner(session, personDomain, selected))
+	if err != nil {
+		session.close()
+		return messaging{}, err
+	}
+	c := &aweb.Client{Client: raw}
+	signed := standinghome.SignedService{
+		Service: standinghome.Service{
+			Base: membership.awebURL, Registry: membership.pin, IdentityRegistry: membership.pin,
+			Team: membership.teamID, Alias: membership.cert.Alias,
+		},
+		Certificate: membership.cert,
+		Identity: &awconfig.WorktreeIdentity{
+			DID: record.DIDKey, StableID: record.StableID, Address: strings.TrimSpace(membership.cert.MemberAddress),
+			IdentityScope: awid.IdentityModeGlobal, Custody: awid.CustodySelf,
+		},
+		Chain: selected.chain,
+	}
+	if err := configureStandingClient(c, signed, pins, pinPath); err != nil {
+		session.close()
+		return messaging{}, err
+	}
+	return messaging{Client: c, Service: signed.Service, person: session}, nil
 }
 
 // executePersonInstallCert is fetch-cert's person form: the person's member

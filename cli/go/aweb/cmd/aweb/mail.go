@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/ecdh"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,7 +36,7 @@ func newMailCommand() *cobra.Command {
 // decrypted with the home's own keys, printed as aw's InboxResponse. aw's
 // --envelope export is not in this client.
 func newMailShowCmd() *cobra.Command {
-	var messageID, conversationID string
+	var messageID, conversationID, human, humanDomain string
 	var limit int
 	cmd := &cobra.Command{
 		Use:   "show",
@@ -54,6 +55,7 @@ func newMailShowCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			defer c.Close()
 			if messageID != "" {
 				resp, err := c.Message(ctx, messageID)
 				if err != nil {
@@ -77,6 +79,7 @@ func newMailShowCmd() *cobra.Command {
 	cmd.Flags().StringVar(&conversationID, "conversation-id", "", "Mail conversation to inspect")
 	cmd.Flags().StringVar(&messageID, "message-id", "", "Exact message to show")
 	cmd.Flags().IntVar(&limit, "limit", 200, "For --conversation-id, max messages from the OLDEST end; exact --message-id reads are not windowed")
+	addPersonFlags(cmd, &human, &humanDomain, "Read")
 	return cmd
 }
 
@@ -184,6 +187,9 @@ func newContinuationClient(ctx context.Context, cmd *cobra.Command, use keyUse) 
 }
 
 func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, build func(context.Context, standinghome.Home, string, ...localCheck) (*aweb.Client, standinghome.Service, error)) (messaging, error) {
+	if personRequested(cmd) {
+		return newPersonMessaging(ctx, cmd, use)
+	}
 	home, err := selectedHome(cmd)
 	if err != nil {
 		return messaging{}, err
@@ -213,12 +219,33 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 
 // messaging is a team client with the home's keys set, the keys, nil when the
 // home has none or the command reads none, and the checked service binding
-// the client was built for.
+// the client was built for. For a person (newPersonMessaging) there is no
+// home and no keys, and person is the command's signing session.
 type messaging struct {
 	*aweb.Client
 	Keys    *standinghome.EncryptionKey
 	Service standinghome.Service
 	Home    standinghome.Home
+	person  *humanSigningSession
+}
+
+// Close ends a person's signing session, wiping their unlocked key; a
+// standing home's client holds nothing to close.
+func (m messaging) Close() {
+	if m.person != nil {
+		m.person.close()
+	}
+}
+
+// describeMail names, for a person, what a mail command's signatures are
+// for, as aw's setHumanMailOperation does
+// (cmd/aw/human_participation.go:440-446): the recipient, the subject and the
+// body's digest. Other commands keep their command path.
+func (m messaging) describeMail(recipient, subject, body string) {
+	if m.person != nil {
+		sum := sha256.Sum256([]byte(body))
+		m.person.operation = fmt.Sprintf("mail to %q; subject %q; body sha256 %.12x", recipient, subject, sum)
+	}
 }
 
 // validatePublishedEncryptionKey is aw's (cli/go/cmd/aw/id_encryption_key.go):

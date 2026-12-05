@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -187,6 +189,10 @@ func TestPersonInstallsTheirMembershipCertificate(t *testing.T) {
 var personCommands = map[string][]string{
 	"fetch-cert": {"id", "team", "fetch-cert", "--team", "crew", "--namespace", "new.example", "--cert-id", "c1"},
 	"connect":    {"workspace", "connect", "--service", "https://service.example/api"},
+	"mail send":  {"mail", "send", "--to", "seat", "--subject", "Review", "--body", "Please review"},
+	"mail inbox": {"mail", "inbox"},
+	"mail show":  {"mail", "show", "--message-id", "m1"},
+	"mail reply": {"mail", "reply", "m1", "--body", "Thanks"},
 }
 
 // Each person command selects the person by both selectors and no home: a
@@ -392,5 +398,226 @@ func TestPersonConnectRefusesAServiceThatDoesNotVerifyAHuman(t *testing.T) {
 	}
 	if connects != 1 || !reflect.DeepEqual(treeOf(t, dir), before) {
 		t.Fatalf("connects %d; a refused connect wrote the person's record", connects)
+	}
+}
+
+// connected is the installed world with the person's membership connected
+// to the team's service.
+func (w personTeamWorld) connected(t *testing.T, ctx context.Context) personTeamWorld {
+	t.Helper()
+	w = w.installed(t, ctx)
+	prompts := 0
+	if _, err := executePersonConnect(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), w.op.base, "", w.op.stack.TXTResolver()); err != nil {
+		t.Fatalf("connect the person: %v", err)
+	}
+	return w
+}
+
+// asPerson makes the command line's selected person this world's, at a
+// terminal whose passphrase prompts are counted in prompts.
+func (w personTeamWorld) asPerson(t *testing.T, prompts *int) {
+	t.Helper()
+	previous := personAt
+	personAt = func(p *personSelection) {
+		p.Keychain = w.person.Keychain
+		p.Prompt = func(string) ([]byte, error) {
+			*prompts++
+			return []byte(personPassphrase), nil
+		}
+		p.Terminal = func() error { return nil }
+	}
+	t.Cleanup(func() { personAt = previous })
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+}
+
+// personRun runs the command line as the person, failing a successful run
+// that did not ask for the passphrase exactly once.
+func (w personTeamWorld) personRun(t *testing.T, prompts *int, args ...string) commandRun {
+	t.Helper()
+	before := *prompts
+	var stdout, stderr bytes.Buffer
+	args = append(append(args, "--human", w.person.Person.StableID, "--human-domain", w.person.Domain), "--json")
+	exit := runCLI(args, &stdout, &stderr)
+	if got := *prompts - before; exit == 0 && got != 1 {
+		t.Fatalf("%v asked for the passphrase %d times, want once; stderr %s", args, got, stderr.String())
+	}
+	return commandRun{stdout: stdout.Bytes(), stderr: stderr.Bytes(), exit: exit}
+}
+
+// signatures are the signature descriptions a person's run showed.
+func (r commandRun) signatures(t *testing.T, person string) []string {
+	t.Helper()
+	var lines []string
+	for _, line := range strings.Split(string(r.stderr), "\n") {
+		if strings.HasPrefix(line, "Sign as "+person+" to signature ") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// agentRun runs the command line as the world's connected agent.
+func (w personTeamWorld) agentRun(t *testing.T, args ...string) commandRun {
+	t.Helper()
+	return runCommandLine(t, w.op.stack.TXTResolver(), w.agent, args...)
+}
+
+// inbox is the run's answer as a mail inbox: mail inbox's, and mail show
+// --message-id's.
+func (r commandRun) inbox(t *testing.T) awid.InboxResponse {
+	t.Helper()
+	if r.exit != 0 {
+		t.Fatalf("exit %d: %s %s", r.exit, r.stdout, r.stderr)
+	}
+	var inbox awid.InboxResponse
+	if err := json.Unmarshal(r.stdout, &inbox); err != nil {
+		t.Fatalf("inbox answer %s: %v", r.stdout, err)
+	}
+	return inbox
+}
+
+// message is the inbox's message with id, failing when it is absent.
+func message(t *testing.T, inbox awid.InboxResponse, id string) awid.InboxMessage {
+	t.Helper()
+	for _, msg := range inbox.Messages {
+		if msg.MessageID == id {
+			return msg
+		}
+	}
+	t.Fatalf("message %s is not in %+v", id, inbox.Messages)
+	return awid.InboxMessage{}
+}
+
+// The person mails the team as themselves, plaintext, through the four mail
+// commands, each unlocking their key once at the terminal and describing
+// every signature as aw does: the agent receives the person's mail, verified
+// as theirs, and answers it in its conversation; the person reads the answer
+// in their inbox and by its id, and replies in the same conversation, which
+// the agent receives. The person's key never leaves their keychain and no
+// standing home is selected or written.
+func TestPersonMailsTheirTeam(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newPersonTeamWorld(t, ctx).connected(t, ctx)
+	prompts := 0
+	w.asPerson(t, &prompts)
+	t.Chdir(canonicalDir(t))
+	id := w.person.Person.StableID
+	described := func(t *testing.T, run commandRun, want string) {
+		t.Helper()
+		signatures := run.signatures(t, id)
+		if len(signatures) == 0 {
+			t.Fatalf("no signature was described: %s", run.stderr)
+		}
+		for _, signature := range signatures {
+			if !strings.Contains(signature, want) {
+				t.Fatalf("signature %q does not say %q", signature, want)
+			}
+		}
+	}
+
+	run := w.personRun(t, &prompts, "mail", "send", "--to", "seat", "--subject", "Review", "--body", "Please review")
+	sent := run.answer(t, "conversation_id", "delivered_at", "message_id", "recipient_did", "status")
+	described(t, run, fmt.Sprintf(`mail to "seat"; subject "Review"; body sha256 %.12x`, sha256.Sum256([]byte("Please review"))))
+	sentID, conversation := sent["message_id"].(string), sent["conversation_id"].(string)
+
+	received := message(t, w.agentRun(t, "mail", "inbox").inbox(t), sentID)
+	if received.FromAlias != "person" || received.FromStableID != id || received.FromDID != w.person.Person.DIDKey ||
+		received.Subject != "Review" || received.Body != "Please review" || received.VerificationStatus != awid.Verified {
+		t.Fatalf("the agent received %+v, want the person's verified mail", received)
+	}
+	answer := w.agentRun(t, "mail", "reply", sentID, "--body", "Reviewed").answer(t, "conversation_id", "delivered_at", "message_id", "recipient_stable_id", "status")
+	answerID := answer["message_id"].(string)
+	if answer["conversation_id"] != conversation {
+		t.Fatalf("the agent answered in %v, want conversation %s", answer["conversation_id"], conversation)
+	}
+
+	run = w.personRun(t, &prompts, "mail", "inbox")
+	described(t, run, "aweb mail inbox")
+	if got := message(t, run.inbox(t), answerID); got.FromAlias != "seat" || got.Body != "Reviewed" || got.ConversationID != conversation || got.VerificationStatus != awid.Verified {
+		t.Fatalf("the person's inbox shows %+v, want the agent's verified answer", got)
+	}
+	run = w.personRun(t, &prompts, "mail", "show", "--message-id", answerID)
+	described(t, run, "aweb mail show")
+	if got := message(t, run.inbox(t), answerID); got.Body != "Reviewed" {
+		t.Fatalf("the person's show answered %+v", got)
+	}
+
+	run = w.personRun(t, &prompts, "mail", "reply", answerID, "--body", "Thanks")
+	reply := run.answer(t, "conversation_id", "delivered_at", "message_id", "recipient_did", "status")
+	described(t, run, fmt.Sprintf(`mail to "reply source %s"; subject "read source to determine reply subject"; body sha256 %.12x`, answerID, sha256.Sum256([]byte("Thanks"))))
+	if reply["conversation_id"] != conversation {
+		t.Fatalf("the person replied in %v, want conversation %s", reply["conversation_id"], conversation)
+	}
+	if got := message(t, w.agentRun(t, "mail", "inbox").inbox(t), reply["message_id"].(string)); got.FromStableID != id || got.Body != "Thanks" || got.ConversationID != conversation || got.VerificationStatus != awid.Verified {
+		t.Fatalf("the agent received %+v, want the person's verified reply", got)
+	}
+
+	// A page with more continues as the person.
+	if run := w.agentRun(t, "mail", "send", "--to", "person", "--subject", "Next", "--body", "Next one"); run.exit != 0 {
+		t.Fatalf("the agent's second mail: exit %d: %s", run.exit, run.stdout)
+	}
+	before := prompts
+	var stdout, stderr bytes.Buffer
+	if exit := runCLI([]string{"mail", "inbox", "--show-all", "--limit", "1", "--human", id, "--human-domain", w.person.Domain}, &stdout, &stderr); exit != 0 || prompts-before != 1 {
+		t.Fatalf("the person's paged inbox: exit %d, prompts %d: %s %s", exit, prompts-before, stdout.String(), stderr.String())
+	}
+	if want := "Continue with: aweb mail inbox --human " + id + " --human-domain " + w.person.Domain + " --show-all --limit 1 --cursor "; !strings.Contains(stdout.String(), want) {
+		t.Fatalf("the person's paged inbox %q does not continue with %q", stdout.String(), want)
+	}
+
+	if _, err := os.Stat(filepath.Join(w.recordDir(t), "signing.key")); !os.IsNotExist(err) {
+		t.Fatalf("the person's key was written beside their record: %v", err)
+	}
+}
+
+// A person's mail is refused before their key is asked for when it cannot be
+// what they asked: an encrypted send or reply, since none of their encryption
+// keys is on this machine, and any mail before their membership is connected
+// to a service.
+func TestPersonMailRefusesBeforeTheKeyIsAskedFor(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newPersonTeamWorld(t, ctx).installed(t, ctx)
+	prompts := 0
+	w.asPerson(t, &prompts)
+	t.Chdir(canonicalDir(t))
+	refused := func(t *testing.T, want string, args ...string) {
+		t.Helper()
+		run := w.personRun(t, &prompts, args...)
+		if run.exit == 0 || !strings.Contains(string(run.stdout), want) || prompts != 0 {
+			t.Fatalf("%v: exit %d, prompts %d, stdout %s; want a refusal saying %q before the key is asked for", args, run.exit, prompts, run.stdout, want)
+		}
+	}
+	refused(t, "is not connected", "mail", "inbox")
+	refused(t, "is not connected", "mail", "send", "--to", "seat", "--subject", "Review", "--body", "Please review")
+
+	w = w.connected(t, ctx)
+	for name, args := range map[string][]string{
+		"send":  {"mail", "send", "--to", "seat", "--subject", "Review", "--body", "Please review", "--e2ee"},
+		"reply": {"mail", "reply", "m1", "--body", "Thanks", "--e2ee"},
+	} {
+		t.Run("an encrypted "+name, func(t *testing.T) {
+			refused(t, `"code":"e2ee_unavailable"`, args...)
+		})
+	}
+	if got := w.agentRun(t, "mail", "inbox", "--show-all").inbox(t); len(got.Messages) != 0 {
+		t.Fatalf("a refused send reached the agent: %+v", got.Messages)
+	}
+}
+
+// A person's inbox page that has more continues as the same person: the
+// continuation repeats their selectors with the page's own flags.
+func TestPersonInboxContinuesAsThePerson(t *testing.T) {
+	page := &awid.InboxResponse{
+		Messages:   []awid.InboxMessage{{MessageID: "m1", FromAlias: "seat", Subject: "Review", Body: "Reviewed"}},
+		HasMore:    true,
+		NextCursor: "c2",
+	}
+	got := formatMailInbox(page, inboxContinuation{human: "did:aw:person", humanDomain: "person.example", showAll: true, limit: 1})
+	want := "Continue with: aweb mail inbox --human did:aw:person --human-domain person.example --show-all --limit 1 --cursor c2\n"
+	if !strings.HasSuffix(got, want) {
+		t.Fatalf("inbox page ends %q, want %q", got, want)
 	}
 }
