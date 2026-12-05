@@ -869,3 +869,21 @@ test("§2.1 workspace: names a member (option (a)): startup follows its membersh
   assert.deepEqual(r.envelope.result.packages, [{ id: "p", version: "v1", status: "not-verified", why: "no-lock", lock: join(f.deployment, LOCK_FILE) }]);
   assert.deepEqual(mentions(seen, git), { secondHost: false, membership: false, enumeration: false });
 });
+
+test("member choices: a requested, read source resolves at its commit; a requested source that was not read is not-read with the matched requested key; an unrequested one is not-listed with the looked-up key", async () => {
+  const base = scratchDir(), cacheDir = join(base, "cache");
+  const soul = SOUL_YAML("a", "capabilities:\n  ok: { from: example.invalid/o/lib }\n  unread: { from: example.invalid/o/absent }\n  unlisted: { from: example.invalid/o/elsewhere }\n");
+  const host = await discoveredMember(base, cacheDir, "r", "https://example.invalid/o/r.git", { "souls/a/soul.yaml": soul, "souls/a/AGENTS.md": "# a\n" });
+  const lib = await discoveredMember(base, cacheDir, "lib", "https://example.invalid/o/lib.git", { "capabilities/ok/oats.json": JSON.stringify({ capability: "ok", version: "1.0.0" }) });
+  const r = await run({ v: 8, repositories: [{ source: "example.invalid/o/r" }, { source: "example.invalid/o/lib" }, { source: "example.invalid/o/absent" }], packages: [] }, { OATS_REMOTE_CACHE: cacheDir });
+  assert.equal(r.code, 0, r.text);
+  const [row, libRow, absent] = r.envelope.result.repositories;
+  assert.deepEqual([row.status, libRow.status, absent.status, absent.reason], ["read", "read", "incomplete", "not-cached"]);
+  assert.equal(row.commit, host.commit);
+  const shape = (x) => x.unresolved ? { ...x, unresolved: { ...x.unresolved, message: typeof x.unresolved.message } } : x;
+  assert.deepEqual(row.souls[0].resolutions.map(shape), [
+    { name: "ok", choice: { from: "example.invalid/o/lib" }, resolved: { kind: "member", repoKey: lib.key, commit: lib.commit } },
+    { name: "unread", choice: { from: "example.invalid/o/absent" }, unresolved: { code: "E_NOT_A_MEMBER", reason: "not-read", repoKey: "example.invalid/o/absent", message: "string" } },
+    { name: "unlisted", choice: { from: "example.invalid/o/elsewhere" }, unresolved: { code: "E_NOT_A_MEMBER", reason: "not-listed", repoKey: "example.invalid/o/elsewhere", message: "string" } },
+  ]);
+});
