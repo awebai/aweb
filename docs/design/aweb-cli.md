@@ -2037,9 +2037,18 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
       (with `git_version`), `timeout`, `git-failed` (with its three keys),
       `damaged`, `cache` or `unreadable`. Defensively, it may also be
       `unknown` with `cancelled: true`. It carries no `message`.
+    - **A `workspace:` ref that names a member, not a host,** is
+      `host-invalid`, in the existing shape. A start follows such a member's
+      membership to its real host (`discoverOrStandalone`). The reader does
+      not: there is no redirect, no enumeration of the member, no second
+      host and no retry under a default. This is a stated difference from a
+      start. Package rows keep their lock path.
     - aw renders the remedy from `fault` and `host.reason` alone. The
       deployment's local file for the two `local-` faults; the host's
-      `oats-workspace.yaml` for `host-invalid`; bring the host into this
+      `oats-workspace.yaml` for `host-invalid`. That remedy names what
+      `org check` reads: the host that `workspace:` names must itself hold
+      `oats-workspace.yaml`. A deployment that relies on a start's redirect
+      is told to name its real host in `workspace:`; bring the host into this
       host's cache for `not-cached`; upgrade git for `old-git`; retry for
       `timeout`; this host's cache of the workspace host for the rest.
   - **The resolution's `reason`** is closed: `not-read`, `not-listed`, and
@@ -2178,6 +2187,11 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
   manifest read. A lock that `validateLock` refuses stays the whole-lock
   case, `lock-invalid` on every row. The decoder accepts `path-invalid` only
   as a `not-verified` `why`, and refuses any `why` outside the closed set.
+- **A member named as the workspace:** a fixture where a start follows a
+  real member's backlink to a readable, cached host. The reader answers
+  `host-invalid` on every repository row, and by its trace never reads the
+  member's membership or tree and never observes the second host. Package
+  rows keep their lock path.
 - **Workspace rows:** the decoder accepts each `fault`, and `host-unread`
   with each `host` reason. It refuses as `result-shape`: `fault` on another
   reason; a fifth `fault`; `host` with another fault; `host-unread` without
