@@ -1,8 +1,8 @@
 /**
  * The private `org-source-read` entry: the write-free source reader of `aw org check` (aweb-adyx.31), run by the
  * native executable through the bundle's guard (`framework/aweb-framework`), never by an operator. Its contract is
- * AW Tests' reader contract v8 (sha256 29e5512c…) and the private-entry section of the aw CLI design,
- * docs/design/aweb-cli.md §2.8.2 (at 88e7672c in the aweb repository).
+ * AW Tests' reader contract v17 (sha256 5674508c…), wire version 8, and the private-entry section of the aw CLI
+ * design, docs/design/aweb-cli.md §2.8.2, whose decoder it matches (at 988b119d in the aweb repository).
  *
  * One request on stdin (at most REQUEST_LIMIT bytes, one closed JSON object, `v` 8), one envelope on stdout
  * (`{schemaVersion: 1, ok: true, result}` or `{schemaVersion: 1, ok: false, error: {code, message, details}}`, then

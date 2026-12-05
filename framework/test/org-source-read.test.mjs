@@ -6,12 +6,12 @@ import { Readable, Writable } from "node:stream";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { oatsError } from "../lib/errors.mjs";
-import { OATS_ALIAS_SYMLINK, createReadSession, defaultCacheRoot, fetchRemoteTree, observeRemote, parseRepoRef, treeVerification } from "../lib/remote.mjs";
+import { OATS_ALIAS_SYMLINK, createReadSession, defaultCacheRoot, fetchRemoteTree, observeRemote, parseRepoRef, readRemoteFile, runGit, treeVerification } from "../lib/remote.mjs";
 import { LOCK_FILE, LOCK_VERSION, verifyLockedPackage } from "../lib/packages.mjs";
 import { discoverRepo, discoverWorkspace, loadLocal, observeWorkspace } from "../lib/workspace.mjs";
 import { activateLocalInputs, localRevision, recordLocalInput, resetLocalInputs } from "../lib/local-inputs.mjs";
@@ -121,6 +121,10 @@ test("the total mapping: each framework reason by code and reason, never by text
   for (const details of [{ reason: "killed", signal: "SIGKILL" }, { reason: "auth" }, { reason: "network" }, { reason: "not-found" },
     { reason: "unknown" }, { reason: "unknown", cancelled: false }, { reason: "unknown", abandoned: true }, { reason: "a-reason-of-a-later-framework" }, {}]) {
     assert.deepEqual(incompleteOf(unreadable(details)), { reason: "unreadable" }, JSON.stringify(details));
+  }
+  // The code decides first: a refusal with another code is unreadable, even with a reason that maps under E_REMOTE_UNREADABLE.
+  for (const code of ["E_REPO_REF", "E_REMOTE_PATH_MISSING", "E_A_CODE_OF_A_LATER_FRAMEWORK"]) {
+    assert.deepEqual(incompleteOf(oatsError(code, "untrusted text that decides nothing", { reason: "timeout" })), { reason: "unreadable" }, code);
   }
   // The same text under different reasons gives different rows: the message never decides.
   assert.notDeepEqual(incompleteOf(unreadable({ reason: "not-cached" })), incompleteOf(unreadable({ reason: "network" })));
@@ -955,4 +959,139 @@ test("in a child process with no git on PATH: a cached repository's row is git-f
   assert.equal(child.stderr, "");
   const [row] = JSON.parse(child.stdout).result.repositories;
   assert.deepEqual({ ...row, message: typeof row.message }, { source: "example.invalid/o/r", status: "incomplete", reason: "git-failed", status_code: null, signal: null, start: "ENOENT", message: "string" });
+});
+
+// ---------------------------------------------------------------------------
+// The workspace host's faults through the callable entry (v17 §2.1 item 4), driven by real git: a git on PATH that
+// fails one way, or none at all, in a child process as the guard runs the entry.
+// ---------------------------------------------------------------------------
+
+const REAL_GIT = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+/** A directory holding a `git` that runs `action` (sh) when its arguments match `when` (a sh case pattern over
+ *  "$*"), and is the host's real git otherwise. → the directory, for PATH. */
+function fakeGit(base, when, action) {
+  const bin = mkdtempSync(join(base, "bin-"));
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in\n  ${when}) ${action} ;;\nesac\nexec ${JSON.stringify(REAL_GIT)} "$@"\n`, { mode: 0o755 });
+  return bin;
+}
+/** The entry run in a child as the guard runs it, with `path` as its whole PATH. → { status, stdout, stderr }. */
+function entryInChild(request, { path, cacheDir }) {
+  const module = fileURLToPath(new URL("../lib/org-source-read.mjs", import.meta.url));
+  const driver = `import { entry } from ${JSON.stringify(module)};
+entry({ stdin: process.stdin, stdout: process.stdout, env: process.env }).then((code) => { process.exitCode = code; }, () => { process.stderr.write("rejected\\n"); process.exitCode = 70; });`;
+  return spawnSync(process.execPath, ["--input-type=module", "-e", driver], {
+    input: JSON.stringify(request), cwd: "/", env: { PATH: path, HOME: scratchDir(), OATS_REMOTE_CACHE: cacheDir, NODE_DISABLE_COMPILE_CACHE: "1" }, encoding: "utf8",
+  });
+}
+
+/** A workspace host at WS_URL whose work tree `build(work)` lays out, cached by an ordinary session that reads its
+ *  head and attempts its oats-workspace.yaml (as startup would, whatever the file turns out to be); with a
+ *  deployment naming it. `exec` builds the cache (a partial one when it reports a git that keeps one).
+ *  → { base, cacheDir, deployment }. */
+async function hostWith(build, { exec, allowFilter = false } = {}) {
+  const base = scratchDir(), cacheDir = join(base, "cache"), deployment = join(base, "deployment");
+  const bare = join(base, "ws.git"), work = join(base, "ws-work");
+  git(base, "init", "-q", "--bare", "-b", "main", bare);
+  if (allowFilter) git(base, "-C", bare, "config", "uploadpack.allowFilter", "true");
+  git(base, "init", "-q", "-b", "main", work);
+  build(work);
+  git(work, "add", "-A"); git(work, "commit", "-q", "-m", "c"); git(work, "push", "-q", bare, "HEAD:main");
+  const restore = insteadOf(base, bare, [WS_URL]);
+  const session = createReadSession();
+  try {
+    const options = { cacheDir, session, ...(exec ? { exec } : {}) };
+    const obs = await observeRemote(WS_URL, options);
+    try { await readRemoteFile(WS_URL, obs.commit, "oats-workspace.yaml", options); } catch (error) { if (!isRefusal(error)) throw error; }
+  } finally { restore(); await session.close(); }
+  mkdirSync(deployment);
+  writeFileSync(join(deployment, "oats-local.yaml"), `schemaVersion: 2\nworkspace: ${WS_URL}\n`);
+  return { base, cacheDir, deployment };
+}
+const isRefusal = (error) => typeof error?.code === "string" && /^E_[A-Z0-9_]{1,62}$/.test(error.code);
+const gitReporting = (version) => (args, opts) => (args[0] === "--version" ? Promise.resolve({ stdout: Buffer.from(`git version ${version}\n`), stderr: Buffer.alloc(0) }) : runGit(args, opts));
+const WS_YAML = "schemaVersion: 2\nname: acme\nmembers:\n  - https://example.invalid/o/h.git\n";
+
+// The rows every host fault gives: every repository row incomplete, `workspace-unread`, with the fault; a `host` only
+// with `host-unread`, holding the §4.2 projection and no text (the untrusted message is the row's own).
+const hostRequest = (deployment) => ({ v: 8, repositories: [{ source: "example.invalid/o/h" }, { source: "example.invalid/o/s" }], packages: [], deployment });
+function hostRows(c, fault, host) {
+  assert.equal(c.status, 0, c.stderr);
+  assert.equal(c.stderr, "");
+  const { repositories, packages } = JSON.parse(c.stdout).result;
+  assert.deepEqual(packages, []);
+  for (const row of repositories) {
+    assert.deepEqual({ ...row, message: typeof row.message }, { source: row.source, status: "incomplete", reason: "workspace-unread", fault, ...(host ? { host } : {}), message: "string" });
+  }
+  return repositories;
+}
+
+test("host-unread through the callable: the host's git failure is git-failed with its normalized diagnostics (exit 128; exit 1, outside 2..255, all null; a signal; no git to start)", async () => {
+  const f = await workspaceFixture();
+  const gitFailed = (diagnostics) => ({ reason: "git-failed", status_code: null, signal: null, start: null, ...diagnostics });
+  for (const [path, host] of [
+    [fakeGit(f.base, "*--version*", "exit 128"), gitFailed({ status_code: 128 })],
+    [fakeGit(f.base, "*--version*", "exit 1"), gitFailed({})],
+    [fakeGit(f.base, "*--version*", "kill -9 $$"), gitFailed({ signal: "SIGKILL" })],
+    [mkdtempSync(join(f.base, "no-git-")), gitFailed({ start: "ENOENT" })],
+  ]) hostRows(entryInChild(hostRequest(f.deployment), { path, cacheDir: f.cacheDir }), "host-unread", host);
+});
+
+test("host-unread through the callable: a partial host cache under a git older than it needs is old-git with the git's version", async () => {
+  const h = await hostWith((w) => writeFileSync(join(w, "oats-workspace.yaml"), WS_YAML), { exec: gitReporting("2.45.0"), allowFilter: true });
+  const rows = hostRows(entryInChild(hostRequest(h.deployment), { path: fakeGit(h.base, "--version", 'echo "git version 2.40.0"; exit 0'), cacheDir: h.cacheDir }), "host-unread", { reason: "old-git", git_version: "2.40.0" });
+  assert.match(rows[0].message, /partial cache/);
+});
+
+test("host-unread through the callable: a host read the clock ended is timeout (a git that outlasts GIT_TIMEOUT_MS)", async () => {
+  const f = await workspaceFixture();
+  hostRows(entryInChild(hostRequest(f.deployment), { path: fakeGit(f.base, "*--version*", "exec /bin/sleep 60"), cacheDir: f.cacheDir }), "host-unread", { reason: "timeout" });
+});
+
+test("host-invalid through the callable: a malformed oats-workspace.yaml, one over the file budget, and one that is a symlink; no host", async () => {
+  for (const [build, code, message] of [
+    [(w) => writeFileSync(join(w, "oats-workspace.yaml"), "schemaVersion: [unclosed\n"), "E_WORKSPACE_SCHEMA", /invalid portable YAML/],
+    [(w) => writeFileSync(join(w, "oats-workspace.yaml"), `${WS_YAML}#${"x".repeat(4 * 1024 * 1024)}\n`), "E_REMOTE_FILE_OVERSIZE", /bytes \(budget 4194304\)/],
+    [(w) => { writeFileSync(join(w, "real.yaml"), WS_YAML); symlinkSync("real.yaml", join(w, "oats-workspace.yaml")); }, "E_REMOTE_TREE_UNSAFE", /is a symlink/],
+  ]) {
+    const h = await hostWith(build);
+    // The branch, by its code: the host read the entry makes (offline, read-only, this cache) refuses with it.
+    const session = createReadSession({ offline: true, readOnly: true });
+    try { await assert.rejects(observeWorkspace(WS_URL, { remoteOptions: { cacheDir: h.cacheDir, session } }), (error) => error.code === code); }
+    finally { await session.close(); }
+    const rows = hostRows(entryInChild(hostRequest(h.deployment), { path: process.env.PATH, cacheDir: h.cacheDir }), "host-invalid", null);
+    assert.match(rows[0].message, message);
+  }
+});
+
+test("host-unread through the callable: another refusal of the host read (a failure git's words do not classify, not cancelled) is the default unreadable, never unknown", async () => {
+  // An offline host read refuses only with E_REPO_REF, E_WORKSPACE_SCHEMA, E_REMOTE_FILE_OVERSIZE, E_REMOTE_TREE_UNSAFE
+  // or E_REMOTE_UNREADABLE (observeWorkspace; E_REMOTE_PATH_MISSING becomes its not-a-host schema refusal); the
+  // reachable unmapped one is E_REMOTE_UNREADABLE with reason unknown and no `cancelled`.
+  const f = await workspaceFixture();
+  for (const op of ["ls-tree", "cat-file"]) {
+    hostRows(entryInChild(hostRequest(f.deployment), { path: fakeGit(f.base, `*${op}*`, "echo oddity >&2; exit 3"), cacheDir: f.cacheDir }), "host-unread", { reason: "unreadable" });
+  }
+});
+
+test("a host read cancelled (SIGTERM while the host's git runs) aborts the callable: no envelope, no rows, a rejection (exit 70 at a stand-in guard)", async () => {
+  const f = await workspaceFixture();
+  const marker = join(f.base, "host-git-started");
+  const path = fakeGit(f.base, "*--version*", `echo $$ > ${JSON.stringify(marker)}; exec /bin/sleep 60`);
+  const module = fileURLToPath(new URL("../lib/org-source-read.mjs", import.meta.url));
+  const driver = `import { entry } from ${JSON.stringify(module)};
+entry({ stdin: process.stdin, stdout: process.stdout, env: process.env }).then((code) => { process.exitCode = code; }, () => { process.stderr.write("rejected\\n"); process.exitCode = 70; });`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", driver], { cwd: "/", env: { PATH: path, HOME: scratchDir(), OATS_REMOTE_CACHE: f.cacheDir }, stdio: ["pipe", "pipe", "pipe"] });
+  let stdout = "", stderr = "";
+  child.stdout.on("data", (d) => { stdout += d; });
+  child.stderr.on("data", (d) => { stderr += d; });
+  child.stdin.end(JSON.stringify(hostRequest(f.deployment)));
+  let gitPid = NaN;
+  while (!Number.isInteger(gitPid)) { await new Promise((resolve) => setTimeout(resolve, 50)); gitPid = existsSync(marker) ? Number.parseInt(readFileSync(marker, "utf8"), 10) : NaN; }
+  child.kill("SIGTERM");
+  const [code, signal] = await once(child, "exit");
+  assert.throws(() => process.kill(gitPid, 0), { code: "ESRCH" }, "the host's git was ended with the entry");
+  assert.equal(signal, null, "the entry handled the signal");
+  assert.equal(code, 70);
+  assert.equal(stdout, "");
+  assert.equal(stderr, "rejected\n");
 });
