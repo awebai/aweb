@@ -2,6 +2,7 @@
  * hooks leave adoption evidence in the home, so rollback and forward-only retries are
  * checked against effects rather than a mocked composer or lifecycle implementation. */
 import test from "node:test";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, renameSync, symlinkSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -957,6 +958,44 @@ test("package upgrade regression: stateless failure publishing commit leaves no 
   assert.deepEqual(readFileSync(baselinePath), baseline, "the original baseline, not the rebased one");
   assert.equal(failed.json().error.details.rolledBack, true);
   assert.equal(readEvents(home).events.filter(e => e.kind === "modules-upgraded").length, 0, "rolled back moves must not be announced");
+});
+
+// aweb-aedy: the upgrade killed between AGENTS.md's rename into the home and its `placed` checkpoint.
+// The journal recorded the replacement's digest with `backed`, so the retry knows the home's copy for
+// the replacement only while its bytes are; someone else's file of the same size is kept, with the
+// receipt and every file.
+for (const intruded of [false, true]) test(`package upgrade regression: a retry after a kill between placing AGENTS.md and its checkpoint ${intruded ? "keeps a same-size file that is not the replacement, with the receipt" : "finishes the move"}`, async t => {
+  const f = await fixture(t, { oldMode: "no-upgrade", nextMode: "no-upgrade" }); const { fx, home } = f;
+  const plan = await f.plan(), key = intruded ? "aedy-intruded" : "aedy-checkpoint";
+  const receiptFile = join(home, ".oats", "upgrade-receipt." + key + ".json");
+  const args = [CLI, "instance", "upgrade", "seat", "--plan-revision", plan.planRevision, "--idempotency-key", key, "--json"];
+  const original = readFileSync(join(home, "AGENTS.md"), "utf8");
+  const killed = spawnSync(process.execPath, args, { cwd: fx.dep, env: { ...fx.env, OATS_TEST_PROVIDER_DIE_AT: "materialize:placed-renamed:AGENTS.md" }, encoding: "utf8" });
+  assert.equal(killed.signal, "SIGKILL", killed.stdout + killed.stderr);
+  const [staging] = readdirSync(join(home, ".oats")).filter(n => n.startsWith(".staging-upgrade-"));
+  const stagingDir = join(home, ".oats", staging), dest = join(home, "AGENTS.md"), backup = join(stagingDir, "previous", "AGENTS.md");
+  const row = json(join(stagingDir, ".materialize-transaction.json")).operations.find(o => o.label === "AGENTS.md");
+  const replacement = readFileSync(dest, "utf8");
+  assert.equal(row.phase, "backed");
+  assert.equal(row.digest, `sha256:${createHash("sha256").update(replacement).digest("hex")}`);
+  assert.equal(existsSync(join(stagingDir, "AGENTS.md")), false);
+  const other = replacement.replace(/[a-z]/, (c) => (c === "z" ? "y" : "z"));
+  if (intruded) { assert.equal(Buffer.byteLength(other), Buffer.byteLength(replacement)); writeFileSync(dest, other); }
+  const retry = spawnSync(process.execPath, args, { cwd: fx.dep, env: fx.env, encoding: "utf8" });
+  const answer = JSON.parse(retry.stdout.trim().split("\n").pop());
+  if (!intruded) {
+    assert.equal(answer.ok, true, retry.stdout + retry.stderr);
+    assert.equal(readFileSync(dest, "utf8"), replacement);
+    return;
+  }
+  assert.equal(answer.ok, false, retry.stdout + retry.stderr);
+  assert.equal(answer.error.code, "E_MATERIALIZE_HOME");
+  assert.equal(answer.error.details.rolledBack, false, "the row the digest does not vouch for is retained");
+  assert.equal(readFileSync(dest, "utf8"), other);
+  assert.equal(readFileSync(backup, "utf8"), original);
+  assert.equal(existsSync(receiptFile), true, "the receipt is kept");
+  assert.equal(json(receiptFile).status, "partial");
+  assert.equal(json(join(stagingDir, ".materialize-transaction.json")).operations.find(o => o.label === "AGENTS.md").phase, "backed");
 });
 
 // aweb-aedy: the existing stateless swap failure, with the placement of AGENTS.md failing and its
