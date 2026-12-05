@@ -84,6 +84,10 @@ def _consumer(names: str | Iterable[str], *root_markers: str) -> ConsumerSpec:
 SERVER_CONSUMER = PurePosixPath("server/tests/test_identity_conformance_vectors.py")
 GO_CONSUMER = PurePosixPath("cli/go/internal/conformance/conformance_test.go")
 ROOT_CONSUMERS = {
+    PurePosixPath("cli/go/aweb/internal/agentinvitation/requests_test.go"): _consumer(
+        "id-certificates-v1.json",
+        'filepath.Join("..", "..", "..", "..", "..", "docs", "vectors", "id-certificates-v1.json")',
+    ),
     PurePosixPath(
         "cli/go/aweb/internal/idexchange/admission_subject_test.go"
     ): _consumer(
