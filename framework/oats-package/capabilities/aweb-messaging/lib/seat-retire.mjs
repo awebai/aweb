@@ -18,11 +18,16 @@ export function retireSeat(env) {
   if (!empty && receipt.binding.instance_home !== home) {
     return incomplete("binding_instance_home_mismatch", `the seat was bound at ${receipt.binding.instance_home}, and this home is ${home}; restore the home at its bound path to reconcile it`);
   }
+  // This version writes its seat at one fixed path; a receipt naming any other, or none, cannot
+  // say where the seat is, so the absence check never follows it.
+  const seatHome = join(home, SEAT_HOME);
+  if (!empty && receipt.binding.seat_home !== seatHome) {
+    return incomplete("binding_seat_home_mismatch", `the seat receipt names the seat home ${JSON.stringify(receipt.binding.seat_home ?? null)}, and this capability's seat home is ${seatHome}; the home is kept for its owner`);
+  }
   const started = empty ? [] : STEPS.filter((s) => receipt.steps[s].state !== "unstarted");
   if (started.length) {
     return incomplete("seat_steps_unreconciled", `steps ${started.map((s) => `${s} (${receipt.steps[s].state})`).join(", ")} were started, and this retire reconciles none of them; the home is kept`);
   }
-  const seatHome = empty ? join(home, SEAT_HOME) : receipt.binding.seat_home;
   if (existsSync(seatHome)) {
     return incomplete("seat_home_unaccounted", `${seatHome} exists, and no step of the receipt made it; the home is kept for its owner`);
   }

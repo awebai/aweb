@@ -80,8 +80,11 @@ nothing.
   `seat_steps_unreconciled`.
 - So is a seat home the receipt does not account for
   (`seat_home_unaccounted`), a home moved since its binding
-  (`binding_instance_home_mismatch`), and a receipt it cannot read
-  (`seat_receipt_unreadable`).
+  (`binding_instance_home_mismatch`), a receipt whose binding names no seat
+  home or another one than this version's fixed `.aweb-standing-seat`
+  (`binding_seat_home_mismatch`), and a receipt it cannot read
+  (`seat_receipt_unreadable`). Retire looks for the seat home only at its
+  fixed path, never at a path the receipt names.
 
 ## Readiness
 

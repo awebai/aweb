@@ -57,3 +57,21 @@ test("a receipt that is not this capability's shape refuses to reconcile", (t) =
   const answer = retireSeat({ OATS_INSTANCE_HOME: h, OATS_META: JSON.stringify({ v: 9 }) });
   assert.equal(answer.meta.reason, "seat_receipt_unreadable");
 });
+
+test("a receipt whose binding does not name this version's seat home is a mismatch, and the real seat home is still accounted for", (t) => {
+  const h = home(t);
+  mkdirSync(join(h, ".aweb-standing-seat"));
+  const { seat_home, ...withoutSeat } = receiptFor(h).binding;
+  for (const binding of [withoutSeat, { ...withoutSeat, seat_home: join(h, ".aweb-elsewhere") }]) {
+    const r = retireSeat({ OATS_INSTANCE_HOME: h, OATS_META: JSON.stringify({ ...receiptFor(h), binding }) });
+    assert.equal(r.meta.retired, false);
+    assert.equal(r.meta.reason, "binding_seat_home_mismatch", JSON.stringify(binding.seat_home));
+    assert.match(r.warning, /\.aweb-standing-seat/);
+  }
+});
+
+test("a receipt whose binding names another seat home is a mismatch even when no seat home exists", (t) => {
+  const h = home(t);
+  const r = retireSeat({ OATS_INSTANCE_HOME: h, OATS_META: JSON.stringify({ ...receiptFor(h), binding: { ...receiptFor(h).binding, seat_home: join(h, ".aweb-elsewhere") } }) });
+  assert.equal(r.meta.reason, "binding_seat_home_mismatch");
+});
