@@ -42,11 +42,22 @@ DOMAINS = {side: f"{side}.test.local" for side in SIDES}
 MEMBERS = {"alpha": "alice", "beta": "bob"}
 TEAMMATES = {"alpha": "ann", "beta": "bea"}
 SERVICE_TOKEN = "native-federation-probe-service-token-32-bytes"
-# With a federation authority, the sending server resolves another
-# namespace's address through it; AWID's external registry refuses an address
-# with no delivery origin as sender_route_missing (424), whichever party the
-# address names (awid/external_registry.py, federation_errors.py).
-ABSENT_ROUTE_REASON = "sender_route_missing"
+# With a federation authority, the sending server resolves the recipient's
+# address through it, and refuses an address with no delivery origin as the
+# recipient's route (docs/federation-error-reference.md, aweb-aeeo).
+ABSENT_ROUTE_REASON = "recipient_route_missing"
+# While only alpha's namespace has its origin: alpha refuses a send to beta's
+# unrouted member itself; alpha, receiving from beta's unrouted member,
+# refuses the sender, and beta relays that typed reason in its answer.
+RECIPIENT_UNROUTED = dict(
+    status=424, reason="recipient_route_missing", detail="recipient_route_missing"
+)
+SENDER_UNROUTED = dict(
+    status=424,
+    reason=None,
+    detail="Federated mail delivery to http://alpha.localhost:8000 failed: sender_route_missing",
+)
+UNKNOWN_NAME = "nobody"
 ZONE_HEAD = (
     "$ORIGIN test.local.\n$TTL 1\n"
     "@ IN SOA ns.test.local. hostmaster.test.local. ({serial} 1 1 1 1)\n"
@@ -159,10 +170,21 @@ def configuration(work, source_sha, dns):
 
 
 def absent_delivery_origin_refusal(result):
-    """The send's typed refusal for an address with no delivery origin: exit
+    """The send's typed refusal for a recipient with no delivery origin: exit
     2, error code http_error, the integer HTTP status 424, and reason and
-    detail sender_route_missing. The message is not judged; the command
-    receipt keeps it."""
+    detail recipient_route_missing."""
+    return typed_refusal(
+        result,
+        status=424,
+        reason=ABSENT_ROUTE_REASON,
+        detail=ABSENT_ROUTE_REASON,
+    )
+
+
+def typed_refusal(result, *, status, reason, detail):
+    """A send's typed refusal: exit 2, error code http_error, exactly this
+    integer HTTP status, reason (None when the answer names none) and
+    detail. The message is not judged; the command receipt keeps it."""
     if result.code != 2:
         raise AssertionError(
             f"the cross-server send exited {result.code}, not refused: {result.stdout} {result.stderr}"
@@ -176,17 +198,73 @@ def absent_delivery_origin_refusal(result):
         raise AssertionError(
             f"the refusal is not a CLI error envelope: {result.stdout!r}"
         )
-    status = error.get("http_status")
+    answered = error.get("http_status")
     # An integer exactly: 424.0 or True would compare equal to a number.
     if (
         error.get("code") != "http_error"
-        or type(status) is not int
-        or status != 424
-        or error.get("reason") != ABSENT_ROUTE_REASON
-        or error.get("detail") != ABSENT_ROUTE_REASON
+        or type(answered) is not int
+        or answered != status
+        or error.get("reason") != reason
+        or error.get("detail") != detail
     ):
         raise AssertionError(f"the send was refused for another reason: {error}")
     return error
+
+
+def read_each(act):
+    """Each read stands on its own, so a failed one is a finding, not the end."""
+    try:
+        return act()
+    except Exception as error:
+        return f"unread: {error!r}"
+
+
+def one_side_routed_verdict(result, reads, *, refusal):
+    """Every finding of a send made while only alpha's namespace has its
+    origin: the typed refusal, both stores without it, and the registry
+    stating alpha's origin and none for beta."""
+    errors = []
+    error = None
+    try:
+        error = typed_refusal(result, **refusal)
+    except AssertionError as refused:
+        errors.append(f"refusal: {refused}")
+    for side in SIDES:
+        if reads["stored"][side] != []:
+            errors.append(
+                f"{side} store: holds the refused send: {reads['stored'][side]}"
+            )
+    for side, origin in (("alpha", ORIGINS["alpha"]), ("beta", None)):
+        if reads["origins"][side] != origin:
+            errors.append(
+                f"{side} namespace: origin {reads['origins'][side]!r}, not {origin!r}"
+            )
+    return errors, dict(refused=error, reads=reads)
+
+
+def unknown_recipient_verdict(result, reads, *, address):
+    """Every finding of a send to a name the registry does not have: 404
+    recipient_identity_not_found with the address in its detail, neither
+    store holding it, and no such address in the registry."""
+    errors = []
+    error = None
+    try:
+        error = typed_refusal(
+            result,
+            status=404,
+            reason="recipient_identity_not_found",
+            detail=f"Recipient address not found: {address}. Check the address and try again.",
+        )
+    except AssertionError as refused:
+        errors.append(f"refusal: {refused}")
+    for side in SIDES:
+        if reads["stored"][side] != []:
+            errors.append(
+                f"{side} store: holds the refused send: {reads['stored'][side]}"
+            )
+    if reads["address"] is not None:
+        errors.append(f"registry address: {address} is {reads['address']}")
+    return errors, dict(refused=error, reads=reads)
 
 
 def absent_route_verdict(result, reads, *, recipient_did_aw, controller_did):
@@ -996,8 +1074,9 @@ def same_server_mail(probe, side):
 
 def absent_cross_server_route(probe):
     """alpha's member mails beta's member at its address before either
-    namespace has a delivery origin, so the send is refused as having none:
-    exit 2, HTTP 424, sender_route_missing. Neither server stores it,
+    namespace has a delivery origin, so the send is refused as the
+    recipient's having none: exit 2, HTTP 424, recipient_route_missing.
+    Neither server stores it,
     and the registry shows the requested address bound to beta's registered
     member and, like its namespace, without an origin. The verdict rests on
     the typed refusal and those independent reads only; the reads are taken
@@ -1015,25 +1094,13 @@ def absent_cross_server_route(probe):
         subject,
         body="across",
     )
-    query = "SELECT message_id FROM aweb.messages WHERE subject = :'v1'"
     domain, person = beta["domain"], MEMBERS["beta"]
-
-    def read(act):
-        # Each read stands on its own, so a failed one is a finding, not the end.
-        try:
-            return act()
-        except Exception as error:
-            return f"unread: {error!r}"
-
     reads = dict(
-        stored={
-            side: read(lambda side=side: probe.rows(side, query, subject))
-            for side in SIDES
-        },
-        address=read(
+        stored=stored_by_subject(probe, subject),
+        address=read_each(
             lambda: probe.registry_get(f"/v1/namespaces/{domain}/addresses/{person}")
         ),
-        namespace=read(lambda: probe.registry_get(f"/v1/namespaces/{domain}")),
+        namespace=read_each(lambda: probe.registry_get(f"/v1/namespaces/{domain}")),
     )
     errors, evidence = absent_route_verdict(
         result,
@@ -1041,6 +1108,90 @@ def absent_cross_server_route(probe):
         recipient_did_aw=beta["member"]["did_aw"],
         controller_did=beta["controller_did"],
     )
+    expect(not errors, json.dumps(dict(errors=errors, **evidence), default=str))
+    return evidence
+
+
+def stored_by_subject(probe, subject):
+    query = "SELECT message_id FROM aweb.messages WHERE subject = :'v1'"
+    return {
+        side: read_each(lambda side=side: probe.rows(side, query, subject))
+        for side in SIDES
+    }
+
+
+def one_side_routed_send(probe, sender_side, recipient_side, refusal):
+    """The sender's member mails the recipient's member at its address while
+    only alpha's namespace has its origin; the verdict rests on the typed
+    refusal and the reads taken independently of it."""
+    sender = probe.facts[sender_side]["member"]
+    recipient = probe.facts[recipient_side]["member"]
+    subject = f"one side routed {secrets.token_hex(4)}"
+    result = send(
+        probe,
+        sender_side,
+        sender,
+        "--plaintext",
+        "--to-address",
+        recipient["address"],
+        "--subject",
+        subject,
+        body="before both routes",
+    )
+
+    def origin(side):
+        namespace = probe.registry_get(f"/v1/namespaces/{DOMAINS[side]}")
+        return namespace["default_delivery_origin"]
+
+    reads = dict(
+        stored=stored_by_subject(probe, subject),
+        origins={side: read_each(lambda side=side: origin(side)) for side in SIDES},
+    )
+    errors, evidence = one_side_routed_verdict(result, reads, refusal=refusal)
+    expect(not errors, json.dumps(dict(errors=errors, **evidence), default=str))
+    return evidence
+
+
+def recipient_unrouted(probe):
+    """alpha's routed member mails beta's unrouted member: alpha refuses it as
+    the recipient's route, 424 recipient_route_missing."""
+    return one_side_routed_send(probe, "alpha", "beta", RECIPIENT_UNROUTED)
+
+
+def sender_unrouted(probe):
+    """beta's unrouted member mails alpha's routed member: alpha refuses the
+    sender, 424 sender_route_missing, and beta's answer relays that reason."""
+    return one_side_routed_send(probe, "beta", "alpha", SENDER_UNROUTED)
+
+
+def unknown_recipient(probe):
+    """After the exchange, alpha's local teammate mails a name beta's
+    namespace does not have: 404 recipient_identity_not_found from alpha's
+    server, stored nowhere. A global sender's client would refuse first, as
+    it binds every address send to the recipient's registered identity."""
+    alpha = probe.facts["alpha"]
+    address = f"{DOMAINS['beta']}/{UNKNOWN_NAME}"
+    subject = f"unknown {secrets.token_hex(4)}"
+    result = send(
+        probe,
+        "alpha",
+        alpha["teammate"],
+        "--plaintext",
+        "--to-address",
+        address,
+        "--subject",
+        subject,
+        body="to nobody",
+    )
+    reads = dict(
+        stored=stored_by_subject(probe, subject),
+        address=read_each(
+            lambda: probe.registry_get(
+                f"/v1/namespaces/{DOMAINS['beta']}/addresses/{UNKNOWN_NAME}"
+            )
+        ),
+    )
+    errors, evidence = unknown_recipient_verdict(result, reads, address=address)
     expect(not errors, json.dumps(dict(errors=errors, **evidence), default=str))
     return evidence
 
@@ -1184,8 +1335,12 @@ def cases():
         *each(workspace_bindings),
         *each(same_server_mail),
         ("absent-cross-server-route", absent_cross_server_route),
-        *each(delivery_origin),
+        ("alpha/delivery_origin", lambda p: delivery_origin(p, "alpha")),
+        ("recipient-unrouted", recipient_unrouted),
+        ("sender-unrouted", sender_unrouted),
+        ("beta/delivery_origin", lambda p: delivery_origin(p, "beta")),
         ("cross-server-mail", cross_server_mail),
+        ("unknown-recipient", unknown_recipient),
     ]
 
 
