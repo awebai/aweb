@@ -180,7 +180,8 @@
  * offline read that changes nothing under the cache root. It neither reads nor writes the parsed cache, and never
  * touches, removes or prunes an entry. It writes no damage mark: a repository that carries one is
  * E_REMOTE_UNREADABLE { reason: "damaged" }, left as it is, and damage a read finds fails that read as it does
- * today. A record that does not parse is kept and answered as E_REMOTE_UNREADABLE { reason: "corrupt-cache" }.
+ * today. A record that does not parse is kept, and read as the record not there: an observation as not observed
+ * (E_REMOTE_UNREADABLE { reason: "not-cached", corrupt: true }), a verification as not verified (`holds()` false).
  * A verification is believed (`holds()`), never recorded. Every git it starts runs with `--no-optional-locks`.
  * What OFFLINE already refuses (observation, fetch, init, config, pins, locks) it never reaches.
  *
@@ -1218,10 +1219,6 @@ export function createReadSession(options = {}) { return new ReadSession(options
 function damagedCache(ref, commit) {
   return fail("E_REMOTE_UNREADABLE", `cannot read ${displayRepoRef(ref.url)}: this host's cache of it is marked damaged, and a read-only read leaves it as it is`, { url: ref.url, key: ref.key, reason: "damaged", commit });
 }
-/** A read-only session's answer for a cache record that does not parse: left as it is, not checked. */
-function corruptCache(ref, what) {
-  return fail("E_REMOTE_UNREADABLE", `cannot read ${displayRepoRef(ref.url)}: ${what}, and a read-only read leaves it as it is`, { url: ref.url, key: ref.key, reason: "corrupt-cache" });
-}
 function notCached(ref, what, extra = {}) {
   return fail("E_REMOTE_UNREADABLE", `cannot read ${displayRepoRef(ref.url)} without reaching it: ${what}. Any oats command that reads the workspace (oats status, oats spawn --preview) brings it to this host`, { url: ref.url, key: ref.key, reason: "not-cached", ...extra });
 }
@@ -1553,7 +1550,7 @@ const observationFile = (root, ref, atArgs) => join(root, ".observed", `${sha256
  *  `anyAge`, an intact record of any age (what the prefetch learns the last-read commit from). */
 function readObservation(root, ref, atArgs, session, { anyAge = false } = {}) {
   const rec = readStoreFile(observationFile(root, ref, atArgs), { keep: session.readOnly });
-  if (rec === CORRUPT_RECORD) throw corruptCache(ref, "this host's record of its head does not parse");
+  if (rec === CORRUPT_RECORD) throw notCached(ref, "this host's record of its head does not parse, and a read-only read leaves it as it is", { corrupt: true });
   if (!rec || typeof rec !== "object" || rec.v !== 1 || rec.key !== ref.key || rec.urlDigest !== sha256(ref.url)) return null;
   if (!Array.isArray(rec.args) || rec.args.length !== atArgs.length || rec.args.some((a, i) => a !== atArgs[i])) return null;
   if (typeof rec.commit !== "string" || !OID_RE.test(rec.commit) || (rec.ref !== null && typeof rec.ref !== "string")) return null;
