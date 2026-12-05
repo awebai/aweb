@@ -422,6 +422,20 @@ func (c *Client) e2eeMailRecipient(ctx context.Context, payload *SendMessageRequ
 		}
 		return c.e2eeRecipientFromAgent(ctx, agent)
 	}
+	// A local teammate's key is the one the team's agent list holds for its
+	// exact did:key, as for the same teammate named by alias; the identity
+	// resolver holds no key for a did:key registered nowhere. A continuation
+	// of a conversation with a local teammate names it this way.
+	if did := strings.TrimSpace(payload.ToDID); isLocalDIDKey(did) &&
+		strings.TrimSpace(payload.ToStableID) == "" && strings.TrimSpace(payload.ToAddress) == "" {
+		agent, ok, err := c.localTeammateByDIDKey(ctx, did)
+		if err != nil {
+			return E2EERecipientKey{}, err
+		}
+		if ok {
+			return c.e2eeRecipientFromAgent(ctx, agent)
+		}
+	}
 	target := strings.TrimSpace(payload.ToAddress)
 	if target == "" {
 		target = strings.TrimSpace(payload.ToStableID)
@@ -477,6 +491,21 @@ func (c *Client) e2eeRecipientAgent(ctx context.Context, agentID, alias string) 
 		return participant, nil
 	}
 	return AgentView{}, errors.New("recipient agent not found")
+}
+
+// localTeammateByDIDKey is the team agent list's local member (no did:aw)
+// with exactly this did:key, if there is one.
+func (c *Client) localTeammateByDIDKey(ctx context.Context, did string) (AgentView, bool, error) {
+	resp, err := c.ListAgents(ctx)
+	if err != nil {
+		return AgentView{}, false, err
+	}
+	for _, agent := range resp.Agents {
+		if strings.TrimSpace(agent.DIDKey) == did && strings.TrimSpace(agent.DIDAW) == "" {
+			return agent, true, nil
+		}
+	}
+	return AgentView{}, false, nil
 }
 
 type mailConversationTarget struct {
