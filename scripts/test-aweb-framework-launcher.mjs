@@ -121,3 +121,28 @@ test('the CLI started without the launcher is not under the pair', t => {
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(JSON.parse(readFileSync(seen, 'utf8')), { pair: false, argv: ['version'] });
 });
+
+// Through the launcher, an unsupported Node is refused by the real CLI's own
+// check before it loads any other framework module: the launcher adds no check
+// of its own and hides none. The scope holds the real launcher, pair flag and
+// bin/oats.mjs, and a node-version.mjs that refuses; any module the CLI loaded
+// after its check would be missing here.
+test('through the launcher, the real CLI refuses an unsupported Node with E_NODE_UNSUPPORTED', t => {
+  const root = scratch(t);
+  const scope = join(root, 'framework');
+  for (const dir of [scope, join(scope, 'lib'), join(scope, 'bin')]) mkdirSync(dir);
+  write(join(scope, 'package.json'), '{"type":"module"}\n');
+  copyFileSync(LAUNCHER, join(scope, 'aweb-framework'));
+  copyFileSync(join(FRAMEWORK, 'lib', 'framework-pair.mjs'), join(scope, 'lib', 'framework-pair.mjs'));
+  copyFileSync(join(FRAMEWORK, 'bin', 'oats.mjs'), join(scope, 'bin', 'oats.mjs'));
+  const failure = { schemaVersion: 1, ok: false, error: { code: 'E_NODE_UNSUPPORTED', message: 'oats needs Node.js ^22.13.0 || >=23.4.0; this is Node.js 20.0.0', details: { found: '20.0.0', range: '^22.13.0 || >=23.4.0' } } };
+  write(join(scope, 'lib', 'node-version.mjs'), `export function nodeVersionFailure() { return ${JSON.stringify(failure)}; }\n`);
+
+  const json = spawnSync(process.execPath, [join(scope, 'aweb-framework'), 'version', '--json'], { encoding: 'utf8' });
+  assert.equal(json.status, 1, json.stderr);
+  assert.deepEqual(JSON.parse(json.stdout), failure);
+  const human = spawnSync(process.execPath, [join(scope, 'aweb-framework'), 'version'], { encoding: 'utf8' });
+  assert.equal(human.status, 1);
+  assert.equal(human.stdout, '');
+  assert.equal(human.stderr, `${failure.error.message}\n`);
+});
