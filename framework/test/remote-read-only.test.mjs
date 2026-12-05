@@ -1,0 +1,217 @@
+/** The read-only offline session (lib/remote.mjs, READ-ONLY): `createReadSession({ offline: true, readOnly: true })`
+ *  reads what this host's cache holds and changes nothing under the cache root: no file, directory, lock, mark,
+ *  record, touch, removal or repair. What is missing, corrupt or damaged is left as it is and read as not there.
+ *  Each case keeps the exact files, bytes and times of the cache root, made read-only, with the remote gone;
+ *  each also runs through the ordinary offline session, which shows the write the read-only one does not make. */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createReadSession, memoAtCommit, observeRemote, readRemoteFile, runGit, treeVerification } from "../lib/remote.mjs";
+import { LOCK_FILE, LOCK_VERSION, readLockIfPresent } from "../lib/packages.mjs";
+import { activateLocalInputs, resetLocalInputs } from "../lib/local-inputs.mjs";
+
+const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+const git = (cwd, ...args) => execFileSync("git", args, { cwd, env: GIT_ENV, stdio: ["pipe", "pipe", "pipe"] }).toString("utf8").trim();
+const roots = [];
+function scratch() { const d = mkdtempSync(join(tmpdir(), "oats-read-only-")); roots.push(d); return d; }
+test.after(() => { for (const d of roots) { writable(d); rmSync(d, { recursive: true, force: true }); } });
+
+function repo(base, files) {
+  const bare = join(base, "a.git"), work = join(base, "a-work");
+  git(base, "init", "-q", "--bare", "-b", "main", bare);
+  git(base, "init", "-q", "-b", "main", work);
+  for (const [rel, body] of Object.entries(files)) { mkdirSync(join(work, rel, ".."), { recursive: true }); writeFileSync(join(work, rel), body); }
+  git(work, "add", "-A"); git(work, "commit", "-q", "-m", "c"); git(work, "push", "-q", bare, "HEAD:main");
+  return { bare, commit: git(work, "rev-parse", "HEAD") };
+}
+
+/** Every entry under root: path, type, size, mode, mtime, ctime and a regular file's bytes. */
+function snapshot(root) {
+  if (!existsSync(root)) return null;
+  const out = [];
+  const walk = (dir) => {
+    for (const name of readdirSync(dir).sort()) {
+      const p = join(dir, name), s = lstatSync(p);
+      const bytes = s.isFile() ? createHash("sha256").update(readFileSync(p)).digest("hex") : null;
+      out.push([p.slice(root.length), s.mode, s.size, s.mtimeMs, s.ctimeMs, bytes]);
+      if (s.isDirectory()) walk(p);
+    }
+  };
+  out.push(["", statSync(root).mode, null, statSync(root).mtimeMs, statSync(root).ctimeMs, null]);
+  walk(root);
+  return out;
+}
+function setMode(root, file, dir) {
+  if (!existsSync(root)) return;
+  const walk = (p) => { const s = lstatSync(p); if (s.isSymbolicLink()) return; if (s.isDirectory()) { chmodSync(p, dir); for (const n of readdirSync(p)) walk(join(p, n)); } else chmodSync(p, file); };
+  walk(root);
+}
+const readOnlyTree = (root) => setMode(root, 0o444, 0o555);
+function writable(root) { setMode(root, 0o644, 0o755); }
+
+/** A git runner that records every call, so a test can see no git reaches a remote. */
+function watched() {
+  const calls = [];
+  const exec = (args, opts) => { calls.push(args); return runGit(args, opts); };
+  const verb = (args) => args.find((a, i) => !a.startsWith("-") && args[i - 1] !== "-C" && args[i - 1] !== "-c") ?? args[0];
+  return { exec, calls, reached: () => calls.map(verb).filter((v) => v === "ls-remote" || v === "fetch" || v === "clone") };
+}
+const readOnly = () => createReadSession({ offline: true, readOnly: true });
+const text = (file) => Buffer.from(file.bytes).toString("utf8");
+const reason = (r) => (e) => { assert.equal(e.code, "E_REMOTE_UNREADABLE"); assert.equal(e.details.reason, r); return true; };
+
+/** A cache that observed the repository and read a.txt; then the remote is moved away, so nothing could be fetched. */
+async function cached(files = { "a.txt": "one\n", "b.txt": "two\n" }) {
+  const base = scratch(), r = repo(base, files), cacheDir = join(base, "cache");
+  const live = await observeRemote(r.bare, { cacheDir, session: createReadSession() });
+  await readRemoteFile(r.bare, live.commit, "a.txt", { cacheDir, session: createReadSession() });
+  renameSync(r.bare, `${r.bare}-gone`);
+  const entry = readdirSync(cacheDir).map((n) => join(cacheDir, n)).find((p) => existsSync(join(p, "HEAD")));
+  return { base, url: r.bare, commit: live.commit, cacheDir, entry };
+}
+/** Run `read` twice and require it to change nothing under the cache root: first with the root writable, where
+ *  any write it attempted would land and show, then with the root read-only (as an unprivileged user), where it
+ *  must still answer. A read-only root alone would hide an attempted write that fails quietly. */
+async function unchanged(cacheDir, read) {
+  const writableBefore = snapshot(cacheDir);
+  try { await read(); } finally { assert.deepEqual(snapshot(cacheDir), writableBefore, "the read-only session changed the writable cache root"); }
+  readOnlyTree(cacheDir);
+  const before = snapshot(cacheDir);
+  try { await read(); } finally { assert.deepEqual(snapshot(cacheDir), before, "the read-only session changed the read-only cache root"); writable(cacheDir); }
+}
+
+test("the read-only root test runs unprivileged: a privileged user would write through it", () => {
+  assert.notEqual(process.getuid?.(), 0);
+});
+
+test("read-only needs offline, is true or false, and is off by default", () => {
+  assert.throws(() => createReadSession({ readOnly: true }), /readOnly needs offline/);
+  assert.throws(() => createReadSession({ offline: true, readOnly: "yes" }), /readOnly must be true or false/);
+  assert.equal(createReadSession().readOnly, false);
+  assert.equal(createReadSession({ offline: true }).readOnly, false);
+});
+
+test("read-only, full cache: the observed head and its file are read, with no remote git and every git without optional locks, and the cache root is unchanged", async () => {
+  const c = await cached();
+  const w = watched();
+  await unchanged(c.cacheDir, async () => {
+    const session = readOnly();
+    const seen = await observeRemote(c.url, { cacheDir: c.cacheDir, exec: w.exec, session });
+    assert.equal(seen.commit, c.commit);
+    assert.equal(text(await readRemoteFile(c.url, seen.commit, "a.txt", { cacheDir: c.cacheDir, exec: w.exec, session })), "one\n");
+    session.close();
+  });
+  assert.deepEqual(w.reached(), []);
+  // Every git that reads the cache repo runs without optional locks; the only other call is the version probe.
+  const repoCalls = w.calls.filter((args) => args.includes("-C"));
+  assert.ok(repoCalls.length > 0 && repoCalls.every((args) => args[0] === "--no-optional-locks"), JSON.stringify(w.calls));
+  assert.deepEqual(w.calls.filter((args) => !args.includes("-C")), [["--version"]]);
+});
+
+test("read-only, partial cache: a file the cache does not hold is not-cached, nothing is fetched, and the root is unchanged", async () => {
+  const c = await cached();
+  const w = watched();
+  await unchanged(c.cacheDir, async () => {
+    const missing = await readRemoteFile(c.url, c.commit, "b.txt", { cacheDir: c.cacheDir, exec: w.exec, session: readOnly() }).then((file) => ({ file }), (error) => ({ error }));
+    // (A git that cannot keep a partial cache fetched whole: then the file is there, and read.)
+    if (missing.error) assert.ok(reason("not-cached")(missing.error));
+    else assert.equal(text(missing.file), "two\n");
+  });
+  assert.deepEqual(w.reached(), []);
+});
+
+test("read-only, absent cache: not-cached, and no cache root is made", async () => {
+  const base = scratch(), r = repo(base, { "a.txt": "one\n" }), cacheDir = join(base, "none");
+  await assert.rejects(observeRemote(r.bare, { cacheDir, session: readOnly() }), reason("not-cached"));
+  assert.equal(existsSync(cacheDir), false);
+});
+
+test("read-only, corrupt observation record: kept as it is and surfaced as corrupt-cache, not checked; the ordinary offline session removes it and reads it as not observed", async () => {
+  const c = await cached();
+  const records = join(c.cacheDir, ".observed"), file = join(records, readdirSync(records)[0]);
+  writeFileSync(file, "{");
+  await unchanged(c.cacheDir, () => assert.rejects(observeRemote(c.url, { cacheDir: c.cacheDir, session: readOnly() }), reason("corrupt-cache")));
+  assert.equal(readFileSync(file, "utf8"), "{");
+  // The distinguishing negative: the ordinary offline session removes the corrupt record.
+  await assert.rejects(observeRemote(c.url, { cacheDir: c.cacheDir, session: createReadSession({ offline: true }) }), reason("not-cached"));
+  assert.equal(existsSync(file), false);
+});
+
+test("read-only, parsed cache: an intact entry is not touched, a corrupt one is kept, and nothing is written; the ordinary session touches, removes and writes", async () => {
+  const c = await cached();
+  const opts = (session) => ({ cacheDir: c.cacheDir, session });
+  await memoAtCommit(c.url, c.commit, "kept", () => ({ n: 1 }), opts(createReadSession()));
+  await memoAtCommit(c.url, c.commit, "corrupt", () => ({ n: 2 }), opts(createReadSession()));
+  const parsed = join(c.cacheDir, ".parsed"), fp = join(parsed, readdirSync(parsed)[0]);
+  const entries = () => readdirSync(fp).sort();
+  assert.equal(entries().length, 2);
+  // Make one entry corrupt: the one whose JSON names the item "corrupt".
+  const corrupt = join(fp, entries().find((n) => readFileSync(join(fp, n), "utf8").includes('"item":"corrupt"')));
+  writeFileSync(corrupt, "{");
+  const old = new Date("2020-01-01T00:00:00Z");
+  for (const n of entries()) { const p = join(fp, n); execFileSync("touch", ["-t", "202001010000", p]); }
+  await unchanged(c.cacheDir, async () => {
+    const session = readOnly();
+    assert.deepEqual(await memoAtCommit(c.url, c.commit, "kept", () => ({ n: 9 }), opts(session)), { n: 9 }, "read-only computes, without the parsed cache");
+    assert.deepEqual(await memoAtCommit(c.url, c.commit, "corrupt", () => ({ n: 8 }), opts(session)), { n: 8 });
+    assert.deepEqual(await memoAtCommit(c.url, c.commit, "new", () => ({ n: 7 }), opts(session)), { n: 7 });
+  });
+  assert.equal(readFileSync(corrupt, "utf8"), "{");
+  // The distinguishing negative: the ordinary offline session touches the intact entry, removes the corrupt one and writes the new one.
+  const session = createReadSession({ offline: true });
+  await memoAtCommit(c.url, c.commit, "kept", () => ({ n: 9 }), opts(session));
+  await memoAtCommit(c.url, c.commit, "corrupt", () => ({ n: 8 }), opts(session));
+  const kept = entries().map((n) => join(fp, n)).find((p) => readFileSync(p, "utf8").includes('"item":"kept"'));
+  assert.ok(statSync(kept).mtimeMs > old.getTime());
+  assert.ok(entries().every((n) => readFileSync(join(fp, n), "utf8") !== "{"), "the corrupt entry was rewritten or removed");
+});
+
+test("read-only, damage mark present: damaged, the mark and repository left as they are; the ordinary offline session reads it as a commit not held", async () => {
+  const c = await cached();
+  writeFileSync(join(c.entry, "oats-damaged"), "found earlier\n");
+  await unchanged(c.cacheDir, () => assert.rejects(readRemoteFile(c.url, c.commit, "a.txt", { cacheDir: c.cacheDir, session: readOnly() }), reason("damaged")));
+  assert.equal(readFileSync(join(c.entry, "oats-damaged"), "utf8"), "found earlier\n");
+  await assert.rejects(readRemoteFile(c.url, c.commit, "a.txt", { cacheDir: c.cacheDir, session: createReadSession({ offline: true }) }), reason("not-cached"));
+});
+
+test("read-only, a commit held without its tree: the read fails as cache damage and writes no mark; the ordinary offline session marks the repository", async () => {
+  const c = await cached();
+  const body = git(c.entry, "cat-file", "commit", c.commit);
+  // The cache keeps the commit object alone: its packs and every other loose object go.
+  rmSync(join(c.entry, "objects", "pack"), { recursive: true, force: true });
+  mkdirSync(join(c.entry, "objects", "pack"));
+  for (const d of readdirSync(join(c.entry, "objects")).filter((n) => /^[0-9a-f]{2}$/.test(n))) rmSync(join(c.entry, "objects", d), { recursive: true, force: true });
+  assert.equal(execFileSync("git", ["-C", c.entry, "hash-object", "-t", "commit", "-w", "--stdin", "--literally"], { input: `${body}\n` }).toString().trim(), c.commit);
+  await unchanged(c.cacheDir, () => assert.rejects(readRemoteFile(c.url, c.commit, "a.txt", { cacheDir: c.cacheDir, session: readOnly() }), reason("cache")));
+  assert.equal(existsSync(join(c.entry, "oats-damaged")), false);
+  await assert.rejects(readRemoteFile(c.url, c.commit, "a.txt", { cacheDir: c.cacheDir, session: createReadSession({ offline: true }) }), reason("cache"));
+  assert.equal(existsSync(join(c.entry, "oats-damaged")), true);
+});
+
+test("read-only, unverified package tree: holds() is false and record() writes nothing; the ordinary session records", async () => {
+  const c = await cached();
+  const digest = `sha256-${"0".repeat(64)}`;
+  await unchanged(c.cacheDir, async () => {
+    const v = treeVerification(c.url, c.commit, "", digest, { cacheDir: c.cacheDir, session: readOnly() });
+    assert.equal(v.holds(), false);
+    assert.equal(v.record(), false);
+  });
+  assert.equal(existsSync(join(c.cacheDir, ".verified")), false);
+  const ordinary = treeVerification(c.url, c.commit, "", digest, { cacheDir: c.cacheDir, session: createReadSession({ offline: true }) });
+  assert.equal(ordinary.record(), true);
+  assert.equal(existsSync(join(c.cacheDir, ".verified")), true);
+});
+
+test("the lock is read without a write: readLockIfPresent on an explicit deployment, present or absent, with input recording active, changes nothing there", async () => {
+  const deployment = scratch(), empty = scratch();
+  writeFileSync(join(deployment, LOCK_FILE), JSON.stringify({ lockfileVersion: LOCK_VERSION, packages: {} }, null, 2) + "\n");
+  activateLocalInputs();
+  try {
+    await unchanged(deployment, () => assert.deepEqual(readLockIfPresent(deployment), { lockfileVersion: LOCK_VERSION, packages: {} }));
+    await unchanged(empty, () => assert.equal(readLockIfPresent(empty), null));
+  } finally { resetLocalInputs(); }
+});
