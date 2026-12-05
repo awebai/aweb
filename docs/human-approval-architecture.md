@@ -434,7 +434,7 @@ controller or team key does not give its holder that identity key.
 |---|---|---|
 | Publish an organisation record | Holder of the namespace controller key | Check the administrator's authority for the reviewed change and any configured approval before signing. The registry verifies the signed record and its covering request. |
 | Issue a person's ID or countersign its enrolment binding | The ID issuer's authorised key holder | Apply that issuer's issuance or enrolment rules and any configured approval. This does not admit the person to a team. |
-| Admit a person's ID to a team | Holder of that team's key | A member with `members.admit` for that team requests admission; the holder signs the team certificate. This does not issue an ID or take custody of the person's identity key. |
+| Admit a person's ID to a team | Holder of that team's key | A policy-enforcing holder checks its requester's current admission right for that team before signing the certificate. A direct bare-key owner keeps the team-controller-signature path; the registry checks its existing signature and current team-key authority. Admission does not issue an ID or take custody of the person's identity key. |
 | Perform a server or application action | The server or application that owns the effect | Check its ordinary authorisation and any configured approval for that exact act. An approval grants no application role. |
 
 With a customer-operated protected key holder, that holder enforces the
