@@ -208,6 +208,59 @@ func TestDigestRefusesAnEntryReplacedAfterTheWalk(t *testing.T) {
 	wantRefusal(t, err, StepDigest, replaced+" changed or was replaced")
 }
 
+// A file appended in place keeps its device, inode and mode; only its size
+// shows the change, and the walked prefix must not be hashed in its place.
+func TestDigestRefusesAnEntryAppendedInPlaceAfterTheWalk(t *testing.T) {
+	vector := loadDigestVector(t)
+	root := writeBundle(t, canonicalTempDir(t), vector.Tree)
+	entries, err := walk(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "bin", "oats.mjs")
+	before, err := os.Lstat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(target, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("process.exit(7);\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Lstat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) || before.Mode() != after.Mode() {
+		t.Fatal("the append replaced the file instead of extending it in place")
+	}
+	_, err = digestEntries(root, entries)
+	wantRefusal(t, err, StepDigest, "bin/oats.mjs changed or was replaced")
+}
+
+// A setuid bit added after the walk keeps the inode, the size and the owner
+// execute bit the digest hashes; only the opened mode shows it, so the walked
+// ownership check cannot be relied on for it.
+func TestDigestRefusesAnEntryWhoseModeChangedAfterTheWalk(t *testing.T) {
+	vector := loadDigestVector(t)
+	root := writeBundle(t, canonicalTempDir(t), vector.Tree)
+	entries, err := walk(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkEntries(entries, uint32(os.Geteuid())); err != nil {
+		t.Fatal(err)
+	}
+	chmod(t, filepath.Join(root, "bin", "oats.mjs"), 0o755|os.ModeSetuid)
+	_, err = digestEntries(root, entries)
+	wantRefusal(t, err, StepDigest, "bin/oats.mjs changed or was replaced")
+}
+
 func TestDigestRefusesAnEntryReplacedByALinkAfterTheWalk(t *testing.T) {
 	vector := loadDigestVector(t)
 	root := writeBundle(t, canonicalTempDir(t), vector.Tree)
