@@ -1445,8 +1445,8 @@ on each platform, with no budget set.
     `PATH` is empty. Node and framework code are never looked up on it.
   - `HOME`: the caller's, because the reader's default cache root is under
     it (`~/.cache/oats/remotes`). This is data, not code.
-  - `OATS_REMOTE_CACHE`: the caller's, only when it is set and not empty.
-    It is path data, not code. The rule is set out under "The cache root",
+  - `OATS_REMOTE_CACHE`: the caller's, verbatim, only when it is set. It is
+    path data, not code. The rule is set out under "The cache root",
     below.
   - `TMPDIR=/dev/null/aweb-no-temp`: a path that can neither exist nor be
     created, so any temporary file fails at once instead of being written.
@@ -1541,6 +1541,9 @@ on each platform, with no budget set.
     by ancestry, the control records whether it survived the kill, when it
     ended, and what it wrote, against the write snapshots. That record is
     reported as found, whatever it shows. It changes no claim here.
+  - The maintainer accepts this, with no containment promised, until those
+    survivor measurements exist (`79d0dfde`). Any further group mechanism is
+    a separate decision.
   - Containing it would mean keeping the read-only mode's git in the entry's
     group, or a subreaper. Either is a new mechanism, and so a separate
     maintainer decision, not proposed here.
@@ -1699,22 +1702,24 @@ managed starts and worker starts.
   The private entry must read the cache the operator's own framework uses,
   so it takes the same selection. It takes it from the same code, never
   from a copy of the rule.
+  The maintainer decided this (`79d0dfde`):
   - **The native side does not select.** It passes `HOME`, and
-    `OATS_REMOTE_CACHE` only when it is set in its own environment,
-    unchanged. No other `OATS_*` variable is passed. It never derives or
-    opens the path.
-  - **The bounded input.** A set `OATS_REMOTE_CACHE` must be absolute, at
-    most 1 024 bytes, with no NUL. Anything else refuses at preflight, with
-    no fallback to the default. It must be absolute because the entry's
-    working directory is `/`, so a relative value would resolve elsewhere
-    than in the caller's shell.
-  - **One selector.** The framework exports startup's selector unchanged
-    (proposed: `remoteCacheDirOf(env)`, from `lib`), and both
-    `bin/oats.mjs` and the entry call it. The entry applies it to its own
-    environment. This is AW Tests' proposal (`cd193ae0`), under the
-    maintainer's review.
-  - **Trusted path data.** The launcher checks only the bounded input
-    above. Whether the framework checks the cache root's ownership is an
+    `OATS_REMOTE_CACHE` verbatim, only when it is set in its own
+    environment, as the selector's one named data variable. No other
+    `OATS_*` variable is passed. The native side never interprets, derives
+    or opens the path. There is no Go fallback.
+  - **One selector.** One shared framework function selects the cache root.
+    It replaces both copies of the rule: startup's (`remoteCacheDir`,
+    `bin/oats.mjs`) and the read server's (`lib/reader.mjs:192`). The
+    entry applies it to its own environment. AW Tests builds it
+    (aweb-adyx.31.3).
+  - **The framework interprets the value.** For this entry, it refuses a
+    relative `OATS_REMOTE_CACHE` with a typed refusal whose details name
+    the value's fault. The reason is that the entry's working directory is
+    `/`, so a relative value would resolve elsewhere than in the caller's
+    shell. There is no fallback to the default or to anything ambient.
+  - **Trusted path data.** The launcher checks nothing about the path.
+    Whether the framework checks the cache root's ownership is an
     open maintainer decision, not part of this amendment.
     - Startup reads the cache with no such check today.
     - A check only in the read-only mode would make `org check` refuse a
@@ -1724,10 +1729,8 @@ managed starts and worker starts.
       the ssh directory check (`lib/servers.mjs:91-104`), as one helper. It
       would refuse with `E_REMOTE_UNREADABLE {reason: "cache-unsafe", path}`
       (AW Tests, `9a89a6b2`).
-  - **Readback.** The result reports the cache root that was read: a v3
-    field, AW Tests'.
-  - This is a proposal for the maintainer and AW Tests to agree, before
-    either draft is frozen.
+  - **Readback.** The result reports the cache root it read, and its basis:
+    `OATS_REMOTE_CACHE` or the default. The field's name is AW Tests'.
   - **macOS.** `/usr/bin/git` is the system trampoline to the
     root-administered developer tools that `xcode-select` chose.
     `DEVELOPER_DIR` is not passed.
@@ -1866,29 +1869,36 @@ of it is a shipping decision.
 **5. `org-source-read`, with AW Tests and the framework maintainer.** This
 part is proposed, pending AW Tests' agreement and the maintainer's.
 
-- stdin is AW Tests' v3 request exactly, keeping its own `v`.
-- `result` is the v3 result object exactly. The caller checks that its `v`
+- stdin is AW Tests' request exactly (v3, as v4 amends it), keeping its own
+  `v`.
+- `result` is that contract's result object exactly. The caller checks that its `v`
   equals the request's.
 - A request refusal (v3 §7.4) is the envelope's own error, exit 1, code
   `E_REQUEST_INVALID` or `E_DEPLOYMENT_INVALID` (the kernel-code shape), with
   `details.v`.
 - The envelope versions only itself; the payload versions itself.
+- Every `message`, in result rows, resolutions, problems and the envelope's
+  error, is untrusted diagnostic text (v4 §3). It is shown escaped, and it
+  never decides anything. Only typed codes, keys and closed fields decide.
 - The limits are 64 KiB for the request and 64 MiB for the whole stdout. The
   reader's aggregate bound is counted on the whole envelope.
 - **Accounting at the source, and outside it.** An item or a row over its
   own bound becomes a typed `incomplete` row (`over-budget`, with `limit`),
   and the reader marks rows incomplete before the encoded envelope would
   pass 64 MiB. A result made only of incomplete rows always fits, because
-  the request allows at most 64 + 64 rows. Each such row is bounded by its
-  closed fields and a message of at most 300 bytes, so the worst case is far
-  below 1 MiB. Only an outer answer over the limit is `malformed`
+  the request allows at most 64 + 64 rows. Each such row is bounded field
+  by field, below, so the worst case is under 4 MiB. Only an outer answer over the limit is `malformed`
   (`over-limit`), and it is never parsed.
 - **Every field of a failure row is bounded,** so the worst case is
   computed, not assumed. These are the fields of v3 §7.1's `incomplete` and
   `not-verified` rows, repository and package. The caller checks each bound,
   and a field over its bound is `malformed`, reason `result-shape`.
   - Agreed with AW Tests (v4 §3, v3 §7.1 and `9a89a6b2`, to be recorded
-    in their next paper); the maintainer's agreement is still open.
+    in their next paper), and carried by the maintainer (`79d0dfde`).
+  - **At the source.** A lock entry whose `pin.source` or `pin.path` is
+    over 1 024 bytes is reported by the reader as a typed `incomplete` row,
+    reason `over-budget`. The caller's `result-shape` check is for a row the
+    reader did not bound.
 
   | Field | Bound |
   | --- | --- |
@@ -1970,9 +1980,12 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
 - **Git's name:** a `git` whose real target has another basename is refused
   at step 9, with no fallback.
 - **The cache root:** for one value of `OATS_REMOTE_CACHE`, startup and the
-  entry select the same root; unset, both select the default. A relative
-  value, one over 1 024 bytes, and one with a NUL are each refused at
-  preflight.
+  entry select the same root, and report it with its basis; unset, both
+  select the default. A relative value is refused by the framework, with
+  its typed detail and no fallback. The native side passes the value
+  byte-for-byte and never opens it.
+- **At the source:** a lock entry with `pin.source` or `pin.path` over
+  1 024 bytes is an `incomplete` row, reason `over-budget`.
 - **Row bounds:** each bounded field one byte over its bound is
   `result-shape`.
 - **The launcher:** the extensionless `aweb-framework` loads as ESM on Node
@@ -2018,6 +2031,8 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
   startup and the read-only mode alike (see "The cache root").
 - **AW Tests, PR #393:** the read-only mode's own git environment and its
   typed refusal of an older git; the entry's signal handler.
+- **AW Tests, aweb-adyx.31.3:** the one shared cache-root selector, its
+  typed refusal of a relative value, and the root and basis in the result.
 - **aweb-adyk.2.1:** the full-range check and the imports after it, under
   its own review.
 
