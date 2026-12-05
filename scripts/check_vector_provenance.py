@@ -157,6 +157,14 @@ ROOT_CONSUMERS = {
         "id-certificates-v1.json",
         '"../../../../docs/vectors/id-certificates-v1.json"',
     ),
+    PurePosixPath("cli/go/aweb/internal/frameworkbundle/digest_test.go"): _consumer(
+        "framework-bundle-digest-v1.json",
+        '"../../../../../docs/vectors/framework-bundle-digest-v1.json"',
+    ),
+    PurePosixPath("scripts/test-framework-bundle.mjs"): _consumer(
+        "framework-bundle-digest-v1.json",
+        "new URL('../docs/vectors/framework-bundle-digest-v1.json', import.meta.url)",
+    ),
     PurePosixPath("cli/go/aweb/cmd/aweb/id_parent_person_import_test.go"): _consumer(
         "id-certificates-v1.json",
         '"../../../../../docs/vectors/id-certificates-v1.json"',
@@ -793,6 +801,12 @@ NON_CONSUMING_CODE_REFERENCES = {
     ),
     PurePosixPath("cli/go/awid/registry_origin.go"): (
         "vectors/atomic-address-claim-v1.json",
+    ),
+    PurePosixPath("cli/go/aweb/internal/frameworkbundle/doc.go"): (
+        "docs/vectors/framework-bundle-digest-v1.json",
+    ),
+    PurePosixPath("scripts/framework-bundle.mjs"): (
+        "docs/vectors/framework-bundle-digest-v1.json",
     ),
     PurePosixPath("awid/src/awid/external_authority.py"): (
         "federation-origin-ip-v1.json",
