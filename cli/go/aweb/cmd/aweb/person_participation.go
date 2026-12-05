@@ -191,14 +191,18 @@ func executePersonInstallCert(ctx context.Context, p *personSelection, domain, t
 		}
 		membership := state.Membership(request.teamID)
 		if membership != nil {
-			installed, err := personMembershipCertificate(dir, membership)
-			same := err == nil && installed.CertificateID == cert.CertificateID && strings.TrimSpace(membership.RegistryURL) == fetched.pin
+			same := false
+			if installed, err := personMembershipCertificate(dir, membership); err == nil && strings.TrimSpace(membership.RegistryURL) == fetched.pin {
+				if same, err = sameTeamCertificate(installed, cert); err != nil {
+					return err
+				}
+			}
 			if same {
 				out.Status, out.CertPath = string(certificateAlreadyInstalled), membership.CertPath
 				return nil
 			}
 			if !force {
-				return refuse("certificate_conflict", "human %s already holds another certificate for %s; --force replaces it", fetched.selected.record.StableID, request.teamID)
+				return refuse("certificate_conflict", "human %s already holds a different certificate for %s; --force replaces it", fetched.selected.record.StableID, request.teamID)
 			}
 		}
 		rel, err := awconfig.SaveTeamCertificateForTeamToIdentityHome(dir, request.teamID, cert)

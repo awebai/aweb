@@ -156,6 +156,33 @@ func TestPersonInstallsTheirMembershipCertificate(t *testing.T) {
 		}
 	})
 
+	t.Run("a damaged certificate with the same id is refused, and --force restores it", func(t *testing.T) {
+		damaged := *cert
+		damaged.Signature = cert.Signature[:len(cert.Signature)-4] + "AAAA"
+		if damaged.Signature == cert.Signature {
+			damaged.Signature = cert.Signature[:len(cert.Signature)-4] + "BBBB"
+		}
+		if _, err := awconfig.SaveTeamCertificateForTeamToIdentityHome(dir, w.op.teamID, &damaged); err != nil {
+			t.Fatal(err)
+		}
+		held := treeOf(t, dir)
+		_, err := executePersonInstallCert(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), w.op.domain, "crew", w.certificateID, false, resolver)
+		var refused *refusal
+		if !errors.As(err, &refused) || refused.code != "certificate_conflict" {
+			t.Fatalf("a damaged certificate held: %v, want certificate_conflict", err)
+		}
+		if !reflect.DeepEqual(treeOf(t, dir), held) {
+			t.Fatal("a refused install changed the person's record")
+		}
+		restored, err := executePersonInstallCert(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), w.op.domain, "crew", w.certificateID, true, resolver)
+		if err != nil || restored.Status != "installed" {
+			t.Fatalf("--force: %+v, %v", restored, err)
+		}
+		if !reflect.DeepEqual(treeOf(t, dir), installed) {
+			t.Fatal("--force did not restore the person's certificate as a first install writes it")
+		}
+	})
+
 	t.Run("a person changed while the passphrase was asked is refused, with nothing written", func(t *testing.T) {
 		before := treeOf(t, dir)
 		person := w.atTerminal(&prompts, &bytes.Buffer{})
