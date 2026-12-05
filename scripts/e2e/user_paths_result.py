@@ -17,6 +17,15 @@ REQUIRED_CASES = [
     "aweb/id-team-create/in-a-prepared-namespace",
     "aweb/id-team-create/refused-without-the-controller",
     "aweb/id-team/register-and-set-server",
+    "aweb/id-team/add-member",
+    "aweb/id-team/fetch-cert",
+    "aweb/id-team/install-cert",
+    "aweb/id-exchange/agent-cross-issuer-admission",
+    "aweb/id-team/list",
+    "aweb/id-team/members",
+    "aweb/who",
+    "aweb/workspace/status-roster",
+    "aweb/id-team/remove-member",
     "aweb/id-create/local",
     "aweb/id-create/no-address",
     "aweb/init/unsupported-zero-effects",
@@ -29,6 +38,18 @@ REQUIRED_CASES = [
     "aweb/mail/threads",
     "aweb/mail/unread-count",
     "aweb/mail/inbox",
+    "aweb/mail/send-reply-show",
+    "aweb/mail/encrypted-send-reply-show",
+    "aweb/mail/global-send-by-address",
+    "aweb/mail/ack",
+    "aweb/chat/history-plain-and-encrypted",
+    "aweb/chat/read-and-extend-wait",
+    "aweb/inbound-mode/team-and-contacts-admits-a-teammate",
+    "aweb/inbound-mode/contacts-only-refuses-a-non-contact",
+    "aweb/contacts/admit-under-contacts-only-until-removed",
+    "aweb/mail/nonresident-refused",
+    "aweb/chat/pending-and-held-recovery",
+    "aweb/events/stream-wakes-and-the-reply-continues",
     "aweb/chat/send-and-leave",
     "aweb/chat/send-and-wait",
     "aweb/chat/send",
@@ -37,20 +58,11 @@ REQUIRED_CASES = [
     "aweb/plugin/install-refusals",
 ]
 PENDING_THROUGH_AWEB = [
-    # add-member and fetch-cert run in every member's provisioning (seat in
-    # user_paths_aweb.py), which qualifies the lane's members, not these
-    # commands' own paths.
-    "team membership: aweb id team add-member, fetch-cert, install-cert as cases of their own",
-    "workspace: aweb who, id team list and members",
-    "mail: aweb mail send, reply, show --message-id; plain and encrypted; same team, global, cross-server",
-    "chat: aweb chat history; encrypted chat",
-    "delivery policy: same-team, contacts-only and nonresident controls",
+    "mail: cross-server",
     "retirement",
     "apps: aweb plugin install and approval of a served app, and grant mint binding its tools (the server fetches manifests over HTTPS only; the folio-wakes lane runs them with Folio and Tasks)",
     "human paths: agent-to-human mail by address, human-to-agent mail, human chat refusal, hosted explicit encrypted refusal",
-    # No aweb command makes a chained registered issuer until the person lane;
-    # the person-to-machine head (aweb-adyx.5) adds the case that clears this.
-    "identity exchange: id child, id parent",
+    "identity exchange: attended person, person-to-machine and machine-to-seat (root-to-local-agent is covered)",
 ]
 COVERAGE_SUMMARY = (
     "covers no one-organisation user paths yet; aw's paths are covered by main's gate"

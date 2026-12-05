@@ -517,35 +517,55 @@ func saveRetirementReceipt(path string, receipt retirementReceipt) error {
 	return awid.AtomicWriteFile(path, encoded)
 }
 
-// revokeCertificate is aw's revokeRegistryTeamCertificate (id_team.go:2733-
-// 2780): a registry answer that the certificate is already revoked is a
-// completed revocation, and any other refusal is an error.
-func revokeCertificate(ctx context.Context, registry *awid.RegistryClient, registryURL, domain, team, certificateID string, teamKey ed25519.PrivateKey) error {
+// aw's results of a revocation (team_agent_retire.go:44-48).
+const (
+	certificateRevoked        = "revoked"
+	certificateAlreadyRevoked = "already_revoked"
+)
+
+// revokeTeamCertificate is aw's revokeRegistryTeamCertificate (id_team.go:
+// 2733-2780): a registry answer that the certificate is already revoked is a
+// completed revocation, reported as already_revoked, and any other refusal,
+// a 404 included, is an error.
+func revokeTeamCertificate(ctx context.Context, registry *awid.RegistryClient, registryURL, domain, team, certificateID string, teamKey ed25519.PrivateKey) (string, error) {
 	err := registry.RevokeCertificate(ctx, registryURL, domain, team, certificateID, teamKey)
-	if err == nil || registryReportsCertificateAlreadyRevoked(err) {
-		return nil
+	switch {
+	case err == nil:
+		return certificateRevoked, nil
+	case registryReportsCertificateAlreadyRevoked(err):
+		return certificateAlreadyRevoked, nil
 	}
-	return fmt.Errorf("revoke certificate: %w", err)
+	return "", fmt.Errorf("revoke certificate: %w", err)
+}
+
+// revokeCertificate is revokeTeamCertificate for a caller that needs only
+// whether the certificate is revoked.
+func revokeCertificate(ctx context.Context, registry *awid.RegistryClient, registryURL, domain, team, certificateID string, teamKey ed25519.PrivateKey) error {
+	_, err := revokeTeamCertificate(ctx, registry, registryURL, domain, team, certificateID, teamKey)
+	return err
 }
 
 // registryReportsCertificateAlreadyRevoked is aw's: the registry's own
-// already-revoked answer, not any 409.
+// already-revoked answer, not any 409. The registry client keeps a refusal's
+// detail as its text, extracted from the registry's {"detail": ...}
+// envelope (awid.parseRegistryError), so the detail is read as that text, or
+// from the envelope when the body is still one.
 func registryReportsCertificateAlreadyRevoked(err error) bool {
 	status, ok := awid.HTTPStatusCode(err)
 	if !ok || status != http.StatusConflict {
 		return false
 	}
-	body, ok := awid.HTTPErrorBody(err)
+	detail, ok := awid.HTTPErrorBody(err)
 	if !ok {
 		return false
 	}
 	var envelope struct {
 		Detail string `json:"detail"`
 	}
-	if json.Unmarshal([]byte(body), &envelope) != nil {
-		return false
+	if json.Unmarshal([]byte(detail), &envelope) == nil {
+		detail = envelope.Detail
 	}
-	return strings.Contains(strings.ToLower(envelope.Detail), "already revoked")
+	return strings.Contains(strings.ToLower(detail), "already revoked")
 }
 
 // isAwebHostedNamespace is aw's (id_team.go:2271-2284).

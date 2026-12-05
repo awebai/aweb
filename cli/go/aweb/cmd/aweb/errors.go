@@ -33,6 +33,10 @@ type cliErrorBody struct {
 
 func errorEnvelope(err error, message string) cliErrorEnvelope {
 	detail := awid.DescribeError(err)
+	var plain *plainRefusal
+	if errors.As(err, &plain) && plain.jsonMessage != "" {
+		message = plain.jsonMessage
+	}
 	body := cliErrorBody{Code: detail.Code, Message: message, HTTPStatus: detail.HTTPStatus, Detail: detail.Detail, Reason: detail.Reason}
 	var coded *codedError
 	if errors.As(err, &coded) {
@@ -44,6 +48,20 @@ func errorEnvelope(err error, message string) cliErrorEnvelope {
 	}
 	return cliErrorEnvelope{Error: body}
 }
+
+// plainRefusal is aw's (cli/go/cmd/aw/errors.go:97-109): a refusal by an
+// aweb server or AWID registry told in a sentence for people. It wraps the
+// refusal, so --json keeps its code, status and detail.
+type plainRefusal struct {
+	text string
+	err  error
+	// Preserve the server's sentence in JSON when terminal text names a target.
+	jsonMessage string
+}
+
+func (e *plainRefusal) Error() string { return e.text }
+
+func (e *plainRefusal) Unwrap() error { return e.err }
 
 // codedError names a refusal class for the --json error envelope, as aw's
 // does (cmd/aw/errors.go codedError): the code is the stable contract, and the

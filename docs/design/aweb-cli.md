@@ -462,6 +462,7 @@ cut.
 | Roster, team and receive calls beyond v1 (the registration document, the extra wake status keys, `heartbeat`, frozen `team list` and `team invite`) | the provider's current calls (appendix A) | pending | needs review |
 | Key-on-machine team admission: `id team add-member`, `install-cert`, `fetch-cert` (.11.3) | `install-cert --registry` and `fetch-cert --registry`, falling back to `AWID_REGISTRY_URL` and discovery; `add-member --lifetime`; after an install, the E2E key is ensured and its assertion published; installs also take `team-certificate-install.lock` | the same subcommands, and `fetch-cert --force` with the same checks on the replacement. Differences: install and fetch use the home's recorded pin only (section 1.2: no inherited or discovered locator selects a standing registry); `--lifetime`, `aw`'s deprecated scope alias, is not carried; the E2E key is set up and published by its owner (section 3.1, `encryption.yaml`); installs write under the standing home's lock, which serializes every writer (section 3.1), so `aw`'s install lock file is not created | decided |
 | Own retirement: `workspace delete` (.11.3) | `aw workspace delete ALIAS_OR_ID` retires a local member that holds its team key, and otherwise deletes the workspace only, or refuses through an external home | `workspace delete WORKSPACE_ID --retire-member --expect-certificate CERT` only. Differences: no plain delete or leave, since only the exact retirement is in v1 (section 1.3, appendix A.3); the member, workspace and certificate are checked on the same reading that signs the delete; without the team's current key it refuses `controller_key_missing` rather than falling back to a plain delete; a hosted team refuses `certificate_binding_unavailable` before any effect; refusals and an unconfirmed cleanup report `{error, release}` | decided |
+| Controller removal: `id team remove-member --team N --namespace D --cert-id C` (.11.3.1) | `aw id team remove-member` selects the certificate by `--cert-id` or by `--member`, an address resolved to its alias in the team; the team key from `~/.awid/team-keys/`; the registry from `--registry`, `AWID_REGISTRY_URL` or discovery; a hosted team posts to the hosted service | `--cert-id` only: the home holding the team's current key at `team-keys/` revokes that exact certificate at the team's pin, chosen and checked against the namespace's `_awid` record as for `add-member`, so a crossed or unreadable record refuses and never selects another registry; the registry's already-revoked answer is `already_revoked` and any other refusal, an unknown certificate included, is an error. Differences: `--member` is not carried; a hosted team is refused before any request; nothing is written to the home (docs/awid-sot.md, Revocation) | proposed |
 | Namespace controller and addressed create: `id namespace prepare-controller`, `id create --name --domain` | the controller key under `~/.awid/controllers/`; the registry from `--registry`, `AWID_REGISTRY_URL` or the default; `id create` makes a controller when there is none, prompts for DNS only when it just made one, and takes `--skip-dns-verify`, `--human-parent`, `--root-parent` and `--org` | the controller in the home's `controllers/`. Differences: the pin comes from the home's identity, else from the controller's recorded metadata, else from `--registry`, which is then required and never from the environment (section 1.2); `id create` uses only a controller already set up, as the contract's authority text says ("namespace D's controller, already set up on this machine"); the namespace's `_awid` record is always checked to name the controller and the pin before any registry request. Flags not carried, each with its reason: `--human-parent` and `--root-parent`, because the ID-tree chain is B10's import; `--org`, because hosted creation is the pilot's, not the client's; `--skip-dns-verify`, because the client always proves the pin by DNS (section 1.2) | decided |
 | Namespace registration alone: `id namespace register --domain D` (.11.1.1) | none as its own command: `aw` registers a namespace only inside `id create` and `id team create` | registers D at the pin of the controller this home already holds, through the same namespace registration `id create` and `id team create` perform first, after the same checks: the controller in the home's `controllers/`, its pin (with `--registry` accepted only for that origin), and the `_awid` record naming both, before any registry request. It creates no identity, address or team, and writes nothing in the home, so the namespace root can enrol the organisation's first person before any team exists. It needs an explicit `--identity-home`. Answer: `{status, domain, controller_did, registry_url}`, `status` `registered`, or `existing` when the registry already records this controller; a namespace the registry records for another controller is refused, and a missing controller is refused `controller_key_missing` | needs review |
 | Namespace delivery origin: `id namespace set-delivery-origin --namespace D --origin O` (`--domain` an alias) (aweb-aeeb.1) | `aw id namespace set-delivery-origin`, with the controller key under `~/.awid/controllers/` and the registry discovered for D | aw's command on the standing home: the controller this home holds for D, after the namespace register's checks of the controller, its pin (with `--registry` accepted only for that origin) and the `_awid` record naming both; the registry is that pin, not discovered. O is canonicalized as a delivery origin (no path, so an API base is refused). The registry must already record D for this controller: an absent namespace is refused `namespace_not_registered` and not registered, another controller's is refused `namespace_controller_mismatch`, and a registry answer for another domain or none is refused `namespace_mismatch`, all before any write; the readback after the write is held to the same checks, and a mismatch there is reported unconfirmed. The controller and pin are rechecked under the home lock just before the controller-signed `update_namespace` write, and the namespace is read back. The namespace's addresses inherit O as their delivery route; no identity, address, team or team server changes, and nothing in the home is written. There is no clear. It needs an explicit `--identity-home`. Answer: aw's `{status, domain, origin, controller_did, registry_url}`, `status` `updated`, or `unchanged` with no write when the registry already records O | needs review |
@@ -1589,6 +1590,208 @@ the ID statement through the same v2 signer.
     A retry resumes from the recorded response, never from a new file, and
     AWID answers a byte-identical retry of the registration with its original
     digest and registration time (`id-certificates.md`:541).
+
+### 3.2 Fixed-subject agent invitation transport (.11.6)
+
+The intended eligible agent is fixed before an invitation token is published.
+The actual creator signs its child's identity chain. The subject's original
+identity and key, immediate creator, issuing namespace, kind and target team
+remain distinct from the authenticated starter. Current subject/issuer evidence
+and the starter's current same-team membership must each be verified. A local
+`did:key` uses its carried chain and current namespace evidence without a subject
+registration row; a registered `did:aw` also needs its exact current key/status.
+The existing admission preparation component supplies the original subject
+snapshot; preparation alone authorizes no membership.
+
+The public operator interface uses three new POST targets:
+
+- `/api/v1/spawn/agent-invitations` for mint;
+- `/api/v1/spawn/agent-invitations/inspect` for bearer-only inspection;
+- `/api/v1/spawn/agent-invitations/accept` for acceptance.
+
+This deliberately adds three hosted endpoint instances to the private-boundary
+baseline. Released unbound handlers ignore unknown subject fields, so adding
+fields or a support preflight to their old targets cannot prevent an unbound
+effect during a mixed-version deployment. The fixed profile never aliases,
+redirects or falls back to those handlers. Released requests and DTOs keep their
+existing behavior. Implementing these targets is an operator responsibility;
+their presence in the native client does not establish service support.
+
+The native AWID transport component selects only these targets at the selected
+API base, preserving its mount. Mint reuses the existing team request signer;
+accept uses the prepared key's existing possession-proof envelope over the
+actual mounted method, path and body. Inspection borrows no ambient identity,
+team or session-cookie authority. The original complete `aw_inv_v1_` token is
+forwarded unchanged in JSON; its locator is routing data, not authority. The
+transport makes one POST attempt with bounded response reads, no redirects,
+body tracing, credential-refresh replay or automatic retry. Its raw response is
+not a verified invitation or admission answer and normal formatting withholds
+its potentially secret body.
+
+Closed request/response DTOs, native command wiring, fresh authority and
+commitment comparisons, durable publication and acceptance remain subsequent
+work. One invitation slot must bind one original admission result. A different
+subject or changed operands refuse; a missing or uncertain result never permits
+a replacement effect. The transport's component tests do not establish this
+storage/recovery boundary or a hosted end-to-end admission.
+
+### 3.3 Closed agent acceptance replies (.11.6)
+
+The accept endpoint's response has one of the following closed shapes. All
+listed strings are required and nonempty. `I` below means the three separate
+fields `invite_id`, `admission_id`, `certificate_id`, naming the original
+invitation and admission result. Identifiers and the certificate remain
+unverified data at decoding time.
+
+| HTTP | Required fields and values |
+| --- | --- |
+| 200 | `status: admitted`, `I`, `team_id`, `server_url`, `subject_id`, `subject_did_key`, `identity_scope`, `team_cert`, `certificate_status: active`, and exactly one of `alias` for local scope or `name` for global scope |
+| 202 | `status: unsettled`, `I`, `retry_after_seconds` (a JSON integer from 0 through 2^64-1) |
+| 403 | `status: refused`, `invite_id`, `admission_id`, `code` (the gate's opaque refusal code); no certificate field |
+| 409, after identifying the original row | `status: admitted_not_current`, `I`, `code`: `certificate_revoked`, `team_key_rotated`, `certificate_unregistered` or `certificate_conflict` |
+| 503, after identifying the original row | `status: unavailable`, `I`, `code: evidence_unavailable` |
+| Before a slot/result is disclosed | Only `code`: HTTP400 `malformed`; 401 `possession_unproved`; 404 `invitation_unknown`; 409 `commitment_mismatch`, `invitation_already_accepted` or `human_condition_mismatch`; 410 `invitation_expired` or `invitation_revoked`; 503 `evidence_unavailable` |
+
+The native decoder refuses missing, duplicate, extra, null or mistyped fields,
+unknown variants and an HTTP/body disagreement. JSON layout and key order need
+not be canonical. Retry hints are scheduling data, not resend authority. The
+decoder retains an opaque snapshot and exposes fields only through an explicit
+copy; ordinary formatting and JSON withhold unverified values. Only the 200
+variant can be retrieved as an admitted **claim**. This does not verify its
+identity, locator, certificate or current membership and performs no retry,
+installation or journal transition. The caller must bind the original intent
+and use the existing current identity/certificate owners before effects.
+The code-only family is not proof that an earlier retained attempt had no
+effect; decoding never frees or replaces that attempt.
+
+The code-only `human_condition_mismatch` is the service's refusal of the
+joining subject's current human condition (docs/id-certificates.md:1032–1070).
+Decoding it verifies no ancestry or condition and discloses no original result.
+
+A 200 requires the original confirmed result **and current exact active
+readback** under the current pinned team key and original blob. Historical
+confirmation alone is insufficient. Definitive status404 for the original
+result belongs to post-slot409 `certificate_unregistered`, separate from an
+unknown token before slot selection and from an evidence outage. A later
+authority refusal cannot settle an earlier dispatched effect that may still
+arrive: that row stays unsettled until readback. A lawful pre-dispatch refusal
+is its 403 neighbour. HTTP accept only validates, selects/prepares and reads the
+original row; the worker/reconciler alone dispatches under its operation's
+retry rules. These service/writer guarantees remain unimplemented and are not
+proved by the structural decoder or its HTTP fixture tests.
+
+### 3.4 Shareable hosted token routing (.11.6)
+
+The native SDK ports the released hosted-inspect token reader and envelope
+parser from `cli/go/cmd/aw/team_invite_inspect_token.go`, with the generic
+mount-preserving service normalization in `service_url.go`. The released
+commands and their legacy join fallback are unchanged. The new parser requires
+the existing `aw_inv_v1_` envelope with its `v`, `t` and `a` fields; an unwrapped
+bearer supplies no destination. Input is one token line through EOF, bounded at
+65536 bytes including whitespace. This reader bound is separate from the
+service request DTO's smaller token bound.
+
+The original encoded token is retained unchanged after surrounding input
+whitespace is removed. Only `a` is decoded for routing. URL credentials, queries
+(including an empty query), fragments, invalid schemes and bearer-reflecting
+locators refuse with fixed diagnostics. The generic parser performs no
+operator-specific hostname remapping. The selected service comparison keeps
+the released origin-versus-`/api` equivalence and every other mount component;
+it is not registry-origin normalization, discovery or a team server-record
+check. Errors and ordinary formatting/JSON withhold the token; retrieving its
+encoded form is explicit.
+
+The caller forwards the **whole original encoded token**, never `t` alone or
+a re-encoded envelope, to the new paths in section 3.2. Version 1 is not evidence
+of fixed-subject issuance. Only the service's immutable invitation row can
+establish that commitment. The caller still owns selected intent, current
+identity/membership and team server-record checks, closed request/response
+validation and retained recovery. This parser performs no network or home
+operation; its HTTP fixture only proves byte-preserving composition with the
+new inspect transport, not a real invitation or hosted admission.
+
+### 3.5 Native fixed-subject request construction (.11.6)
+
+The internal native request builder consumes the existing checked
+`idexchange.AdmissionSubject`, not another key inferred from a certificate's
+issuer or a later registry response. Mint carries only `subject_id`,
+`subject_did_key`, `subject_id_chain`, optional starter `id_chain`, optional
+`for_human`, `alias_hint` and `expires_in_seconds`. The subject and starter
+chains remain separate. An omitted body starter chain is only an omitted
+carrier: the later adapter/service must still obtain current starter evidence,
+bind its exact identity/key and compare strict canonical chains if both body
+and header carriers are supplied. The builder resolves no human default.
+
+Inspect carries only the whole original `token`. Accept carries that token,
+the prepared subject's three fields, derived `identity_scope`, and exactly one
+final `alias` (local) or `name` (global). The constructors take ASCII labels in
+the frozen wire alphabet, trim them, and lowercase global names. They are
+producers of that supported selection, not replacements for the service's full
+input validators. `alias_hint` is never used as the final accept label. The
+whole encoded token is bounded at 256 bytes for these request DTOs, separately
+from the shareable parser's stdin limit. Explicit `for_human` must be a
+canonical registered-ID spelling; that syntax establishes no person's current
+authority. Omission is distinct from a supplied empty value. A selected
+lifetime is an integer from 60 through 2592000 seconds; omission leaves the
+service's 86400-second default unresolved in the body.
+
+Construction returns an immutable operation/body snapshot; explicit body
+retrieval clones its bytes and ordinary formatting/JSON withhold them. Invalid
+construction returns neither an operation nor a body. Construction neither
+dispatches nor persists an attempt. A caller must retain the same original
+bytes and operands across uncertain outcomes, join the original selected
+service/team/home/key with current evidence before effects, and use only the
+new paths. Rebuilding a body alone supplies no retry safety, current starter or
+subject/creator/issuer/human authority, or slot/journal recovery. There is no
+CLI or hosted-route caller in this component.
+
+### 3.6 Closed mint and inspect claims (.11.6)
+
+Mint and inspect share a required, flat commitment claim: `invite_id`, `team_id`,
+`server_url`, `subject_id`, `subject_did_key`, `creator_id`,
+`subject_issuer_domain`, `subject_kind` (`agent`), `identity_scope` (`local` or
+`global`), `issuer_kind` (`agent` or `person`), `issuer_did_key`,
+`issuer_certificate_id`, `issuer_did_aw`, `alias_hint`, `for_human`, and
+`expires_at`. All keys are present. Only `issuer_did_aw`, `alias_hint` and the
+resolved `for_human` permit null; every string value is nonempty. A person
+starter cannot have null `issuer_did_aw`. The subject's scope and issuer context
+are separate from the starter's class and team.
+
+`server_url` claims the configured canonical API base with its actual mount;
+it is not a universal origin-to-`/api` rewrite. Expiry has this profile's known
+UTC spelling: RFC3339 with `Z` or `+00:00`, optional fractional seconds and a
+valid calendar time. The original string is preserved. Excluding `-00:00` and
+nonzero offsets is the selected producer subset, not a claim that those
+spellings are malformed RFC3339. Decoding performs no local-clock expiry or
+current-state decision.
+
+Mint HTTP200 adds only `token` and `token_prefix`. The token is the whole
+unchanged shareable carrier, at most 256 encoded bytes. The prefix is the eight
+characters **after** its inner `aw_inv_` marker and must match that bearer.
+Inspect HTTP200 instead adds only `status`: `open`, `accepted`, `revoked` or
+`expired`. It returns no bearer or original admission/certificate result IDs.
+The serving owner's display precedence is held slot (`accepted`), then revoked,
+expired, open. Inspection never decides admission or frees a retained attempt;
+accepted means held, not currently a member. Exact-slot recovery follows the
+accept contract even after expiry or revocation.
+
+Code-only mint refusals are HTTP400 `malformed`; 401 `request_unauthenticated`;
+403 `starter_not_a_current_member`; 409 `commitment_mismatch` or
+`human_condition_mismatch`; 503 `evidence_unavailable`. Inspect's code-only
+refusals are only HTTP400 `malformed` and 404 `invitation_unknown`. The starter's
+same-team gate always needs current valid, unexpired chain evidence, even for
+an explicit human condition. Human resolution consumes that same verified
+authority; missing proof never means no human. There is no
+`starter_human_unproved` wire variant.
+
+The native decoder classifies only unverified claims. Its value snapshots and
+default formatting/JSON withhold fields; retrieving fields or the mint token
+is explicit. It shares admission's bounded duplicate-aware scalar JSON owner,
+with null enabled only for the three listed fields; admission's no-null policy
+is unchanged. A code-only refusal or inspection proves no previous uncertain
+mint absent. There is no automatic re-mint, new idempotency selector, request
+dispatch, current-authority join or persisted recovery in this component.
+Uniqueness across distinct open invitations remains a separate owner decision.
 
 ## Appendix A. The released provider's calls into `aw`
 

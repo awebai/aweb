@@ -1,0 +1,285 @@
+package agentinvitation
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/idexchange"
+)
+
+// Use the actual canonical request/import/current-subject preparation owner,
+// not a fabricated AdmissionSubject or another signed-artifact codec.
+func preparedFixture(t *testing.T, global bool) (idexchange.AdmissionSubject, awid.IDChain) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "docs", "vectors", "id-certificates-v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vectors struct {
+		Keys map[string]struct {
+			Seed string `json:"seed_hex"`
+			Key  string `json:"did_key"`
+		} `json:"keys"`
+		Certificates map[string]struct {
+			Signed map[string]any `json:"signed"`
+		} `json:"certificates"`
+		Statuses map[string]map[string]any `json:"status_fixtures"`
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	if err := d.Decode(&vectors); err != nil {
+		t.Fatal(err)
+	}
+	name, key := "coordinator", "coordinator"
+	if global {
+		name, key = "global-agent", "global_agent"
+	}
+	signed := vectors.Certificates[name].Signed
+	leaf := signed["certificate"].(map[string]any)
+	request := map[string]any{
+		"v": 1, "type": "aweb.id-certificate-request", "operation": "issue",
+		"request_id": "20000000-0000-4000-8000-000000000001", "invitation_id": "10000000-0000-4000-8000-000000000001", "old_certificate": nil,
+		"id": leaf["id"], "domain": leaf["domain"], "parent": leaf["parent"], "kind": leaf["kind"], "subject_key": vectors.Keys[key].Key,
+	}
+	seed, _ := hex.DecodeString(vectors.Keys[key].Seed)
+	raw, err := awid.SignIDCertificateRequest(request, awid.KeySigner(ed25519.NewKeyFromSeed(seed)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := vectors.Certificates["alice"].Signed
+	chain := map[string]any{"v": 1, "type": "aweb.id-chain", "certificates": []any{parent, signed}}
+	response, err := awid.EncodeIDCertificateResponse(request["request_id"].(string), chain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := vectors.Statuses["normal"]
+	var controller any
+	for _, e := range status["namespace"].(map[string]any)["epochs"].([]any) {
+		epoch := e.(map[string]any)
+		if epoch["retired_at"] == nil {
+			controller = epoch["did_key"]
+		}
+	}
+	age := float64(0)
+	evidence := &awid.IDChainEvidence{Status: status, AgeSeconds: &age, NamespaceAuthority: map[string]any{"domain": leaf["domain"], "dns_name": "_awid." + leaf["domain"].(string), "inherited": false, "controller_key": controller}}
+	prepared, err := idexchange.PrepareAdmissionSubject(raw, response, leaf["parent"].(map[string]any)["id"].(string), evidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	starter, err := awid.IDChainFromBundle(map[string]any{"v": 1, "type": "aweb.id-chain", "certificates": []any{parent}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return prepared, starter
+}
+
+func tokenFixture(t *testing.T, padding int) awid.HostedInvitationToken {
+	t.Helper()
+	b, _ := json.Marshal(map[string]any{"v": 1, "t": "aw_inv_request_fixture_secret", "a": "https://service.example.test/mount/api", "extra": strings.Repeat("x", padding)})
+	token, err := awid.ParseHostedInvitationToken("aw_inv_v1_" + base64.RawURLEncoding.EncodeToString(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+func fields(t *testing.T, request Request, names ...string) map[string]json.RawMessage {
+	t.Helper()
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(request.Body(), &got); err != nil || len(got) != len(names) {
+		t.Fatal("request has the wrong closed top-level shape")
+	}
+	for _, name := range names {
+		if _, present := got[name]; !present {
+			t.Fatal("request lost a required field")
+		}
+	}
+	return got
+}
+
+func TestMintKeepsPreparedSubjectAndSeparateStarterChain(t *testing.T) {
+	for _, global := range []bool{false, true} {
+		prepared, starter := preparedFixture(t, global)
+		human := starter.Leaf().ID()
+		seconds := uint64(60)
+		r, err := BuildMint(prepared, MintOptions{StarterChain: &starter, ForHuman: &human, AliasHint: " Ada_1 ", ExpiresInSeconds: &seconds})
+		if err != nil || r.Operation() != awid.AgentInvitationMint {
+			t.Fatal("valid prepared mint refused")
+		}
+		got := fields(t, r, "subject_id", "subject_did_key", "subject_id_chain", "id_chain", "for_human", "alias_hint", "expires_in_seconds")
+		wantID, _ := json.Marshal(prepared.Subject().ID)
+		wantKey, _ := json.Marshal(prepared.Subject().DIDKey)
+		wantSubject, _ := json.Marshal(prepared.Chain())
+		wantStarter, _ := json.Marshal(starter.Bundle())
+		if !bytes.Equal(got["subject_id"], wantID) || !bytes.Equal(got["subject_did_key"], wantKey) || !bytes.Equal(got["subject_id_chain"], wantSubject) || !bytes.Equal(got["id_chain"], wantStarter) || bytes.Equal(wantSubject, wantStarter) {
+			t.Fatal("subject or starter chain was substituted")
+		}
+		if string(got["alias_hint"]) != `"Ada_1"` || string(got["expires_in_seconds"]) != "60" {
+			t.Fatal("selected hint or integer lifetime lost")
+		}
+		before := r.Body()
+		human, seconds = "changed", 999
+		if !bytes.Equal(before, r.Body()) {
+			t.Fatal("options mutation changed the retained request")
+		}
+		r, err = BuildMint(prepared, MintOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields(t, r, "subject_id", "subject_did_key", "subject_id_chain")
+	}
+}
+
+func TestAcceptDerivesScopeAndOnlyOneFinalLabel(t *testing.T) {
+	for _, global := range []bool{false, true} {
+		prepared, _ := preparedFixture(t, global)
+		token := tokenFixture(t, 0)
+		r, err := BuildAccept(prepared, token, " Ada_1 ")
+		if err != nil || r.Operation() != awid.AgentInvitationAccept {
+			t.Fatal("prepared acceptance refused")
+		}
+		scope, labelKey, label := "local", "alias", "Ada_1"
+		if global {
+			scope, labelKey, label = "global", "name", "ada_1"
+		}
+		got := fields(t, r, "token", "subject_id", "subject_did_key", "subject_id_chain", "identity_scope", labelKey)
+		for key, want := range map[string]string{"token": token.Encoded(), "subject_id": prepared.Subject().ID, "subject_did_key": prepared.Subject().DIDKey, "identity_scope": scope, labelKey: label} {
+			encoded, _ := json.Marshal(want)
+			if !bytes.Equal(got[key], encoded) {
+				t.Fatal("accept changed an original operand or scope")
+			}
+		}
+	}
+}
+
+func TestRequestRefusalsHaveNoBodyOrOperation(t *testing.T) {
+	prepared, _ := preparedFixture(t, false)
+	token := tokenFixture(t, 0)
+	empty := ""
+	badHuman := "did:key:not-a-person"
+	zero, over := uint64(59), uint64(2592001)
+	var zeroChain awid.IDChain
+	for name, build := range map[string]func() (Request, error){
+		"zero-subject-mint":   func() (Request, error) { return BuildMint(idexchange.AdmissionSubject{}, MintOptions{}) },
+		"zero-subject-accept": func() (Request, error) { return BuildAccept(idexchange.AdmissionSubject{}, token, "ada") },
+		"zero-token-inspect":  func() (Request, error) { return BuildInspect(awid.HostedInvitationToken{}) },
+		"large-token-inspect": func() (Request, error) { return BuildInspect(tokenFixture(t, 256)) },
+		"zero-token-accept":   func() (Request, error) { return BuildAccept(prepared, awid.HostedInvitationToken{}, "ada") },
+		"empty-condition":     func() (Request, error) { return BuildMint(prepared, MintOptions{ForHuman: &empty}) },
+		"invalid-condition":   func() (Request, error) { return BuildMint(prepared, MintOptions{ForHuman: &badHuman}) },
+		"zero-starter":        func() (Request, error) { return BuildMint(prepared, MintOptions{StarterChain: &zeroChain}) },
+		"low-lifetime":        func() (Request, error) { return BuildMint(prepared, MintOptions{ExpiresInSeconds: &zero}) },
+		"high-lifetime":       func() (Request, error) { return BuildMint(prepared, MintOptions{ExpiresInSeconds: &over}) },
+		"bad-hint":            func() (Request, error) { return BuildMint(prepared, MintOptions{AliasHint: "../bad"}) },
+		"long-hint":           func() (Request, error) { return BuildMint(prepared, MintOptions{AliasHint: strings.Repeat("a", 65)}) },
+		"empty-label":         func() (Request, error) { return BuildAccept(prepared, token, " ") },
+		"long-label":          func() (Request, error) { return BuildAccept(prepared, token, strings.Repeat("a", 65)) },
+		"bad-label":           func() (Request, error) { return BuildAccept(prepared, token, "../bad") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, err := build()
+			if err == nil || r.Operation() != 0 || r.Body() != nil || strings.Contains(err.Error(), token.Encoded()) || strings.Contains(err.Error(), "request_fixture_secret") {
+				t.Fatal("invalid construction retained a request or exposed a bearer")
+			}
+		})
+	}
+}
+
+func TestMemberLabelBoundaryAndBothStarterChainKinds(t *testing.T) {
+	prepared, person := preparedFixture(t, false)
+	agent, err := awid.IDChainFromBundle(prepared.Chain())
+	if err != nil {
+		t.Fatal(err)
+	}
+	label := strings.Repeat("A", 64)
+	for _, starter := range []awid.IDChain{person, agent} {
+		r, err := BuildMint(prepared, MintOptions{StarterChain: &starter, AliasHint: label})
+		if err != nil {
+			t.Fatal("valid starter chain or exact-limit hint refused")
+		}
+		got := fields(t, r, "subject_id", "subject_did_key", "subject_id_chain", "id_chain", "alias_hint")
+		want, _ := json.Marshal(starter.Bundle())
+		if !bytes.Equal(got["id_chain"], want) {
+			t.Fatal("person or agent starter chain changed")
+		}
+	}
+	for _, global := range []bool{false, true} {
+		prepared, _ := preparedFixture(t, global)
+		if _, err := BuildAccept(prepared, tokenFixture(t, 0), label); err != nil {
+			t.Fatal("valid exact-limit local alias or global name refused")
+		}
+	}
+}
+
+func TestMintLifetimeAndWholeTokenDTOBounds(t *testing.T) {
+	prepared, _ := preparedFixture(t, false)
+	for _, seconds := range []uint64{60, 2592000} {
+		r, err := BuildMint(prepared, MintOptions{ExpiresInSeconds: &seconds})
+		if err != nil {
+			t.Fatal("valid lifetime boundary refused")
+		}
+		got := fields(t, r, "subject_id", "subject_did_key", "subject_id_chain", "expires_in_seconds")
+		if string(got["expires_in_seconds"]) != fmt.Sprint(seconds) {
+			t.Fatal("lifetime was defaulted or changed")
+		}
+	}
+	found := false
+	for padding := 0; padding < 256; padding++ {
+		token := tokenFixture(t, padding)
+		if len(token.Encoded()) == 256 {
+			found = true
+			r, err := BuildInspect(token)
+			if err != nil || r.Operation() != awid.AgentInvitationInspect {
+				t.Fatal("whole token at service bound refused")
+			}
+		} else if found && len(token.Encoded()) > 256 {
+			r, err := BuildAccept(prepared, token, "ada")
+			if err == nil || r.Operation() != 0 || r.Body() != nil {
+				t.Fatal("whole token above service bound accepted")
+			}
+			return
+		}
+	}
+	t.Fatal("fixture did not straddle the service token bound")
+}
+
+func TestInspectAndRequestSnapshotsWithholdBearers(t *testing.T) {
+	token := tokenFixture(t, 0)
+	r, err := BuildInspect(token)
+	if err != nil || r.Operation() != awid.AgentInvitationInspect {
+		t.Fatal("valid inspect refused")
+	}
+	got := fields(t, r, "token")
+	want, _ := json.Marshal(token.Encoded())
+	if !bytes.Equal(got["token"], want) {
+		t.Fatal("inspect did not retain the whole original encoded token")
+	}
+	copy := r.Body()
+	copy[0] = '!'
+	if bytes.Equal(copy, r.Body()) || !json.Valid(r.Body()) {
+		t.Fatal("Body did not return an independent copy")
+	}
+	container := struct{ request Request }{r}
+	for _, value := range []any{r, &r, container, &container} {
+		for _, verb := range []string{"%s", "%q", "%v", "%+v", "%#v"} {
+			out := fmt.Sprintf(verb, value)
+			if strings.Contains(out, token.Encoded()) || strings.Contains(out, "request_fixture_secret") {
+				t.Fatal("formatting exposed a bearer")
+			}
+		}
+	}
+	encoded, _ := json.Marshal(r)
+	if !reflect.DeepEqual(encoded, []byte("{}")) {
+		t.Fatal("JSON exposed request data")
+	}
+}

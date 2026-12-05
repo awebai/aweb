@@ -15,6 +15,49 @@ import httpcore
 from awid.federation_errors import FederationAuthorityError
 
 
+# An address that is not the last gets at most this long, and at most half of
+# what remains of the request's one deadline, to accept a TCP connection, so
+# that a silent address leaves time for the next. It is the federated delivery
+# transport's connect budget (aweb server, federation/transport.py,
+# FALLBACK_CONNECT_TIMEOUT_SECONDS).
+FALLBACK_CONNECT_TIMEOUT_SECONDS = 2.0
+
+
+class _TCPConnectFailed(httpcore.ConnectError):
+    """The TCP connect itself failed: no connection to the address was made."""
+
+
+class _TCPConnectTimedOut(httpcore.ConnectTimeout):
+    """The TCP connect itself timed out: no connection to the address was made."""
+
+
+class _ConnectPhaseBackend(httpcore.AsyncNetworkBackend):
+    """The pool's network backend, marking a failure of the TCP connect itself
+    apart from every failure after it, such as the TLS handshake, which
+    httpcore reports with the same exception types."""
+
+    def __init__(self) -> None:
+        self._backend = httpcore.AnyIOBackend()
+
+    async def connect_tcp(
+        self, *args: Any, **kwargs: Any
+    ) -> httpcore.AsyncNetworkStream:
+        try:
+            return await self._backend.connect_tcp(*args, **kwargs)
+        except httpcore.ConnectTimeout as exc:
+            raise _TCPConnectTimedOut(str(exc)) from exc
+        except httpcore.ConnectError as exc:
+            raise _TCPConnectFailed(str(exc)) from exc
+
+    async def connect_unix_socket(
+        self, *args: Any, **kwargs: Any
+    ) -> httpcore.AsyncNetworkStream:
+        return await self._backend.connect_unix_socket(*args, **kwargs)
+
+    async def sleep(self, seconds: float) -> None:
+        await self._backend.sleep(seconds)
+
+
 @dataclass
 class PinnedRegistryHTTP:
     """A transport generation that cannot resolve or redirect after validation."""
@@ -77,17 +120,19 @@ class PinnedRegistryHTTP:
             http1=True,
             http2=False,
             retries=0,
+            network_backend=_ConnectPhaseBackend(),
         )
 
     @property
     def pool_key(self) -> tuple[str, tuple[str, ...], int]:
         return (self.origin, self.approved_ips, self.authority_generation)
 
-    def _url(self, path: str) -> str:
+    def _url(self, path: str, ip: str | None = None) -> str:
         if not path.startswith("/") or path.startswith("//"):
             raise FederationAuthorityError("sender_registry_protocol_invalid")
-        assert self.selected_ip is not None
-        host = f"[{self.selected_ip}]" if ":" in self.selected_ip else self.selected_ip
+        ip = ip or self.selected_ip
+        assert ip is not None
+        host = f"[{ip}]" if ":" in ip else ip
         default_port = 443 if self._scheme == "https" else 80
         authority = host if self._port == default_port else f"{host}:{self._port}"
         return f"{self._scheme}://{authority}{path}"
@@ -114,55 +159,37 @@ class PinnedRegistryHTTP:
             "write": self.timeout_seconds,
             "pool": self.timeout_seconds,
         }
-        request = httpcore.Request(
-            method=b"GET",
-            url=self._url(path),
-            headers=headers,
-            extensions={
-                "sni_hostname": self._hostname,
-                "timeout": timeout,
-            },
-        )
+        # Only a TCP connect that fails or times out, so that no connection to
+        # the address was made, moves to the next admitted address of this same
+        # origin and generation, within the one deadline. Every failure after
+        # the connection is made, the TLS handshake's included, and any HTTP
+        # response keep their refusal. A reachable address stays selected for
+        # later requests.
+        selected = self.selected_ip
+        candidates = [selected] + [ip for ip in self.approved_ips if ip != selected]
+        loop = asyncio.get_running_loop()
         try:
-            async with asyncio.timeout(self.timeout_seconds):
-                response = await self._pool.handle_async_request(request)
-                try:
-                    response_headers = {
-                        key.decode("ascii").lower(): value.decode("latin-1")
-                        for key, value in response.headers
-                    }
-                    encoding = (
-                        response_headers.get("content-encoding", "").strip().lower()
-                    )
-                    if encoding not in {"", "identity"}:
-                        raise FederationAuthorityError(
-                            "sender_registry_protocol_invalid"
+            async with asyncio.timeout(self.timeout_seconds) as deadline:
+                for index, ip in enumerate(candidates):
+                    attempt_timeout = timeout
+                    if index < len(candidates) - 1:
+                        remaining = deadline.when() - loop.time()
+                        attempt_timeout = {
+                            **timeout,
+                            "connect": min(
+                                FALLBACK_CONNECT_TIMEOUT_SECONDS, remaining / 2
+                            ),
+                        }
+                    try:
+                        response, body = await self._exchange(
+                            self._request(path, ip, headers, attempt_timeout)
                         )
-                    limit = (
-                        self.max_response_bytes
-                        if 200 <= response.status < 300
-                        else self.max_error_bytes
-                    )
-                    length = response_headers.get("content-length")
-                    if length is not None:
-                        try:
-                            if int(length) > limit:
-                                raise FederationAuthorityError(
-                                    "sender_identity_evidence_too_large"
-                                )
-                        except ValueError as exc:
-                            raise FederationAuthorityError(
-                                "sender_registry_protocol_invalid"
-                            ) from exc
-                    body = bytearray()
-                    async for chunk in response.aiter_stream():
-                        if len(body) + len(chunk) > limit:
-                            raise FederationAuthorityError(
-                                "sender_identity_evidence_too_large"
-                            )
-                        body.extend(chunk)
-                finally:
-                    await response.aclose()
+                    except (_TCPConnectFailed, _TCPConnectTimedOut):
+                        if index == len(candidates) - 1:
+                            raise
+                        continue
+                    self.selected_ip = ip
+                    break
         except FederationAuthorityError:
             raise
         except (
@@ -195,6 +222,60 @@ class PinnedRegistryHTTP:
             return json.loads(body)
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise FederationAuthorityError("sender_registry_protocol_invalid") from exc
+
+    def _request(
+        self,
+        path: str,
+        ip: str,
+        headers: list[tuple[bytes, bytes]],
+        timeout: dict[str, float],
+    ) -> httpcore.Request:
+        return httpcore.Request(
+            method=b"GET",
+            url=self._url(path, ip),
+            headers=headers,
+            extensions={
+                "sni_hostname": self._hostname,
+                "timeout": timeout,
+            },
+        )
+
+    async def _exchange(
+        self, request: httpcore.Request
+    ) -> tuple[httpcore.Response, bytearray]:
+        response = await self._pool.handle_async_request(request)
+        try:
+            response_headers = {
+                key.decode("ascii").lower(): value.decode("latin-1")
+                for key, value in response.headers
+            }
+            encoding = response_headers.get("content-encoding", "").strip().lower()
+            if encoding not in {"", "identity"}:
+                raise FederationAuthorityError("sender_registry_protocol_invalid")
+            limit = (
+                self.max_response_bytes
+                if 200 <= response.status < 300
+                else self.max_error_bytes
+            )
+            length = response_headers.get("content-length")
+            if length is not None:
+                try:
+                    if int(length) > limit:
+                        raise FederationAuthorityError(
+                            "sender_identity_evidence_too_large"
+                        )
+                except ValueError as exc:
+                    raise FederationAuthorityError(
+                        "sender_registry_protocol_invalid"
+                    ) from exc
+            body = bytearray()
+            async for chunk in response.aiter_stream():
+                if len(body) + len(chunk) > limit:
+                    raise FederationAuthorityError("sender_identity_evidence_too_large")
+                body.extend(chunk)
+        finally:
+            await response.aclose()
+        return response, body
 
     async def aclose(self) -> None:
         await self._pool.aclose()
