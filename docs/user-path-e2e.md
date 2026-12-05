@@ -134,6 +134,15 @@ It returns its evidence, or raises.
   member that never connected; at a one-entry page it shows at most one and
   sets `team_has_more`. A member that never connected is refused, home
   unchanged.
+- `aweb/id-team/revoked-certificate` has a member retire itself with
+  `aweb workspace delete --retire-member`, which revokes its certificate with
+  the team's current key; the member is the team owner's home, the one home
+  that holds that key. Before retirement, install-cert of the exact
+  certificate file answers `already_installed`. After it, with the same
+  home, file and key, fetch-cert is the registry's 409 and install-cert is
+  `certificate_revoked`, each leaving the home and the stores as they were
+  just before it. The team controller revoking another member stays
+  pending.
 - `aweb/id-create/local` creates a seat's key-only identity with
   `aweb id create --local`, checks aw's `identity.yaml` and `signing.key` under
   the standing marker, and checks that a rerun returns the same identity.

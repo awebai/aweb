@@ -1601,6 +1601,108 @@ def workspace_status_roster():
     return dict(whole=whole, page=page, refused=refused["message"])
 
 
+def id_team_revoked_certificate():
+    """fetch-cert and install-cert refuse a certificate the registry holds as
+    revoked. The producer is the member's own exact retirement, which revokes
+    with the team's current key, so the member is the team owner's home: one
+    fixture home holding the namespace controller, the team key and the
+    member's own local key, each used by its own operation. Before
+    retirement, install-cert of the exact certificate file answers
+    already_installed; after it, with the same home, file, key and
+    certificate, only the registry's status differs: fetch-cert is the
+    registry's 409 and install-cert is certificate_revoked, each leaving the
+    home and the stores as they were just before it. No controller revoking
+    another member is shown."""
+    team = team_owned("revoked")
+    home = team["owner"][2]
+    member = joining(team, home, "ada")
+    added = admitted(team, member)
+    certificate_id = added["certificate_id"]
+    connected = connect(home, team["team_id"])
+    held, _ = installed(member)
+    if held["certificate_id"] != certificate_id:
+        raise AssertionError(f"the home holds {held}, not {certificate_id}")
+    # The exact file the home holds, byte for byte, kept outside the home.
+    (installed_file,) = [
+        path for path in (Path(home) / "team-certs").iterdir() if path.is_file()
+    ]
+    retained = Path(f"{home}.certificate.json")
+    retained.write_bytes(installed_file.read_bytes())
+    status_path = (
+        f"/v1/namespaces/{team['domain']}/teams/crew/certificates/"
+        f"{certificate_id}/status"
+    )
+
+    def install():
+        return aweb(
+            *member["flags"],
+            "id",
+            "team",
+            "install-cert",
+            "--certificate",
+            str(retained),
+        )
+
+    if registry_get(status_path)["status"] != "active":
+        raise AssertionError("the certificate is not active before retirement")
+    again = answer(install(), "install-cert of the held certificate")
+    if (again["status"], again["certificate_id"]) != (
+        "already_installed",
+        certificate_id,
+    ):
+        raise AssertionError(f"install-cert before retirement answered {again}")
+
+    retired = answer(
+        aweb(
+            *member["flags"],
+            "workspace",
+            "delete",
+            connected["workspace_id"],
+            "--retire-member",
+            "--expect-certificate",
+            certificate_id,
+        ),
+        "aweb workspace delete --retire-member",
+    )
+    release = retired["release"]
+    if (release["outcome"], release["code"], retired["alias_released"]) != (
+        "confirmed",
+        "retired_and_revoked",
+        True,
+    ):
+        raise AssertionError(f"retirement did not confirm revocation: {retired}")
+    receipt = json.loads(Path(retired["receipt_path"]).read_text())
+    if (receipt["certificate_id"], receipt["revoked"]) != (certificate_id, True):
+        raise AssertionError(f"the retirement receipt records {receipt}")
+    if registry_get(status_path)["status"] != "revoked":
+        raise AssertionError("the registry does not hold the certificate as revoked")
+
+    before = (home_bytes(home), store_digests())
+    fetched = refusal(
+        fetch_cert(member, team, certificate_id), "fetch-cert of a revoked certificate"
+    )
+    if not registry_refused(fetched, 409, "Certificate has been revoked"):
+        raise AssertionError(f"fetch-cert of a revoked certificate answered {fetched}")
+    if (home_bytes(home), store_digests()) != before:
+        raise AssertionError("a refused fetch-cert changed the home or a store")
+
+    before = (home_bytes(home), store_digests())
+    refused = refusal(install(), "install-cert of a revoked certificate")
+    if refused["code"] != "certificate_revoked":
+        raise AssertionError(
+            f"install-cert of a revoked certificate answered {refused}"
+        )
+    if (home_bytes(home), store_digests()) != before:
+        raise AssertionError("a refused install-cert changed the home or a store")
+    return dict(
+        certificate_id=certificate_id,
+        before_retirement=again["status"],
+        retired=release,
+        fetch=fetched,
+        install=refused,
+    )
+
+
 def id_create_local():
     """A seat's key-only identity: aweb id create --local writes aw's
     identity.yaml and signing.key under the standing marker, registers
@@ -2788,6 +2890,7 @@ CASES = {
     "aweb/id-team/members": id_team_members,
     "aweb/who": who,
     "aweb/workspace/status-roster": workspace_status_roster,
+    "aweb/id-team/revoked-certificate": id_team_revoked_certificate,
     "aweb/id-create/local": id_create_local,
     "aweb/id-create/no-address": id_create_no_address,
     "aweb/init/unsupported-zero-effects": init_unsupported_zero_effects,

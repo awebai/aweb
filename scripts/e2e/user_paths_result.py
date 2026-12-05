@@ -25,6 +25,7 @@ REQUIRED_CASES = [
     "aweb/id-team/members",
     "aweb/who",
     "aweb/workspace/status-roster",
+    "aweb/id-team/revoked-certificate",
     "aweb/id-create/local",
     "aweb/id-create/no-address",
     "aweb/init/unsupported-zero-effects",
@@ -46,8 +47,9 @@ REQUIRED_CASES = [
 ]
 PENDING_THROUGH_AWEB = [
     # Native aweb has no controller revocation; retirement revokes only the
-    # retiring home's own certificate, with the team key that home holds.
-    "team membership: a revoked certificate refused by fetch-cert and install-cert",
+    # retiring home's own certificate, with the team key that home holds, which
+    # is what aweb/id-team/revoked-certificate uses.
+    "team membership: the team controller revoking another member's certificate",
     "mail: aweb mail send, reply, show --message-id; plain and encrypted; same team, global, cross-server",
     "chat: aweb chat history; encrypted chat",
     "delivery policy: same-team, contacts-only and nonresident controls",
