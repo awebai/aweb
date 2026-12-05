@@ -11,7 +11,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createReadSession, factObservation, memoAtCommit, observeRemote, readRemoteFile, runGit, treeVerification } from "../lib/remote.mjs";
+import { SMALL_BLOB_LIMIT, createReadSession, factObservation, gitVersion, keepsPartialCache, memoAtCommit, observeRemote, readRemoteFile, runGit, treeVerification } from "../lib/remote.mjs";
 import { LOCK_FILE, LOCK_VERSION, readLockIfPresent } from "../lib/packages.mjs";
 import { activateLocalInputs, resetLocalInputs } from "../lib/local-inputs.mjs";
 
@@ -66,12 +66,18 @@ const text = (file) => Buffer.from(file.bytes).toString("utf8");
 const reason = (r) => (e) => { assert.equal(e.code, "E_REMOTE_UNREADABLE"); assert.equal(e.details.reason, r); return true; };
 
 /** A cache that observed the repository and read a.txt; then the remote is moved away, so nothing could be fetched. */
+/** A git runner whose version probe answers `version`; every other git call is the real one. */
+const gitReporting = (version) => (args, opts) => (args[0] === "--version" ? Promise.resolve({ stdout: Buffer.from(`git version ${version}\n`), stderr: Buffer.alloc(0) }) : runGit(args, opts));
+
 async function cached(files = { "a.txt": "one\n", "b.txt": "two\n" }, { partial = false } = {}) {
   const base = scratch(), r = repo(base, files), cacheDir = join(base, "cache");
-  // A local bare remote serves a filtered (partial) fetch only when it allows filters.
+  // A local bare remote serves a filtered (partial) fetch only when it allows filters. The build's version probe
+  // reports PARTIAL_FETCH_GIT, so a host git older than that (which filters, but has no GIT_NO_LAZY_FETCH) builds a
+  // partial cache too; every git it runs is the host's own.
   if (partial) git(base, "-C", r.bare, "config", "uploadpack.allowFilter", "true");
-  const live = await observeRemote(r.bare, { cacheDir, session: createReadSession() });
-  await readRemoteFile(r.bare, live.commit, "a.txt", { cacheDir, session: createReadSession() });
+  const build = partial ? { exec: gitReporting("2.45.0") } : {};
+  const live = await observeRemote(r.bare, { cacheDir, session: createReadSession(), ...build });
+  await readRemoteFile(r.bare, live.commit, "a.txt", { cacheDir, session: createReadSession(), ...build });
   renameSync(r.bare, `${r.bare}-gone`);
   const entry = readdirSync(cacheDir).map((n) => join(cacheDir, n)).find((p) => existsSync(join(p, "HEAD")));
   return { base, url: r.bare, commit: live.commit, cacheDir, entry };
@@ -258,14 +264,28 @@ test("read-only, a fact record that does not parse under a positive maxAge: kept
   assert.equal(existsSync(file), false);
 });
 
-test("read-only, a partial cache under a git older than PARTIAL_FETCH_GIT: answered as old-git, never as a commit the cache does not hold; the ordinary offline session says not cached", async () => {
-  const c = await cached(undefined, { partial: true });
-  assert.equal(execFileSync("git", ["-C", c.entry, "config", "--get", "oats.fetch"]).toString("utf8").trim(), "partial");
-  const oldGit = () => { const exec = (args, opts) => (args[0] === "--version" ? Promise.resolve({ stdout: Buffer.from("git version 2.40.0\n"), stderr: Buffer.alloc(0) }) : runGit(args, opts)); return exec; };
-  await unchanged(c.cacheDir, () => assert.rejects(readRemoteFile(c.url, c.commit, "a.txt", { cacheDir: c.cacheDir, session: readOnly(), exec: oldGit() }),
-    (e) => reason("old-git")(e) && e.details.version === "2.40.0" && /2\.45/.test(e.message)));
+test("read-only, a partial cache under a git older than PARTIAL_FETCH_GIT: answered as old-git, never as a commit the cache does not hold; the ordinary offline session says not cached", async (t) => {
+  const big = "x".repeat(SMALL_BLOB_LIMIT + 1);
+  const c = await cached({ "a.txt": "one\n", "big.bin": big }, { partial: true });
+  // The cache is filtered, not only labelled so: a promisor pack, its promisor remote and filter, and the one blob
+  // over the filter's limit absent from it.
+  const inCache = (...args) => execFileSync("git", ["-C", c.entry, ...args], { env: { ...process.env, GIT_NO_LAZY_FETCH: "1" } }).toString("utf8").trim();
+  assert.equal(inCache("config", "--get", "oats.fetch"), "partial");
+  assert.equal(readdirSync(join(c.entry, "objects", "pack")).some((f) => f.endsWith(".promisor")), true);
+  assert.equal(inCache("config", "--get", "remote.origin.promisor"), "true");
+  assert.equal(inCache("config", "--get", "remote.origin.partialclonefilter"), `blob:limit=${SMALL_BLOB_LIMIT / 1024}k`);
+  const bigBlob = execFileSync("git", ["hash-object", "--stdin"], { input: big }).toString("utf8").trim();
+  assert.deepEqual(inCache("rev-list", "--objects", "--missing=print", c.commit).split("\n").filter((l) => l.startsWith("?")), [`?${bigBlob}`]);
+  // The read runs the host's own git when it is older than PARTIAL_FETCH_GIT; a newer host's probe answers 2.40.0.
+  const host = await gitVersion();
+  const hostIsOld = !keepsPartialCache(host);
+  const reading = () => (hostIsOld ? runGit : gitReporting("2.40.0"));
+  const version = hostIsOld ? host.text : "2.40.0";
+  t.diagnostic(`host git ${host.text}: the read runs ${hostIsOld ? "the host's git" : "a probe answering 2.40.0"}`);
+  await unchanged(c.cacheDir, () => assert.rejects(readRemoteFile(c.url, c.commit, "a.txt", { cacheDir: c.cacheDir, session: readOnly(), exec: reading() }),
+    (e) => reason("old-git")(e) && e.details.version === version && /2\.45/.test(e.message)));
   // The distinguishing negative: today's offline answer reports the old git as a commit not held.
-  await assert.rejects(readRemoteFile(c.url, c.commit, "a.txt", { cacheDir: c.cacheDir, session: createReadSession({ offline: true }), exec: oldGit() }), reason("not-cached"));
+  await assert.rejects(readRemoteFile(c.url, c.commit, "a.txt", { cacheDir: c.cacheDir, session: createReadSession({ offline: true }), exec: reading() }), reason("not-cached"));
 });
 
 /** Run one read in a fresh Node process (its own git-version probe and ssh-command lookup) whose environment
