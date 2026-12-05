@@ -1,0 +1,49 @@
+# A probe for design review, not for landing (aweb-adzb.11, docs/design/aweb-cli.md §2.8.2): does Node
+# load the private launcher as an extensionless ES module, `framework/aweb-framework` in the framework's
+# `"type": "module"` scope, run as `node framework/aweb-framework`? Run on the floor of each arm of
+# engines.node (^22.13.0 || >=23.4.0) and the current releases, with no dependencies installed.
+name: Launcher probe
+
+on:
+  push:
+    branches: [agents/aweb-expert-wake-fixes-launcher-probe]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  extensionless-esm:
+    name: Node ${{ matrix.node }} / extensionless ESM launcher
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22.13.0", "22", "23.4.0", "23", "24", "25"]
+    defaults:
+      run:
+        working-directory: framework
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: The extensionless launcher loads as ESM, guards first, then imports the entry
+        run: |
+          node --version
+          test "$(node -p 'require("./package.json").type')" = module
+          cat > aweb-framework <<'EOF'
+          import { nodeVersionFailure } from "./lib/node-version.mjs";
+          const failure = nodeVersionFailure(process.versions.node);
+          if (failure) { process.stdout.write(JSON.stringify(failure) + "\n"); process.exit(1); }
+          if (typeof require !== "undefined" || typeof import.meta.url !== "string") { console.error("not an ES module"); process.exit(3); }
+          await import("./bin/oats.mjs");
+          EOF
+          test ! -e node_modules
+          node aweb-framework version --json > answer.json 2> stderr.txt
+          cat stderr.txt
+          test ! -s stderr.txt
+          node -e 'const a = JSON.parse(require("fs").readFileSync("answer.json", "utf8")); if (a.name !== "@awebai/oats" || a.version !== require("./package.json").version) process.exit(1); console.log("launched", a.name, a.version)'
