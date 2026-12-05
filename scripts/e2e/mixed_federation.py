@@ -208,22 +208,24 @@ def hosted_gap_refusal(result):
     return error
 
 
-def hosted_gap_verdict(results, reads, *, sent_ids):
+def hosted_gap_verdict(results, after, *, baseline):
     """Every finding of the refused self-hosted-to-hosted legs: each refusal,
-    and the hosted store read independently of them, which holds only the
-    messages the hosted member sent and no inbound delivery."""
+    and the hosted store read whole, independently of them, which must be
+    exactly as it was once the hosted member's own sends were stored: no row
+    added under any conversation, none changed, no inbound delivery."""
     errors, refused = [], []
     for index, result in enumerate(results):
         try:
             refused.append(hosted_gap_refusal(result))
         except AssertionError as refusal:
             errors.append(f"send {index}: {refusal}")
-    held = sorted(row.get("message_id") for row in reads["hosted_messages"])
-    if held != sorted(sent_ids):
-        errors.append(f"hosted store: holds {held}, not only {sorted(sent_ids)}")
-    if reads["hosted_deliveries"] != []:
-        errors.append(f"hosted deliveries: {reads['hosted_deliveries']}")
-    return errors, dict(refused=refused, reads=reads)
+    for table, label in (
+        ("hosted_messages", "hosted store"),
+        ("hosted_deliveries", "hosted deliveries"),
+    ):
+        if after[table] != baseline[table]:
+            errors.append(f"{label}: {after[table]}, not as before: {baseline[table]}")
+    return errors, dict(refused=refused, baseline=baseline, after=after)
 
 
 class Probe(native.Probe):
@@ -666,6 +668,25 @@ MESSAGES = (
     "FROM aweb.messages WHERE conversation_id = :'v1'::uuid "
     "ORDER BY created_at, message_id"
 )
+# The whole of the hosted service's message and inbound-delivery tables: the
+# project owns that store, so any write, under any conversation, is in them.
+HOSTED_MESSAGES = (
+    "SELECT message_id, conversation_id, subject, from_did, to_did, from_address, "
+    "to_alias, content_mode, body, signature, created_at "
+    "FROM aweb.messages ORDER BY created_at, message_id"
+)
+HOSTED_DELIVERIES = (
+    "SELECT * FROM aweb.federated_message_deliveries ORDER BY created_at, message_id"
+)
+
+
+def hosted_store(probe):
+    return dict(
+        hosted_messages=probe.rows("beta", HOSTED_MESSAGES),
+        hosted_deliveries=probe.rows("beta", HOSTED_DELIVERIES),
+    )
+
+
 DELIVERIES = (
     "SELECT message_type, sender_did_aw, target_did_aw, message_id, conversation_id, "
     "created_at FROM aweb.federated_message_deliveries "
@@ -747,7 +768,15 @@ def hosted_to_self_hosted(probe):
         == [(message_id, bob["did_aw"], alice["did_aw"]) for message_id in ids],
         f"alice's server records the inbound deliveries as {deliveries}",
     )
-    probe.facts["exchange"] = dict(conversation_id=conversation, message_ids=ids)
+    baseline = hosted_store(probe)
+    expect(
+        [row["message_id"] for row in baseline["hosted_messages"]] == ids
+        and baseline["hosted_deliveries"] == [],
+        f"the hosted store holds more than bob's sends: {baseline}",
+    )
+    probe.facts["exchange"] = dict(
+        conversation_id=conversation, message_ids=ids, hosted_baseline=baseline
+    )
     return dict(
         sent=sent,
         received=received,
@@ -761,8 +790,8 @@ def hosted_to_self_hosted(probe):
 def self_hosted_to_hosted(probe):
     """alice replies to bob and mails him fresh. On hosted v0.1.0 both are
     refused as the relay of the hosted service's untyped 404, and the hosted
-    store, read whatever the refusals were, holds only bob's sends and no
-    inbound delivery. What alice's own server kept is recorded, not judged."""
+    store, read whole whatever the refusals were, is exactly as it was after
+    bob's sends. What alice's own server kept is recorded, not judged."""
     alice, bob = probe.facts["alpha"]["member"], probe.facts["beta"]["member"]
     exchange = probe.facts["exchange"]
     subject = f"self-hosted to hosted {secrets.token_hex(4)}"
@@ -786,23 +815,16 @@ def self_hosted_to_hosted(probe):
         "--body-file",
         probe.body("alice writes"),
     )
-    by_subject = (
-        "SELECT message_id, conversation_id FROM aweb.messages WHERE subject = :'v1'"
-    )
-    reads = dict(
-        hosted_messages=probe.rows("beta", MESSAGES, exchange["conversation_id"])
-        + probe.rows("beta", by_subject, subject),
-        hosted_deliveries=probe.rows(
-            "beta",
-            "SELECT message_type, sender_did_aw, message_id, conversation_id "
-            "FROM aweb.federated_message_deliveries WHERE sender_did_aw = :'v1'",
-            alice["did_aw"],
-        ),
-        alpha_messages=probe.rows("alpha", MESSAGES, exchange["conversation_id"])
-        + probe.rows("alpha", by_subject, subject),
-    )
+    after = hosted_store(probe)
     errors, evidence = hosted_gap_verdict(
-        [replied, fresh], reads, sent_ids=exchange["message_ids"]
+        [replied, fresh], after, baseline=exchange["hosted_baseline"]
+    )
+    evidence["alpha_messages"] = probe.rows(
+        "alpha", MESSAGES, exchange["conversation_id"]
+    ) + probe.rows(
+        "alpha",
+        "SELECT message_id, conversation_id FROM aweb.messages WHERE subject = :'v1'",
+        subject,
     )
     expect(not errors, "; ".join(errors))
     return evidence

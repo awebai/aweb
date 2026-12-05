@@ -480,7 +480,7 @@ class Probe:
 
     def client(self, *argv, workdir=None):
         """One command in the client container, from workdir when one is
-        named; every invocation is kept in the evidence."""
+        named; every invocation, with that workdir, is kept in the evidence."""
         argv = list(argv)
         where = ["-w", workdir] if workdir else []
         result = self.compose("exec", "-T", *where, "cli", *argv, timeout=120)
@@ -489,6 +489,7 @@ class Probe:
                 json.dumps(
                     dict(
                         argv=argv,
+                        **({"workdir": workdir} if workdir else {}),
                         code=result.code,
                         stdout=result.stdout,
                         stderr=result.stderr,

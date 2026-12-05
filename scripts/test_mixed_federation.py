@@ -345,49 +345,146 @@ class MixedFederationRefusal(unittest.TestCase):
             with self.assertRaises(AssertionError, msg=stdout):
                 probe.hosted_gap_refusal(self.result(stdout, code))
 
-    def reads(self, **changes):
-        reads = dict(
-            hosted_messages=[dict(message_id="m1")],
-            hosted_deliveries=[],
-        )
-        reads.update(changes)
-        return reads
+    SENT = [
+        dict(message_id="m1", conversation_id="c1", body="from hosted bob\n"),
+        dict(message_id="m2", conversation_id="c1", body="bob again\n"),
+    ]
 
-    def test_the_hosted_store_holds_only_what_it_sent(self):
-        errors, _ = probe.hosted_gap_verdict(
-            [self.result(self.OBSERVED)] * 2, self.reads(), sent_ids=["m1"]
+    def store(self, messages=None, deliveries=None):
+        return dict(
+            hosted_messages=list(self.SENT if messages is None else messages),
+            hosted_deliveries=list(deliveries or []),
         )
+
+    def verdict(self, results, after):
+        return probe.hosted_gap_verdict(results, after, baseline=self.store())
+
+    def test_an_unchanged_hosted_store_is_no_finding(self):
+        errors, _ = self.verdict([self.result(self.OBSERVED)] * 2, self.store())
         self.assertEqual(errors, [])
 
-    def test_a_refused_send_the_hosted_store_kept_is_a_finding(self):
-        errors, _ = probe.hosted_gap_verdict(
-            [self.result(self.OBSERVED)] * 2,
-            self.reads(hosted_messages=[dict(message_id="m1"), dict(message_id="m2")]),
-            sent_ids=["m1"],
+    def test_a_reply_stored_under_another_conversation_is_a_finding(self):
+        stray = dict(message_id="m3", conversation_id="c9", body="alice answers\n")
+        errors, _ = self.verdict(
+            [self.result(self.OBSERVED)] * 2, self.store(self.SENT + [stray])
         )
         self.assertEqual(len(errors), 1)
         self.assertIn("hosted store", errors[0])
 
+    def test_a_retained_row_changed_in_place_is_a_finding(self):
+        changed = [self.SENT[0], dict(self.SENT[1], body="alice answers\n")]
+        errors, _ = self.verdict([self.result(self.OBSERVED)] * 2, self.store(changed))
+        self.assertEqual(len(errors), 1)
+        self.assertIn("hosted store", errors[0])
+
     def test_an_inbound_delivery_record_is_a_finding(self):
-        errors, _ = probe.hosted_gap_verdict(
+        errors, _ = self.verdict(
             [self.result(self.OBSERVED)] * 2,
-            self.reads(hosted_deliveries=[dict(message_id="m2")]),
-            sent_ids=["m1"],
+            self.store(deliveries=[dict(message_id="m3")]),
         )
         self.assertEqual(len(errors), 1)
         self.assertIn("hosted deliveries", errors[0])
 
     def test_each_refusal_and_each_read_is_its_own_finding(self):
         delivered = self.result(json.dumps({"status": "delivered"}), 0)
-        errors, evidence = probe.hosted_gap_verdict(
+        errors, evidence = self.verdict(
             [delivered, delivered],
-            self.reads(hosted_messages=[], hosted_deliveries=[dict(message_id="m2")]),
-            sent_ids=["m1"],
+            self.store(messages=[], deliveries=[dict(message_id="m3")]),
         )
         self.assertEqual(len(errors), 4)
         self.assertEqual(
-            evidence["reads"]["hosted_deliveries"], [dict(message_id="m2")]
+            evidence["after"]["hosted_deliveries"], [dict(message_id="m3")]
         )
+        self.assertEqual(evidence["baseline"], self.store())
+
+
+class HostedWorld:
+    """A probe whose servers hold the given tables; a read filtered by a
+    value sees only the rows it names, as Postgres would."""
+
+    def __init__(self, hosted_messages, hosted_deliveries=()):
+        self.tables = dict(
+            beta=dict(messages=hosted_messages, deliveries=list(hosted_deliveries)),
+            alpha=dict(messages=[], deliveries=[]),
+        )
+        self.facts = dict(
+            alpha=dict(member=dict(home="alpha-alice", did_aw="did:aw:alice")),
+            beta=dict(member=dict(home="beta-bob", address="beta.test.local/bob")),
+            exchange=dict(
+                conversation_id="c1",
+                message_ids=["m1", "m2"],
+                hosted_baseline=dict(
+                    hosted_messages=MixedFederationRefusal.SENT,
+                    hosted_deliveries=[],
+                ),
+            ),
+        )
+
+    def aw(self, home, *args):
+        return native.Result(1, MixedFederationRefusal.OBSERVED, "")
+
+    def body(self, text):
+        return "/work/homes/body.md"
+
+    def rows(self, side, sql, *values):
+        table = "deliveries" if "federated_message_deliveries" in sql else "messages"
+        rows = self.tables[side][table]
+        if values:
+            rows = [r for r in rows if values[0] in r.values()]
+        return [dict(r) for r in rows]
+
+
+class MixedFederationHostedReadback(unittest.TestCase):
+    def test_the_refused_legs_pass_on_an_unchanged_hosted_store(self):
+        world = HostedWorld(list(MixedFederationRefusal.SENT))
+        evidence = probe.self_hosted_to_hosted(world)
+        self.assertEqual(len(evidence["refused"]), 2)
+
+    def test_a_reply_kept_under_another_conversation_fails_the_case(self):
+        stray = dict(message_id="m3", conversation_id="c9", body="alice answers\n")
+        world = HostedWorld(list(MixedFederationRefusal.SENT) + [stray])
+        with self.assertRaisesRegex(AssertionError, "hosted store"):
+            probe.self_hosted_to_hosted(world)
+
+    def test_a_delivery_row_from_anyone_fails_the_case(self):
+        world = HostedWorld(
+            list(MixedFederationRefusal.SENT),
+            [dict(message_id="m3", sender_did_aw="did:aw:someone-else")],
+        )
+        with self.assertRaisesRegex(AssertionError, "hosted deliveries"):
+            probe.self_hosted_to_hosted(world)
+
+
+class MixedFederationCommandReceipt(unittest.TestCase):
+    def receipts(self, *calls):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            evidence = Path(root)
+
+            def runner(args, input=None, timeout=None):
+                return native.Result(0, "{}", "")
+
+            kept = native.Probe(evidence, evidence, SOURCE_SHA, runner)
+            for argv, workdir in calls:
+                kept.client(*argv, workdir=workdir)
+            return [
+                json.loads(line)
+                for line in (evidence / "commands.jsonl").read_text().splitlines()
+            ]
+
+    def test_two_homes_with_the_same_arguments_are_told_apart(self):
+        argv = ["aw", "--json", "whoami"]
+        first, second = self.receipts(
+            (argv, "/work/homes/alpha-alice"), (argv, "/work/homes/beta-bob")
+        )
+        self.assertEqual(first["workdir"], "/work/homes/alpha-alice")
+        self.assertEqual(second["workdir"], "/work/homes/beta-bob")
+        self.assertEqual(first["argv"], second["argv"])
+
+    def test_a_command_without_a_workdir_keeps_the_native_receipt(self):
+        (receipt,) = self.receipts((["aweb", "--json", "whoami"], None))
+        self.assertEqual(set(receipt), {"argv", "code", "stdout", "stderr"})
 
 
 class MixedFederationJourney(unittest.TestCase):
