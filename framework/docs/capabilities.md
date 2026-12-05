@@ -1146,7 +1146,10 @@ other hooks, and every other capability's, run as above.
   quarantine's retry, and every later write of the record. That includes
   `oats instance upgrade` and its undo: the upgrade's rows carry the same
   member, and its swap never leaves the home without a whole record. The
-  original is synced and stays in place until the replacement, itself
+  original is synced, and its backup is a copy whose bytes and directories,
+  up to the home's `.oats`, are synced before the row counts it backed (a
+  retry that finds the copy already made syncs them again). The original
+  stays in place until the replacement, itself
   synced, is renamed over it, and then the home's directory is synced; a
   retry counts the record in place only once it has synced that directory.
   A swap that fails puts the original back the same way, from a synced copy

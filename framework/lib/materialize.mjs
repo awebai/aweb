@@ -56,7 +56,7 @@ import {
   chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync,
   readlinkSync, rmdirSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
-import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { randomBytes } from "node:crypto";
 import { oatsError } from "./errors.mjs";
 import * as defaultRemote from "./remote.mjs";
@@ -662,7 +662,8 @@ function materializationTransaction(staging, state, callbacks = {}) {
   const safeBackup = (label) => join(staging, "previous", ...label.split("/"));
   /** The record of a home that bears a spawn receipt, before or after this swap (bearsSpawnReceipt),
    *  is never absent from the home and never put there undurably: its backup is a copy, the
-   *  original is synced before it, the record staged is synced before its rename over the
+   *  original is synced before it and the copy's bytes and directories are synced before anything
+   *  replaces the original, the record staged is synced before its rename over the
    *  original, and the home's directory after it. A rollback does the same with the backup. Every
    *  other file of the swap, and every other home's record, is moved as it always was. */
   const durableRecord = (op) => op.label === "instance.json" && (state.previousBearsReceipt === true || bearsSpawnReceipt(outcome.instanceJson?.capabilityRuntime));
@@ -735,13 +736,22 @@ function materializationTransaction(staging, state, callbacks = {}) {
           state.operations.push(saved); saveMaterialization(staging, state);
         }
         if (saved.phase === "pending") {
-          if (saved.had && !linkPresent(backup)) {
-            mkdirSync(resolve(backup, ".."), { recursive: true });
-            if (durableRecord(op)) {
+          if (saved.had && durableRecord(op)) {
+            // The witness is durable before the row is backed: its bytes before its rename, then
+            // each directory from its own up to the staging's parent, whose entry is the home's
+            // since spawn. A retry that finds it already renamed syncs the same directories.
+            if (!linkPresent(backup)) {
+              mkdirSync(resolve(backup, ".."), { recursive: true });
               syncFile(op.dest);
               copyFileSync(op.dest, `${backup}.tmp`);
+              syncFile(`${backup}.tmp`);
               renameSync(`${backup}.tmp`, backup);
-            } else renameSync(op.dest, backup);
+            }
+            for (let dir = dirname(backup); dir !== dirname(staging); dir = dirname(dir)) syncDirectory(dir);
+            syncDirectory(dirname(staging));
+          } else if (saved.had && !linkPresent(backup)) {
+            mkdirSync(resolve(backup, ".."), { recursive: true });
+            renameSync(op.dest, backup);
           }
           saved.phase = "backed"; saveMaterialization(staging, state);
         }
