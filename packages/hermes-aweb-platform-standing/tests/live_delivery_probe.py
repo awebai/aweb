@@ -1,9 +1,13 @@
-"""Real Hermes/aw/server probes for content-only delivery and prompt refusal.
+"""Real Hermes, standing client and server probes for content-only delivery,
+sender trust and prompt refusal, run in the user-paths stack's client
+container against the actors scripts/e2e/user_paths_hermes_world.py made.
 
-Observers delay the real ordinary-turn entry or completed CLI operations, and
-always forward to the original implementation. Prompt probes call the actual
-Hermes notifier/registry on that turn; no tool executes and no model is replaced.
-Missing-provider replies are expected without model credentials.
+Observers delay the real ordinary-turn entry or completed client operations,
+and always forward to the original implementation. Prompt probes call the
+actual Hermes notifier/registry on that turn; no tool executes and no model is
+replaced. Missing-provider replies are expected without model credentials:
+they are Hermes's own response. Outcomes are read back from the stack's store
+with user_paths_aweb.server_row.
 """
 
 import asyncio
@@ -11,21 +15,26 @@ import json
 import logging
 import os
 from pathlib import Path
-import signal
 import sys
 import tempfile
 import time
 
 CASE = sys.argv[1]
 SOURCE = Path(os.environ["HERMES_AGENT_SOURCE"]).resolve()
-RECEIVER = Path(os.environ["HERMES_LIVE_RECEIVER_HOME"]).resolve()
-SENDER = Path(os.environ["HERMES_LIVE_SENDER_HOME"]).resolve()
-POSTGRES = os.environ["HERMES_LIVE_POSTGRES_CONTAINER"]
-UNAUTHORIZED = os.environ.get("HERMES_LIVE_UNAUTHORIZED_HOME")
+WORLD_FILE = Path(os.environ["HERMES_LIVE_WORLD"]).resolve()
+WORLD = json.loads(WORLD_FILE.read_text())
+CLIENT = WORLD["client"]
+RECEIVER = WORLD["hermes"]
+SENDER = WORLD["alice"]
 PLUGIN = Path(
     os.environ.get("HERMES_LIVE_PLUGIN_SOURCE", Path(__file__).resolve().parents[1])
 ).resolve()
+# The disposable stack's own registry; never a shared or hosted one.
+assert WORLD["env"]["AWID_REGISTRY_URL"] == "http://awid:8010", WORLD["env"]
 sys.path.insert(0, str(SOURCE))
+# The lane's own store read-back (user_paths_aweb.server_row); it reads AWEB_BIN.
+sys.path.insert(1, str(WORLD_FILE.parent))
+import user_paths_aweb as lane  # noqa: E402
 
 TEMP = tempfile.TemporaryDirectory(prefix="hermes-delivery-")
 HOME = Path(TEMP.name)
@@ -35,38 +44,36 @@ ENV = {
     if not k.startswith(("AWEB_", "AWID_", "HERMES_"))
     and not k.endswith(("API_KEY", "TOKEN"))
 }
+# Every actor's client on this stack carries the stack's settings
+# (user_paths_aweb.global_member), the receiver's own included.
+ENV.update(WORLD["env"])
 os.environ.clear()
 os.environ.update(
     ENV,
     HERMES_HOME=str(HOME),
     HERMES_SKIP_UPDATE_CHECK="1",
-    AWEB_PLATFORM_ENABLED="true",
-    AWEB_PLATFORM_WORKDIR=str(RECEIVER),
-    AWEB_ALLOWED_USERS="hermes-acft1.test/alice",
-    AWEB_ALLOW_ALL_USERS="false",
+    AWEB_STANDING_PLATFORM_ENABLED="true",
+    AWEB_STANDING_IDENTITY_HOME=RECEIVER["home"],
+    AWEB_STANDING_CLIENT=CLIENT,
+    AWEB_STANDING_ALLOWED_USERS=RECEIVER["domain"] + "/alice",
+    AWEB_STANDING_ALLOW_ALL_USERS="false",
 )
-from ruamel.yaml import YAML
-
-assert (
-    YAML(typ="safe")
-    .load((RECEIVER / ".aw/workspace.yaml").read_text())["aweb_url"]
-    .startswith("http://127.0.0.1:")
-)
-(HOME / "plugins/platforms").mkdir(parents=True)
-(HOME / "plugins/platforms/aweb").symlink_to(PLUGIN)
+# As `hermes plugins install` lays an installed plugin out.
+(HOME / "plugins").mkdir(parents=True)
+(HOME / "plugins/aweb-platform-standing").symlink_to(PLUGIN)
 (HOME / "config.yaml").write_text(
-    "_config_version: 12\nplugins:\n  enabled: [platforms/aweb]\ngateway:\n  unauthorized_dm_behavior: ignore\n  platforms:\n    aweb:\n      enabled: true\n      gateway_restart_notification: false\n"
+    "_config_version: 12\nplugins:\n  enabled: [aweb-platform-standing]\ngateway:\n  unauthorized_dm_behavior: ignore\n  platforms:\n    aweb_standing:\n      enabled: true\n      gateway_restart_notification: false\n"
 )
 if CASE == "team":
     os.environ.update(
-        AWEB_ALLOW_TEAM="true",
-        AWEB_ALLOWED_USERS="",
-        AWEB_ALLOW_ALL_USERS="false",
+        AWEB_STANDING_ALLOW_TEAM="true",
+        AWEB_STANDING_ALLOWED_USERS="",
+        AWEB_STANDING_ALLOW_ALL_USERS="false",
         GATEWAY_ALLOW_ALL_USERS="false",
         GATEWAY_ALLOWED_USERS="",
     )
 if CASE != "home_notice":
-    os.environ["AWEB_HOME_CHANNEL"] = "alice"
+    os.environ["AWEB_STANDING_HOME_CHANNEL"] = "alice"
 logging.basicConfig(level=logging.INFO)
 from hermes_cli.plugins import discover_plugins
 
@@ -90,26 +97,15 @@ async def command(argv, *, cwd=None, env=None):
     return out.decode()
 
 
-async def aw(home, *args):
-    return json.loads(await command(["aw", *args, "--json"], cwd=home))
-
-
-async def sql(query):
-    return await command(
-        [
-            "docker",
-            "exec",
-            POSTGRES,
-            "psql",
-            "-U",
-            "aweb",
-            "-d",
-            "aweb",
-            "-At",
-            "-c",
-            query,
-        ]
+async def client(actor, *args):
+    return json.loads(
+        await command([CLIENT, "--identity-home", actor["home"], "--json", *args])
     )
+
+
+async def row(query, *args):
+    """One row of the stack's store, read independently of every client."""
+    return await asyncio.to_thread(lane.server_row, query, *args)
 
 
 async def until(predicate, description, timeout=8):
@@ -124,12 +120,12 @@ async def until(predicate, description, timeout=8):
     raise AssertionError(description)
 
 
-async def send(text, session=None):
+async def send(text, session=None, sender=SENDER, to="hermes"):
     path = HOME / "body"
     path.write_text(text)
     if session:
-        return await aw(
-            SENDER,
+        return await client(
+            sender,
             "chat",
             "send",
             "--session-id",
@@ -139,31 +135,70 @@ async def send(text, session=None):
             "--body-file",
             str(path),
         )
-    return await aw(
-        SENDER,
+    return await client(
+        sender,
         "chat",
         "send-and-leave",
-        "hermes",
         "--plaintext",
         "--start-conversation",
         "--body-file",
         str(path),
+        "--",
+        to,
     )
 
 
-async def mail(text, conversation=None, sender=SENDER):
+async def mail(text, conversation=None, sender=SENDER, to=None):
     path = HOME / "body"
     path.write_text(text)
     args = ["mail", "send", "--plaintext", "--body-file", str(path)]
     if conversation:
         args += ["--conversation-id", conversation]
+    elif to:
+        args += ["--to-address", to, "--subject", "Live delivery probe"]
     else:
         args += ["--to", "hermes", "--subject", "Live delivery probe"]
-    return await aw(sender, *args)
+    return await client(sender, *args)
 
 
 async def history(session):
-    return (await aw(SENDER, "chat", "history", "--session-id", session))["messages"]
+    return (await client(SENDER, "chat", "history", "--session-id", session))[
+        "messages"
+    ]
+
+
+async def mail_row(message_id):
+    return await row(
+        "SELECT message_id, conversation_id, from_alias, read_at, created_at"
+        " FROM aweb.messages WHERE message_id = $1::uuid",
+        message_id,
+    )
+
+
+async def chat_read_count(message_ids):
+    found = await row(
+        "SELECT count(DISTINCT message_id) AS n FROM aweb.chat_message_reads"
+        " WHERE message_id = ANY(string_to_array($1, ',')::uuid[])",
+        ",".join(message_ids),
+    )
+    return found["n"]
+
+
+PLATFORM = "aweb_standing"
+# The statuses the adapter delivers to Hermes (adapter.VERIFIED_STATUSES).
+VERIFIED = {"verified", "verified_legacy", "verified_custodial"}
+UNVERIFIED_FILE = WORLD_FILE.with_name("hermes-unverified.json")
+
+
+async def queue_unverified():
+    """The addressless sender's ordinary signed mail, accepted by the server
+    while the registry is available and no gateway runs. The run owner then
+    makes the registry unavailable before the unverified case reads it."""
+    sent = await mail("unverified sender probe", sender=WORLD["addressless"])
+    stored = await mail_row(sent["message_id"])
+    assert stored is not None and stored["read_at"] is None, stored
+    UNVERIFIED_FILE.write_text(json.dumps(sent))
+    print(json.dumps({"case": CASE, "sent": sent, "stored": stored}, default=str))
 
 
 async def observe_connect(original, adapter, measurements, *, is_reconnect=False):
@@ -181,94 +216,19 @@ async def observe_connect(original, adapter, measurements, *, is_reconnect=False
 
 
 async def prepare_team_senders():
-    # Only the already-owned disposable fixture. No identity is copied, no row
-    # or attestation is patched; public aw creates/joins each additional actor.
-    root = RECEIVER.parent
-    controller = root / "controller"
-    assert controller.is_dir()
-    namespace = "hermes-acft1.test"
-    registry = "http://127.0.0.1:28110"
-    await aw(
-        controller,
-        "id",
-        "team",
-        "create",
-        "--name",
-        "other",
-        "--namespace",
-        namespace,
-        "--registry",
-        registry,
-    )
-    actors = {}
-    for actor in ("otherteam", "contact", "nonmember"):
-        home = root / actor
-        home.mkdir(mode=0o700)
-        actors[actor] = home
-        await aw(
-            home,
-            "id",
-            "create",
-            "--name",
-            actor,
-            "--domain",
-            namespace,
-            "--registry",
-            registry,
-            "--skip-dns-verify",
-        )
-        if actor != "nonmember":
-            invite = await aw(
-                controller,
-                "id",
-                "team",
-                "invite",
-                "--team",
-                "other",
-                "--namespace",
-                namespace,
-                "--member-global",
-            )
-            # Token stays private stdin, never argv, logs or evidence.
-            proc = await asyncio.create_subprocess_exec(
-                "aw",
-                "id",
-                "team",
-                "accept-invite",
-                "--token-stdin",
-                "--name",
-                actor,
-                "--global",
-                "--address",
-                f"{namespace}/{actor}",
-                "--json",
-                cwd=home,
-                env=ENV,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            _, err = await asyncio.wait_for(
-                proc.communicate((invite["token"] + "\n").encode()), 45
-            )
-            assert proc.returncode == 0, err.decode()
-            await aw(
-                home,
-                "workspace",
-                "connect",
-                "--service",
-                "http://127.0.0.1:28180",
-                "--team",
-                "other:" + namespace,
-            )
-    await aw(RECEIVER, "contacts", "add", namespace + "/contact")
-    contacts = await aw(RECEIVER, "contacts", "list")
+    """The world's other-team actors, each a global identity in a team of its
+    own: other, and contact, which hermes adds as a contact. hermes opens its
+    inbound mode so the real server delivers each of them; otherwise a server
+    refusal would say nothing about the plugin's strict intake policy."""
+    actors = {name: WORLD[name] for name in ("other", "contact")}
+    scope = ["--team", RECEIVER["team_id"]]
+    await client(RECEIVER, *scope, "contacts", "add", actors["contact"]["address"])
+    contacts = await client(RECEIVER, *scope, "contacts", "list")
     assert any(
-        c.get("contact_address") == namespace + "/contact" for c in contacts["contacts"]
+        c.get("contact_address") == actors["contact"]["address"]
+        for c in contacts["contacts"]
     ), contacts
-    # Let the real server deliver each negative neighbor. Otherwise a server
-    # refusal would say nothing about the plugin's strict intake policy.
-    opened = await aw(RECEIVER, "inbound-mode", "open")
+    opened = await client(RECEIVER, *scope, "inbound-mode", "open")
     assert opened["inbound_mode"] == "open", opened
     return actors
 
@@ -277,30 +237,34 @@ async def main():
     upstream = (await command(["git", "rev-parse", "HEAD"], cwd=SOURCE)).strip()
     await command(["git", "diff", "--exit-code"], cwd=SOURCE)
     print(json.dumps({"upstream_hermes": upstream, "plugin": str(PLUGIN)}), flush=True)
+    if CASE == "unverified_send":
+        await queue_unverified()
+        return
     team_senders = await prepare_team_senders() if CASE == "team" else {}
     runner = GatewayRunner()
     # Obtain the actual installed plugin class. Probes wrap the real I/O, never
     # fabricate its return values or bypass the gateway handler.
     adapter = platform_registry.create_adapter(
-        "aweb", runner.config.platforms[Platform("aweb")]
+        PLATFORM, runner.config.platforms[Platform(PLATFORM)]
     )
     cls = type(adapter)
+    parse_line = sys.modules[cls.__module__].parse_stdio_line
     original_connect = cls.connect
-    original_io = cls._run_aw_json
-    original_event = cls._handle_aw_event
-    original_complete = cls.on_processing_complete
+    original_io = cls._run_client_json
+    original_line = cls._handle_stdio_line
     original_turn = GatewayRunner._handle_message_with_agent
     original_handle = cls.handle_message
     original_send = cls.send
-    empty = asyncio.Event()
     release = asyncio.Event()
-    hint = asyncio.Event()
     connected = asyncio.Event()
     fault = asyncio.Event()
-    handled = asyncio.Event()
     target = None
+    failing = CASE == "mail_failed"
     replies = []
-    dropped = False
+    chat_replies = []
+    failures = []
+    calls = []
+    lines = []
     connections = 0
     turns = []
     ingress = {}
@@ -308,13 +272,13 @@ async def main():
     pending = None
     pending_key = None
     connect_measurements = []
-    aw_sends = []
+    client_sends = []
     home_notice_results = []
     home_logs = []
 
     class HomeHintLog(logging.Handler):
         def emit(self, record):
-            if "AWEB_HOME_CHANNEL" in record.getMessage():
+            if "AWEB_STANDING_HOME_CHANNEL" in record.getMessage():
                 home_logs.append(
                     {"level": record.levelname, "text": record.getMessage()}
                 )
@@ -323,6 +287,9 @@ async def main():
     plugin_logger = logging.getLogger(cls.__module__)
     if CASE == "home_notice":
         plugin_logger.addHandler(home_log)
+
+    def body_of(args):
+        return Path(args[args.index("--body-file") + 1]).read_text()
 
     async def observe_send(self, chat_id, content, reply_to=None, metadata=None):
         result = await original_send(
@@ -333,7 +300,7 @@ async def main():
 
             if content == t(
                 "gateway.notify.no_home_channel",
-                platform="Aweb",
+                platform=PLATFORM.title(),
                 sethome_cmd="/sethome",
             ):
                 home_notice_results.append(
@@ -353,81 +320,95 @@ async def main():
         return (
             json.loads(status.read_text())
             .get("platforms", {})
-            .get("aweb", {})
+            .get(PLATFORM, {})
             .get("state")
         )
 
     async def io(self, *args):
-        nonlocal dropped
+        calls.append(list(args))
+        if (
+            failing
+            and args[:2] == ("mail", "reply")
+            and ingress.get(args[-1], {}).get("body") == "failed handling"
+        ):
+            failures.append(args[-1])
+            fault.set()
+            # Injected: the reply command is not run, so nothing is persisted
+            # and handling fails as an unreachable client would make it fail.
+            raise ConnectionError("acceptance probe: reply command not run")
         result = await original_io(self, *args)
         if CASE == "home_notice" and args[:2] in (
             ("mail", "reply"),
             ("chat", "send"),
             ("chat", "send-and-leave"),
         ):
-            aw_sends.append(
-                {
-                    "message_id": result.get("message_id"),
-                    "body": Path(args[args.index("--body-file") + 1]).read_text(),
-                }
+            client_sends.append(
+                {"message_id": result.get("message_id"), "body": body_of(args)}
             )
         if args[:2] == ("mail", "reply"):
             replies.append(
                 {
-                    "input": args[2],
-                    "body": Path(args[args.index("--body-file") + 1]).read_text(),
+                    "input": args[-1],
+                    "message_id": result.get("message_id"),
+                    "body": body_of(args),
                 }
             )
-        if (
-            CASE == "mail_retry"
-            and args[:2] == ("mail", "show")
-            and args[-1] == target
-            and not dropped
-        ):
-            dropped = True
-            fault.set()
-            # A successful real fetch whose response is lost before admission.
-            # Retrying must refetch; no synthetic message data is supplied.
-            raise ConnectionError("acceptance probe: lost completed fetch response")
-        if (
-            CASE == "hint"
-            and args[:2] == ("chat", "history")
-            and target in args
-            and not result.get("messages")
-            and not empty.is_set()
-        ):
-            empty.set()
-            await release.wait()
+        if args[:2] == ("chat", "send") and "--session-id" in args:
+            chat_replies.append(
+                {
+                    "session_id": args[args.index("--session-id") + 1],
+                    "message_id": result.get("message_id"),
+                }
+            )
         return result
 
-    async def event(self, value):
+    async def line(self, text):
         nonlocal connections
-        if value.get("type") == "connected":
-            connections += 1
-        if CASE == "health" and not connected.is_set():
-            connected.set()
-            await release.wait()  # hold the first actual parsed server frame
-        if CASE == "hint" and empty.is_set() and value.get("session_id") == target:
-            hint.set()
-        return await original_event(self, value)
-
-    async def complete(self, value, outcome):
-        await original_complete(self, value, outcome)
-        if CASE == "unauthorized" and str(value.message_id) == target:
-            handled.set()
+        kind, value = parse_line(text)
+        if kind == "stream_state":
+            lines.append({"stream_state": value["state"]})
+            if value["state"] in {"connected", "reconnected"}:
+                connections += 1
+                if CASE == "health" and not connected.is_set():
+                    connected.set()
+                    await release.wait()  # hold the first real healthy state
+        elif kind == "awakening":
+            # Presentation metadata only, never the content.
+            lines.append(
+                {
+                    "kind": value["kind"],
+                    **{
+                        k: value["meta"][k]
+                        for k in (
+                            "message_id",
+                            "session_id",
+                            "trust_status",
+                            "verified",
+                            "content_withheld",
+                            "decrypted",
+                            "responsibility_status",
+                            "sender_membership_state",
+                        )
+                        if k in value["meta"]
+                    },
+                }
+            )
+        return await original_line(self, text)
 
     async def ingress_event(self, value):
-        # v0.23.1 durable admission intentionally omits raw_message on restore.
-        # Observe the actual fetched event here, then correlate its unchanged
-        # message id at ordinary-turn entry; never fabricate a replacement.
+        # Observe the actual presented awakening here, then correlate its
+        # unchanged message id at ordinary-turn entry; never fabricate one.
+        awakening = value.raw_message
         ingress[value.message_id] = {
-            "body": value.raw_message["body"],
-            "subject": value.raw_message.get("subject")
+            "body": awakening["content"],
+            "subject": awakening["meta"].get("subject")
             if str(value.source.chat_id).startswith("mail:")
             else None,
             "text": value.text,
             "control": value.allow_gateway_control,
-            "membership": value.raw_message.get("sender_membership"),
+            "membership": cls._awakening_membership(awakening["meta"]).get(
+                "sender_membership"
+            ),
             "role_authorized": value.source.role_authorized,
         }
         return await original_handle(self, value)
@@ -453,7 +434,6 @@ async def main():
             target_marker.write_text(source.chat_id)
             await release.wait()  # delay, never replace, the real ordinary turn
         if CASE == "approval" and body == "/fixtureapproval":
-            from tools import approval
             from tools.approval_gateway_wait import _await_gateway_decision
 
             pending_key = key
@@ -505,7 +485,7 @@ async def main():
                     )
 
                     session_tokens = set_session_vars(
-                        platform="aweb", session_key=key, chat_id=source.chat_id
+                        platform=PLATFORM, session_key=key, chat_id=source.chat_id
                     )
                     token = set_current_session_key(key)
                     approval.register_gateway_notify(key, turn._approval_notify_sync)
@@ -577,28 +557,46 @@ async def main():
                 == b"[Aweb message: content only]\n" + rendered.encode()
             ), row
 
-    async def read_chat_inputs(session, inputs):
-        async def finished():
-            rows = await history(session)
-            receipt = await sql(
-                f"SELECT count(DISTINCT message_id) FROM aweb.chat_message_reads WHERE message_id IN ({','.join(repr(v) for v in inputs)})"
-            )
-            return rows if int(receipt.strip()) == len(inputs) else None
+    async def finish_chat(session, inputs):
+        """The inputs' ordinary handling has completed in the adapter. The
+        channel marked each read when it presented it, not the plugin."""
+        await until(
+            lambda: all(f"chat:{session}:{mid}" in adapter._seen for mid in inputs),
+            "ordinary content did not finish",
+            20,
+        )
+        assert await chat_read_count(inputs) == len(inputs), inputs
+        return await history(session)
 
-        return await until(finished, "ordinary content did not finish/read", 12)
+    def report(**fields):
+        # The channel marks a chat read when it presents it; the plugin never does.
+        assert not any(call[:2] == ["chat", "read"] for call in calls), calls
+        print(
+            json.dumps(
+                {
+                    "case": CASE,
+                    **fields,
+                    "client_commands": sorted({" ".join(c[:2]) for c in calls}),
+                },
+                default=str,
+            ),
+            flush=True,
+        )
+
+    async def start(gateway):
+        started = time.monotonic()
+        assert await gateway.start(), "real gateway failed startup"
+        return time.monotonic() - started
 
     cls.connect = connect
-    cls._run_aw_json = io
+    cls._run_client_json = io
     cls.handle_message = ingress_event
     cls.send = observe_send
     GatewayRunner._handle_message_with_agent = ordinary_turn
-    cls._handle_aw_event = event
-    cls.on_processing_complete = complete
+    cls._handle_stdio_line = line
     try:
-        started = time.monotonic()
-        assert await runner.start(), "real gateway failed startup"
-        runner_start_seconds = time.monotonic() - started
-        adapter = runner.adapters[Platform("aweb")]
+        runner_start_seconds = await start(runner)
+        adapter = runner.adapters[Platform(PLATFORM)]
         print(
             json.dumps(
                 {
@@ -621,10 +619,10 @@ async def main():
             )
 
         if CASE == "health":
-            await until(connected.is_set, "no real server frame")
+            await until(connected.is_set, "no real healthy state line")
             assert adapter_connect_seconds >= 4.9, connect_measurements
             assert adapter.send_path_degraded, (
-                "reports healthy before first live frame is accepted"
+                "reports healthy before its first healthy state is accepted"
             )
             await until(
                 lambda: runtime_state() == "retrying",
@@ -657,199 +655,126 @@ async def main():
                     and adapter._proc.pid != old.pid
                     and not adapter.send_path_degraded
                 ),
-                "stream did not recover on real traffic",
+                "stream did not recover",
+                12,
             )
             await until(
                 lambda: runtime_state() == "connected",
                 "recovery not exposed in Hermes status",
             )
-            print(
-                json.dumps(
-                    {
-                        "case": CASE,
-                        "old_pid": old.pid,
-                        "new_pid": adapter._proc.pid,
-                        "states": ["retrying", "connected", "retrying", "connected"],
-                        "runner_start_seconds": runner_start_seconds,
-                        "adapter_connect_seconds": adapter_connect_seconds,
-                        "connect_calls": connect_measurements,
-                    }
-                )
+            report(
+                old_pid=old.pid,
+                new_pid=adapter._proc.pid,
+                states=["retrying", "connected", "retrying", "connected"],
+                stream_states=[entry for entry in lines if "stream_state" in entry],
+                runner_start_seconds=runner_start_seconds,
+                adapter_connect_seconds=adapter_connect_seconds,
+                connect_calls=connect_measurements,
             )
         elif CASE == "team":
             teammate_chat = await send("strict teammate chat")
-            await read_chat_inputs(
+            await finish_chat(
                 teammate_chat["session_id"], [teammate_chat["message_id"]]
             )
             teammate_mail = await mail("strict teammate mail")
 
             async def admitted_mail():
-                result = await aw(
-                    RECEIVER,
-                    "mail",
-                    "show",
-                    "--message-id",
-                    teammate_mail["message_id"],
-                )
-                return result if result["messages"][0].get("read_at") else None
+                stored = await mail_row(teammate_mail["message_id"])
+                return stored if stored["read_at"] else None
 
-            await until(admitted_mail, "strict teammate mail not read", 15)
+            await until(admitted_mail, "strict teammate mail not read", 20)
             assert_content([teammate_chat["message_id"], teammate_mail["message_id"]])
-            own_team = (await aw(RECEIVER, "workspace", "status"))["selected_team"]
+            own_team = (await client(RECEIVER, "workspace", "status"))["selected_team"]
+            assert own_team == RECEIVER["team_id"], own_team
             for mid in (teammate_chat["message_id"], teammate_mail["message_id"]):
                 assert ingress[mid]["role_authorized"] is True, ingress[mid]
                 assert ingress[mid]["membership"]["state"] == "active", ingress[mid]
                 assert ingress[mid]["membership"]["team_id"] == own_team, ingress[mid]
             refusals = []
-            for actor, home in team_senders.items():
-                body = HOME / "strict-negative-body"
-                body.write_text("ordinary strict-mode negative " + actor)
-                # Identity-only mail has no team/workspace; select only its
-                # loopback service, preserving its own signing key/registry.
-                env = dict(ENV, AWEB_URL="http://127.0.0.1:28180")
-                sent = json.loads(
-                    await command(
-                        [
-                            "aw",
-                            "mail",
-                            "send",
-                            "--to",
-                            "hermes-acft1.test/hermes",
-                            "--subject",
-                            "Strict negative",
-                            "--plaintext",
-                            "--body-file",
-                            str(body),
-                            "--json",
-                        ],
-                        cwd=home,
-                        env=env,
-                    )
-                )
+            for actor_name, actor in team_senders.items():
+                text = "ordinary strict-mode negative " + actor_name
+                sent = await mail(text, sender=actor, to=RECEIVER["address"])
                 mid = sent["message_id"]
                 await until(
                     lambda mid=mid: "mail:" + mid in adapter._ignored,
-                    "strict negative not refused: " + actor,
-                    15,
+                    "strict negative not refused: " + actor_name,
+                    20,
                 )
-                fetched = (await aw(RECEIVER, "mail", "show", "--message-id", mid))[
-                    "messages"
-                ][0]
-                assert not fetched.get("read_at"), fetched
+                stored = await mail_row(mid)
+                assert stored["read_at"] is None, stored
                 assert mid not in ingress and not any(
                     row["message_id"] == mid for row in turns
                 )
                 assert not any(reply["input"] == mid for reply in replies)
                 refusals.append(
                     {
-                        "actor": actor,
+                        "actor": actor_name,
                         "transport": "mail",
                         "message_id": mid,
-                        "membership": fetched.get("sender_membership"),
+                        "presented": [
+                            entry for entry in lines if entry.get("message_id") == mid
+                        ],
                         "unread": True,
                         "ordinary_turn": False,
                         "reply": False,
                     }
                 )
-                if actor != "nonmember":
-                    chat_sent = json.loads(
-                        await command(
-                            [
-                                "aw",
-                                "chat",
-                                "send-and-leave",
-                                "hermes-acft1.test/hermes",
-                                "--start-conversation",
-                                "--plaintext",
-                                "--body-file",
-                                str(body),
-                                "--json",
-                            ],
-                            cwd=home,
-                            env=env,
-                        )
-                    )
-                    sid, cid = chat_sent["session_id"], chat_sent["message_id"]
-                    await until(
-                        lambda sid=sid, cid=cid: (
-                            f"chat:{sid}:{cid}" in adapter._ignored
-                        ),
-                        "strict chat negative not refused: " + actor,
-                        15,
-                    )
-                    fetched_chat = await aw(
-                        RECEIVER, "chat", "history", "--session-id", sid
-                    )
-                    incoming = next(
-                        row
-                        for row in fetched_chat["messages"]
-                        if row["message_id"] == cid
-                    )
-                    read_count = await sql(
-                        f"SELECT count(*) FROM aweb.chat_message_reads WHERE message_id='{cid}'"
-                    )
-                    assert int(read_count.strip()) == 0, fetched_chat
-                    assert cid not in ingress and not any(
-                        row["message_id"] == cid for row in turns
-                    )
-                    assert len(fetched_chat["messages"]) == 1, fetched_chat
-                    refusals.append(
-                        {
-                            "actor": actor,
-                            "transport": "chat",
-                            "message_id": cid,
-                            "membership": incoming.get("sender_membership"),
-                            "unread": True,
-                            "ordinary_turn": False,
-                            "reply": False,
-                        }
-                    )
-            assert len(refusals) == 5, refusals
-            print(
-                json.dumps(
+                chat_sent = await send(text, sender=actor, to=RECEIVER["address"])
+                sid, cid = chat_sent["session_id"], chat_sent["message_id"]
+                await until(
+                    lambda sid=sid, cid=cid: f"chat:{sid}:{cid}" in adapter._ignored,
+                    "strict chat negative not refused: " + actor_name,
+                    20,
+                )
+                assert cid not in ingress and not any(
+                    row["message_id"] == cid for row in turns
+                )
+                assert not any(r["session_id"] == sid for r in chat_replies)
+                refusals.append(
                     {
-                        "case": CASE,
-                        "own_team": own_team,
-                        "turns": turns,
-                        "admitted": [
-                            ingress[teammate_chat["message_id"]],
-                            ingress[teammate_mail["message_id"]],
+                        "actor": actor_name,
+                        "transport": "chat",
+                        "message_id": cid,
+                        "presented": [
+                            entry for entry in lines if entry.get("message_id") == cid
                         ],
-                        "refusals": refusals,
-                        "runner_start_seconds": runner_start_seconds,
-                        "adapter_connect_seconds": adapter_connect_seconds,
-                        "connect_calls": connect_measurements,
+                        # The channel marked it read when it presented it.
+                        "read_on_presentation": await chat_read_count([cid]) == 1,
+                        "ordinary_turn": False,
+                        "reply": False,
                     }
                 )
+            assert len(refusals) == 4, refusals
+            report(
+                own_team=own_team,
+                turns=turns,
+                admitted=[
+                    ingress[teammate_chat["message_id"]],
+                    ingress[teammate_mail["message_id"]],
+                ],
+                refusals=refusals,
+                runner_start_seconds=runner_start_seconds,
+                adapter_connect_seconds=adapter_connect_seconds,
             )
         elif CASE == "clarify":
             first = await send("require-clarify")
             session = first["session_id"]
-            rows = await read_chat_inputs(session, [first["message_id"]])
+            await finish_chat(session, [first["message_id"]])
             second = await send("2", session)
             third = await send("/help", session)
             ids = [r["message_id"] for r in (first, second, third)]
-            rows = await read_chat_inputs(session, ids)
+            rows = await finish_chat(session, ids)
             assert_content(ids)
             assert (
                 len(prompt_results) == 1
                 and prompt_results[0]["outcome"] == "undelivered"
             ), prompt_results
-            assert all(
-                "PRIVATE CLARIFY DETAILS" not in r["body"]
-                for r in rows
-                if r.get("from_agent") == "hermes"
-            ), rows
-            print(
-                json.dumps(
-                    {
-                        "case": CASE,
-                        "rows": rows,
-                        "turns": turns,
-                        "prompt_results": prompt_results,
-                    }
-                )
+            outgoing = [r for r in rows if r["message_id"] not in ids]
+            assert outgoing, rows
+            assert all("PRIVATE CLARIFY DETAILS" not in r["body"] for r in outgoing), (
+                rows
             )
+            report(rows=rows, turns=turns, prompt_results=prompt_results)
         elif CASE == "approval":
             first = await send("/fixtureapproval")
             session = first["session_id"]
@@ -865,34 +790,31 @@ async def main():
                     r["message_id"] in adapter._lanes["chat:" + session].pending
                     for r in inputs
                 ),
-                "pending approval replies were not fetched",
+                "pending approval replies were not presented",
             )
             assert pending is not None and not pending.done(), (
                 "aweb resolved the pending approval"
             )
             assert len(turns) == 1, "remote control bypassed the ordinary input lane"
             ids = [r["message_id"] for r in inputs]
-            count = await sql(
-                f"SELECT count(*) FROM aweb.chat_message_reads WHERE message_id IN ({','.join(repr(v) for v in ids)})"
-            )
-            assert count.strip() == "0", "queued control-shaped content was consumed"
             from tools import approval
 
             pending_barrier = {
                 "registry_pending": approval.has_blocking_approval(pending_key),
                 "thread_pending": not pending.done(),
                 "queued_ids": list(ids),
-                "read_count": int(count.strip()),
+                # Presented and so marked read by the channel, yet not handled.
+                "read_on_presentation": await chat_read_count(ids),
             }
             assert pending_barrier["registry_pending"], pending_barrier
             approval.unregister_gateway_notify(
                 pending_key
             )  # LOCAL withdrawal, never an aweb command
             ids.insert(0, first["message_id"])
-            await read_chat_inputs(session, ids)
+            await finish_chat(session, ids)
             blocked = await send("require-approval", session)
             ids.append(blocked["message_id"])
-            rows = await read_chat_inputs(session, ids)
+            rows = await finish_chat(session, ids)
             assert_content(ids)
             assert len(prompt_results) == 2 and not prompt_results[-1]["approved"], (
                 prompt_results
@@ -900,21 +822,15 @@ async def main():
             assert prompt_results[0]["choice"] is None and prompt_results[0].get(
                 "cancelled"
             ), prompt_results
-            assert all(
-                "PRIVATE APPROVAL DETAILS" not in r["body"]
-                for r in rows
-                if r.get("from_agent") == "hermes"
-            ), rows
-            print(
-                json.dumps(
-                    {
-                        "case": CASE,
-                        "rows": rows,
-                        "turns": turns,
-                        "pending_barrier": pending_barrier,
-                        "prompt_results": prompt_results,
-                    }
-                )
+            outgoing = [r for r in rows if r["message_id"] not in ids]
+            assert all("PRIVATE APPROVAL DETAILS" not in r["body"] for r in outgoing), (
+                rows
+            )
+            report(
+                rows=rows,
+                turns=turns,
+                pending_barrier=pending_barrier,
+                prompt_results=prompt_results,
             )
         elif CASE == "stop":
             first = await send("/fixturehold")
@@ -925,108 +841,26 @@ async def main():
             stop = await send("/stop", session)
             await until(
                 lambda: stop["message_id"] in adapter._lanes["chat:" + session].pending,
-                "queued /stop was not fetched",
+                "queued /stop was not presented",
             )
             assert len(turns) == 1, "aweb /stop interrupted the ordinary turn"
-            count = await sql(
-                f"SELECT count(*) FROM aweb.chat_message_reads WHERE message_id='{stop['message_id']}'"
-            )
-            assert count.strip() == "0", "queued /stop was consumed as control"
             release.set()  # LOCAL test owner releases the delay
             ids = [first["message_id"], stop["message_id"]]
-            await read_chat_inputs(session, ids)
+            await finish_chat(session, ids)
             assert_content(ids)
             release.clear()
             (HOME / "blocked").unlink(missing_ok=True)
-            unfinished = await send("unfinished", session)
+            # Shutdown leaves unfinished mail unread (a chat was read when presented).
+            unfinished = await mail("unfinished")
             await until(
                 lambda: (HOME / "blocked").exists(),
                 "follow-up ordinary hold not reached",
             )
             await runner.stop()
-            count = await sql(
-                f"SELECT count(*) FROM aweb.chat_message_reads WHERE message_id='{unfinished['message_id']}'"
-            )
-            assert count.strip() == "0", "shutdown consumed unfinished content"
-            print(
-                json.dumps(
-                    {
-                        "case": CASE,
-                        "input_ids": ids,
-                        "turns": turns,
-                        "unfinished": unfinished["message_id"],
-                    }
-                )
-            )
-        elif CASE == "hint":
-            first = await send("/fixtureecho first")
-            target = first["session_id"]
-            await until(empty.is_set, "no empty real history snapshot to hold")
-            stream_pid, stream_connections = adapter._proc.pid, connections
-            second = await send("/fixtureecho second", target)
-            await until(
-                hint.is_set,
-                "fresh real server summary did not arrive while response held",
-            )
-            release.set()
-
-            async def finished():
-                rows = await history(target)
-                read = await sql(
-                    f"SELECT count(*) FROM aweb.chat_message_reads WHERE message_id='{second['message_id']}'"
-                )
-                return rows if read.strip() == "1" else None
-
-            rows = await until(finished, "fresh hint lost at empty-history boundary", 8)
-            assert_content([first["message_id"], second["message_id"]])
-            assert (
-                adapter._proc.pid == stream_pid and connections == stream_connections
-            ), "race test recovered through reconnect"
-            print(
-                json.dumps(
-                    {
-                        "case": CASE,
-                        "session": target,
-                        "input": second,
-                        "rows": rows,
-                        "stream_pid": stream_pid,
-                        "connected_frames": connections,
-                    }
-                )
-            )
-        elif CASE == "unauthorized":
-            first = await mail("/fixtureecho unauthorized", sender=Path(UNAUTHORIZED))
-            target = first["message_id"]
-            await until(
-                handled.is_set,
-                "unauthorized input never reached the real Hermes refusal boundary",
-            )
-            read = await sql(
-                f"SELECT read_at IS NULL FROM aweb.messages WHERE message_id='{target}'"
-            )
-            replies_count = await sql(
-                f"SELECT count(*) FROM aweb.messages WHERE conversation_id='{first['conversation_id']}' AND from_alias='hermes'"
-            )
-            assert read.strip() == "t", "unauthorized input was marked read"
-            assert replies_count.strip() == "0", "unauthorized input received a reply"
-            print(
-                json.dumps(
-                    {"case": CASE, "input": target, "unread": True, "reply_count": 0}
-                )
-            )
-        elif CASE == "mail_retry":
-            first = await mail("/fixtureecho retry")
-            target = first["message_id"]
-            await until(fault.is_set, "fetch fault was not exercised")
-
-            async def finished():
-                data = await aw(RECEIVER, "mail", "show", "--message-id", target)
-                return data if data["messages"][0].get("read_at") else None
-
-            receipt = await until(
-                finished, "lost fetch was never retried/acknowledged", 5
-            )
-            print(json.dumps({"case": CASE, "receipt": receipt, "replies": replies}))
+            stored = await mail_row(unfinished["message_id"])
+            assert stored["read_at"] is None, "shutdown consumed unfinished mail"
+            assert not any(r["input"] == unfinished["message_id"] for r in replies)
+            report(input_ids=ids, turns=turns, unfinished=stored)
         elif CASE == "mail_routes":
             first = await mail("/fixturehold")
             chat_id = "mail:" + first["conversation_id"]
@@ -1036,52 +870,124 @@ async def main():
             second = await mail("/stop", first["conversation_id"])
             await until(
                 lambda: second["message_id"] in adapter._lanes[chat_id].pending,
-                "queued mail body was not fetched",
+                "queued mail body was not presented",
             )
             assert len(turns) == 1 and not replies, (
                 "mail body bypassed the ordinary lane"
             )
-            read = await sql(
-                f"SELECT read_at IS NULL FROM aweb.messages WHERE message_id='{second['message_id']}'"
-            )
-            assert read.strip() == "t", "queued slash-bearing mail was consumed"
+            stored = await mail_row(second["message_id"])
+            assert stored["read_at"] is None, "queued slash-bearing mail was consumed"
             release.set()
             ids = [first["message_id"], second["message_id"]]
-            await until(lambda: len(replies) >= 2, "ordinary mail replies missing", 12)
+            await until(lambda: len(replies) >= 2, "ordinary mail replies missing", 20)
             assert [r["input"] for r in replies] == ids, replies
             assert_content(ids)
-            print(
-                json.dumps(
-                    {
-                        "case": CASE,
-                        "input_ids": ids,
-                        "reply_inputs": [r["input"] for r in replies],
-                        "turns": turns,
-                    }
+
+            async def acknowledged():
+                rows = [await mail_row(mid) for mid in ids]
+                return rows if all(r["read_at"] for r in rows) else None
+
+            inputs = await until(acknowledged, "replied mail not acknowledged", 20)
+            # The native reply acknowledges its source itself once the reply
+            # is sent (mail_reply.go); the plugin's own ack follows the reply.
+            for mid in ids:
+                reply_at = next(
+                    i
+                    for i, c in enumerate(calls)
+                    if c[:2] == ["mail", "reply"] and c[-1] == mid
                 )
+                ack_at = calls.index(["mail", "ack", "--", mid])
+                assert reply_at < ack_at, calls
+            routes = []
+            for stored, reply in zip(inputs, replies):
+                answer_row = await mail_row(reply["message_id"])
+                # The reply is in the input's conversation and exists before
+                # the input is acknowledged.
+                assert answer_row["conversation_id"] == stored["conversation_id"], (
+                    answer_row,
+                    stored,
+                )
+                assert answer_row["created_at"] <= stored["read_at"], (
+                    answer_row,
+                    stored,
+                )
+                routes.append({"input": stored, "reply": answer_row})
+            report(input_ids=ids, routes=routes, turns=turns)
+        elif CASE == "mail_failed":
+            first = await mail("failed handling")
+            target = first["message_id"]
+            await until(fault.is_set, "reply fault was not exercised", 20)
+            # Hermes's send and its plain-text fallback both fail.
+            await until(
+                lambda: len(failures) >= 2, "the plain-text fallback was not tried", 20
+            )
+            during = await mail_row(target)
+            assert during["read_at"] is None, "failed handling acknowledged the mail"
+            await runner.stop()
+            after_stop = await mail_row(target)
+            assert after_stop["read_at"] is None, after_stop
+            # A fresh gateway on the same seat: the channel does not present
+            # the mail again, and it stays unread.
+            failing = False
+            presented_before, lines_before = len(ingress), len(lines)
+            runner = GatewayRunner()
+            await start(runner)
+            adapter = runner.adapters[Platform(PLATFORM)]
+            await until(
+                lambda: not adapter.send_path_degraded, "restarted stream not healthy"
+            )
+            await asyncio.sleep(5)
+            assert len(ingress) == presented_before, ingress
+            assert not any(
+                entry.get("message_id") == target for entry in lines[lines_before:]
+            )
+            after_restart = await mail_row(target)
+            assert after_restart["read_at"] is None, after_restart
+            # Explicit recovery by the seat's owner, through the client.
+            shown = await client(RECEIVER, "mail", "show", "--message-id", target)
+            await client(RECEIVER, "mail", "ack", "--", target)
+            recovered = await mail_row(target)
+            assert recovered["read_at"] is not None, recovered
+            assert set(failures) == {target}, failures
+            replied = await row(
+                "SELECT count(*) AS n FROM aweb.messages"
+                " WHERE conversation_id = $1::uuid AND from_alias = 'hermes'",
+                during["conversation_id"],
+            )
+            assert replied["n"] == 0, replied
+            report(
+                input=target,
+                fault="reply command not run (injected), on every attempt",
+                attempts=len(failures),
+                persisted_replies=replied["n"],
+                unread_during=True,
+                unread_after_stop=True,
+                unread_after_restart=True,
+                recovered=recovered,
+                shown_ids=[m["message_id"] for m in shown["messages"]],
             )
         elif CASE == "home_notice":
             inputs, histories = [], []
 
-            async def first_response(session):
+            async def first_response(session, ids):
                 rows = await history(session)
-                return (
-                    rows if any(r.get("from_agent") == "hermes" for r in rows) else None
-                )
+                return rows if any(r["message_id"] not in ids for r in rows) else None
 
             for text in ("first plain message", "second new conversation"):
                 first = await send(text)
                 inputs.append(first)
-                await read_chat_inputs(first["session_id"], [first["message_id"]])
+                await finish_chat(first["session_id"], [first["message_id"]])
                 rows = await until(
-                    lambda session=first["session_id"]: first_response(session),
+                    lambda s=first["session_id"], m=first["message_id"]: first_response(
+                        s, [m]
+                    ),
                     "real provider response missing",
                 )
-                outgoing = [r for r in rows if r.get("from_agent") == "hermes"]
+                outgoing = [r for r in rows if r["message_id"] != first["message_id"]]
                 assert len(outgoing) == 1, rows
-                assert "AWEB_HOME_CHANNEL" not in outgoing[0]["body"], outgoing
+                assert "AWEB_STANDING_HOME_CHANNEL" not in outgoing[0]["body"], outgoing
                 histories.append(rows)
-            assert len(aw_sends) == 2, aw_sends
+            assert len(client_sends) == 2, client_sends
             assert len(home_notice_results) == 2 and all(
                 r["success"] for r in home_notice_results
             ), home_notice_results
@@ -1089,18 +995,18 @@ async def main():
             assert (
                 "optional" in home_logs[0]["text"] and "restart" in home_logs[0]["text"]
             ), home_logs
-            os.environ["AWEB_HOME_CHANNEL"] = "alice"
+            os.environ["AWEB_STANDING_HOME_CHANNEL"] = "alice"
             third = await send("home configured locally")
             inputs.append(third)
-            await read_chat_inputs(third["session_id"], [third["message_id"]])
+            await finish_chat(third["session_id"], [third["message_id"]])
             rows = await until(
-                lambda: first_response(third["session_id"]),
+                lambda: first_response(third["session_id"], [third["message_id"]]),
                 "configured-home response missing",
             )
-            assert len([r for r in rows if r.get("from_agent") == "hermes"]) == 1, rows
+            assert len([r for r in rows if r["message_id"] != third["message_id"]]) == 1
             histories.append(rows)
             assert (
-                len(aw_sends) == 3
+                len(client_sends) == 3
                 and len(home_notice_results) == 2
                 and len(home_logs) == 1
             )
@@ -1108,27 +1014,52 @@ async def main():
 
             quote = "Quoted text:\n" + t(
                 "gateway.notify.no_home_channel",
-                platform="Aweb",
+                platform=PLATFORM.title(),
                 sethome_cmd="/sethome",
             )
             result = await adapter.send(
                 "chat:" + third["session_id"], quote, reply_to=third["message_id"]
             )
-            assert result.success and aw_sends[-1]["body"] == quote, aw_sends
-            assert len(aw_sends) == 4 and len(home_logs) == 1
+            assert result.success and client_sends[-1]["body"] == quote, client_sends
+            assert len(client_sends) == 4 and len(home_logs) == 1
             assert_content([r["message_id"] for r in inputs])
-            print(
-                json.dumps(
-                    {
-                        "case": CASE,
-                        "histories": histories,
-                        "aw_sends": aw_sends,
-                        "home_notice_results": home_notice_results,
-                        "home_logs": home_logs,
-                        "turns": turns,
-                    }
-                )
+            report(
+                histories=histories,
+                client_sends=client_sends,
+                home_notice_results=home_notice_results,
+                home_logs=home_logs,
+                turns=turns,
             )
+        elif CASE == "unverified":
+            queued = json.loads(UNVERIFIED_FILE.read_text())
+            target = queued["message_id"]
+            presented = await until(
+                lambda: [entry for entry in lines if entry.get("message_id") == target],
+                "the queued mail was not presented",
+                30,
+            )
+            await asyncio.sleep(3)
+            awakening = presented[0]
+            assert not (
+                awakening.get("verified") == "true"
+                and awakening.get("trust_status") in VERIFIED
+                and awakening.get("content_withheld") != "true"
+            ), awakening
+            assert target not in ingress and not turns, (ingress, turns)
+            assert not replies, replies
+            stored = await mail_row(target)
+            assert stored["read_at"] is None, stored
+            assert not adapter.send_path_degraded, "the receiver's stream degraded"
+            report(
+                input=queued,
+                presented=presented,
+                stored=stored,
+                stream_states=[entry for entry in lines if "stream_state" in entry],
+                ordinary_turn=False,
+                reply=False,
+            )
+        else:
+            raise AssertionError("unknown case " + CASE)
     finally:
         release.set()
         (HOME / "release").touch()
@@ -1140,9 +1071,8 @@ async def main():
             await asyncio.wait_for(asyncio.gather(pending, return_exceptions=True), 2)
         await runner.stop()
         cls.connect = original_connect
-        cls._run_aw_json = original_io
-        cls._handle_aw_event = original_event
-        cls.on_processing_complete = original_complete
+        cls._run_client_json = original_io
+        cls._handle_stdio_line = original_line
         cls.handle_message = original_handle
         GatewayRunner._handle_message_with_agent = original_turn
         cls.send = original_send
