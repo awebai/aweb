@@ -1250,12 +1250,15 @@ def message_row(message_id):
     )
 
 
-def exact_read(reader, author, recipient, message_id, conversation, subject, body):
+def exact_read(
+    reader, author, recipient, message_id, conversation, subject, body, encrypted=False
+):
     """mail show --message-id through the reader's home: the exact message,
-    plain, verified, from the author's did:key to the recipient's, as the
-    service stores it, its signed payload binding the same message. The checks
-    are aw's read_message (main's scripts/e2e/user_paths.py) and the v1
-    delivery probe's plaintext binding (docs/design/aweb-cli.md, A.5)."""
+    verified, from the author's did:key to the recipient's, as the service
+    stores it. Plain mail's signed payload, or encrypted mail's envelope, binds
+    the same message. The checks are aw's read_message (main's
+    scripts/e2e/user_paths.py) and the v1 delivery probe's two bindings
+    (docs/design/aweb-cli.md, A.5)."""
     shown = answer(
         mail(reader, "show", "--message-id", message_id),
         "aweb mail show --message-id",
@@ -1268,15 +1271,45 @@ def exact_read(reader, author, recipient, message_id, conversation, subject, bod
         conversation_id=conversation,
         subject=subject,
         body=body,
-        content_mode="legacy_plaintext_v1",
+        content_mode="encrypted_v2" if encrypted else "legacy_plaintext_v1",
         verification_status="verified",
         from_did=author["did"],
         to_did=recipient["did"],
         message_version=message_row(message_id)["message_version"],
     )
     got = {key: message.get(key) for key in expected}
+    # An empty subject may be omitted.
+    got["subject"] = message.get("subject") or ""
     if got != expected or message.get("type") not in (None, "mail"):
         raise AssertionError(f"read {got} ({message.get('type')}), expected {expected}")
+    if encrypted:
+        envelope = message.get("encrypted_envelope") or {}
+        bound = dict(
+            message_version=envelope.get("message_version"),
+            envelope_type=envelope.get("envelope_type"),
+            kind=envelope.get("kind"),
+            message_id=envelope.get("message_id"),
+            conversation_id=envelope.get("conversation_id"),
+            from_did=(envelope.get("from") or {}).get("did"),
+            from_stable_id=(envelope.get("from") or {}).get("stable_id"),
+            recipients=[
+                (r.get("did"), r.get("encryption_key_id"))
+                for r in envelope.get("recipients") or []
+            ],
+        )
+        binds = dict(
+            message_version=2,
+            envelope_type="aweb.e2ee.message",
+            kind="mail",
+            message_id=message_id,
+            conversation_id=conversation,
+            from_did=author["did"],
+            from_stable_id=None,
+            recipients=[(recipient["did"], published_keys(recipient)["key_id"])],
+        )
+        if bound != binds:
+            raise AssertionError(f"the envelope binds {bound}, not {binds}")
+        return message
     if not message.get("signed_payload"):
         raise AssertionError(f"plain mail read with no signed payload: {message}")
     proof = json.loads(message["signed_payload"])
@@ -1439,6 +1472,138 @@ def mail_send_reply_show():
         refused_non_participant=foreign,
         refused_missing=missing,
         refused_wrong_team=dict(exit=code, error=error),
+    )
+
+
+def stored_plaintext(message_id, *texts):
+    """Which of texts the service's stored row for the message contains."""
+    row = server_row(
+        "SELECT row_to_json(t)::text AS row FROM aweb.messages t "
+        "WHERE message_id = $1::uuid",
+        message_id,
+    )
+    return [text for text in texts if text in row["row"]]
+
+
+def encrypted_row(message_id):
+    """An encrypted message as the service stores it: v2, its plaintext body
+    withheld."""
+    row = message_row(message_id)
+    if (row["content_mode"], row["message_version"], row["body"]) != (
+        "encrypted_v2",
+        2,
+        "",
+    ):
+        raise AssertionError(f"the service holds {row}")
+    return row
+
+
+def mail_encrypted_send_reply_show():
+    """Encrypted mail between members of one team on one server: --e2ee
+    encrypts to the recipient's published key, the service stores no plaintext
+    of it, and the recipient's exact read opens it. A reply, and a send that
+    continues the conversation, stay encrypted with no flag (no downgrade);
+    plaintext follows only an explicit --plaintext. --e2ee to a teammate with no
+    published key refuses, storing nothing and sending no plaintext instead."""
+    member, sender, keyless = correspondents("cipher", "keyless")
+    sender = dict(sender, domain=member["domain"])
+    answer(key_command(member, "setup"), "aweb id encryption-key setup")
+    subject = f"sealed {secrets.token_hex(4)}"
+    body = f"secret {secrets.token_hex(8)}"
+    sent = send(
+        sender, "--e2ee", "--to", member["alias"], "--subject", subject, body=body
+    )
+    first, conversation = sent["message_id"], sent["conversation_id"]
+    stored = encrypted_row(first)
+    if (stored["from_did"], stored["to_did"], stored["conversation_id"]) != (
+        sender["did"],
+        member["did"],
+        conversation,
+    ):
+        raise AssertionError(f"the service holds {stored}")
+    if stored_plaintext(first, subject, body):
+        raise AssertionError("the service stores the encrypted message's plaintext")
+    exact_read(member, sender, member, first, conversation, subject, body, True)
+    # The reply, with no flag, is encrypted: a reply never downgrades.
+    replied = answer(
+        mail(member, "reply", first, "--body-file", body_file(body + "/reply")),
+        "aweb mail reply",
+    )
+    if replied["conversation_id"] != conversation:
+        raise AssertionError(f"the reply went to {replied}")
+    encrypted_row(replied["message_id"])
+    if stored_plaintext(replied["message_id"], body + "/reply"):
+        raise AssertionError("the service stores the reply's plaintext")
+    exact_read(
+        sender,
+        member,
+        sender,
+        replied["message_id"],
+        conversation,
+        f"Re: {subject}",
+        body + "/reply",
+        True,
+    )
+    # A send that names the conversation inherits its encryption.
+    continued = send(sender, "--conversation-id", conversation, body=body + "/more")
+    encrypted_row(continued["message_id"])
+    exact_read(
+        member,
+        sender,
+        member,
+        continued["message_id"],
+        conversation,
+        # send --conversation-id with no --subject sends none.
+        "",
+        body + "/more",
+        True,
+    )
+    # Plaintext only by the explicit choice.
+    chosen = answer(
+        mail(
+            member,
+            "reply",
+            continued["message_id"],
+            "--plaintext",
+            "--body-file",
+            body_file(body + "/plain"),
+        ),
+        "aweb mail reply --plaintext",
+    )
+    if message_row(chosen["message_id"])["content_mode"] != "legacy_plaintext_v1":
+        raise AssertionError("an explicit --plaintext reply was not plaintext")
+    # --e2ee to a teammate with no published key fails closed: nothing stored,
+    # no plaintext sent in its place.
+    keyless = dict(keyless, domain=member["domain"])
+    if published_keys(keyless)["keys"] != 0:
+        raise AssertionError("the keyless teammate has a published key")
+    before = store_digests((*STORE_TABLES, "aweb.messages"))
+    path = WORK / "aweb" / f"body-keyless-{secrets.token_hex(4)}.md"
+    path.write_text("never sent\n")
+    refused = mail(
+        sender,
+        "send",
+        "--e2ee",
+        "--to",
+        keyless["alias"],
+        "--subject",
+        "never",
+        "--body-file",
+        str(path),
+    )
+    if refused.returncode == 0:
+        raise AssertionError(f"--e2ee to a keyless teammate sent: {refused.stdout}")
+    if store_digests((*STORE_TABLES, "aweb.messages")) != before:
+        raise AssertionError("a refused encrypted send changed the store")
+    return dict(
+        member=member["alias"],
+        sender=sender["alias"],
+        sent=sent,
+        stored=stored,
+        reply=replied,
+        continuation=continued,
+        explicit_plaintext=chosen,
+        refused_keyless=dict(exit=refused.returncode, stdout=refused.stdout),
     )
 
 
@@ -2066,6 +2231,7 @@ CASES = {
     "aweb/mail/unread-count": mail_unread_count,
     "aweb/mail/inbox": mail_inbox,
     "aweb/mail/send-reply-show": mail_send_reply_show,
+    "aweb/mail/encrypted-send-reply-show": mail_encrypted_send_reply_show,
     "aweb/chat/send-and-leave": chat_send_and_leave,
     "aweb/chat/send-and-wait": chat_send_and_wait,
     "aweb/chat/send": chat_send,

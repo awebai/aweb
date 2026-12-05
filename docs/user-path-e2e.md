@@ -85,6 +85,14 @@ It returns its evidence, or raises.
   verified), which marks nothing read. A teammate who is no participant is
   refused exactly as for an id that does not exist, and a `--team` the home is
   no member of is refused; neither changes the store, the messages or the home.
+- `aweb/mail/encrypted-send-reply-show` has a teammate send a member mail
+  with `--e2ee` once the member has published its key. The service stores the
+  message as encrypted v2 with no plaintext of it anywhere in its row, and the
+  member's exact read opens it, its envelope bound to the message, both
+  parties and the member's published key. A reply, and a send naming the
+  conversation, stay encrypted with no flag; plaintext follows only an
+  explicit `--plaintext`. `--e2ee` to a teammate with no published key refuses
+  and changes no stored message.
 - `aweb/id-create/no-address` creates a machine's registered identity with
   `aweb id create --no-address --registry`, reads its key back from the
   registry, and checks that a second create in the same home refuses with
