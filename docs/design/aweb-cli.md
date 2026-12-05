@@ -2068,9 +2068,35 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
       - upgrade git, for `old-git`;
       - retry, for `timeout`;
       - this host's cache of the workspace host, for the rest.
-  - **The resolution's `reason`** is closed: `not-read`, `not-listed`, and
-    `not-verified` (v9 §1.2), a requested package that was selected but
-    not verified, so no manifest was read.
+  - **A resolution's `unresolved`** is `{code, reason, message?}`, plus
+    `repoKey` for one code (AW Tests' v15).
+    - `code` matches `^E_[A-Z0-9_]{1,62}$`.
+    - `reason` is closed **per code**, so aw keeps the remedy each reason
+      carries:
+      - `E_NOT_A_MEMBER`: `not-listed` or `not-read`;
+      - `E_PACKAGE_MISSING`: `not-verified` (v9 §1.2: a requested package
+        that was selected but not verified, so no manifest was read),
+        `undeclared`, `no-lock`, `no-catalog`, or null;
+      - `E_WORKSPACE_SCHEMA`: `manifest-contract`, or null;
+      - `E_REMOTE_UNREADABLE`: a row reason from the §4.2 projection
+        (`not-cached`, `old-git`, `timeout`, `git-failed`, `damaged`,
+        `cache`, `unreadable`, or `unknown` only with the cancellation),
+        with none of the diagnostic keys;
+      - every other code: null.
+    - **The producer's fallback:** a reason that is not in its code's set,
+      now or later, is sent as null, never verbatim. A new framework reason
+      cannot break the closed set, and it reaches no remedy unreviewed.
+    - `repoKey` is required with `E_NOT_A_MEMBER` and refused with any other
+      code. It is the normalised key the resolver looked up, at most
+      1 024 bytes. On `not-listed` it names the undeclared source; on
+      `not-read`, the requested source that was unavailable. Go compares it
+      with its typed source mapping by bytes, as it compares a resolved
+      `repoKey`, and never parses it.
+    - aw renders a remedy from `code` and `reason` alone: declare the
+      package for `undeclared`; run with a deployment for `no-lock`; give
+      the catalogue for `no-catalog`; the row reason's own remedy for
+      `E_REMOTE_UNREADABLE`. A code it has no remedy for says only that the
+      capability was not resolved, with no guess.
   - **The reason set is closed.** A reason outside it, a diagnostic key on any
     other reason, a value out of its pattern, or two non-null diagnostics
     break the closed schema. So do `fault` on any other reason or outside
@@ -2213,7 +2239,15 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
   with each `host` reason. It refuses as `result-shape`: `fault` on another
   reason; a fifth `fault`; `host` with another fault; `host-unread` without
   `host`; a `host` with two non-null diagnostics, an out-of-pattern value or
-  a `message`; and a resolution `reason` outside its three.
+  a `message`.
+- **Resolutions:** the decoder accepts each code's reasons, and null where
+  its set allows it; `repoKey` with `E_NOT_A_MEMBER` (`not-listed` and
+  `not-read`). It refuses as `result-shape`: a reason outside its code's
+  set (`undeclared` on `E_NOT_A_MEMBER`, any reason on
+  `E_CAPABILITY_MISSING`); `E_NOT_A_MEMBER` without `repoKey`; `repoKey` on
+  another code or over 1 024 bytes; a diagnostic key on an
+  `E_REMOTE_UNREADABLE` reason; and a `code` out of its pattern. On the
+  producer side, a reason outside its code's set is sent as null.
 - **Diagnostic rows:** the decoder accepts each of `git-failed` (one non-null
   diagnostic, and all null), `timeout`, `unknown` with `cancelled: true`, and
   `old-git` (with a version, and null). It refuses as `result-shape`: two
