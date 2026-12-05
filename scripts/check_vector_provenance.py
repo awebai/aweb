@@ -65,12 +65,44 @@ class RuntimeCatalogue:
     docs/vectors is held to exact bytes, and each package that reads it at run
     time ships a tracked, byte-identical resource (written by
     --sync-runtime-catalogues). Each reader states the edition and digest it
-    accepts with these exact markers."""
+    accepts with these exact markers. Each type stub is generated from the
+    authority's bytes, and nothing else is accepted in its place."""
 
     size: int
     sha256: str
     resources: tuple[PurePosixPath, ...]
     readers: Mapping[PurePosixPath, tuple[str, ...]]
+    stubs: Mapping[PurePosixPath, Callable[[bytes], bytes]]
+
+
+def _organisation_operations_stub(body: bytes) -> bytes:
+    """The type stub of awid.organisation_operations for the catalogue ``body``:
+    the edition, digest and resource as literals, and one Operation member per
+    name, spelt as the runtime spells it (upper case, dots as underscores)."""
+    catalogue = json.loads(body)
+    members = "".join(
+        f'    {name.upper().replace(".", "_")} = "{name}"\n'
+        for name in catalogue["operations"]
+    )
+    return (
+        "# Generated from docs/vectors/organisation-operations-v1.json by\n"
+        "# scripts/check_vector_provenance.py --sync-runtime-catalogues; the check\n"
+        "# refuses any other text.\n"
+        "from enum import StrEnum\n"
+        "from typing import Final, Literal\n"
+        "\n"
+        f"EDITION: Final[Literal[{catalogue['v']}]]\n"
+        f'SHA256: Final[Literal["{hashlib.sha256(body).hexdigest()}"]]\n'
+        'RESOURCE: Final[Literal["organisation-operations-v1.json"]]\n'
+        "\n"
+        "class OperationCatalogueUnavailable(Exception):\n"
+        "    code: str\n"
+        "\n"
+        "def read_operations(data: bytes) -> tuple[str, ...]: ...\n"
+        "\n"
+        "class Operation(StrEnum):\n"
+        f"{members}"
+    ).encode()
 
 
 ORGANISATION_OPERATIONS_SHA256 = (
@@ -95,6 +127,11 @@ RUNTIME_CATALOGUES = {
                 f'const OrganisationOperationsSHA256 = "{ORGANISATION_OPERATIONS_SHA256}"\n',
                 "//go:embed data/organisation-operations-v1.json\n",
             ),
+        },
+        stubs={
+            PurePosixPath(
+                "awid/src/awid/organisation_operations.pyi"
+            ): _organisation_operations_stub,
         },
     ),
 }
@@ -1246,21 +1283,32 @@ def _runtime_catalogue_failures(
                     failures.append(
                         f"runtime catalogue reader does not state {marker.strip()!r}: {reader}"
                     )
+        for stub, generate in catalogue.stubs.items():
+            if stub not in tracked:
+                failures.append(f"missing runtime catalogue stub: {stub}")
+            elif read(stub) != generate(body):
+                failures.append(
+                    f"runtime catalogue stub differs from its generated text: {stub}"
+                )
     return failures
 
 
 def sync_runtime_catalogues(root: Path) -> list[PurePosixPath]:
-    """Write each runtime resource from its authority; return the ones changed."""
+    """Write each runtime resource and type stub from its authority; return the
+    ones changed."""
     written = []
     for authority, catalogue in RUNTIME_CATALOGUES.items():
         body = read_bytes(root, authority)
-        for resource in catalogue.resources:
-            target = root / Path(*resource.parts)
-            if target.is_file() and target.read_bytes() == body:
+        generated = {resource: body for resource in catalogue.resources} | {
+            stub: generate(body) for stub, generate in catalogue.stubs.items()
+        }
+        for path, content in generated.items():
+            target = root / Path(*path.parts)
+            if target.is_file() and target.read_bytes() == content:
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(body)
-            written.append(resource)
+            target.write_bytes(content)
+            written.append(path)
     return written
 
 
@@ -1512,6 +1560,33 @@ def _expect_runtime_catalogue_mutations_refused(
                     overrides={reader: stale},
                     expected=f"runtime catalogue reader does not state {marker.strip()!r}",
                 )
+        for stub in catalogue.stubs:
+            text = read_bytes(root, stub)
+            for label, stale in (
+                (
+                    "a dropped member",
+                    text.replace(b'    IDS_REVOKE = "ids.revoke"\n', b""),
+                ),
+                (
+                    "a changed value",
+                    text.replace(b'"teams.rotate"', b'"teams.rotated"'),
+                ),
+            ):
+                if stale == text:
+                    raise AssertionError(f"{stub} cannot be mutated with {label}")
+                _expect_mutation(
+                    f"runtime stub with {label} {stub}",
+                    root,
+                    tracked,
+                    overrides={stub: stale},
+                    expected=f"runtime catalogue stub differs from its generated text: {stub}",
+                )
+            _expect_mutation(
+                f"runtime stub missing {stub}",
+                root,
+                tuple(path for path in tracked if path != stub),
+                expected=f"missing runtime catalogue stub: {stub}",
+            )
         unclassified = PurePosixPath("awid/src/awid/other_reader.py")
         _expect_mutation(
             "unclassified runtime catalogue reader",

@@ -5,6 +5,11 @@ alone; each wheel is unpacked into an empty directory and imported by an
 isolated interpreter whose working directory is outside the checkout, so the
 repository cannot answer for it. The catalogue module reads only its own
 package resource, and refuses when that resource is missing or changed.
+
+The installed wheel is also typed (PEP 561): strict mypy, run against an
+environment holding only that wheel, knows the catalogue's members and the
+typed surfaces consumers call, and refuses a misspelt member and wrong
+argument and result types.
 """
 
 from __future__ import annotations
@@ -71,6 +76,93 @@ def _build(uv: str, *args: str) -> None:
 def _one(directory: Path, pattern: str) -> Path:
     (found,) = directory.glob(pattern)
     return found
+
+
+TYPED_PROBES = {
+    "catalogue.py": """
+from awid.organisation_operations import (
+    EDITION, SHA256, Operation, OperationCatalogueUnavailable, read_operations,
+)
+
+rotate: Operation = Operation.TEAMS_ROTATE
+from_value: Operation = Operation("teams.rotate")
+value: str = Operation.TEAMS_ROTATE.value
+edition: int = EDITION
+digest: str = SHA256
+names: tuple[str, ...] = read_operations(b"")
+code: str = OperationCatalogueUnavailable.code
+""",
+    "controllers.py": """
+from awid.controller_signing import (
+    ControllerDescriptor,
+    ControllerObjectRequest,
+    ControllerRequest,
+    ControllerSigner,
+    ControllerSigningContext,
+)
+from awid.signing import canonical_json_bytes, sign_bytes
+
+
+def signer(context: ControllerSigningContext, seed: bytes) -> tuple[str, bytes]:
+    return "did:key:z", sign_bytes(key=seed, payload=context.signing_bytes())
+
+
+def team_read(domain: str, team: str) -> ControllerRequest:
+    return ControllerRequest("team_read", domain, {"name": team})
+
+
+def named(domain: str, parameters: dict[str, str]) -> ControllerRequest:
+    return ControllerRequest("team_read", domain, parameters)
+""",
+}
+TYPED_REFUSALS = {
+    "misspelt.py": (
+        "from awid.organisation_operations import Operation\n"
+        "rotate = Operation.TEAMS_ROTAT\n",
+        ['"type[Operation]" has no attribute "TEAMS_ROTAT"'],
+    ),
+    "wrong_types.py": (
+        "from awid.controller_signing import ControllerRequest, ControllerSigningContext\n"
+        'request = ControllerRequest("team_read", "example.com", ["name"])\n'
+        "def text(context: ControllerSigningContext) -> str:\n"
+        "    return context.signing_bytes()\n",
+        ['Argument 3 to "ControllerRequest" has incompatible type', "[return-value]"],
+    ),
+}
+MYPY_IN_ENV = """
+import subprocess, sys
+result = subprocess.run(
+    [sys.argv[1], "-m", "mypy", "--strict", "--no-incremental",
+     "--python-executable", sys.executable, sys.argv[2]],
+    capture_output=True, text=True,
+)
+sys.stdout.write(result.stdout + result.stderr)
+raise SystemExit(result.returncode)
+"""
+
+
+def _strict_mypy(uv: str, wheel: Path, probe: Path) -> subprocess.CompletedProcess:
+    """Strict mypy from this checkout's dev environment, over ``probe``, against an
+    isolated environment that holds ``wheel`` installed and nothing of the checkout."""
+    return subprocess.run(
+        [
+            uv,
+            "run",
+            "--isolated",
+            "--no-project",
+            "--with",
+            str(wheel),
+            "python",
+            "-I",
+            "-c",
+            MYPY_IN_ENV,
+            sys.executable,
+            str(probe),
+        ],
+        cwd=probe.parent,
+        capture_output=True,
+        text=True,
+    )
 
 
 def _probe(site: Path, cwd: Path) -> dict:
@@ -175,3 +267,33 @@ def test_installed_wheel_refuses_a_damaged_resource(distributions, damage, tmp_p
         "refused": "OperationCatalogueUnavailable",
         "code": "operation_catalogue_unavailable",
     }
+
+
+@pytest.mark.parametrize("kind", ["wheel", "wheel-from-sdist"])
+def test_installed_wheel_is_typed_for_strict_consumers(distributions, kind, tmp_path):
+    stub = (AWID_ROOT / "src" / "awid" / "organisation_operations.pyi").read_bytes()
+    with zipfile.ZipFile(distributions[kind]) as wheel:
+        assert wheel.read("awid/py.typed") == b""
+        assert wheel.read("awid/organisation_operations.pyi") == stub
+    with tarfile.open(distributions["sdist"]) as sdist:
+        packed = {
+            member.name.split("/", 1)[1]: sdist.extractfile(member)
+            for member in sdist.getmembers()
+            if member.isfile()
+        }
+        assert packed["src/awid/py.typed"].read() == b""
+        assert packed["src/awid/organisation_operations.pyi"].read() == stub
+    uv = _uv()
+    for name, source in TYPED_PROBES.items():
+        probe = tmp_path / name
+        probe.write_text(source)
+        result = _strict_mypy(uv, distributions[kind], probe)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Success: no issues found" in result.stdout
+    for name, (source, refusals) in TYPED_REFUSALS.items():
+        probe = tmp_path / name
+        probe.write_text(source)
+        result = _strict_mypy(uv, distributions[kind], probe)
+        assert result.returncode == 1, result.stdout + result.stderr
+        for refusal in refusals:
+            assert refusal in result.stdout, result.stdout

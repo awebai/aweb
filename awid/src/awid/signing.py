@@ -12,7 +12,8 @@ from itertools import count
 from nacl.exceptions import BadSignatureError
 
 from awid.did import public_key_from_did
-from awid.signature_wire import decode_legacy_signature, sign_bytes, verify_bytes
+from awid.signature_wire import decode_legacy_signature, verify_bytes
+from awid.signature_wire import sign_bytes as sign_bytes
 
 logger = logging.getLogger(__name__)
 _noncanonical_signature_counts = count(1)

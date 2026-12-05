@@ -41,9 +41,11 @@ A runtime catalogue is production data, not a test vector: its one authority
 is here, and each package that reads it at run time ships a tracked,
 byte-identical resource of it. `scripts/check_vector_provenance.py` pins the
 authority's exact bytes, refuses a missing, extra or differing resource, and
-checks that each reader states the edition and digest it accepts;
+checks that each reader states the edition and digest it accepts. A reader's
+type stub is generated from the authority's bytes, and the check refuses any
+other text in its place;
 `python3 scripts/check_vector_provenance.py --sync-runtime-catalogues` writes
-the resources from the authority. A changed name set or meaning is a new
+the resources and stubs from the authority. A changed name set or meaning is a new
 edition with its own file, never an edit of this one.
 
 | Authority | Edition | Runtime resources and readers |
@@ -57,7 +59,9 @@ sorted and unique, as canonical JSON followed by one LF (180 bytes, SHA-256
 `64c7780e98f8f41ad62e1fa937c57bd709583cd354377dfabc9a78010f51af82`). It says
 which operations exist, not who holds them. Python's public
 `awid.organisation_operations.Operation` is a `StrEnum` made from the packaged
-resource, `teams.rotate` as `Operation.TEAMS_ROTATE`; Go's `aweb/awid` answers
+resource, `teams.rotate` as `Operation.TEAMS_ROTATE`, and its generated stub
+`awid/src/awid/organisation_operations.pyi` gives type checkers the same members
+(the `awid` package is typed, `py.typed`); Go's `aweb/awid` answers
 `OrganisationOperations()` and `KnownOrganisationOperation(name)`. Both read
 their resource strictly against `EDITION`/`SHA256` and
 `OrganisationOperationsEdition`/`OrganisationOperationsSHA256`, and every

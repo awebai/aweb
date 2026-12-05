@@ -13,6 +13,7 @@ import hashlib
 import inspect
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Literal
 from urllib.parse import quote, urlencode
@@ -403,7 +404,9 @@ class ControllerRequest:
     domain: str
     _parameters: bytes = field(repr=False)
 
-    def __init__(self, operation, domain, parameters):
+    def __init__(
+        self, operation: str, domain: str, parameters: Mapping[str, object]
+    ) -> None:
         raw = _snapshot(parameters)
         _validate(operation, domain, json.loads(raw), _REQUESTS)
         object.__setattr__(self, "operation", operation)
@@ -784,7 +787,7 @@ class ControllerSigningContext:
     timestamp: str | None = None
     registry_origin: str | None = None
 
-    def signing_bytes(self):
+    def signing_bytes(self) -> bytes:
         return build_controller_payload(
             self.request,
             controller=self.controller,
