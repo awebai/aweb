@@ -1634,6 +1634,47 @@ subject or changed operands refuse; a missing or uncertain result never permits
 a replacement effect. The transport's component tests do not establish this
 storage/recovery boundary or a hosted end-to-end admission.
 
+### 3.3 Closed agent acceptance replies (.11.6)
+
+The accept endpoint's response has one of the following closed shapes. All
+listed strings are required and nonempty. `I` below means the three separate
+fields `invite_id`, `admission_id`, `certificate_id`, naming the original
+invitation and admission result. Identifiers and the certificate remain
+unverified data at decoding time.
+
+| HTTP | Required fields and values |
+| --- | --- |
+| 200 | `status: admitted`, `I`, `team_id`, `server_url`, `subject_id`, `subject_did_key`, `identity_scope`, `team_cert`, `certificate_status: active`, and exactly one of `alias` for local scope or `name` for global scope |
+| 202 | `status: unsettled`, `I`, `retry_after_seconds` (a JSON integer from 0 through 2^64-1) |
+| 403 | `status: refused`, `invite_id`, `admission_id`, `code` (the gate's opaque refusal code); no certificate field |
+| 409, after identifying the original row | `status: admitted_not_current`, `I`, `code`: `certificate_revoked`, `team_key_rotated`, `certificate_unregistered` or `certificate_conflict` |
+| 503, after identifying the original row | `status: unavailable`, `I`, `code: evidence_unavailable` |
+| Before a slot/result is disclosed | Only `code`: HTTP400 `malformed`; 401 `possession_unproved`; 404 `invitation_unknown`; 409 `commitment_mismatch` or `invitation_already_accepted`; 410 `invitation_expired` or `invitation_revoked`; 503 `evidence_unavailable` |
+
+The native decoder refuses missing, duplicate, extra, null or mistyped fields,
+unknown variants and an HTTP/body disagreement. JSON layout and key order need
+not be canonical. Retry hints are scheduling data, not resend authority. The
+decoder retains an opaque snapshot and exposes fields only through an explicit
+copy; ordinary formatting and JSON withhold unverified values. Only the 200
+variant can be retrieved as an admitted **claim**. This does not verify its
+identity, locator, certificate or current membership and performs no retry,
+installation or journal transition. The caller must bind the original intent
+and use the existing current identity/certificate owners before effects.
+The code-only family is not proof that an earlier retained attempt had no
+effect; decoding never frees or replaces that attempt.
+
+A 200 requires the original confirmed result **and current exact active
+readback** under the current pinned team key and original blob. Historical
+confirmation alone is insufficient. Definitive status404 for the original
+result belongs to post-slot409 `certificate_unregistered`, separate from an
+unknown token before slot selection and from an evidence outage. A later
+authority refusal cannot settle an earlier dispatched effect that may still
+arrive: that row stays unsettled until readback. A lawful pre-dispatch refusal
+is its 403 neighbour. HTTP accept only validates, selects/prepares and reads the
+original row; the worker/reconciler alone dispatches under its operation's
+retry rules. These service/writer guarantees remain unimplemented and are not
+proved by the structural decoder or its HTTP fixture tests.
+
 ## Appendix A. The released provider's calls into `aw`
 
 The calls shipped oats-aweb v1.49.2 (commit `1c5c972382`) makes, with the
