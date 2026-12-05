@@ -768,27 +768,27 @@ function upgradeWith(fx, name, gates, { undo = false } = {}) {
 const stagingOf = (fx, name) => readdirSync(join(homeOf(fx, name), ".oats")).filter((n) => n.startsWith(".staging-upgrade-")).map((n) => join(homeOf(fx, name), ".oats", n));
 const rcptRow = (fx, name) => ROW_KEYS_OF(record(fx, name).capabilityRuntime);
 
-test("an upgrade of a stopped receipt-bearing home, and its undo, keep the record's row and the receipt, and each writes the record durably: the record before, the record staged, the home's directory once it is in", async (t) => {
+test("an upgrade of a stopped receipt-bearing home, and its undo, keep the record's row and the receipt, and each writes the record durably: the record before, its backup's bytes and directories, the record staged, the home's directory once it is in", async (t) => {
   const fx = upgradeDeployment(t, ["dev-up"], { upgradeHook: true });
   const before = record(fx, "dev-up");
   assert.equal(rcptRow(fx, "dev-up").spawnReceipt, true);
   for (const undo of [false, true]) {
-    const r = upgradeWith(fx, "dev-up", [{ name: "fourth", fn: "fsyncSync", prefix: "", nth: 4, throws: "EIO" }], { undo });
+    const r = upgradeWith(fx, "dev-up", [{ name: "eighth", fn: "fsyncSync", prefix: "", nth: 8, throws: "EIO" }], { undo });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.equal(r.json().result.status, "complete");
-    assert.deepEqual(r.fired, [], "three syncs, and no more");
+    assert.deepEqual(r.fired, [], "seven syncs, and no more");
     assert.equal(rcptRow(fx, "dev-up").spawnReceipt, true, `the ${undo ? "undo's" : "upgrade's"} rows carry the opt-in`);
     assert.deepEqual(record(fx, "dev-up").capabilityMeta["test.rcpt"], before.capabilityMeta["test.rcpt"], "the receipt is the record's still");
   }
   const third = upgradeDeployment(t, ["dev-up-3"]);
-  const r = upgradeWith(third, "dev-up-3", [{ name: "third", fn: "fsyncSync", prefix: "", nth: 3, throws: "EIO" }]);
-  assert.deepEqual(r.fired, ["third"], "the third is the home's directory, once the record is in");
+  const r = upgradeWith(third, "dev-up-3", [{ name: "seventh", fn: "fsyncSync", prefix: "", nth: 7, throws: "EIO" }]);
+  assert.deepEqual(r.fired, ["seventh"], "the seventh is the home's directory, once the record is in");
 });
 
 test("a sync of the upgrade's swap that fails rolls the record back durably: the original, whole, and the receipt's row, a synced copy of the backup put back, the directory synced after it, and only then the backup gone", async (t) => {
   const fx = upgradeDeployment(t, ["dev-rb", "dev-rb-2"]);
   const original = readFileSync(join(homeOf(fx, "dev-rb"), "instance.json")), original2 = readFileSync(join(homeOf(fx, "dev-rb-2"), "instance.json"));
-  const rolled = upgradeWith(fx, "dev-rb", [{ name: "dirsync", fn: "fsyncSync", prefix: "", nth: 3, throws: "EIO" }, { name: "sixth", fn: "fsyncSync", prefix: "", nth: 6, throws: "EIO" }]);
+  const rolled = upgradeWith(fx, "dev-rb", [{ name: "dirsync", fn: "fsyncSync", prefix: "", nth: 7, throws: "EIO" }, { name: "tenth", fn: "fsyncSync", prefix: "", nth: 10, throws: "EIO" }]);
   assert.deepEqual(rolled.fired, ["dirsync"], "the rollback makes two syncs, and no more");
   assert.notEqual(rolled.status, 0, rolled.stdout + rolled.stderr);
   assert.notEqual(rolled.json().error.code, "E_UPGRADE_PARTIAL", "no hook ran: the move rolls back whole");
@@ -796,8 +796,8 @@ test("a sync of the upgrade's swap that fails rolls the record back durably: the
   assert.equal(rcptRow(fx, "dev-rb").spawnReceipt, true);
   // The restore's own directory sync fails: the backup, the witness, is kept, and the upgrade's
   // second rollback restores again, whole and synced: two syncs more, and no more.
-  const second = upgradeWith(fx, "dev-rb-2", [{ name: "dirsync", fn: "fsyncSync", prefix: "", nth: 3, throws: "EIO" }, { name: "fifth", fn: "fsyncSync", prefix: "", nth: 5, throws: "EIO" }, { name: "eighth", fn: "fsyncSync", prefix: "", nth: 8, throws: "EIO" }]);
-  assert.deepEqual(second.fired, ["dirsync", "fifth"], "the second rollback made its two syncs, the home's directory last, and no more");
+  const second = upgradeWith(fx, "dev-rb-2", [{ name: "dirsync", fn: "fsyncSync", prefix: "", nth: 7, throws: "EIO" }, { name: "ninth", fn: "fsyncSync", prefix: "", nth: 9, throws: "EIO" }, { name: "twelfth", fn: "fsyncSync", prefix: "", nth: 12, throws: "EIO" }]);
+  assert.deepEqual(second.fired, ["dirsync", "ninth"], "the second rollback made its two syncs, the home's directory last, and no more");
   assert.notEqual(second.status, 0);
   assert.deepEqual(readFileSync(join(homeOf(fx, "dev-rb-2"), "instance.json")), original2, "the original record is in");
   assert.equal(rcptRow(fx, "dev-rb-2").spawnReceipt, true);
@@ -806,7 +806,7 @@ test("a sync of the upgrade's swap that fails rolls the record back durably: the
 
 test("a rollback whose restore is never made durable keeps the witness and is never resumed forward: each retry rolls back, retained and reported while the sync fails, and once it holds, the original record, durably", async (t) => {
   const fx = upgradeDeployment(t, ["dev-rb-kept"]);
-  const home = homeOf(fx, "dev-rb-kept"), original = readFileSync(join(home, "instance.json"));
+  const home = homeOf(fx, "dev-rb-kept"), original = readFileSync(join(home, "instance.json")), mode = statSync(join(home, "instance.json")).mode;
   const kept = (answer, what) => {
     assert.notEqual(answer.status, 0, answer.stdout + answer.stderr);
     assert.match(answer.json().error.message, /cannot fully roll back materialization; staging retained/, what);
@@ -815,10 +815,10 @@ test("a rollback whose restore is never made durable keeps the witness and is ne
     assert.deepEqual(readFileSync(join(staging, "previous", "instance.json")), original, `${what}: the original record is kept as the witness`);
     assert.ok(existsSync(r.receiptFile), `${what}: the upgrade's receipt is kept`);
   };
-  // Each directory sync fails, the swap's (3) and each restore's after its rename (5, 7): the restore
+  // Each directory sync fails, the swap's (7) and each restore's after its rename (9, 11): the restore
   // is in the home, and never durably.
-  const r = upgradeWith(fx, "dev-rb-kept", [3, 5, 7].map((nth) => ({ name: `dirsync${nth}`, fn: "fsyncSync", prefix: "", nth, throws: "EIO" })));
-  assert.deepEqual(r.fired, ["dirsync3", "dirsync5", "dirsync7"]);
+  const r = upgradeWith(fx, "dev-rb-kept", [7, 9, 11].map((nth) => ({ name: `dirsync${nth}`, fn: "fsyncSync", prefix: "", nth, throws: "EIO" })));
+  assert.deepEqual(r.fired, ["dirsync7", "dirsync9", "dirsync11"]);
   kept(r, "the first attempt");
   // A retry is never resumed forward over it: it rolls back, and its restore's directory sync (its
   // second sync) fails again, so it is retained and reported again.
@@ -832,6 +832,7 @@ test("a rollback whose restore is never made durable keeps the witness and is ne
   assert.notEqual(done.status, 0, "the move is not made: the answer is its rollback");
   assert.match(done.json().error.message, /was begun and not made durable: the move is rolled back, not resumed/);
   assert.deepEqual(readFileSync(join(home, "instance.json")), original);
+  assert.equal(statSync(join(home, "instance.json")).mode, mode, "with its mode, which the retirement baseline digests");
   assert.equal(rcptRow(fx, "dev-rb-kept").spawnReceipt, true);
   assert.deepEqual(stagingOf(fx, "dev-rb-kept"), []);
   assert.ok(!existsSync(r.receiptFile), "a move rolled back whole leaves no receipt");
@@ -840,7 +841,7 @@ test("a rollback whose restore is never made durable keeps the witness and is ne
 
 test("a forward-only upgrade whose swap's directory sync failed is placed only once a retry has synced the home's directory: a retry that cannot sync keeps it unplaced, the next completes", async (t) => {
   const fx = upgradeDeployment(t, ["dev-fwd"], { upgradeHook: true });
-  const first = upgradeWith(fx, "dev-fwd", [{ name: "dirsync", fn: "fsyncSync", prefix: "", nth: 3, throws: "EIO" }]);
+  const first = upgradeWith(fx, "dev-fwd", [{ name: "dirsync", fn: "fsyncSync", prefix: "", nth: 7, throws: "EIO" }]);
   assert.deepEqual(first.fired, ["dirsync"]);
   assert.equal(first.json().error.code, "E_UPGRADE_PARTIAL", first.stdout + first.stderr);
   // The record is renamed in, its directory unsynced: the retry's first sync is that directory's.
@@ -862,4 +863,41 @@ test("an upgrade of a home that bears no receipt runs today's operations: it syn
   assert.equal(r.json().result.status, "complete");
   assert.deepEqual(r.fired, []);
   assert.equal(Object.hasOwn(rcptRow(fx, "dev-plain-up"), "spawnReceipt"), false);
+});
+
+test("the backup of a receipt-bearing record is durable before anything replaces the original: its bytes are synced before its rename, its directory after, and a failure of either leaves the original in the home with its mode", async (t) => {
+  const fx = upgradeDeployment(t, ["dev-bk", "dev-bk-2"]);
+  for (const [name, step] of [["dev-bk", "bytes"], ["dev-bk-2", "directory"]]) {
+    const home = homeOf(fx, name), before = record(fx, name), mode = statSync(join(home, "instance.json")).mode;
+    // The staging is named by the receipt's id (instance-upgrade.mjs `hash`); a wrong name would leave the gate unfired.
+    const plan = fx.cli(["instance", "upgrade", name, "--plan", "--json"]).json().result;
+    const id = createHash("sha256").update(JSON.stringify({ home, key: name, revision: plan.planRevision })).digest("hex").slice(0, 24);
+    const previous = join(home, ".oats", `.staging-upgrade-${id}`, "previous");
+    const r = upgradeWith(fx, name, [{ name: "backup", fn: "openSync", path: step === "bytes" ? join(previous, "instance.json.tmp") : previous, throws: "EIO" }]);
+    assert.deepEqual(r.fired, ["backup"], `the backup's ${step} is synced`);
+    assert.equal(r.json().ok, false);
+    assert.deepEqual(record(fx, name), before, "the original is the record still");
+    assert.equal(statSync(join(home, "instance.json")).mode, mode, "with its mode");
+    assert.deepEqual(stagingOf(fx, name), [], "the move is rolled back whole");
+  }
+  // Forward-only: the witness is renamed in and its directory unsynced. A retry that finds it
+  // already renamed syncs its directories before the row is backed, and the next one completes.
+  const fwd = upgradeDeployment(t, ["dev-bk-fwd"], { upgradeHook: true }), name = "dev-bk-fwd", home = homeOf(fwd, name);
+  const plan = fwd.cli(["instance", "upgrade", name, "--plan", "--json"]).json().result;
+  const id = createHash("sha256").update(JSON.stringify({ home, key: name, revision: plan.planRevision })).digest("hex").slice(0, 24);
+  const previous = join(home, ".oats", `.staging-upgrade-${id}`, "previous"), before = readFileSync(join(home, "instance.json"));
+  const gate = [{ name: "witnessdir", fn: "openSync", path: previous, throws: "EIO" }];
+  const first = upgradeWith(fwd, name, gate);
+  assert.deepEqual(first.fired, ["witnessdir"]);
+  assert.equal(first.json().error.code, "E_UPGRADE_PARTIAL", first.stdout + first.stderr);
+  assert.ok(existsSync(join(previous, "instance.json")), "the witness is renamed in");
+  assert.deepEqual(readFileSync(join(home, "instance.json")), before, "and the original not replaced");
+  const blocked = first.again(gate, 1);
+  assert.deepEqual(blocked.fired, ["witnessdir"], "the retry syncs the witness's directory before the row is backed");
+  assert.equal(blocked.json().error.code, "E_UPGRADE_PARTIAL");
+  assert.deepEqual(readFileSync(join(home, "instance.json")), before);
+  const done = first.again([{ name: "never", fn: "openSync", path: join(previous, "instance.json.tmp"), throws: "EIO" }], 2);
+  assert.deepEqual(done.fired, [], "no second copy of the witness");
+  assert.equal(done.status, 0, done.stdout + done.stderr);
+  assert.equal(done.json().result.status, "complete");
 });
