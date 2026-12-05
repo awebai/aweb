@@ -220,13 +220,15 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 // messaging is a team client with the home's keys set, the keys, nil when the
 // home has none or the command reads none, and the checked service binding
 // the client was built for. For a person (newPersonMessaging) there is no
-// home and no keys, and person is the command's signing session.
+// home and no keys, person is the command's signing session and standing the
+// client's member standing source, which signs through that session.
 type messaging struct {
 	*aweb.Client
-	Keys    *standinghome.EncryptionKey
-	Service standinghome.Service
-	Home    standinghome.Home
-	person  *humanSigningSession
+	Keys     *standinghome.EncryptionKey
+	Service  standinghome.Service
+	Home     standinghome.Home
+	person   *humanSigningSession
+	standing *teamStandingSource
 }
 
 // Close ends a person's signing session, wiping their unlocked key; a

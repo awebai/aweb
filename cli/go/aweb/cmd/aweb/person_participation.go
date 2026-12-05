@@ -101,6 +101,13 @@ func newPersonMessaging(ctx context.Context, cmd *cobra.Command, use keyUse) (me
 	if err != nil {
 		return messaging{}, err
 	}
+	return personMessaging(ctx, p, selectedTeam(cmd), cmd.CommandPath())
+}
+
+// personMessaging is newPersonMessaging's client for the selected person p,
+// for team (the record's active team when empty), its signatures described
+// as operation until the command describes them otherwise.
+func personMessaging(ctx context.Context, p *personSelection, team, operation string) (messaging, error) {
 	id := strings.TrimSpace(p.ID)
 	personDomain := awconfig.NormalizeDomain(p.Domain)
 	if err := p.Terminal(); err != nil {
@@ -111,7 +118,7 @@ func newPersonMessaging(ctx context.Context, cmd *cobra.Command, use keyUse) (me
 		return messaging{}, err
 	}
 	record := selected.record
-	membership, err := readPersonMembership(selected, selectedTeam(cmd))
+	membership, err := readPersonMembership(selected, team)
 	if err != nil {
 		return messaging{}, err
 	}
@@ -123,9 +130,10 @@ func newPersonMessaging(ctx context.Context, cmd *cobra.Command, use keyUse) (me
 		return messaging{}, err
 	}
 	session := newHumanSigningSession(record, p.Keychain, p.Prompt, personOutput(p))
-	session.operation = cmd.CommandPath()
+	session.operation = operation
 	session.watchSignals()
-	raw, err := awid.NewWithInteractiveSigner(membership.awebURL, record.DIDKey, membership.cert, personSigner(session, personDomain, selected))
+	sign := personSigner(session, personDomain, selected)
+	raw, err := awid.NewWithInteractiveSigner(membership.awebURL, record.DIDKey, membership.cert, sign)
 	if err != nil {
 		session.close()
 		return messaging{}, err
@@ -147,7 +155,11 @@ func newPersonMessaging(ctx context.Context, cmd *cobra.Command, use keyUse) (me
 		session.close()
 		return messaging{}, err
 	}
-	return messaging{Client: c, Service: signed.Service, person: session}, nil
+	// The team's registry is the person's own (readPersonMembership), so the
+	// team statement alone carries standing: no ID statement is needed.
+	standing := &teamStandingSource{signed: signed, sign: sign}
+	c.SetMemberStandingSource(standing)
+	return messaging{Client: c, Service: signed.Service, person: session, standing: standing}, nil
 }
 
 // executePersonInstallCert is fetch-cert's person form: the person's member

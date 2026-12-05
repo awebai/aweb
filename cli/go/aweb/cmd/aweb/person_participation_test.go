@@ -34,8 +34,10 @@ type personTeamWorld struct {
 func newPersonTeamWorld(t *testing.T, ctx context.Context) personTeamWorld {
 	t.Helper()
 	t.Setenv("HOME", canonicalDir(t))
-	// The registry signs member standing, which every team request carries.
-	op := newServiceOperatorWith(t, ctx, "/api", "AW_COMMAND_STANDING=true")
+	// The registry signs member standing (AW_COMMAND_STANDING), and the
+	// service requires it on every ordinary team request
+	// (AWEB_MEMBER_STANDING).
+	op := newServiceOperatorWith(t, ctx, "/api", "AW_COMMAND_STANDING=true", "AWEB_MEMBER_STANDING=true")
 	op.register(t, op.base).answer(t, registerKeys...)
 	op.setServer(t, op.base).answer(t, serverKeys...)
 	person := registeredPerson(t, ctx, op.stack, op.stack.RegistryURL, op.domain, op.controller)
@@ -677,4 +679,83 @@ func TestChatToAPersonIsRefusedForMail(t *testing.T) {
 			t.Fatalf("%v --human: exit %d, %s %s; want an unknown flag", args, exit, stdout.String(), stderr.String())
 		}
 	}
+}
+
+// invalidUntilRenewed offers the person's statement with its signature
+// replaced, which the service cannot accept, until the client renews it;
+// then the person's own source.
+type invalidUntilRenewed struct {
+	source  *teamStandingSource
+	renewed bool
+}
+
+func (s *invalidUntilRenewed) Statements(ctx context.Context) ([]json.RawMessage, error) {
+	statements, err := s.source.Statements(ctx)
+	if err != nil || s.renewed {
+		return statements, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(statements[0], &fields); err != nil {
+		return nil, err
+	}
+	fields["signature"] = json.RawMessage(`"` + strings.Repeat("A", 86) + `"`)
+	tampered, err := json.Marshal(fields)
+	return []json.RawMessage{tampered}, err
+}
+
+func (s *invalidUntilRenewed) Renew() {
+	s.renewed = true
+	s.source.Renew()
+}
+
+// The service requires member standing on every ordinary team request, and
+// the person's requests carry it: the statement is acquired from the
+// person's registry through their one signing session, once for the
+// command, and an unusable one is renewed through the same session after
+// the service's refusal. Without a statement the service refuses the
+// person's request standing_required.
+func TestPersonRequestsCarryTheirMemberStanding(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newPersonTeamWorld(t, ctx).connected(t, ctx)
+	fetch := "fetch team certificate " + w.op.domain + "/crew " + w.certificateID
+	read := func(t *testing.T, c messaging) error {
+		t.Helper()
+		return c.Do(ctx, http.MethodGet, "/v1/workspaces/team", nil, nil)
+	}
+
+	prompts := 0
+	var shown bytes.Buffer
+	c, err := personMessaging(ctx, w.atTerminal(&prompts, &shown), "", "read the team")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for i := 0; i < 2; i++ {
+		if err := read(t, c); err != nil {
+			t.Fatalf("request %d: %v", i+1, err)
+		}
+	}
+	if fetches := strings.Count(shown.String(), fetch); prompts != 1 || fetches != 1 {
+		t.Fatalf("prompts %d, standing fetches %d; want one unlock and one statement for the command:\n%s", prompts, fetches, shown.String())
+	}
+
+	t.Run("an unusable statement is renewed through the person's session", func(t *testing.T) {
+		c.SetMemberStandingSource(&invalidUntilRenewed{source: c.standing})
+		before := strings.Count(shown.String(), fetch)
+		if err := read(t, c); err != nil {
+			t.Fatalf("renewed request: %v", err)
+		}
+		if fetches := strings.Count(shown.String(), fetch) - before; prompts != 1 || fetches != 1 {
+			t.Fatalf("prompts %d, renewing fetches %d; want the same unlock and one new statement", prompts, fetches)
+		}
+	})
+
+	t.Run("a request without a statement is refused", func(t *testing.T) {
+		c.SetMemberStandingSource(nil)
+		err := read(t, c)
+		if status, ok := awid.HTTPStatusCode(err); !ok || status != http.StatusUnauthorized || !strings.Contains(err.Error(), "member standing statement") {
+			t.Fatalf("no statement: %v, want 401 standing_required", err)
+		}
+	})
 }

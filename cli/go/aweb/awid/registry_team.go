@@ -393,6 +393,13 @@ func (c *RegistryClient) FetchTeamCertificateHeaderWithSigner(ctx context.Contex
 	return cert, header, err
 }
 
+// FetchTeamCertificateStandingWithSigner is FetchTeamCertificateStanding
+// for a holder whose key signs through an interactive signer as did.
+func (c *RegistryClient) FetchTeamCertificateStandingWithSigner(ctx context.Context, registryURL, domain, name, certificateID, did string, sign InteractiveSigner) (*TeamCertificate, json.RawMessage, error) {
+	cert, _, standing, err := c.fetchTeamCertificateStanding(ctx, registryURL, domain, name, certificateID, did, sign)
+	return cert, standing, err
+}
+
 // FetchTeamCertificateStanding keeps the optional statement from the same
 // holder-authenticated read that fetches and verifies the exact certificate.
 func (c *RegistryClient) FetchTeamCertificateStanding(ctx context.Context, registryURL, domain, name, certificateID string, key ed25519.PrivateKey) (*TeamCertificate, json.RawMessage, error) {
