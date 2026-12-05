@@ -305,16 +305,61 @@ func TestPersonConnectsAsAHuman(t *testing.T) {
 	})
 }
 
-// A person with no certificate installed has nothing to connect, and is
-// refused before their key is asked for.
-func TestPersonConnectNeedsAnInstalledCertificate(t *testing.T) {
+// A membership the person cannot use is refused before their key is asked
+// for: none installed, a certificate that does not name the person at their
+// key, and one installed from another registry than the person's.
+func TestPersonConnectRefusesAMembershipItCannotUse(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	w := newPersonTeamWorld(t, ctx)
-	prompts := 0
-	if _, err := executePersonConnect(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), w.op.base, "", w.op.stack.TXTResolver()); err == nil || !strings.Contains(err.Error(), "fetch-cert --human") || prompts != 0 {
-		t.Fatalf("connect without a certificate: %v (prompts %d)", err, prompts)
+	resolver := w.op.stack.TXTResolver()
+	connect := func(t *testing.T, want string) {
+		t.Helper()
+		prompts := 0
+		if _, err := executePersonConnect(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), w.op.base, "", resolver); err == nil || !strings.Contains(err.Error(), want) || prompts != 0 {
+			t.Fatalf("connect: %v (prompts %d), want a refusal saying %q before the key is asked for", err, prompts, want)
+		}
 	}
+	connect(t, "fetch-cert --human")
+	w.installed(t, ctx)
+	dir := w.recordDir(t)
+	cert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(dir, w.op.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := awconfig.LoadTeamStateFromIdentityHome(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("a certificate naming another key", func(t *testing.T) {
+		other := *cert
+		other.MemberDIDKey = didOf(newKey(t))
+		if _, err := awconfig.SaveTeamCertificateForTeamToIdentityHome(dir, w.op.teamID, &other); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if _, err := awconfig.SaveTeamCertificateForTeamToIdentityHome(dir, w.op.teamID, cert); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		connect(t, "not human "+w.person.Person.StableID)
+	})
+
+	t.Run("a membership installed from another registry", func(t *testing.T) {
+		moved := *state
+		moved.Memberships = append([]awconfig.TeamMembership(nil), state.Memberships...)
+		moved.Memberships[0].RegistryURL = "https://registry.elsewhere.example"
+		if err := awconfig.SaveTeamStateToIdentityHome(dir, &moved); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := awconfig.SaveTeamStateToIdentityHome(dir, state); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		connect(t, "not the person's registry")
+	})
 }
 
 // A service that does not verify the person as a human is refused, and the
