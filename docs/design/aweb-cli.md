@@ -2091,8 +2091,11 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
       `details.ambiguous` is a list of at least two ids. The list is never
       sent, and the message is never parsed.
     - `E_REMOTE_UNREADABLE` takes its reason through §4.2's total map, so an
-      unmapped reason there is `unreadable`, and `unknown` comes only with
-      the cancellation boundary. A resolution carries only `reason`: none of
+      unmapped reason there is `unreadable`. Its set is `not-cached`,
+      `old-git`, `timeout`, `git-failed`, `damaged`, `cache` and
+      `unreadable`. A cancellation aborts the entry, as everywhere, so
+      `unknown` never reaches a resolution. A resolution carries only
+      `reason`: none of
       a row's diagnostic fields (`status_code`, `signal`, `start`,
       `git_version`, `corrupt`, `cancelled`) is available on it.
     - **The producer's fallback:** any other reason that is not in its
@@ -2263,7 +2266,8 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
     and any reason on `E_CAPABILITY_MISSING`;
   - `E_NOT_A_MEMBER` with a reason and no `repoKey`;
   - `repoKey` with reason null, on another code, or over 1 024 bytes;
-  - a row diagnostic field on a resolution;
+  - a row diagnostic field on a resolution, and `unknown` on
+    `E_REMOTE_UNREADABLE`;
   - a `code` out of its pattern.
 
   On the producer side (AW Tests, v16):
