@@ -1245,3 +1245,73 @@ test("a setting marked both hostOnly and committedOnly is a manifest fault: E_CA
     assert.deepEqual([e.details.capability, e.details.key, e.details.why], ["nw-deploy", "target", "settings-flag-conflict"]);
   });
 });
+
+/* ───────────────────────── resolveCapabilityChoice ────────────────────── */
+
+/** One capability choice, as the startup resolver looks it up: each case runs the exported lookup and resolveSoul
+ *  over a soul that names only that choice. Both give the same facts, or the same error (code, message, details). */
+const packageSoul = (definition) => ({ name: definition.name, path: `oats-package/souls/${definition.name}`, repoKey: K.tools, commit: C.toolsPkg, private: false, definition, package: "nw.tools", version: "0.4.0", qualifiedName: `nw.tools/${definition.name}` });
+function choiceCase(name, choice, { soul: makeSoul = null, edit = null, extra = {} } = {}) {
+  const definition = soulDef("chooser", { capabilities: { [name]: choice } });
+  const d = discovery({ souls: makeSoul ? {} : { chooser: definition } });
+  let soul;
+  if (makeSoul) { soul = makeSoul(definition); d.packageSouls = [soul]; } else soul = findSoul(d, "chooser");
+  if (edit) edit(d);
+  return { d, soul, name, from: choice.from, o: opts(extra) };
+}
+const outcome = (promise) => promise.then((value) => ({ value }), (error) => ({ error: { code: error.code, message: error.message, details: error.details } }));
+async function sameAsStartup(c, check) {
+  const { resolveCapabilityChoice } = resolveLib;
+  const looked = await outcome(resolveCapabilityChoice(c.d, c.soul, { name: c.name, from: c.from, via: "soul" }, { lock: c.o.lock, catalog: c.o.catalog, remote: c.o.remote }));
+  const started = await outcome(resolveSoul(c.d, c.soul, c.o));
+  if (started.error) assert.deepEqual(looked.error, started.error);
+  else {
+    assert.equal(looked.error, undefined, looked.error?.message);
+    assert.deepEqual(looked.value, started.value.modules.find((m) => m.name === c.name).from);
+  }
+  if (check) check(looked);
+}
+
+test("resolveCapabilityChoice: a member capability (from: here, from: <repo>) gives startup's member facts", async () => {
+  await sameAsStartup(choiceCase("nw-release-tooling", { from: "here" }), (r) => assert.deepEqual(r.value, { kind: "member", repoKey: K.agents, commit: C.agents }));
+  await sameAsStartup(choiceCase("nw-warehouse-access", { from: K.data }), (r) => assert.deepEqual(r.value, { kind: "member", repoKey: K.data, commit: C.data }));
+});
+
+test("resolveCapabilityChoice: a package capability (from: package, and from: here in a package soul) gives startup's package facts", async () => {
+  await sameAsStartup(choiceCase("nw-lint", { from: "package" }), (r) => assert.deepEqual(r.value, { kind: "package", package: "nw.tools", version: "0.4.0", commit: C.toolsPkg, integrity: DIGEST("3"), repoKey: K.tools }));
+  await sameAsStartup(choiceCase("nw-deploy", { from: "here" }, { soul: packageSoul }), (r) => assert.equal(r.value.package, "nw.tools"));
+});
+
+test("resolveCapabilityChoice: each member refusal is startup's own (code, message, details)", async () => {
+  await sameAsStartup(choiceCase("x", { from: K.stranger }), (r) => assert.equal(r.error.details.reason, "not-listed"));
+  await sameAsStartup(choiceCase("x", { from: K.billing }), (r) => assert.equal(r.error.details.reason, "no-backlink"));
+  await sameAsStartup(choiceCase("nw-absent", { from: "here" }), (r) => assert.equal(r.error.code, "E_CAPABILITY_MISSING"));
+  await sameAsStartup(choiceCase("nw-lint", { from: K.agents }), (r) => assert.match(r.error.details.hint, /from: package/));
+  await sameAsStartup(choiceCase("nw-broken", { from: "here" }, { edit: (d) => d.problems.push({ code: "E_WORKSPACE_SCHEMA", repoKey: K.agents, path: "capabilities/nw-broken/oats.json#/hooks", message: "bad hook" }) }),
+    (r) => assert.equal(r.error.details.reason, "manifest-contract"));
+  await sameAsStartup(choiceCase("nw-warehouse-access", { from: K.data }, { edit: (d) => { d.members[2].capabilities[0] = { ...d.members[2].capabilities[0], private: true }; } }),
+    (r) => assert.equal(r.error.code, "E_CAPABILITY_PRIVATE"));
+});
+
+test("resolveCapabilityChoice: each package refusal is startup's own (code, message, details)", async () => {
+  await sameAsStartup(choiceCase("nw-lint", { from: "package" }, { extra: { lock: null } }), (r) => assert.equal(r.error.details.reason, "no-lock"));
+  await sameAsStartup(choiceCase("nw-unknown", { from: "package" }), (r) => assert.equal(r.error.code, "E_PACKAGE_MISSING"));
+  await sameAsStartup(choiceCase("nw-lint", { from: "package" }, { edit: (d) => { delete d.workspace.packages["nw.tools"]; } }), (r) => assert.equal(r.error.details.reason, "undeclared"));
+  await sameAsStartup(choiceCase("nw-lint", { from: "package" }, { extra: { lock: lockV3({ packages: { "nw.tools": { ...lockV3().packages["nw.tools"], capabilities: ["nw-lint"] } } }) } }), (r) => assert.equal(r.error.code, "E_PACKAGE_INTEGRITY"));
+  await sameAsStartup(choiceCase("nw-absent", { from: "here" }, { soul: packageSoul }), (r) => assert.equal(r.error.code, "E_CAPABILITY_MISSING"));
+  await sameAsStartup(choiceCase("nw-deploy", { from: "here" }, { soul: packageSoul, extra: { lock: (() => { const l = lockV3(); delete l.packages["nw.tools"]; return l; })() } }), (r) => assert.equal(r.error.details.reason, "no-lock"));
+});
+
+test("resolveSoul takes a kept package module's repo key only after a slot none has dropped a default: a skipped default never reaches it, a kept one does", async () => {
+  // A remote that refuses the oats.okf package's repo ref: only taking the module's repo key asks it.
+  const refusing = () => { const remote = fakeRemote(remoteRepos()); return { ...remote, parseRepoRef: (ref) => { if (ref === R.okf) throw detailed("E_REPO_REF", `refused ${ref}`, { ref }); return parseRepoRef(ref); } }; };
+  // oats.okf (layer knowledge) comes through defaults.capabilities, not the knowledge slot: composition keeps it,
+  // and only the lookup's layer tells resolveSoul to drop it for a soul that says knowledge: none.
+  const workspace = () => { const w = workspaceFile(); w.defaults = { ...w.defaults, capabilities: { ...w.defaults.capabilities, "oats.okf": { from: "package" } } }; delete w.defaults.knowledge; return w; };
+  const skipped = discovery({ workspace: workspace(), souls: { quiet: soulDef("quiet", { knowledge: "none" }) } });
+  const r = await resolveSoul(skipped, findSoul(skipped, "quiet"), opts({ remote: refusing() }));
+  assert.deepEqual(r.turnedOff.filter((t) => t.name === "oats.okf").map((t) => t.reason), ["slot-none"]);
+  assert.equal(r.modules.some((m) => m.name === "oats.okf"), false);
+  const kept = discovery({ workspace: workspace(), souls: { reader: soulDef("reader") } });
+  await rejectsCode(resolveSoul(kept, findSoul(kept, "reader"), opts({ remote: refusing() })), "E_REPO_REF");
+});
