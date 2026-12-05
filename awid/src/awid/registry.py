@@ -51,8 +51,12 @@ from awid.external_authority import OriginContext
 from awid.id_certificates import (
     IDCertificateError,
     IDChainEvidence,
+    NamespaceEpochsError,
+    NamespaceEpochSnapshot,
+    decode_namespace_epoch_snapshot,
     encode_id_chain_header,
     key_response_id_tree,
+    namespace_epoch_request,
     status_request,
     verify_ed25519,
 )
@@ -1384,6 +1388,43 @@ class RegistryClient:
         if not isinstance(status, dict):
             raise MalformedIDStatusError("status answer is not a JSON object")
         return status
+
+    async def fetch_namespace_epochs(
+        self, domain: str, *, registry_origin: str | None = None
+    ) -> NamespaceEpochSnapshot:
+        """Read ``domain``'s namespace epoch history as one typed snapshot.
+
+        This is the namespace-only status request ``{v: 1, domain, ids: []}``
+        (docs/id-certificates.md "status"), sent like
+        ``fetch_id_certificate_status``. A 503 answer raises
+        ``NamespaceEpochsError("evidence_unavailable")``; an answer that is
+        not a valid snapshot of ``domain`` raises
+        ``NamespaceEpochsError("evidence_malformed")``. Any other refusal
+        raises its ``RegistryError`` unchanged. The snapshot grants no
+        authority: its consumer binds it to the selected controller,
+        delegation, DNS, pin and freshness rules.
+        """
+        request = namespace_epoch_request(domain)
+        acquired_monotonic_ns = _monotonic_ns()
+        try:
+            status = await self.fetch_id_certificate_status(
+                domain, request, registry_origin=registry_origin
+            )
+        except MalformedIDStatusError as exc:
+            raise NamespaceEpochsError(
+                "evidence_malformed",
+                f"the namespace status answer for {domain} is not a JSON object",
+            ) from exc
+        except RegistryError as exc:
+            if exc.status_code == 503:
+                raise NamespaceEpochsError(
+                    "evidence_unavailable",
+                    f"the registry has no coherent namespace evidence for {domain} now",
+                ) from exc
+            raise
+        return decode_namespace_epoch_snapshot(
+            status, domain, acquired_monotonic_ns=acquired_monotonic_ns
+        )
 
     async def get_mapping(self, did_aw: str, signing_key: bytes) -> DIDMapping:
         """Read the full stable-identity mapping using a path proof from its signing key."""
