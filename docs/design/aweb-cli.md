@@ -1680,6 +1680,36 @@ original row; the worker/reconciler alone dispatches under its operation's
 retry rules. These service/writer guarantees remain unimplemented and are not
 proved by the structural decoder or its HTTP fixture tests.
 
+### 3.4 Shareable hosted token routing (.11.6)
+
+The native SDK ports the released hosted-inspect token reader and envelope
+parser from `cli/go/cmd/aw/team_invite_inspect_token.go`, with the generic
+mount-preserving service normalization in `service_url.go`. The released
+commands and their legacy join fallback are unchanged. The new parser requires
+the existing `aw_inv_v1_` envelope with its `v`, `t` and `a` fields; an unwrapped
+bearer supplies no destination. Input is one token line through EOF, bounded at
+65536 bytes including whitespace. This reader bound is separate from the
+service request DTO's smaller token bound.
+
+The original encoded token is retained unchanged after surrounding input
+whitespace is removed. Only `a` is decoded for routing. URL credentials, queries
+(including an empty query), fragments, invalid schemes and bearer-reflecting
+locators refuse with fixed diagnostics. The generic parser performs no
+operator-specific hostname remapping. The selected service comparison keeps
+the released origin-versus-`/api` equivalence and every other mount component;
+it is not registry-origin normalization, discovery or a team server-record
+check. Errors and ordinary formatting/JSON withhold the token; retrieving its
+encoded form is explicit.
+
+The caller forwards the **whole original encoded token**, never `t` alone or
+a re-encoded envelope, to the new paths in section 3.2. Version 1 is not evidence
+of fixed-subject issuance. Only the service's immutable invitation row can
+establish that commitment. The caller still owns selected intent, current
+identity/membership and team server-record checks, closed request/response
+validation and retained recovery. This parser performs no network or home
+operation; its HTTP fixture only proves byte-preserving composition with the
+new inspect transport, not a real invitation or hosted admission.
+
 ## Appendix A. The released provider's calls into `aw`
 
 The calls shipped oats-aweb v1.49.2 (commit `1c5c972382`) makes, with the
