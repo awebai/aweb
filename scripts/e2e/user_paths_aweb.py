@@ -765,6 +765,17 @@ def store_digests(tables=STORE_TABLES):
     return server_row("SELECT " + ", ".join(fields))
 
 
+def standing_cached(member):
+    """The member's home with its member-standing statement cached. A home's
+    first authenticated request caches the registry's statement in its
+    membership record (cmd/aweb/member_standing.go, StoreMemberStanding),
+    valid for 30 minutes and renewed with under a minute left: credential
+    upkeep, not a read's effect. A case that requires a refused read to leave
+    the reader's home unchanged makes this read, which acknowledges nothing,
+    before its snapshot."""
+    answer(mail(member, "inbox", "--count-only"), "aweb mail inbox --count-only")
+
+
 def tree_snapshot(root):
     """Every path under root, with its mode and, for a file, its bytes."""
     return {
@@ -1427,6 +1438,7 @@ def mail_send_reply_show():
     # A teammate who is no participant, and an id that does not exist, are
     # refused alike, and neither read changes the store or the messages.
     tables = (*STORE_TABLES, "aweb.messages")
+    standing_cached(bystander)
     before = store_digests(tables)
     bystander_home = home_bytes(bystander["home"])
     absent = str(uuid.uuid4())
@@ -1803,6 +1815,7 @@ def chat_history_plain_and_encrypted():
     if store_digests(CHAT_TABLES) != before:
         raise AssertionError("chat history changed the chat store")
     # A teammate who is no participant is refused as for a missing session.
+    standing_cached(bystander)
     bystander_home = home_bytes(bystander["home"])
     absent = str(uuid.uuid4())
     not_found = same_not_found(
@@ -2183,6 +2196,7 @@ def chat_read_and_extend_wait():
             f"a repeat chat read answered {again} or changed the store"
         )
     absent = str(uuid.uuid4())
+    standing_cached(bystander)
     bystander_home = home_bytes(bystander["home"])
     not_found = same_not_found(
         aweb(
