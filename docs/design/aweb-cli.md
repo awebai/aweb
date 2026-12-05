@@ -2076,7 +2076,7 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
 
       | `code` | `reason` | Remedy |
       | --- | --- | --- |
-      | `E_NOT_A_MEMBER` | `not-listed` | declare the source as a member |
+      | `E_NOT_A_MEMBER` | `not-listed` | the repository was outside the sources supplied to this check; it says nothing about the workspace's membership |
       | `E_NOT_A_MEMBER` | `not-read` | the requested source was not available: source-unavailable, never a pass |
       | `E_PACKAGE_MISSING` | `not-verified` | the selected package was not verified, so no manifest was read |
       | `E_PACKAGE_MISSING` | `undeclared` | declare the package |
@@ -2087,7 +2087,8 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
       | `E_REMOTE_UNREADABLE` | a row reason of the §4.2 projection | that reason's remedy |
       | any code | null | the capability was not resolved, with no guess |
 
-    - `ambiguous` is a typed projection. It is sent when the framework's
+    - `ambiguous` is a typed projection, the smallest one: the reason
+      value alone, never the candidates. It is sent when the framework's
       `details.ambiguous` is a list of at least two ids. The list is never
       sent, and the message is never parsed.
     - `E_REMOTE_UNREADABLE` takes its reason through §4.2's total map, so an
@@ -2104,9 +2105,14 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
     - **`repoKey`** is required with `E_NOT_A_MEMBER` and a non-null
       reason, and refused everywhere else, including on `E_NOT_A_MEMBER`
       with reason null. It is at most 1 024 bytes.
-      - With `not-read`, it is byte-equal to the requested source the
-        resolver matched.
-      - With `not-listed`, it is the key that was looked up.
+      - With `not-read`, the producer takes it from the request's own row
+        that the resolver matched, byte for byte, never from the error's
+        details. So it can't be missing or mismatched, and it is inside the
+        1 024 bytes the request bound already enforces.
+      - With `not-listed`, it is the key that was looked up, which is not a
+        request row. It comes from soul text, so it is the one case where a
+        key can be missing, not a string or over 1 024 bytes, and the
+        fallback below is for it.
       - Go compares it by bytes with its typed source mapping, and never
         parses it as a ref, a URL or an authority.
       - When the producer cannot send a valid one (missing, not a string,
