@@ -1443,8 +1443,11 @@ on each platform, with no budget set.
   - `PATH`: for a selector that runs host tools, exactly the real
     directories of the tools admitted at step 9. For one that runs none,
     `PATH` is empty. Node and framework code are never looked up on it.
-  - `HOME`: the caller's, because the reader's cache root is the framework's
-    default under it (`~/.cache/oats/remotes`). This is data, not code.
+  - `HOME`: the caller's, because the reader's default cache root is under
+    it (`~/.cache/oats/remotes`). This is data, not code.
+  - `OATS_REMOTE_CACHE`: the caller's, only when it is set and not empty.
+    It is path data, not code. The rule is set out under "The cache root",
+    below.
   - `TMPDIR=/dev/null/aweb-no-temp`: a path that can neither exist nor be
     created, so any temporary file fails at once instead of being written.
   - `NODE_DISABLE_COMPILE_CACHE=1`: the framework enables Node's compile
@@ -1525,12 +1528,19 @@ on each platform, with no budget set.
   completes (it reaches step 5's `SIGKILL`, or crashes), neither
   `session.close()` nor `reapOnExit` runs. Its detached git groups are then
   outside every owner, and they outlive it.
-  - What bounds them is their own pipes to the dead entry. A
-    `cat-file --batch` reader reaches EOF on stdin and exits. Any git that
-    writes gets `SIGPIPE`. Otherwise, a read-only local command that writes
-    nothing ends when its read completes.
-  - This is a property of read-only local git, stated and not proven. It is
-    no containment, and this amendment claims none for that case.
+  - No bound on their lifetime is claimed. Neither EOF nor the group kill
+    contains them. What is expected to end them is their own pipes to the
+    dead entry:
+    - a `cat-file --batch` reader reaches EOF on stdin;
+    - a git that writes gets `SIGPIPE`;
+    - otherwise, a read-only local command ends when its read completes.
+
+    That expectation is stated, not proven, and no containment rests on it.
+  - The evidence owed is the forced-kill control (Proof). The entry is
+    killed with `SIGKILL` while git is mid-read. For every git pid recorded
+    by ancestry, the control records whether it survived the kill, when it
+    ended, and what it wrote, against the write snapshots. That record is
+    reported as found, whatever it shows. It changes no claim here.
   - Containing it would mean keeping the read-only mode's git in the entry's
     group, or a subreaper. Either is a new mechanism, and so a separate
     maintainer decision, not proposed here.
@@ -1646,6 +1656,17 @@ managed starts and worker starts.
     group or other write on it or any directory above it). The entry's
     `PATH` is then only that tool's real directory. This establishes which
     binary the entry can run, under which ownership, and nothing more.
+  - **The name the entry runs.** The framework runs git by name (`git`),
+    found on `PATH`. A tool is therefore admitted only when its real path's
+    basename is the declared name, and `<real directory>/<name>` is that
+    same file (device and inode).
+    - A `git` whose real target has another basename is refused at step 9,
+      naming its path. Examples are a multi-call binary, or a versioned file
+      such as `git-2.47`.
+    - There is no fallback to another `git`, and no rename or wrapper is
+      made: that would be a temporary file.
+    - Supporting such a target would need the framework to take the
+      admitted path, a framework change that is not proposed here.
   - **What the launch does not prove.** The launch does not prove that the
     reader makes no network call or write. That rests on three things that
     exist today:
@@ -1668,8 +1689,38 @@ managed starts and worker starts.
     SSH command (`core.sshCommand`). That mode also refuses, with a typed
     error, a git older than 2.45 and a partial cache that would need it.
     These are framework changes, owned by AW Tests in PR #393 under the
-    maintainer's review (`f4b179ba`). `HOME` is passed for the cache root
-    only. The write snapshots still cover it.
+    maintainer's review (`f4b179ba`). `HOME` and `OATS_REMOTE_CACHE` are
+    passed for the cache root only. The write snapshots still cover it.
+- **The cache root: one selection, shared with startup.** The framework's
+  startup selects the remote cache as `OATS_REMOTE_CACHE`, resolved, when it
+  is set and not empty, and otherwise `~/.cache/oats/remotes`
+  (`remoteCacheDir`, `bin/oats.mjs`; `defaultCacheRoot`,
+  `lib/remote.mjs:625`; at `b149b34a`; AW Tests' finding `e1450a76`).
+  The private entry must read the cache the operator's own framework uses,
+  so it takes the same selection. It takes it from the same code, never
+  from a copy of the rule.
+  - **The native side does not select.** It passes `HOME`, and
+    `OATS_REMOTE_CACHE` only when it is set in its own environment,
+    unchanged. No other `OATS_*` variable is passed. It never derives or
+    opens the path.
+  - **The bounded input.** A set `OATS_REMOTE_CACHE` must be absolute, at
+    most 1 024 bytes, with no NUL. Anything else refuses at preflight, with
+    no fallback to the default. It must be absolute because the entry's
+    working directory is `/`, so a relative value would resolve elsewhere
+    than in the caller's shell.
+  - **One selector.** The framework exports startup's selector unchanged
+    (proposed: `remoteCacheDirOf(env)`, from `lib`), and both
+    `bin/oats.mjs` and the entry call it. The entry applies it to its own
+    environment. This is AW Tests' proposal (`cd193ae0`), under the
+    maintainer's review.
+  - **Trusted path data.** In the read-only mode, the selected root, and
+    every directory above it, passes the ownership rule: owned by the
+    operator or root, and not writable by group or others. A root that fails
+    is a typed refusal, never a fallback.
+  - **Readback.** The result reports the cache root that was read: a v3
+    field, AW Tests'.
+  - This is a proposal for the maintainer and AW Tests to agree, before
+    either draft is frozen.
   - **macOS.** `/usr/bin/git` is the system trampoline to the
     root-administered developer tools that `xcode-select` chose.
     `DEVELOPER_DIR` is not passed.
@@ -1706,6 +1757,20 @@ of it is a shipping decision.
   wake unit's own version of it is the same choice.
 - **Retention.** A release a unit names is never removed (B6). The Node
   record is outside every `<id>`, so retention never touches it.
+- **What Egress checks against both installers and retained pairs.** The
+  root Node record and the placed-install line are packaging proposals.
+  - **Each root has its own record.** Each root is written by the placer
+    that owns it: `install.sh` for its user or system root, `install.js`
+    for `<npm prefix>/lib/aweb`. A record is replaced with a write to a new
+    file and a rename, at placement, which is outside any entry.
+  - **A retained older pair keeps its unit's pin.** A managed unit's program
+    pins its interpreter, so a later record changes no running unit.
+  - **Foreground use of a retained older release.** It reads the current
+    record and checks that Node against its own release's range. When a
+    re-placement selected a Node outside that range, foreground use of the
+    older release refuses, with no fallback.
+  - These are to be checked against both installers' real behaviour before
+    any of it is relied on.
 - **The runtime version, and the capability pin.**
   - `component_version` means the bundled runtime: `framework/package.json`
     `version` (`@awebai/oats` 0.70.8 at `59dd0776`), advanced at release
@@ -1755,14 +1820,31 @@ of it is a shipping decision.
   signalled, malformed, a typed error, and a result.
   - Malformed has a closed reason: `empty`, `over-limit`, `extra-output`
     (any byte after the one document and its newline), `not-json`,
-    `duplicate-member`, `envelope-shape`, or `exit-mismatch`.
+    `duplicate-member`, `envelope-shape`, `result-shape` (the selector's
+    payload is outside its closed form or its field bounds, part 5), or
+    `exit-mismatch`.
+- **Signals.** How the entry ended decides the outcome before its output is
+  read.
+  - **Ended by the caller's own order** (part 2) after a decided timeout,
+    over-limit or broken stream: the decided reason, whatever the exit
+    status or signal.
+  - **Ended by a signal the caller did not send** (`SIGSEGV`, an
+    out-of-memory `SIGKILL`, a signal from outside): phase `signalled`,
+    reason the signal's name.
+    - Its stdout is never used, even when it holds a whole envelope.
+    - When the signal is `SIGTERM` and the entry's handler ran its cleanup,
+      that changes nothing.
+  - **Exited nonzero** with an envelope whose `ok` is `false`: the typed
+    error. Exited nonzero any other way: `malformed`.
+  - In every case there is no retry, no second run and no fallback.
   - For a malformed answer the caller keeps the stdout byte count, the
     sha256 of the bytes read and the stderr count, never the content.
   - There is no retry, no second run and no fallback.
 - **The wrapper.** In the foreground, every outcome other than a result is
   one error of the calling command: `framework_entry_failed`, exit 1, with
   `details: {selector, phase, reason, …}`. `phase` is one of `preflight`,
-  `start`, `timeout`, `malformed` or `error`.
+  `start`, `timeout`, `stream` (a broken stream), `signalled`, `malformed`
+  or `error`. Over-limit is `malformed` with reason `over-limit`.
   - Phase `error` means the entry ran and refused the request. The entry's
     own codes (`E_REQUEST_INVALID`, `E_DEPLOYMENT_INVALID`) are private,
     between the executable and the bundle, so the public answer carries the
@@ -1794,6 +1876,36 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
   closed fields and a message of at most 300 bytes, so the worst case is far
   below 1 MiB. Only an outer answer over the limit is `malformed`
   (`over-limit`), and it is never parsed.
+- **Every field of a failure row is bounded,** so the worst case is
+  computed, not assumed. These are the fields of v3 §7.1's `incomplete` and
+  `not-verified` rows, repository and package. The caller checks each bound,
+  and a field over its bound is `malformed`, reason `result-shape`.
+  - **Agreed:** paths of at most 1 024 bytes (v4 §3), and `message` at most
+    300 bytes (v3 §7.1).
+  - **Proposed here,** for AW Tests and the maintainer to agree with v4:
+
+  | Field | Bound | |
+  | --- | --- | --- |
+  | `source` (repository; byte-equal to the request) | 1 024 bytes | proposed |
+  | `id`, `version` (package; byte-equal to the request) | 256 bytes each | proposed |
+  | `pin.source` | 1 024 bytes | proposed |
+  | `pin.commit` | 40 or 64 lower-case hex | proposed |
+  | `pin.path` | a path: 1 024 bytes | agreed |
+  | `pin.integrity` | 256 bytes | proposed |
+  | `pin.lock`, `lock` | a path: 1 024 bytes | agreed |
+  | `message` | 300 bytes | agreed |
+  | `reason`, `why` | their closed sets | agreed |
+  | `corrupt` | a boolean | agreed |
+  | `limit` | a closed object of at most 256 bytes | proposed; its shape is v3's to define |
+
+  - **The worst case.** Bounds count the decoded UTF-8 value. The largest
+    failure row, a package `incomplete`, holds under 5 KiB of string values.
+    Even if every byte were escaped as `\uXXXX`, six times its size, the row
+    is under 30 KiB. The request allows at most 64 + 64 rows, so a result
+    made only of failure rows is under 4 MiB, inside 64 MiB. That is why the reader can always answer within the limit by
+    marking rows incomplete.
+  - The bounds of a `read` or `verified` row's catalogue items stay v3
+    §7.4's and v4 §3's.
 - These limits and statuses are written in both drafts: here, and in v3 §7.4
   and §8. They are agreed together, by AW Tests and the maintainer, before
   either is frozen.
@@ -1831,10 +1943,24 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
   test admits, and the timeout comes. Every git pid descended from that
   entry, found by recorded ancestry rather than by name, is gone within the
   wait. The write snapshots are unchanged.
-- **Detached git, when cleanup cannot run:** the distinguishing control. The
-  entry is killed before its handler can run, and the same recorded pids
-  show what outlives it and when it ends. Until that control exists, no
-  launch or runtime evidence is claimed.
+- **Detached git, when cleanup cannot run:** the forced-kill control, the one
+  that tells the cases apart. The entry is sent `SIGKILL` while git is
+  mid-read, so its handler never runs. For each git pid recorded by ancestry,
+  the control records whether it survived, when it ended, and any write,
+  against the snapshots. The result is reported as found. Until that control
+  exists, no launch or runtime evidence is claimed.
+- **Signals:** an entry killed by a signal the caller did not send is
+  `signalled`, even after printing a whole envelope. One ended by the
+  caller's own order keeps the decided reason.
+- **Git's name:** a `git` whose real target has another basename is refused
+  at step 9, with no fallback.
+- **The cache root:** for one value of `OATS_REMOTE_CACHE`, startup and the
+  entry select the same root; unset, both select the default. A relative
+  value, one over 1 024 bytes, and one with a NUL are each refused at
+  preflight. A root writable by another user is refused by the read-only
+  mode.
+- **Row bounds:** each bounded field one byte over its bound is
+  `result-shape`.
 - **The launcher:** the extensionless `aweb-framework` loads as ESM on Node
   22.13.0, 23.4.0 and the latest of each supported line.
 - **Placement:** an unplaced executable is refused at step `placement`. A
