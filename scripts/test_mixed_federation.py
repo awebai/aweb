@@ -644,6 +644,63 @@ class MixedFederationHostedReadback(unittest.TestCase):
         )
 
 
+class MixedFederationIndependentDirections(unittest.TestCase):
+    """A failed read in one direction leaves the other direction able to
+    run, and every direction that sends nothing says why."""
+
+    def forward_world(self, inbox):
+        world = HostedWorld(
+            list(MixedFederationRefusal.SENT),
+            sends=[
+                dict(status="delivered", message_id="m1", conversation_id="c1"),
+                dict(status="delivered", message_id="m2", conversation_id="c1"),
+            ],
+            inbox=inbox,
+        )
+        del world.facts["exchange"]
+        world.facts["alpha"]["member"].update(
+            alias="alice", address="alpha.test.local/alice"
+        )
+        return world
+
+    def test_a_failed_first_inbox_read_still_lets_the_reverse_direction_send(self):
+        world = self.forward_world(inbox=[])
+        with self.assertRaisesRegex(AssertionError, "alice's inbox holds"):
+            probe.hosted_to_self_hosted(world)
+        self.assertEqual(world.send_calls, 2)
+        self.assertEqual(
+            world.facts["exchange"],
+            dict(conversation_id="c1", message_ids=["m1", "m2"]),
+        )
+        self.assertEqual(
+            [s["outcome"] for s in world.observed[0]["sends"]],
+            ["delivered", "delivered"],
+        )
+        probe.self_hosted_to_hosted(world)
+        self.assertEqual(world.send_calls, 4)
+        self.assertEqual(
+            [s["outcome"] for s in world.observed[1]["sends"]],
+            ["refused", "refused"],
+        )
+
+    def test_a_failed_baseline_read_is_recorded_as_not_attempted(self):
+        world = HostedWorld(list(MixedFederationRefusal.SENT))
+
+        def unreadable(side, sql, *values):
+            raise OSError("store unreachable")
+
+        world.rows = unreadable
+        with self.assertRaisesRegex(OSError, "store unreachable"):
+            probe.self_hosted_to_hosted(world)
+        (record,) = world.observed
+        self.assertEqual(
+            (record["direction"], record["sends"], world.send_calls),
+            ("self-hosted-to-hosted", [], 0),
+        )
+        self.assertIn("OSError('store unreachable')", record["not_attempted"])
+        self.assertNotIn("outcome", record)
+
+
 class MixedFederationCommandReceipt(unittest.TestCase):
     def receipts(self, *calls):
         import tempfile

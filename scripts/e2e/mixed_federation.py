@@ -953,7 +953,7 @@ def hosted_to_self_hosted(probe):
     in the conversation: both reach alice's inbox; alice's server stores both
     as from bob to alice; the hosted store holds both as sent. Once both are
     delivered, the exchange is kept for the other direction, whatever the
-    later reads show."""
+    later reads show: every read follows both sends."""
     alice, bob = probe.facts["alpha"]["member"], probe.facts["beta"]["member"]
     subject = f"hosted to self-hosted {secrets.token_hex(4)}"
     first, second = "from hosted bob", "bob again"
@@ -973,7 +973,6 @@ def hosted_to_self_hosted(probe):
             "aw mail send --to-address",
         )
         expect(sent["status"] == "delivered", f"bob's send answered {sent}")
-        received = inbox_holds(probe, alice, sent["message_id"], first)
         followed = answer(
             sends(
                 "send",
@@ -1001,6 +1000,7 @@ def hosted_to_self_hosted(probe):
                 sends=sends.described,
             )
         )
+    received = inbox_holds(probe, alice, sent["message_id"], first)
     again = inbox_holds(probe, alice, followed["message_id"], second)
     conversation = sent["conversation_id"]
     ids = [sent["message_id"], followed["message_id"]]
@@ -1054,20 +1054,17 @@ def self_hosted_to_hosted(probe):
     alice's server keeps every earlier row and gains exactly her two sends."""
     alice, bob = probe.facts["alpha"]["member"], probe.facts["beta"]["member"]
     exchange = probe.facts.get("exchange")
-    if exchange is None:
-        probe.observe(
-            dict(
-                direction="self-hosted-to-hosted",
-                release=probe.hosted.label,
-                sends=[],
-                not_attempted="hosted-to-self-hosted left no message to answer",
-            )
-        )
-        raise AssertionError("hosted-to-self-hosted left no message to answer")
     subject = f"self-hosted to hosted {secrets.token_hex(4)}"
-    baseline = dict(hosted_store(probe), **alpha_store(probe))
-    sends = Sends(probe, alice["home"])
+    sends, not_attempted = Sends(probe, alice["home"]), None
     try:
+        if exchange is None:
+            not_attempted = "hosted-to-self-hosted left no message to answer"
+            raise AssertionError(not_attempted)
+        try:
+            baseline = dict(hosted_store(probe), **alpha_store(probe))
+        except Exception as error:
+            not_attempted = f"the stores could not be read before sending: {error!r}"
+            raise
         replied = sends(
             "reply",
             exchange["message_ids"][0],
@@ -1085,13 +1082,14 @@ def self_hosted_to_hosted(probe):
             probe.body(FRESH_BODY),
         )
     finally:
-        probe.observe(
-            dict(
-                direction="self-hosted-to-hosted",
-                release=probe.hosted.label,
-                sends=sends.described,
-            )
+        record = dict(
+            direction="self-hosted-to-hosted",
+            release=probe.hosted.label,
+            sends=sends.described,
         )
+        if not_attempted is not None:
+            record["not_attempted"] = not_attempted
+        probe.observe(record)
     after = dict(hosted_store(probe), **alpha_store(probe))
     if probe.hosted.inbound == "refused":
         errors, evidence = hosted_gap_verdict(
