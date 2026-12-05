@@ -25,6 +25,7 @@ func newMailCommand() *cobra.Command {
 	mail.AddCommand(newMailSendCmd())
 	mail.AddCommand(newMailInboxCmd())
 	mail.AddCommand(newMailThreadsCmd())
+	mail.AddCommand(newMailAckCmd())
 	return mail
 }
 
