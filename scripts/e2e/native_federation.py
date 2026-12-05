@@ -42,7 +42,12 @@ DOMAINS = {side: f"{side}.test.local" for side in SIDES}
 MEMBERS = {"alpha": "alice", "beta": "bob"}
 TEAMMATES = {"alpha": "ann", "beta": "bea"}
 SERVICE_TOKEN = "native-federation-probe-service-token-32-bytes"
-ABSENT_ROUTE = "Recipient address has no federated delivery origin"
+# With a federation authority, the sending server resolves another
+# namespace's address through it; AWID's external registry refuses an address
+# with no delivery origin as sender_route_missing (424), whichever party the
+# address names (awid/external_registry.py, federation_errors.py).
+ABSENT_ROUTE_REASON = "sender_route_missing"
+EMBEDDED_RESPONSE = "aweb: http 424: "
 ZONE_HEAD = (
     "$ORIGIN test.local.\n$TTL 1\n"
     "@ IN SOA ns.test.local. hostmaster.test.local. ({serial} 1 1 1 1)\n"
@@ -155,15 +160,77 @@ def configuration(work, source_sha, dns):
 
 
 def absent_delivery_origin_refusal(result):
-    """The send's documented refusal for an address with no delivery origin."""
+    """The send's structured refusal for an address with no delivery origin:
+    exit 2, numeric HTTP 424 and its reason. The message is not judged."""
     if result.code != 2:
         raise AssertionError(
             f"the cross-server send exited {result.code}, not refused: {result.stdout} {result.stderr}"
         )
     error = json.loads(result.stdout)["error"]
-    if ABSENT_ROUTE not in error["message"] or error.get("http_status") != 424:
+    if error.get("http_status") != 424 or error.get("reason") != ABSENT_ROUTE_REASON:
         raise AssertionError(f"the send was refused for another reason: {error}")
     return error
+
+
+def embedded_response(error):
+    """The service's own response, as the CLI envelope at this head embeds it
+    in its message, when it is there to read; evidence, labelled apart."""
+    message = str((error or {}).get("message", ""))
+    if not message.startswith(EMBEDDED_RESPONSE):
+        return None
+    try:
+        response = json.loads(message[len(EMBEDDED_RESPONSE) :])
+    except ValueError:
+        return None
+    return response if isinstance(response, dict) else None
+
+
+def absent_route_verdict(result, reads, *, recipient_did_aw, controller_did):
+    """Every finding of the absent-route control, from the refusal and from
+    the reads taken independently of it, with the evidence they rest on."""
+    errors = []
+    error = None
+    try:
+        error = absent_delivery_origin_refusal(result)
+    except (AssertionError, ValueError, KeyError) as refusal:
+        errors.append(f"refusal: {refusal}")
+    for side in SIDES:
+        if reads["stored"][side] != []:
+            errors.append(
+                f"{side} store: holds the refused send: {reads['stored'][side]}"
+            )
+    address = reads["address"]
+    if not (
+        isinstance(address, dict)
+        and address.get("did_aw") == recipient_did_aw
+        and address.get("delivery") == {"origin": None, "source": "namespace"}
+    ):
+        errors.append(
+            f"registry address: {address}, not {recipient_did_aw} without an origin"
+        )
+    namespace = reads["namespace"]
+    if not (
+        isinstance(namespace, dict)
+        and namespace.get("controller_did") == controller_did
+        and namespace.get("default_delivery_origin") is None
+    ):
+        errors.append(
+            f"registry namespace: {namespace}, not {controller_did}'s without an origin"
+        )
+    response = embedded_response(error)
+    if response is None:
+        embedded = dict(retained=False)
+    else:
+        embedded = dict(
+            retained=True,
+            did_aw=response.get("did_aw"),
+            matches_registered_recipient=response.get("did_aw") == recipient_did_aw,
+        )
+        if not embedded["matches_registered_recipient"]:
+            errors.append(
+                f"embedded response: names {response.get('did_aw')}, not the registered {recipient_did_aw}"
+            )
+    return errors, dict(refused=error, reads=reads, embedded_response=embedded)
 
 
 def answer(result, command):
@@ -938,8 +1005,10 @@ def same_server_mail(probe, side):
 def absent_cross_server_route(probe):
     """alpha's member mails beta's member at its address. No native command
     sets a namespace's delivery origin, so the send is refused as having
-    none; neither server stores it; the registry shows the address and its
-    namespace without one."""
+    none: exit 2, HTTP 424, sender_route_missing. Neither server stores it,
+    and the registry shows the requested address bound to beta's registered
+    member and, like its namespace, without an origin. The reads are taken
+    whatever the refusal was, so a divergence carries them."""
     alpha, beta = probe.facts["alpha"], probe.facts["beta"]
     subject = f"cross-server {secrets.token_hex(4)}"
     result = send(
@@ -953,27 +1022,34 @@ def absent_cross_server_route(probe):
         subject,
         body="across",
     )
-    refused = absent_delivery_origin_refusal(result)
     query = "SELECT message_id FROM aweb.messages WHERE subject = :'v1'"
-    for side in SIDES:
-        stored = probe.rows(side, query, subject)
-        expect(stored == [], f"{side} stores the refused send: {stored}")
     domain, person = beta["domain"], MEMBERS["beta"]
-    address = probe.registry_get(f"/v1/namespaces/{domain}/addresses/{person}")
-    expect(
-        address is not None
-        and address["did_aw"] == beta["member"]["did_aw"]
-        and address["delivery"] == {"origin": None, "source": "namespace"},
-        f"the registry holds beta's address as {address}",
+
+    def read(act):
+        # Each read stands on its own, so a failed one is a finding, not the end.
+        try:
+            return act()
+        except Exception as error:
+            return f"unread: {error!r}"
+
+    reads = dict(
+        stored={
+            side: read(lambda side=side: probe.rows(side, query, subject))
+            for side in SIDES
+        },
+        address=read(
+            lambda: probe.registry_get(f"/v1/namespaces/{domain}/addresses/{person}")
+        ),
+        namespace=read(lambda: probe.registry_get(f"/v1/namespaces/{domain}")),
     )
-    namespace = probe.registry_get(f"/v1/namespaces/{domain}")
-    expect(
-        namespace is not None
-        and namespace["controller_did"] == beta["controller_did"]
-        and namespace["default_delivery_origin"] is None,
-        f"the registry holds beta's namespace as {namespace}",
+    errors, evidence = absent_route_verdict(
+        result,
+        reads,
+        recipient_did_aw=beta["member"]["did_aw"],
+        controller_did=beta["controller_did"],
     )
-    return dict(refused=refused, address=address, namespace=namespace)
+    expect(not errors, json.dumps(dict(errors=errors, **evidence), default=str))
+    return evidence
 
 
 def cases():

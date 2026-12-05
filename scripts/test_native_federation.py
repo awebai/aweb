@@ -133,28 +133,166 @@ class NativeFederationZone(unittest.TestCase):
 
 
 class NativeFederationRefusal(unittest.TestCase):
+    BOB = "did:aw:4DwoKWEcKo5DCoVSPsDasujZugRr"
+    CONTROLLER = "did:key:z6MkController"
+    # The CLI envelope run 47475225339 returned for the absent route.
+    OBSERVED = {
+        "error": {
+            "code": "http_error",
+            "message": 'aweb: http 424: {"detail":"sender_route_missing","reason":"sender_route_missing","retryable":false,"correlation_id":"d9650635-c462-4a86-984a-6d9fed22b75d","did_aw":"did:aw:4DwoKWEcKo5DCoVSPsDasujZugRr"}',
+            "http_status": 424,
+            "detail": "sender_route_missing",
+            "reason": "sender_route_missing",
+        }
+    }
+
     def result(self, code, payload):
         return probe.Result(code, json.dumps(payload), "")
 
-    ABSENT = "Recipient address has no federated delivery origin"
+    def error(self, **fields):
+        return {"error": dict(self.OBSERVED["error"], **fields)}
 
-    def test_the_absent_route_refusal_is_the_documented_one(self):
-        refused = probe.absent_delivery_origin_refusal(
-            self.result(2, {"error": {"message": self.ABSENT, "http_status": 424}})
+    def test_the_observed_structured_refusal_is_the_absent_route(self):
+        refused = probe.absent_delivery_origin_refusal(self.result(2, self.OBSERVED))
+        self.assertEqual(
+            (refused["http_status"], refused["reason"]), (424, "sender_route_missing")
         )
-        self.assertIn("no federated delivery origin", refused["message"])
+
+    def test_prose_is_no_pass_criterion(self):
+        refused = probe.absent_delivery_origin_refusal(
+            self.result(2, self.error(message="anything at all"))
+        )
+        self.assertEqual(refused["reason"], "sender_route_missing")
 
     def test_any_other_outcome_is_not_the_negative_control(self):
+        without_reason = {"error": dict(self.OBSERVED["error"])}
+        del without_reason["error"]["reason"]
+        without_status = {"error": dict(self.OBSERVED["error"])}
+        del without_status["error"]["http_status"]
         for code, payload in (
             (0, {"conversation_id": "c"}),
-            (2, {"error": {"message": "recipient not found", "http_status": 424}}),
-            (1, {"error": {"message": self.ABSENT, "http_status": 424}}),
-            (2, {"error": {"message": self.ABSENT, "http_status": 422}}),
-            (2, {"error": {"message": self.ABSENT}}),
-            (2, {"error": {"message": self.ABSENT, "http_status": "424"}}),
+            (1, self.OBSERVED),
+            (2, self.error(http_status=422)),
+            (2, self.error(http_status="424")),
+            (2, without_status),
+            (2, without_reason),
+            (2, self.error(reason="recipient_identity_not_found")),
+            (2, self.error(reason="")),
         ):
             with self.assertRaises(AssertionError):
                 probe.absent_delivery_origin_refusal(self.result(code, payload))
+
+    def reads(self, **changes):
+        reads = dict(
+            stored={"alpha": [], "beta": []},
+            address={
+                "did_aw": self.BOB,
+                "delivery": {"origin": None, "source": "namespace"},
+            },
+            namespace={
+                "controller_did": self.CONTROLLER,
+                "default_delivery_origin": None,
+            },
+        )
+        reads.update(changes)
+        return reads
+
+    def verdict(self, result, reads):
+        return probe.absent_route_verdict(
+            result, reads, recipient_did_aw=self.BOB, controller_did=self.CONTROLLER
+        )
+
+    def test_the_observed_run_with_its_reads_passes_and_labels_the_embedded_response(
+        self,
+    ):
+        errors, evidence = self.verdict(self.result(2, self.OBSERVED), self.reads())
+        self.assertEqual(errors, [])
+        self.assertEqual(evidence["reads"], self.reads())
+        self.assertEqual(
+            evidence["embedded_response"],
+            {
+                "retained": True,
+                "did_aw": self.BOB,
+                "matches_registered_recipient": True,
+            },
+        )
+
+    def test_a_wrong_refusal_still_carries_every_independent_read(self):
+        errors, evidence = self.verdict(
+            self.result(2, self.error(reason="recipient_identity_not_found")),
+            self.reads(),
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertIn("recipient_identity_not_found", errors[0])
+        self.assertEqual(evidence["reads"], self.reads())
+
+    def test_each_independent_read_is_its_own_finding(self):
+        for changes, word in (
+            (dict(stored={"alpha": [{"message_id": "m"}], "beta": []}), "alpha"),
+            (dict(stored={"alpha": [], "beta": [{"message_id": "m"}]}), "beta"),
+            (dict(address=None), "address"),
+            (
+                dict(
+                    address={
+                        "did_aw": "did:aw:other",
+                        "delivery": {"origin": None, "source": "namespace"},
+                    }
+                ),
+                "address",
+            ),
+            (
+                dict(
+                    address={
+                        "did_aw": self.BOB,
+                        "delivery": {
+                            "origin": "http://beta.localhost:8000",
+                            "source": "namespace",
+                        },
+                    }
+                ),
+                "address",
+            ),
+            (
+                dict(
+                    namespace={
+                        "controller_did": self.CONTROLLER,
+                        "default_delivery_origin": "http://x",
+                    }
+                ),
+                "namespace",
+            ),
+            (
+                dict(
+                    namespace={
+                        "controller_did": "did:key:other",
+                        "default_delivery_origin": None,
+                    }
+                ),
+                "namespace",
+            ),
+            (dict(stored={"alpha": "unread: boom", "beta": []}), "alpha"),
+        ):
+            errors, _ = self.verdict(
+                self.result(2, self.OBSERVED), self.reads(**changes)
+            )
+            self.assertEqual(len(errors), 1, changes)
+            self.assertIn(word, errors[0])
+
+    def test_an_embedded_did_aw_for_another_identity_fails(self):
+        message = self.OBSERVED["error"]["message"].replace(self.BOB, "did:aw:other")
+        errors, evidence = self.verdict(
+            self.result(2, self.error(message=message)), self.reads()
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertIn("embedded", errors[0])
+        self.assertFalse(evidence["embedded_response"]["matches_registered_recipient"])
+
+    def test_an_unretained_embedded_response_is_labelled_not_failed(self):
+        errors, evidence = self.verdict(
+            self.result(2, self.error(message="no embedded response")), self.reads()
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(evidence["embedded_response"], {"retained": False})
 
 
 class NativeFederationBuild(unittest.TestCase):
