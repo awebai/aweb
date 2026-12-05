@@ -2,10 +2,15 @@ package awid
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -174,6 +179,71 @@ func TestOrganisationRecordValidationFollowsTheWire(t *testing.T) {
 	for name, change := range accepted {
 		if _, err := OrganisationRecordSigningBytes(v.mutated(t, change), v.Domain); err != nil {
 			t.Errorf("%s was refused: %v", name, err)
+		}
+	}
+}
+
+// The typed namespace field carries the served record's exact bytes, so the
+// strict owner reads them as the wire defines: integer 1 stays the integer 1,
+// and 1.0 or a duplicate member is refused. This holds for the namespace read
+// and for the update's response alike.
+func TestTheTypedNamespaceFieldVerifiesThroughTheStrictOwner(t *testing.T) {
+	v := loadOrganisationRecordVector(t)
+	signed, err := json.Marshal(v.Signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := func(record string) *httptest.Server {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"namespace_id":"n","domain":"`+v.Domain+`","controller_did":"`+v.ControllerDIDKey+`","verification_status":"verified","organisation_record":`+record+`}`)
+		}))
+		t.Cleanup(server.Close)
+		return server
+	}
+	verify := func(t *testing.T, raw json.RawMessage) error {
+		t.Helper()
+		_, err := VerifyOrganisationRecordJSON(raw, v.Domain, v.RegistryOrigin, v.ControllerDIDKey)
+		return err
+	}
+	ctx := context.Background()
+
+	server := served(string(signed))
+	client := NewAWIDRegistryClient(server.Client(), nil)
+	if err := client.TrustRegistryOrigin(server.URL); err != nil {
+		t.Fatal(err)
+	}
+	namespace, _, err := client.GetNamespaceAt(ctx, server.URL, v.Domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verify(t, namespace.OrganisationRecord); err != nil {
+		t.Fatalf("the namespace read's record: %v", err)
+	}
+	updated, err := client.UpdateNamespaceOrganisationRecordAt(ctx, server.URL, v.Domain, v.key(t), v.Signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verify(t, updated.OrganisationRecord); err != nil {
+		t.Fatalf("the update response's record: %v", err)
+	}
+
+	for name, record := range map[string]string{
+		"v as 1.0":      strings.Replace(string(signed), `"v":1`, `"v":1.0`, 1),
+		"a duplicate v": strings.Replace(string(signed), `"v":1`, `"v":1,"v":1`, 1),
+		"v as 1e0":      strings.Replace(string(signed), `"v":1`, `"v":1e0`, 1),
+	} {
+		server := served(record)
+		client := NewAWIDRegistryClient(server.Client(), nil)
+		if err := client.TrustRegistryOrigin(server.URL); err != nil {
+			t.Fatal(err)
+		}
+		namespace, _, err := client.GetNamespaceAt(ctx, server.URL, v.Domain)
+		if err != nil {
+			continue // the response itself is refused: nothing reaches a caller
+		}
+		if verify(t, namespace.OrganisationRecord) == nil {
+			t.Errorf("%s verified through the typed field", name)
 		}
 	}
 }
