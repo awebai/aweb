@@ -5,7 +5,7 @@
  *  each also runs through the ordinary offline session, which shows the write the read-only one does not make. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -373,6 +373,56 @@ test("offline: a cache peel git ended by a signal, or git that could not start, 
   await assert.rejects(read(peelFails(killed)), gitFailed({ signal: "SIGKILL" }));
   await assert.rejects(read(peelFails(notStarted)), gitFailed({ start: "ENOENT" }));
   await assert.rejects(read(peelFails(clocked)), reason("timeout"));
+});
+
+/** A git runner whose version probe (`git --version`) fails as `failure` says; every other git call is the real one.
+ *  The probe is kept per runner, so each runner's probe is its own. */
+const versionFails = (failure) => (args, opts) => (args.includes("--version") ? failure(args, opts) : runGit(args, opts));
+
+test("offline: the version probe the cache read runs first fails as the peel does: git-failed naming the exit status, signal or start; its timeout stays timeout; its cancellation is cancelled", async () => {
+  const c = await cached();
+  const read = (exec, session = readOnly()) => readRemoteFile(c.url, c.commit, "a.txt", { cacheDir: c.cacheDir, session, exec });
+  const notStarted = () => Promise.reject(Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT", errno: -2, syscall: "spawn git", stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), overflowed: false, timedOut: false }));
+  const killed = () => Promise.reject(Object.assign(new Error("Command failed: git"), { code: null, signal: "SIGKILL", killed: false, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), overflowed: false, timedOut: false }));
+  const clocked = () => Promise.reject(Object.assign(new Error("Command failed: git (timed out after 1 ms)"), { code: null, killed: true, signal: "SIGTERM", timedOut: true, overflowed: false, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }));
+  for (const session of [readOnly, () => createReadSession({ offline: true })]) {
+    await assert.rejects(read(versionFails(notStarted), session()), (e) => gitFailed({ start: "ENOENT" })(e) && /could not start: ENOENT/.test(e.message));
+    await assert.rejects(read(versionFails(killed), session()), gitFailed({ signal: "SIGKILL" }));
+    await assert.rejects(read(versionFails(exited(128, "fatal: odd\n")), session()), gitFailed({ status: 128 }));
+    await assert.rejects(read(versionFails(clocked), session()), reason("timeout"));
+  }
+  // A probe the command cancelled (real runGit under an already-aborted signal): nothing was answered, as for a
+  // cancelled peel.
+  const cancelled = (args, opts) => { const ac = new AbortController(); ac.abort(); return runGit(args, { ...opts, signal: ac.signal }); };
+  await assert.rejects(read(versionFails(cancelled)), (e) => reason("unknown")(e) && e.details.cancelled === true);
+});
+
+test("a fresh process with no git on PATH: the offline read's first git is its version probe, and the read answers git-failed with start ENOENT, writing nothing", async () => {
+  const c = await cached();
+  const emptyBin = join(scratch(), "bin");
+  mkdirSync(emptyBin);
+  // A fresh process, because the version probe is kept per runner for the process: here it is the first git run.
+  const module = fileURLToPath(new URL("../lib/remote.mjs", import.meta.url));
+  const driver = `import { createReadSession, readRemoteFile } from ${JSON.stringify(module)};
+for (const session of [createReadSession({ offline: true, readOnly: true }), createReadSession({ offline: true })]) {
+  try { await readRemoteFile(${JSON.stringify(c.url)}, ${JSON.stringify(c.commit)}, "a.txt", { cacheDir: ${JSON.stringify(c.cacheDir)}, session }); console.log(JSON.stringify({ read: true })); }
+  catch (e) { console.log(JSON.stringify({ code: e.code, reason: e.details?.reason, status: e.details?.status, signal: e.details?.signal, start: e.details?.start })); }
+  finally { await session.close(); }
+}`;
+  const before = snapshot(c.cacheDir);
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", driver], { cwd: "/", env: { PATH: emptyBin, HOME: scratch(), NODE_DISABLE_COMPILE_CACHE: "1" }, encoding: "utf8" });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stderr, "");
+  const answer = { code: "E_REMOTE_UNREADABLE", reason: "git-failed", status: null, signal: null, start: "ENOENT" };
+  assert.deepEqual(child.stdout.trim().split("\n").map((line) => JSON.parse(line)), [answer, answer]);
+  assert.deepEqual(snapshot(c.cacheDir), before);
+});
+
+test("online: a version probe that fails is the remote read's unreadable, unchanged", async () => {
+  const c = await cached();
+  renameSync(`${c.url}-gone`, c.url);
+  const notStarted = () => Promise.reject(Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT", errno: -2, syscall: "spawn git", stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), overflowed: false, timedOut: false }));
+  await assert.rejects(readRemoteFile(c.url, c.commit, "a.txt", { cacheDir: c.cacheDir, session: createReadSession(), exec: versionFails(notStarted) }), reason("unknown"));
 });
 
 test("online: a cache peel git fails is still healed by the fetch, as before", async () => {

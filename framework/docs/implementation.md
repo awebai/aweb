@@ -569,8 +569,8 @@ atomically, a corrupt one is a miss, and `pruneStores` bounds the store
 `offline: true` never reaches a remote: a head is the one this host last
 observed (its record, of any age), a commit and a file are read only when the
 cache holds them, and anything else is `E_REMOTE_UNREADABLE` with reason
-`not-cached`. A cache git itself fails to read (any exit status but 1, a
-signal, git that could not start, or output over its budget) is reason
+`not-cached`. A cache git itself fails to read (its version probe or its peel:
+any exit status but 1, a signal, git that could not start, or output over its budget) is reason
 `git-failed` instead, with its `status`, `signal` or `start` (all null for
 output over budget), and never taken for a commit the cache does not hold; a
 cache read the command cancelled is reason `unknown` with `cancelled: true`.
