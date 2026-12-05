@@ -104,6 +104,29 @@ test("a hook that has not opted in is handed no fd 3 and no fd 4, and keeps its 
   rmSync(join(fx.root, "legacy-answer"));
 });
 
+test("inspect reads a receipt capability's compatibility as any other's: the receipt refusals are never a version-floor failure", async (t) => {
+  const fx = deployment(t);
+  assert.equal(spawn(fx, "dev-inspect").status, 0);
+  const r = fx.cli(["inspect", "--home", homeOf(fx, "dev-inspect"), "--json"]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const { result } = r.json();
+  const row = result.capabilities.find((c) => c.id === "test.rcpt");
+  assert.equal(row.compatibility.ok, true, JSON.stringify(row.compatibility));
+  assert.equal((result.problems || []).some((p) => p.code === "capability-incompatible"), false, JSON.stringify(result.problems));
+});
+
+test("the version-range refusal of the same code keeps its fields: capability, range, kernel and from, no why", async (t) => {
+  const fx = v2Deployment({ souls: { dev: { soul: { work: "directory", capabilities: { "test.rcpt": { from: "here" } } } } },
+    capabilities: { "test.rcpt": { manifest: { compatibility: { oats: ">=999.0.0" }, hooks: { spawn: { command: "publish.mjs", required: true } }, spawnReceipt: true }, files: { "publish.mjs": PUBLISHER } } }, t });
+  const r = spawn(fx, "dev-range");
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const { error } = r.json();
+  assert.equal(error.code, "E_CAPABILITY_INCOMPATIBLE", error.message);
+  assert.match(error.message, /test\.rcpt requires oats >=999\.0\.0/);
+  assert.deepEqual(Object.keys(error.details).sort(), ["capability", "from", "kernel", "range"], JSON.stringify(error.details));
+  assert.deepEqual({ capability: error.details.capability, range: error.details.range }, { capability: "test.rcpt", range: ">=999.0.0" });
+});
+
 test("hook-receipt is a kernel feature", (t) => {
   const fx = deployment(t);
   const r = fx.cli(["version", "--json"]);
@@ -186,6 +209,7 @@ test("a kernel that cannot read its own process scope refuses a capability that 
   const { error } = r.json();
   assert.equal(error.code, "E_CAPABILITY_INCOMPATIBLE", error.message);
   assert.match(error.message, /test\.rcpt publishes its spawn receipt, and this kernel cannot read its own process scope/);
+  assert.deepEqual(error.details, { capability: "test.rcpt", why: "process-scope" });
   assert.deepEqual(lines(fx, "fds.jsonl"), [], "the hook never ran");
   assert.equal(existsSync(homeOf(fx, "dev-noscope")), false);
 });
@@ -291,6 +315,7 @@ test("a home on a session provider refuses a capability that publishes its spawn
   const { error } = r.json();
   assert.equal(error.code, "E_CAPABILITY_INCOMPATIBLE", error.message);
   assert.match(error.message, /test\.rcpt publishes its spawn receipt to the kernel that runs its spawn hook in its own process tree; a home on session provider \S+ is not run so/);
+  assert.deepEqual(error.details, { capability: "test.rcpt", why: "placement", backend: "fake" });
   assert.deepEqual(lines(fx, "fds.jsonl"), [], "the receipt hook never ran");
   assert.deepEqual(fx.hooks("spawn"), [], "no spawn hook ran");
   assert.equal(existsSync(homeOf(fx, "dev-t23")), false);
