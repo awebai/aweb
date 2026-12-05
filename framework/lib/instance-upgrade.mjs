@@ -1686,6 +1686,9 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
         mkdirSync(history, { recursive: true });
         renameSync(join(previous, entry), join(history, entry));
       }
+    // A retry reaches this step only by resuming a partial journal. A provider home's journal is
+    // never resumed (its partial receipt is refused as settled before any resume), so a provider
+    // home rebases its retirement baseline only on the first, uninterrupted pass.
     if (!receipt.steps.baseline) {
       receipt.step = "baseline";
       save();
