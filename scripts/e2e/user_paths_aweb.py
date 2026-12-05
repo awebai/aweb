@@ -839,6 +839,14 @@ def id_team_add_member():
     )
 
 
+def reissue(member):
+    """member's key named again under a second alias: the registry keeps one
+    active certificate per alias in a team (idx_team_certificates_alias_active),
+    and a second certificate for the same key is another certificate of the
+    team for that home."""
+    return dict(member, alias=f"{member['alias']}-again")
+
+
 def id_team_fetch_cert():
     """A member fetches its own certificate with fetch-cert: the home then
     holds exactly the certificate the registry stores and records the
@@ -885,7 +893,8 @@ def id_team_fetch_cert():
         raise AssertionError(f"a rerun answered {again} or changed the home")
 
     second = answer(
-        add_member(team["owner"], team, ada), "aweb id team add-member again"
+        add_member(team["owner"], team, reissue(ada)),
+        "aweb id team add-member again",
     )["certificate_id"]
     conflict = refusal(
         fetch_cert(ada, team, second), "fetch-cert of a reissued certificate"
@@ -974,7 +983,8 @@ def id_team_install_cert():
         raise AssertionError(f"a rerun answered {again} or changed the home")
 
     second = answer(
-        add_member(team["owner"], team, ada), "aweb id team add-member again"
+        add_member(team["owner"], team, reissue(ada)),
+        "aweb id team add-member again",
     )["certificate_id"]
     conflict = refusal(
         install(ada, issued_file(second)), "install-cert of a reissued certificate"
