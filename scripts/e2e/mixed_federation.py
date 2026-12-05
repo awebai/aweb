@@ -27,7 +27,9 @@ messages: both sends are the relay of its untyped 404, and its store is
 unchanged. The v0.1.1 candidate serves /v1/federation/ at its root: both are
 delivered, reach bob's inbox, and its store gains exactly them.
 
-Evidence goes to MIXED_FEDERATION_EVIDENCE. Only test identities, receipts and
+Evidence goes to MIXED_FEDERATION_EVIDENCE. What each direction actually did
+(each send delivered with its ids, or refused with its status, reason and
+detail) is kept in observed.jsonl and printed, before any verdict on it. Only test identities, receipts and
 store readbacks are kept: never an image, never a key or credential.
 """
 
@@ -258,6 +260,36 @@ def hosted_gap_refusal(result):
     return error
 
 
+def described_send(result):
+    """A send as it was observed, judged by nothing: delivered with its ids,
+    refused with the status, reason and detail of its CLI error envelope, or,
+    failing both, as it came."""
+    try:
+        answered = json.loads(result.stdout)
+    except ValueError:
+        answered = None
+    if result.code == 0 and isinstance(answered, dict) and "status" in answered:
+        return dict(
+            outcome=answered["status"],
+            message_id=answered.get("message_id"),
+            conversation_id=answered.get("conversation_id"),
+        )
+    error = answered.get("error") if isinstance(answered, dict) else None
+    if result.code != 0 and isinstance(error, dict):
+        return dict(
+            outcome="refused",
+            http_status=error.get("http_status"),
+            reason=error.get("reason"),
+            detail=error.get("detail"),
+        )
+    return dict(
+        outcome="unrecognised",
+        code=result.code,
+        stdout=result.stdout[-2000:],
+        stderr=result.stderr[-2000:],
+    )
+
+
 def hosted_gap_verdict(results, after, *, baseline):
     """Every finding of the refused self-hosted-to-hosted legs: each refusal,
     and the hosted store read whole, independently of them, which must be
@@ -433,6 +465,15 @@ class Probe(native.Probe):
         directory = self.work / "homes" / home
         directory.mkdir(parents=True, exist_ok=True)
         return self.client("aw", "--json", *args, workdir=f"{HOMES}/{home}")
+
+    def observe(self, record):
+        """Keep what a direction actually did, before any verdict on it."""
+        with (self.evidence / "observed.jsonl").open("a") as kept:
+            kept.write(json.dumps(record, sort_keys=True) + "\n")
+        print(
+            f"mixed-federation observed {json.dumps(record, sort_keys=True)}",
+            flush=True,
+        )
 
     def body(self, text):
         path = f"body-{secrets.token_hex(6)}.md"
@@ -829,40 +870,59 @@ def hosted_to_self_hosted(probe):
     alice, bob = probe.facts["alpha"]["member"], probe.facts["beta"]["member"]
     subject = f"hosted to self-hosted {secrets.token_hex(4)}"
     first, second = "from hosted bob", "bob again"
-    sent = answer(
-        probe.aw(
-            bob["home"],
-            "mail",
-            "send",
-            "--plaintext",
-            "--to-address",
-            alice["address"],
-            "--subject",
-            subject,
-            "--body-file",
-            probe.body(first),
-        ),
-        "aw mail send --to-address",
-    )
-    expect(sent["status"] == "delivered", f"bob's send answered {sent}")
-    received = inbox_holds(probe, alice, sent["message_id"], first)
-    followed = answer(
-        probe.aw(
-            bob["home"],
-            "mail",
-            "send",
-            "--conversation-id",
-            sent["conversation_id"],
-            "--body-file",
-            probe.body(second),
-        ),
-        "aw mail send --conversation-id",
-    )
-    expect(
-        followed["status"] == "delivered"
-        and followed["conversation_id"] == sent["conversation_id"],
-        f"bob's follow-up answered {followed}",
-    )
+    sends = []
+
+    def kept(result):
+        sends.append(result)
+        return result
+
+    try:
+        sent = answer(
+            kept(
+                probe.aw(
+                    bob["home"],
+                    "mail",
+                    "send",
+                    "--plaintext",
+                    "--to-address",
+                    alice["address"],
+                    "--subject",
+                    subject,
+                    "--body-file",
+                    probe.body(first),
+                )
+            ),
+            "aw mail send --to-address",
+        )
+        expect(sent["status"] == "delivered", f"bob's send answered {sent}")
+        received = inbox_holds(probe, alice, sent["message_id"], first)
+        followed = answer(
+            kept(
+                probe.aw(
+                    bob["home"],
+                    "mail",
+                    "send",
+                    "--conversation-id",
+                    sent["conversation_id"],
+                    "--body-file",
+                    probe.body(second),
+                )
+            ),
+            "aw mail send --conversation-id",
+        )
+        expect(
+            followed["status"] == "delivered"
+            and followed["conversation_id"] == sent["conversation_id"],
+            f"bob's follow-up answered {followed}",
+        )
+    finally:
+        probe.observe(
+            dict(
+                direction="hosted-to-self-hosted",
+                release=probe.hosted.label,
+                sends=[described_send(result) for result in sends],
+            )
+        )
     again = inbox_holds(probe, alice, followed["message_id"], second)
     conversation = sent["conversation_id"]
     ids = [sent["message_id"], followed["message_id"]]
@@ -948,6 +1008,13 @@ def self_hosted_to_hosted(probe):
         subject,
         "--body-file",
         probe.body(FRESH_BODY),
+    )
+    probe.observe(
+        dict(
+            direction="self-hosted-to-hosted",
+            release=probe.hosted.label,
+            sends=[described_send(replied), described_send(fresh)],
+        )
     )
     after = hosted_store(probe)
     if probe.hosted.inbound == "refused":

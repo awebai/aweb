@@ -436,6 +436,7 @@ class HostedWorld:
     ):
         self.hosted = probe.HOSTED[release]
         self.sends = list(sends or [])
+        self.observed = []
         self.inbox = list(inbox)
         self.tables = dict(
             beta=dict(messages=hosted_messages, deliveries=list(hosted_deliveries)),
@@ -476,6 +477,9 @@ class HostedWorld:
 
     def body(self, text):
         return "/work/homes/body.md"
+
+    def observe(self, record):
+        self.observed.append(record)
 
     def rows(self, side, sql, *values):
         """The rows a query sees: filtered by its value, and only the columns
@@ -751,6 +755,88 @@ class MixedFederationHostedInbound(unittest.TestCase):
         sends = [dict(self.SENDS[0], conversation_id="c9"), self.SENDS[1]]
         with self.assertRaisesRegex(AssertionError, "conversation"):
             probe.self_hosted_to_hosted(self.world(sends=sends))
+
+
+class MixedFederationObserved(unittest.TestCase):
+    """Each direction is recorded as it was observed, whatever the verdict."""
+
+    def test_a_delivered_send_is_described_by_its_ids(self):
+        result = native.Result(
+            0,
+            json.dumps(dict(status="delivered", message_id="m3", conversation_id="c1")),
+            "",
+        )
+        self.assertEqual(
+            probe.described_send(result),
+            dict(outcome="delivered", message_id="m3", conversation_id="c1"),
+        )
+
+    def test_a_refused_send_is_described_by_its_status_reason_and_detail(self):
+        result = native.Result(1, MixedFederationRefusal.OBSERVED, "")
+        self.assertEqual(
+            probe.described_send(result),
+            dict(
+                outcome="refused",
+                http_status=404,
+                reason=None,
+                detail=f"Federated mail delivery to {HOSTED_ORIGIN} failed: HTTP 404",
+            ),
+        )
+
+    def test_anything_else_is_described_as_it_came(self):
+        described = probe.described_send(native.Result(2, "not json", "boom"))
+        self.assertEqual(described["outcome"], "unrecognised")
+        self.assertEqual(described["code"], 2)
+
+    def test_the_refused_direction_is_recorded_even_when_the_case_fails(self):
+        stray = dict(message_id="m3", conversation_id="c9", body="alice answers\n")
+        world = HostedWorld(list(MixedFederationRefusal.SENT) + [stray])
+        with self.assertRaises(AssertionError):
+            probe.self_hosted_to_hosted(world)
+        (record,) = world.observed
+        self.assertEqual(record["direction"], "self-hosted-to-hosted")
+        self.assertEqual(record["release"], "v0.1.0")
+        self.assertEqual(
+            [send["outcome"] for send in record["sends"]], ["refused", "refused"]
+        )
+        self.assertEqual(record["sends"][0]["http_status"], 404)
+
+    def test_a_refused_hosted_send_is_recorded_before_the_case_fails(self):
+        world = HostedWorld(list(MixedFederationRefusal.SENT))
+        world.facts["alpha"]["member"]["address"] = "alpha.test.local/alice"
+        with self.assertRaises(AssertionError):
+            probe.hosted_to_self_hosted(world)
+        (record,) = world.observed
+        self.assertEqual(
+            (record["direction"], record["release"]),
+            ("hosted-to-self-hosted", "v0.1.0"),
+        )
+        self.assertEqual(
+            [(s["outcome"], s["http_status"]) for s in record["sends"]],
+            [("refused", 404)],
+        )
+
+    def test_the_accepted_direction_is_recorded_with_its_ids(self):
+        world = MixedFederationHostedInbound().world()
+        probe.self_hosted_to_hosted(world)
+        (record,) = world.observed
+        self.assertEqual(record["release"], "v0.1.1-candidate")
+        self.assertEqual(
+            [(s["outcome"], s["message_id"]) for s in record["sends"]],
+            [("delivered", "m3"), ("delivered", "m4")],
+        )
+
+    def test_the_probe_keeps_each_observation_in_its_evidence(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            kept = probe.Probe(
+                Path(root), Path(root), SOURCE_SHA, hosted=probe.HOSTED["v0.1.0"]
+            )
+            kept.observe(dict(direction="d1", sends=[]))
+            kept.observe(dict(direction="d2", sends=[]))
+            lines = (Path(root) / "observed.jsonl").read_text().splitlines()
+        self.assertEqual([json.loads(l)["direction"] for l in lines], ["d1", "d2"])
 
 
 if __name__ == "__main__":
