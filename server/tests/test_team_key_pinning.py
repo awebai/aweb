@@ -8,15 +8,17 @@ external answer the tests supply.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from contextlib import aclosing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from aweb.api import create_app
+from aweb.team_key_pins import AdmittedTeamKeys
 from awid.registry import CachedRegistryClient
 from awid.signing import canonical_json_bytes, sign_message
 from awid_service.testing import TXTAnswers
@@ -403,3 +405,92 @@ async def test_a_warm_old_key_request_refuses_after_another_worker_moves_the_pin
         "Team membership is no longer current. "
         "Reconnect with a certificate issued under the team's current key."
     )
+
+
+async def _connect_to(env, team_id, team_sk, team_did, alias):
+    """A member of ``team_id`` under ``team_did`` connects; the first connect
+    admits the team and pins its key."""
+    agent_sk, _, agent_did = _make_keypair()
+    certificate = _encode_certificate(
+        _make_certificate(
+            team_sk,
+            team_did,
+            agent_did,
+            team_id=team_id,
+            alias=alias,
+            identity_scope="local",
+            certificate_id=f"pinning-{alias}-{agent_did[-8:]}",
+        )
+    )
+    body = json.dumps(
+        {
+            "hostname": "host",
+            "workspace_path": f"/work/{agent_did[-8:]}",
+            "repo_origin": "",
+            "human_name": "member",
+            "agent_type": "agent",
+        }
+    ).encode()
+    headers = _signed_team_headers(agent_sk, agent_did, team_id, certificate, body)
+    headers["Content-Type"] = "application/json"
+    return await env.client.post("/v1/connect", content=body, headers=headers)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parent_dns_names_the_delegator", [True, False])
+async def test_a_hosted_childs_rotation_moves_the_pin_through_its_parent_delegation(
+    pinning, parent_dns_names_the_delegator
+):
+    """A hosted namespace has no ``_awid`` record of its own: DNS names only
+    its parent's controller. The child is registered under the parent's
+    signed authorization, and its distinct controller rotates the team key;
+    the server accepts a member under the rotated key only through the
+    delegation the registry recorded, bound to the parent's DNS record."""
+    env = pinning
+    registry = env.app.state.awid_registry_client
+    parent_sk = await env.registry.ensure_namespace(domain="example.com")
+    parent_did = (await registry.get_namespace_fresh("example.com")).controller_did
+    env.dns.controllers["_awid.example.com"] = parent_did
+    child_sk, _, child_did = _make_keypair()
+    await registry.register_namespace(
+        "org.example.com", child_did, child_sk, parent_signing_key=parent_sk
+    )
+    first_sk, _, first_key = _make_keypair()
+    next_sk, _, next_key = _make_keypair()
+    team_id = "base:org.example.com"
+    await registry.register_team(
+        domain="org.example.com",
+        name="base",
+        display_name="base",
+        team_did_key=first_key,
+        visibility="public",
+        namespace_controller_signing_key=child_sk,
+    )
+    admitted = await _connect_to(env, team_id, first_sk, first_key, "erin")
+    assert admitted.status_code == 200, admitted.text
+    floor = (await AdmittedTeamKeys(env.db).pin(team_id)).change_time_floor
+    # SDK controller acts use whole seconds: sign after the admission floor.
+    delay = (
+        floor.replace(microsecond=0) + timedelta(seconds=1) - datetime.now(timezone.utc)
+    ).total_seconds()
+    if delay > 0:
+        await asyncio.sleep(delay)
+    await registry.rotate_team_key(
+        "org.example.com",
+        "base",
+        expected_team_did_key=first_key,
+        new_team_did_key=next_key,
+        namespace_controller_signing_key=child_sk,
+    )
+    if not parent_dns_names_the_delegator:
+        env.dns.controllers["_awid.example.com"] = _make_keypair()[2]
+
+    connected = await _connect_to(env, team_id, next_sk, next_key, "frank")
+
+    pin = await AdmittedTeamKeys(env.db).pin(team_id)
+    if parent_dns_names_the_delegator:
+        assert connected.status_code == 200, connected.text
+        assert pin.team_did_key == next_key
+    else:
+        assert connected.status_code == 401, connected.text
+        assert pin.team_did_key == first_key
