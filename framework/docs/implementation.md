@@ -574,7 +574,8 @@ exit status, or its peel with any exit status but 1 (git's quiet answer that
 it holds no such commit, which is `not-cached`); for either, a signal, git that
 could not start, or output over its budget. That is reason `git-failed`
 instead, with its `status`, `signal` or `start` (all null for output over
-budget), and never taken for a commit the cache does not hold; a
+budget, and for a version probe that ran but whose output is no git version),
+and never taken for a commit the cache does not hold; a
 cache read the command cancelled is reason `unknown` with `cancelled: true`.
 The sandbox allowances of a session provider's start are
 resolved in one (`lib/instance-resolution.mjs` `homeSandboxSource`). `--max-age` adds the observation
