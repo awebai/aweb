@@ -1653,6 +1653,8 @@ def id_team_remove_member():
     if (before["status"], before["certificate_id"]) != ("already_installed", target):
         raise AssertionError(f"install-cert before removal answered {before}")
 
+    # The controller's home is no member and holds no identity, so it records
+    # no registry for the team: it names the stack's, as add_member does.
     def remove(flags, certificate_id=target):
         return aweb(
             *flags,
@@ -1665,6 +1667,8 @@ def id_team_remove_member():
             domain,
             "--cert-id",
             certificate_id,
+            "--registry",
+            REGISTRY,
         )
 
     other = team_owned("remove-other")
