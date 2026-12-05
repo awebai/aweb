@@ -1976,7 +1976,11 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
     - **A requested entry whose `path` is not a wire path** (absolute, or
       with an empty, `.` or `..` segment, by the segment rule the producer
       returns paths in) is that row's own `not-verified`, `why:
-      "lock-invalid"`. The other rows of the same lock keep their outcomes.
+      "path-invalid"`. The other rows of the same lock keep their outcomes.
+      - `path-invalid` is its own member of the closed `why` set, because
+        `lock-invalid` means the framework's validator refused the whole
+        lock, and every package row then carries it. One bad entry must not
+        read as a broken lock.
       - The raw path is never in the envelope. The row has no `pin`.
       - Its choice fails the gate (v9 §1.2): `unresolved`, `E_PACKAGE_MISSING`,
         `not-verified`. No manifest and no package path is read.
@@ -1989,7 +1993,7 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
       2. the lock's validity, per lock: an invalid commit or integrity
          anywhere makes every package row `lock-invalid`, even with a source
          over 1 024;
-      3. each requested entry's path shape: `lock-invalid` for that row
+      3. each requested entry's path shape: `path-invalid` for that row
          alone, even when its pin is also over a byte bound;
       4. the per-entry `field-bytes` check, source before path;
       5. verification, and any read of a package path;
@@ -2169,10 +2173,11 @@ part is proposed, pending AW Tests' agreement and the maintainer's.
   `result-shape`.
 - **Lock paths:** in one lock, one entry with a valid path and one with an
   absolute or dot-segment path, also over the byte bound. The valid row
-  keeps its result. The other is `not-verified`, `lock-invalid`, with no pin
+  keeps its result. The other is `not-verified`, `path-invalid`, with no pin
   and no raw path, and its choice is `unresolved`, `not-verified`, with no
   manifest read. A lock that `validateLock` refuses stays the whole-lock
-  case.
+  case, `lock-invalid` on every row. The decoder accepts `path-invalid` only
+  as a `not-verified` `why`, and refuses any `why` outside the closed set.
 - **Workspace rows:** the decoder accepts each `fault`, and `host-unread`
   with each `host` reason. It refuses as `result-shape`: `fault` on another
   reason; a fifth `fault`; `host` with another fault; `host-unread` without
