@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { oatsError } from "../lib/errors.mjs";
 import { OATS_ALIAS_SYMLINK, createReadSession, defaultCacheRoot, fetchRemoteTree, observeRemote, parseRepoRef, treeVerification } from "../lib/remote.mjs";
 import { LOCK_FILE, LOCK_VERSION, verifyLockedPackage } from "../lib/packages.mjs";
-import { entry, incompleteOf, REQUEST_LIMIT } from "../lib/org-source-read.mjs";
+import { entry, incompleteOf, REQUEST_LIMIT, unresolvedOf } from "../lib/org-source-read.mjs";
 
 /** stdin as the guard hands it: a byte stream that ends. */
 const stdinOf = (bytes) => Readable.from([Buffer.from(bytes)]);
@@ -346,14 +346,14 @@ test("a package soul's resolutions, in its declared order: off, its own package,
   assert.deepEqual(snapshotOf(f.cacheDir), before, "resolving writes nothing under the cache root");
   assert.deepEqual(rows[1], { id: "q", version: "v1", status: "not-verified", why: "not-recorded", lock: f.lockFile });
   const [own] = rows[0].souls;
-  const shape = (r) => r.unresolved ? { ...r, unresolved: { code: r.unresolved.code, reason: r.unresolved.reason, message: typeof r.unresolved.message } } : r;
+  const shape = (r) => r.unresolved ? { ...r, unresolved: { ...r.unresolved, message: typeof r.unresolved.message } } : r;
   assert.deepEqual(own.resolutions.map(shape), [
     { name: "z", choice: "off" },
     { name: "c", choice: { from: "here" }, resolved: { kind: "package", package: "p", version: "v1.0.0", commit: f.entry.commit, repoKey: parseRepoRef(f.bare).key } },
     { name: "d", choice: { from: "package" }, unresolved: { code: "E_PACKAGE_MISSING", reason: "not-verified", message: "string" } },
     { name: "e", choice: { from: "package" }, unresolved: { code: "E_PACKAGE_MISSING", reason: "undeclared", message: "string" } },
     { name: "m", choice: { from: "package" }, unresolved: { code: "E_PACKAGE_MISSING", reason: null, message: "string" } },
-    { name: "w", choice: { from: "github.com/o/w" }, unresolved: { code: "E_NOT_A_MEMBER", reason: "not-listed", message: "string" } },
+    { name: "w", choice: { from: "github.com/o/w" }, unresolved: { code: "E_NOT_A_MEMBER", reason: "not-listed", repoKey: "github.com/o/w", message: "string" } },
   ]);
 });
 
@@ -507,4 +507,39 @@ test("the entry's module closure: static imports only, of kernel modules, node: 
   assert.ok(seen.size > 1);
   const declared = Object.keys(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).dependencies ?? {});
   assert.deepEqual([...external].filter((s) => !s.startsWith("node:") && !declared.includes(s)), [], "every bare import is a node: builtin or a declared dependency");
+});
+
+test("unresolved (v16 §1 item 5): mapped code/reason pairs, anything else null; repoKey only with E_NOT_A_MEMBER and a reason; a bad repoKey makes the reason null", () => {
+  const err = (code, details, message = "m") => Object.assign(new Error(message), { code, details });
+  const shape = (u) => ({ ...u, message: typeof u.message });
+  // repoKey is the caller's: the matched requested key for not-read, the looked-up key for not-listed.
+  assert.deepEqual(shape(unresolvedOf(err("E_NOT_A_MEMBER", { reason: "not-listed", repoKey: "github.com/o/w" }), { repoKey: "github.com/o/w" })), { code: "E_NOT_A_MEMBER", reason: "not-listed", repoKey: "github.com/o/w", message: "string" });
+  assert.deepEqual(shape(unresolvedOf(err("E_NOT_A_MEMBER", { reason: "not-read", repoKey: "github.com/O/R" }), { repoKey: "github.com/o/r" })), { code: "E_NOT_A_MEMBER", reason: "not-read", repoKey: "github.com/o/r", message: "string" });
+  // No valid repoKey to send (missing, not a string, empty, over 1 024 bytes): the choice is E_NOT_A_MEMBER, reason null, no repoKey.
+  for (const repoKey of [undefined, null, 7, "", `g/${"k".repeat(1023)}`]) {
+    assert.deepEqual(shape(unresolvedOf(err("E_NOT_A_MEMBER", { reason: "not-read" }), { repoKey })), { code: "E_NOT_A_MEMBER", reason: null, message: "string" }, String(repoKey).slice(0, 20));
+  }
+  assert.deepEqual(shape(unresolvedOf(err("E_NOT_A_MEMBER", { reason: "not-read" }), { repoKey: `g/${"k".repeat(1022)}` })).repoKey.length, 1024);
+  // A member reason outside the map: null, and so no repoKey.
+  assert.deepEqual(shape(unresolvedOf(err("E_NOT_A_MEMBER", { reason: "cannot-read" }), { repoKey: "github.com/o/r" })), { code: "E_NOT_A_MEMBER", reason: null, message: "string" });
+  for (const reason of ["not-verified", "undeclared", "no-lock", "no-catalog"]) {
+    assert.deepEqual(shape(unresolvedOf(err("E_PACKAGE_MISSING", { reason }), { repoKey: "x/y/z" })), { code: "E_PACKAGE_MISSING", reason, message: "string" }, reason);
+  }
+  // Ambiguity is typed from details.ambiguous; the list never reaches the wire.
+  assert.deepEqual(shape(unresolvedOf(err("E_PACKAGE_MISSING", { capability: "c", ambiguous: ["a", "b"] }))), { code: "E_PACKAGE_MISSING", reason: "ambiguous", message: "string" });
+  assert.equal(unresolvedOf(err("E_PACKAGE_MISSING", { capability: "c", ambiguous: ["a"] })).reason, null);
+  assert.equal(unresolvedOf(err("E_PACKAGE_MISSING", { capability: "c" })).reason, null, "no provider");
+  assert.equal(unresolvedOf(err("E_PACKAGE_MISSING", { reason: "some-future-reason" })).reason, null);
+  assert.equal(unresolvedOf(err("E_PACKAGE_MISSING", { reason: "not-read" })).reason, null, "a cross-code reason");
+  assert.equal(unresolvedOf(err("E_WORKSPACE_SCHEMA", { reason: "manifest-contract" })).reason, "manifest-contract");
+  assert.equal(unresolvedOf(err("E_WORKSPACE_SCHEMA", { reason: "local-teams-closed" })).reason, null);
+  // A remote reason is its §4.2 row reason, with none of the diagnostic keys; an unnamed one is unreadable.
+  assert.deepEqual(shape(unresolvedOf(err("E_REMOTE_UNREADABLE", { reason: "git-failed", status: 128 }))), { code: "E_REMOTE_UNREADABLE", reason: "git-failed", message: "string" });
+  assert.equal(unresolvedOf(err("E_REMOTE_UNREADABLE", { reason: "old-git", version: "2.39.5" })).reason, "old-git");
+  assert.equal(unresolvedOf(err("E_REMOTE_UNREADABLE", { reason: "auth" })).reason, "unreadable");
+  assert.equal(unresolvedOf(err("E_REMOTE_UNREADABLE", { reason: "not-cached", corrupt: true })).reason, "not-cached");
+  // Every other code, now or later: reason null, no repoKey even when one is offered.
+  assert.deepEqual(shape(unresolvedOf(err("E_CAPABILITY_PRIVATE", { owner: "a/b/c" }), { repoKey: "a/b/c" })), { code: "E_CAPABILITY_PRIVATE", reason: null, message: "string" });
+  assert.deepEqual(shape(unresolvedOf(err("E_SOME_FUTURE_CODE", { reason: "x", repoKey: "a/b/c" }))), { code: "E_SOME_FUTURE_CODE", reason: null, message: "string" });
+  assert.ok(Buffer.byteLength(unresolvedOf(err("E_CAPABILITY_MISSING", {}, "é".repeat(400))).message) <= 300);
 });

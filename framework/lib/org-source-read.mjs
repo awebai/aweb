@@ -21,7 +21,7 @@ import { LOCK_FILE, bindRemote, packageProviding, readLockIfPresent, readPackage
 import * as kernelRemote from "./remote.mjs";
 import { createReadSession, defaultCacheRoot, parseRepoRef, remoteCacheDirOf, treeVerification } from "./remote.mjs";
 import { packageRef, resolveCapabilityChoice } from "./resolve.mjs";
-import { discoverPackageSouls } from "./workspace.mjs";
+import { discoverPackageSouls, memberRowByKey } from "./workspace.mjs";
 
 /** The request's version, which the result repeats. */
 export const VERSION = 8;
@@ -100,6 +100,38 @@ function rowReasonOf(code, details) {
     case "unknown": if (details.cancelled === true) return { reason: "unknown", cancelled: true }; return { reason: "unreadable" };
     default: return { reason: "unreadable" };
   }
+}
+
+/** The code/reason pairs an `unresolved` choice may carry, each with its remedy at aw (v16 §1 item 5). A code not
+ *  named here carries no reason. */
+const RESOLUTION_REASONS = new Map([
+  ["E_NOT_A_MEMBER", new Set(["not-listed", "not-read"])],
+  ["E_PACKAGE_MISSING", new Set(["not-verified", "undeclared", "no-lock", "no-catalog"])],
+  ["E_WORKSPACE_SCHEMA", new Set(["manifest-contract"])],
+]);
+
+/**
+ * A choice the resolver refused, as the result carries it (v16 §1 item 5). `code` is the resolver's. `reason` is a
+ * mapped pair, else null, now or later: an E_REMOTE_UNREADABLE reason by the §4.2 row map without its diagnostic
+ * keys; `ambiguous` when packageProviding's typed `details.ambiguous` names two or more packages (the list itself is
+ * never sent). With E_NOT_A_MEMBER and a reason, `repoKey` is the caller's key for it (the matched requested source
+ * for not-read, the looked-up key for not-listed); with none that the wire can carry, the reason is null and no
+ * repoKey is sent, so the choice never makes the whole result malformed. `message` is bounded untrusted text.
+ */
+export function unresolvedOf(error, { repoKey = null } = {}) {
+  const details = error?.details ?? error?.provenance ?? {};
+  const code = error.code;
+  let reason = null;
+  if (code === "E_REMOTE_UNREADABLE") reason = rowReasonOf(code, details).reason;
+  else if (RESOLUTION_REASONS.get(code)?.has(details.reason)) reason = details.reason;
+  else if (code === "E_PACKAGE_MISSING" && Array.isArray(details.ambiguous) && details.ambiguous.length >= 2) reason = "ambiguous";
+  const out = { code, reason };
+  if (code === "E_NOT_A_MEMBER" && reason !== null) {
+    if (typeof repoKey === "string" && repoKey !== "" && bytesOf(repoKey) <= PATH_BYTES) out.repoKey = repoKey;
+    else out.reason = null;
+  }
+  out.message = boundedMessage(typeof error.message === "string" ? error.message : "");
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -286,7 +318,7 @@ async function resolutionsOf(soulEntry, { lock, requested, status, remoteOptions
     const head = { name, choice: { from: choice.from } };
     const selected = selectedPackageOf(soulEntry, name, choice.from, lock);
     if (selected !== null && Object.hasOwn(requested, selected) && status.get(selected) !== "verified") {
-      out.push({ ...head, unresolved: { code: "E_PACKAGE_MISSING", reason: "not-verified", message: boundedMessage(`${name}: package ${selected} provides it, and its pinned tree is not verified on this host`) } });
+      out.push({ ...head, unresolved: unresolvedOf(Object.assign(new Error(`${name}: package ${selected} provides it, and its pinned tree is not verified on this host`), { code: "E_PACKAGE_MISSING", details: { reason: "not-verified", id: selected } })) });
       continue;
     }
     try {
@@ -294,12 +326,22 @@ async function resolutionsOf(soulEntry, { lock, requested, status, remoteOptions
       void integrity; // the pin row carries it (v4 §1)
       out.push({ ...head, resolved });
     } catch (error) {
-      if (!isRefusal(error)) throw error;
-      const reason = error.details?.reason ?? error.provenance?.reason;
-      out.push({ ...head, unresolved: { code: error.code, reason: typeof reason === "string" ? reason : null, message: boundedMessage(error.message ?? "") } });
+      // A read the command cancelled ends the entry (§4); it is never a choice's answer.
+      if (!isRefusal(error) || rowReasonOf(error.code, error.details ?? error.provenance ?? {}).cancelled === true) throw error;
+      out.push({ ...head, unresolved: unresolvedOf(error, { repoKey: attemptedKeyOf(error, discovery) }) });
     }
   }
   return out;
+}
+
+/** The key an E_NOT_A_MEMBER refusal names on the wire (v16 §1 item 5): for `not-read`, the requested source of the
+ *  row the resolver matched (memberRowByKey, through currentRepoKey), never the soul's own spelling; for
+ *  `not-listed`, the key the resolver looked up. null when there is none. */
+function attemptedKeyOf(error, discovery) {
+  const details = error?.details ?? {};
+  if (error?.code !== "E_NOT_A_MEMBER" || typeof details.repoKey !== "string") return null;
+  if (details.reason === "not-read") return memberRowByKey(discovery.members, details.repoKey)?.key ?? null;
+  return details.repoKey;
 }
 
 /** The package the startup resolver would read for a package choice (lookupChoice): the soul's own package for
@@ -327,7 +369,7 @@ function boundedPackageRow(row) {
 const isWirePath = (path) => typeof path === "string" && path.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
 
 /** A kernel refusal (a typed E_ code), as opposed to a defect. */
-const isRefusal = (error) => typeof error?.code === "string" && /^E_[A-Z0-9_]+$/.test(error.code);
+const isRefusal = (error) => typeof error?.code === "string" && /^E_[A-Z0-9_]{1,62}$/.test(error.code);
 /** A problem entry as rows carry it: `{code, path, message}`, its message bounded and untrusted. */
 const problemOf = (code, path, message) => ({ code, path, message: boundedMessage(message ?? "") });
 
