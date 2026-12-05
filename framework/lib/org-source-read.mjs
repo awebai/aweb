@@ -14,10 +14,14 @@
  * and the default root through the kernel's own process-environment reads; the guard passes `process.env`, so in
  * the launch they are the one environment the launcher built.
  */
-import { isAbsolute } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { parseStrictJson } from "./canonical-json.mjs";
-import { PACKAGE_ID_RE } from "./package-catalog.mjs";
-import { createReadSession, defaultCacheRoot, parseRepoRef, remoteCacheDirOf } from "./remote.mjs";
+import { PACKAGE_ID_RE, officialPackageCatalog } from "./package-catalog.mjs";
+import { LOCK_FILE, bindRemote, readLockIfPresent, readPackageManifests } from "./packages.mjs";
+import * as kernelRemote from "./remote.mjs";
+import { createReadSession, defaultCacheRoot, parseRepoRef, remoteCacheDirOf, treeVerification } from "./remote.mjs";
+import { packageRef } from "./resolve.mjs";
+import { discoverPackageSouls } from "./workspace.mjs";
 
 /** The request's version, which the result repeats. */
 export const VERSION = 8;
@@ -34,8 +38,6 @@ export const MESSAGE_BYTES = 300;
 /** How long the read session's remote steps may run, from the entry's start: inside the launcher's 120 s limit, so
  *  a step the deadline ends is a typed `timeout` row and the answer is still written (§2.8.2 part 5). */
 export const DEADLINE_MS = 110_000;
-/** The name of the lock file a deployment holds (lib/packages.mjs readLockIfPresent). */
-const LOCK_FILE_NAME = "oats-lock.json";
 
 const bytesOf = (text) => Buffer.byteLength(text, "utf8");
 
@@ -144,13 +146,18 @@ function decodeRequest(bytes) {
     ids.add(row.id);
   }
   if ("deployment" in request) {
-    if (typeof request.deployment !== "string" || !isAbsolute(request.deployment)) throw new Refusal("E_DEPLOYMENT_INVALID", "the deployment is an absolute path", { v });
+    const deployment = request.deployment;
+    // Used exactly as given (v3 §7.5): a normalised absolute directory other than the root, so the lock it names is
+    // the request's deployment plus "/oats-lock.json", byte for byte.
+    if (typeof deployment !== "string" || !isAbsolute(deployment) || resolve(deployment) !== deployment || deployment === "/") {
+      throw new Refusal("E_DEPLOYMENT_INVALID", "the deployment is a normalised absolute directory", { v });
+    }
     if (bytesOf(lockPathOf(request.deployment)) > PATH_BYTES) refuse(`the deployment's lock path is over ${PATH_BYTES} bytes`);
   }
   return request;
 }
 /** The lock file of `deployment`, as every package row reports it (v3 §7.5). */
-const lockPathOf = (deployment) => `${deployment.replace(/\/+$/, "")}/${LOCK_FILE_NAME}`;
+const lockPathOf = (deployment) => join(deployment, LOCK_FILE);
 
 /** The cache root the entry reads and its basis, from `env` (remoteCacheDirOf), or a Refusal of a relative value:
  *  the entry runs in `/`, where a relative value would name another directory than in the caller's shell. */
@@ -169,10 +176,77 @@ function cacheOf(env) {
 
 /** The v8 result for a decoded request, read under `session` from the cache at `cache.root`. */
 async function readSources(request, { cache, session }) {
-  if (request.repositories.length || request.packages.length) throw new Error("org-source-read: reading sources is not built yet");
-  void session;
-  return { v: VERSION, cache, repositories: [], packages: [] };
+  if (request.repositories.length) throw new Error("org-source-read: reading repositories is not built yet");
+  const remoteOptions = { cacheDir: cache.root, session };
+  const remote = bindRemote(kernelRemote, remoteOptions);
+  const packages = [];
+  const lock = lockOf(request.deployment);
+  for (const row of request.packages) packages.push(await packageRow(row, lock, { remote, remoteOptions }));
+  return { v: VERSION, cache, repositories: [], packages };
 }
+
+/** The deployment's lock as the package rows see it: none asked for, absent, invalid, or read (readLockIfPresent,
+ *  which opens only `<deployment>/oats-lock.json`). */
+function lockOf(deployment) {
+  if (deployment === undefined) return { state: "no-deployment" };
+  const file = lockPathOf(deployment);
+  try {
+    const lock = readLockIfPresent(deployment);
+    return lock === null ? { state: "no-lock", file } : { state: "read", file, lock };
+  } catch (error) {
+    if (error?.code === "E_LOCK_SCHEMA") return { state: "lock-invalid", file };
+    throw error;
+  }
+}
+
+/** One requested package's row (v3 §7.1; v8 §3 for field-bytes and its precedence). */
+async function packageRow({ id, version }, lock, { remote, remoteOptions }) {
+  const head = { id, version };
+  if (lock.state === "no-deployment") return { ...head, status: "not-verified", why: "no-deployment" };
+  if (lock.state !== "read") return { ...head, status: "not-verified", why: lock.state, lock: lock.file };
+  const entry = Object.hasOwn(lock.lock.packages, id) ? lock.lock.packages[id] : null;
+  if (!entry) return { ...head, status: "not-verified", why: "no-entry", lock: lock.file };
+  if (entry.version !== version) return { ...head, status: "not-verified", why: "version-differs", lock: lock.file };
+  for (const [field, value] of [["pin.source", entry.source], ["pin.path", entry.path]]) {
+    if (bytesOf(value) > PATH_BYTES) return { ...head, status: "incomplete", reason: "over-budget", lock: lock.file, limit: { name: "field-bytes", field, value: PATH_BYTES } };
+  }
+  // pin.source is the lock entry's own source, byte for byte; its url is only where the framework reads it from.
+  const pin = { source: entry.source, commit: entry.commit, path: entry.path, integrity: entry.integrity, lock: lock.file };
+  const incomplete = (error) => ({ ...head, status: "incomplete", pin, ...incompleteOf(error, { message: true }) });
+  let ref;
+  try {
+    // A recorded url first; the bundled catalogue only for a catalogue entry without one (v9 §2.2).
+    const catalog = entry.source === `catalog:${id}` && !entry.url ? officialPackageCatalog() : null;
+    ref = packageRef(id, entry, catalog, kernelRemote);
+    if (!treeVerification(ref, entry.commit, entry.path, entry.integrity, remoteOptions).holds()) {
+      return { ...head, status: "not-verified", why: "not-recorded", lock: lock.file };
+    }
+  } catch (error) {
+    if (isRefusal(error)) return incomplete(error);
+    throw error;
+  }
+  let manifests;
+  try { manifests = await readPackageManifests(remote, ref, entry.commit, entry.path, { id, version: entry.version, commit: entry.commit, path: entry.path }); }
+  catch (error) {
+    if (error?.code === "E_PACKAGE_MANIFEST") {
+      return { ...head, status: "verified", pin, capabilities: [], souls: [], problems: [problemOf(error.code, entry.path, error.message)], souls_skipped: true };
+    }
+    if (isRefusal(error)) return incomplete(error);
+    throw error;
+  }
+  const discovered = await discoverPackageSouls({ packages: { [id]: version } }, { lockfileVersion: lock.lock.lockfileVersion, packages: { [id]: entry } }, { remote: kernelRemote, remoteOptions });
+  const definitions = new Map(discovered.souls.map((soul) => [soul.name, soul]));
+  const capabilities = manifests.capabilities.map((c) => ({ name: c.name, dir: c.dir, private: c.manifest.private === true }));
+  const souls = manifests.souls.map((soul) => ({ name: soul.name, path: soul.path, dir: soul.dir, resolutions: [] }));
+  const problems = discovered.problems.map((p) => problemOf(p.code, p.path, p.message));
+  const skipped = discovered.skipped.includes(id) || manifests.souls.some((soul) => !definitions.has(soul.name));
+  return { ...head, status: "verified", pin, capabilities, souls, problems, souls_skipped: skipped };
+}
+
+/** A kernel refusal (a typed E_ code), as opposed to a defect. */
+const isRefusal = (error) => typeof error?.code === "string" && /^E_[A-Z0-9_]+$/.test(error.code);
+/** A problem entry as rows carry it: `{code, path, message}`, its message bounded and untrusted. */
+const problemOf = (code, path, message) => ({ code, path, message: boundedMessage(message ?? "") });
 
 // ---------------------------------------------------------------------------
 // the callable the guard invokes

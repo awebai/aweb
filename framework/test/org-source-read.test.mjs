@@ -3,13 +3,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Readable, Writable } from "node:stream";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { oatsError } from "../lib/errors.mjs";
-import { defaultCacheRoot } from "../lib/remote.mjs";
+import { OATS_ALIAS_SYMLINK, createReadSession, defaultCacheRoot, fetchRemoteTree, observeRemote } from "../lib/remote.mjs";
+import { LOCK_FILE, LOCK_VERSION, verifyLockedPackage } from "../lib/packages.mjs";
 import { entry, incompleteOf, REQUEST_LIMIT } from "../lib/org-source-read.mjs";
 
 /** stdin as the guard hands it: a byte stream that ends. */
@@ -41,6 +43,20 @@ const refusal = (code, details) => (r) => {
   assert.deepEqual(r.envelope.error.details, details);
 };
 const EMPTY = { v: 8, repositories: [], packages: [] };
+/** Every entry under root: path, mode, size, mtime and a regular file's content hash (atime excluded). */
+function snapshotOf(root) {
+  if (!existsSync(root)) return null;
+  const out = [];
+  const walk = (dir) => {
+    for (const name of readdirSync(dir).sort()) {
+      const p = join(dir, name), s = lstatSync(p);
+      out.push([p.slice(root.length), s.mode, s.size, s.mtimeMs, s.isFile() ? createHash("sha256").update(readFileSync(p)).digest("hex") : null]);
+      if (s.isDirectory()) walk(p);
+    }
+  };
+  walk(root);
+  return out;
+}
 
 // ---------------------------------------------------------------------------
 // v8 §4.1 and §4.2: a framework read error, as the row it becomes
@@ -204,4 +220,117 @@ test("the deployment: absolute when given, else E_DEPLOYMENT_INVALID; its lock p
   assert.equal(Buffer.byteLength(lockOf(deploymentWithLockOf(1024))), 1024);
   assert.equal((await run({ ...EMPTY, deployment: deploymentWithLockOf(1024) })).code, 0);
   refusal("E_REQUEST_INVALID", { v: 8 })(await run({ ...EMPTY, deployment: deploymentWithLockOf(1025) }));
+});
+
+// ---------------------------------------------------------------------------
+// Package rows (v3 §7.1, v8 §2-§3, v9 §1.2, §2, §2.2), read from a real cache and a real lock
+// ---------------------------------------------------------------------------
+
+const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+const git = (cwd, ...args) => execFileSync("git", args, { cwd, env: GIT_ENV, stdio: ["pipe", "pipe", "pipe"] }).toString("utf8").trim();
+const scratchRoots = [];
+const scratchDir = () => { const d = mkdtempSync(join(tmpdir(), "oats-org-source-")); scratchRoots.push(d); return d; };
+test.after(() => { for (const d of scratchRoots) rmSync(d, { recursive: true, force: true }); });
+
+/** A bare repository holding `files`, committed once. */
+function bareRepo(base, name, files) {
+  const bare = join(base, `${name}.git`), work = join(base, `${name}-work`);
+  git(base, "init", "-q", "--bare", "-b", "main", bare);
+  git(base, "init", "-q", "-b", "main", work);
+  for (const [rel, body] of Object.entries(files)) { mkdirSync(join(work, rel, ".."), { recursive: true }); writeFileSync(join(work, rel), body); }
+  git(work, "add", "-A"); git(work, "commit", "-q", "-m", "c"); git(work, "push", "-q", bare, "HEAD:main");
+  return { bare, commit: git(work, "rev-parse", "HEAD") };
+}
+const SOUL_YAML = (name, extra = "") => `schemaVersion: 2\nname: ${name}\ndescription: d\nwork: directory\n${extra}`;
+
+/** A package `p` (capability c, soul s) cached under `cacheDir` and verified there as a spawn verifies it, with a
+ *  deployment whose lock pins it. → { deployment, lockFile, cacheDir, bare, entry }. `entry` overrides lock fields. */
+async function verifiedPackage({ entry: override = {}, verify = true, soul = SOUL_YAML("s") } = {}) {
+  const base = scratchDir(), cacheDir = join(base, "cache"), deployment = join(base, "deployment");
+  const { bare, commit } = bareRepo(base, "p", {
+    "oats-package/oats-package.json": JSON.stringify({ package: "p", version: "1.0.0", capabilities: ["c"], souls: ["souls/s"] }),
+    "oats-package/c/oats.json": JSON.stringify({ capability: "c", version: "1.0.0" }),
+    "oats-package/souls/s/soul.yaml": soul,
+    "oats-package/souls/s/AGENTS.md": "# s\n",
+  });
+  const session = createReadSession();
+  try {
+    await observeRemote(bare, { cacheDir, session });
+    const dest = join(base, "tree");
+    const { digest } = await fetchRemoteTree(bare, commit, "oats-package", dest, { cacheDir, session, allowSymlinks: OATS_ALIAS_SYMLINK });
+    const entry = { source: "catalog:p", url: bare, version: "v1.0.0", commit, path: "oats-package", integrity: digest, capabilities: ["c"],
+      souls: [{ name: "s", path: "souls/s", digest: `sha256-${"1".repeat(64)}` }], ...override };
+    if (verify) await verifyLockedPackage("p", entry, bare, { cacheDir, session });
+    mkdirSync(deployment);
+    writeFileSync(join(deployment, LOCK_FILE), `${JSON.stringify({ lockfileVersion: LOCK_VERSION, packages: { p: entry } }, null, 2)}\n`);
+    return { deployment, lockFile: join(deployment, LOCK_FILE), cacheDir, bare, entry };
+  } finally { await session.close(); }
+}
+const pinOf = (f) => ({ source: f.entry.source, commit: f.entry.commit, path: f.entry.path, integrity: f.entry.integrity, lock: f.lockFile });
+const packagesOf = async (f, packages, extra = {}) => {
+  const r = await run({ v: 8, repositories: [], packages, ...(f ? { deployment: f.deployment } : {}), ...extra }, f ? { OATS_REMOTE_CACHE: f.cacheDir } : {});
+  assert.equal(r.code, 0, r.text);
+  return r.envelope.result.packages;
+};
+
+test("a verified package: its pin is the lock entry's own source (not its url), with its capabilities and souls at the pin", async () => {
+  const f = await verifiedPackage();
+  assert.notEqual(f.entry.source, f.entry.url);
+  const before = snapshotOf(f.cacheDir);
+  const [row] = await packagesOf(f, [{ id: "p", version: "v1.0.0" }]);
+  assert.deepEqual(snapshotOf(f.cacheDir), before, "the read writes nothing under the cache root");
+  assert.deepEqual(row, {
+    id: "p", version: "v1.0.0", status: "verified", pin: pinOf(f),
+    capabilities: [{ name: "c", dir: "oats-package/c", private: false }],
+    souls: [{ name: "s", path: "souls/s", dir: "oats-package/souls/s", resolutions: [] }],
+    problems: [], souls_skipped: false,
+  });
+});
+
+test("not verified, each why: no deployment, no lock, no entry, another version, no recorded verification", async () => {
+  assert.deepEqual(await packagesOf(null, [{ id: "p", version: "v1.0.0" }]), [{ id: "p", version: "v1.0.0", status: "not-verified", why: "no-deployment" }]);
+  const empty = scratchDir();
+  assert.deepEqual(await packagesOf({ deployment: empty, cacheDir: join(empty, "cache") }, [{ id: "p", version: "v1.0.0" }]),
+    [{ id: "p", version: "v1.0.0", status: "not-verified", why: "no-lock", lock: join(empty, LOCK_FILE) }]);
+  const f = await verifiedPackage();
+  assert.deepEqual(await packagesOf(f, [{ id: "q", version: "v1.0.0" }]), [{ id: "q", version: "v1.0.0", status: "not-verified", why: "no-entry", lock: f.lockFile }]);
+  assert.deepEqual(await packagesOf(f, [{ id: "p", version: "v2.0.0" }]), [{ id: "p", version: "v2.0.0", status: "not-verified", why: "version-differs", lock: f.lockFile }]);
+  const unverified = await verifiedPackage({ verify: false });
+  assert.deepEqual(await packagesOf(unverified, [{ id: "p", version: "v1.0.0" }]), [{ id: "p", version: "v1.0.0", status: "not-verified", why: "not-recorded", lock: unverified.lockFile }]);
+});
+
+test("an invalid lock makes every package row lock-invalid, before any field bound", async () => {
+  const f = await verifiedPackage({ entry: { integrity: "sha256-short", source: `git:${"k".repeat(1100)}@main` }, verify: false });
+  assert.deepEqual(await packagesOf(f, [{ id: "p", version: "v1.0.0" }, { id: "q", version: "v1" }]), [
+    { id: "p", version: "v1.0.0", status: "not-verified", why: "lock-invalid", lock: f.lockFile },
+    { id: "q", version: "v1", status: "not-verified", why: "lock-invalid", lock: f.lockFile },
+  ]);
+});
+
+test("field-bytes: a lock entry's source or path over 1 024 bytes is the pinless incomplete row, source first; at 1 024 the ordinary pin", async () => {
+  const sourceOf = (bytes) => `catalog:p${"x".repeat(bytes - "catalog:p".length)}`;
+  const pathOf = (bytes) => `oats-package${"/x".repeat((bytes - "oats-package".length) / 2)}`;
+  assert.equal(Buffer.byteLength(pathOf(1024)), 1024);
+  const fieldBytes = (f, field) => ({ id: "p", version: "v1.0.0", status: "incomplete", reason: "over-budget", lock: f.lockFile, limit: { name: "field-bytes", field, value: 1024 } });
+  const longSource = await verifiedPackage({ entry: { source: sourceOf(1025) }, verify: false });
+  assert.deepEqual(await packagesOf(longSource, [{ id: "p", version: "v1.0.0" }]), [fieldBytes(longSource, "pin.source")]);
+  const longPath = await verifiedPackage({ entry: { path: pathOf(1026) }, verify: false });
+  assert.deepEqual(await packagesOf(longPath, [{ id: "p", version: "v1.0.0" }]), [fieldBytes(longPath, "pin.path")]);
+  const both = await verifiedPackage({ entry: { source: sourceOf(1025), path: pathOf(1026) }, verify: false });
+  assert.deepEqual(await packagesOf(both, [{ id: "p", version: "v1.0.0" }]), [fieldBytes(both, "pin.source")]);
+  // At exactly 1 024 bytes the row is the ordinary one, here not verified (no record for that source and path).
+  const gitSourceOf = (bytes) => `git:github.com/o/${"r".repeat(bytes - "git:github.com/o/@main".length)}@main`;
+  assert.equal(Buffer.byteLength(gitSourceOf(1024)), 1024);
+  const atBound = await verifiedPackage({ entry: { source: gitSourceOf(1024), path: pathOf(1024) }, verify: false });
+  const [ordinary] = await packagesOf(atBound, [{ id: "p", version: "v1.0.0" }]);
+  assert.equal(ordinary.why, "not-recorded", JSON.stringify(ordinary).slice(0, 400));
+});
+
+test("a URL-less catalogue entry: its pin source is its own source; with no catalogue entry for the id it is the existing refusal, as an unreadable row", async () => {
+  const f = await verifiedPackage({ entry: { url: undefined }, verify: false });
+  const [row] = await packagesOf(f, [{ id: "p", version: "v1.0.0" }]);
+  assert.equal(row.status, "incomplete");
+  assert.equal(row.reason, "unreadable");
+  assert.deepEqual(row.pin, pinOf(f));
+  assert.match(row.message, /neither the lock \(url\) nor a catalog entry/);
 });
