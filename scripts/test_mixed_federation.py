@@ -37,6 +37,12 @@ HOSTED_MANIFEST = (
 )
 HOSTED_REVISION = "254c98ce087f5ce95ad57b7485b341309ea711ee"
 HOSTED_ORIGIN = "http://hosted.localhost:8000"
+HOSTED_NAME = "aeen-cloud:254c98ce"
+PINNED = {
+    "dns": "coredns/coredns:1.11.3@sha256:9caabbf6238b189a65d0d6e6ac138de60d6a1c419e5a341fbbb7c78382559c6e",
+    "postgres": "postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d",
+    "redis": "redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe",
+}
 
 
 class MixedFederationStack(unittest.TestCase):
@@ -53,7 +59,7 @@ class MixedFederationStack(unittest.TestCase):
 
     def test_the_hosted_participant_is_the_loaded_image_never_pulled(self):
         hosted = self.configuration()["services"]["aweb-beta"]
-        self.assertEqual(hosted["image"], HOSTED_INDEX)
+        self.assertEqual(hosted["image"], HOSTED_NAME)
         self.assertEqual(hosted["pull_policy"], "never")
         self.assertEqual(hosted["platform"], "linux/amd64")
         self.assertNotIn("build", hosted)
@@ -80,20 +86,26 @@ class MixedFederationStack(unittest.TestCase):
             },
         )
 
-    def test_the_registry_and_stores_are_the_fixtures_own(self):
+    def test_the_registry_and_stores_are_the_fixtures_own_pinned_by_digest(self):
         mixed = self.configuration()["services"]
         fixture = native.configuration(Path("/work"), SOURCE_SHA, None)["services"]
-        for name in (
-            "dns",
-            "awid",
-            "postgres-awid",
-            "redis-awid",
-            "postgres-alpha",
-            "redis-alpha",
-            "postgres-beta",
-            "redis-beta",
+        self.assertEqual(mixed["awid"], fixture["awid"])
+        for name, kind in (
+            ("dns", "dns"),
+            ("postgres-awid", "postgres"),
+            ("redis-awid", "redis"),
+            ("postgres-alpha", "postgres"),
+            ("redis-alpha", "redis"),
+            ("postgres-beta", "postgres"),
+            ("redis-beta", "redis"),
         ):
-            self.assertEqual(mixed[name], fixture[name], name)
+            self.assertEqual(mixed[name]["image"], PINNED[kind], name)
+            self.assertEqual(
+                {**mixed[name], "image": None}, {**fixture[name], "image": None}, name
+            )
+            self.assertTrue(
+                PINNED[kind].startswith(fixture[name]["image"] + "@sha256:")
+            )
 
     def test_the_client_is_the_released_aw_pinned_to_the_test_registry(self):
         cli = self.configuration()["services"]["cli"]
@@ -153,8 +165,14 @@ class MixedFederationArtifacts(unittest.TestCase):
     def record(self, **changes):
         record = dict(
             id=HOSTED_INDEX,
+            top=HOSTED_INDEX,
+            manifest=HOSTED_MANIFEST,
             platform_id=HOSTED_MANIFEST,
-            descriptor=HOSTED_MANIFEST,
+            descriptor={
+                "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                "digest": HOSTED_MANIFEST,
+                "size": 1234,
+            },
             revision=HOSTED_REVISION,
         )
         record.update(changes)
@@ -169,6 +187,10 @@ class MixedFederationArtifacts(unittest.TestCase):
             ("descriptor", "sha256:" + "1" * 64),
             ("revision", "0" * 40),
             ("platform_id", "sha256:" + "3" * 64),
+            ("top", "sha256:" + "4" * 64),
+            ("manifest", "sha256:" + "5" * 64),
+            ("descriptor", {"digest": "sha256:" + "6" * 64}),
+            ("descriptor", HOSTED_MANIFEST),
         ):
             findings = probe.hosted_record_findings(self.record(**{field: value}))
             self.assertEqual(len(findings), 1, field)
@@ -177,6 +199,51 @@ class MixedFederationArtifacts(unittest.TestCase):
     def test_a_record_without_the_fields_is_a_finding(self):
         self.assertTrue(probe.hosted_record_findings({}))
         self.assertTrue(probe.hosted_record_findings(None))
+
+    def test_the_local_name_is_the_loaded_index_and_its_amd64_manifest(self):
+        self.assertEqual(probe.hosted_name_findings(HOSTED_INDEX, HOSTED_MANIFEST), [])
+        self.assertEqual(
+            len(probe.hosted_name_findings("sha256:" + "7" * 64, HOSTED_MANIFEST)), 1
+        )
+        self.assertEqual(
+            len(probe.hosted_name_findings(HOSTED_INDEX, "sha256:" + "8" * 64)), 1
+        )
+
+    def test_the_hosted_image_is_named_from_its_index_then_inspected(self):
+        commands = []
+
+        def runner(args, input=None, timeout=None):
+            commands.append(list(args))
+            if args[:3] == ("docker", "image", "inspect"):
+                platform = "--platform" in args
+                return native.Result(
+                    0, (HOSTED_MANIFEST if platform else HOSTED_INDEX) + "\n", ""
+                )
+            return native.Result(0, "", "")
+
+        named = probe.Probe(
+            Path("/e"), Path("/w"), SOURCE_SHA, runner
+        ).name_hosted_image()
+        self.assertEqual(
+            commands,
+            [
+                ["docker", "image", "tag", HOSTED_INDEX, HOSTED_NAME],
+                ["docker", "image", "inspect", "-f", "{{.Id}}", HOSTED_NAME],
+                [
+                    "docker",
+                    "image",
+                    "inspect",
+                    "--platform",
+                    "linux/amd64",
+                    "-f",
+                    "{{.Id}}",
+                    HOSTED_NAME,
+                ],
+            ],
+        )
+        self.assertEqual(
+            named, dict(name=HOSTED_NAME, id=HOSTED_INDEX, platform_id=HOSTED_MANIFEST)
+        )
 
     def test_the_client_is_the_released_version(self):
         self.assertEqual(
@@ -196,6 +263,28 @@ class MixedFederationArtifacts(unittest.TestCase):
             )
         )
         self.assertTrue(probe.alpha_image_findings([]))
+
+
+class MixedFederationEvidence(unittest.TestCase):
+    def test_the_kept_compose_file_carries_no_service_token(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            evidence, work = Path(root) / "evidence", Path(root) / "work"
+            evidence.mkdir()
+            work.mkdir()
+
+            def runner(args, input=None, timeout=None):
+                return native.Result(0, "", "")
+
+            kept = probe.Probe(evidence, work, SOURCE_SHA, runner)
+            kept.write_configuration("10.0.0.2")
+            self.assertIn(native.SERVICE_TOKEN, kept.compose_file.read_text())
+            receipt = kept.teardown()
+            text = (evidence / "compose.json").read_text()
+            self.assertNotIn(native.SERVICE_TOKEN, text)
+            self.assertIn(probe.REDACTED, text)
+            self.assertTrue(receipt["clean"])
 
 
 class MixedFederationRefusal(unittest.TestCase):

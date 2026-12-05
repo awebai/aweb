@@ -49,6 +49,17 @@ HOSTED_REVISION = "254c98ce087f5ce95ad57b7485b341309ea711ee"
 HOSTED_PLATFORM = "linux/amd64"
 # The gate loads the hosted image before any step and records what it loaded.
 HOSTED_RECORD = Path("/opt/vm-gate/images/cloud.json")
+# The loaded image carries no dependable name; the probe names it from its
+# index, then proves the name by inspection.
+HOSTED_NAME = "aeen-cloud:254c98ce"
+# Images pulled in the guest are pinned by digest, so a tag that moves
+# between review and run cannot change what runs.
+PINNED = {
+    "dns": "coredns/coredns:1.11.3@sha256:9caabbf6238b189a65d0d6e6ac138de60d6a1c419e5a341fbbb7c78382559c6e",
+    "postgres": "postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d",
+    "redis": "redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe",
+}
+REDACTED = "<synthetic service token>"
 CLIENT_VERSION = "aw 1.36.60"
 CLIENT_COMMIT = "81e1f4ef9b1ca1f1e7cdd5611d4f5f80df1dbab5"
 ORIGINS = {
@@ -77,7 +88,7 @@ def configuration(work, source_sha, dns):
         networks=fixture["networks"],
     )
     services["aweb-beta"] = dict(
-        image=HOSTED_INDEX,
+        image=HOSTED_NAME,
         pull_policy="never",
         platform=HOSTED_PLATFORM,
         environment=dict(
@@ -105,6 +116,10 @@ def configuration(work, source_sha, dns):
         ),
         volumes=cli["volumes"],
     )
+    for name, service in services.items():
+        kind = "dns" if name == "dns" else name.split("-")[0]
+        if kind in PINNED:
+            service["image"] = PINNED[kind]
     if dns:
         for name in RESOLVERS:
             services[name]["dns"] = [dns]
@@ -117,15 +132,36 @@ def hosted_record_findings(record):
         return [f"hosted record: {record!r} is not a load record"]
     want = dict(
         id=HOSTED_INDEX,
+        top=HOSTED_INDEX,
+        manifest=HOSTED_MANIFEST,
         platform_id=HOSTED_MANIFEST,
-        descriptor=HOSTED_MANIFEST,
         revision=HOSTED_REVISION,
     )
-    return [
+    findings = [
         f"hosted record {field}: {record.get(field)!r}, not {value}"
         for field, value in want.items()
         if record.get(field) != value
     ]
+    descriptor = record.get("descriptor")
+    if not (
+        isinstance(descriptor, dict) and descriptor.get("digest") == HOSTED_MANIFEST
+    ):
+        findings.append(
+            f"hosted record descriptor: {descriptor!r}, not {HOSTED_MANIFEST}"
+        )
+    return findings
+
+
+def hosted_name_findings(index_id, platform_id):
+    """What differs between the local name's image and the loaded one."""
+    findings = []
+    if index_id != HOSTED_INDEX:
+        findings.append(f"{HOSTED_NAME} is {index_id}, not {HOSTED_INDEX}")
+    if platform_id != HOSTED_MANIFEST:
+        findings.append(
+            f"{HOSTED_NAME} for {HOSTED_PLATFORM} is {platform_id}, not {HOSTED_MANIFEST}"
+        )
+    return findings
 
 
 def client_version_findings(text):
@@ -196,8 +232,46 @@ class Probe(native.Probe):
             json.dumps(configuration(self.work, self.source_sha, dns), indent=2)
         )
 
+    def name_hosted_image(self):
+        """Name the loaded image from its index, then read the name back:
+        its id is the index and its amd64 image the agreed manifest."""
+        self.require(
+            self.run("docker", "image", "tag", HOSTED_INDEX, HOSTED_NAME), "image tag"
+        )
+        index_id = self.require(
+            self.run("docker", "image", "inspect", "-f", "{{.Id}}", HOSTED_NAME),
+            "image inspect",
+        ).strip()
+        platform_id = self.require(
+            self.run(
+                "docker",
+                "image",
+                "inspect",
+                "--platform",
+                HOSTED_PLATFORM,
+                "-f",
+                "{{.Id}}",
+                HOSTED_NAME,
+            ),
+            "image inspect --platform",
+        ).strip()
+        findings = hosted_name_findings(index_id, platform_id)
+        expect(not findings, "; ".join(findings))
+        return dict(name=HOSTED_NAME, id=index_id, platform_id=platform_id)
+
+    def teardown(self):
+        """The native teardown; the kept compose file then names the
+        synthetic service token only as redacted."""
+        receipt = super().teardown()
+        kept = self.evidence / "compose.json"
+        if kept.exists():
+            kept.write_text(kept.read_text().replace(native.SERVICE_TOKEN, REDACTED))
+        return receipt
+
     def start(self):
+        named = self.name_hosted_image()
         started = super().start()
+        started["hosted_image"] = named
         health = self.require(
             self.compose(
                 "exec",
