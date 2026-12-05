@@ -268,23 +268,39 @@ out.nothing = ended(e);
   assert.equal(stderr, "");
 });
 
+const SNAPSHOT = new URL("./helpers/aeeh-snapshot.sh", import.meta.url).pathname;
 test("the kernel's own line, from a real start in a session environment, is each sentence the helper holds; captured, it is counted once a start", (t) => {
   const { out, stderr } = inFixture(t, `
 const restore = H.isolateSessionEnvironment(base);
 const core = await import(${JSON.stringify(CORE)});
+// DIAGNOSTIC (aweb-aeeh, never to land): what the tmux state is when a read after killServer fails.
+const killed = [];
+const snapshot = (label) => {
+  try { return execFileSync("bash", [${JSON.stringify(SNAPSHOT)}, label], { encoding: "utf8", env: { ...process.env, SOCK: H.oatsSocket(), PIDS: killed.map((k) => k.pid).join(" ") } }); }
+  catch (e) { return "snapshot failed: " + e.message + "\\n" + (e.stdout ?? ""); }
+};
 /** Kill the fixture's server and wait until it has exited: the next call plans a start again. */
 const killServer = () => {
   const on = (...args) => execFileSync("tmux", ["-S", H.oatsSocket(), ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   const pid = Number(on("display-message", "-p", "#{pid}"));
+  const t0 = Date.now();
   on("kill-server");
   const gone = () => { try { process.kill(pid, 0); return false; } catch { return true; } };
-  for (let i = 0; !gone() && i < 400; i += 1) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+  let i = 0;
+  for (; !gone() && i < 400; i += 1) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+  killed.push({ pid, waits: i, gone: gone(), ms: Date.now() - t0, at: Date.now() });
 };
 /** What the kernel writes on stderr while it makes sure of the session, held as a test holds it. */
 const heard = (session) => {
   const earlier = process.stderr.write, said = [];
   process.stderr.write = (chunk) => { said.push(String(chunk)); return true; };
-  try { core.ensureOatsTmuxSession(session, base); } finally { process.stderr.write = earlier; }
+  try { core.ensureOatsTmuxSession(session, base); }
+  catch (e) {
+    const now = Date.now();
+    pristine.call(process.stderr, "\\nAEEH-DIAG failed " + session + " " + now + ": " + e.message + "\\nkilled: " + JSON.stringify(killed.map((k) => ({ ...k, since: now - k.at }))) + "\\n" + snapshot("after failure") + "\\nAEEH-DIAG-END\\n");
+    throw e;
+  }
+  finally { process.stderr.write = earlier; }
   return said;
 };
 // Captured: the first call starts the server, the second finds it.
