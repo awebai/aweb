@@ -77,6 +77,14 @@ It returns its evidence, or raises.
 - `aweb/id-create/local` creates a seat's key-only identity with
   `aweb id create --local`, checks aw's `identity.yaml` and `signing.key` under
   the standing marker, and checks that a rerun returns the same identity.
+- `aweb/mail/send-reply-show` has a teammate send a member plain mail by
+  alias, the member reply and the teammate reply to that, on one server. Each
+  message is read back from the service's store (conversation, sender and
+  recipient did:key, subject, body, signed, unread) and through each
+  participant's `aweb mail show --message-id` (signed for its id and thread,
+  verified), which marks nothing read. A teammate who is no participant is
+  refused exactly as for an id that does not exist, and a `--team` the home is
+  no member of is refused; neither changes the store, the messages or the home.
 - `aweb/id-create/no-address` creates a machine's registered identity with
   `aweb id create --no-address --registry`, reads its key back from the
   registry, and checks that a second create in the same home refuses with

@@ -24,6 +24,7 @@ import time
 import sys
 import urllib.error
 import urllib.request
+import uuid
 
 AWEB = os.environ["AWEB_BIN"]
 SERVER_PYTHON = "/opt/candidate-browser/server/.venv/bin/python"
@@ -736,12 +737,12 @@ STORE_TABLES = (
 )
 
 
-def store_digests():
-    """Each of STORE_TABLES as its row count and digest: independent real-store
+def store_digests(tables=STORE_TABLES):
+    """Each of tables as its row count and digest: independent real-store
     read-backs that see updates as well as inserts. Only counts and
     fingerprints leave the store, never key material."""
     fields = []
-    for index, table in enumerate(STORE_TABLES):
+    for index, table in enumerate(tables):
         fields.append(
             f"(SELECT jsonb_build_object('rows', count(*), 'digest', "
             f"md5(COALESCE(string_agg(row_to_json(t)::text, '' "
@@ -1105,14 +1106,15 @@ def encryption_key_show():
     return dict(seat=member, shown=shown)
 
 
-def correspondents(name):
+def correspondents(name, *others):
     """A connected member and a connected teammate of the same team, who sends
-    the member mail through aweb."""
-    member = seat(name, teammates=("sender",))
-    sender = dict(member["teammates"][0], team_id=member["team_id"])
+    the member mail through aweb, then any further connected teammates named."""
+    member = seat(name, teammates=("sender", *others))
+    teammates = [dict(t, team_id=member["team_id"]) for t in member["teammates"]]
     connect(member["home"], member["team_id"])
-    connect(sender["home"], member["team_id"])
-    return member, sender
+    for teammate in teammates:
+        connect(teammate["home"], member["team_id"])
+    return (member, *teammates)
 
 
 def send(sender, *args, body):
@@ -1235,6 +1237,193 @@ def mail_unread_count():
     if again["unread_count"] != 3 or unread_rows(*ids) != 3:
         raise AssertionError("counting acknowledged mail")
     return dict(member=member, counted=counted, stored=stored)
+
+
+def message_row(message_id):
+    """One message as the service stores it, read independently of aweb."""
+    return server_row(
+        "SELECT conversation_id::text AS conversation_id, from_did, to_did, "
+        "subject, body, team_id, content_mode, signature IS NOT NULL AS signed, "
+        "read_at IS NOT NULL AS read FROM aweb.messages WHERE message_id = $1::uuid",
+        message_id,
+    )
+
+
+def exact_read(reader, author, message_id, conversation, subject, body):
+    """mail show --message-id through the reader's home: the exact message,
+    plain, signed for its id and thread, verified, from the author's did:key.
+    The checks are aw's read_message (main's scripts/e2e/user_paths.py)."""
+    shown = answer(
+        mail(reader, "show", "--message-id", message_id),
+        "aweb mail show --message-id",
+    )
+    if len(shown["messages"]) != 1:
+        raise AssertionError(f"show --message-id answered {shown}")
+    message = shown["messages"][0]
+    expected = dict(
+        message_id=message_id,
+        conversation_id=conversation,
+        subject=subject,
+        body=body,
+        content_mode="legacy_plaintext_v1",
+        verification_status="verified",
+        from_did=author["did"],
+    )
+    got = {key: message.get(key) for key in expected}
+    if got != expected:
+        raise AssertionError(f"read {got}, expected {expected}")
+    if message.get("signed_payload"):
+        proof = json.loads(message["signed_payload"])
+        if (proof["message_id"], proof["conversation_id"]) != (
+            message_id,
+            conversation,
+        ):
+            raise AssertionError(f"the signed payload binds {proof}")
+    # A local identity's label is team-scoped, never a global address.
+    if message.get("from_address") not in (
+        None,
+        "",
+        f"{author['domain']}/{author['alias']}",
+        f"members:{author['domain']}/{author['alias']}",
+    ):
+        raise AssertionError(f"from_address {message.get('from_address')}")
+    return message
+
+
+def refusal_of(result, *ids):
+    """A refused command's exit and error envelope, each of ids replaced by
+    <id>, to compare two refusals."""
+    if result.returncode == 0:
+        raise AssertionError(f"not refused: {result.stdout}")
+    error = json.loads(result.stdout)["error"]
+    for value in ids:
+        error = {
+            k: v.replace(value, "<id>") if isinstance(v, str) else v
+            for k, v in error.items()
+        }
+    return result.returncode, error
+
+
+def mail_send_reply_show():
+    """mail send, reply and show --message-id between members of one team on
+    one server: each message is read back from the service's store and through
+    each participant's exact read, which marks nothing read. A teammate who
+    is no participant is refused exactly as for an id that does not exist,
+    and a --team the home is no member of is refused, neither changing the
+    store, the messages or the home."""
+    member, sender, bystander = correspondents("replier", "bystander")
+    elsewhere = connected("elsewhere")
+    # Teammates are admitted under the member's namespace.
+    sender = dict(sender, domain=member["domain"])
+    subject = f"plans {secrets.token_hex(4)}"
+    body = f"send {secrets.token_hex(8)}"
+    sent = send(sender, "--to", member["alias"], "--subject", subject, body=body)
+    first, conversation = sent["message_id"], sent["conversation_id"]
+    if not (
+        isinstance(first, str)
+        and first
+        and isinstance(conversation, str)
+        and conversation
+    ):
+        raise AssertionError(f"send answered {sent}")
+    stored = message_row(first)
+    expected = dict(
+        conversation_id=conversation,
+        from_did=sender["did"],
+        to_did=member["did"],
+        subject=subject,
+        body=body,
+        team_id=member["team_id"],
+        content_mode="legacy_plaintext_v1",
+        signed=True,
+        read=False,
+    )
+    if stored != expected:
+        raise AssertionError(f"the service holds {stored}, expected {expected}")
+    # Exact reads, by the recipient and by the author, mark nothing read.
+    exact_read(member, sender, first, conversation, subject, body)
+    exact_read(sender, sender, first, conversation, subject, body)
+    if message_row(first)["read"]:
+        raise AssertionError("an exact read marked the message read")
+    # A teammate who is no participant, and an id that does not exist, are
+    # refused alike, and neither read changes the store or the messages.
+    tables = (*STORE_TABLES, "aweb.messages")
+    before = store_digests(tables)
+    absent = str(uuid.uuid4())
+    foreign = refusal_of(mail(bystander, "show", "--message-id", first), first)
+    missing = refusal_of(mail(bystander, "show", "--message-id", absent), absent)
+    if foreign != missing:
+        raise AssertionError(
+            f"a non-participant's read {foreign}, a missing id's {missing}"
+        )
+    # A --team the home is no member of: refused, nothing written anywhere.
+    home = home_bytes(member["home"])
+    wrong = mail(
+        dict(member, team_id=elsewhere["team_id"]), "show", "--message-id", first
+    )
+    code, error = refusal_of(wrong)
+    if "is not a member of team" not in error["message"]:
+        raise AssertionError(f"a wrong --team answered {code} {error}")
+    if store_digests(tables) != before or home_bytes(member["home"]) != home:
+        raise AssertionError(
+            "a refused read changed the store, the messages or the home"
+        )
+    # The recipient replies in the conversation; the author reads the reply,
+    # and replies to it in turn (aw's flow: send, reply, continuation).
+    replied = answer(
+        mail(member, "reply", first, "--body-file", body_file(body + "/reply")),
+        "aweb mail reply",
+    )
+    if replied["conversation_id"] != conversation:
+        raise AssertionError(f"the reply went to {replied}")
+    reply_row = message_row(replied["message_id"])
+    if (reply_row["conversation_id"], reply_row["from_did"], reply_row["to_did"]) != (
+        conversation,
+        member["did"],
+        sender["did"],
+    ):
+        raise AssertionError(f"the service holds the reply as {reply_row}")
+    exact_read(
+        sender,
+        member,
+        replied["message_id"],
+        conversation,
+        f"Re: {subject}",
+        body + "/reply",
+    )
+    continued = answer(
+        mail(
+            sender,
+            "reply",
+            replied["message_id"],
+            "--body-file",
+            body_file(body + "/continuation"),
+        ),
+        "aweb mail reply, continued",
+    )
+    if continued["conversation_id"] != conversation:
+        raise AssertionError(f"the continuation went to {continued}")
+    exact_read(
+        member,
+        sender,
+        continued["message_id"],
+        conversation,
+        f"Re: {subject}",
+        body + "/continuation",
+    )
+    return dict(
+        member=member["alias"],
+        sender=sender["alias"],
+        sent=sent,
+        stored=stored,
+        reply=replied,
+        continuation=continued,
+        # Reply acknowledges its source best-effort (the matrix's durable row 5).
+        source_read_after_reply=message_row(first)["read"],
+        refused_non_participant=foreign,
+        refused_missing=missing,
+        refused_wrong_team=dict(exit=code, error=error),
+    )
 
 
 def body_file(body):
@@ -1860,6 +2049,7 @@ CASES = {
     "aweb/mail/threads": mail_threads,
     "aweb/mail/unread-count": mail_unread_count,
     "aweb/mail/inbox": mail_inbox,
+    "aweb/mail/send-reply-show": mail_send_reply_show,
     "aweb/chat/send-and-leave": chat_send_and_leave,
     "aweb/chat/send-and-wait": chat_send_and_wait,
     "aweb/chat/send": chat_send,

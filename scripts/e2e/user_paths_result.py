@@ -29,6 +29,7 @@ REQUIRED_CASES = [
     "aweb/mail/threads",
     "aweb/mail/unread-count",
     "aweb/mail/inbox",
+    "aweb/mail/send-reply-show",
     "aweb/chat/send-and-leave",
     "aweb/chat/send-and-wait",
     "aweb/chat/send",
@@ -42,7 +43,7 @@ PENDING_THROUGH_AWEB = [
     # commands' own paths.
     "team membership: aweb id team add-member, fetch-cert, install-cert as cases of their own",
     "workspace: aweb who, id team list and members",
-    "mail: aweb mail send, reply, show --message-id; plain and encrypted; same team, global, cross-server",
+    "mail: aweb mail send, reply, show --message-id; encrypted; global; cross-server",
     "chat: aweb chat history; encrypted chat",
     "delivery policy: same-team, contacts-only and nonresident controls",
     "retirement",
