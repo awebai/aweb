@@ -276,7 +276,7 @@ const core = await import(${JSON.stringify(CORE)});
 // DIAGNOSTIC (aweb-aeeh, never to land): what the tmux state is when a read after killServer fails.
 const killed = [];
 const snapshot = (label) => {
-  try { return execFileSync("bash", [${JSON.stringify(SNAPSHOT)}, label], { encoding: "utf8", env: { ...process.env, SOCK: H.oatsSocket(), PIDS: killed.map((k) => k.pid).join(" ") } }); }
+  try { return execFileSync("bash", [${JSON.stringify(SNAPSHOT)}, label], { encoding: "utf8", env: { ...process.env, PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", SOCK: H.oatsSocket(), PIDS: killed.map((k) => k.pid).join(" ") } }); }
   catch (e) { return "snapshot failed: " + e.message + "\\n" + (e.stdout ?? ""); }
 };
 /** Kill the fixture's server and wait until it has exited: the next call plans a start again. */
