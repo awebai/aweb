@@ -2025,13 +2025,17 @@ def sender_discovery(reader, author, message_id, message, shown_stderr):
     """What the reader's side saw of the author's namespace when a read is not
     as expected: the read's own warnings and message row, the _awid record
     this container's DNS answers, the stack registry's record of the author's
-    address, and the same read again with Go's host lookups (GODEBUG
-    netdns=go+2) and the server calls (AW_TRACE) written to its stderr."""
+    address and of its did:aw's key and audit log, what the standing trust
+    store under this container's HOME, which every lane actor shares, holds
+    of the author (the pins and addresses naming its did:aw or address, and
+    its received identity heads: public keys, addresses and log heads), and
+    the same read again with Go's host lookups (GODEBUG netdns=go+2) and the
+    server calls (AW_TRACE) written to its stderr."""
     probe = subprocess.run(
         [
             SERVER_PYTHON,
             "-c",
-            "import json,sys,urllib.request,dns.resolver\n"
+            "import json,os,sys,urllib.parse,urllib.request,dns.resolver,yaml\n"
             "out={}\n"
             "try:\n"
             " out['txt']=[b''.join(r.strings).decode() for r in "
@@ -2044,7 +2048,29 @@ def sender_discovery(reader, author, message_id, message, shown_stderr):
             "timeout=10))\n"
             "except Exception as e:\n"
             " out['address']=repr(e)\n"
-            "print(json.dumps(out))",
+            "did=out['address'].get('did_aw','') if isinstance(out['address'],dict) else ''\n"
+            "for part in ('key','log'):\n"
+            " try:\n"
+            "  out[part]=json.load(urllib.request.urlopen(sys.argv[2]+'/v1/did/'"
+            "+urllib.parse.quote(did,safe='')+'/'+part,timeout=10))\n"
+            " except Exception as e:\n"
+            "  out[part]=repr(e)\n"
+            "author=sys.argv[1]+'/'+sys.argv[3]\n"
+            "def names(entry):\n"
+            " text=json.dumps(entry,default=str)\n"
+            " return bool(did) and did in text or author in text\n"
+            "try:\n"
+            " store=yaml.safe_load(open(os.path.expanduser("
+            "'~/.config/aweb-standing/known_agents.yaml'))) or {}\n"
+            " heads=store.get('received_identity_heads') or {}\n"
+            " out['trust_store']={\n"
+            "  'pins':{k:v for k,v in (store.get('pins') or {}).items() if names([k,v])},\n"
+            "  'addresses':{k:v for k,v in (store.get('addresses') or {}).items() if names([k,v])},\n"
+            "  'received_identity_heads':{r:m.get(did) for r,m in heads.items() if did in m},\n"
+            " }\n"
+            "except Exception as e:\n"
+            " out['trust_store']=repr(e)\n"
+            "print(json.dumps(out,default=str))",
             author["domain"],
             REGISTRY,
             author["alias"],
