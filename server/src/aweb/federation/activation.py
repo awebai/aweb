@@ -23,12 +23,11 @@ from awid.federation_errors import FederationAuthorityError
 from .authority import AuthorityClaim, FederationAuthorityCore
 from .lookup_policy import (
     AUTHORITY_CAS_CONFLICT,
-    SENDER_IDENTITY_NOT_FOUND,
-    RECIPIENT_IDENTITY_NOT_FOUND,
     SENDER_LOOKUP,
     CONTACT_LOOKUP,
     AuthorityLookupPolicy,
     AuthorityResultState,
+    reason_for_lookup,
 )
 from .authority_state import AuthorityRepository, AuthoritySecurityToken
 from .authority_work import AuthorityLease, AuthorityWorkRepository, AuthorityWorkResult
@@ -100,14 +99,8 @@ class FederationAuthorityActivation:
         reason = str(result.evidence.get("reason") or "").strip()
         if not reason:
             raise FederationAuthorityError(AUTHORITY_CAS_CONFLICT.reason)
-        # Discovery/evidence results are shared by sender and contact lookups.
-        if reason in {
-            SENDER_IDENTITY_NOT_FOUND.reason,
-            RECIPIENT_IDENTITY_NOT_FOUND.reason,
-        }:
-            reason = lookup.missing_identity.reason
         raise FederationAuthorityError(
-            reason,
+            reason_for_lookup(reason, lookup),
             did_aw=str(result.evidence.get("did_aw") or "").strip() or None,
             observed_sequence=result.evidence.get("observed_sequence"),
         )
@@ -349,9 +342,21 @@ class FederationAuthorityActivation:
                 raise FederationAuthorityError(lookup.busy.reason)
             return resolved
         except FederationAuthorityError as exc:
+            reason = reason_for_lookup(exc.reason, lookup)
+            refusal = (
+                exc
+                if reason == exc.reason
+                else FederationAuthorityError(
+                    reason,
+                    did_aw=exc.did_aw,
+                    observed_sequence=exc.observed_sequence,
+                )
+            )
             if not result_published:
-                await self._publish_failure(exc, leases=(evidence_lease, discovery))
-            raise
+                await self._publish_failure(refusal, leases=(evidence_lease, discovery))
+            if refusal is exc:
+                raise
+            raise refusal from exc
         finally:
             if result_published:
                 # The published result carries evidence, not an active worker.

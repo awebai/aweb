@@ -483,8 +483,15 @@ The verifier (`awid.team_key_acts`) requires that the act names exactly that
 team and key, that its signature verifies, that its signer is the controller
 **DNS** names for the domain (`_awid.<domain>` or the nearest ancestor record,
 never the registry's `controller_did`), and that it was signed after the act
-behind the current pin. The pin then moves by compare-and-swap. Anything else
-is logged as one warning line,
+behind the current pin. A hosted child has no record of its own, so the
+inherited record names its parent's controller. A child holding a distinct key
+is accepted only through the delegation witness the registry serves with the
+child's namespace (`{parent_domain,parent_controller_key,controller_key}`,
+[id-certificates.md](id-certificates.md)): its parent must be the inherited
+record's domain, its parent key the key that record names, and its controller
+the child's current controller. A found exact record always wins. A missing
+child record, or a distinct controller without that witness, refuses. The pin
+then moves by compare-and-swap. Anything else is logged as one warning line,
 `team_key_pin_mismatch team=<id> pinned=<key> served=<key> reason=<reason> enforced=<true|false>`,
 and, while enforcement is on, fails closed with 401 `team_key_unverified`.
 One case is neither accepted nor refused: when the registry's act names a
@@ -514,10 +521,8 @@ team's current key across processes, so a stale registry read cannot move the
 pin back to an older key and remove the team's members. It does not stop a
 registry that serves another key and withholds the act: that answer looks like
 a rotation from before acts were kept, and the pin moves to it. Closing that
-needs enforcement, which hosted organisations cannot have until the act check
-accepts the delegation evidence their inherited DNS record carries (aweb-adfl):
-a hosted namespace has no `_awid` record of its own, so no act of its
-controller verifies against DNS.
+needs enforcement. Hosted organisations can have it because the act check
+accepts their parent's delegation, as described above.
 
 Named residuals:
 
@@ -528,14 +533,13 @@ Named residuals:
   verify the initial key when it requires the standing registry's signed
   creation act.
 - **Delegated child namespaces** whose controller is a distinct key authorized
-  by the parent, with no `_awid` record of their own, cannot present an act DNS
-  verifies: the inherited record names the parent's key. Under enforcement
-  their servers refuse a rotated key until the server operator re-pins it.
-  Hosted children register either their parent's controller key or a distinct
-  controller key. Before enforcement serves
-  hosted teams, an inherited authority must accept the child's controller
-  through the parent-signed delegation, or hosted team keys are rotated and
-  re-pinned first.
+  by the parent, with no `_awid` record of their own, verify an act through the
+  delegation the registry recorded when it checked the parent's signature
+  (`register_namespace`, `rotate_namespace_controller`). DNS binds the
+  witness's parent key; the parent's signature itself is checked by the
+  registry, not by the relying server. A registry that records a delegation
+  the parent never signed can therefore move a hosted child's pin, as it can
+  name the child's controller for certificates.
 - **A pin set at first sight uses its admission time as the floor.** A signed
   act must be strictly newer than that admission before it can establish a
   different key. Once an act has set the pin, its signing time is the floor

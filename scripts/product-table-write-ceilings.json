@@ -151,6 +151,7 @@
     "server/tests/test_workspaces_delete_http.py": 3
   },
   "marked_files": {
+    "awid/tests/test_organisation_record_migration.py": 1,
     "awid/tests/test_standing_feed_migration.py": 3,
     "key-holder/tests/attestation_inventory_migration.py": 2
   },

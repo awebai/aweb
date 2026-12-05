@@ -1,6 +1,8 @@
 """The native federation probe owns a strict two-server stack and a stamped aweb."""
 
 import importlib.util
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -135,14 +137,15 @@ class NativeFederationZone(unittest.TestCase):
 class NativeFederationRefusal(unittest.TestCase):
     BOB = "did:aw:4DwoKWEcKo5DCoVSPsDasujZugRr"
     CONTROLLER = "did:key:z6MkController"
-    # The CLI envelope run 47475225339 returned for the absent route.
+    # The CLI envelope run 47475225339 returned for the absent route, with the
+    # reason the contract names for an unrouted recipient (aweb-aeeo).
     OBSERVED = {
         "error": {
             "code": "http_error",
-            "message": 'aweb: http 424: {"detail":"sender_route_missing","reason":"sender_route_missing","retryable":false,"correlation_id":"d9650635-c462-4a86-984a-6d9fed22b75d","did_aw":"did:aw:4DwoKWEcKo5DCoVSPsDasujZugRr"}',
+            "message": 'aweb: http 424: {"detail":"recipient_route_missing","reason":"recipient_route_missing","retryable":false,"correlation_id":"d9650635-c462-4a86-984a-6d9fed22b75d","did_aw":"did:aw:4DwoKWEcKo5DCoVSPsDasujZugRr"}',
             "http_status": 424,
-            "detail": "sender_route_missing",
-            "reason": "sender_route_missing",
+            "detail": "recipient_route_missing",
+            "reason": "recipient_route_missing",
         }
     }
 
@@ -161,14 +164,25 @@ class NativeFederationRefusal(unittest.TestCase):
                 refused["reason"],
                 refused["detail"],
             ),
-            ("http_error", 424, "sender_route_missing", "sender_route_missing"),
+            ("http_error", 424, "recipient_route_missing", "recipient_route_missing"),
         )
+
+    def test_the_recipients_route_is_not_reported_as_the_senders(self):
+        with self.assertRaises(AssertionError):
+            probe.absent_delivery_origin_refusal(
+                self.result(
+                    2,
+                    self.error(
+                        reason="sender_route_missing", detail="sender_route_missing"
+                    ),
+                )
+            )
 
     def test_prose_is_no_pass_criterion(self):
         refused = probe.absent_delivery_origin_refusal(
             self.result(2, self.error(message="anything at all"))
         )
-        self.assertEqual(refused["reason"], "sender_route_missing")
+        self.assertEqual(refused["reason"], "recipient_route_missing")
 
     def test_any_other_outcome_is_not_the_negative_control(self):
         without_reason = {"error": dict(self.OBSERVED["error"])}
@@ -324,9 +338,165 @@ class NativeFederationRefusal(unittest.TestCase):
         self.assertIn("registry address", errors[0])
 
 
+class NativeFederationOneSideRouted(unittest.TestCase):
+    """alpha's namespace has its origin and beta's has none yet."""
+
+    ALPHA = "http://alpha.localhost:8000"
+
+    def result(self, code, error):
+        return probe.Result(code, json.dumps({"error": error}), "")
+
+    def reads(self, **changes):
+        reads = dict(
+            stored={"alpha": [], "beta": []},
+            origins={"alpha": self.ALPHA, "beta": None},
+        )
+        reads.update(changes)
+        return reads
+
+    RECIPIENT = dict(
+        code="http_error",
+        message="aweb: http 424",
+        http_status=424,
+        reason="recipient_route_missing",
+        detail="recipient_route_missing",
+    )
+    SENDER = dict(
+        code="http_error",
+        message="aweb: http 424",
+        http_status=424,
+        detail="Federated mail delivery to http://alpha.localhost:8000 failed: sender_route_missing",
+    )
+
+    def verdict(self, error, reads, refusal, code=2):
+        return probe.one_side_routed_verdict(
+            self.result(code, error), reads, refusal=refusal
+        )
+
+    def test_an_unrouted_recipient_is_refused_as_the_recipients_route(self):
+        errors, evidence = self.verdict(
+            self.RECIPIENT, self.reads(), probe.RECIPIENT_UNROUTED
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(evidence["refused"]["reason"], "recipient_route_missing")
+
+    def test_an_unrouted_sender_is_refused_by_the_recipients_server(self):
+        errors, evidence = self.verdict(
+            self.SENDER, self.reads(), probe.SENDER_UNROUTED
+        )
+        self.assertEqual(errors, [])
+        self.assertNotIn("reason", evidence["refused"])
+
+    def test_each_party_is_not_the_other(self):
+        for error, refusal in (
+            (self.RECIPIENT, probe.SENDER_UNROUTED),
+            (self.SENDER, probe.RECIPIENT_UNROUTED),
+            (
+                dict(self.RECIPIENT, reason="sender_route_missing"),
+                probe.RECIPIENT_UNROUTED,
+            ),
+            (dict(self.SENDER, reason="sender_route_missing"), probe.SENDER_UNROUTED),
+            (dict(self.SENDER, http_status=502), probe.SENDER_UNROUTED),
+        ):
+            errors, _ = self.verdict(error, self.reads(), refusal)
+            self.assertEqual(len(errors), 1, (error, refusal))
+            self.assertIn("refusal", errors[0])
+
+    def test_each_independent_read_is_its_own_finding(self):
+        for changes, word in (
+            (dict(stored={"alpha": [{"message_id": "m"}], "beta": []}), "alpha store"),
+            (dict(stored={"alpha": [], "beta": "unread: boom"}), "beta store"),
+            (dict(origins={"alpha": None, "beta": None}), "alpha namespace"),
+            (dict(origins={"alpha": self.ALPHA, "beta": self.ALPHA}), "beta namespace"),
+            (dict(origins={"alpha": "unread: boom", "beta": None}), "alpha namespace"),
+        ):
+            errors, evidence = self.verdict(
+                self.RECIPIENT, self.reads(**changes), probe.RECIPIENT_UNROUTED
+            )
+            self.assertEqual(len(errors), 1, changes)
+            self.assertIn(word, errors[0])
+            self.assertEqual(evidence["reads"], self.reads(**changes))
+
+    def test_a_delivered_send_is_no_refusal_and_keeps_the_reads(self):
+        errors, evidence = probe.one_side_routed_verdict(
+            probe.Result(0, json.dumps({"status": "delivered"}), ""),
+            self.reads(),
+            refusal=probe.RECIPIENT_UNROUTED,
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(evidence["reads"], self.reads())
+
+
+class NativeFederationUnknownRecipient(unittest.TestCase):
+    ERROR = dict(
+        code="http_error",
+        message="aweb: http 404",
+        http_status=404,
+        reason="recipient_identity_not_found",
+        detail="Recipient address not found: beta.test.local/nobody. Check the address and try again.",
+    )
+
+    def verdict(self, error, reads):
+        return probe.unknown_recipient_verdict(
+            probe.Result(2, json.dumps({"error": error}), ""),
+            reads,
+            address="beta.test.local/nobody",
+        )
+
+    def reads(self, **changes):
+        reads = dict(stored={"alpha": [], "beta": []}, address=None)
+        reads.update(changes)
+        return reads
+
+    def test_an_unregistered_name_is_refused_as_not_found(self):
+        errors, _ = self.verdict(self.ERROR, self.reads())
+        self.assertEqual(errors, [])
+
+    def test_another_refusal_or_a_registered_name_is_a_finding(self):
+        for error, reads, word in (
+            (dict(self.ERROR, http_status=424), self.reads(), "refusal"),
+            (
+                dict(self.ERROR, reason="recipient_route_missing"),
+                self.reads(),
+                "refusal",
+            ),
+            (
+                dict(self.ERROR, detail="Recipient address not found"),
+                self.reads(),
+                "refusal",
+            ),
+            (
+                self.ERROR,
+                self.reads(address={"did_aw": "did:aw:x"}),
+                "registry address",
+            ),
+            (
+                self.ERROR,
+                self.reads(stored={"alpha": [], "beta": [{"m": 1}]}),
+                "beta store",
+            ),
+        ):
+            errors, _ = self.verdict(error, reads)
+            self.assertEqual(len(errors), 1, (error, reads))
+            self.assertIn(word, errors[0])
+
+
 class NativeFederationJourney(unittest.TestCase):
     def names(self):
         return [name for name, _ in probe.cases()]
+
+    def test_one_side_routed_controls_run_while_only_alpha_has_its_origin(self):
+        names = self.names()
+        for control in ("recipient-unrouted", "sender-unrouted"):
+            self.assertLess(names.index("alpha/delivery_origin"), names.index(control))
+            self.assertLess(names.index(control), names.index("beta/delivery_origin"))
+
+    def test_the_unknown_recipient_runs_last_after_the_exchange(self):
+        names = self.names()
+        self.assertEqual(names[-1], "unknown-recipient")
+        self.assertLess(
+            names.index("cross-server-mail"), names.index("unknown-recipient")
+        )
 
     def test_the_missing_origin_negative_runs_before_either_origin_is_set(self):
         names = self.names()
@@ -338,9 +508,8 @@ class NativeFederationJourney(unittest.TestCase):
             ),
         )
 
-    def test_cross_server_mail_runs_last_once_both_origins_are_set(self):
+    def test_cross_server_mail_runs_once_both_origins_are_set(self):
         names = self.names()
-        self.assertEqual(names[-1], "cross-server-mail")
         self.assertLess(
             max(
                 names.index("alpha/delivery_origin"),
@@ -348,6 +517,56 @@ class NativeFederationJourney(unittest.TestCase):
             ),
             names.index("cross-server-mail"),
         )
+
+
+class NativeFederationJourneyOrder(unittest.TestCase):
+    """By default a case needs every case before it; a case may instead name
+    the cases it needs, and then runs whatever else failed."""
+
+    def run_journey(self, failing, needs=None):
+        ran = []
+
+        def case(name):
+            def run(probe):
+                ran.append(name)
+                if name in failing:
+                    raise AssertionError(name)
+                return name
+
+            return run
+
+        steps = lambda: [(name, case(name)) for name in ("a", "b", "c", "d")]
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            outcomes = probe.journey(None, steps, "test", needs)
+        status = {row["case"]: row["status"] for row in outcomes}
+        self.assertEqual(
+            printed.getvalue().splitlines(),
+            [f"test {name}: {status[name]}" for name in ran],
+        )
+        return ran, status
+
+    def test_by_default_the_first_failure_ends_the_journey(self):
+        ran, status = self.run_journey({"b"})
+        self.assertEqual(ran, ["a", "b"])
+        self.assertEqual(status, dict(a="PASSED", b="FAILED", c="NOT_RUN", d="NOT_RUN"))
+
+    def test_a_case_naming_its_needs_runs_after_an_unrelated_failure(self):
+        ran, status = self.run_journey({"c"}, needs=dict(c=("a",), d=("a",)))
+        self.assertEqual(ran, ["a", "b", "c", "d"])
+        self.assertEqual(status, dict(a="PASSED", b="PASSED", c="FAILED", d="PASSED"))
+
+    def test_a_case_whose_need_failed_is_not_run(self):
+        ran, status = self.run_journey({"a"}, needs=dict(c=("a",), d=("b",)))
+        self.assertEqual(ran, ["a"])
+        self.assertEqual(
+            status, dict(a="FAILED", b="NOT_RUN", c="NOT_RUN", d="NOT_RUN")
+        )
+
+    def test_a_default_case_after_a_failure_is_not_run(self):
+        ran, status = self.run_journey({"b"}, needs=dict(d=("a",)))
+        self.assertEqual(ran, ["a", "b", "d"])
+        self.assertEqual(status, dict(a="PASSED", b="FAILED", c="NOT_RUN", d="PASSED"))
 
 
 class NativeFederationBuild(unittest.TestCase):

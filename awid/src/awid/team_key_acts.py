@@ -22,6 +22,7 @@ from typing import Any, Protocol
 
 from awid.external_authority import TXTOutcomeResolver, discover_registry_authority
 from awid.federation_errors import FederationAuthorityError
+from awid.id_certificates import namespace_authority_valid
 from awid.id_tree_requests import CONTROLLER_REQUEST_TYPE
 from awid.signing import verify_did_key_signature
 from awid.team_ids import parse_team_id
@@ -134,9 +135,19 @@ def verify_team_key_act(
     )
 
 
-async def dns_namespace_controller(domain: str, resolver: TXTOutcomeResolver) -> str:
+async def dns_namespace_controller(
+    domain: str,
+    resolver: TXTOutcomeResolver,
+    fetch_namespace: Callable[[], Awaitable[Any]] | None = None,
+) -> str:
     """The namespace controller ``_awid.<domain>`` (or the nearest ancestor
-    record) names. Raises ``controller_unavailable`` when DNS names none."""
+    record) names. Raises ``controller_unavailable`` when DNS names none.
+
+    An inherited record names the parent's controller. With
+    ``fetch_namespace`` (the child's namespace from the registry), a child
+    whose controller differs is accepted only through the parent-authorized
+    delegation witness bound to that record (docs/id-certificates.md §2);
+    a child holding the parent's key needs none. A found exact record wins."""
     try:
         authority = await discover_registry_authority(domain, resolver)
     except FederationAuthorityError as exc:
@@ -145,7 +156,31 @@ async def dns_namespace_controller(domain: str, resolver: TXTOutcomeResolver) ->
         ) from exc
     if authority.selection != "dns" or not authority.controller_did:
         raise TeamKeyActError("controller_unavailable", f"no _awid record for {domain}")
-    return authority.controller_did
+    if not authority.inherited or fetch_namespace is None:
+        return authority.controller_did
+    namespace = await fetch_namespace()
+    if namespace is None or getattr(namespace, "domain", None) != domain:
+        raise TeamKeyActError(
+            "controller_unavailable", f"no namespace record for {domain}"
+        )
+    controller = namespace.controller_did
+    if controller == authority.controller_did:
+        return controller
+    if not isinstance(controller, str) or not namespace_authority_valid(
+        domain,
+        {
+            "domain": domain,
+            "dns_name": authority.authority_name,
+            "inherited": authority.inherited,
+            "controller_key": authority.controller_did,
+        },
+        controller,
+        namespace.delegation,
+    ):
+        raise TeamKeyActError(
+            "controller_unavailable", f"no parent delegation for {domain}"
+        )
+    return controller
 
 
 async def verify_team_key_change(
@@ -156,17 +191,19 @@ async def verify_team_key_change(
     team_did_key: str,
     pinned_at: datetime | None,
     resolver: TXTOutcomeResolver,
+    fetch_namespace: Callable[[], Awaitable[Any]] | None = None,
 ) -> TeamKeyAct:
     """The act that moves a pinned team key to ``team_did_key``: a valid
     team key act, newer than ``pinned_at`` (the prior act's
     signing time, or first admission time), signed by the controller DNS
-    names for ``domain``."""
+    names for ``domain``, or by a hosted child's controller its parent's
+    delegation names (``dns_namespace_controller``)."""
     act = verify_team_key_act(
         record, domain=domain, name=name, team_did_key=team_did_key
     )
     if pinned_at is not None and act.signed_at <= pinned_at:
         raise TeamKeyActError("not_newer")
-    controller = await dns_namespace_controller(domain, resolver)
+    controller = await dns_namespace_controller(domain, resolver, fetch_namespace)
     if act.signer_did_key != controller:
         raise TeamKeyActError("signer_not_controller")
     return act
@@ -274,6 +311,7 @@ async def pinned_team_key(
     fetch_act: Callable[[], Awaitable[Any]],
     resolver: TXTOutcomeResolver,
     enforce: bool,
+    fetch_namespace: Callable[[], Awaitable[Any]] | None = None,
 ) -> str:
     """``served_key`` when it is the team's pinned key, or when the namespace
     controller's act (``fetch_act()``, None when the registry has none) moves
@@ -305,6 +343,7 @@ async def pinned_team_key(
             team_did_key=served_key,
             pinned_at=pin.change_time_floor,
             resolver=resolver,
+            fetch_namespace=fetch_namespace,
         )
     except TeamKeyActError as exc:
         if exc.reason == "key_mismatch":
