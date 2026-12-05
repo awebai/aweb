@@ -554,13 +554,20 @@ class Probe:
         """One aweb command in the client container, as home when one is
         named; every invocation is kept in the evidence."""
         selected = ["--identity-home", f"{HOMES}/{home}"] if home else []
-        argv = ["aweb", "--json", *selected, *args]
-        result = self.compose("exec", "-T", "cli", *argv, timeout=120)
+        return self.client("aweb", "--json", *selected, *args)
+
+    def client(self, *argv, workdir=None):
+        """One command in the client container, from workdir when one is
+        named; every invocation, with that workdir, is kept in the evidence."""
+        argv = list(argv)
+        where = ["-w", workdir] if workdir else []
+        result = self.compose("exec", "-T", *where, "cli", *argv, timeout=120)
         with (self.evidence / "commands.jsonl").open("a") as log:
             log.write(
                 json.dumps(
                     dict(
                         argv=argv,
+                        **({"workdir": workdir} if workdir else {}),
                         code=result.code,
                         stdout=result.stdout,
                         stderr=result.stderr,
@@ -1344,21 +1351,23 @@ def cases():
     ]
 
 
-def journey(probe):
-    """Run the cases in order; a case depends on the ones before it, so the
-    first failure ends the journey and the rest are recorded as not run."""
-    outcomes = []
-    failed = False
-    for name, case in cases():
-        if failed:
+def journey(probe, steps=None, label="native-federation", needs=None):
+    """Run the cases in order. A case needs every case before it, so by
+    default the first failure ends the journey; a case named in needs needs
+    only the cases listed for it. A case whose needs did not all pass is
+    recorded as not run."""
+    outcomes, status = [], {}
+    for name, case in (steps or cases)():
+        required = (needs or {}).get(name, tuple(status))
+        if any(status[need] != "PASSED" for need in required):
             outcomes.append(dict(case=name, status="NOT_RUN"))
-            continue
-        try:
-            outcomes.append(dict(case=name, status="PASSED", evidence=case(probe)))
-        except Exception as error:
-            failed = True
-            outcomes.append(dict(case=name, status="FAILED", error=repr(error)))
-        print(f"native-federation {name}: {outcomes[-1]['status']}", flush=True)
+        else:
+            try:
+                outcomes.append(dict(case=name, status="PASSED", evidence=case(probe)))
+            except Exception as error:
+                outcomes.append(dict(case=name, status="FAILED", error=repr(error)))
+            print(f"{label} {name}: {outcomes[-1]['status']}", flush=True)
+        status[name] = outcomes[-1]["status"]
     return outcomes
 
 
@@ -1380,10 +1389,15 @@ def exit_status(passed, receipt):
     return 0 if passed and receipt["clean"] and receipt["work_removed"] else 1
 
 
-def main():
+def main(probe_type=None, steps=None, label="native-federation", needs=None):
+    """Run one probe: probe_type builds its stack, steps are its cases and
+    needs what any of them needs instead of every case before it; evidence
+    goes to <LABEL>_EVIDENCE, by default <label>-evidence in the temporary
+    directory."""
+    probe_type, steps = probe_type or Probe, steps or cases
+    variable = label.upper().replace("-", "_") + "_EVIDENCE"
     named = Path(
-        os.environ.get("NATIVE_FEDERATION_EVIDENCE")
-        or Path(tempfile.gettempdir()) / "native-federation-evidence"
+        os.environ.get(variable) or Path(tempfile.gettempdir()) / f"{label}-evidence"
     )
     # Only the parent is resolved; the entry itself is claimed as named.
     evidence = named.parent.resolve() / named.name
@@ -1391,7 +1405,7 @@ def main():
         claim_evidence(evidence)
     except FileExistsError:
         print(
-            f"native federation probe: the evidence path {evidence} already exists; "
+            f"{label} probe: the evidence path {evidence} already exists; "
             "name a new one",
             file=sys.stderr,
         )
@@ -1399,12 +1413,10 @@ def main():
     checkout = source()
     (evidence / "source.json").write_text(json.dumps(checkout, indent=2) + "\n")
     work = Path(tempfile.mkdtemp(prefix="aweb-native-fed-"))
-    probe = Probe(evidence, work, checkout["sha"])
+    probe = probe_type(evidence, work, checkout["sha"])
 
     def interrupted(signum, _frame):
-        raise InterruptedError(
-            f"native federation probe interrupted by signal {signum}"
-        )
+        raise InterruptedError(f"{label} probe interrupted by signal {signum}")
 
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
@@ -1416,14 +1428,14 @@ def main():
             )
         started = probe.start()
         (evidence / "stack.json").write_text(json.dumps(started, indent=2) + "\n")
-        outcomes = journey(probe)
+        outcomes = journey(probe, steps, label, needs)
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         receipt = probe.teardown()
         passed = (
             started is not None
-            and len(outcomes) == len(cases())
+            and len(outcomes) == len(steps())
             and all(row["status"] == "PASSED" for row in outcomes)
         )
         (evidence / "results.json").write_text(
