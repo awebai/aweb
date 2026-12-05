@@ -1542,11 +1542,14 @@ on each platform, with no budget set.
   - It never enables the compile cache: that is `bin/oats.mjs`'s own step,
     which a private entry never runs, and `NODE_DISABLE_COMPILE_CACHE=1` is
     set as well.
-  - Node 26.14 loads an extensionless file in a `"type": "module"` scope as
-    ESM. That is checked here on one host only, so each supported boundary
-    needs its own CI control (Proof). If a supported Node refuses it, the
-    launcher's name becomes `aweb-framework.mjs`, which is an amendment of
-    section 2.8.1's name.
+  - Node loads an extensionless file in the framework's `"type": "module"`
+    scope as ESM. A CI probe shows it, with no dependencies installed:
+    Framework launcher probe run 47460646335, ref
+    `agents/aweb-expert-wake-fixes-launcher-probe` at `6ee95a9f`, Linux,
+    Node 22.13.0, 22.23.5, 23.4.0, 23.11.1, 24.22.3 and 25.9.0. Section
+    2.8.1's name `aweb-framework` stands. That probe ran the launcher's
+    shape, the guard and then a dynamic import, not its final bytes. The
+    control in Proof stays for those bytes.
 
 **3. One host-Node selection.** One rule selects the host interpreter, for
 every framework entry: foreground private entries, `wake service install`,
