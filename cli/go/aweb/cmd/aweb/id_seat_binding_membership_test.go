@@ -98,7 +98,7 @@ func TestSeatBindingMembership(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := seatBindingMembershipFacts{TeamID: w.op.teamID, CertificateID: w.handback.CertificateID, CertificateSHA256: w.handback.CertificateSHA256, Verified: true}
+		want := seatBindingMembershipFacts{TeamID: w.op.teamID, CertificateID: w.handback.CertificateID, CertificateSHA256: w.handback.CertificateSHA256, Verified: true, TeamDIDKey: didOf(w.op.teamKey(t))}
 		if membership != want {
 			t.Fatalf("membership %+v, want %+v", membership, want)
 		}

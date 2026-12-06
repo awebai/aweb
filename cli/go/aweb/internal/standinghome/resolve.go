@@ -31,6 +31,9 @@ const (
 	// SeatCreateFile is a guarded local create's retained attempt: the seat
 	// binding and attempt it was made for, and the key it created.
 	SeatCreateFile = "seat-create.json"
+	// AdmissionsDir holds a team-key home's retained guarded admissions,
+	// one per seat binding.
+	AdmissionsDir = "admissions"
 	// GrantFile is aw's grant.yaml (awconfig.GrantHomeStatePath): its
 	// presence makes a marked home a grant seat.
 	GrantFile = "grant.yaml"
@@ -50,6 +53,7 @@ var entries = map[string]bool{
 	CreateAttemptFile:           true,
 	CreateAttemptFile + ".lock": true,
 	SeatCreateFile:              true,
+	AdmissionsDir:               true,
 	"signing.key":               true,
 	"identity.yaml":             true,
 	"workspace.yaml":            true,
