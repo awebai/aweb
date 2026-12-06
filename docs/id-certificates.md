@@ -819,6 +819,14 @@ commits only while its live evidence is less than 30 seconds old after its
 last wait. Ordinary requests, grant use, identity-only requests, custody
 signing, and decisions that do not rely on the identity keep the rule above.
 
+An embedding caller can select live ID-tree status with
+`resolve_identity_auth(request, live=True)`. The default remains ordinary
+cached status, for both key-only and registered subjects. This option changes
+only the chain-status read: it does not refresh all binding/address observations
+or establish a fresh registered HUMAN verdict. A caller requiring that verdict
+still acquires the exact current registered key and positive HUMAN evidence,
+and checks its elapsed age and unchanged context after the last wait.
+
 ### Python SDK certificate signing
 
 `awid.id_certificates.sign_id_certificate(certificate, *, signer)` is async.
