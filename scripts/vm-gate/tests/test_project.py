@@ -1505,6 +1505,49 @@ class ProjectJob(CloudFixture, unittest.TestCase):
                 self.assertIn(says, receipt["vm_gate"]["error"])
                 self.assertEqual(self.calls, [])
 
+    def test_a_stages_declaration_the_launcher_cannot_decode_starts_no_machine(self):
+        self.without_hermes_key()
+        sink, sink_commit, sink_sha256 = self.sink_repository()
+        pins = journey_gate(sink_commit, sink_sha256).split("\n", 1)[1]
+        for name, gate in (
+            ("computed stages", "STAGES = (computed_stages)\n" + pins),
+            ("a name, not a tuple", "STAGES = computed_stages\n" + pins),
+            ("a stage that is not a string", 'STAGES = ("checks", 3)\n' + pins),
+            (
+                "stages assigned twice",
+                'STAGES = ("checks", "storage", "image")\n'
+                'STAGES = ("checks", "storage", "image", "journeys")\n' + pins,
+            ),
+            ("no STAGES", pins),
+            ("source that does not parse", 'STAGES = ("checks",\n'),
+        ):
+            head = self.journeys_head(gate)
+            for extra in ((), ("--sink-repo", str(sink))):
+                with self.subTest(name=name, sink=bool(extra)):
+                    code, receipt = self.invoke("aweb-cloud", *extra, sha=head)
+                    self.assertEqual(code, 2, receipt)
+                    self.assertIn("STAGES", receipt["vm_gate"]["error"])
+                    self.assertEqual(self.calls, [])
+
+    def test_a_single_quoted_journeys_declaration_still_requires_journeys(self):
+        self.without_hermes_key()
+        sink, sink_commit, sink_sha256 = self.sink_repository()
+        gate = (
+            "STAGES = ('checks', 'storage', 'image', 'journeys')\n"
+            f"SINK_FILE = 'scripts/journey_mail_sink.py'\n"
+            f"SINK_COMMIT = '{sink_commit}'\n"
+            f"SINK_SHA256 = '{sink_sha256}'\n"
+        )
+        head = self.journeys_head(gate)
+        code, receipt = self.invoke("aweb-cloud", sha=head)
+        self.assertEqual(code, 2, receipt)
+        self.assertIn("--sink-repo", receipt["vm_gate"]["error"])
+        self.journeys_evidence(head, journeys=None)
+        code, receipt = self.invoke("aweb-cloud", "--sink-repo", str(sink), sha=head)
+        self.assertEqual(code, 1, receipt)
+        self.assertEqual(receipt["stages"]["journeys"], "MISSING")
+        self.assertEqual(receipt["journeys"]["commit"], sink_commit)
+
     def test_a_pre_journey_head_keeps_the_four_stage_contract_and_takes_no_sink(self):
         self.without_hermes_key()
         sink, _, _ = self.sink_repository()

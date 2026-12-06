@@ -5,6 +5,7 @@ against Cloud's real main, ships it as a bundle, the amd64 member of the Cloud
 image as a docker archive when it is a release, and a test-only Hermes key.
 """
 
+import ast
 import hashlib
 import json
 import math
@@ -172,34 +173,79 @@ def cloud_bundle(repo, cloud_sha, out, main=None):
 
 # The pilot's gate names its stages and, once it has a journeys stage, the mail
 # sink that stage reads: a file in a checkout of awebai/ac, pinned by commit and
-# sha256 (aweb-cloud scripts/gate.py).
-GATE_STAGES_LINE = re.compile(r"^STAGES = \(([^)\n]*)\)$", re.M)
-SINK_PIN = re.compile(r'^(SINK_FILE|SINK_COMMIT|SINK_SHA256) = "([^"\n]*)"$', re.M)
+# sha256 (aweb-cloud scripts/gate.py). The launcher decodes them from the parsed
+# source, never by running it, and only in one form: a single module-level
+# assignment of a literal (a tuple of strings for STAGES, a string for each pin).
 SINK_FILE = re.compile(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*")
 HEX256 = re.compile(r"[0-9a-f]{64}")
 
 
-def cloud_journeys(repo, cloud_sha):
-    """The admitted head's journeys contract, read from its own scripts/gate.py.
+def gate_constant(tree, name, cloud_sha):
+    """The literal ``name`` is assigned once at module level in ``tree``; refused
+    when it is absent, assigned more than once or in any other way, or not a literal."""
+    assigned = [
+        node
+        for node in ast.walk(tree)
+        if (
+            isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == name for t in node.targets)
+        )
+        or (
+            isinstance(node, (ast.AnnAssign, ast.AugAssign))
+            and isinstance(node.target, ast.Name)
+            and node.target.id == name
+        )
+    ]
+    where = f"scripts/gate.py at {cloud_sha}"
+    if not assigned:
+        raise Refused(f"{where} assigns no {name}")
+    if len(assigned) != 1 or not (
+        isinstance(assigned[0], ast.Assign)
+        and len(assigned[0].targets) == 1
+        and assigned[0] in tree.body
+    ):
+        raise Refused(f"{where} assigns {name} other than once, at module level")
+    try:
+        return ast.literal_eval(assigned[0].value)
+    except ValueError:
+        raise Refused(f"{where} assigns {name} a value that is not a literal") from None
 
-    None when its stages have no journeys: the four-stage contract of the
-    pilot's commits before that stage, which ship nothing more. Otherwise the
-    mail sink the gate pins, {file, commit, sha256}; a journeys stage whose pins
-    cannot be read is refused."""
+
+def cloud_journeys(repo, cloud_sha):
+    """The admitted head's journeys contract, decoded from its own scripts/gate.py.
+
+    None only when its STAGES decode to a tuple of strings without journeys: the
+    four-stage contract of the pilot's commits before that stage, which ship
+    nothing more. Otherwise the mail sink the gate pins, {file, commit, sha256}.
+    Anything the launcher cannot decode is refused, never read as no journeys."""
     text = git(repo, "show", f"{cloud_sha}:scripts/gate.py")
-    stages = GATE_STAGES_LINE.search(text)
-    if stages is None:
-        raise Refused(f"scripts/gate.py at {cloud_sha} names no STAGES line")
-    if "journeys" not in re.findall(r'"([^"]+)"', stages.group(1)):
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        raise Refused(
+            f"scripts/gate.py at {cloud_sha} does not parse, so its STAGES cannot be read"
+        ) from None
+    stages = gate_constant(tree, "STAGES", cloud_sha)
+    if not (isinstance(stages, tuple) and all(isinstance(s, str) for s in stages)):
+        raise Refused(
+            f"scripts/gate.py at {cloud_sha}: STAGES is not a tuple of strings"
+        )
+    if "journeys" not in stages:
         return None
-    pins = dict(SINK_PIN.findall(text))
-    file, commit, digest = (
-        pins.get("SINK_FILE", ""),
-        pins.get("SINK_COMMIT", ""),
-        pins.get("SINK_SHA256", ""),
-    )
+    pins = {}
+    for name in ("SINK_FILE", "SINK_COMMIT", "SINK_SHA256"):
+        try:
+            pins[name] = gate_constant(tree, name, cloud_sha)
+        except Refused as refused:
+            raise Refused(f"a journeys stage needs its SINK_ pins: {refused}") from None
+    file, commit, digest = pins["SINK_FILE"], pins["SINK_COMMIT"], pins["SINK_SHA256"]
     if not (
-        SINK_FILE.fullmatch(file) and SHA.fullmatch(commit) and HEX256.fullmatch(digest)
+        isinstance(file, str)
+        and isinstance(commit, str)
+        and isinstance(digest, str)
+        and SINK_FILE.fullmatch(file)
+        and SHA.fullmatch(commit)
+        and HEX256.fullmatch(digest)
     ):
         raise Refused(
             f"scripts/gate.py at {cloud_sha} has a journeys stage without readable "
