@@ -11,6 +11,11 @@ nothing here runs native, answers a prompt or holds a key.
   and recipients are kept, never a subject or body.
 - store readback: the service's own database holds that one attempt and one
   sent mail, nothing refused, and no account or session.
+- link reads: registry-proof's link reads, each run once for a never-linked
+  probe through the attended path's own reader (user_paths_link_steps.read),
+  find the person unlinked and nothing for them (user_paths_link.ready_faults).
+  This shows the reads execute on the migrated schema; the populated rows
+  are the attended run's.
 
 Usage: user_paths_link_readiness.py ORIGIN SERVICE_SHA ADDRESS OUTPUT
 """
@@ -27,6 +32,10 @@ import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import user_paths_aweb as lane  # noqa: E402
+import user_paths_link_steps as link_steps  # noqa: E402
+
+# The reader the attended link step uses: the link service's own database.
+LINK_READ = link_steps.read
 
 SINK = "http://mail-sink:8025/"
 # Counts only: nothing sealed, no address and no code.
@@ -128,6 +137,24 @@ def store_row(deadline):
         time.sleep(1)
 
 
+def link_reads_check(judge):
+    """judge() -> the link reads' faults. A read that raises is a fault with
+    its error, so the rest of readiness still runs."""
+    try:
+        faults = judge()
+    except Exception as error:
+        faults = [f"a read failed: {error}"]
+    return dict(
+        ok=not faults,
+        kind="behaviour",
+        detail=dict(
+            faults=faults,
+            scope="each link read once, for a never-linked probe, on the migrated"
+            " link database; the attended run reads the populated rows",
+        ),
+    )
+
+
 def main(argv):
     if len(argv) != 4:
         raise SystemExit(__doc__.split("Usage: ")[1])
@@ -150,6 +177,7 @@ def main(argv):
         started, sink_listing(address, time.monotonic() + 120), address
     )
     checks["store readback"] = store_check(store_row(time.monotonic() + 30))
+    checks["link reads"] = link_reads_check(lambda: link.ready_faults(LINK_READ))
     output.write_text(json.dumps(checks, indent=2) + "\n")
     return 0
 

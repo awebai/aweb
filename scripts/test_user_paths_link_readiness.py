@@ -132,5 +132,41 @@ class Store(unittest.TestCase):
             self.assertNotIn(never, sql)
 
 
+class LinkReads(unittest.TestCase):
+    """Registry Proof's link reads, run once before any attendance: the
+    judge's faults are kept as they are, and a read that raises fails the
+    piece with its error, never stopping the rest of readiness."""
+
+    def setUp(self):
+        self.readiness = load_readiness()
+
+    def test_no_faults_works(self):
+        check = self.readiness.link_reads_check(lambda: [])
+        self.assertIs(check["ok"], True)
+        self.assertEqual(check["kind"], "behaviour")
+        self.assertEqual(check["detail"]["faults"], [])
+
+    def test_a_fault_fails_and_is_kept(self):
+        check = self.readiness.link_reads_check(lambda: ["challenge row for the probe"])
+        self.assertIs(check["ok"], False)
+        self.assertEqual(check["detail"]["faults"], ["challenge row for the probe"])
+
+    def test_a_read_that_raises_fails_with_its_error(self):
+        def raising():
+            raise AssertionError('server read-back exited 1: column "x" does not exist')
+
+        check = self.readiness.link_reads_check(raising)
+        self.assertIs(check["ok"], False)
+        self.assertEqual(
+            check["detail"]["faults"],
+            ['a read failed: server read-back exited 1: column "x" does not exist'],
+        )
+
+    def test_the_reads_are_the_attended_paths_own(self):
+        # The link step's reader: the same function, so the same database
+        # and parameters as the attended path.
+        self.assertIs(self.readiness.LINK_READ, self.readiness.link_steps.read)
+
+
 if __name__ == "__main__":
     unittest.main()

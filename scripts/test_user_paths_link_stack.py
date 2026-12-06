@@ -1243,6 +1243,7 @@ class Readiness(Stage):
                 ("audience", "configuration verified"),
                 ("worker and mail sink", "behaviour"),
                 ("store readback", "behaviour"),
+                ("link reads", "behaviour"),
             ],
         )
 

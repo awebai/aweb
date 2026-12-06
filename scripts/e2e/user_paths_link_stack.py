@@ -17,7 +17,8 @@ selection, the network boundary and one network with nothing published
 (configuration verified), the in-run boundary and scoped DNS (each
 container's own view, user_paths_link_probe), the HTTPS origin on P from
 the client and through the relay, the audience (configuration verified),
-the worker and mail sink and the store readback. What only a person can
+the worker and mail sink, the store readback and the link reads (each of
+registry-proof's reads once, for a never-linked probe). What only a person can
 show, the signed native proposal and the issuing browser's confirmation,
 stays pending attendance.
 
@@ -146,6 +147,7 @@ READINESS = [
     ("audience", "configuration verified"),
     ("worker and mail sink", "behaviour"),
     ("store readback", "behaviour"),
+    ("link reads", "behaviour"),
 ]
 PENDING_ATTENDANCE = [
     "the native signed proposal answers 202 confirm_in_browser:"
@@ -1321,6 +1323,7 @@ def main():
             checks["audience"] = configured_audience(environment, origin, REGISTRY)
             checks["worker and mail sink"] = inside["worker and mail sink"]
             checks["store readback"] = inside["store readback"]
+            checks["link reads"] = inside["link reads"]
         if attend:
             outcome = "readiness not READY"
         before_hold = readiness(checks)
