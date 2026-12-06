@@ -157,8 +157,9 @@ func repeatedHome(t *testing.T, saved []byte) []byte {
 func TestGuardedWakeRegister(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
-	// Built before the world isolates HOME, with the user's Go caches.
-	bin := awebBinary(t)
+	// The release layout wake run needs, built before the world isolates
+	// HOME, with the user's Go caches.
+	bin, framework := releaseLayout(t, ctx, writeTerminalOATS(t, t.TempDir(), filepath.Join(t.TempDir(), "typed")))
 	w := newSeatBindingMembershipWorld(t, ctx)
 	binding, key, receipt, admitted := w.connectedByGuard(t, ctx, "c3d4e5f6-a7b8-4c9d-8eaf-b0c1d2e3f4a5")
 	seat := binding["seat_home"].(string)
@@ -388,7 +389,7 @@ func TestGuardedWakeRegister(t *testing.T) {
 			t.Fatalf("the wake store: %v", err)
 		}
 		instance := binding["instance_home"].(string)
-		broker := startWakeRun(t, ctx, bin, instance, os.Environ(), "--oats-bin", writeTerminalOATS(t, t.TempDir(), filepath.Join(t.TempDir(), "typed")))
+		broker := startWakeRun(t, ctx, bin, instance, os.Environ(), "--framework-node", framework.Node)
 		broker.waitForSocket(t, wakeSocketPath(store.Dir()))
 		saved := func() []byte {
 			key, err := wake.CanonicalHome(instance)
