@@ -67,6 +67,7 @@ var seatBindingExchangeOperations = map[string]seatBindingExchangeOperation{
 	"import":  {arguments: importEffectArguments, prior: true},
 	"admit":   {arguments: admitEffectArguments, membership: true},
 	"fetch":   {arguments: fetchEffectArguments, admissionPrior: true},
+	"connect": {arguments: connectEffectArguments, admissionPrior: true},
 }
 
 func receiveEffectArguments(value any) (map[string]any, error) {
