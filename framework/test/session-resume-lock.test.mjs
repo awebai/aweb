@@ -115,7 +115,9 @@ async function holder(t, f, boot = BOOT) {
 import fs from 'node:fs';
 const { acquireResumeLock } = await import(${JSON.stringify(resumeUrl)});
 const release = acquireResumeLock({ boot: ${JSON.stringify(boot)} });
-fs.writeFileSync(${JSON.stringify(holding)}, String(process.pid));
+// The pid is written whole before the parent can see the file: rename, not create-then-write.
+fs.writeFileSync(${JSON.stringify(holding + ".tmp")}, String(process.pid));
+fs.renameSync(${JSON.stringify(holding + ".tmp")}, ${JSON.stringify(holding)});
 const end = Date.now() + 80000;
 while (!fs.existsSync(${JSON.stringify(release)}) && Date.now() < end) await new Promise((r) => setTimeout(r, 5));
 release();
