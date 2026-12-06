@@ -121,13 +121,7 @@ func executeSeatBindingPreflight(ctx context.Context, input seatBindingInput, re
 		binding["issuer"] = issuer
 		return seatBindingResolveOK{Surface: surface, Mode: "resolve", Binding: binding, Machine: machine, Team: team}, nil
 	}
-	// A fresh seat is first admitted at its issuer's registry (seat-binding
-	// r4 §2.1): a team at another registry is a known split, refused before
-	// the membership is read, though resolve reports both facts.
-	if !awid.SameRegistryOrigin(machine.RegistryURL, team.RegistryURL) {
-		return nil, seatBindingMismatch("a fresh seat is admitted at its issuer's registry %s, not at team %s's registry %s", machine.RegistryURL, team.ID, team.RegistryURL)
-	}
-	membership, _, err := checkSeatBindingMembership(ctx, *input.membership, b, resolver)
+	membership, err := checkSeatBindingCreatable(ctx, b, machine, team, *input.membership, resolver)
 	if err != nil {
 		return nil, err
 	}
@@ -135,4 +129,18 @@ func executeSeatBindingPreflight(ctx context.Context, input seatBindingInput, re
 		Surface: surface, Mode: "check", Stage: input.stage, BindingID: b.BindingID,
 		Machine: machine, Team: team, SeatHome: "fresh", Membership: membership,
 	}, nil
+}
+
+// checkSeatBindingCreatable is before_create's check beyond the seat home and
+// the verified machine and team: that the seat's first admission is at the
+// team's registry, and the person's current membership.
+func checkSeatBindingCreatable(ctx context.Context, b seatBinding, machine seatBindingMachineFacts, team seatBindingTeamFacts, membership seatBindingRef, resolver awid.TXTResolver) (seatBindingMembershipFacts, error) {
+	// A fresh seat is first admitted at its issuer's registry (seat-binding
+	// r4 §2.1): a team at another registry is a known split, refused before
+	// the membership is read, though resolve reports both facts.
+	if !awid.SameRegistryOrigin(machine.RegistryURL, team.RegistryURL) {
+		return seatBindingMembershipFacts{}, seatBindingMismatch("a fresh seat is admitted at its issuer's registry %s, not at team %s's registry %s", machine.RegistryURL, team.ID, team.RegistryURL)
+	}
+	facts, _, err := checkSeatBindingMembership(ctx, membership, b, resolver)
+	return facts, err
 }

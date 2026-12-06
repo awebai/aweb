@@ -124,18 +124,28 @@ var seatBindingCheckStages = map[string][]string{
 // readSeatBindingInput reads an expected-binding file under its file policy
 // and parses it as exactly one of the closed input forms.
 func readSeatBindingInput(path string) (seatBindingInput, error) {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || len(path) > seatBindingMaxPathBytes {
-		return seatBindingInput{}, seatBindingInputRefusal("--expected-binding-file must be an absolute, clean path")
-	}
-	raw, err := readSeatBindingFileBytes(path, seatBindingInputMaxBytes)
-	if err != nil {
-		return seatBindingInput{}, seatBindingInputRefusal("read the expected-binding file: %v", err)
-	}
-	object, err := parseSeatBindingObject(raw, "the expected-binding file")
+	_, object, err := readSeatBindingFile(path)
 	if err != nil {
 		return seatBindingInput{}, err
 	}
 	return seatBindingInputFrom(object)
+}
+
+// readSeatBindingFile reads an expected-binding file under its file policy:
+// its exact bytes, and the one strict JSON object they hold.
+func readSeatBindingFile(path string) ([]byte, map[string]any, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || len(path) > seatBindingMaxPathBytes {
+		return nil, nil, seatBindingInputRefusal("--expected-binding-file must be an absolute, clean path")
+	}
+	raw, err := readSeatBindingFileBytes(path, seatBindingInputMaxBytes)
+	if err != nil {
+		return nil, nil, seatBindingInputRefusal("read the expected-binding file: %v", err)
+	}
+	object, err := parseSeatBindingObject(raw, "the expected-binding file")
+	if err != nil {
+		return nil, nil, err
+	}
+	return raw, object, nil
 }
 
 // parseSeatBindingObject parses raw, the document named name, as one strict
