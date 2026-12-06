@@ -74,6 +74,8 @@ type seatBindingSoul struct{ ID, ResolutionRevision string }
 
 type seatBindingRef struct{ Path, SHA256 string }
 
+type seatBindingSeat struct{ DIDKey string }
+
 type seatBindingIssuer struct {
 	IdentityHome, ID, Domain, RegistryURL string
 	// DIDKey is "" only in a resolve's candidate, where it may be null.
@@ -106,14 +108,17 @@ type seatBindingInput struct {
 	stage      string
 	binding    seatBinding
 	membership *seatBindingRef
+	// seat is a later stage's seat: the key the seat's guarded create made.
+	seat *seatBindingSeat
 	// expected is a resolve's Candidate as the file holds it, which the
 	// resolve answers back as its Binding.
 	expected map[string]any
 }
 
 // The check stages of r4 §3, with the members each carries beside surface,
-// mode, stage and binding. This client checks before_create; the other stages
-// are recognised and refused before any read.
+// mode, stage and binding. This client checks before_create, before_issue
+// and before_admission; before_activation is recognised and refused before
+// any read.
 var seatBindingCheckStages = map[string][]string{
 	"before_create":     {"membership"},
 	"before_issue":      {"seat", "membership"},
@@ -279,7 +284,7 @@ func seatBindingInputFrom(object map[string]any) (seatBindingInput, error) {
 		if err := checkSeatBindingSurface(object["surface"]); err != nil {
 			return seatBindingInput{}, err
 		}
-		if stage != "before_create" {
+		if stage == "before_activation" {
 			return seatBindingInput{}, seatBindingInputRefusal("stage %s is not checked by this client", stage)
 		}
 		binding, err := seatBindingFrom(object["binding"], "binding", false)
@@ -290,7 +295,15 @@ func seatBindingInputFrom(object map[string]any) (seatBindingInput, error) {
 		if err != nil {
 			return seatBindingInput{}, err
 		}
-		return seatBindingInput{mode: mode, stage: stage, binding: binding, membership: &membership}, nil
+		input := seatBindingInput{mode: mode, stage: stage, binding: binding, membership: &membership}
+		if stage != "before_create" {
+			seat := newSeatBindingFields(object["seat"], "seat", "did_key")
+			input.seat = &seatBindingSeat{DIDKey: seat.didKey("did_key", false)}
+			if seat.err != nil {
+				return seatBindingInput{}, seat.err
+			}
+		}
+		return input, nil
 	}
 	return seatBindingInput{}, seatBindingInputRefusal("mode %q is not resolve or check", object["mode"])
 }

@@ -118,6 +118,51 @@ func TestReadSeatBindingInputAcceptsABeforeCreateCheckWithItsMembership(t *testi
 	}
 }
 
+func seatBindingTestIssue(t *testing.T) map[string]any {
+	t.Helper()
+	v := seatBindingTestCreate(t)
+	v["stage"] = "before_issue"
+	v["seat"] = map[string]any{"did_key": v["binding"].(map[string]any)["issuer"].(map[string]any)["did_key"]}
+	return v
+}
+
+func TestReadSeatBindingInputAcceptsABeforeAdmissionCheckWithItsSeat(t *testing.T) {
+	v := seatBindingTestIssue(t)
+	v["stage"] = "before_admission"
+	input, err := readSeatBindingInput(writeSeatBindingJSON(t, v))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if input.stage != "before_admission" || input.seat == nil || input.seat.DIDKey != v["seat"].(map[string]any)["did_key"] || input.membership == nil {
+		t.Fatalf("input %+v", input)
+	}
+}
+
+func TestReadSeatBindingInputAcceptsABeforeIssueCheckWithItsSeat(t *testing.T) {
+	v := seatBindingTestIssue(t)
+	input, err := readSeatBindingInput(writeSeatBindingJSON(t, v))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if input.stage != "before_issue" || input.seat == nil || input.seat.DIDKey != v["seat"].(map[string]any)["did_key"] || input.membership == nil {
+		t.Fatalf("input %+v", input)
+	}
+	for name, change := range map[string]func(map[string]any){
+		"no seat":               func(v map[string]any) { delete(v, "seat") },
+		"a null seat":           func(v map[string]any) { v["seat"] = nil },
+		"a seat that is no key": func(v map[string]any) { v["seat"] = map[string]any{"did_key": "did:aw:x"} },
+		"a seat member outside": func(v map[string]any) { v["seat"].(map[string]any)["id"] = "x" },
+		"no membership":         func(v map[string]any) { delete(v, "membership") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := seatBindingTestIssue(t)
+			change(v)
+			_, err := readSeatBindingInput(writeSeatBindingJSON(t, v))
+			requireSeatBindingInputRefusal(t, err)
+		})
+	}
+}
+
 func TestReadSeatBindingInputRefusesShapesOutsideTheContract(t *testing.T) {
 	cases := map[string]func(t *testing.T) any{
 		"extra member": func(t *testing.T) any {
@@ -167,8 +212,10 @@ func TestReadSeatBindingInputRefusesShapesOutsideTheContract(t *testing.T) {
 		},
 		"stage not in this client": func(t *testing.T) any {
 			v := seatBindingTestCreate(t)
-			v["stage"] = "before_issue"
+			v["stage"] = "before_activation"
 			v["seat"] = map[string]any{"did_key": v["binding"].(map[string]any)["issuer"].(map[string]any)["did_key"]}
+			delete(v, "membership")
+			v["admission"] = map[string]any{}
 			return v
 		},
 		"string for an object": func(t *testing.T) any {
