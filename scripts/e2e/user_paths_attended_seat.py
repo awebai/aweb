@@ -49,20 +49,33 @@ COUNTERPART = "counterpart"
 # The step whose stdout is the machine's enrollment result: its own import
 # of the person's response (user_paths_aweb.PERSON_STEPS).
 MACHINE_IMPORT = "machine imports its certificate"
+# The seat start's own limit is the kernel's 120 s hook; the spawn around it
+# gets more.
+SPAWN_TIMEOUT = 300
 
 
 class Failed(Exception):
-    """The first failing product command of a stage."""
+    """The first failing product command of a stage: the command, whether it
+    exited or ran out of time, what it printed, and what its stage keeps."""
 
-    def __init__(self, command, result, **kept):
+    def __init__(self, command, outcome, exit, stdout, stderr, **kept):
         super().__init__(command)
         self.record = dict(
             command=command,
-            exit=result.returncode,
-            stdout=result.stdout,
-            stderr=result.stderr,
+            outcome=outcome,
+            exit=exit,
+            stdout=stdout,
+            stderr=stderr,
             **kept,
         )
+
+
+def printed(output):
+    """What a command printed, as text: a timed-out run's partial output may
+    be bytes."""
+    if isinstance(output, bytes):
+        return output.decode(errors="replace")
+    return output or ""
 
 
 def sha256(path):
@@ -83,26 +96,49 @@ def world_env():
     return json.loads(WORLD.read_text())["env"]
 
 
-def ran(command, argv, *, env=None, cwd=None, timeout=120):
-    """argv run to completion; a nonzero exit is the stage's failure."""
-    result = subprocess.run(
-        argv,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        stdin=subprocess.DEVNULL,
-        cwd=cwd,
-        env=dict(os.environ, **(env or {})),
-    )
+def ran(command, argv, *, env=None, cwd=None, timeout=120, kept=dict):
+    """argv run to completion. A nonzero exit or a run past timeout is the
+    stage's failure, recorded with what the command printed and with kept(),
+    what the stage keeps of what the command left, read after it stopped."""
+    try:
+        result = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+            cwd=cwd,
+            env=dict(os.environ, **(env or {})),
+        )
+    except subprocess.TimeoutExpired as expired:
+        raise Failed(
+            command,
+            "timeout",
+            None,
+            printed(expired.stdout),
+            printed(expired.stderr),
+            timeout=timeout,
+            **kept(),
+        ) from expired
     if result.returncode != 0:
-        raise Failed(command, result)
+        raise Failed(
+            command, "exited", result.returncode, result.stdout, result.stderr, **kept()
+        )
     return result
 
 
 def answered(command, result):
     if result.returncode != 0:
-        raise Failed(command, result)
+        raise Failed(command, "exited", result.returncode, result.stdout, result.stderr)
     return json.loads(result.stdout)
+
+
+def stage_answer(stage):
+    """An earlier stage's answer, from the record main() wrote for it."""
+    record = json.loads((FILES / f"{stage}.json").read_text())
+    if not record.get("ok"):
+        raise AssertionError(f"the {stage} stage did not succeed: {record}")
+    return record["answer"]
 
 
 def oats(*args, env=None, timeout=120):
@@ -249,7 +285,11 @@ def spawn():
         )
     )
     pair = installed()
-    spawned = subprocess.run(
+    # A seat start that stops keeps its home, quarantined, with every step's
+    # files: they are kept whether the spawn succeeded, failed or ran out of
+    # time.
+    spawned = ran(
+        "aweb spawn --no-launch",
         [
             str(pair["aweb"]),
             "--json",
@@ -260,19 +300,12 @@ def spawn():
             LAUNCH,
             "--no-launch",
         ],
-        capture_output=True,
-        text=True,
-        timeout=300,
-        stdin=subprocess.DEVNULL,
+        env=world["env"],
         cwd=DEPLOYMENT,
-        env=dict(os.environ, **world["env"]),
+        timeout=SPAWN_TIMEOUT,
+        kept=lambda: dict(seat=seat_artifacts()),
     )
-    # A seat start that stops keeps its home, quarantined, with every step's
-    # files: they are kept whether the spawn succeeded or not.
-    seat = seat_artifacts()
-    if spawned.returncode != 0:
-        raise Failed("aweb spawn --no-launch", spawned, seat=seat)
-    return dict(seat, spawned=json.loads(spawned.stdout))
+    return dict(seat_artifacts(), spawned=json.loads(spawned.stdout))
 
 
 def seat_artifacts():
@@ -300,8 +333,8 @@ def seat_artifacts():
 def exchange():
     world = json.loads(WORLD.read_text())
     env = world["env"]
-    seat_answer = json.loads((FILES / "spawn.json").read_text())
-    other = json.loads((FILES / "counterpart.json").read_text())
+    seat_answer = stage_answer("spawn")
+    other = stage_answer("counterpart")
     team_id = world["inputs"]["team_id"]
     seat = dict(
         home=seat_answer["seat_home"],
