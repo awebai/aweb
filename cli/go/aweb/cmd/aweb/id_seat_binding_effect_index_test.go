@@ -233,6 +233,27 @@ func TestGuardedExchangeStampIndex(t *testing.T) {
 			t.Fatal(err)
 		}
 		kept := keptOutgoing(t, seat, out["request_id"].(string))
+		// Records after the exact one are read too: another binding's stamp
+		// that is not whole, and a later conflicting attempt of this one.
+		for name, stamp := range map[string]*awid.IDEffectStamp{
+			"another binding's stamp that is not whole": {BindingID: "f1f2f3f4-0006-4000-8000-000000000006", AttemptKey: requestAttempt, IntentSHA256: "not-a-digest"},
+			"a later conflicting attempt":               {BindingID: binding["binding_id"].(string), AttemptKey: "f1f2f3f4-0007-4000-8000-000000000007", IntentSHA256: fileSHA256(t, file)},
+		} {
+			later := &awconfig.IDOutgoingRequest{RequestID: "ffffffff-0006-4000-8000-000000000006", InvitationID: invitation, Request: "{}", State: awconfig.IDRequestOutstanding,
+				Effects: &awconfig.IDRequestEffects{Request: stamp}}
+			if err := requests.Put(later); err != nil {
+				t.Fatal(err)
+			}
+			if run := w.guardedRequest(t, resolver, seat, arguments, file); run.exit != 2 || !bytes.Contains(run.stdout, []byte(codeSeatBindingMismatch)) {
+				t.Fatalf("%s: exit %d; %s", name, run.exit, run.stdout)
+			}
+			if err := os.Remove(filepath.Join(awconfig.IdentityRequestsDir(seat), later.RequestID+".json")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if run := w.guardedRequest(t, resolver, seat, arguments, file); run.exit != 0 {
+			t.Fatalf("the exact record alone: %s", run.stdout)
+		}
 		duplicate := *kept
 		duplicate.RequestID = "e1e2e3e4-0005-4000-8000-000000000005"
 		if err := requests.Put(&duplicate); err != nil {
