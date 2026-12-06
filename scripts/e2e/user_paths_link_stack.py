@@ -63,16 +63,24 @@ SCRIPTS = [
     "scripts/e2e/user_paths_attended_world.py",
     "scripts/e2e/user_paths_link_readiness.py",
     "scripts/e2e/user_paths_link.py",
+    "scripts/e2e/user_paths_link_front.py",
 ]
 # Each readiness piece and the kind of evidence it is.
 READINESS = [
     ("private DNS", "behaviour"),
     ("same-registry selection", "behaviour"),
+    ("network membership", "configuration verified"),
+    ("port binding", "configuration verified"),
     ("HTTPS origin on P", "behaviour"),
     ("audience", "configuration verified"),
     ("worker and mail sink", "behaviour"),
     ("store readback", "behaviour"),
+    ("web egress denied", "behaviour"),
 ]
+# Gate-owned TCP destinations (host:port, comma-separated) with a listener
+# the relay can reach: the comparison that lets a failure from link-web mean
+# the network blocked it.
+EGRESS_CONTROLS = os.environ.get("LINK_EGRESS_CONTROLS")
 PENDING_ATTENDANCE = [
     "the native signed proposal answers 202 confirm_in_browser:"
     " the service accepts the audience",
@@ -213,8 +221,10 @@ def write_env(path, values):
 
 def link_configuration(base, *, port, service_image, runtime_image, dns):
     """base, the lane's stack, plus the link service's web, worker and
-    one-offs and the mail sink. The web alone joins the front network, whose
-    one published port is P on the host's loopback."""
+    one-offs, the mail sink and the loopback relay. Every service stays on
+    the stack's internal network; the relay alone also joins the front
+    network, whose one published port is P on the host's loopback, and
+    relays it to the web."""
     configured = deepcopy(base)
     limits = dict(mem_limit="1g", pids_limit=256)
     service = dict(image=service_image, dns=[dns], **limits)
@@ -243,8 +253,7 @@ def link_configuration(base, *, port, service_image, runtime_image, dns):
                 command=web_command,
                 env_file=[str(LINK / "web.env")],
                 volumes=[f"{TLS}:/tls:ro"],
-                networks={"default": {"aliases": [HOST]}, "front": {}},
-                ports=[f"127.0.0.1:{port}:{port}"],
+                networks={"default": {"aliases": [HOST]}},
             ),
             "link-worker": dict(
                 service,
@@ -264,9 +273,22 @@ def link_configuration(base, *, port, service_image, runtime_image, dns):
                 volumes=[f"{SINK}:/sink:ro"],
                 **limits,
             ),
+            # Docker publishes no port from an internal network; the relay
+            # is the one service that can be reached from the host.
+            "link-front": dict(
+                image=runtime_image,
+                entrypoint=["python3", "/front.py", str(port)],
+                volumes=[f"{stack.WORK}/user_paths_link_front.py:/front.py:ro"],
+                networks={"default": {}, "front": {}},
+                ports=[f"127.0.0.1:{port}:{port}"],
+                **limits,
+            ),
         }
     )
-    configured["networks"]["front"] = {}
+    # Masquerade off is defence in depth only: no claim rests on it.
+    configured["networks"]["front"] = {
+        "driver_opts": {"com.docker.network.bridge.enable_ip_masquerade": "false"}
+    }
     return configured
 
 
@@ -314,14 +336,86 @@ def configured_audience(environment, origin, registry):
     )
 
 
+def membership_check(*, web, front, project):
+    """Network membership from each container's networks (name -> address):
+    the web on the stack's internal network alone, the relay on it and the
+    front network. Records the relay's one routable interface."""
+    internal, routable = f"{project}_default", f"{project}_front"
+    return dict(
+        ok=set(web) == {internal} and set(front) == {internal, routable},
+        kind="configuration verified",
+        detail=dict(
+            web=sorted(web),
+            relay=sorted(front),
+            relay_routable={name: front[name] for name in front if name == routable},
+        ),
+    )
+
+
+def egress_destinations(listed):
+    """LINK_EGRESS_CONTROLS as (host, port) pairs."""
+    destinations = []
+    for entry in (listed or "").split(","):
+        if entry.strip():
+            host, _, port = entry.strip().rpartition(":")
+            if not host or not port.isdigit():
+                raise ValueError(f"egress control {entry.strip()!r} is not host:port")
+            destinations.append((host, int(port)))
+    return destinations
+
+
+def egress_check(observations):
+    """Whether link-web's egress is denied, from each destination's two TCP
+    connects in this run: the relay's on the routable network (the
+    comparison) and link-web's. A destination is blocked only when the relay
+    reached it and link-web did not; one link-web reached fails the check;
+    with no comparison reached the check proves nothing (ok None)."""
+    blocked = [
+        o["destination"] for o in observations if o["comparison"] and not o["web"]
+    ]
+    reached = [o["destination"] for o in observations if o["web"]]
+    unverified = [
+        o["destination"] for o in observations if not o["comparison"] and not o["web"]
+    ]
+    if reached:
+        ok = False
+    elif observations and not unverified:
+        ok = True
+    else:
+        ok = None
+    return dict(
+        ok=ok,
+        kind="behaviour",
+        detail=dict(
+            blocked=blocked,
+            reached_by_web=reached,
+            unverified=unverified,
+            scope="TCP connect from link-web (internal network only) and from the"
+            " relay (internal and front networks), to each gate-owned destination,"
+            " in this run",
+        ),
+    )
+
+
 def readiness(checks, cleanup_errors=()):
-    """The readiness verdict: READY only when every piece ran and worked and
-    the cleanup succeeded. What only a person can show stays pending."""
-    failed = [name for name, _ in READINESS if not (checks.get(name) or {}).get("ok")]
+    """The readiness verdict: READY only when no piece failed or is missing
+    and the cleanup succeeded. A piece that ran but could prove nothing (ok
+    None) is listed unverified. What only a person can show stays pending."""
+    failed = [
+        name
+        for name, _ in READINESS
+        if (checks.get(name) or {}).get("ok", False) is False
+    ]
+    unverified = [
+        name
+        for name, _ in READINESS
+        if name in checks and checks[name].get("ok") is None
+    ]
     verdict = dict(
         status="FAILED" if failed or cleanup_errors else "READY",
         checks=checks,
         failed=failed,
+        unverified=unverified,
         pending_attendance=PENDING_ATTENDANCE,
     )
     if cleanup_errors:
@@ -336,6 +430,8 @@ def write_verdict(verdict):
     summary = f"user-paths-link {verdict['status']}"
     if verdict.get("failed"):
         summary += "; not working: " + ", ".join(verdict["failed"])
+    if verdict.get("unverified"):
+        summary += "; unverified: " + ", ".join(verdict["unverified"])
     if verdict.get("cleanup_errors"):
         summary += "; cleanup failed: " + "; ".join(verdict["cleanup_errors"])
     summary += "; pending attendance: " + "; ".join(verdict["pending_attendance"])
@@ -539,6 +635,7 @@ def start_service(origin, port, run_secrets):
         "mail-sink",
         "link-worker",
         "link-web",
+        "link-front",
         timeout=120,
     )
     return outbox[0]
@@ -561,7 +658,7 @@ def only_listener(port):
     published = published_ports(
         stack.compose("ps", "--format", "json", capture=True, timeout=30).stdout
     )
-    return published == [("link-web", "127.0.0.1", port)], published
+    return published == [("link-front", "127.0.0.1", port)], published
 
 
 def host_front(origin, port, pin):
@@ -596,6 +693,52 @@ def host_front(origin, port, pin):
     )
 
 
+def container(service):
+    """The id of service's one container in this run's project."""
+    return stack.compose("ps", "-q", service, capture=True, timeout=30).stdout.strip()
+
+
+def inspected(service, template):
+    return json.loads(
+        stack.run(
+            "docker",
+            "inspect",
+            "--format",
+            template,
+            container(service),
+            capture=True,
+            timeout=30,
+        ).stdout
+    )
+
+
+def networks(service):
+    """service's networks, name -> its address on each."""
+    attached = inspected(service, "{{json .NetworkSettings.Networks}}")
+    return {name: network.get("IPAddress") for name, network in attached.items()}
+
+
+def connects(service, python, host, port):
+    """Whether a TCP connect from inside service to host:port succeeds
+    within five seconds."""
+    try:
+        stack.compose(
+            "exec",
+            "-T",
+            service,
+            python,
+            "-c",
+            "import socket,sys;socket.create_connection((sys.argv[1],int(sys.argv[2])),5)",
+            host,
+            str(port),
+            capture=True,
+            timeout=30,
+        )
+    except subprocess.CalledProcessError:
+        return False
+    return True
+
+
 def keep_outputs():
     for name in ("link-world.json", "link-readiness.json"):
         source = stack.WORK / name
@@ -622,9 +765,9 @@ def main():
         port = link_port(os.environ.get("LINK_PORT"))
         sources = dict(service_sha=service_source(SERVICE_CHECKOUT))
         sources.update(sink_source(SINK_CHECKOUT, SINK))
-        return port, sources
+        return port, sources, egress_destinations(EGRESS_CONTROLS)
 
-    port, sources = admit_inputs(inputs)
+    port, sources, egress = admit_inputs(inputs)
     origin = f"https://{HOST}:{port}"
     stack.prepare_container_inputs()
     add_link_database()
@@ -689,30 +832,41 @@ def main():
                 timeout=300,
             )
             inside = json.loads((stack.WORK / "link-readiness.json").read_text())
+            checks["network membership"] = membership_check(
+                web=networks("link-web"),
+                front=networks("link-front"),
+                project=stack.PROJECT,
+            )
             listener_ok, listened = only_listener(port)
+            checks["port binding"] = dict(
+                ok=listener_ok,
+                kind="configuration verified",
+                detail=dict(published=listened),
+            )
             front_ok, front = host_front(origin, port, pin)
             checks["HTTPS origin on P"] = dict(
-                ok=inside["origin"]["ok"] and listener_ok and front_ok,
+                ok=inside["origin"]["ok"] and front_ok,
                 kind="behaviour",
                 detail=dict(
-                    client=inside["origin"]["detail"], published=listened, host=front
+                    client=inside["origin"]["detail"],
+                    host_loopback_with_pin=front,
+                    scope="the client container through the system store; the host"
+                    " through 127.0.0.1:P and the relay, trusting only the run CA"
+                    " and requiring the leaf's pin",
                 ),
             )
-            container = stack.compose(
-                "ps", "-q", "link-web", capture=True, timeout=30
-            ).stdout.strip()
-            environment = json.loads(
-                stack.run(
-                    "docker",
-                    "inspect",
-                    "--format",
-                    "{{json .Config.Env}}",
-                    container,
-                    capture=True,
-                    timeout=30,
-                ).stdout
-            )
+            environment = inspected("link-web", "{{json .Config.Env}}")
             checks["audience"] = configured_audience(environment, origin, REGISTRY)
+            checks["web egress denied"] = egress_check(
+                [
+                    dict(
+                        destination=f"{host}:{number}",
+                        comparison=connects("link-front", "python3", host, number),
+                        web=connects("link-web", "python", host, number),
+                    )
+                    for host, number in egress
+                ]
+            )
             checks["worker and mail sink"] = inside["worker and mail sink"]
             checks["store readback"] = inside["store readback"]
     finally:

@@ -262,12 +262,39 @@ class Configuration(Stage):
             dns="10.0.0.2",
         )
 
-    def test_only_the_web_publishes_and_only_on_loopback(self):
+    def test_only_the_relay_publishes_and_only_on_loopback(self):
         services = self.configured()["services"]
         published = {
             name: s.get("ports") for name, s in services.items() if s.get("ports")
         }
-        self.assertEqual(published, {"link-web": ["127.0.0.1:8443:8443"]})
+        self.assertEqual(published, {"link-front": ["127.0.0.1:8443:8443"]})
+
+    def test_the_web_is_on_the_internal_network_only(self):
+        web = self.configured()["services"]["link-web"]
+        self.assertEqual(web["networks"], {"default": {"aliases": ["link.localhost"]}})
+        self.assertNotIn("ports", web)
+
+    def test_the_relay_has_a_fixed_destination_and_nothing_else(self):
+        front = self.configured()["services"]["link-front"]
+        self.assertEqual(front["image"], "runtime")
+        self.assertEqual(front["entrypoint"], ["python3", "/front.py", "8443"])
+        self.assertEqual(len(front["volumes"]), 1)
+        self.assertTrue(
+            front["volumes"][0].endswith("/user_paths_link_front.py:/front.py:ro")
+        )
+        for absent in ("env_file", "environment", "dns", "command"):
+            self.assertNotIn(absent, front)
+        self.assertEqual(set(front["networks"]), {"default", "front"})
+
+    def test_the_front_network_does_not_masquerade(self):
+        self.assertEqual(
+            self.configured()["networks"]["front"],
+            {
+                "driver_opts": {
+                    "com.docker.network.bridge.enable_ip_masquerade": "false"
+                }
+            },
+        )
 
     def test_the_web_serves_tls_on_p_at_its_alias(self):
         web = self.configured()["services"]["link-web"]
@@ -277,7 +304,6 @@ class Configuration(Stage):
             web["command"][-4:],
             ["--ssl-certfile", "/tls/chain.crt", "--ssl-keyfile", "/tls/leaf.key"],
         )
-        self.assertIn("link.localhost", web["networks"]["default"]["aliases"])
         self.assertTrue(web["volumes"][0].endswith("/link-tls:/tls:ro"))
         self.assertEqual(web["dns"], ["10.0.0.2"])
 
@@ -296,7 +322,7 @@ class Configuration(Stage):
         self.assertTrue(sink["volumes"][0].endswith("/sink:/sink:ro"))
         self.assertNotIn("front", sink.get("networks", {}))
 
-    def test_the_front_network_carries_only_the_web(self):
+    def test_the_front_network_carries_only_the_relay(self):
         configured = self.configured()
         self.assertEqual(configured["networks"]["default"], {"internal": True})
         on_front = [
@@ -304,7 +330,7 @@ class Configuration(Stage):
             for n, s in configured["services"].items()
             if "front" in s.get("networks", {})
         ]
-        self.assertEqual(on_front, ["link-web"])
+        self.assertEqual(on_front, ["link-front"])
 
     def test_each_service_has_its_own_environment_file(self):
         services = self.configured()["services"]
@@ -490,6 +516,90 @@ class Listeners(Stage):
         )
 
 
+class NetworkMembership(Stage):
+    """link-web is on the stack's internal network alone; the relay is on it
+    and the front network, whose address is its one routable interface."""
+
+    def test_the_expected_membership_works_and_records_the_relay_interface(self):
+        check = self.stage.membership_check(
+            web={"p_default": "172.20.0.5"},
+            front={"p_default": "172.20.0.9", "p_front": "172.21.0.2"},
+            project="p",
+        )
+        self.assertTrue(check["ok"])
+        self.assertEqual(check["detail"]["relay_routable"], {"p_front": "172.21.0.2"})
+
+    def test_the_web_on_any_other_network_fails(self):
+        check = self.stage.membership_check(
+            web={"p_default": "172.20.0.5", "p_front": "172.21.0.3"},
+            front={"p_default": "172.20.0.9", "p_front": "172.21.0.2"},
+            project="p",
+        )
+        self.assertFalse(check["ok"])
+
+    def test_the_relay_on_another_network_fails(self):
+        check = self.stage.membership_check(
+            web={"p_default": "172.20.0.5"},
+            front={
+                "p_default": "172.20.0.9",
+                "p_front": "172.21.0.2",
+                "bridge": "172.17.0.4",
+            },
+            project="p",
+        )
+        self.assertFalse(check["ok"])
+
+
+def observed(destination, comparison, web):
+    return dict(destination=destination, comparison=comparison, web=web)
+
+
+class Egress(Stage):
+    """A destination is blocked for link-web only when the relay, on the
+    routable network, reached it in the same run; otherwise it proves
+    nothing and stays unverified."""
+
+    def test_reached_by_the_relay_and_not_by_the_web_is_blocked(self):
+        check = self.stage.egress_check([observed("gate:9", True, False)])
+        self.assertIs(check["ok"], True)
+        self.assertEqual(check["detail"]["blocked"], ["gate:9"])
+
+    def test_reached_by_the_web_fails(self):
+        check = self.stage.egress_check(
+            [
+                observed("gate:9", True, False),
+                observed("host.docker.internal:9", True, True),
+            ]
+        )
+        self.assertIs(check["ok"], False)
+        self.assertEqual(check["detail"]["reached_by_web"], ["host.docker.internal:9"])
+
+    def test_a_comparison_that_failed_proves_nothing(self):
+        check = self.stage.egress_check([observed("gate:9", False, False)])
+        self.assertIsNone(check["ok"])
+        self.assertEqual(check["detail"]["unverified"], ["gate:9"])
+        self.assertEqual(check["detail"]["blocked"], [])
+
+    def test_no_destination_is_unverified(self):
+        check = self.stage.egress_check([])
+        self.assertIsNone(check["ok"])
+
+    def test_one_unverified_beside_one_blocked_is_still_unverified(self):
+        check = self.stage.egress_check(
+            [observed("gate:9", True, False), observed("other:9", False, False)]
+        )
+        self.assertIsNone(check["ok"])
+
+    def test_the_controls_are_read_from_their_list(self):
+        self.assertEqual(
+            self.stage.egress_destinations("gate.test:9, host.docker.internal:7"),
+            [("gate.test", 9), ("host.docker.internal", 7)],
+        )
+        self.assertEqual(self.stage.egress_destinations(None), [])
+        with self.assertRaises(ValueError):
+            self.stage.egress_destinations("gate.test")
+
+
 class Readiness(Stage):
     """READY only when every piece worked; what needs a person is pending."""
 
@@ -514,6 +624,15 @@ class Readiness(Stage):
         checks = self.checks()
         checks.pop(self.stage.READINESS[-1][0])
         self.assertEqual(self.stage.readiness(checks)["status"], "FAILED")
+
+    def test_an_unverified_piece_is_listed_and_does_not_fail(self):
+        checks = self.checks()
+        name = self.stage.READINESS[-1][0]
+        checks[name]["ok"] = None
+        verdict = self.stage.readiness(checks)
+        self.assertEqual(verdict["status"], "READY")
+        self.assertEqual(verdict["unverified"], [name])
+        self.assertEqual(verdict["failed"], [])
 
     def test_a_cleanup_failure_is_not_ready(self):
         verdict = self.stage.readiness(
