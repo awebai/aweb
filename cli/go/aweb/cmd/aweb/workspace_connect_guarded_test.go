@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -191,6 +192,30 @@ func TestGuardedConnect(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("connects a seat whose membership records its certificate under .aw/", func(t *testing.T) {
+		fresh(t)
+		binding, key, receipt, answer := activated(t, "849bacbd-c2d3-4e45-b607-18293a4b5c63")
+		seat := binding["seat_home"].(string)
+		op := awconfig.CredentialOperation{Command: "test-aw-spelling", Intent: awconfig.CredentialIntent(map[string]any{"team_id": w.binding.Team.ID})}
+		if err := awconfig.UpdateCredentials(seat, op, func(begin func() error) error {
+			if err := begin(); err != nil {
+				return err
+			}
+			state, err := awconfig.LoadTeamStateFromIdentityHome(seat)
+			if err != nil {
+				return err
+			}
+			membership := state.Membership(w.binding.Team.ID)
+			membership.CertPath = ".aw/" + membership.CertPath
+			return awconfig.SaveTeamStateToIdentityHome(seat, state)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if run := w.guardedConnect(t, seat, w.binding.Team.APIBase, w.connectEffect(t, binding, key, receipt, answer, w.binding.Team.APIBase)); run.exit != 0 {
+			t.Fatalf("exit %d; %s", run.exit, run.stdout)
+		}
+	})
 
 	t.Run("refuses a seat whose certificate step has not run", func(t *testing.T) {
 		fresh(t)

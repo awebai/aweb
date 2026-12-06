@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
@@ -142,7 +141,11 @@ func checkActivatedCertificate(home standinghome.Home, admission seatBindingAdmi
 	if membership == nil {
 		return seatBindingMismatch("%s holds no certificate of %s: the certificate step has not run", home.Root, admission.TeamID)
 	}
-	raw, err := os.ReadFile(filepath.Join(home.Root, membership.CertPath))
+	path, err := awconfig.IdentityHomeStoredPath(awconfig.IdentityHome{Root: home.Root}, membership.CertPath)
+	if err != nil {
+		return seatBindingMismatch("%s's certificate path for %s is not one this home holds: %v", home.Root, admission.TeamID, err)
+	}
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return seatBindingMismatch("%s's certificate of %s cannot be read: %v", home.Root, admission.TeamID, err)
 	}
