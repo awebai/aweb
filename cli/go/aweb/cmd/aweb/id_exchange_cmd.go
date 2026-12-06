@@ -53,7 +53,7 @@ func newIDChildCommand() *cobra.Command {
 		}}, nil
 	}
 
-	var kind, recipient, subjectID string
+	var kind, recipient, subjectID, inviteBinding string
 	var expires time.Duration
 	invite := &cobra.Command{
 		Use:   "invite",
@@ -64,6 +64,9 @@ func newIDChildCommand() *cobra.Command {
 			"An invitation expires after --expires (7 days by default).",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("expected-binding-file") {
+				return runGuardedInvite(cmd, inviteBinding, kind, recipient, expires)
+			}
 			sel, err := issuer(cmd)
 			if err != nil {
 				return err
@@ -78,6 +81,7 @@ func newIDChildCommand() *cobra.Command {
 	invite.Flags().StringVar(&kind, "kind", "", "Kind of the child: agent, or, with --as-root, human or agent")
 	invite.Flags().StringVar(&recipient, "recipient", "", "Your private note of who the invitation is for")
 	invite.Flags().DurationVar(&expires, "expires", 7*24*time.Hour, "How long the invitation stays open")
+	invite.Flags().StringVar(&inviteBinding, "expected-binding-file", "", "A seat binding's invite effect: fix the bound machine's invitation for its seat once")
 	invite.Flags().StringVar(&subjectID, "subject-id", "", "With --human: the registered did:aw of the machine this person signs for")
 
 	receive := &cobra.Command{

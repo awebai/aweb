@@ -146,12 +146,25 @@ func TestSeatBindingBeforeIssue(t *testing.T) {
 // seat's key.
 func (w seatBindingMembershipWorld) createdSeat(t *testing.T) (map[string]any, string) {
 	t.Helper()
+	return w.createdSeatFor(t, w.bindingJSON(t)["binding_id"].(string))
+}
+
+// createdSeatFor is createdSeat for the binding bindingID names.
+func (w seatBindingMembershipWorld) createdSeatFor(t *testing.T, bindingID string) (map[string]any, string) {
+	t.Helper()
 	binding := w.bindingJSON(t)
+	binding["binding_id"] = bindingID
 	seat := filepath.Join(canonicalDir(t), "seat")
 	binding["seat_home"] = seat
 	binding["team"].(map[string]any)["delivery"].(map[string]any)["primary_identity_home"] = seat
 	file := writeSeatBindingJSON(t, w.createEffect(t, binding, guardedAttempt))
-	return binding, requireGuardedCreated(t, w.guardedCreate(t, seat, file), file, seat, "created")
+	out := w.guardedCreate(t, seat, file).answer(t, guardedCreateKeys...)
+	key := seatKeyOf(t, seat)
+	if out["status"] != "created" || out["binding_id"] != bindingID || out["attempt_key"] != guardedAttempt ||
+		out["intent_sha256"] != fileSHA256(t, file) || !reflect.DeepEqual(out["seat"], map[string]any{"did_key": key}) {
+		t.Fatalf("create answer %v", out)
+	}
+	return binding, key
 }
 
 // seatCheck is a stage's check input for binding's seat at seatKey, with

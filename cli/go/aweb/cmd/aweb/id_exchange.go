@@ -118,6 +118,11 @@ type idChildInviteRequest struct {
 	Expires   time.Duration
 	Resolver  awid.TXTResolver
 	Now       func() time.Time
+	// Retain, when set, runs under the issuer's lock before the invitation
+	// is written, with the store and the new invitation. It may stamp the
+	// invitation, refuse, or return a kept invitation to answer in its
+	// place, writing nothing.
+	Retain func(store awid.IDInvitationStore, inv *awid.IDInvitation) (*awid.IDInvitation, error)
 }
 
 type idChildInviteOutput struct {
@@ -188,6 +193,16 @@ func executeIDChildInvite(ctx context.Context, sel issuerSelection, req idChildI
 	if err := issuer.lock(func() error {
 		if err := issuer.unchanged(); err != nil {
 			return err
+		}
+		if req.Retain != nil {
+			kept, err := req.Retain(issuer.invitations, inv)
+			if err != nil {
+				return err
+			}
+			if kept != nil {
+				inv = kept
+				return nil
+			}
 		}
 		return issuer.invitations.PutInvitation(inv)
 	}); err != nil {

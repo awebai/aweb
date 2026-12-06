@@ -30,6 +30,27 @@ type IDInvitation struct {
 	// invitation is for: a person's invitation for their registered
 	// machine. A request for another ID or key binds nothing.
 	Subject *IDInvitationSubject `json:"subject,omitempty"`
+	// Effects, when set, names the guarded seat-binding attempt each of
+	// this invitation's effects was made for, kept in the write that made
+	// the effect.
+	Effects *IDInvitationEffects `json:"effects,omitempty"`
+}
+
+// IDEffectStamp names the guarded seat-binding attempt an exchange effect
+// was made for: the binding, the attempt and the sha256 of its exact
+// expected-binding file.
+type IDEffectStamp struct {
+	BindingID    string `json:"binding_id"`
+	AttemptKey   string `json:"attempt_key"`
+	IntentSHA256 string `json:"intent_sha256"`
+}
+
+// IDInvitationEffects are the guarded attempts of an invitation's own
+// effects: fixing it, receiving its request and approving that request.
+type IDInvitationEffects struct {
+	Invite  *IDEffectStamp `json:"invite,omitempty"`
+	Receive *IDEffectStamp `json:"receive,omitempty"`
+	Approve *IDEffectStamp `json:"approve,omitempty"`
 }
 
 // IDInvitationSubject is the registered ID and current did:key an invitation
