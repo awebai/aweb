@@ -18,8 +18,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
@@ -48,10 +50,11 @@ type guardedCreateRecord struct {
 }
 
 const (
-	guardedCreateVersion   = 1
-	guardedCreateIntended  = "intended"
-	guardedCreateDone      = "done"
-	maxGuardedCreateRecord = 4096
+	guardedCreateVersion       = 1
+	guardedCreateIntended      = "intended"
+	guardedCreateDone          = "done"
+	maxGuardedCreateRecord     = 4096
+	guardedCreateChecksTimeout = time.Minute
 )
 
 type guardedCreateSeat struct {
@@ -69,6 +72,10 @@ type guardedCreateOK struct {
 	Status       string             `json:"status"`
 	Seat         guardedCreateSeat  `json:"seat"`
 }
+
+// Tests interrupt initialization before its intent exists as well as the
+// retained attempt's later phases. The lock hook runs while create is held.
+var afterGuardedCreateMarker, afterGuardedCreateLock func() error
 
 // Each runs once its step's effect is durable; a test sets one to interrupt
 // the create there.
@@ -175,8 +182,10 @@ func executeGuardedLocalCreate(ctx context.Context, home standinghome.Home, effe
 		return guardedCreateOK{}, err
 	}
 	switch {
-	case retained == nil && home.State != standinghome.StateFresh:
-		return guardedCreateOK{}, seatBindingMismatch("seat home %s already holds an identity home this attempt did not create; it is kept as it is", home.Root)
+	case retained == nil:
+		if err := checkGuardedCreateInitialization(home.Root); err != nil {
+			return guardedCreateOK{}, err
+		}
 	case retained != nil && !retained.sameAttempt(want):
 		return guardedCreateOK{}, retained.otherAttempt()
 	case retained != nil && retained.State == guardedCreateDone:
@@ -187,23 +196,24 @@ func executeGuardedLocalCreate(ctx context.Context, home standinghome.Home, effe
 		return answer("already_exists", didKey), nil
 	}
 
-	// before_create's checks, before anything is written. A home this
-	// attempt already began is its own, not fresh.
-	if retained == nil {
-		if err := checkSeatHomeFresh(b.SeatHome); err != nil {
-			return guardedCreateOK{}, err
-		}
-	}
-	machine, err := checkSeatBindingMachine(ctx, b.Issuer, b.Person, resolver)
+	// Repeat the complete authority checks for a fresh home, a keyless
+	// initialization prefix, or this attempt's unfinished home. An inert
+	// marker/lock is not evidence of a previous attempt or a signing identity.
+	checkCtx, cancel := context.WithTimeout(ctx, guardedCreateChecksTimeout)
+	defer cancel()
+	machine, err := checkSeatBindingMachine(checkCtx, b.Issuer, b.Person, resolver)
 	if err != nil {
 		return guardedCreateOK{}, err
 	}
-	team, err := checkSeatBindingTeam(ctx, b.Team, resolver)
+	team, err := checkSeatBindingTeam(checkCtx, b.Team, resolver)
 	if err != nil {
 		return guardedCreateOK{}, err
 	}
-	if _, err := checkSeatBindingCreatable(ctx, b, machine, team, effect.membership, resolver); err != nil {
+	if _, err := checkSeatBindingCreatable(checkCtx, b, machine, team, effect.membership, resolver); err != nil {
 		return guardedCreateOK{}, err
+	}
+	if err := checkCtx.Err(); err != nil {
+		return guardedCreateOK{}, seatBindingUnavailable("seat create checks did not finish within their deadline; retry with the same expected-binding file: %v", err)
 	}
 
 	root := home.Root
@@ -211,16 +221,22 @@ func executeGuardedLocalCreate(ctx context.Context, home standinghome.Home, effe
 	if err := standinghome.WriteMarker(root); err != nil {
 		return guardedCreateOK{}, err
 	}
+	if err := runHook(afterGuardedCreateMarker); err != nil {
+		return guardedCreateOK{}, err
+	}
 	lock, err := awconfig.TryLockExclusive(statePath + ".lock")
 	if err != nil {
 		return guardedCreateOK{}, seatBindingUnavailable("another create of seat home %s is running, or its lock is unavailable: %v", root, err)
 	}
 	defer lock.Close()
+	if err := runHook(afterGuardedCreateLock); err != nil {
+		return guardedCreateOK{}, err
+	}
 	// The attempt, recorded under the home lock before its key exists: in a
 	// home that holds nothing else, or the same attempt's own.
 	status := "resumed"
 	var done string
-	if err := withHomeLock(home, func() error {
+	if err := withGuardedCreateHomeLock(home, func() error {
 		current, err := readGuardedCreateRecord(root)
 		if err != nil {
 			return err
@@ -234,8 +250,8 @@ func executeGuardedLocalCreate(ctx context.Context, home standinghome.Home, effe
 			}
 			return err
 		}
-		if resumed, err := unaddressedHomeRefusal(root, unaddressedCreate{Guarded: true}, statePath); err != nil || resumed {
-			return seatBindingMismatch("seat home %s already holds what this attempt did not create; it is kept as it is", root)
+		if err := checkGuardedCreateInitialization(root); err != nil {
+			return err
 		}
 		if err := removeStagingFiles(root); err != nil {
 			return err
@@ -255,7 +271,7 @@ func executeGuardedLocalCreate(ctx context.Context, home standinghome.Home, effe
 	// The key, installed by the local create's own writer. A home whose
 	// identity this attempt already wrote keeps its key.
 	var key ed25519.PrivateKey
-	if err := withHomeLock(home, func() error {
+	if err := withGuardedCreateHomeLock(home, func() error {
 		if _, err := os.Lstat(filepath.Join(root, "identity.yaml")); err == nil {
 			didKey, ok := keyOnlyIdentity(root, true)
 			if !ok {
@@ -278,7 +294,7 @@ func executeGuardedLocalCreate(ctx context.Context, home standinghome.Home, effe
 		return guardedCreateOK{}, err
 	}
 
-	if err := withHomeLock(home, func() error {
+	if err := withGuardedCreateHomeLock(home, func() error {
 		if _, err := os.Lstat(filepath.Join(root, "identity.yaml")); err == nil {
 			return nil
 		}
@@ -292,7 +308,7 @@ func executeGuardedLocalCreate(ctx context.Context, home standinghome.Home, effe
 
 	// Done, naming the key, before success is answered; then the local
 	// create's own record goes, as it does when that create finishes.
-	if err := withHomeLock(home, func() error {
+	if err := withGuardedCreateHomeLock(home, func() error {
 		finished := want
 		finished.State, finished.DIDKey = guardedCreateDone, didKey
 		if err := writeGuardedCreateRecord(root, finished); err != nil {
@@ -306,6 +322,46 @@ func executeGuardedLocalCreate(ctx context.Context, home standinghome.Home, effe
 		return guardedCreateOK{}, err
 	}
 	return answer(status, didKey), nil
+}
+
+// checkGuardedCreateInitialization recognizes only a keyless initialization
+// prefix, never an unrecorded identity or an unguarded create attempt. It is
+// read before authority checks and repeated under both locks before binding
+// the intent. Generic before_create still requires a fresh home.
+func checkGuardedCreateInitialization(root string) error {
+	if _, err := standinghome.Resolve("", &root); err != nil {
+		return seatBindingMismatch("seat home %s is not a valid keyless initialization: %v; keep it for inspection", root, err)
+	}
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return seatBindingUnavailable("read seat home %s before initialization: %v", root, err)
+	}
+	for _, entry := range entries {
+		path := filepath.Join(root, entry.Name())
+		if entry.Name() == standinghome.MarkerFile || entry.Name() == standinghome.CreateAttemptFile+".lock" {
+			info, err := os.Lstat(path)
+			if err == nil && info.Mode().IsRegular() {
+				continue
+			}
+		} else if staging, err := standinghome.IsStagingFile(path); err == nil && staging {
+			continue
+		}
+		return seatBindingMismatch("seat home %s holds %s without this attempt's intent; keep it for inspection instead of adopting it", root, entry.Name())
+	}
+	return nil
+}
+
+// withGuardedCreateHomeLock preserves the temporary refusal in every guarded
+// phase without changing the common home-lock owner or ordinary commands.
+func withGuardedCreateHomeLock(home standinghome.Home, write func() error) error {
+	err := withHomeLock(home, write)
+	if errors.Is(err, awconfig.ErrLockUnavailable) {
+		return seatBindingUnavailable("seat home %s is in use; retry this create with the same expected-binding file", home.Root)
+	}
+	return err
 }
 
 func runHook(hook func() error) error {
@@ -354,6 +410,9 @@ func readGuardedCreateRecord(root string) (*guardedCreateRecord, error) {
 	if err := dec.Decode(&r); err != nil || r.Version != guardedCreateVersion ||
 		(r.State != guardedCreateIntended && r.State != guardedCreateDone) || (r.State == guardedCreateDone) == (r.DIDKey == "") {
 		return nil, seatBindingMismatch("seat home %s's create attempt record is not valid; it is kept as it is", root)
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return nil, seatBindingMismatch("seat home %s's create attempt record must contain one JSON document; it is kept as it is", root)
 	}
 	return &r, nil
 }

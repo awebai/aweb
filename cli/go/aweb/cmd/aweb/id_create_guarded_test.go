@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -8,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -114,13 +116,7 @@ func TestGuardedLocalCreate(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	w := newSeatBindingMembershipWorld(t, ctx)
-	fresh := func(t *testing.T) (map[string]any, string) {
-		binding := w.bindingJSON(t)
-		seat := filepath.Join(canonicalDir(t), "seat")
-		binding["seat_home"] = seat
-		binding["team"].(map[string]any)["delivery"].(map[string]any)["primary_identity_home"] = seat
-		return binding, seat
-	}
+	fresh := w.freshCreateBinding
 
 	t.Run("creates the seat key and answers its attempt", func(t *testing.T) {
 		binding, seat := fresh(t)
@@ -138,12 +134,13 @@ func TestGuardedLocalCreate(t *testing.T) {
 	})
 
 	for _, step := range []struct {
-		name string
-		hook *func() error
+		name   string
+		hook   *func() error
+		status string
 	}{
-		{"after its attempt is recorded, before the key", &afterGuardedCreateIntent},
-		{"after the key, before the identity", &afterGuardedCreateKey},
-		{"after the identity, before the attempt is done", &afterGuardedCreateIdentity},
+		{"after its attempt is recorded, before the key", &afterGuardedCreateIntent, "resumed"},
+		{"after the key, before the identity", &afterGuardedCreateKey, "resumed"},
+		{"after the identity, before the attempt is done", &afterGuardedCreateIdentity, "resumed"},
 	} {
 		t.Run("interrupted "+step.name+", the same attempt resumes", func(t *testing.T) {
 			binding, seat := fresh(t)
@@ -157,7 +154,7 @@ func TestGuardedLocalCreate(t *testing.T) {
 				keyBefore = seatKeyOf(t, seat)
 			}
 			*step.hook = nil
-			key := requireGuardedCreated(t, w.guardedCreate(t, seat, file), file, seat, "resumed")
+			key := requireGuardedCreated(t, w.guardedCreate(t, seat, file), file, seat, step.status)
 			if keyBefore != "" && key != keyBefore {
 				t.Fatalf("resumed with %s, not the attempt's key %s", key, keyBefore)
 			}
@@ -301,6 +298,345 @@ func TestGuardedLocalCreate(t *testing.T) {
 	})
 }
 
+func (w seatBindingMembershipWorld) freshCreateBinding(t *testing.T) (map[string]any, string) {
+	binding := w.bindingJSON(t)
+	seat := filepath.Join(canonicalDir(t), "seat")
+	binding["seat_home"] = seat
+	binding["team"].(map[string]any)["delivery"].(map[string]any)["primary_identity_home"] = seat
+	return binding, seat
+}
+
+// Each group owns a registry fixture, keeping the real status-read rate
+// limit enabled without one group exhausting the next group's read budget.
+func TestGuardedLocalCreateInitialization(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w := newSeatBindingMembershipWorld(t, ctx)
+	fresh := w.freshCreateBinding
+
+	for _, prefix := range []string{"marker", "marker and create lock", "marker, create lock and native staging"} {
+		t.Run("initialization prefix "+prefix, func(t *testing.T) {
+			binding, seat := fresh(t)
+			file := writeSeatBindingJSON(t, w.createEffect(t, binding, guardedAttempt))
+			if err := standinghome.WriteMarker(seat); err != nil {
+				t.Fatal(err)
+			}
+			if prefix != "marker" {
+				lock, err := awconfig.TryLockExclusive(filepath.Join(seat, standinghome.CreateAttemptFile+".lock"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := lock.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if strings.Contains(prefix, "staging") {
+				if err := os.WriteFile(filepath.Join(seat, ".tmp.12345"), []byte("unfinished intent"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requireNoFile(t, filepath.Join(seat, standinghome.SeatCreateFile))
+			requireGuardedCreated(t, w.guardedCreate(t, seat, file), file, seat, "created")
+			requireNoFile(t, filepath.Join(seat, ".tmp.12345"))
+		})
+	}
+
+	for _, step := range []struct {
+		name   string
+		hook   *func() error
+		status string
+	}{
+		{"after the marker, before the intent", &afterGuardedCreateMarker, "created"},
+		{"after the create lock, before the intent", &afterGuardedCreateLock, "created"},
+	} {
+		t.Run("interrupted "+step.name+", the same attempt resumes", func(t *testing.T) {
+			binding, seat := fresh(t)
+			file := writeSeatBindingJSON(t, w.createEffect(t, binding, guardedAttempt))
+			interruptAt(t, step.hook)
+			if run := w.guardedCreate(t, seat, file); run.exit == 0 {
+				t.Fatalf("the interrupted create succeeded: %s", run.stdout)
+			}
+			var keyBefore string
+			if _, err := os.Stat(filepath.Join(seat, "signing.key")); err == nil {
+				keyBefore = seatKeyOf(t, seat)
+			}
+			*step.hook = nil
+			key := requireGuardedCreated(t, w.guardedCreate(t, seat, file), file, seat, step.status)
+			if keyBefore != "" && key != keyBefore {
+				t.Fatalf("resumed with %s, not the attempt's key %s", key, keyBefore)
+			}
+		})
+	}
+
+	t.Run("initialization repeats authority checks", func(t *testing.T) {
+		for _, c := range []struct {
+			name     string
+			change   func(map[string]any)
+			resolver awid.TXTResolver
+			code     string
+			exit     int
+		}{
+			{"person", func(e map[string]any) { e["binding"].(map[string]any)["person"] = w.binding.Issuer.ID }, w.op.stack.TXTResolver(), codeSeatBindingMismatch, 2},
+			{"membership", func(e map[string]any) { e["membership"].(map[string]any)["sha256"] = strings.Repeat("0", 64) }, w.op.stack.TXTResolver(), codeSeatBindingInput, 2},
+			{"unread team", func(e map[string]any) {
+				team := e["binding"].(map[string]any)["team"].(map[string]any)
+				team["name"], team["id"] = "other", awid.BuildTeamID(w.op.domain, "other")
+			}, w.op.stack.TXTResolver(), codeSeatBindingUnavailable, 1},
+			{"unavailable DNS", func(map[string]any) {}, failingTXTResolver{}, codeSeatBindingUnavailable, 1},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				binding, seat := fresh(t)
+				effect := w.createEffect(t, binding, guardedAttempt)
+				c.change(effect)
+				if err := standinghome.WriteMarker(seat); err != nil {
+					t.Fatal(err)
+				}
+				before := treeOf(t, seat)
+				run := runCommandLine(t, c.resolver, seat, "id", "create", "--local", "--expected-binding-file", writeSeatBindingJSON(t, effect))
+				requireGuardRefusal(t, run, c.code, c.exit)
+				if !reflect.DeepEqual(treeOf(t, seat), before) {
+					t.Fatal("failed initialization changed its prefix")
+				}
+			})
+		}
+	})
+
+	t.Run("initialization rechecks its file set under the locks", func(t *testing.T) {
+		for _, name := range []string{"signing.key", "identity.yaml", standinghome.CreateAttemptFile, "workspace.yaml"} {
+			t.Run(name, func(t *testing.T) {
+				binding, seat := fresh(t)
+				file := writeSeatBindingJSON(t, w.createEffect(t, binding, guardedAttempt))
+				var before map[string]string
+				afterGuardedCreateLock = func() error {
+					if name == "signing.key" {
+						_, key, err := awid.GenerateKeypair()
+						if err != nil {
+							return err
+						}
+						if err := awid.SaveSigningKeyExclusive(filepath.Join(seat, name), key); err != nil {
+							return err
+						}
+					} else if err := os.WriteFile(filepath.Join(seat, name), []byte("not this guarded attempt's"), 0o600); err != nil {
+						return err
+					}
+					before = treeOf(t, seat)
+					return nil
+				}
+				t.Cleanup(func() { afterGuardedCreateLock = nil })
+				requireGuardRefusal(t, w.guardedCreate(t, seat, file), codeSeatBindingMismatch, 2)
+				if before == nil || !reflect.DeepEqual(treeOf(t, seat), before) {
+					t.Fatal("initialization adopted an unrecorded effect")
+				}
+				requireNoFile(t, filepath.Join(seat, standinghome.SeatCreateFile))
+			})
+		}
+	})
+
+}
+
+func TestGuardedLocalCreateHomeLocks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w := newSeatBindingMembershipWorld(t, ctx)
+	fresh := w.freshCreateBinding
+
+	for _, phase := range []struct {
+		name string
+		hook *func() error
+	}{
+		{"intent", &afterGuardedCreateLock},
+		{"key", &afterGuardedCreateIntent},
+		{"identity", &afterGuardedCreateKey},
+		{"done", &afterGuardedCreateIdentity},
+	} {
+		t.Run("busy home lock before "+phase.name, func(t *testing.T) {
+			binding, seat := fresh(t)
+			file := writeSeatBindingJSON(t, w.createEffect(t, binding, guardedAttempt))
+			var release func() error
+			var before map[string]string
+			*phase.hook = func() error {
+				lock, err := awconfig.TryLockExistingExclusive(filepath.Join(seat, standinghome.MarkerFile))
+				if err != nil {
+					return err
+				}
+				release = lock.Close
+				before = treeOf(t, seat)
+				return nil
+			}
+			t.Cleanup(func() {
+				*phase.hook = nil
+				if release != nil {
+					_ = release()
+				}
+			})
+			run := w.guardedCreate(t, seat, file)
+			requireGuardRefusal(t, run, codeSeatBindingUnavailable, 1)
+			if release == nil || !reflect.DeepEqual(treeOf(t, seat), before) {
+				t.Fatal("the blocked phase changed its home")
+			}
+			message, _ := run.refusal(t)["message"].(string)
+			if !strings.Contains(message, "same expected-binding file") {
+				t.Fatalf("refusal does not explain recovery: %s", run.stdout)
+			}
+			if err := release(); err != nil {
+				t.Fatal(err)
+			}
+			release, *phase.hook = nil, nil
+			status := "resumed"
+			if phase.name == "intent" {
+				status = "created"
+			}
+			requireGuardedCreated(t, w.guardedCreate(t, seat, file), file, seat, status)
+		})
+	}
+
+}
+
+// The helper owns only the initialization/lock prefix. It does not fabricate
+// authority evidence: the parent retry traverses the real binding owners.
+func TestGuardedLocalCreateLockHolderProcess(t *testing.T) {
+	seat := os.Getenv("AWEB_TEST_GUARDED_LOCK_HOME")
+	if seat == "" {
+		t.Skip("subprocess helper")
+	}
+	effect, raw, err := readSeatBindingCreateEffect(os.Getenv("AWEB_TEST_GUARDED_LOCK_EFFECT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := freshHomeAt(t, seat)
+	if err := standinghome.WriteMarker(seat); err != nil {
+		t.Fatal(err)
+	}
+	createLock, err := awconfig.TryLockExclusive(filepath.Join(seat, standinghome.CreateAttemptFile+".lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer createLock.Close()
+	if err := withHomeLock(home, func() error {
+		sum := sha256.Sum256(raw)
+		if err := writeGuardedCreateRecord(seat, guardedCreateRecord{
+			Version: guardedCreateVersion, BindingID: effect.binding.BindingID, AttemptKey: effect.attemptKey,
+			SeatHome: seat, IntentSHA256: hex.EncodeToString(sum[:]), State: guardedCreateIntended,
+		}); err != nil {
+			return err
+		}
+		if _, err := os.Stdout.WriteString("locks held and intent recorded\n"); err != nil {
+			return err
+		}
+		_, err := os.Stdin.Read(make([]byte, 1)) // parent keeps stdin open until Kill
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGuardedLocalCreateKilledLockRecovery(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	w := newSeatBindingMembershipWorld(t, ctx)
+	binding, seat := w.freshCreateBinding(t)
+	file := writeSeatBindingJSON(t, w.createEffect(t, binding, guardedAttempt))
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(ctx, executable, "-test.run=^TestGuardedLocalCreateLockHolderProcess$")
+	child.Env = append(os.Environ(), "AWEB_TEST_GUARDED_LOCK_HOME="+seat, "AWEB_TEST_GUARDED_LOCK_EFFECT="+file)
+	input, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	output, err := child.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	child.Stderr = &stderr
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waited := false
+	t.Cleanup(func() {
+		if !waited {
+			_ = child.Process.Kill()
+			_ = child.Wait()
+		}
+	})
+	ready := bufio.NewScanner(output)
+	if !ready.Scan() || ready.Text() != "locks held and intent recorded" {
+		t.Fatalf("lock helper did not reach its boundary: %s, %v, %s", ready.Text(), ready.Err(), stderr.String())
+	}
+	requireNoFile(t, filepath.Join(seat, "signing.key"))
+	before := treeOf(t, seat)
+	requireGuardRefusal(t, w.guardedCreate(t, seat, file), codeSeatBindingUnavailable, 1)
+	if !reflect.DeepEqual(treeOf(t, seat), before) {
+		t.Fatal("live lock holder's attempt changed")
+	}
+	if err := child.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	err = child.Wait()
+	waited = true
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("helper was not killed: %v", err)
+	}
+	t.Logf("helper termination: %s", exit.ProcessState)
+	requireGuardedCreated(t, w.guardedCreate(t, seat, file), file, seat, "resumed")
+}
+
+type guardedCreateTXTFunc func(context.Context, string) ([]string, error)
+
+func (f guardedCreateTXTFunc) LookupTXT(ctx context.Context, name string) ([]string, error) {
+	return f(ctx, name)
+}
+
+func TestGuardedLocalCreateCheckDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	w := newSeatBindingMembershipWorld(t, ctx)
+	for _, name := range []string{"default budget", "earlier caller deadline"} {
+		t.Run(name, func(t *testing.T) {
+			binding, seat := w.freshCreateBinding(t)
+			file := writeSeatBindingJSON(t, w.createEffect(t, binding, guardedAttempt))
+			effect, raw, err := readSeatBindingCreateEffect(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			callCtx, stop := context.WithCancel(context.Background())
+			if name == "earlier caller deadline" {
+				stop()
+				callCtx, stop = context.WithTimeout(context.Background(), 50*time.Millisecond)
+			}
+			defer stop()
+			observed := false
+			resolver := guardedCreateTXTFunc(func(readCtx context.Context, query string) ([]string, error) {
+				deadline, ok := readCtx.Deadline()
+				if !ok || time.Until(deadline) > time.Minute {
+					t.Fatal("authority read did not receive the total one-minute budget")
+				}
+				observed = true
+				answers, err := w.op.stack.TXTResolver().LookupTXT(readCtx, query)
+				if err != nil {
+					return nil, err
+				}
+				if name == "default budget" {
+					stop()
+				}
+				<-readCtx.Done() // hold this actual DNS reply until the budget ends
+				return answers, readCtx.Err()
+			})
+			_, err = executeGuardedLocalCreate(callCtx, freshHomeAt(t, seat), effect, raw, resolver)
+			if !observed || refusalCode(err) != codeSeatBindingUnavailable {
+				t.Fatalf("deadline refusal: %v", err)
+			}
+			requireNoFile(t, seat)
+			requireGuardedCreated(t, w.guardedCreate(t, seat, file), file, seat, "created")
+		})
+	}
+}
+
 // failingTXTResolver answers no DNS read.
 type failingTXTResolver struct{}
 
@@ -366,24 +702,89 @@ func TestGuardedLocalCreateInput(t *testing.T) {
 }
 
 func TestGuardedLocalCreateFlags(t *testing.T) {
-	file := writeSeatBindingJSON(t, map[string]any{})
-	for name, args := range map[string][]string{
-		"without --local":     {"id", "create", "--no-address", "--registry", "https://registry.example", "--expected-binding-file", file, "--json"},
-		"without --json":      {"id", "create", "--local", "--expected-binding-file", file},
-		"with --name":         {"id", "create", "--local", "--name", "seat", "--expected-binding-file", file, "--json"},
-		"without a home flag": {"id", "create", "--local", "--expected-binding-file", file, "--json"},
+	for _, c := range []struct {
+		name, diagnostic  string
+		flags             []string
+		local, json, home bool
+	}{
+		{"without --local", "--expected-binding-file guards a --local create", nil, false, true, true},
+		{"without --json", "--expected-binding-file answers only as JSON: pass --json", nil, true, false, true},
+		{"without a home flag", "--local requires an explicit --identity-home", nil, true, true, false},
+		{"with --name", "--name does not apply", []string{"--name", "seat"}, true, true, true},
+		{"with --domain", "--domain does not apply", []string{"--domain", "example.test"}, true, true, true},
+		{"with --registry", "--registry does not apply", []string{"--registry", "https://registry.example"}, true, true, true},
+		{"with --no-address", "--no-address does not apply", []string{"--no-address"}, true, true, true},
 	} {
-		t.Run(name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			full := args
-			if name != "without a home flag" {
-				full = append([]string{"--identity-home", filepath.Join(canonicalDir(t), "seat")}, args...)
+		t.Run(c.name, func(t *testing.T) {
+			binding := seatBindingTestBinding(t)
+			seat := binding["seat_home"].(string)
+			file := writeSeatBindingJSON(t, map[string]any{
+				"surface": seatBindingTestSurface(), "mode": "effect", "binding": binding, "seat": nil,
+				"call":  map[string]any{"operation": "create", "attempt_key": guardedAttempt, "arguments": map[string]any{}},
+				"prior": nil, "membership": map[string]any{"path": filepath.Join(canonicalDir(t), "membership.json"), "sha256": strings.Repeat("b", 64)},
+			})
+			if _, _, err := readSeatBindingCreateEffect(file); err != nil {
+				t.Fatalf("flag control needs an otherwise-valid effect: %v", err)
 			}
-			if exit := runCLI(full, &stdout, &stderr); exit != 2 {
-				t.Fatalf("exit %d, stdout %s, stderr %s", exit, stdout.String(), stderr.String())
+			// The same usage error with an unreadable F proves it precedes input.
+			for _, input := range []string{file, file + ".absent"} {
+				args := []string{"id", "create", "--expected-binding-file", input}
+				if c.home {
+					args = append([]string{"--identity-home", seat}, args...)
+				}
+				if c.local {
+					args = append(args, "--local")
+				}
+				if c.json {
+					args = append(args, "--json")
+				}
+				args = append(args, c.flags...)
+				var stdout, stderr bytes.Buffer
+				exit := runCLI(args, &stdout, &stderr)
+				diagnostic := stderr.String()
+				if c.json {
+					run := commandRun{exit: exit, stdout: stdout.Bytes(), stderr: stderr.Bytes()}
+					diagnostic, _ = run.refusal(t)["message"].(string)
+				}
+				if exit != 2 || !strings.Contains(diagnostic, c.diagnostic) {
+					t.Fatalf("exit %d, stdout %s, stderr %s; want usage %q", exit, stdout.String(), stderr.String(), c.diagnostic)
+				}
+				requireNoFile(t, seat)
 			}
-			if name != "without a home flag" {
-				requireNoFile(t, full[1])
+		})
+	}
+}
+
+func TestGuardedLocalCreateRecordExhaustion(t *testing.T) {
+	for _, suffix := range []string{"", " \n\t", "{}", "null", "garbage"} {
+		t.Run("suffix "+suffix, func(t *testing.T) {
+			seat := filepath.Join(canonicalDir(t), "seat")
+			if err := standinghome.WriteMarker(seat); err != nil {
+				t.Fatal(err)
+			}
+			want := guardedCreateRecord{Version: guardedCreateVersion, BindingID: "0b6f0f5e-6a0e-4c4b-9a52-2c3a4f1b7d10", AttemptKey: guardedAttempt, SeatHome: seat, IntentSHA256: strings.Repeat("a", 64), State: guardedCreateIntended}
+			if err := writeGuardedCreateRecord(seat, want); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(seat, standinghome.SeatCreateFile)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, append(raw, suffix...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before := treeOf(t, seat)
+			got, err := readGuardedCreateRecord(seat)
+			if strings.TrimSpace(suffix) == "" {
+				if err != nil || got == nil || !reflect.DeepEqual(*got, want) {
+					t.Fatalf("valid writer output: %+v, %v", got, err)
+				}
+			} else if got != nil || refusalCode(err) != codeSeatBindingMismatch {
+				t.Fatalf("malformed record accepted: %+v, %v", got, err)
+			}
+			if !reflect.DeepEqual(treeOf(t, seat), before) {
+				t.Fatal("record read mutated the home")
 			}
 		})
 	}
