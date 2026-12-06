@@ -215,7 +215,8 @@ func ReceiveIDChildRequest(store IDInvitationStore, issuer map[string]any, raw [
 // both before anything is returned, so a retry returns the same bytes
 // without signing again. parentChain is an identity parent's own current
 // chain, ending in the parent; a namespace parent has none.
-func ApproveIDChildRequest(invitations IDInvitationStore, issuance IDIssuanceStore, requestID string, approval IDHumanApproval, parentChain []any, evidence *IDChainEvidence, sign IDCertificateSigner, now time.Time) ([]byte, error) {
+func ApproveIDChildRequest(invitations IDInvitationStore, issuance IDIssuanceStore, requestID string, approval IDHumanApproval, parentChain []any, evidence *IDChainEvidence, sign IDCertificateSigner, now time.Time, options ...IDExchangeOption) ([]byte, error) {
+	opts := idExchangeOptionsOf(options)
 	inv, err := idInvitationForRequest(invitations, requestID)
 	if err != nil {
 		return nil, err
@@ -260,6 +261,12 @@ func ApproveIDChildRequest(invitations IDInvitationStore, issuance IDIssuanceSto
 		inv.Request.State = IDRequestIssued
 		inv.Request.Response = string(encoded)
 		inv.Request.NewCertificateID = id
+		if opts.stamp != nil {
+			if inv.Effects == nil {
+				inv.Effects = &IDInvitationEffects{}
+			}
+			inv.Effects.Approve = opts.stamp
+		}
 		if err := invitations.PutInvitation(inv); err != nil {
 			return err
 		}

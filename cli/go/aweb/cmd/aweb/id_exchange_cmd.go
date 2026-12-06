@@ -145,7 +145,7 @@ func newIDChildCommand() *cobra.Command {
 		},
 	}
 
-	var out string
+	var out, approveBinding string
 	approve := &cobra.Command{
 		Use:   "approve <request-id>",
 		Short: "Sign the certificate for one received request",
@@ -153,6 +153,9 @@ func newIDChildCommand() *cobra.Command {
 			"(--out, or stdout), under this identity's own current verified chain.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("expected-binding-file") {
+				return runGuardedApprove(cmd, approveBinding, args[0], out)
+			}
 			sel, err := issuer(cmd)
 			if err != nil {
 				return err
@@ -165,6 +168,7 @@ func newIDChildCommand() *cobra.Command {
 		},
 	}
 	approve.Flags().StringVar(&out, "out", "-", "Where to write the response (- for stdout)")
+	approve.Flags().StringVar(&approveBinding, "expected-binding-file", "", "A seat binding's approve effect: sign the seat's certificate once, answering its response on stdout")
 
 	refuse := &cobra.Command{
 		Use:   "refuse <request-id>",

@@ -359,6 +359,20 @@ func executeIDChildRefuse(sel issuerSelection, requestID string) error {
 // the invitation's subject and the request's key; otherwise nothing is signed
 // (aweb-cli.md:770-774).
 func executeIDChildApprove(ctx context.Context, sel issuerSelection, requestID string, resolver awid.TXTResolver) ([]byte, error) {
+	return executeIDChildApproveWith(ctx, sel, requestID, resolver, nil)
+}
+
+// idChildApproveGuard decides under the issuer's lock, before the library
+// signs or answers a kept response: Decide may refuse, and Options go to
+// the approval.
+type idChildApproveGuard struct {
+	Decide  func(invitations awid.IDInvitationStore) error
+	Options []awid.IDExchangeOption
+}
+
+// executeIDChildApproveWith is executeIDChildApprove with guard, when given,
+// deciding under the issuer's lock.
+func executeIDChildApproveWith(ctx context.Context, sel issuerSelection, requestID string, resolver awid.TXTResolver, guard *idChildApproveGuard) ([]byte, error) {
 	issuer, err := selectChildIssuer(sel, resolver)
 	if err != nil {
 		return nil, err
@@ -408,8 +422,15 @@ func executeIDChildApprove(ctx context.Context, sel issuerSelection, requestID s
 				return err
 			}
 		}
+		var options []awid.IDExchangeOption
+		if guard != nil {
+			if err := guard.Decide(issuer.invitations); err != nil {
+				return err
+			}
+			options = guard.Options
+		}
 		var err error
-		response, err = awid.ApproveIDChildRequest(issuer.invitations, issuer.issuance, requestID, approval, issuer.parentChain, evidence, issuer.signer("issue the certificate of "+childID), time.Now())
+		response, err = awid.ApproveIDChildRequest(issuer.invitations, issuer.issuance, requestID, approval, issuer.parentChain, evidence, issuer.signer("issue the certificate of "+childID), time.Now(), options...)
 		return err
 	})
 	return response, err
