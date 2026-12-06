@@ -1170,6 +1170,10 @@ class Attended(Stage):
         self.assertEqual(positions, sorted(positions))
         # The wrapper writes the release after its own ordered cleanup.
         self.assertNotIn("touch", text)
+        # The browser's flag excuses certificate errors for the run leaf's
+        # key; it is not exclusive pinning.
+        self.assertNotIn("trusting only", text)
+        self.assertIn("certificate-error exception for this run's leaf only", text)
         self.assertEqual(
             (self.stage.stack.EVIDENCE / "link/sheet.txt").read_text(), text
         )
