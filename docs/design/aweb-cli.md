@@ -1396,6 +1396,7 @@ rather than treating it as naming no registry.
 | --- | --- |
 | `aweb --identity-home H id create --no-address --registry R --json` | Create and register a machine DID with its own key and read back that binding. |
 | `aweb --identity-home H id create --local --json` | Create the local seat key and return its `did_key`. |
+| `aweb --identity-home H id create --local --expected-binding-file F --json` | The guarded local create (seat-binding r4 §4, the create row; its closed forms are under "The guarded local create" below). It creates the seat's key only for the binding and attempt F names, in H, the bound seat home, after before_create's checks, and binds that attempt in H before the key exists. The same attempt run again recovers the same key; another attempt, binding or home refuses and is kept as it is. A local identity only: no certificate, registration, admission, connect or wake. |
 | `aweb id child invite --kind agent --recipient NOTE [--subject-id DID] [--expires TTL] --json` | Return `invitation_id`, `parent`, `domain`, `kind` and `expires_at`. A person's invitation for a B10 machine requires `--subject-id`, the machine's registered DID; without it, that lane is refused. Before any file is exchanged, the issuer resolves the DID's current key at the selected registry, and retains the exact DID and key in the private invitation. A request for another ID or key is refused with nothing signed. `--recipient` is required, as in `aw`, and keeps `aw`'s meaning: a private note that grants nothing and is never exported. On the local-seat path, the first valid request binds under the machine's exact private invitation, as in `aw`. |
 | `aweb id parent request --invitation-id ID --parent DID --domain D --out FILE --json` | Write the signed request to a named file. Stdout is one JSON summary with `request_id`, `invitation_id`, `id`, `kind` and `fingerprint`. Keep the terminal fingerprint available for the independent comparison. |
 | `aweb id child receive FILE --json`, `aweb id child pending --json`, `aweb id child show ID --json` | Use the retained request state with the released command's JSON fields. The receive and show views include `request_id`, `state` and `fingerprint`. |
@@ -1431,6 +1432,135 @@ proposed standing-edition delta. They need protocol review and the consumer's
 approval before the framework relies on them, but that does not stop the client
 commands from being built.
 
+#### The guarded local create
+
+`aweb --identity-home H id create --local --expected-binding-file F --json`
+is r4 §4's create effect, with the current G5 membership reference that
+before_create reads. r4 predates that reference, so its effect object is not
+taken verbatim. Proposed: the effect mode, the answer and the record below
+need source, Protocol and consumer review before the framework relies on
+them.
+
+**Input.** F is read under the preflight's file policy and strict parser
+(the row above). It holds exactly:
+
+```
+CreateEffect = {surface:Surface, mode:"effect", binding:Binding, seat:null,
+                call:{operation:"create", attempt_key:UUID, arguments:{}},
+                prior:null, membership:Ref}
+```
+
+Surface, Binding, Ref and UUID are r4 §2-§3's, as the preflight reads them.
+`binding.binding_id` names the bound seat; `call.attempt_key` names this
+create attempt, which the caller retains and passes again on a retry. Neither
+stands in for the other, and a retry never takes a new attempt key. The
+attempt's intent is F's exact bytes: their SHA-256 is `intent_sha256`, with no
+normalization or reserialization. The preflight's `readSeatBindingInput`
+refuses `mode:"effect"`, and this create refuses every other mode. Other
+operations' effect forms (r4 §4) are not read by this client.
+
+**Flags.** `--expected-binding-file` needs `--local`, `--json` and an explicit
+`--identity-home`, and takes none of `--registry`, `--no-address`, `--name`
+or `--domain`. Each is refused as usage, exit 2, before F is read.
+
+**Order.**
+
+1. H must resolve to the same root as `binding.seat_home`; otherwise
+   `seat_binding_mismatch`.
+2. H's retained attempt (`seat-create.json`, below) is read, never inferred:
+   - none: H must be fresh or hold only a valid standing marker, the local
+     create-lock file and the native atomic writer's regular staging files.
+     This keyless initialization prefix carries no prior attempt or identity
+     authority. An unrecorded key, identity, unguarded create record or any
+     other file is `seat_binding_mismatch` and is never adopted;
+   - another attempt (any of `binding_id`, `attempt_key`, `seat_home` or
+     `intent_sha256` differs): `seat_binding_mismatch`;
+   - this attempt, done: H must still hold exactly the local identity it
+     names. The answer is `already_exists`, with nothing read from the
+     network and nothing written; otherwise `seat_binding_mismatch`.
+3. The machine, team and membership checks repeat for a fresh home, a keyless
+   initialization prefix or an unfinished attempt: the machine directly under
+   the person, the team's signed server record, the same registry for the machine and the
+   team, and the person's current membership (G5). Their refusals are the
+   preflight's codes and exits. Nothing has been written yet.
+   These checks share one 60-second context deadline, or the caller's earlier
+   deadline; expiry is `seat_binding_unavailable`, exit 1, before any write.
+   Individual HTTP requests also retain `AWEB_HTTP_TIMEOUT` (default 30 s).
+   The total budget is not restarted for each DNS or HTTP read.
+4. The home is marked and the local create's lock taken. A busy create lock
+   or home lock in any phase is `seat_binding_unavailable`, exit 1. Under
+   both locks, the retained record is read again. If absent, the exact
+   keyless file set in step 2 is checked again and native staging leftovers
+   removed; only then is the intent recorded `intended`, before any key.
+   Generic before_create preflight still requires a fresh home.
+   Both locks are operating-system locks (`flock` on Unix, `LockFileEx` on
+   Windows); process death releases them. The lock file may remain, but does
+   not keep the home locked. A killed run with a retained intent can therefore
+   resume with the same F after its checks pass.
+5. The key is installed by the local create's own writer
+   (`unaddressed-identity-create.json`, then `signing.key`). A home whose
+   identity this attempt already wrote keeps its key.
+6. `identity.yaml` is written as the local create writes it.
+7. The attempt is recorded `done` with the key's `did_key`, the local
+   create's record is removed, and only then is the answer printed.
+
+An interruption before intent retention can leave the keyless initialization
+prefix. A retry repeats all checks and records its intent, answering `created`;
+there is no earlier bound attempt or key to adopt. After intent retention, the
+same F completes that attempt with any already-installed key, answering
+`resumed`; another F refuses (step 2). A completed replay is historical local
+create recovery, not a new authority check for issuance or admission.
+
+**The retained attempt.** `seat-create.json` in H, written by the home's
+atomic writer under the home lock (mode 0600), at most 4096 bytes, closed:
+
+```
+{version:1, binding_id:UUID, attempt_key:UUID, seat_home:Path,
+ intent_sha256:Hash, state:"intended"|"done", did_key?:DIDKey}
+```
+
+`did_key` is present exactly when `state` is `done`. No key material is in
+it. The reader requires exactly one JSON document, allowing trailing whitespace
+and the writer's LF; extra documents or trailing garbage are
+`seat_binding_mismatch` and change nothing. It is one of the standing home's
+own files (§3.1). An unguarded
+`id create --local` never treats a home holding it as its own: it refuses
+`identity_exists`.
+
+**Answer.** One JSON document and a newline, exit 0:
+
+```
+CreateEffectOK = {surface:Surface, mode:"effect", operation:"create",
+                  binding_id:UUID, attempt_key:UUID, intent_sha256:Hash,
+                  status:"created"|"resumed"|"already_exists",
+                  seat:{did_key:DIDKey}}
+```
+
+`created`: this run recorded the attempt. `resumed`: this run completed an
+attempt an earlier run recorded. `already_exists`: the attempt was done
+already. In every case `seat.did_key` is the key H holds for this attempt.
+A consumer checks `intent_sha256` against its own F and takes
+`seat.did_key` as the confirmed seat key (r4 §4 `Seat`).
+
+**Refusals.** The existing error envelope:
+- `seat_binding_input`, exit 2: F's shape, policy or bounds;
+- `seat_binding_mismatch`, exit 2: a verified mismatch, including another
+  home, attempt or binding, and a home this attempt did not make;
+- `seat_binding_unavailable`, exit 1: an unread fact, or another run of the
+  create holding the home.
+
+Only the documented answer and refusal envelopes, with their specified exits,
+carry meaning: a kill, signal, exit 70, malformed/non-JSON or over-bound output
+is an unknown ending to the consumer, never a refusal or a success.
+
+A refusal before step 4 writes nothing. From step 4 on, earlier initialization
+or attempt writes remain for a checked retry or an operator to inspect; a
+refusal does not adopt an unrecorded identity or discard the retained intent.
+
+**Not in this create.** The certificate, its registration, admission,
+connect and wake are later operations with their own owners. They are not
+made available by this create.
+
 ### 3.1 The standing home's private layout
 
 These file names and formats are private to the clean client: no other program
@@ -1442,6 +1572,7 @@ existing `awconfig` and `awid` record types are reused where they fit.
 | `standing-home.json` | `{"type":"aweb-standing-home","version":1}`, written first by a create. It is the one difference from an `aw` home, and the resolver tells the two clients' homes apart by it | the §1.2 resolver (`internal/standinghome`) |
 | `unaddressed-identity-create.json` | `aw`'s record of a create in progress: `version` and `registry_url`. `signing.key` supplies the DID again on retry | create, as `aw` writes it |
 | `unaddressed-identity-create.json.lock` | `aw`'s lock beside that record, which serializes create attempts | create, as `aw` takes it |
+| `seat-create.json` | A guarded local create's retained attempt: the binding, attempt, seat home and intent digest it was made for, `intended` before its key exists and `done` with the key's `did_key` before it answers. No key material. Kept after the create, so the same attempt answers again ("The guarded local create", §3) | `id create --local --expected-binding-file`, this client's |
 | `signing.key` | The home's private key, in `aw`'s format, mode 0600 | create |
 | `identity.yaml` | The completed identity, in `aw`'s format | create |
 | `id-chain.json` | The installed chain | import (`awconfig.SaveInstalledIDChain`) |
