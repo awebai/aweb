@@ -1468,23 +1468,35 @@ or `--domain`. Each is refused as usage, exit 2, before F is read.
 1. H must resolve to the same root as `binding.seat_home`; otherwise
    `seat_binding_mismatch`.
 2. H's retained attempt (`seat-create.json`, below) is read, never inferred:
-   - none, and H is not fresh: `seat_binding_mismatch`. An existing identity,
-     an unguarded create's record or key, or anything else in H is never
-     adopted;
+   - none: H must be fresh or hold only a valid standing marker, the local
+     create-lock file and the native atomic writer's regular staging files.
+     This keyless initialization prefix carries no prior attempt or identity
+     authority. An unrecorded key, identity, unguarded create record or any
+     other file is `seat_binding_mismatch` and is never adopted;
    - another attempt (any of `binding_id`, `attempt_key`, `seat_home` or
      `intent_sha256` differs): `seat_binding_mismatch`;
    - this attempt, done: H must still hold exactly the local identity it
      names. The answer is `already_exists`, with nothing read from the
      network and nothing written; otherwise `seat_binding_mismatch`.
-3. before_create's checks, as the preflight makes them: a fresh seat home
-   (only when H holds no attempt), the machine directly under the person, the
-   team's signed server record, the same registry for the machine and the
+3. The machine, team and membership checks repeat for a fresh home, a keyless
+   initialization prefix or an unfinished attempt: the machine directly under
+   the person, the team's signed server record, the same registry for the machine and the
    team, and the person's current membership (G5). Their refusals are the
    preflight's codes and exits. Nothing has been written yet.
-4. The home is marked and the local create's lock taken. A lock held by
-   another run is `seat_binding_unavailable`, exit 1. Under the home lock,
-   the attempt is recorded `intended` in a home that holds nothing else, or
-   found again as this attempt's.
+   These checks share one 60-second context deadline, or the caller's earlier
+   deadline; expiry is `seat_binding_unavailable`, exit 1, before any write.
+   Individual HTTP requests also retain `AWEB_HTTP_TIMEOUT` (default 30 s).
+   The total budget is not restarted for each DNS or HTTP read.
+4. The home is marked and the local create's lock taken. A busy create lock
+   or home lock in any phase is `seat_binding_unavailable`, exit 1. Under
+   both locks, the retained record is read again. If absent, the exact
+   keyless file set in step 2 is checked again and native staging leftovers
+   removed; only then is the intent recorded `intended`, before any key.
+   Generic before_create preflight still requires a fresh home.
+   Both locks are operating-system locks (`flock` on Unix, `LockFileEx` on
+   Windows); process death releases them. The lock file may remain, but does
+   not keep the home locked. A killed run with a retained intent can therefore
+   resume with the same F after its checks pass.
 5. The key is installed by the local create's own writer
    (`unaddressed-identity-create.json`, then `signing.key`). A home whose
    identity this attempt already wrote keeps its key.
@@ -1492,9 +1504,12 @@ or `--domain`. Each is refused as usage, exit 2, before F is read.
 7. The attempt is recorded `done` with the key's `did_key`, the local
    create's record is removed, and only then is the answer printed.
 
-A kill after any step leaves the attempt `intended`, and the same F completes
-it with the key already installed, answering `resumed`. Another F on that home
-refuses (step 2).
+An interruption before intent retention can leave the keyless initialization
+prefix. A retry repeats all checks and records its intent, answering `created`;
+there is no earlier bound attempt or key to adopt. After intent retention, the
+same F completes that attempt with any already-installed key, answering
+`resumed`; another F refuses (step 2). A completed replay is historical local
+create recovery, not a new authority check for issuance or admission.
 
 **The retained attempt.** `seat-create.json` in H, written by the home's
 atomic writer under the home lock (mode 0600), at most 4096 bytes, closed:
@@ -1505,7 +1520,10 @@ atomic writer under the home lock (mode 0600), at most 4096 bytes, closed:
 ```
 
 `did_key` is present exactly when `state` is `done`. No key material is in
-it. It is one of the standing home's own files (§3.1). An unguarded
+it. The reader requires exactly one JSON document, allowing trailing whitespace
+and the writer's LF; extra documents or trailing garbage are
+`seat_binding_mismatch` and change nothing. It is one of the standing home's
+own files (§3.1). An unguarded
 `id create --local` never treats a home holding it as its own: it refuses
 `identity_exists`.
 
@@ -1531,8 +1549,13 @@ A consumer checks `intent_sha256` against its own F and takes
 - `seat_binding_unavailable`, exit 1: an unread fact, or another run of the
   create holding the home.
 
-A refusal before step 4 writes nothing. A refusal from step 4 on leaves the
-home as it was, for the same attempt to complete or an operator to inspect.
+Only the documented answer and refusal envelopes, with their specified exits,
+carry meaning: a kill, signal, exit 70, malformed/non-JSON or over-bound output
+is an unknown ending to the consumer, never a refusal or a success.
+
+A refusal before step 4 writes nothing. From step 4 on, earlier initialization
+or attempt writes remain for a checked retry or an operator to inspect; a
+refusal does not adopt an unrecorded identity or discard the retained intent.
 
 **Not in this create.** The certificate, its registration, admission,
 connect and wake are later operations with their own owners. They are not
