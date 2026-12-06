@@ -860,3 +860,24 @@ e2e-user-paths-attended:
 	USER_PATHS_EVIDENCE="$${CANDIDATE_LOG_DIR:-/tmp/aweb-user-paths-evidence}/user-paths-attended" \
 		USER_PATHS_ATTENDED_IMAGE="$(USER_PATHS_ATTENDED_IMAGE)" \
 		python3 scripts/e2e/user_paths_attended_stack.py
+
+# The link entry's disposable stack and readiness check: the attended stack
+# plus the link service (LINK_SERVICE_IMAGE, built from the clean
+# LINK_SERVICE_CHECKOUT) and the run-local mail sink (LINK_SINK_CHECKOUT),
+# served at https://link.localhost:LINK_PORT under a run CA. It stops before
+# the first human prompt. The run CA is made with the service checkout's own
+# locked environment (uv run --locked); the stack itself needs no network.
+.PHONY: e2e-user-paths-link
+e2e-user-paths-link:
+	@test -n "$(USER_PATHS_ATTENDED_IMAGE)" || (echo "USER_PATHS_ATTENDED_IMAGE is required"; exit 2)
+	@test -n "$(LINK_SERVICE_IMAGE)" || (echo "LINK_SERVICE_IMAGE is required"; exit 2)
+	@test -n "$(LINK_SERVICE_CHECKOUT)" || (echo "LINK_SERVICE_CHECKOUT is required"; exit 2)
+	@test -n "$(LINK_SINK_CHECKOUT)" || (echo "LINK_SINK_CHECKOUT is required"; exit 2)
+	@test -n "$(LINK_PORT)" || (echo "LINK_PORT is required"; exit 2)
+	USER_PATHS_EVIDENCE="$${CANDIDATE_LOG_DIR:-/tmp/aweb-user-paths-evidence}/user-paths-link" \
+		USER_PATHS_ATTENDED_IMAGE="$(USER_PATHS_ATTENDED_IMAGE)" \
+		LINK_SERVICE_IMAGE="$(LINK_SERVICE_IMAGE)" \
+		LINK_SERVICE_CHECKOUT="$(LINK_SERVICE_CHECKOUT)" \
+		LINK_SINK_CHECKOUT="$(LINK_SINK_CHECKOUT)" \
+		LINK_PORT="$(LINK_PORT)" \
+		python3 scripts/e2e/user_paths_link_stack.py

@@ -1,0 +1,136 @@
+"""Controls for the link entry's in-client readiness judgments: each piece
+is judged from what the service, the sink and the store answered, and only
+public counts, statuses and addresses are kept."""
+
+import json
+import os
+import sys
+import unittest
+from unittest import mock
+
+from test_user_paths_gate import load
+
+ADDRESS = "readiness@example.test"
+SHA = "6a7bdda1e8969e62e952f46b8643865c821d11ba"
+
+
+def load_readiness():
+    with mock.patch.dict(os.environ, dict(AWEB_BIN="/unused")):
+        sys.modules.pop("user_paths_aweb", None)
+        try:
+            return load("user_paths_link_readiness")
+        finally:
+            sys.modules.pop("user_paths_aweb", None)
+
+
+class Origin(unittest.TestCase):
+    def setUp(self):
+        self.readiness = load_readiness()
+
+    def test_ready_at_the_service_commit_with_no_origin_fault_works(self):
+        check = self.readiness.origin_check(
+            200, {"git_sha": SHA, "version": "1"}, SHA, []
+        )
+        self.assertTrue(check["ok"])
+        self.assertEqual(check["detail"], dict(ready=200, git_sha=SHA, faults=[]))
+
+    def test_another_commit_fails(self):
+        self.assertFalse(
+            self.readiness.origin_check(200, {"git_sha": "0" * 40}, SHA, [])["ok"]
+        )
+
+    def test_not_ready_fails(self):
+        self.assertFalse(self.readiness.origin_check(503, {}, SHA, [])["ok"])
+
+    def test_an_origin_fault_fails_and_is_named(self):
+        check = self.readiness.origin_check(
+            200, {"git_sha": SHA}, SHA, ["unsigned link answered 200"]
+        )
+        self.assertFalse(check["ok"])
+        self.assertEqual(check["detail"]["faults"], ["unsigned link answered 200"])
+
+
+class WorkerAndSink(unittest.TestCase):
+    def setUp(self):
+        self.readiness = load_readiness()
+
+    def listing(self, *recipients):
+        return [
+            dict(to=to, subject="Sign in", body="code 12345678 and a link")
+            for to in recipients
+        ]
+
+    def test_one_mail_to_the_address_after_202_works_and_keeps_no_body(self):
+        check = self.readiness.mail_check(202, self.listing(ADDRESS), ADDRESS)
+        self.assertTrue(check["ok"])
+        self.assertEqual(check["detail"], dict(start=202, messages=1, to=[ADDRESS]))
+        self.assertNotIn("12345678", json.dumps(check))
+        self.assertNotIn("Sign in", json.dumps(check))
+
+    def test_no_mail_fails(self):
+        self.assertFalse(self.readiness.mail_check(202, [], ADDRESS)["ok"])
+
+    def test_a_mail_to_another_address_fails(self):
+        self.assertFalse(
+            self.readiness.mail_check(202, self.listing("other@example.test"), ADDRESS)[
+                "ok"
+            ]
+        )
+
+    def test_two_mails_fail(self):
+        self.assertFalse(
+            self.readiness.mail_check(202, self.listing(ADDRESS, ADDRESS), ADDRESS)[
+                "ok"
+            ]
+        )
+
+    def test_a_start_that_was_not_accepted_fails(self):
+        self.assertFalse(
+            self.readiness.mail_check(429, self.listing(ADDRESS), ADDRESS)["ok"]
+        )
+
+    def test_a_listing_that_is_not_a_list_fails(self):
+        self.assertFalse(self.readiness.mail_check(202, {"to": ADDRESS}, ADDRESS)["ok"])
+
+
+class Store(unittest.TestCase):
+    def setUp(self):
+        self.readiness = load_readiness()
+
+    ROW = dict(sign_in_attempts=1, sent=1, refused=0, accounts=0, sessions=0)
+
+    def test_one_queued_and_sent_mail_and_no_account_or_session_works(self):
+        check = self.readiness.store_check(dict(self.ROW))
+        self.assertTrue(check["ok"])
+        self.assertEqual(check["detail"], self.ROW)
+
+    def test_each_departure_fails(self):
+        for name, value in (
+            ("sign_in_attempts", 0),
+            ("sent", 0),
+            ("refused", 1),
+            ("accounts", 1),
+            ("sessions", 1),
+        ):
+            with self.subTest(name=name):
+                self.assertFalse(
+                    self.readiness.store_check(dict(self.ROW, **{name: value}))["ok"]
+                )
+
+    def test_no_row_fails(self):
+        self.assertFalse(self.readiness.store_check(None)["ok"])
+
+    def test_the_read_names_only_counts(self):
+        sql = self.readiness.STORE_READ
+        for never in (
+            "sealed_recipient",
+            "address",
+            "code",
+            "challenge_hash",
+            "candidate_chain",
+        ):
+            self.assertNotIn(never, sql)
+
+
+if __name__ == "__main__":
+    unittest.main()
