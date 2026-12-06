@@ -187,6 +187,55 @@ class PersonStepsTests(unittest.TestCase):
                 self.assertEqual(set(step["signs"]), {"operation"}, step["name"])
 
 
+class FilledPersonStepTests(unittest.TestCase):
+    def test_a_step_is_filled_from_the_values_known_so_far(self):
+        step = lane.PERSON_STEPS[2]
+        values = dict(
+            person="did:aw:P",
+            domain="customer.test",
+            person_invitation="inv-1",
+            person_request_file="/run/req.json",
+        )
+        filled = lane.filled_person_step(step, values)
+        self.assertEqual(
+            filled["argv"],
+            [
+                "id",
+                "parent",
+                "request",
+                "--human",
+                "did:aw:P",
+                "--human-domain",
+                "customer.test",
+                "--root-parent",
+                "--invitation-id",
+                "inv-1",
+                "--out",
+                "/run/req.json",
+                "--json",
+            ],
+        )
+        self.assertEqual(filled["operation"], "aweb id parent")
+        self.assertEqual(filled["name"], step["name"])
+        self.assertEqual(step["argv"][4], "{person}", "the step itself is unchanged")
+
+    def test_a_value_not_yet_known_is_refused_by_name(self):
+        with self.assertRaisesRegex(KeyError, "person_invitation"):
+            lane.filled_person_step(
+                lane.PERSON_STEPS[2],
+                dict(
+                    person="did:aw:P", domain="customer.test", person_request_file="/r"
+                ),
+            )
+
+    def test_a_value_is_one_argument_whatever_it_holds(self):
+        filled = lane.filled_person_step(
+            lane.PERSON_STEPS[1],
+            dict(root_home="/h", domain="d", person_name="{domain} and more"),
+        )
+        self.assertIn("{domain} and more", filled["argv"])
+
+
 class PersonStepsParseTests(unittest.TestCase):
     """Each step's arguments, with example values, parse against the head's aweb."""
 
@@ -210,7 +259,7 @@ class PersonStepsParseTests(unittest.TestCase):
         values = example_values()
         env = {"PATH": os.environ["PATH"], "HOME": self.directory.name}
         for step in lane.PERSON_STEPS:
-            argv = [part.format(**values) for part in step["argv"]]
+            argv = lane.filled_person_step(step, values)["argv"]
             result = subprocess.run(
                 [str(self.aweb), *argv, "--help"],
                 env=env,

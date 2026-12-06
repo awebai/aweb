@@ -2327,6 +2327,26 @@ PERSON_STEPS = [
         keep=dict(machine_registration="registration"),
     ),
 ]
+_PERSON_PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
+
+
+def filled_person_step(step, values):
+    """step's argv, shown texts and signing operation with each {name}
+    replaced by values[name], in one pass: a value is one argument, never
+    read for placeholders itself. A name values does not hold yet is a
+    KeyError naming it."""
+
+    def fill(text):
+        return _PERSON_PLACEHOLDER.sub(lambda found: values[found.group(1)], text)
+
+    return dict(
+        name=step["name"],
+        actor=step["actor"],
+        attended=step["attended"],
+        argv=[fill(part) for part in step["argv"]],
+        sees=[fill(text) for text in step["sees"]],
+        operation=fill(step["signs"]["operation"]) if step["signs"] else None,
+    )
 
 
 # A person's key signs only at a human's interactive terminal; the lane runs
