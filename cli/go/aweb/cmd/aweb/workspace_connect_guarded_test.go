@@ -3,9 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 const connectAttempt = "0c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5"
@@ -102,6 +107,90 @@ func TestGuardedConnect(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("refuses an admission that is not this seat's original current one", func(t *testing.T) {
+		fresh(t)
+		binding, key, receipt, answer := activated(t, "40516273-8e9f-4a01-b2c3-d4e5f6071829")
+		seat := binding["seat_home"].(string)
+		elsewhere := map[string]any{"admission": map[string]any{}}
+		for k, v := range answer["admission"].(map[string]any) {
+			elsewhere["admission"].(map[string]any)[k] = v
+		}
+		elsewhere["admission"].(map[string]any)["registry_url"] = "https://registry.elsewhere.test"
+		for name, file := range map[string]string{
+			"an admission at another registry": w.connectEffect(t, binding, key, receipt, elsewhere, w.binding.Team.APIBase),
+			"a pending receipt": w.connectEffect(t, binding, key, rewriteReceipt(t, receipt, func(a map[string]any) {
+				a["status"], a["registration"] = admissionStatusPending, registrationUnknown
+			}), answer, w.binding.Team.APIBase),
+		} {
+			t.Run(name, func(t *testing.T) {
+				before := treeOf(t, seat)
+				requireGuardRefusal(t, w.guardedConnect(t, seat, w.binding.Team.APIBase, file), codeSeatBindingMismatch, 2)
+				if !reflect.DeepEqual(treeOf(t, seat), before) {
+					t.Fatal("the refusal changed the seat")
+				}
+			})
+		}
+	})
+
+	t.Run("a registry crossed after the connect was sent refuses as a mismatch", func(t *testing.T) {
+		fresh(t)
+		binding, key, receipt, answer := activated(t, "5162738a-9fa0-4b12-83d4-e5f60718293a")
+		seat := binding["seat_home"].(string)
+		afterConnectSent = func() {
+			afterConnectSent = nil
+			crossSeatPin(t, seat, w.binding.Team.ID)
+		}
+		defer func() { afterConnectSent = nil }()
+		requireGuardRefusal(t, w.guardedConnect(t, seat, w.binding.Team.APIBase, w.connectEffect(t, binding, key, receipt, answer, w.binding.Team.APIBase)), codeSeatBindingMismatch, 2)
+		if _, err := os.Stat(filepath.Join(seat, "workspace.yaml")); !os.IsNotExist(err) {
+			t.Fatalf("the refused connect recorded a workspace: %v", err)
+		}
+	})
+
+	// replaceCertificate installs, through the install owner, a new
+	// team-signed and registered certificate for the same seat key under
+	// another alias.
+	replaceCertificate := func(t *testing.T, seat, key string) {
+		t.Helper()
+		team := resolvedHome(t, w.op.home).Root
+		teamKey, err := standinghome.LoadTeamKey(team, w.binding.Team.Namespace, w.binding.Team.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := awid.SignTeamCertificate(teamKey, awid.TeamCertificateFields{Team: w.binding.Team.ID, MemberDIDKey: key, Alias: "replacement-seat", IdentityScope: awid.IdentityModeLocal})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.op.registry(t).RegisterCertificate(ctx, w.binding.Team.RegistryURL, w.binding.Team.Namespace, w.binding.Team.Name, cert, teamKey); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := installTeamCertificate(ctx, resolvedHome(t, seat), cert, "install-cert", allowReplacement, w.op.stack.TXTResolver()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, hook := range map[string]*func(){
+		"another valid certificate installed before connect selects":     &afterGuardedConnectChecks,
+		"another valid certificate installed after the connect was sent": &afterConnectSent,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fresh(t)
+			binding, key, receipt, answer := activated(t, map[string]string{
+				"another valid certificate installed before connect selects":     "6273849b-a0b1-4c23-94e5-f607182930a1",
+				"another valid certificate installed after the connect was sent": "73849bac-b1c2-4d34-a5f6-0718293a4b52",
+			}[name])
+			seat := binding["seat_home"].(string)
+			*hook = func() {
+				*hook = nil
+				replaceCertificate(t, seat, key)
+			}
+			defer func() { *hook = nil }()
+			requireGuardRefusal(t, w.guardedConnect(t, seat, w.binding.Team.APIBase, w.connectEffect(t, binding, key, receipt, answer, w.binding.Team.APIBase)), codeSeatBindingMismatch, 2)
+			if _, err := os.Stat(filepath.Join(seat, "workspace.yaml")); !os.IsNotExist(err) {
+				t.Fatalf("the refused connect recorded a workspace: %v", err)
+			}
+		})
+	}
 
 	t.Run("refuses a seat whose certificate step has not run", func(t *testing.T) {
 		fresh(t)

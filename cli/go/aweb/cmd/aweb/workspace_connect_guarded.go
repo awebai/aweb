@@ -22,6 +22,10 @@ import (
 // existing connect owner checks the exact API base against the team's
 // signed server record and sends the certificate-signed connect.
 
+// afterGuardedConnectChecks, when set by a test, runs after the guarded
+// connect's checks and before the connect owner's locked selection.
+var afterGuardedConnectChecks func()
+
 type guardedConnectOutput struct {
 	connectOutput
 	BindingID    string `json:"binding_id"`
@@ -84,6 +88,12 @@ func executeGuardedConnect(ctx context.Context, home standinghome.Home, effect s
 	if _, err := bindingSeat(b, effect.seat); err != nil {
 		return guardedConnectOutput{}, err
 	}
+	// The Admission is this binding's original current admission: its
+	// receipt and the team-key home's kept record, read without the team's
+	// key.
+	if err := readActivation(b, effect.seat, admission); err != nil {
+		return guardedConnectOutput{}, err
+	}
 	if err := checkActivatedCertificate(home, admission); err != nil {
 		return guardedConnectOutput{}, err
 	}
@@ -97,7 +107,20 @@ func executeGuardedConnect(ctx context.Context, home standinghome.Home, effect s
 	if !awid.SameRegistryOrigin(pin, b.Team.RegistryURL) {
 		return guardedConnectOutput{}, seatBindingMismatch("the seat admits %s at %s, not the bound %s", b.Team.ID, pin, b.Team.RegistryURL)
 	}
-	out, err := executeWorkspaceConnect(ctx, home, b.Team.APIBase, b.Team.ID, resolver)
+	// The selection connect captures, and reselects before recording, must
+	// be the Admission's certificate at the bound registry.
+	expect := func(selection connectSelection) error {
+		sum := sha256.Sum256(selection.certBytes)
+		if hex.EncodeToString(sum[:]) != admission.CertificateSHA256 || selection.cert.CertificateID != admission.CertificateID ||
+			selection.cert.MemberDIDKey != admission.MemberDIDKey || !awid.SameRegistryOrigin(selection.registry, b.Team.RegistryURL) {
+			return seatBindingMismatch("%s's selected certificate of %s is not the admission's %s at %s", home.Root, b.Team.ID, admission.CertificateID, b.Team.RegistryURL)
+		}
+		return nil
+	}
+	if afterGuardedConnectChecks != nil {
+		afterGuardedConnectChecks()
+	}
+	out, err := executeWorkspaceConnectWith(ctx, home, b.Team.APIBase, b.Team.ID, resolver, expect)
 	if err != nil {
 		return guardedConnectOutput{}, err
 	}

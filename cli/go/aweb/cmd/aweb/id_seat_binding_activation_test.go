@@ -181,8 +181,9 @@ func copiedEmptyAdmissions(t *testing.T, root string) string {
 }
 
 // crossSeatPin publishes, through the credential owner, a team membership
-// pinning teamID at another registry while the seat's identity stays at
-// its issuer's: a crossed local selection.
+// pinning teamID at another registry, keeping any installed certificate,
+// while the seat's identity stays at its issuer's: a crossed local
+// selection.
 func crossSeatPin(t *testing.T, seat, teamID string) {
 	t.Helper()
 	op := awconfig.CredentialOperation{Command: "test-cross-pin", Intent: awconfig.CredentialIntent(map[string]any{"team_id": teamID})}
@@ -197,7 +198,12 @@ func crossSeatPin(t *testing.T, seat, teamID string) {
 		if state == nil {
 			state = &awconfig.TeamState{}
 		}
-		state.AddMembership(awconfig.TeamMembership{TeamID: teamID, CertPath: "team-certs/crossed.pem", RegistryURL: "https://registry.elsewhere.test"})
+		membership := awconfig.TeamMembership{TeamID: teamID, CertPath: "team-certs/crossed.pem"}
+		if existing := state.Membership(teamID); existing != nil {
+			membership = *existing
+		}
+		membership.RegistryURL = "https://registry.elsewhere.test"
+		state.AddMembership(membership)
 		return awconfig.SaveTeamStateToIdentityHome(seat, state)
 	}); err != nil {
 		t.Fatal(err)
