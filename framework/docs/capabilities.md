@@ -1064,9 +1064,16 @@ A path written down outlives the start that computed it. oats.core writes
 `OATS_NODE_BIN` into a home's Claude Code hooks at spawn and at every launch,
 so a changed node (a Node upgrade, another framework node) is taken up at the
 instance's next start. Until then a running session's Claude Code hooks name
-the earlier path; if that node is gone they fail, and they are advisory (the
-waiting marker), so the session itself goes on. Hook commands the kernel keeps
-in a home's record name no node, so they never go stale.
+the earlier path, and if that node is gone they fail. The session itself goes
+on, but those hooks are the ones that write its waiting marker and the dialog
+claims a scheduled wake holds on. While they fail no claim is written, so a
+wake's Enter can answer a dialog open in that session, and `oats session
+inspect` still reports `wakeHold: "on-claims"`: that answer comes from the
+home's record, written when the session started, not from the hooks running
+now. After a node changes, restart each running Claude Code session before you
+trust a wake to it. No command today shows which homes' hooks name a node that
+no longer exists. Hook commands the kernel keeps in a home's record name no
+node, so they never go stale.
 
 `oats setup` is given the same answer: the kernel sets `OATS_NODE_BIN` in its
 own process, over any value the caller's environment held, before it runs the

@@ -104,7 +104,7 @@ and the rules its tests pin.
 | `resolve.mjs` | a soul's resolution: capabilities, slots, provenance |
 | `packages.mjs` | `packages:`, the catalog, `oats sync`, `oats-lock.json` |
 | `capability-show.mjs` | `oats capabilities show`: one catalog row's inject and skill files, read at its commit. Its text rules (`decodeText`, `skillDocDescription`, the limits) are also the rules of `inspect --soul --skills` (`instance-inspect.mjs` `soulSkills`), which reads a soul copy's own skills locally, and of `--composed-skills` (`composedSkillsIn`), which adds the capability skills of the scratch composition |
-| `materialize.mjs` | the shared home composer for spawn and module upgrade: `stageMaterialize` stages module copies and derived files, then a durable rename journal commits or rolls back a replacement in an existing home; `moduleSkills` is the one rule for which skills a module gives, read over the fetched tree, or over a remote listing for the spawn preview (`plannedModuleSkills`) |
+| `materialize.mjs` | the shared home composer for spawn and module upgrade: `stageMaterialize` stages module copies and derived files, then a durable rename journal commits or rolls back a replacement in an existing home (a rollback records its direction and each row's progress, so it is finished, never resumed forward); `moduleSkills` is the one rule for which skills a module gives, read over the fetched tree, or over a remote listing for the spawn preview (`plannedModuleSkills`) |
 | `instance-upgrade.mjs` | `planUpgrade` and `applyUpgrade`: verified package-module staging, provider adoption, idempotent forward completion, undo and retirement baseline refresh for a stopped local home, using the shared composer for derived home files |
 | `node-version.mjs` | the CLI startup check and `E_NODE_UNSUPPORTED` envelope for a Node outside `SUPPORTED_NODE`, which is package.json's `engines.node` (a unit test holds the two equal), shared with unit tests. No imports or effects; `bin/oats.mjs` loads it alone, before the install stamp, compile cache or any other framework module. CI runs the actual CLI on real Node at each side of each patch boundary (`scripts/check-unsupported-node.mjs`, Node 20, 22.12.0, 22.13.0, 23.3.0 and 23.4.0) to prove the refusal precedes every dispatch path with only the check loaded, and that a Node inside the range answers |
 | `compile-cache.mjs` | the CLI's Node compile cache (awebai/oats#1630): `$OATS_HOME_DIR/compile-cache`, made 0700, unless the caller's `NODE_COMPILE_CACHE` or `NODE_DISABLE_COMPILE_CACHE` decides; any failure is no cache and prints nothing, and `NODE_COMPILE_CACHE` is never put in the environment children inherit ([configuration](configuration.md#the-compile-cache)). Node built-ins only; kernel-private, not in `./core` |
@@ -609,6 +609,21 @@ means choosing an item name unique to its producer (the item string its
 call site passes to `memoAtCommit`, or to `atCommit` in `workspace.mjs`) and
 adding it to `test/parsed-cache.test.mjs`; `test/read-path-scale.test.mjs` pins the member
 scaling by call count.
+
+`lib/org-source-read.mjs` is a private, write-free reader for a caller that
+checks an organisation's sources without starting anything. One JSON request
+on stdin names repository sources, package ids and versions, and optionally a
+deployment, and one JSON answer goes to stdout. It runs one offline,
+read-only session: it never fetches, and it never writes to the cache or the
+deployment. Each requested repository is read by startup's own `discoverRepo`
+at the head this host last observed, under the ref startup would use: its
+deployment's `standalone:` or `workspace:` ref, or a member's ref as the
+workspace lists it (`memberRef`). The deployment's `oats-local.yaml` is read
+exactly, with no walk and no record as a local input. Each requested package
+is read from the deployment's lock, and only when a verification of its pinned
+tree is recorded. Each soul's capability choices are answered one by one by
+`resolveCapabilityChoice`. A read that fails is a typed row; a cancelled read
+ends the answer. Its wire contract is the caller's, not a public interface.
 
 ## Tests and gates
 

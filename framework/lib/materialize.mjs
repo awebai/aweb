@@ -57,8 +57,9 @@ import {
   readlinkSync, rmdirSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { oatsError } from "./errors.mjs";
+import { dieAt } from "./provider-test-seams.mjs";
 import * as defaultRemote from "./remote.mjs";
 import { renderInstructionText } from "./instruction-composition.mjs";
 import { DEFAULT_PACKAGE_PATH, validateLock } from "./packages.mjs";
@@ -582,7 +583,7 @@ export async function stageMaterialize(resolution, home, options = {}) {
     if (!plainObject(merged)) throw fail("E_MATERIALIZE_RESOLUTION", "options.instanceJson must return an object");
     outcome.instanceJson = merged;
     writeFileSync(join(staging, "instance.json"), JSON.stringify(merged, null, 2) + "\n", { mode: 0o644 });
-    const state = { api: 1, home: homeAbs, replace: options.replace === true, outcome, operations: [], previousBearsReceipt: bearsSpawnReceipt(previous?.capabilityRuntime), initialParents: [".claude", SKILLS_DIR, ".agents", MODULES_DIR].filter(p => linkPresent(join(homeAbs, p))) };
+    const state = { api: 2, home: homeAbs, replace: options.replace === true, outcome, operations: [], previousBearsReceipt: bearsSpawnReceipt(previous?.capabilityRuntime), initialParents: [".claude", SKILLS_DIR, ".agents", MODULES_DIR].filter(p => linkPresent(join(homeAbs, p))) };
     saveMaterialization(staging, state);
     return materializationTransaction(staging, state, { assertHomeShape, discard });
   } catch (error) {
@@ -628,7 +629,7 @@ function resumeMaterialization(home, stagingPath) {
   assertStagingPath(staging, homeAbs);
   if (!lstatSync(staging).isDirectory() || !lstatSync(join(staging, TRANSACTION_FILE)).isFile()) throw fail("E_MATERIALIZE_HOME", `invalid materialization staging directory ${staging}`);
   const state = readInstanceJson(join(staging, TRANSACTION_FILE));
-  if (state.api !== 1 || state.home !== homeAbs || typeof state.replace !== "boolean" || !plainObject(state.outcome) || !Array.isArray(state.outcome.modules) || !Array.isArray(state.outcome.skills) || !Array.isArray(state.operations)) throw fail("E_MATERIALIZE_HOME", `invalid materialization transaction in ${staging}`);
+  if (![1, 2].includes(state.api) || (state.direction !== undefined && (state.api !== 2 || state.direction !== "rollback")) || state.home !== homeAbs || typeof state.replace !== "boolean" || !plainObject(state.outcome) || !Array.isArray(state.outcome.modules) || !Array.isArray(state.outcome.skills) || !Array.isArray(state.operations)) throw fail("E_MATERIALIZE_HOME", `invalid materialization transaction in ${staging}`);
   return materializationTransaction(staging, state);
 }
 
@@ -645,7 +646,10 @@ function materializationTransaction(staging, state, callbacks = {}) {
       ...outcome.skills.map(s => ({ label: `skills/${safeName(s.name)}`, dest: join(home, SKILLS_DIR, s.name) })),
       { label: "AGENTS.md", dest: join(home, "AGENTS.md") }, { label: "instance.json", dest: join(home, "instance.json") }];
   const allowedLabels = new Set(operations().map(op => op.label));
-  if (state.operations.some(op => !plainObject(op) || !allowedLabels.has(op.label) || typeof op.had !== "boolean" || !["pending", "backed", "placed"].includes(op.phase)) ||
+  // `unplaced` and `restored` are a rollback's progress, recorded only once its direction is.
+  const phases = state.direction === "rollback" ? ["pending", "backed", "placed", "unplaced", "restored"] : ["pending", "backed", "placed"];
+  if (state.operations.some(op => !plainObject(op) || !allowedLabels.has(op.label) || typeof op.had !== "boolean" || !phases.includes(op.phase) ||
+        (op.digest !== undefined && op.digest !== null && typeof op.digest !== "string")) ||
       (state.aliases !== undefined && (!Array.isArray(state.aliases) || state.aliases.some(alias => !["CLAUDE.md", ".claude/skills"].includes(alias))))) {
     throw fail("E_MATERIALIZE_HOME", `invalid materialization journal in ${staging}`, { path: staging });
   }
@@ -668,51 +672,96 @@ function materializationTransaction(staging, state, callbacks = {}) {
    *  other file of the swap, and every other home's record, is moved as it always was. */
   const durableRecord = (op) => op.label === "instance.json" && (state.previousBearsReceipt === true || bearsSpawnReceipt(outcome.instanceJson?.capabilityRuntime));
   const safeSource = (label) => join(staging, ...label.split("/"));
+  /** Whether the home's copy of a row backed and not yet recorded placed is this move's replacement:
+   *  only when its digest equals the one the journal recorded of the staged replacement with `backed`,
+   *  before the rename. A row with no recorded digest (an older journal), or one whose copy cannot be
+   *  digested, is not. */
+  const isReplacement = (saved, dest) => typeof saved.digest === "string" && rowDigest(dest) === saved.digest;
   const updateInstance = (json) => {
     if (!plainObject(json) || state.operations.length || committed) throw fail("E_MATERIALIZE_HOME", "instance metadata can only be updated before the materialization swap");
     outcome.instanceJson = clone(json);
     writeFileSync(join(staging, "instance.json"), JSON.stringify(json, null, 2) + "\n", { mode: 0o644 });
     saveMaterialization(staging, state);
   };
-  const rollback = ({ suppressErrors = false } = {}) => {
+  /** The direction of a rollback, recorded in the journal before anything moves back: a later
+   *  commit never resumes forward over it, and an older kernel refuses the journal (api 2). */
+  const beginRollback = () => {
+    if (state.direction === "rollback") return;
+    state.api = 2; state.direction = "rollback"; saveMaterialization(staging, state);
+  };
+  /** Each row's next step back is decided by what is there, read fresh: its staged source (S), the
+   *  home's copy (D) and its backup (B), with the journal's `had`. A step is recorded once done, so a
+   *  pass that dies between a rename and its record finds the step done and records it, never
+   *  repeating it; a `restored` row is never touched again. A combination neither direction makes is
+   *  not guessed at: the row is kept as it is, and the rollback is retained.
+   *  `strict` (an upgrade's rollback): a record that cannot be saved fails the pass. Spawn's local
+   *  rollback records what it can and goes on, as it always restored. */
+  const rollback = ({ suppressErrors = false, keepStaging = false } = {}) => {
     if (!linkPresent(staging)) throw fail("E_MATERIALIZE_HOME", "materialization staging is gone; rollback requires retainStaging:true", { path: staging });
+    const strict = !suppressErrors;
+    const record = () => { try { saveMaterialization(staging, state); } catch (e) { if (strict) throw e; } };
+    try { beginRollback(); } catch (e) { if (strict) throw e; }
     const failures = [];
     for (const alias of state.aliases ?? []) {
       try { rmSync(join(home, alias), { force: true }); } catch (e) { failures.push(e.message); }
     }
     for (const op of operations().reverse()) {
       const saved = state.operations.find(row => row.label === op.label);
-      if (!saved) continue;
+      if (!saved || saved.phase === "restored") continue;
       const src = safeSource(op.label), backup = safeBackup(op.label);
+      const facts = () => ({ S: linkPresent(src), D: linkPresent(op.dest), B: linkPresent(backup) });
+      const restored = () => { saved.phase = "restored"; record(); };
+      const unsupported = ({ S, D, B }) => { throw fail("E_MATERIALIZE_HOME", `${op.label} cannot be rolled back from what is there (staged ${S ? "present" : "absent"}, home ${D ? "present" : "absent"}, backup ${B ? "present" : "absent"}); it is kept as it is`, { path: op.dest, why: "rollback-facts" }); };
       try {
         if (durableRecord(op) && saved.had) {
-          // The backup is the witness: a synced copy of it is renamed over the record, and the backup
-          // goes only once the home's directory is synced. A failure keeps it, for the next rollback.
-          // With no backup, the original is in the home (never copied out, or put back), and the
-          // home's directory is synced before anything is concluded from that.
-          // `restoring` marks a restore begun and not yet durable: a later commit never resumes over it.
-          if (linkPresent(backup)) {
-            saved.restoring = true; saveMaterialization(staging, state);
+          // The receipt-bearing record never leaves the home: its backup is a synced copy (the
+          // witness), and it is restored by a synced copy of that, `restored` recorded only once the
+          // home's directory is synced, and the backup removed last.
+          const f = facts();
+          // With neither the staged record nor its backup, the home's copy is the original only while
+          // the journal says it was never replaced: once `backed`, the backup goes only after a
+          // durable restore, so a lost backup leaves the replacement, which is kept.
+          if (!f.D || (!f.S && !f.B && saved.phase !== "pending")) unsupported(f);
+          if (f.B && !f.S) {
             const restore = `${backup}.restore`;
             copyFileSync(backup, restore);
             syncFile(restore);
             renameSync(restore, op.dest);
-            syncDirectory(home);
-            rmSync(backup, { force: true });
-          } else syncDirectory(home);
-          delete saved.restoring; saveMaterialization(staging, state);
+          }
+          // With the staged record still staged the home's copy is the original, never replaced.
+          syncDirectory(home);
+          restored();
+          rmSync(backup, { force: true });
           continue;
         }
-        if (!linkPresent(src) && linkPresent(op.dest)) { mkdirSync(resolve(src, ".."), { recursive: true }); renameSync(op.dest, src); }
-        if (linkPresent(backup)) renameSync(backup, op.dest);
+        let f = facts();
+        if (saved.had) {
+          const placed = saved.phase === "placed" || (saved.phase === "backed" && isReplacement(saved, op.dest));
+          if (!f.S && f.D && f.B && placed) { mkdirSync(resolve(src, ".."), { recursive: true }); renameSync(op.dest, src); dieAt("upgrade-rollback:unplaced-renamed"); saved.phase = "unplaced"; record(); dieAt("upgrade-rollback:unplaced-recorded"); f = facts(); }
+          else if (!f.S && !f.D && f.B) {
+            // Backed, never placed, its staged source gone: nothing of the replacement is in the home. That
+            // is recorded before the backup moves back, so the home's copy it leaves is vouched for.
+            saved.phase = "unplaced"; record(); dieAt("upgrade-rollback:unplaced-recorded"); f = facts();
+          }
+          if (!f.D && f.B) { renameSync(backup, op.dest); dieAt("upgrade-rollback:restored-renamed"); restored(); }
+          else if (f.S && f.D && !f.B) restored();
+          // The backup already moved back, with the staged source gone: only a journal that recorded the
+          // replacement out of the home, or never backed, vouches that the home's copy is the original.
+          else if (!f.S && f.D && !f.B && (saved.phase === "unplaced" || saved.phase === "pending")) restored();
+          else unsupported(f);
+        } else if (!f.S && f.D && !f.B && (saved.phase === "placed" || (saved.phase === "backed" && isReplacement(saved, op.dest)))) { mkdirSync(resolve(src, ".."), { recursive: true }); renameSync(op.dest, src); restored(); }
+        // Staged and never placed: whatever is at the destination is not this move's, and it is left as it
+        // is. With its staged source gone and nothing at the destination, nothing of this row is in the home.
+        else if (!f.B && (f.S || !f.D)) restored();
+        else unsupported(f);
       } catch (e) { failures.push(e.message); }
     }
     // Only remove parents created by this materialization, and only if empty.
     for (const rel of [".claude", SKILLS_DIR, ".agents", MODULES_DIR]) {
       try { if (!state.initialParents?.includes(rel)) rmdirSync(join(home, rel)); } catch {}
     }
-    if (!failures.length) discard();
-    else if (!suppressErrors) throw fail("E_MATERIALIZE_HOME", `cannot fully roll back materialization; staging retained at ${staging}: ${failures.join("; ")}`, { path: staging, why: "rollback" });
+    if (!failures.length) { if (!keepStaging) discard(); }
+    else if (!suppressErrors) throw fail("E_MATERIALIZE_HOME", `cannot fully roll back materialization; staging retained at ${staging}: ${failures.join("; ")}`, { path: staging, why: "rollback", rolledBack: false });
     committed = false;
   };
   const commit = ({ preserveOnFailure = false, retainStaging = false } = {}) => {
@@ -721,11 +770,8 @@ function materializationTransaction(staging, state, callbacks = {}) {
       // Spawn retains its original pre-commit race checks. A resumed replacement
       // may already have published roots, so only its parent shape is checked.
       if (!state.operations.length) callbacks.assertHomeShape?.();
-      // A receipt-bearing record whose rollback began and was never made durable is not resumed
-      // forward: the failure rolls the move back, which finishes that restore or keeps the staging.
-      if (operations().some((op) => durableRecord(op) && state.operations.find((row) => row.label === op.label)?.restoring === true)) {
-        throw fail("E_MATERIALIZE_HOME", `the rollback of ${join(home, "instance.json")} was begun and not made durable: the move is rolled back, not resumed`, { path: join(home, "instance.json"), why: "rollback" });
-      }
+      // A move whose rollback has begun is never resumed forward: it is rolled back.
+      if (state.direction === "rollback") throw fail("E_MATERIALIZE_HOME", `the move in ${staging} is being rolled back and is not resumed`, { path: staging, why: "rollback" });
       checkParents();
       for (const op of operations()) {
         let saved = state.operations.find(row => row.label === op.label);
@@ -753,7 +799,7 @@ function materializationTransaction(staging, state, callbacks = {}) {
             mkdirSync(resolve(backup, ".."), { recursive: true });
             renameSync(op.dest, backup);
           }
-          saved.phase = "backed"; saveMaterialization(staging, state);
+          saved.phase = "backed"; saved.digest = linkPresent(src) ? rowDigest(src) : null; saveMaterialization(staging, state);
         }
         if (saved.phase === "backed") {
           const durable = durableRecord(op) && saved.had;
@@ -761,8 +807,9 @@ function materializationTransaction(staging, state, callbacks = {}) {
             if (linkPresent(op.dest) && !durable) throw fail("E_MATERIALIZE_HOME", `${op.dest} appeared while materializing`, { path: op.dest, why: "busy" });
             if (durable) syncFile(src);
             renameSync(src, op.dest);
+            dieAt(`materialize:placed-renamed:${op.label}`);
           }
-          else if (!linkPresent(op.dest)) throw fail("E_MATERIALIZE_HOME", `staged materialization is missing ${src}`, { path: src });
+          else if (!isReplacement(saved, op.dest)) throw fail("E_MATERIALIZE_HOME", `staged materialization is missing ${src}`, { path: src });
           // Placed means durably in the home: a retry that finds the record renamed in syncs its
           // directory before it counts it placed, and a failed sync leaves it unplaced.
           if (durable) syncDirectory(home);
@@ -781,7 +828,30 @@ function materializationTransaction(staging, state, callbacks = {}) {
       throw error;
     }
   };
-  return { outcome, staging, commit, discard, rollback, updateInstance };
+  return { outcome, staging, commit, discard, rollback, beginRollback, updateInstance, get api() { return state.api; }, get direction() { return state.direction ?? null; } };
+}
+
+/** A row's digest for its rollback: every entry under it that a rollback would move and discard, by
+ *  relative path, with its type (directory, file, symbolic link), a file's permission bits and bytes,
+ *  and a link's target. Nothing is left out, unlike contentDigest (a package's integrity, which skips a
+ *  root `.git` and empty directories). The same computation for the staged replacement and for the
+ *  home's copy later. A path that holds anything else, or cannot be read, has none (null). */
+function rowDigest(path) {
+  try {
+    const hash = createHash("sha256");
+    const field = (value) => { const b = Buffer.isBuffer(value) ? value : Buffer.from(String(value)); hash.update(`${b.length}:`); hash.update(b); };
+    const entry = (abs, rel) => {
+      const st = lstatSync(abs);
+      if (st.isDirectory()) {
+        field("dir"); field(rel);
+        for (const name of readdirSync(abs).sort()) entry(join(abs, name), rel ? `${rel}/${name}` : name);
+      } else if (st.isFile()) { field("file"); field(rel); field((st.mode & 0o7777).toString(8)); field(readFileSync(abs)); }
+      else if (st.isSymbolicLink()) { field("link"); field(rel); field(readlinkSync(abs)); }
+      else throw new Error(`${abs} is not a directory, file or link`);
+    };
+    entry(path, "");
+    return `sha256:${hash.digest("hex")}`;
+  } catch { return null; }
 }
 
 function safeName(name) {

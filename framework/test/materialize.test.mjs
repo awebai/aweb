@@ -9,11 +9,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { contentDigest } from "../lib/remote.mjs";
 import { driftOf, materialize as materializeHome, refForKey, stageMaterialize } from "../lib/materialize.mjs";
 import { toCapabilityRows } from "../lib/instance-resolution.mjs";
 import { git, v2Deployment } from "./helpers/v2-deployment.mjs";
+import { startGated } from "./helpers/fs-gate-preload.mjs";
 import { leaveEnclosingInstance } from "./helpers/host-fixture.mjs";
 
 const roots = [];
@@ -821,6 +823,246 @@ test("staged materialize: ordinary replacement failure rolls back modules, skill
   assert.equal(existsSync(tx.staging), false);
 });
 
+
+test("staged materialize: a spawn whose staged module is missing rolls back every row it placed", async () => {
+  const home = makeHome(scratch());
+  const tx = await stageMaterialize(resolution(), home, { soulAgentsMd: "# Soul\n", fetch: memoryFetch(), lock: LOCK });
+  rmSync(join(tx.staging, "modules", "oats.okf"), { recursive: true });
+  assert.throws(() => tx.commit(), /staged materialization is missing/);
+  for (const name of ["nw-release-tooling", "nw-house-style", "oats.okf"]) assert.equal(existsSync(join(home, ".oats", "modules", name)), false, name);
+  assert.equal(existsSync(join(home, "AGENTS.md")), false);
+  assert.equal(existsSync(tx.staging), false);
+});
+
+/** A replacement whose staged AGENTS.md is missing: the commit fails with the original in the backup and
+ *  nothing in its place (had, no S, no D, B), the staging preserved for the rollback. */
+async function missingStagedAgents() {
+  const home = makeHome(scratch());
+  await materialize(resolution(), home, { fetch: memoryFetch(), lock: LOCK });
+  const original = readFileSync(join(home, "AGENTS.md"), "utf8");
+  const next = resolution({ modules: [resolution().modules[1]], skills: [], injects: [resolution().injects[1]] });
+  const tx = await stageMaterialize(next, home, { replace: true, soulAgentsMd: "# Upgraded\n", fetch: memoryFetch() });
+  const src = join(tx.staging, "AGENTS.md"), dest = join(home, "AGENTS.md"), backup = join(tx.staging, "previous", "AGENTS.md");
+  rmSync(src);
+  assert.throws(() => tx.commit({ preserveOnFailure: true }), /staged materialization is missing/);
+  assert.deepEqual([existsSync(src), existsSync(dest), readFileSync(backup, "utf8")], [false, false, original]);
+  return { home, tx, src, dest, backup, original };
+}
+const agentsRow = (staging) => JSON.parse(readFileSync(join(staging, ".materialize-transaction.json"), "utf8")).operations.find(o => o.label === "AGENTS.md");
+/** The rollback of `staging`, resumed in a child that is killed at `point`. */
+function rollbackKilledAt(home, staging, point) {
+  const script = `import { stageMaterialize } from ${JSON.stringify(new URL("../lib/materialize.mjs", import.meta.url).href)};
+const tx = await stageMaterialize(null, ${JSON.stringify(home)}, { staging: ${JSON.stringify(staging)}, resume: true });
+tx.rollback({ keepStaging: true });`;
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { env: { ...process.env, OATS_TEST_PROVIDER_DIE_AT: point }, encoding: "utf8" });
+  assert.equal(run.signal, "SIGKILL", `killed at ${point}: ${run.stderr}`);
+}
+
+test("staged materialize: a rollback keeps a row whose staged source, home and backup are all there", async () => {
+  const { tx, src, dest, backup, original } = await missingStagedAgents();
+  writeFileSync(src, "# staged\n");
+  writeFileSync(dest, "# intervening\n");
+  assert.throws(() => tx.rollback({ keepStaging: true }), (e) => e.code === "E_MATERIALIZE_HOME" && /AGENTS\.md cannot be rolled back from what is there/.test(e.message));
+  assert.equal(readFileSync(dest, "utf8"), "# intervening\n");
+  assert.equal(readFileSync(backup, "utf8"), original);
+});
+
+for (const point of ["upgrade-rollback:unplaced-recorded", "upgrade-rollback:restored-renamed"]) {
+  test(`staged materialize: a rollback killed at ${point} with its staged source gone is finished by a resumed one`, async () => {
+    const { home, tx, dest, backup, original } = await missingStagedAgents();
+    rollbackKilledAt(home, tx.staging, point);
+    // The journal says the replacement is not in the home before the backup moves back.
+    assert.equal(agentsRow(tx.staging).phase, "unplaced");
+    assert.equal(existsSync(backup), point === "upgrade-rollback:unplaced-recorded");
+    const resumed = await stageMaterialize(null, home, { staging: tx.staging, resume: true });
+    resumed.rollback({ keepStaging: true });
+    assert.equal(readFileSync(dest, "utf8"), original);
+    assert.equal(agentsRow(tx.staging).phase, "restored");
+  });
+}
+
+test("staged materialize: with its staged source gone, a home copy the journal does not vouch for is kept", async () => {
+  const { home, tx, dest, backup } = await missingStagedAgents();
+  tx.beginRollback();
+  renameSync(backup, dest);
+  writeFileSync(dest, "# intervening\n");
+  const resumed = await stageMaterialize(null, home, { staging: tx.staging, resume: true });
+  assert.throws(() => resumed.rollback({ keepStaging: true }), (e) => e.code === "E_MATERIALIZE_HOME" && /AGENTS\.md cannot be rolled back from what is there/.test(e.message));
+  assert.equal(readFileSync(dest, "utf8"), "# intervening\n");
+  assert.equal(agentsRow(tx.staging).phase, "backed");
+});
+
+const journalRow = (staging, label) => JSON.parse(readFileSync(join(staging, ".materialize-transaction.json"), "utf8")).operations.find(o => o.label === label);
+/** The staged replacement of `home`, committed in a child that is killed at `point`. */
+function commitKilledAt(home, staging, point) {
+  const script = `import { stageMaterialize } from ${JSON.stringify(new URL("../lib/materialize.mjs", import.meta.url).href)};
+const tx = await stageMaterialize(null, ${JSON.stringify(home)}, { staging: ${JSON.stringify(staging)}, resume: true });
+tx.commit({ preserveOnFailure: true, retainStaging: true });`;
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { env: { ...process.env, OATS_TEST_PROVIDER_DIE_AT: point }, encoding: "utf8" });
+  assert.equal(run.signal, "SIGKILL", `killed at ${point}: ${run.stderr}`);
+}
+async function stagedReplacement() {
+  const home = makeHome(scratch());
+  await materialize(resolution(), home, { fetch: memoryFetch(), lock: LOCK });
+  const before = { modules: contentDigest(join(home, ".oats", "modules")), agents: readFileSync(join(home, "AGENTS.md"), "utf8") };
+  const next = resolution({ modules: [resolution().modules[1]], skills: [], injects: [resolution().injects[1]] });
+  const tx = await stageMaterialize(next, home, { replace: true, soulAgentsMd: "# Upgraded\n", fetch: memoryFetch() });
+  return { home, tx, before };
+}
+
+test("staged materialize: a commit killed between placing a row and recording it is rolled back by its recorded digest", async () => {
+  const { home, tx, before } = await stagedReplacement();
+  commitKilledAt(home, tx.staging, "materialize:placed-renamed:modules");
+  const row = journalRow(tx.staging, "modules");
+  assert.equal(row.phase, "backed");
+  assert.match(row.digest, /^sha256:[0-9a-f]{64}$/, "the replacement's digest is recorded before the rename");
+  assert.equal(existsSync(join(tx.staging, "modules")), false);
+  const resumed = await stageMaterialize(null, home, { staging: tx.staging, resume: true });
+  resumed.rollback({ keepStaging: true });
+  assert.equal(contentDigest(join(home, ".oats", "modules")), before.modules);
+  assert.equal(readFileSync(join(home, "AGENTS.md"), "utf8"), before.agents);
+});
+
+test("staged materialize: a commit killed between placing a row and recording it is finished forward by a resumed commit", async () => {
+  const { home, tx } = await stagedReplacement();
+  commitKilledAt(home, tx.staging, "materialize:placed-renamed:modules");
+  const resumed = await stageMaterialize(null, home, { staging: tx.staging, resume: true });
+  resumed.commit();
+  assert.equal(readFileSync(join(home, "AGENTS.md"), "utf8").includes("# Upgraded"), true);
+  assert.deepEqual(readdirSync(join(home, ".oats", "modules")), ["nw-house-style"]);
+});
+
+// release-maintainer c8e80114 finding 2: the receipt-bearing record (instance.json of a home whose
+// record bears a spawn receipt) with its home copy there and neither staged record nor backup is the
+// original only while the journal says it was never replaced (`pending`); otherwise it is kept.
+async function receiptBearingReplacement() {
+  const home = makeHome(scratch());
+  await materialize(resolution(), home, { fetch: memoryFetch(), lock: LOCK });
+  const record = join(home, "instance.json");
+  writeFileSync(record, JSON.stringify({ ...JSON.parse(readFileSync(record, "utf8")), capabilityRuntime: [{ id: "acme.receipt", spawnReceipt: true }] }, null, 2) + "\n");
+  const original = readFileSync(record, "utf8");
+  const next = resolution({ modules: [resolution().modules[1]], skills: [], injects: [resolution().injects[1]] });
+  const tx = await stageMaterialize(next, home, { replace: true, soulAgentsMd: "# Upgraded\n", fetch: memoryFetch() });
+  return { home, tx, record, original, backup: join(tx.staging, "previous", "instance.json"), src: join(tx.staging, "instance.json") };
+}
+for (const phase of ["backed", "placed"]) test(`staged materialize: a receipt-bearing record ${phase}, its backup lost, is kept, never counted restored`, async () => {
+  const { home, tx, record, backup, src } = await receiptBearingReplacement();
+  if (phase === "backed") commitKilledAt(home, tx.staging, "materialize:placed-renamed:instance.json");
+  else tx.commit({ preserveOnFailure: true, retainStaging: true });
+  assert.equal(journalRow(tx.staging, "instance.json").phase, phase);
+  const replacement = readFileSync(record, "utf8");
+  rmSync(backup);
+  assert.deepEqual([existsSync(src), existsSync(record), existsSync(backup)], [false, true, false]);
+  const resumed = await stageMaterialize(null, home, { staging: tx.staging, resume: true });
+  assert.throws(() => resumed.rollback(), (e) => e.code === "E_MATERIALIZE_HOME" && e.details.rolledBack === false && /instance\.json cannot be rolled back from what is there/.test(e.message));
+  assert.notEqual(journalRow(tx.staging, "instance.json").phase, "restored");
+  assert.equal(readFileSync(record, "utf8"), replacement, "the home's record is kept as it is");
+});
+test("staged materialize: a receipt-bearing record still pending, its staged record gone and never backed, is the original and is counted restored", async () => {
+  const { home, tx, record, original, backup, src } = await receiptBearingReplacement();
+  // The journal as a commit leaves it between recording the row `pending` and making its backup.
+  const journal = join(tx.staging, ".materialize-transaction.json"), state = JSON.parse(readFileSync(journal, "utf8"));
+  state.operations = [{ label: "instance.json", had: true, phase: "pending" }];
+  writeFileSync(journal, JSON.stringify(state));
+  rmSync(src);
+  const resumed = await stageMaterialize(null, home, { staging: tx.staging, resume: true });
+  resumed.rollback({ keepStaging: true });
+  assert.equal(journalRow(tx.staging, "instance.json").phase, "restored");
+  assert.equal(readFileSync(record, "utf8"), original);
+  assert.equal(existsSync(backup), false);
+});
+
+// Install's forward-checkpoint witness on 5dabd19b, carried as the distinguishing positive: the real
+// rename, paused after it by an fs gate (no seam of the kernel's), killed before `placed` is saved.
+test("staged materialize: a real forward rename killed before its checkpoint is rolled back by its recorded digest", async () => {
+  const home = makeHome(scratch());
+  await materialize(resolution(), home, { fetch: memoryFetch(), lock: LOCK });
+  const dest = join(home, "AGENTS.md"), original = readFileSync(dest, "utf8");
+  const next = resolution({ modules: [resolution().modules[1]], skills: [], injects: [resolution().injects[1]] });
+  const tx = await stageMaterialize(next, home, { replace: true, soulAgentsMd: "# Upgraded\n", fetch: memoryFetch() });
+  const src = join(tx.staging, "AGENTS.md"), backup = join(tx.staging, "previous", "AGENTS.md"), replacement = readFileSync(src, "utf8");
+  const script = `import { stageMaterialize } from ${JSON.stringify(new URL("../lib/materialize.mjs", import.meta.url).href)};
+const tx = await stageMaterialize(null, ${JSON.stringify(home)}, { staging: ${JSON.stringify(tx.staging)}, resume: true });
+tx.commit({ preserveOnFailure: true, retainStaging: true });`;
+  const run = startGated(["--input-type=module", "-e", script], { gateDir: join(scratch(), "rename-gate"), gates: [{ name: "placed", fn: "renameSync", arg: 1, path: dest, when: "after" }] });
+  try {
+    await run.waitGate("placed");
+    assert.equal(agentsRow(tx.staging).phase, "backed");
+    assert.equal(existsSync(src), false); assert.equal(readFileSync(dest, "utf8"), replacement); assert.equal(readFileSync(backup, "utf8"), original);
+    run.child.kill("SIGKILL"); assert.equal((await run.done).signal, "SIGKILL");
+    const resumed = await stageMaterialize(null, home, { staging: tx.staging, resume: true });
+    resumed.rollback({ keepStaging: true });
+    assert.equal(readFileSync(dest, "utf8"), original); assert.equal(readFileSync(src, "utf8"), replacement); assert.equal(agentsRow(tx.staging).phase, "restored");
+  } finally { await run.finish(); }
+});
+
+test("staged materialize: a rollback keeps a home copy of the same size whose digest is not the recorded replacement's", async () => {
+  const { home, tx, before } = await stagedReplacement();
+  const dest = join(home, "AGENTS.md");
+  const replacement = readFileSync(join(tx.staging, "AGENTS.md"), "utf8");
+  commitKilledAt(home, tx.staging, "materialize:placed-renamed:AGENTS.md");
+  const row = agentsRow(tx.staging);
+  assert.deepEqual([row.phase, existsSync(join(tx.staging, "AGENTS.md")), readFileSync(dest, "utf8")], ["backed", false, replacement]);
+  assert.match(row.digest, /^sha256:[0-9a-f]{64}$/);
+  const intruded = replacement.replace(/[a-z]/, (c) => (c === "z" ? "y" : "z"));
+  assert.equal(Buffer.byteLength(intruded), Buffer.byteLength(replacement));
+  writeFileSync(dest, intruded);
+  const resumed = await stageMaterialize(null, home, { staging: tx.staging, resume: true });
+  assert.throws(() => resumed.commit({ preserveOnFailure: true }), /staged materialization is missing/, "never counted placed");
+  assert.throws(() => resumed.rollback(), (e) => e.code === "E_MATERIALIZE_HOME" && e.details.rolledBack === false && /AGENTS\.md cannot be rolled back from what is there/.test(e.message));
+  assert.equal(readFileSync(dest, "utf8"), intruded);
+  assert.equal(readFileSync(join(tx.staging, "previous", "AGENTS.md"), "utf8"), before.agents);
+  assert.equal(agentsRow(tx.staging).phase, "backed", "the journal is kept with the files");
+});
+
+// The coordinator's directory-digest witness on 587cdd6f: entries contentDigest leaves out by design
+// (a row-root .git, an empty directory) are still moved and discarded by a rollback, so the rollback's
+// digest covers them.
+for (const [what, intrude] of [
+  ["a row-root .git file", (root) => writeFileSync(join(root, ".git"), "intervening bytes outside the canonical digest\n")],
+  ["an empty directory", (root) => mkdirSync(join(root, "intervening-empty"))],
+  ["a symbolic link", (root) => symlinkSync("nowhere", join(root, "intervening-link"))],
+]) test(`staged materialize: a rollback keeps a home directory with ${what} the recorded digest did not see`, async () => {
+  const { home, tx } = await stagedReplacement();
+  const root = join(home, ".oats", "modules");
+  commitKilledAt(home, tx.staging, "materialize:placed-renamed:modules");
+  assert.equal(journalRow(tx.staging, "modules").phase, "backed");
+  intrude(root);
+  const after = readdirSync(root).sort();
+  const resumed = await stageMaterialize(null, home, { staging: tx.staging, resume: true });
+  assert.throws(() => resumed.rollback(), (e) => e.code === "E_MATERIALIZE_HOME" && e.details.rolledBack === false && /modules cannot be rolled back from what is there/.test(e.message));
+  assert.deepEqual(readdirSync(root).sort(), after, "the home's copy is kept whole");
+  assert.equal(existsSync(join(tx.staging, "previous", "modules")), true);
+});
+
+test("staged materialize: a row of an older journal with no recorded digest is kept, never unplaced or counted placed", async () => {
+  const { home, tx, before } = await stagedReplacement();
+  commitKilledAt(home, tx.staging, "materialize:placed-renamed:modules");
+  const journal = join(tx.staging, ".materialize-transaction.json"), state = JSON.parse(readFileSync(journal, "utf8"));
+  for (const row of state.operations) delete row.digest;
+  writeFileSync(journal, JSON.stringify(state));
+  const placedModules = contentDigest(join(home, ".oats", "modules"));
+  const forward = await stageMaterialize(null, home, { staging: tx.staging, resume: true });
+  assert.throws(() => forward.commit({ preserveOnFailure: true }), /staged materialization is missing/);
+  const resumed = await stageMaterialize(null, home, { staging: tx.staging, resume: true });
+  assert.throws(() => resumed.rollback(), (e) => e.code === "E_MATERIALIZE_HOME" && /modules cannot be rolled back from what is there/.test(e.message));
+  assert.equal(contentDigest(join(home, ".oats", "modules")), placedModules);
+  assert.equal(existsSync(join(tx.staging, "previous", "modules")), true);
+  assert.notEqual(placedModules, before.modules);
+});
+
+test("staged materialize: a spawn never moves out a home copy of a new row the journal does not record as placed", async () => {
+  const home = makeHome(scratch());
+  const tx = await stageMaterialize(resolution(), home, { soulAgentsMd: "# Soul\n", fetch: memoryFetch(), lock: LOCK });
+  rmSync(join(tx.staging, "modules", "oats.okf"), { recursive: true });
+  assert.throws(() => tx.commit({ preserveOnFailure: true }), /staged materialization is missing/);
+  const dest = join(home, ".oats", "modules", "oats.okf");
+  assert.equal(journalRow(tx.staging, "modules/oats.okf").phase, "backed");
+  assert.equal(typeof journalRow(tx.staging, "modules/oats.okf").digest, "object", "a row backed with its staged source gone records no digest");
+  mkdirSync(dest, { recursive: true }); writeFileSync(join(dest, "mine"), "intervening\n");
+  assert.throws(() => tx.rollback({ keepStaging: true }), (e) => e.code === "E_MATERIALIZE_HOME" && /oats\.okf cannot be rolled back from what is there/.test(e.message));
+  assert.equal(readFileSync(join(dest, "mine"), "utf8"), "intervening\n");
+});
 
 test("staged materialize: a retained completed swap can roll back if no provider adopted", async () => {
   const home = makeHome(scratch());
