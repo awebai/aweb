@@ -9,7 +9,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
@@ -403,4 +403,52 @@ test("two processes racing `default --if-absent` with different labels: exactly 
     assert.equal(loser.error.details.observed.label, won, "the loser saw the winner's default");
     assert.equal(localYaml(fx).defaultTeam, won, "the file holds the winner");
   }
+});
+
+// A person in several teams chooses one for each start (aweb product spec §9, §14): `spawn <soul> --team <label>`
+// gives the instance that team only, as its default, through the preview, the spawn hook, the record and the
+// home's live reads; no other team is eligible. Without --team nothing changes.
+test("spawn --team <offered label>: that team only, from \"spawn\", in the preview, the provider's environment, the record and the home's live reads", async (t) => {
+  const fx = fixture({ local: { teams: { mine: { team: "mine:me.aweb.ai" } } }, workspace: { defaultTeam: "oats" } }); t.after(fx.cleanup);
+  const CHOSEN = { ...MINE, via: ["local"] }, DEF = { label: "mine", team: "mine:me.aweb.ai", from: "spawn" };
+  const plain = ok(fx.cli(["spawn", "dev", "--preview", "--json"]), "preview without --team");
+  assert.deepEqual(plain.defaultTeam, { label: "oats", team: "oats:oats.aweb.ai", from: "workspace" }, "no --team: the workspace's default, unchanged");
+  const preview = ok(fx.cli(["spawn", "dev", "--team", "mine", "--preview", "--json"]), "preview --team mine");
+  assert.deepEqual([preview.defaultTeam, preview.teams], [DEF, [CHOSEN]], "the chosen team only, as the default");
+  const spawned = ok(fx.cli(["spawn", "dev", "--team", "mine", "--name", "dev-mine", "--no-launch", "--json"]), "spawn --team mine");
+  const home = spawned.home;
+  const hook = JSON.parse(readFileSync(join(home, "spawn-teams.json"), "utf8"));
+  assert.deepEqual([hook.def, hook.id, hook.from, hook.teams], ["mine", "mine:me.aweb.ai", "spawn", [CHOSEN]], "the provider is given the chosen team and nothing else to join");
+  const meta = JSON.parse(readFileSync(join(home, "instance.json"), "utf8"));
+  assert.deepEqual([meta.teamChoice, meta.defaultTeam, meta.teams], ["mine", DEF, [CHOSEN]]);
+  const seen = ok(fx.cli(["chat", "teams", "--json"], { cwd: home, env: { OATS_INSTANCE_HOME: home } }), "chat teams in the home");
+  assert.deepEqual([seen.def, seen.from, seen.source, seen.teams], ["mine", "spawn", "live", [CHOSEN]], "the next start reads the choice live, never the workspace's default");
+  // The choice no longer offered (the local team removed): a team failure, never the default instead.
+  writeFileSync(join(fx.dep, "oats-local.yaml"), BASE_LOCAL(fx));
+  const gone = ok(fx.cli(["chat", "teams", "--json"], { cwd: home, env: { OATS_INSTANCE_HOME: home } }), "chat teams once mine is gone");
+  assert.deepEqual([gone.def, gone.source, gone.teams], [null, "live", []], "no default and no teams, live: never the workspace's default instead");
+});
+
+test("spawn --team refuses a team the soul is not offered here and an undeclared one, before anything is written", (t) => {
+  const fx = fixture({ workspace: { defaultTeam: "oats", localTeams: false, teams: { ...SHARED, ops: { team: "ops:oats.aweb.ai" } }, souls: { "ws/*": { teams: ["night"] } } } }); t.after(fx.cleanup);
+  for (const preview of [true, false]) {
+    const args = (label) => ["spawn", "dev", "--team", label, ...(preview ? ["--preview"] : ["--name", "dev-x", "--no-launch"]), "--json"];
+    const notOffered = refused(fx.cli(args("ops")), "E_TEAM_NOT_ELIGIBLE", `--team ops${preview ? " --preview" : ""}`);
+    assert.match(notOffered.message, /ops/);
+    assert.deepEqual(notOffered.details.offered, ["oats", "night"], "names the teams the soul may start in");
+    refused(fx.cli(args("ghost")), "E_TEAM_UNKNOWN", `--team ghost${preview ? " --preview" : ""}`);
+  }
+  assert.equal(existsSync(join(fx.root, "dev", "instances", "dev-x")), false, "no home");
+});
+
+test("spawn <soul> \"<task>\": the positional task is --task's; with --task or --task-file it is refused, nothing written", (t) => {
+  const fx = fixture({ workspace: { defaultTeam: "oats" } }); t.after(fx.cleanup);
+  const spawned = ok(fx.cli(["spawn", "dev", "look into issue 42", "--name", "dev-task", "--no-launch", "--json"]), "positional task");
+  assert.match(readFileSync(join(spawned.home, "TASK.md"), "utf8"), /## Task\n\nlook into issue 42\n/);
+  for (const extra of [["--task", "other"], ["--task-file", join(fx.base, "task.md")]]) {
+    const e = refused(fx.cli(["spawn", "dev", "look into issue 42", ...extra, "--name", "dev-both", "--no-launch", "--json"]), "E_BAD_ARGS", `positional + ${extra[0]}`);
+    assert.match(e.message, /positional task/);
+  }
+  refused(fx.cli(["spawn", "dev", "a", "b", "--no-launch", "--json"]), "E_BAD_ARGS", "two positional arguments after the soul");
+  assert.equal(existsSync(join(fx.root, "dev", "instances", "dev-both")), false, "no home");
 });

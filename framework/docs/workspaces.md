@@ -552,7 +552,8 @@ souls:                                   # the one declaration of each soul's te
   `default` is the team that soul's instances join; its `teams` are the others they
   may join. A pattern entry (`<member>/*`, `*`) sets them for a set of souls, and a
   named entry overrides it for one. Nothing else assigns a soul a team: not the
-  soul's own files, and not where it runs. A deployment's local `defaultTeam` is only
+  soul's own files, and not where it runs. A start may choose one of those teams
+  instead of the default (`oats spawn --team`, below), never another. A deployment's local `defaultTeam` is only
   a fallback for a soul no entry gives a default (below). The sandboxes design
   ([design record](design/2026-11-19-sandboxes.md), not built yet) places souls in
   sandboxes without touching this declaration.
@@ -610,7 +611,19 @@ deployment declares. Each row says why (`via`: `default`, `workspace`,
 `local`). At spawn an instance joins its **default** only; the others are
 eligible: offered, and joined on request through the provider (`join=` at
 spawn, or its own verbs later), which refuses a team that is not eligible.
-A local default no file declares is `E_TEAM_UNKNOWN`. Capabilities compose
+A local default no file declares is `E_TEAM_UNKNOWN`.
+
+**A start's chosen team.** A person in several teams chooses one for each
+start: `oats spawn <soul> --team <label>` makes that team the instance's
+default (`from: spawn`) and its only team, so it joins that team and no other
+is eligible. The label must be one of the soul's teams here: an undeclared one
+is `E_TEAM_UNKNOWN`, a declared one the soul is not offered is
+`E_TEAM_NOT_ELIGIBLE` (`details.offered` lists the soul's teams), both before
+anything is written. The home records the choice (`instance.json`
+`teamChoice`), and its live team reads keep to it: a choice no longer offered
+answers no teams and no default, never the soul's default instead. Whether
+the person may act in that team is the messaging provider's to check, at
+spawn. Capabilities compose
 from the workspace defaults and the soul only, the same for everyone. **A
 label never gates, restricts, changes trust or partitions the knowledge
 store.**

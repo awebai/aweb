@@ -78,6 +78,8 @@ const workspaceRecordOf = (prepared) => (prepared ? {
   workspace: { key: prepared.discovery?.key ?? null, name: prepared.discovery?.workspace?.name ?? null, deployment: prepared.deployment ?? null, commit: prepared.discovery?.commit ?? null, resolution: prepared.resolution.revision, standalone: prepared.discovery?.standalone === true, soul: { id: preparedSoulIdOf(prepared.soulEntry), repoKey: prepared.soulEntry.repoKey, commit: prepared.soulEntry.commit, ...(typeof prepared.soulEntry.package === "string" ? { name: prepared.soulEntry.name, qualifiedName: prepared.soulEntry.qualifiedName, package: { id: prepared.soulEntry.package, version: prepared.soulEntry.version, commit: prepared.soulEntry.commit, digest: prepared.soulEntry.digest, path: prepared.soulEntry.path } } : {}) }, layers: layerRows(prepared.resolution) },
   teams: envRows(prepared.resolution.teams ?? []),
   defaultTeam: structuredClone(prepared.resolution.defaultTeam ?? null),
+  // The start's chosen team (`oats spawn --team`), which the home's live team reads keep to.
+  ...(typeof prepared.resolution.teamChoice === "string" ? { teamChoice: prepared.resolution.teamChoice } : {}),
 } : {});
 /** The soul directory a home records and its hooks and provider calls are handed (OATS_SOUL): for
  *  a workspace soul its commit's directory in the per-commit cache, by real path, never the

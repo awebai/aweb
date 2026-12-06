@@ -184,8 +184,8 @@ test("the declaration's row fields, by the check: an optional argument, a flag o
   // --provider takes two words, spaced or with its first after `=`.
   assert.equal(commandArgvProblem(["spawn", "dev", "--provider", "oats.aweb", "join=oats", "--preview"]), undefined);
   assert.equal(commandArgvProblem(["spawn", "dev", "--provider=oats.aweb", "join=oats", "--preview"]), undefined);
-  assert.deepEqual(commandArgvProblem(["spawn", "dev", "--provider", "oats.aweb", "join=oats", "extra"]),
-    { code: "E_BAD_ARGS", message: 'oats spawn: unexpected argument "extra" after the soul "dev": spawn takes one soul' });
+  assert.deepEqual(commandArgvProblem(["spawn", "dev", "--provider", "oats.aweb", "join=oats", "a task", "extra"]),
+    { code: "E_BAD_ARGS", message: 'oats spawn: unexpected argument "extra" after the task "a task": spawn takes one soul and one task' });
   // spawn's own answers carry no details; the shared ones do.
   assert.deepEqual(commandArgvProblem(["spawn", "dev", "--frobnicate"]), { code: "E_BAD_ARGS", message: "oats spawn: unknown flag --frobnicate" });
   assert.equal(commandArgvProblem(["spawn", "--server", "build"]).code, "E_USAGE", "a routed spawn without its soul is never sent");

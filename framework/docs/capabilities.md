@@ -497,8 +497,9 @@ command and provider check:
 
 - `OATS_DEFAULT_TEAM` — the soul's default label; `OATS_DEFAULT_TEAM_ID` — its
   provider id; `OATS_DEFAULT_TEAM_FROM` — `soul` (the soul's `souls:` default in
-  the workspace file), `deployment` (the local `defaultTeam`) or `workspace` (the
-  workspace's `defaultTeam`).
+  the workspace file), `deployment` (the local `defaultTeam`), `workspace` (the
+  workspace's `defaultTeam`) or `spawn` (the team the start chose,
+  `oats spawn --team`; `OATS_TEAMS` then holds that team only).
 - No default configured: none of the three is set. An **unmapped** default (a
   shared team declared without an id): `OATS_DEFAULT_TEAM` and
   `OATS_DEFAULT_TEAM_FROM` are set and `OATS_DEFAULT_TEAM_ID` is not. What a

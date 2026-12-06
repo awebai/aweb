@@ -335,9 +335,17 @@ replay, see the [spawn decision and apply contract](desktop-cli-api.md#the-decis
 
 ```bash
 oats spawn release-manager --name cut-3-2-manager --task "…"        # a soul of a confirmed member
+oats spawn release-manager --team product "cut 3.2"               # one of its teams for this start; the task after the soul
 oats spawn release-manager --preview --json                        # decide everything, create nothing
 oats spawn release-manager --provider oats.aweb identity.source=/abs/path/to/retained/.aw   # instance-level payload
 ```
+
+The task is given after the soul, or with `--task` or `--task-file`, one way
+only: a task after the soul with either flag is refused (`E_BAD_ARGS`). A bare
+`key=value` after the soul is a capability setting meant as `--provider`, and is
+refused naming that form. `--team <label>` chooses which of the soul's teams this
+instance joins, instead of its default
+([a start's chosen team](workspaces.md#a-souls-default-team-and-its-teams)).
 
 An instance is named exactly `--name <slug>`, or `<soul>-<purpose>` with
 `--purpose`; with neither, the kernel numbers it. A typed `--name` is used

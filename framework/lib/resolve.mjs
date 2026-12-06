@@ -59,7 +59,7 @@ import { readFileSync } from "node:fs";
 import { posix } from "node:path";
 import { oatsError as baseOatsError } from "./errors.mjs";
 import * as defaultRemote from "./remote.mjs";
-import { BY_TEAM_REMOVED, reportRows, soulTeams, teamKeyOf, teamModel } from "./teams.mjs";
+import { BY_TEAM_REMOVED, chosenTeam, reportRows, soulTeams, teamKeyOf, teamModel } from "./teams.mjs";
 import { bindRemote, packageProviding, readPackageManifests, validateLock } from "./packages.mjs";
 import { APPROVED_HOOKS, settingValueProblems } from "./capability-contract.mjs";
 import { memberRowByKey } from "./workspace.mjs";
@@ -736,7 +736,11 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
   // Team model 3: the soul's teams HERE (the workspace's teams, defaultTeam and souls:, and the local teams
   // it allows). An undeclared local default (E_TEAM_UNKNOWN) or local teams the workspace does not allow
   // (E_WORKSPACE_SCHEMA local-teams-closed) refuse the soul.
-  const soulTeamsHere = soulTeams(teamModel(discovery?.standalone === true ? null : workspace, local, { workspaceKey: discovery?.key ?? null }), teamKeyOf(soulEntry));
+  // A start's chosen team (spawn.team, `oats spawn --team`) narrows them to that one team.
+  const teamsModel = teamModel(discovery?.standalone === true ? null : workspace, local, { workspaceKey: discovery?.key ?? null });
+  const offeredTeams = soulTeams(teamsModel, teamKeyOf(soulEntry));
+  const teamChoice = typeof spawn.team === "string" ? spawn.team : null;
+  const soulTeamsHere = teamChoice === null ? offeredTeams : chosenTeam(teamsModel, offeredTeams, teamChoice);
 
   // Standalone: the soul's own repo only, workspace defaults unknown (decision 10).
   // What the soul turned off (feature desktop-facts): its own `off` over a lower layer, and a `<slot>: none`
@@ -924,8 +928,8 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
   const payloadRevision = revisionOf(payloads);
   const revision = revisionOf({ declRevision, payloadRevision });
   // payloadOrigins is provenance only: it is derived from the same inputs the two revisions already
-  // bind, so it does not enter either fingerprint. `teams` / `defaultTeam` (team model v2) are
-  // deployment-local messaging state, not composition: they stay out of both fingerprints too.
+  // bind, so it does not enter either fingerprint. `teams` / `defaultTeam` (team model v2) and
+  // `teamChoice` (the start's chosen team, or null) are deployment-local messaging state, not composition: they stay out of both fingerprints too.
   // `slotsFrom` (where each filled slot's capability came from) is provenance, like payloadOrigins: outside
   // both fingerprints, so the same capability reached another way is not a composition change. So are
   // `capabilitiesFrom` (the same per composed capability) and `turnedOff` (feature desktop-facts).
@@ -935,7 +939,7 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
   // then the workspace defaults' file order) is provenance too: reordering a soul's list is no composition change.
   const order = instructionOrder(composedWorkspace, composedSoul, declared).filter((name) => moduleNames.has(name));
   turnedOff.sort((a, b) => byCodepoint(a.name, b.name));
-  return deepFreeze({ ...decl, payloads, payloadOrigins: origins, teams, defaultTeam, slotsFrom, capabilitiesFrom, instructionOrder: order, turnedOff, declRevision, payloadRevision, revision });
+  return deepFreeze({ ...decl, payloads, payloadOrigins: origins, teams, defaultTeam, teamChoice, slotsFrom, capabilitiesFrom, instructionOrder: order, turnedOff, declRevision, payloadRevision, revision });
 }
 
 /** Where a composed capability came from, as the Desktop names it (`layers.<layer>.from`): the soul's own
