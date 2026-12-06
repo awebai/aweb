@@ -32,6 +32,7 @@ Usage: user_paths_link.py check-origin ORIGIN OUTPUT
 
 import json
 import os
+import secrets
 from pathlib import Path
 import subprocess
 import sys
@@ -192,6 +193,32 @@ def confirmed_faults(challenge, linked, before, after, person, account):
     for name in ("membership", "assignments"):
         if after[name] != before[name]:
             faults.append(f"{name} changed: {before[name]} -> {after[name]}")
+    return faults
+
+
+BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def ready_faults(read):
+    """Before anyone attends: every link read runs once, through read, for a
+    fresh ID nobody has linked, with the attended path's parameters, and
+    answers as an unlinked ID must. A read that raises propagates: the
+    caller records it, so a statement that does not fit the service's schema
+    is found here and not in the attended run."""
+    probe = "did:aw:" + "".join(secrets.choice(BASE58) for _ in range(28))
+    probe_key = "did:key:z6Mk" + "".join(secrets.choice(BASE58) for _ in range(44))
+    state = unlinked_state(read, probe, probe_key)
+    challenge = read(READS["challenge"], probe)
+    person = read(READS["person"], probe)
+    faults = before_faults(state)
+    if state["membership"] != "[]":
+        faults.append(f"membership: {state['membership']!r}, not [] for an unlinked ID")
+    if not str(state["assignments"]).isdigit():
+        faults.append(f"assignments: {state['assignments']!r}, not a count")
+    if challenge is not None:
+        faults.append(f"challenge: {challenge!r} for an unlinked ID")
+    if person is not None:
+        faults.append(f"person: {person!r} for an unlinked ID")
     return faults
 
 
