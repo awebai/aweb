@@ -68,34 +68,47 @@ order:
      the response file;
    - import, `id parent import`, from the seat home, of that response at its
      digest;
-   - the preflight `before_admission` check, on the issued seat.
-7. It stops before admit, with `seat_effect_guard_unavailable`.
+   - the preflight `before_admission` check, on the issued seat;
+   - admit, `id team add-member --local`, from the team key owner's home
+     (`team_admission_home`): the seat's key, to the bound team at its
+     registry, under the instance's name.
+7. It stops before the certificate fetch, with
+   `seat_effect_guard_unavailable`.
 
 Each effect's input is its step's intent file, `NN-intent.json`, under the
 artifact directory. That file is the effect with a new attempt key: the
 binding, the seat's key, the operation's arguments, the request it continues
-and, for create, invite and approve, the membership reference. Its exact bytes
+and, for create, invite, approve and admit, the membership reference. Its exact bytes
 are the attempt's intent. Before an effect runs, its step is published
 `intended` with that attempt and intent. Once the effect answers done for
 exactly this attempt, binding and intent, the answer is kept as
 `NN-result.json` and the step is published `done`. For create, done is
 `created`, `resumed` or `already_exists` with the seat's key. For the others
-it is `done` or `replayed`, and for approve it is the response body.
+it is `done` or `replayed`, and for approve it is the response body. For
+admit, done is `admitted`, `recovered` or `already_admitted` with the
+registration `current`, of this seat to this team at this registry. Its
+exact output is kept as the owner's receipt.
 
-This version of the aweb client has no guarded admit: nothing binds the
-expected seat home, intent and attempt there. So the start goes no further,
-and no setting changes that. The seat's certificate has been issued and
-installed, and nothing has been admitted, so the seat is partial. The spawn
+This version of the aweb client has no guarded certificate fetch: nothing
+binds the expected seat home, intent and attempt there. So the start goes no
+further, and no setting changes that. The seat's certificate has been issued
+and installed, and the seat has been admitted to the team, but it has not
+fetched its team certificate, so the seat is partial. The spawn
 fails, and its rollback asks retire, which reconciles no started step
 (`seat_steps_unreconciled`). The kernel keeps the instance home,
 quarantined, with the seat in it, until `oats retire` finishes it. The same
-stop holds in every environment. When the client offers a guarded admit,
-the start continues by the same rule.
+stop holds in every environment. When the client offers a guarded
+certificate fetch, the start continues by the same rule.
 
 Once an effect is published `intended`, only its done answer moves the
 step. A native refusal, a run ended by its limit, or an answer for another
 attempt, binding or intent leaves it `intended`, and the native owner's
-record of the attempt decides what happened.
+record of the attempt decides what happened. An admission that answers
+`pending` stops with `seat_admission_pending`: its registration is not known
+yet, and the same intent continues it. One that answers `not_current` stops
+with `seat_admission_not_current`, for the operator. Both leave admit
+`intended`, and neither makes a new attempt. A start whose kernel names no
+instance refuses before any call with `seat_instance_unnamed`.
 
 Each native run has a limit: every guarded effect 75 s, past the create's
 own 60-second deadline for its checks, and every other run 30 s. The hook
@@ -144,7 +157,7 @@ that a spawn leaves a partial seat.
 
 Nothing selects `aweb.messaging` by default, and no seat finishes its start
 with this version: the capability is for testing the seat's start until the
-client offers a guarded admit.
+client offers a guarded certificate fetch.
 
 ## Hooks and the interpreter
 

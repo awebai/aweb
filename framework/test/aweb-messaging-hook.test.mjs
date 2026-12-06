@@ -32,6 +32,7 @@ if (op === "invite") console.log(JSON.stringify({ invitation_id: "inv-1", ...sta
 if (op === "request") { writeFileSync(f.call.arguments.out, "{\\"request\\":1}\\n", { flag: "wx", mode: 0o600 }); console.log(JSON.stringify({ request_id: "req-1", ...stamp, status: "done" })); }
 if (op === "receive" || op === "import") console.log(JSON.stringify({ ...stamp, status: "done" }));
 if (op === "approve") process.stdout.write("{\\"response\\":1}\\n");
+if (op === "admit") console.log(JSON.stringify({ surface: f.surface, mode: "effect", operation: "admit", ...stamp, status: "admitted", admission: { team_id: f.binding.team.id, registry_url: f.binding.team.registry_url, member_did_key: f.seat.did_key, certificate_id: "c-1", certificate_sha256: "c".repeat(64) }, registration: "current" }));
 `;
 
 function world(t) {
@@ -53,7 +54,7 @@ function world(t) {
   const origins = Object.fromEntries(Object.keys(settings).map((k) => [`/${k}`, { kind: "host", at: "oats-local.yaml" }]));
   const env = {
     PATH: process.env.PATH, CLIENT_LOG: join(root, "client.log"),
-    OATS_INSTANCE_HOME: home, OATS_SOUL_ID: "acme/dev", OATS_DEFAULT_TEAM_ID: "crew:acme.com",
+    OATS_INSTANCE: "dev-1", OATS_INSTANCE_HOME: home, OATS_SOUL_ID: "acme/dev", OATS_DEFAULT_TEAM_ID: "crew:acme.com",
     OATS_SETTINGS: JSON.stringify(settings), OATS_SETTINGS_ORIGINS: JSON.stringify(origins),
   };
   return { root, home, env };
@@ -80,7 +81,7 @@ function runSpawnHook(env) {
   });
 }
 
-test("the spawn hook publishes each frame on fd 3 after the ack of the last on fd 4, runs every guarded effect and its check, and fails the spawn at admit", async (t) => {
+test("the spawn hook publishes each frame on fd 3 after the ack of the last on fd 4, runs every guarded effect and its check, and fails the spawn at the certificate fetch", async (t) => {
   const w = world(t);
   const r = await runSpawnHook(w.env);
   assert.notEqual(r.code, 0);
@@ -89,14 +90,14 @@ test("the spawn hook publishes each frame on fd 3 after the ack of the last on f
   // whole; without it the operator gets the hook's command line and a cut stderr.
   const last = JSON.parse(r.out.trim().split("\n").pop());
   assert.deepEqual(Object.keys(last), ["warning"]);
-  assert.match(last.warning, /^aweb\.messaging: seat_effect_guard_unavailable: the seat stops before admit/);
-  assert.deepEqual(r.frames.map((f) => f.seq), Array.from({ length: 13 }, (_, i) => i + 1));
+  assert.match(last.warning, /^aweb\.messaging: seat_effect_guard_unavailable: the seat stops before certificate fetch/);
+  assert.deepEqual(r.frames.map((f) => f.seq), Array.from({ length: 15 }, (_, i) => i + 1));
   assert.equal(r.frames[0].receipt.binding.issuer.did_key, "did:key:z6MkM");
   const steps = r.frames.at(-1).receipt.steps;
-  for (const step of ["create", "invite", "request", "receive", "approve", "import"]) assert.equal(steps[step].state, "done", step);
-  for (const step of ["admit", "certificate", "connect", "wake"]) assert.equal(steps[step].state, "unstarted", step);
+  for (const step of ["create", "invite", "request", "receive", "approve", "import", "admit"]) assert.equal(steps[step].state, "done", step);
+  for (const step of ["certificate", "connect", "wake"]) assert.equal(steps[step].state, "unstarted", step);
   const calls = readFileSync(w.env.CLIENT_LOG, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  assert.deepEqual(calls.map((a) => a.slice(a.indexOf("id"), a.indexOf("id") + 3).join(" ")), ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id seat-binding preflight", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id seat-binding preflight"]);
+  assert.deepEqual(calls.map((a) => a.slice(a.indexOf("id"), a.indexOf("id") + 3).join(" ")), ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id seat-binding preflight", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id seat-binding preflight", "id team add-member"]);
 });
 
 test("the retire hook answers its outcome as the last JSON line", (t) => {

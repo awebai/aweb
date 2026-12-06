@@ -1,7 +1,7 @@
 {
   "capability": "aweb.messaging",
   "version": "0.1.0",
-  "description": "Messaging through aweb's standing client: a seat bound to this deployment's enrolled machine, its person and the exact team, every call through the pinned client. A seat starts only as far as the native client guards each effect; today the start verifies the binding, creates the seat, has the machine issue and install its certificate, checks it before admission and stops before admit.",
+  "description": "Messaging through aweb's standing client: a seat bound to this deployment's enrolled machine, its person and the exact team, every call through the pinned client. A seat starts only as far as the native client guards each effect; today the start verifies the binding, creates the seat, has the machine issue and install its certificate, checks it before admission, admits it to the team and stops before the certificate fetch.",
   "layer": "messaging",
   "requires": [],
   "skills": [

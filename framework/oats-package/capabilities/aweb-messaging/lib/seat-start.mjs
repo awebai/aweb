@@ -2,11 +2,11 @@
 // binding needs goes through the pinned client, from the homes the host settings name; the
 // binding is published as receipt frame 1. Then each effect the native client guards runs in r4
 // §4's order, after its own check: create; the check before issuance; invite, request, receive,
-// approve and import (docs/design/aweb-cli.md, the guarded rows); the check before admission.
-// Each effect is published intended with its attempt and intent before it runs, and done with its
-// answer after. The start stops before admit, the first effect the client offers no guard for
-// (r4 §4: an effect must itself bind the expected home, intent and attempt). The same stop applies
-// in every environment.
+// approve and import (docs/design/aweb-cli.md, the guarded rows); the check before admission;
+// admit. Each effect is published intended with its attempt and intent before it runs, and done
+// with its answer after. The start stops before the certificate fetch, the first effect the client
+// offers no guard for (r4 §4: an effect must itself bind the expected home, intent and attempt).
+// The same stop applies in every environment.
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { performance } from "node:perf_hooks";
@@ -32,9 +32,10 @@ export const HOOK_BUDGET_MS = 120_000;
 /** The time a run leaves after its limit for the receipt frame that follows it and the hook's exit. */
 export const AFTER_RUN_MS = 5_000;
 /** The first effect this client offers no guard for. */
-export const FIRST_UNGUARDED = "admit";
+export const FIRST_UNGUARDED = "certificate fetch";
 const CREATED = new Set(["created", "resumed", "already_exists"]);
 const ISSUED = new Set(["done", "replayed"]);
+const ADMITTED = new Set(["admitted", "recovered", "already_admitted"]);
 
 const refuse = (code, message) => ({ ok: false, code, message });
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -115,6 +116,27 @@ function issuedAnswer(answer, { bindingId, attemptKey, intentSha256 }) {
   return { kept: JSON.stringify(json, null, 2) + "\n", json };
 }
 
+/** The guarded admission's answer when it is this attempt's (docs/design/aweb-cli.md, the guarded
+ *  O4 row): of the seat, to the bound team at its registry. Admitted, recovered or already admitted
+ *  with a current registration is done, and its exact stdout is the owner's receipt. Pending is not
+ *  done yet, and the same intent continues it; not current is the operator's. Each of those leaves
+ *  the step intended. */
+function admittedSeat(binding, seat) {
+  return (answer, { bindingId, attemptKey, intentSha256 }) => {
+    const json = answer.json;
+    const fields = { mode: "effect", operation: "admit", binding_id: bindingId, attempt_key: attemptKey, intent_sha256: intentSha256 };
+    if (canonical(json?.surface) !== canonical(SURFACE)) return { why: "for another surface" };
+    for (const [k, v] of Object.entries(fields)) if (json[k] !== v) return { why: `with ${k} ${JSON.stringify(json[k])}, not ${JSON.stringify(v)}` };
+    const admission = { team_id: binding.team.id, registry_url: binding.team.registry_url, member_did_key: seat.did_key };
+    for (const [k, v] of Object.entries(admission)) if (json.admission?.[k] !== v) return { why: `with admission.${k} ${JSON.stringify(json.admission?.[k])}, not ${JSON.stringify(v)}` };
+    if (json.status === "pending") return { refusal: refuse("seat_admission_pending", `the admission of ${seat.did_key} to ${binding.team.id} is pending: its registration is not known yet, and the same intent continues it`) };
+    if (json.status === "not_current") return { refusal: refuse("seat_admission_not_current", `the admission of ${seat.did_key} to ${binding.team.id} is not current (${json.registration}): the operator decides, and no new attempt is made`) };
+    if (!ADMITTED.has(json.status) || json.registration !== "current") return { why: `with the status ${JSON.stringify(json.status)} and registration ${JSON.stringify(json.registration)}` };
+    if (typeof answer.stdout !== "string" || answer.stdout === "") return { why: "with no stdout to keep as the owner's receipt" };
+    return { kept: answer.stdout, json };
+  };
+}
+
 /** The guarded approve's answer: the canonical response body and exactly one LF. The body alone is
  *  the response file (r4 §5). */
 function approvedResponse(answer) {
@@ -138,6 +160,9 @@ export function startSeat({ env, run, publish, now = () => performance.now() }) 
   const local = checkLocal(JSON.parse(env.OATS_SETTINGS || "{}"), env);
   if (!local.ok) return local;
   const { settings: s, team } = local;
+  // The seat's name in the team is the instance's.
+  const alias = env.OATS_INSTANCE;
+  if (typeof alias !== "string" || alias === "") return refuse("seat_instance_unnamed", "the kernel named no instance (OATS_INSTANCE): the seat is admitted to the team under the instance's name");
 
   const home = realpathSync(env.OATS_INSTANCE_HOME);
   let revision;
@@ -218,6 +243,7 @@ export function startSeat({ env, run, publish, now = () => performance.now() }) 
       const answer = native(`seat ${step}`, argv(intentPath), EFFECT_TIMEOUT_MS);
       if (!answer.ok) return stays(answer);
       const done = read(answer, { bindingId: binding.binding_id, attemptKey, intentSha256: intent.sha256 });
+      if (done.refusal) return stays(done.refusal);
       if (done.kept === undefined) return stays(refuse("seat_native_unreadable", `seat ${step} answered ${done.why}`));
       const resultPath = writeDurable(refs.dir, basename(refs.result(step)), done.kept);
       receipt = withStep(receipt, step, { state: "done", attempt_key: attemptKey, intent, result: { path: resultPath, sha256: sha256(done.kept) } });
@@ -284,9 +310,18 @@ export function startSeat({ env, run, publish, now = () => performance.now() }) 
 
     const admissible = before("admission", `The seat was issued to the seat and installed, and nothing was admitted. ${ISSUED_PARTIAL}`);
     if (!admissible.ok) return admissible;
+
+    // admit, in the team key's home: the seat's key, to the bound team, under the instance's name.
+    const T = binding.team.admission_home;
+    const admitArgs = { team: binding.team.name, namespace: binding.team.namespace, did: seat.did_key, name: alias, registry_url: binding.team.registry_url };
+    const admitted = effect("admit", {
+      seat, args: admitArgs, withMembership: true, read: admittedSeat(binding, seat),
+      argv: (f) => ["--identity-home", T, "id", "team", "add-member", "--team", admitArgs.team, "--namespace", admitArgs.namespace, "--did", admitArgs.did, "--name", admitArgs.name, "--local", "--registry", admitArgs.registry_url, "--expected-binding-file", f, "--json"],
+    });
+    if (!admitted.ok) return admitted;
   } catch (e) {
     if (e instanceof UnsafeArtifacts) return refuse("seat_artifacts_unsafe", e.message);
     throw e;
   }
-  return GUARD_UNAVAILABLE(FIRST_UNGUARDED, "The seat's certificate was issued to the seat and installed, and it passed the check before admission; nothing was admitted. The seat is partial: retire keeps its home until it is reconciled.");
+  return GUARD_UNAVAILABLE(FIRST_UNGUARDED, "The seat was issued its certificate by the machine, installed it and was admitted to the team; it has not fetched its team certificate. The seat is partial: retire keeps its home until it is reconciled.");
 }
