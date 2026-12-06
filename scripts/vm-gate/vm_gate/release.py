@@ -181,32 +181,54 @@ HEX256 = re.compile(r"[0-9a-f]{64}")
 
 
 def gate_constant(tree, name, cloud_sha):
-    """The literal ``name`` is assigned once at module level in ``tree``; refused
-    when it is absent, assigned more than once or in any other way, or not a literal."""
-    assigned = [
+    """The literal ``name`` is assigned once at module level in ``tree``.
+
+    Every binding of ``name`` anywhere in the source counts: a write through any
+    target (a tuple, list or starred one, a loop, a with, an augmented or
+    annotated assignment, :=), a deletion, an import, a def or class, an except
+    or match capture. The one supported binding is a single module-level
+    ``NAME = <literal>``; anything else is refused, never ignored."""
+    writes = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name)
+        and node.id == name
+        and not isinstance(node.ctx, ast.Load)
+    ]
+    others = [
         node
         for node in ast.walk(tree)
         if (
-            isinstance(node, ast.Assign)
-            and any(isinstance(t, ast.Name) and t.id == name for t in node.targets)
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            and node.name == name
         )
         or (
-            isinstance(node, (ast.AnnAssign, ast.AugAssign))
-            and isinstance(node.target, ast.Name)
-            and node.target.id == name
+            isinstance(node, ast.alias)
+            and (node.asname or node.name.split(".")[0]) == name
         )
+        or (
+            isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar))
+            and node.name == name
+        )
+        or (isinstance(node, ast.MatchMapping) and node.rest == name)
+        or (isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names)
     ]
     where = f"scripts/gate.py at {cloud_sha}"
-    if not assigned:
+    if not writes and not others:
         raise Refused(f"{where} assigns no {name}")
-    if len(assigned) != 1 or not (
-        isinstance(assigned[0], ast.Assign)
-        and len(assigned[0].targets) == 1
-        and assigned[0] in tree.body
-    ):
-        raise Refused(f"{where} assigns {name} other than once, at module level")
+    supported = [
+        statement
+        for statement in tree.body
+        if isinstance(statement, ast.Assign)
+        and len(statement.targets) == 1
+        and statement.targets[0] in writes
+    ]
+    if others or len(writes) != 1 or len(supported) != 1:
+        raise Refused(
+            f"{where} binds {name} other than once, as one module-level {name} = <literal>"
+        )
     try:
-        return ast.literal_eval(assigned[0].value)
+        return ast.literal_eval(supported[0].value)
     except ValueError:
         raise Refused(f"{where} assigns {name} a value that is not a literal") from None
 

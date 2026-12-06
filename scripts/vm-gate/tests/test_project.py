@@ -1518,12 +1518,33 @@ class ProjectJob(CloudFixture, unittest.TestCase):
                 'STAGES = ("checks", "storage", "image")\n'
                 'STAGES = ("checks", "storage", "image", "journeys")\n' + pins,
             ),
+            (
+                "a second write through a tuple target",
+                'STAGES = ("checks", "storage", "image")\n'
+                '(STAGES,) = (("checks", "storage", "image", "journeys"),)\n' + pins,
+            ),
+            (
+                "a second write through a starred target",
+                'STAGES = ("checks", "storage", "image")\n'
+                'first, *STAGES = ("x", "checks", "journeys")\n' + pins,
+            ),
+            (
+                "a second write in a loop",
+                'STAGES = ("checks", "storage", "image")\n'
+                'for STAGES in [("checks", "journeys")]:\n    pass\n' + pins,
+            ),
+            (
+                "a second binding by import",
+                'STAGES = ("checks", "storage", "image")\n'
+                "from elsewhere import STAGES\n" + pins,
+            ),
             ("no STAGES", pins),
             ("source that does not parse", 'STAGES = ("checks",\n'),
         ):
             head = self.journeys_head(gate)
             for extra in ((), ("--sink-repo", str(sink))):
                 with self.subTest(name=name, sink=bool(extra)):
+                    self.calls.clear()
                     code, receipt = self.invoke("aweb-cloud", *extra, sha=head)
                     self.assertEqual(code, 2, receipt)
                     self.assertIn("STAGES", receipt["vm_gate"]["error"])
