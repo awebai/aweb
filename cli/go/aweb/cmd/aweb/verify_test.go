@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/idexchange"
 )
 
 func marshalMessageExport(t *testing.T, export messageExport) []byte {
@@ -238,5 +239,30 @@ func TestVerifyEncryptedExportNeedsNoDecryptionKey(t *testing.T) {
 	result = verifyExportedMessage(context.Background(), marshalMessageExport(t, export), verifyOptions{})
 	if result.IdentityValid == nil || *result.IdentityValid || result.Reason != "message_signature_invalid" {
 		t.Fatalf("forged encrypted sender: %+v", result)
+	}
+}
+
+// The text answer is aw's formatWho (cli/go/cmd/aw/who.go): a nearest human
+// by name, no human said so, and any other outcome with its reason, so an
+// ordinary unknown stays diagnosable without --json; a verified chain is
+// listed from its domain.
+func TestVerifiedMessageTextKeepsTheReason(t *testing.T) {
+	person, kind := "did:aw:person", "agent"
+	valid := true
+	for _, tc := range []struct {
+		answer whoAnswer
+		want   string
+	}{
+		{whoAnswer{ID: "did:key:legacy", IDChainResult: awid.IDChainResult{Outcome: "unknown", Reason: "legacy_no_chain"}}, "did:key:legacy\nHuman: unknown (legacy_no_chain)\n"},
+		{whoAnswer{ID: "did:aw:x", IDChainResult: awid.IDChainResult{Outcome: "unknown", Reason: "unregistered_identity"}}, "did:aw:x\nHuman: unknown (unregistered_identity)\n"},
+		{whoAnswer{ID: "did:key:seat", IDChainResult: awid.IDChainResult{Outcome: "unavailable", Reason: "evidence_unavailable"}}, "did:key:seat\nHuman: unavailable (evidence_unavailable)\n"},
+		{whoAnswer{ID: "did:key:seat", Domain: "example.com", IDChainResult: awid.IDChainResult{Outcome: "nearest_human", HumanID: &person, IdentityValid: &valid, Kind: &kind, Reason: "verified"},
+			Chain: []idexchange.WhoLink{{ID: person, Kind: "human"}, {ID: "did:key:seat", Kind: "agent"}}},
+			"did:key:seat\nNearest human: did:aw:person\nChain: example.com -> did:aw:person (human) -> did:key:seat (agent)\n"},
+		{whoAnswer{ID: "did:key:relay", IDChainResult: awid.IDChainResult{Outcome: "no_human", IdentityValid: &valid, Reason: "verified"}}, "did:key:relay\nNo human: no human in its chain\n"},
+	} {
+		if got := formatVerifiedMessage(tc.answer); got != tc.want {
+			t.Fatalf("text %q, want %q", got, tc.want)
+		}
 	}
 }
