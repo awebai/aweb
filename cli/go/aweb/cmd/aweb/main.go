@@ -97,6 +97,7 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	})
 
 	root.AddCommand(newWhoCmd())
+	root.AddCommand(newVerifyCmd())
 	root.AddCommand(newIDCommand())
 	root.AddCommand(newInitCommand())
 	root.AddCommand(newChannelCommand())
