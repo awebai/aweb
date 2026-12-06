@@ -211,6 +211,38 @@ func TestGuardedImport(t *testing.T) {
 		}
 	})
 
+	t.Run("an import completed by another run while this one was checked refuses", func(t *testing.T) {
+		for name, compete := range map[string]func(t *testing.T, binding map[string]any, key, q, requestID, response string){
+			"another attempt": func(t *testing.T, binding map[string]any, key, q, requestID, response string) {
+				other := w.importEffect(t, binding, key, "f6a7b8c9-d0e1-4f20-8132-a4b5c6d7e8f9", requestID, q, response)
+				if run := w.guardedImport(t, resolver, binding["seat_home"].(string), response, other); run.exit != 0 {
+					t.Fatalf("competing attempt: %s", run.stdout)
+				}
+			},
+			"an import without the guard": func(t *testing.T, binding map[string]any, key, q, requestID, response string) {
+				raw, err := os.ReadFile(response)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := executeIDParentImport(ctx, resolvedHome(t, binding["seat_home"].(string)), raw, idParentImportInput{Domain: w.binding.Issuer.Domain, Registry: w.op.stack.RegistryURL, Resolver: resolver}); err != nil {
+					t.Fatal(err)
+				}
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				fresh(t)
+				binding, key, q, requestID, response := w.approvedForSeat(t, map[string]string{"another attempt": "a7b8c9d0-e1f2-4031-9243-b5c6d7e8f90a", "an import without the guard": "b8c9d0e1-f203-4142-a354-c6d7e8f90a1b"}[name])
+				file := w.importEffect(t, binding, key, importAttempt, requestID, q, response)
+				afterGuardedImportChecks = func() {
+					afterGuardedImportChecks = nil
+					compete(t, binding, key, q, requestID, response)
+				}
+				defer func() { afterGuardedImportChecks = nil }()
+				requireGuardRefusal(t, w.guardedImport(t, resolver, binding["seat_home"].(string), response, file), codeSeatBindingMismatch, 2)
+			})
+		}
+	})
+
 	t.Run("an import without the guard does not take over a guarded one", func(t *testing.T) {
 		fresh(t)
 		binding, key, q, requestID, response := w.approvedForSeat(t, "d4455667-7889-4dae-bf01-9cadbecfd0e1")
