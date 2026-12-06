@@ -24,8 +24,18 @@ type seatBindingEffect struct {
 	attemptKey string
 	arguments  map[string]any
 	membership *seatBindingRef
+	// prior is the request the operation continues, for the operations
+	// after the request.
+	prior *seatBindingRequestPrior
 	// intent is the sha256 of the file's exact bytes.
 	intent string
+}
+
+// seatBindingRequestPrior is r4 §4's request prior: the request's ID and
+// its published file.
+type seatBindingRequestPrior struct {
+	RequestID string
+	File      seatBindingRef
 }
 
 // stamp is the effect's attempt as an exchange record keeps it.
@@ -34,15 +44,42 @@ func (e seatBindingEffect) stamp() *awid.IDEffectStamp {
 }
 
 // seatBindingExchangeOperation is an operation's closed effect form: its
-// argument reader, and whether it carries the membership Ref.
+// argument reader, whether it carries the membership Ref, and whether it
+// continues a request.
 type seatBindingExchangeOperation struct {
 	arguments  func(any) (map[string]any, error)
 	membership bool
+	prior      bool
 }
 
 var seatBindingExchangeOperations = map[string]seatBindingExchangeOperation{
 	"invite":  {arguments: inviteEffectArguments, membership: true},
 	"request": {arguments: requestEffectArguments},
+	"receive": {arguments: receiveEffectArguments, prior: true},
+}
+
+func receiveEffectArguments(value any) (map[string]any, error) {
+	if err := closedMembers(value, "input.call.arguments", "request_file"); err != nil {
+		return nil, err
+	}
+	file, err := seatBindingRefFrom(value.(map[string]any)["request_file"], "input.call.arguments.request_file")
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"request_file": file}, nil
+}
+
+func requestPriorFrom(value any) (*seatBindingRequestPrior, error) {
+	f := newSeatBindingFields(value, "input.prior", "request_id", "request_file")
+	requestID := f.text("request_id", seatBindingMaxIDBytes)
+	if f.err != nil {
+		return nil, f.err
+	}
+	file, err := seatBindingRefFrom(f.object["request_file"], "input.prior.request_file")
+	if err != nil {
+		return nil, err
+	}
+	return &seatBindingRequestPrior{RequestID: requestID, File: file}, nil
 }
 
 func inviteEffectArguments(value any) (map[string]any, error) {
@@ -96,7 +133,15 @@ func readSeatBindingEffect(path, operation string) (seatBindingEffect, error) {
 	if err != nil {
 		return seatBindingEffect{}, err
 	}
-	if object["prior"] != nil {
+	var prior *seatBindingRequestPrior
+	if form.prior {
+		if prior, err = requestPriorFrom(object["prior"]); err != nil {
+			return seatBindingEffect{}, err
+		}
+		if file, ok := arguments["request_file"]; ok && file != prior.File {
+			return seatBindingEffect{}, seatBindingInputRefusal("input.call.arguments.request_file is not input.prior.request_file")
+		}
+	} else if object["prior"] != nil {
 		return seatBindingEffect{}, seatBindingInputRefusal("input.prior must be null for %s", operation)
 	}
 	binding, err := seatBindingFrom(object["binding"], "binding", false)
@@ -105,7 +150,7 @@ func readSeatBindingEffect(path, operation string) (seatBindingEffect, error) {
 	}
 	effect := seatBindingEffect{
 		operation: operation, binding: binding, seat: seatBindingSeat{DIDKey: key},
-		attemptKey: attemptKey, arguments: arguments,
+		attemptKey: attemptKey, arguments: arguments, prior: prior,
 	}
 	if form.membership {
 		membership, err := seatBindingRefFrom(object["membership"], "membership")
@@ -131,4 +176,18 @@ func (e seatBindingEffect) sameAttempt(retained *awid.IDEffectStamp, where strin
 		return false, seatBindingMismatch("%s already holds binding %s's %s under attempt %s; it is kept, and only that attempt continues it", where, e.binding.BindingID, e.operation, retained.AttemptKey)
 	}
 	return true, nil
+}
+
+// readRefBytes reads the file ref names under the expected-binding file
+// policy, at most max bytes, and requires its exact digest.
+func readRefBytes(ref seatBindingRef, max int, what string) ([]byte, error) {
+	raw, err := readSeatBindingFileBytes(ref.Path, max)
+	if err != nil {
+		return nil, seatBindingInputRefusal("read the %s: %v", what, err)
+	}
+	sum := sha256.Sum256(raw)
+	if hex.EncodeToString(sum[:]) != ref.SHA256 {
+		return nil, seatBindingInputRefusal("the %s %s is not the referenced digest %s", what, ref.Path, ref.SHA256)
+	}
+	return raw, nil
 }

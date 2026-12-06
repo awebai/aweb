@@ -45,6 +45,27 @@ type IDEffectStamp struct {
 	IntentSHA256 string `json:"intent_sha256"`
 }
 
+// IDExchangeOption adjusts one exchange effect.
+type IDExchangeOption func(*idExchangeOptions)
+
+type idExchangeOptions struct {
+	stamp *IDEffectStamp
+}
+
+// WithEffectStamp keeps stamp with the effect, in the write that first keeps
+// the effect.
+func WithEffectStamp(stamp *IDEffectStamp) IDExchangeOption {
+	return func(o *idExchangeOptions) { o.stamp = stamp }
+}
+
+func idExchangeOptionsOf(options []IDExchangeOption) idExchangeOptions {
+	var o idExchangeOptions
+	for _, option := range options {
+		option(&o)
+	}
+	return o
+}
+
 // IDInvitationEffects are the guarded attempts of an invitation's own
 // effects: fixing it, receiving its request and approving that request.
 type IDInvitationEffects struct {
@@ -107,7 +128,8 @@ type IDChildRequest struct {
 // binds it, pending, to the issuer's own invitation it names. A
 // byte-identical retry changes nothing; a request proving a different key
 // voids the invitation.
-func ReceiveIDChildRequest(store IDInvitationStore, issuer map[string]any, raw []byte) (*IDInvitation, error) {
+func ReceiveIDChildRequest(store IDInvitationStore, issuer map[string]any, raw []byte, options ...IDExchangeOption) (*IDInvitation, error) {
+	opts := idExchangeOptionsOf(options)
 	request, err := DecodeIDCertificateRequest(raw)
 	if err != nil {
 		return nil, err
@@ -174,6 +196,12 @@ func ReceiveIDChildRequest(store IDInvitationStore, issuer map[string]any, raw [
 		return nil, idCertificateRefusal(IDRefusalInvitationConflict)
 	}
 	inv.Request = &IDRequestRecord{RequestID: requestID, Request: string(raw), State: IDRequestPending}
+	if opts.stamp != nil {
+		if inv.Effects == nil {
+			inv.Effects = &IDInvitationEffects{}
+		}
+		inv.Effects.Receive = opts.stamp
+	}
 	if err := store.PutInvitation(inv); err != nil {
 		return nil, err
 	}

@@ -84,11 +84,15 @@ func newIDChildCommand() *cobra.Command {
 	invite.Flags().StringVar(&inviteBinding, "expected-binding-file", "", "A seat binding's invite effect: fix the bound machine's invitation for its seat once")
 	invite.Flags().StringVar(&subjectID, "subject-id", "", "With --human: the registered did:aw of the machine this person signs for")
 
+	var receiveBinding string
 	receive := &cobra.Command{
 		Use:   "receive <request-file|->",
 		Short: "Receive a child's request against one of your invitations",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("expected-binding-file") {
+				return runGuardedReceive(cmd, receiveBinding, args[0])
+			}
 			sel, err := issuer(cmd)
 			if err != nil {
 				return err
@@ -104,6 +108,8 @@ func newIDChildCommand() *cobra.Command {
 			return printOutput(cmd, out, formatIDChildRequest)
 		},
 	}
+
+	receive.Flags().StringVar(&receiveBinding, "expected-binding-file", "", "A seat binding's receive effect: keep the seat's request once")
 
 	pending := &cobra.Command{
 		Use:   "pending",
