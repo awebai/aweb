@@ -162,6 +162,37 @@ class LinkReads(unittest.TestCase):
             ['a read failed: server read-back exited 1: column "x" does not exist'],
         )
 
+    def store(self, **answers):
+        """A link database as an unlinked ID finds it, unless told otherwise."""
+        reads = self.readiness.link_steps.link.READS
+        found = {
+            reads["linked"]: dict(linked="0"),
+            reads["membership"]: dict(membership="[]"),
+            reads["assignments"]: dict(assignments="3"),
+            reads["challenge"]: None,
+            reads["person"]: None,
+        }
+        found.update({reads[name]: row for name, row in answers.items()})
+        asked = []
+
+        def read(sql, *args):
+            asked.append(sql)
+            return found[sql]
+
+        return read, asked
+
+    def test_readiness_runs_registry_proofs_judge_on_the_attended_reader(self):
+        read, asked = self.store()
+        with mock.patch.object(self.readiness, "LINK_READ", read):
+            check = self.readiness.link_reads()
+        self.assertIs(check["ok"], True)
+        self.assertEqual(
+            sorted(asked), sorted(self.readiness.link_steps.link.READS.values())
+        )
+        read, _ = self.store(person=dict(account_id="a", did_aw="d"))
+        with mock.patch.object(self.readiness, "LINK_READ", read):
+            self.assertIs(self.readiness.link_reads()["ok"], False)
+
     def test_the_reads_are_the_attended_paths_own(self):
         # The link step's reader: the same function, so the same database
         # and parameters as the attended path.

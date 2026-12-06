@@ -155,6 +155,11 @@ def link_reads_check(judge):
     )
 
 
+def link_reads():
+    """Registry Proof's ready_faults through the attended path's reader."""
+    return link_reads_check(lambda: link_steps.link.ready_faults(LINK_READ))
+
+
 def main(argv):
     if len(argv) != 4:
         raise SystemExit(__doc__.split("Usage: ")[1])
@@ -177,7 +182,7 @@ def main(argv):
         started, sink_listing(address, time.monotonic() + 120), address
     )
     checks["store readback"] = store_check(store_row(time.monotonic() + 30))
-    checks["link reads"] = link_reads_check(lambda: link.ready_faults(LINK_READ))
+    checks["link reads"] = link_reads()
     output.write_text(json.dumps(checks, indent=2) + "\n")
     return 0
 
