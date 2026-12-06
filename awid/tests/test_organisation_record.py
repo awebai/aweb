@@ -47,18 +47,15 @@ def record():
         "definition_commit": "c" * 40,
         "every_agent_answers_to_a_person": True,
         "admin_team_id": f"admin:{DOMAIN}",
-        "admitted_people": [PERSON],
         "teams": [
             {
                 "team_id": f"admin:{DOMAIN}",
-                "people": [PERSON],
                 "machine_ids": ["build-1"],
                 "permanent_agents": [{"did_aw": AGENT, "owner_did_aw": PERSON}],
                 "operations": [],
             },
             {
                 "team_id": f"stewards:{DOMAIN}",
-                "people": [PERSON],
                 "machine_ids": [],
                 "permanent_agents": [],
                 "operations": ["admins.admit"],
@@ -142,10 +139,8 @@ async def test_signature_covers_the_explicit_applied_person_rule(record):
 async def test_admin_team_with_only_an_ownerless_declared_permanent_agent(record, rule):
     record["definition_commit"] = None
     record["every_agent_answers_to_a_person"] = rule
-    record["admitted_people"] = []
     admin = record["teams"][0]
     record["teams"] = [admin]
-    admin["people"] = []
     admin["machine_ids"] = []
     del admin["permanent_agents"][0]["owner_did_aw"]
 
@@ -162,11 +157,17 @@ async def test_admin_team_with_only_an_ownerless_declared_permanent_agent(record
 
 
 @pytest.mark.parametrize("rule", [True, False])
-def test_admin_team_needs_a_person_or_permanent_agent(record, rule):
+def test_admin_team_without_declared_agents_is_well_formed(record, rule):
+    # Admin membership is held by the registry; an empty declaration in the
+    # record proves nothing about it, so the record does not refuse it.
     record["every_agent_answers_to_a_person"] = rule
-    record["teams"][0]["people"] = []
     record["teams"][0]["permanent_agents"] = []
-    with pytest.raises(ValueError, match="admin team has no members"):
+    assert validate_organisation_record(record, domain=DOMAIN) == record
+
+
+def test_admin_team_must_be_a_team_in_the_record(record):
+    record["admin_team_id"] = f"absent:{DOMAIN}"
+    with pytest.raises(ValueError, match="admin team is missing"):
         validate_organisation_record(record, domain=DOMAIN)
 
 
@@ -179,19 +180,32 @@ def test_permanent_agent_can_name_an_agent_declared_in_another_team(record, rule
     assert validate_organisation_record(record, domain=DOMAIN) == record
 
 
-def test_permanent_agent_owner_must_be_declared_or_admitted(record):
+@pytest.mark.parametrize("rule", [True, False])
+def test_permanent_agent_owner_is_configuration_not_a_declared_member(record, rule):
+    # The owner is a reference in the agent's configuration; whether it is a
+    # current member is the registry's fact, never closed over the record.
+    record["every_agent_answers_to_a_person"] = rule
     record["teams"][0]["permanent_agents"][0]["owner_did_aw"] = stable_id_from_did_key(
         CONTROLLER_KEY
     )
-    with pytest.raises(
-        ValueError, match="permanent agent owner is absent from the record"
-    ):
+    assert validate_organisation_record(record, domain=DOMAIN) == record
+
+
+@pytest.mark.parametrize("owner", [None, "ana", PERSON.upper()])
+def test_present_permanent_agent_owner_must_be_an_identity(record, owner):
+    record["teams"][0]["permanent_agents"][0]["owner_did_aw"] = owner
+    with pytest.raises(ValueError):
         validate_organisation_record(record, domain=DOMAIN)
 
 
-def test_present_permanent_agent_owner_must_be_an_identity(record):
-    record["teams"][0]["permanent_agents"][0]["owner_did_aw"] = None
-    with pytest.raises(ValueError, match="invalid organisation record did:aw"):
+@pytest.mark.parametrize("people", [[], [PERSON]])
+@pytest.mark.parametrize("place", ["admitted_people", "team people"])
+def test_the_record_carries_no_people(record, place, people):
+    if place == "admitted_people":
+        record["admitted_people"] = people
+    else:
+        record["teams"][0]["people"] = people
+    with pytest.raises(ValueError, match="invalid organisation record fields"):
         validate_organisation_record(record, domain=DOMAIN)
 
 
@@ -216,8 +230,6 @@ def test_person_rule_must_be_an_explicit_boolean(record, value):
     [
         ("name", "Ana"),
         ("address", "ana@example.com"),
-        ("admitted_people", ["ana"]),
-        ("admitted_people", [PERSON, PERSON]),
     ],
 )
 def test_closed_projection_refuses_display_data_and_invalid_ids(record, field, value):
@@ -230,6 +242,25 @@ def test_closed_projection_refuses_display_data_and_invalid_ids(record, field, v
                 "record": record,
             }
         )
+
+
+@pytest.mark.parametrize(
+    ("field", "values"),
+    [
+        ("machine_ids", ["build-1", "build-1"]),
+        ("permanent_agents", [{"did_aw": AGENT}, {"did_aw": AGENT}]),
+    ],
+)
+def test_record_arrays_hold_unique_ids(record, field, values):
+    record["teams"][0][field] = values
+    with pytest.raises(ValueError, match="duplicate organisation record identifier"):
+        validate_organisation_record(record, domain=DOMAIN)
+
+
+def test_record_teams_are_unique(record):
+    record["teams"][1]["team_id"] = record["teams"][0]["team_id"]
+    with pytest.raises(ValueError):
+        validate_organisation_record(record, domain=DOMAIN)
 
 
 @pytest.mark.parametrize(
@@ -280,6 +311,7 @@ def test_origin_only_update_preserves_exact_previous_bytes(default):
 
 @pytest.mark.asyncio
 async def test_record_patch_carries_the_exact_nested_value_and_proof(signed_record):
+    """The plan and proof bytes; serving is test_organisation_record_serving.py."""
     request = _update(organisation_record=signed_record)
     plan = controller_http_plan(request)
     assert json.loads(plan.body) == {"organisation_record": signed_record}
@@ -293,27 +325,9 @@ async def test_record_patch_carries_the_exact_nested_value_and_proof(signed_reco
     )
     assert json.loads(_cover(both))["default_delivery_origin"] == ""
 
-    def capture(http_request):
-        assert http_request.method == "PATCH"
-        assert str(http_request.url) == ORIGIN + PATH
-        assert http_request.content == plan.body
-        assert "X-AWEB-Signed-Payload" in http_request.headers
-        return httpx.Response(
-            200, json={"domain": DOMAIN, "organisation_record": signed_record}
-        )
-
-    client = RegistryClient(registry_url=ORIGIN, transport=httpx.MockTransport(capture))
-    try:
-        assert (
-            await client.controller_request(
-                request, controllers={"controller": CONTROLLER}, signer=_sign
-            )
-        )["organisation_record"] == signed_record
-        signed_record["record"]["definition_commit"] = "b" * 40
-        with pytest.raises(ControllerSigningError):
-            _cover(_update(organisation_record=signed_record))
-    finally:
-        await client.aclose()
+    signed_record["record"]["definition_commit"] = "b" * 40
+    with pytest.raises(ControllerSigningError):
+        _cover(_update(organisation_record=signed_record))
 
 
 @pytest.mark.asyncio

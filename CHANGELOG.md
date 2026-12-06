@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- AWID migration `002_organisation_record.sql` adds the applied signed
+  organisation record column to a registry already at `001_registry.sql`,
+  which stays exactly as applied. `GET /v1/namespaces/{domain}` serves the
+  record and the controller-signed `PATCH` publishes it
+  ([awid-sot.md](docs/awid-sot.md)).
 - The server's and AWID's migrations are each one initial migration on a new
   database: `server/src/aweb/migrations/aweb/001_initial.sql` and
   `awid/src/awid_service/migrations/001_registry.sql`. Each creates exactly the

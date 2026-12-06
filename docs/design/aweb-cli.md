@@ -469,7 +469,7 @@ cut.
 | Team create: `id team create --name N --namespace D` (.11.3) | `aw id team create --namespace D`, with the controller key under `~/.awid/controllers/` and the team key written to `~/.awid/team-keys/`; the registry from `--registry`, `AWID_REGISTRY_URL` or the default; `--display-name`, `--hosted`, `--team`, `--org`, `--request-id` and `--show-token` select hosted or sibling creation | the namespace controller in the selected home's `controllers/`, refused `controller_key_missing` when absent; the pin as for `id create` (identity, else controller metadata, else a required `--registry`); the namespace's `_awid` record checked to name the controller and the pin before any registry request; the namespace registered through `id create`'s owner when absent; the team key saved exclusively in the home's `team-keys/` before the registry pins it, so the same command completes an interrupted create, and a key an earlier run set aside is restored only when the registry pins exactly that key; the controller and pin rechecked under the home lock at each local write after a registry request; the team created through the standing registry's `create_team`, which signs `{name, team_did_key}`. Answer: `{status: "created", team_id, team_did_key, team_key_path, registry_url}`. A 409 is success only when the read-back shows this run's key; otherwise the refusal keeps its code and adds the classification `team_name_taken` (the key this run saved is removed) or `team_name_unconfirmed` (it is set aside). Flags not carried, each with its reason: `--display-name`, since the contract's argv has none; `--hosted`, `--team`, `--org`, `--request-id` and `--show-token`, because hosted and sibling creation are the pilot's, not the client's | needs review |
 | Team service binding: `id team register`, `set-server`, `show-server` (.11.3) | `aw id team register --service URL --team T`, which discovers the registration endpoint from the service and signs the URL it finds, with `--registry`, `--dry-run` and `--timestamp`; `aw id team set-server --team N --namespace D --url URL` and `show-server --team N --namespace D`, with `--registry`; the team key from `~/.awid/team-keys/`; the registry from `--registry`, `AWID_REGISTRY_URL`, discovery or the default | the contract's argv (team_register, team_set_server, team_show_server): `id team register --service BASE --team T`, T the canonical team id; `id team set-server --team N --namespace D --url BASE`; `id team show-server --team N --namespace D`. `--team` is the root selector. Register and set-server run in the team controller's home, the one whose `id team create` holds the team key and the namespace controller's pin, chosen as for team create and checked against the namespace's `_awid` record before any registry request. They sign only with the team key this home holds, refused `team_key_missing` when it holds none and refused unless the registry pins exactly that key; a private team's refusal of the read that key signs is that refusal. `--service` is the service's API base with its mount, as set-server's `--url` and `workspace connect --service` name it: `https://host/api` for a service mounted under `/api`, `https://host` for one served at its origin's root as `aweb serve` serves it. Register signs aw's canonical `team_service_register` payload `{operation, awid_team_id, service_url, dry_run: false, timestamp}` with `service_url` that base's origin (no path), as the service compares it to its own origin, and posts it to the base's `/v1/teams/service-register`. Answer: `{status, awid_team_id, service_url, dry_run, timestamp, controller_did}` and the service's `next_steps` when it gives them: `status` is the service's outcome, every other field is the signed request's, and `controller_did` is the registry-pinned key that signed, never a key the service names. A refusal keeps the service's open code in `error.code` and `error.reason`, such as `service_url_mismatch`. Set-server publishes the `aweb.team-server/1` record naming BASE, the service's API base with its mount, which is the one base `workspace connect --service` accepts; it then reads the record back and verifies it as connect does. Answer: `{status: "published", team_id, server_url, audience, issued_at, team_did_key, registry_url}`; a record that is not newer is refused, naming `not_newer`. Show-server needs no selector or authority: it reads the registry the home records for the team (its membership's pin, else the pin of the namespace controller it holds), checked against the `_awid` record as connect checks it, and with no recorded pin the registry that record names, refused when it names none. It verifies the record as connect does, reading the team's current key with the home's own keys, so a private team's record is verified only from a home holding a member or team key. Answer as set-server's, `status: "verified"`; no record is classified `team_server_record_missing`. Not carried, each with its reason: register's service discovery, since a discovered locator never selects what the home signs (section 1.2); `--registry`, `--dry-run` and `--timestamp`, since the contract's argv has none; `AWID_REGISTRY_URL`, discovery and the default registry (section 1.2) | needs review |
 | Typed delivered-event read | none | none: the existing presentation vector is adopted | proposed (section 2.7) |
-| Channel on stdio, for an integration that is not an MCP host (the Hermes platform) | none: the Hermes platform drives `aw events stream`, `mail show`, `chat history`, `mail ack` and `chat read` itself | hidden `channel stdio`: channel-core's channel loop, embedded and run with node as `aw` embeds its wake runner, for the selected standing home; each awakening is one JSON line on stdout, and its stores are under `~/.config/aweb-standing`. The integration acks mail itself with `mail ack` once it has handled the message; chat is marked read on presentation | decided (coordinator 13c446bc; ack 6767d6aa) |
+| Channel on stdio, for an integration that is not an MCP host (the Hermes platform) | none: the Hermes platform drives `aw events stream`, `mail show`, `chat history`, `mail ack` and `chat read` itself | hidden `channel stdio`: channel-core's channel loop, embedded and run with node as `aw` embeds its wake runner, for the selected standing home; each awakening is one JSON line on stdout (a withheld notice teaches the seat's aweb binary and `--identity-home`, quoted, never `aw`), and each change of the event stream's state is a line `{"type":"stream_state","state":…}` whose fields and reading rule are `packages/channel-core/src/stdio_wire.ts` (times in milliseconds: `retry_in_ms`, `next_attempt_at_ms` in epoch milliseconds; an awakening has no top-level `type`, and a reader ignores any other typed line), and its stores are under `~/.config/aweb-standing`. The integration acks mail itself with `mail ack` once it has handled the message; chat is marked read on presentation | decided (coordinator 13c446bc; ack 6767d6aa) |
 | Mail send to an alias the selected team lacks | without an explicit `--team`, after the alias is confirmed absent from the selected team, may search the home's other workspace memberships, and switches team only for a unique match (`cli/go/cmd/aw/helpers.go`:504–593) | resolves a bare alias within the selected team. A failed lookup never switches teams (section 1.2): an alias miss that fell through to another team would change the team on failure, and a failure never changes binary, home, issuer, team or protocol (:131–132) | accepted (Antares 2e235508) |
 | Hidden mail flags `--legacy-plaintext` and `--new-conversation` | hidden: `--legacy-plaintext` is a deprecated alias for `--plaintext` on send and reply, and `--new-conversation` is accepted for compatibility with released OATS providers (`cli/go/cmd/aw/mail.go`:1056–1059, 1073–1074) | not carried. Released providers keep calling the frozen `aw` (:260–277); the framework on aweb is new, and the framework's argument array passes neither (`docs/vectors/standing-integration-contract-v1.json`:1978–1993) | accepted (Antares 2e235508) |
 | Identity-only send from a home with no team | signs as the identity alone, at the configured service (`cli/go/cmd/aw/mail_sender_selection.go`:19–58; `cli/go/cmd/aw/mail.go`:73–85 and `cli/go/cmd/aw/helpers.go`:401–415) | Identity-only send from a home with no team: not carried. A standing home's service is its team's signed server record (awid-sot.md:993-1011; section 1.2); a home with no team has none. | decided (Antares 9d214c32) |
@@ -1396,6 +1396,7 @@ rather than treating it as naming no registry.
 | --- | --- |
 | `aweb --identity-home H id create --no-address --registry R --json` | Create and register a machine DID with its own key and read back that binding. |
 | `aweb --identity-home H id create --local --json` | Create the local seat key and return its `did_key`. |
+| `aweb --identity-home H id create --local --expected-binding-file F --json` | The guarded local create (seat-binding r4 §4, the create row; its closed forms are under "The guarded local create" below). It creates the seat's key only for the binding and attempt F names, in H, the bound seat home, after before_create's checks, and binds that attempt in H before the key exists. The same attempt run again recovers the same key; another attempt, binding or home refuses and is kept as it is. A local identity only: no certificate, registration, admission, connect or wake. |
 | `aweb id child invite --kind agent --recipient NOTE [--subject-id DID] [--expires TTL] --json` | Return `invitation_id`, `parent`, `domain`, `kind` and `expires_at`. A person's invitation for a B10 machine requires `--subject-id`, the machine's registered DID; without it, that lane is refused. Before any file is exchanged, the issuer resolves the DID's current key at the selected registry, and retains the exact DID and key in the private invitation. A request for another ID or key is refused with nothing signed. `--recipient` is required, as in `aw`, and keeps `aw`'s meaning: a private note that grants nothing and is never exported. On the local-seat path, the first valid request binds under the machine's exact private invitation, as in `aw`. |
 | `aweb id parent request --invitation-id ID --parent DID --domain D --out FILE --json` | Write the signed request to a named file. Stdout is one JSON summary with `request_id`, `invitation_id`, `id`, `kind` and `fingerprint`. Keep the terminal fingerprint available for the independent comparison. |
 | `aweb id child receive FILE --json`, `aweb id child pending --json`, `aweb id child show ID --json` | Use the retained request state with the released command's JSON fields. The receive and show views include `request_id`, `state` and `fingerprint`. |
@@ -1403,7 +1404,7 @@ rather than treating it as naming no registry.
 | `aweb id child approve ID --out FILE` | Issue the bound child certificate and write the existing signed response to the file. For a person approving a B10 machine, the person's own ID must already be registered and valid (`id-certificates.md`:1127–1129). The person then confirms, at an interactive terminal, the exact retained request and the fingerprint obtained independently from the machine's terminal. This is B10's scoped machine confirmation, not a general rule for agent issuance (B10 §3 step 4 and §3.1; `id-certificates.md`:1238–1242, 1248–1255). A machine signs its local seat under its own current verified chain (:1331–1348). |
 | `aweb --identity-home H id child --as-root --domain D [--registry R] invite --kind human\|agent --recipient NOTE [--expires TTL] --json`, and `receive`, `pending`, `show`, `refuse` and `approve` with the same selector | `aw`'s `id child --as-root` (`cli/go/cmd/aw/id_child.go`:163–188, `id_create_parent.go`:117–165 at `584ca030e6`), from the home that holds D's controller (§3.1 `controllers/`), refused `controller_key_missing` when it holds none. The pin is found as for team create. For `invite`, `receive` and `approve`, D's `_awid` record must name the controller and the pin before anything is written, and `approve` checks it again just before it signs, after any wait. `pending`, `show` and `refuse` read and change only the home's stored invitations, and check no DNS. The parent is `{kind: namespace, id: D}`. Only the root invites a person (`--kind human`), and never with `--subject-id`. Approving a person needs the root at an interactive terminal, confirming the retained request's fingerprint that the person told it (`aw` :640–656); a no signs nothing. An agent child needs no confirmation. Status is read for the child, since the namespace's open epoch decides the issuing key. The controller and pin are rechecked under the home lock before each write and signature. `--as-root` excludes `--human`; `--domain` and `--registry` need `--as-root`. |
 | `aweb id parent import FILE --domain D [--registry R] --json` | Verify the response against the retained request. For a registered subject, register the byte-identical leaf with its own key (`awid-sot.md`:1300–1305). Report registered success only when the current head is registered and valid for the exact subject, key and person parent, and the registry's current certificate ID equals the ID of the exact issued leaf. A valid head with a different leaf does not settle this attempt (B10 §3 steps 5–6). For a local seat, install its carried chain. Keep `request_id`, `id`, `registration` and the existing optional registration and installation fields. |
-| `aweb id seat-binding preflight --expected-binding-file F --json` | The read-only per-seat binding check proposed in B9's seat-binding proposal (r4 §3). It takes no lock and writes nothing, and it never selects a home from the environment or `--identity-home`. Keys are read only by their existing owners: the machine's signing key, to check that it is the key the machine's record names, and, for a private team, the reader home's own key, which signs the read of the team's server record. F must be an absolute, clean path to a regular file the operator owns. A special file is refused before any open, and the open cannot block. F is opened without following a link, not group- or other-writable, at most 16384 bytes. It holds one strict JSON object: no duplicate members, depth at most 16, closed shapes. This client answers `resolve` and the `before_create` check; every other stage is refused as input before any read. Both read the machine at its record's pin, checked against its domain's `_awid` record. The machine must be a valid registered agent whose actual key, record and current registered leaf agree, and whose immediate parent and nearest human are both the bound person. They also read the team's signed server record from the bound reader home, at the bound registry and API base. `resolve` answers the expected binding with the machine's actual key. `before_create` also requires a fresh seat home, the machine's registry to be the team's (a fresh seat is first admitted at its issuer's registry, so the known split is a `seat_binding_mismatch`, though `resolve` reports both facts), and the G5 membership proof. That proof is a five-member artifact (`registry_url`, `team_id`, `certificate_id`, `certificate_sha256`, `certificate`, in that order, then one LF), read by its `membership` reference under F's file policy and digest. Its certificate must name the bound person globally, at the key the person's ID status holds current, and must be current at the team's checked pin. Results are bounded at 32768 bytes. Refusals use the existing error envelope: `seat_binding_input` and `seat_binding_mismatch` exit 2, and `seat_binding_unavailable` exits 1, with the message cut to 2048 bytes. The native read does not check `client` or the enrollment's contents. |
+| `aweb id seat-binding preflight --expected-binding-file F --json` | The read-only per-seat binding check proposed in B9's seat-binding proposal (r4 §3). It takes no lock and writes nothing, and it never selects a home from the environment or `--identity-home`. Keys are read only by their existing owners: the machine's signing key, to check that it is the key the machine's record names, and, for a private team, the reader home's own key, which signs the read of the team's server record. F must be an absolute, clean path to a regular file the operator owns. A special file is refused before any open, and the open cannot block. F is opened without following a link, not group- or other-writable, at most 16384 bytes. It holds one strict JSON object: no duplicate members, depth at most 16, closed shapes. This client answers `resolve` and the `before_create`, `before_issue` and `before_admission` checks; `before_activation` is refused as input before any read. Both read the machine at its record's pin, checked against its domain's `_awid` record. The machine must be a valid registered agent whose actual key, record and current registered leaf agree, and whose immediate parent and nearest human are both the bound person. They also read the team's signed server record from the bound reader home, at the bound registry and API base. `resolve` answers the expected binding with the machine's actual key. `before_create` also requires a fresh seat home, the machine's registry to be the team's (a fresh seat is first admitted at its issuer's registry, so the known split is a `seat_binding_mismatch`, though `resolve` reports both facts), and the G5 membership proof. That proof is a five-member artifact (`registry_url`, `team_id`, `certificate_id`, `certificate_sha256`, `certificate`, in that order, then one LF), read by its `membership` reference under F's file policy and digest. Its certificate must name the bound person globally, at the key the person's ID status holds current, and must be current at the team's checked pin. `before_issue` (its input also carries `seat: {did_key}`, the key the seat's guarded create answered) reads, before any network read, that the bound seat home is standing and holds what that create made for this binding: a `done` retained record (`seat-create.json`) naming the binding, the home and `seat.did_key`; the local identity at that key with no stable ID or registry; that key as `signing.key`; and no installed chain, so nothing has been issued to it. Anything else is a `seat_binding_mismatch`. It then makes `before_create`'s machine, team, registry and membership reads, and answers `{surface, mode, stage, binding_id, machine, team, seat: {did_key}, membership}`. It reads; it does not lease the machine's signature, which stays with the issuing owner's own checks. `before_admission` (with the same `seat` and `membership`) reads, before any network read, the same created seat, now issued: pinned at the issuer's registry, with an installed chain whose leaf is `seat.did_key` in the issuer's domain and whose immediate parent is the bound machine; a seat not yet issued, another seat's chain, another machine's leaf or another pin is a `seat_binding_mismatch`. After `before_create`'s machine, team, registry and membership reads, it verifies the seat's chain at its pin, checked against the issuer domain's `_awid` record, as a valid agent whose nearest human is the bound person, and answers `{surface, mode, stage, binding_id, machine, team, seat: {did_key, identity_scope: "local", certificate_id, immediate_parent, nearest_human, valid: true}, membership}`, `certificate_id` being the installed leaf's. Neither stage signs, admits or grants anything; each answers native facts at its read. Results are bounded at 32768 bytes. Refusals use the existing error envelope: `seat_binding_input` and `seat_binding_mismatch` exit 2, and `seat_binding_unavailable` exits 1, with the message cut to 2048 bytes. The native read does not check `client` or the enrollment's contents. |
 | `aweb id team fetch-cert --human DID --human-domain D --team N --namespace DT --cert-id C --export FILE [--json]` | The self-held person's export of their own membership, the artifact the preflight's `membership` reference names. Both person selectors and a file are required. Either person selector given, even empty, selects the export. These are refused as usage before anything is read: `--export` with an explicit `--identity-home` or `--force`, and `--export -` or an empty path. No ambient or default home is consulted. The file is checked by the strict checked-output policy, as attachment output is, before anything is read and again just before the write: its path may have no `..` segment, no existing component of its path may be a link, with no exception for system or temporary-directory links, and the file must be absent or a regular file; otherwise `export_path`. On macOS, name the physical path (`/private/tmp`, not `/tmp`). As for the issuer commands, the person must be at a terminal; their record and installed chain are read without the person's lock, and must verify as a current human at the record's pin under their own domain's `_awid` record. The team namespace's `_awid` record must allow that same pin. The member read is signed through the person's signing session as the record's key, and the record and chain are read again after the passphrase prompt, before the signature is used. The certificate must name the person, at that key, globally, in the team, and be current. Nothing is installed. The artifact must be one the preflight reads. The certificate field is kept as the registry returned it, and must be at most 8192 bytes. The whole artifact must be at most 16384 bytes, with its LF. Either bound exceeded is `export_too_large`, and an artifact the preflight's reader otherwise refuses is `export_invalid`; neither writes a file. The file is created exclusively with mode 0644 and its exact form. Output is `status: exported`, with `team_id`, `certificate_id`, `certificate_sha256` and `export_path`, the absolute path that was checked and written. An existing file is refused `export_exists`. If the write fails after the file was linked into place, that is `export_unconfirmed` with exit 1, and the file is kept. Without `--export` and the person selectors, fetch-cert installs into the selected home as before. |
 | `aweb id team fetch-cert --human DID --human-domain D --team N --namespace DT --cert-id C [--force] [--json]` | The self-held person installs their own membership into their person record, as `aw`'s human participation does (`cmd/aw/human_participation.go`). Juan approved this port on 5 December 2026 (aweb-adyx.11.2.4). Both person selectors are required, and an explicit `--identity-home`, `AWEB_STANDING_IDENTITY_HOME` or `AWEB_IDENTITY_HOME` is refused as usage before anything is read: a person is one principal and no home. The fetch is the export's, with the same checks and one signing session. The certificate is then written beside the person's record, with `teams.yaml` naming it, the certificate's alias and the person's pin as the membership's registry, under the person's record lock after the record is read again. The same certificate, compared in full, is `already_installed` with no change; another for the team is refused `certificate_conflict` unless `--force` replaces it. No key is written. |
 | `aweb workspace connect --human DID --human-domain D --service U [--team T] [--json]` | The person connects their installed membership to U, as `aw`'s human connect does. Before any request to U: U is an exact canonical base; the person is at a terminal and current at their pin; the installed certificate names them globally at their key, was installed from their pin and records no other service; the team namespace's `_awid` record allows the pin; and the team's server record verifies under the team's current key and names U. A private team is read as its member through the person's session. The connect is signed through that session with the person's chain, and the service must answer `agent_type` human, the team and the certificate's alias, or nothing is recorded. The service is then recorded for the membership under the person's lock. One prompt for the command. |
@@ -1431,6 +1432,135 @@ proposed standing-edition delta. They need protocol review and the consumer's
 approval before the framework relies on them, but that does not stop the client
 commands from being built.
 
+#### The guarded local create
+
+`aweb --identity-home H id create --local --expected-binding-file F --json`
+is r4 §4's create effect, with the current G5 membership reference that
+before_create reads. r4 predates that reference, so its effect object is not
+taken verbatim. Proposed: the effect mode, the answer and the record below
+need source, Protocol and consumer review before the framework relies on
+them.
+
+**Input.** F is read under the preflight's file policy and strict parser
+(the row above). It holds exactly:
+
+```
+CreateEffect = {surface:Surface, mode:"effect", binding:Binding, seat:null,
+                call:{operation:"create", attempt_key:UUID, arguments:{}},
+                prior:null, membership:Ref}
+```
+
+Surface, Binding, Ref and UUID are r4 §2-§3's, as the preflight reads them.
+`binding.binding_id` names the bound seat; `call.attempt_key` names this
+create attempt, which the caller retains and passes again on a retry. Neither
+stands in for the other, and a retry never takes a new attempt key. The
+attempt's intent is F's exact bytes: their SHA-256 is `intent_sha256`, with no
+normalization or reserialization. The preflight's `readSeatBindingInput`
+refuses `mode:"effect"`, and this create refuses every other mode. Other
+operations' effect forms (r4 §4) are not read by this client.
+
+**Flags.** `--expected-binding-file` needs `--local`, `--json` and an explicit
+`--identity-home`, and takes none of `--registry`, `--no-address`, `--name`
+or `--domain`. Each is refused as usage, exit 2, before F is read.
+
+**Order.**
+
+1. H must resolve to the same root as `binding.seat_home`; otherwise
+   `seat_binding_mismatch`.
+2. H's retained attempt (`seat-create.json`, below) is read, never inferred:
+   - none: H must be fresh or hold only a valid standing marker, the local
+     create-lock file and the native atomic writer's regular staging files.
+     This keyless initialization prefix carries no prior attempt or identity
+     authority. An unrecorded key, identity, unguarded create record or any
+     other file is `seat_binding_mismatch` and is never adopted;
+   - another attempt (any of `binding_id`, `attempt_key`, `seat_home` or
+     `intent_sha256` differs): `seat_binding_mismatch`;
+   - this attempt, done: H must still hold exactly the local identity it
+     names. The answer is `already_exists`, with nothing read from the
+     network and nothing written; otherwise `seat_binding_mismatch`.
+3. The machine, team and membership checks repeat for a fresh home, a keyless
+   initialization prefix or an unfinished attempt: the machine directly under
+   the person, the team's signed server record, the same registry for the machine and the
+   team, and the person's current membership (G5). Their refusals are the
+   preflight's codes and exits. Nothing has been written yet.
+   These checks share one 60-second context deadline, or the caller's earlier
+   deadline; expiry is `seat_binding_unavailable`, exit 1, before any write.
+   Individual HTTP requests also retain `AWEB_HTTP_TIMEOUT` (default 30 s).
+   The total budget is not restarted for each DNS or HTTP read.
+4. The home is marked and the local create's lock taken. A busy create lock
+   or home lock in any phase is `seat_binding_unavailable`, exit 1. Under
+   both locks, the retained record is read again. If absent, the exact
+   keyless file set in step 2 is checked again and native staging leftovers
+   removed; only then is the intent recorded `intended`, before any key.
+   Generic before_create preflight still requires a fresh home.
+   Both locks are operating-system locks (`flock` on Unix, `LockFileEx` on
+   Windows); process death releases them. The lock file may remain, but does
+   not keep the home locked. A killed run with a retained intent can therefore
+   resume with the same F after its checks pass.
+5. The key is installed by the local create's own writer
+   (`unaddressed-identity-create.json`, then `signing.key`). A home whose
+   identity this attempt already wrote keeps its key.
+6. `identity.yaml` is written as the local create writes it.
+7. The attempt is recorded `done` with the key's `did_key`, the local
+   create's record is removed, and only then is the answer printed.
+
+An interruption before intent retention can leave the keyless initialization
+prefix. A retry repeats all checks and records its intent, answering `created`;
+there is no earlier bound attempt or key to adopt. After intent retention, the
+same F completes that attempt with any already-installed key, answering
+`resumed`; another F refuses (step 2). A completed replay is historical local
+create recovery, not a new authority check for issuance or admission.
+
+**The retained attempt.** `seat-create.json` in H, written by the home's
+atomic writer under the home lock (mode 0600), at most 4096 bytes, closed:
+
+```
+{version:1, binding_id:UUID, attempt_key:UUID, seat_home:Path,
+ intent_sha256:Hash, state:"intended"|"done", did_key?:DIDKey}
+```
+
+`did_key` is present exactly when `state` is `done`. No key material is in
+it. The reader requires exactly one JSON document, allowing trailing whitespace
+and the writer's LF; extra documents or trailing garbage are
+`seat_binding_mismatch` and change nothing. It is one of the standing home's
+own files (§3.1). An unguarded
+`id create --local` never treats a home holding it as its own: it refuses
+`identity_exists`.
+
+**Answer.** One JSON document and a newline, exit 0:
+
+```
+CreateEffectOK = {surface:Surface, mode:"effect", operation:"create",
+                  binding_id:UUID, attempt_key:UUID, intent_sha256:Hash,
+                  status:"created"|"resumed"|"already_exists",
+                  seat:{did_key:DIDKey}}
+```
+
+`created`: this run recorded the attempt. `resumed`: this run completed an
+attempt an earlier run recorded. `already_exists`: the attempt was done
+already. In every case `seat.did_key` is the key H holds for this attempt.
+A consumer checks `intent_sha256` against its own F and takes
+`seat.did_key` as the confirmed seat key (r4 §4 `Seat`).
+
+**Refusals.** The existing error envelope:
+- `seat_binding_input`, exit 2: F's shape, policy or bounds;
+- `seat_binding_mismatch`, exit 2: a verified mismatch, including another
+  home, attempt or binding, and a home this attempt did not make;
+- `seat_binding_unavailable`, exit 1: an unread fact, or another run of the
+  create holding the home.
+
+Only the documented answer and refusal envelopes, with their specified exits,
+carry meaning: a kill, signal, exit 70, malformed/non-JSON or over-bound output
+is an unknown ending to the consumer, never a refusal or a success.
+
+A refusal before step 4 writes nothing. From step 4 on, earlier initialization
+or attempt writes remain for a checked retry or an operator to inspect; a
+refusal does not adopt an unrecorded identity or discard the retained intent.
+
+**Not in this create.** The certificate, its registration, admission,
+connect and wake are later operations with their own owners. They are not
+made available by this create.
+
 ### 3.1 The standing home's private layout
 
 These file names and formats are private to the clean client: no other program
@@ -1442,6 +1572,7 @@ existing `awconfig` and `awid` record types are reused where they fit.
 | `standing-home.json` | `{"type":"aweb-standing-home","version":1}`, written first by a create. It is the one difference from an `aw` home, and the resolver tells the two clients' homes apart by it | the §1.2 resolver (`internal/standinghome`) |
 | `unaddressed-identity-create.json` | `aw`'s record of a create in progress: `version` and `registry_url`. `signing.key` supplies the DID again on retry | create, as `aw` writes it |
 | `unaddressed-identity-create.json.lock` | `aw`'s lock beside that record, which serializes create attempts | create, as `aw` takes it |
+| `seat-create.json` | A guarded local create's retained attempt: the binding, attempt, seat home and intent digest it was made for, `intended` before its key exists and `done` with the key's `did_key` before it answers. No key material. Kept after the create, so the same attempt answers again ("The guarded local create", §3) | `id create --local --expected-binding-file`, this client's |
 | `signing.key` | The home's private key, in `aw`'s format, mode 0600 | create |
 | `identity.yaml` | The completed identity, in `aw`'s format | create |
 | `id-chain.json` | The installed chain | import (`awconfig.SaveInstalledIDChain`) |
@@ -1725,9 +1856,14 @@ it remains separate from the joining subject's body chain. The new closed mint
 DTO must refuse a body `id_chain` as an unknown key. Its live certificate owner
 must verify one exact starter identity/key/chain observation and uses that same
 positive result for current same-team membership and the verified nearest-human
-default. Missing or advisory header proof refuses even with explicit
-`for_human`; unavailable evidence remains unavailable, never a null default.
-The builder itself resolves no human default or current authority.
+default. Missing positive proof or an advisory chain result refuses even with
+explicit `for_human`; unavailable evidence remains unavailable, never a null
+default. An enrolled registered starter may omit the header only when the
+existing identity verifier resolves its current chain through the authoritative
+enrollment domain and returns a positive current identity verdict for the
+certificate-bound ID and key (the [enrolled identity omission
+rule](../id-certificates.md)). Omission alone and an ordinary legacy/chainless
+authentication success supply no such verdict. The builder itself resolves no human default or current authority.
 
 This header-only carrier supersedes the initial optional body carrier for this
 new profile (Protocol `c744dd35`, Pilot `51fb6e87`). Consumer accounting: the

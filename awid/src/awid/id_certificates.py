@@ -13,6 +13,7 @@ import inspect
 import json
 import math
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Awaitable, Callable
@@ -504,6 +505,166 @@ def namespace_authority_valid(
         return False
 
 
+def validated_namespace_epochs(namespace: Any, now: datetime) -> list[dict[str, Any]]:
+    """The status answer's namespace epoch history, in sequence order.
+
+    The namespace object holds exactly ``epochs`` and, when present,
+    ``delegation``. Sequences run 1..n, the first epoch is ``replaced``, each
+    successor follows its retired predecessor (a ``rotated`` one at the same
+    witness time), no witness is later than ``now``, and only the last epoch
+    is open. Raises ``IDCertificateError("evidence_unavailable")`` otherwise
+    (docs/id-certificates.md "Namespace epochs").
+    """
+    _fields(
+        namespace,
+        "epochs delegation" if "delegation" in namespace else "epochs",
+    )
+    epochs = namespace["epochs"]
+    if type(epochs) is not list or not epochs:
+        raise IDCertificateError("evidence_unavailable")
+    for n, e in enumerate(epochs):
+        _fields(e, "seq did_key registered_at retired_at continuity")
+        if _sequence(e["seq"]) != n + 1 or e["continuity"] not in (
+            "rotated",
+            "replaced",
+        ):
+            raise IDCertificateError("evidence_unavailable")
+        _id(e["did_key"], key_only=True)
+        start = _witness(e["registered_at"])
+        end = _witness(e["retired_at"]) if e["retired_at"] is not None else None
+        if start > now or (end is not None and (end < start or end > now)):
+            raise IDCertificateError("evidence_unavailable")
+        if n == 0 and e["continuity"] != "replaced":
+            raise IDCertificateError("evidence_unavailable")
+        if n:
+            prev = epochs[n - 1]
+            if prev["retired_at"] is None or _witness(prev["retired_at"]) > start:
+                raise IDCertificateError("evidence_unavailable")
+            if (
+                e["continuity"] == "rotated"
+                and prev["retired_at"] != e["registered_at"]
+            ):
+                raise IDCertificateError("evidence_unavailable")
+    if epochs[-1]["retired_at"] is not None:
+        raise IDCertificateError("evidence_unavailable")
+    return epochs
+
+
+@dataclass(frozen=True)
+class NamespaceEpoch:
+    """One witnessed namespace controller epoch, exactly as served."""
+
+    seq: int
+    did_key: str
+    registered_at: str
+    retired_at: str | None
+    continuity: str
+
+
+class NamespaceEpochsError(Exception):
+    """A namespace-only status read that yields no snapshot.
+
+    ``code`` is ``evidence_unavailable`` when the registry answered 503
+    (it could not give coherent evidence now), and ``evidence_malformed``
+    when it answered with evidence that is not a valid namespace-only
+    snapshot of the requested domain.
+    """
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class NamespaceEpochSnapshot:
+    """A validated namespace-only status snapshot.
+
+    It is evidence for a consumer to bind (controller, delegation, DNS, pin
+    and freshness); it grants no authority by itself. ``acquired_monotonic_ns``
+    is the local monotonic clock read before the request was sent, so
+    ``age_seconds`` never reads younger than the evidence is.
+    """
+
+    domain: str
+    observed_at: str
+    epochs: tuple[NamespaceEpoch, ...]
+    delegation: dict[str, str] | None
+    acquired_monotonic_ns: int
+
+    @property
+    def open_epoch(self) -> NamespaceEpoch:
+        return self.epochs[-1]
+
+    def age_seconds(self) -> int:
+        """Whole seconds since acquisition began, rounded up."""
+        return -(-(time.monotonic_ns() - self.acquired_monotonic_ns) // 1_000_000_000)
+
+
+def namespace_epoch_request(domain: str) -> dict[str, Any]:
+    """The namespace-only status request ``{v: 1, domain, ids: []}``.
+
+    ``domain`` must already be canonical (lowercase labels, no trailing dot);
+    anything else raises ``ValueError`` before any read.
+    """
+    try:
+        _domain(domain)
+    except IDCertificateError as exc:
+        raise ValueError(f"{domain!r} is not a canonical domain") from exc
+    return {"v": 1, "domain": domain, "ids": []}
+
+
+def decode_namespace_epoch_snapshot(
+    status: Any, domain: str, *, acquired_monotonic_ns: int
+) -> NamespaceEpochSnapshot:
+    """Decode the answer to ``{v: 1, domain, ids: []}`` for ``domain``.
+
+    Raises ``NamespaceEpochsError("evidence_malformed")`` for anything but a
+    complete, consistent namespace-only snapshot of exactly that domain.
+    """
+    try:
+        _fields(status, "v domain observed_at namespace identities missing")
+        if type(status["v"]) is not int or status["v"] != 1:
+            raise IDCertificateError("evidence_unavailable")
+        if (
+            status["domain"] != domain
+            or status["identities"] != []
+            or status["missing"] != []
+        ):
+            raise IDCertificateError("evidence_unavailable")
+        epochs = validated_namespace_epochs(
+            status["namespace"], _witness(status["observed_at"])
+        )
+        # An omitted delegation is the valid no-delegation answer; a present
+        # one, including null, must be the closed witness object.
+        delegation = None
+        if "delegation" in status["namespace"]:
+            delegation = status["namespace"]["delegation"]
+            _fields(delegation, "parent_domain parent_controller_key controller_key")
+            _domain(delegation["parent_domain"])
+            _id(delegation["parent_controller_key"], key_only=True)
+            _id(delegation["controller_key"], key_only=True)
+            delegation = dict(delegation)
+        return NamespaceEpochSnapshot(
+            domain=domain,
+            observed_at=status["observed_at"],
+            epochs=tuple(NamespaceEpoch(**e) for e in epochs),
+            delegation=delegation,
+            acquired_monotonic_ns=acquired_monotonic_ns,
+        )
+    except (
+        IDCertificateError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RecursionError,
+    ) as exc:
+        raise NamespaceEpochsError(
+            "evidence_malformed",
+            f"the namespace status answer for {domain} is not a valid snapshot",
+        ) from exc
+
+
 class _IDStatus:
     def __init__(self, evidence: IDChainEvidence, domain: str):
         s, authority = evidence.status, evidence.namespace_authority
@@ -514,43 +675,7 @@ class _IDStatus:
             if type(s["v"]) is not int or s["v"] != 1 or s["domain"] != domain:
                 raise IDCertificateError("evidence_unavailable")
             self.now = _witness(s["observed_at"])
-            _fields(
-                s["namespace"],
-                "epochs delegation" if "delegation" in s["namespace"] else "epochs",
-            )
-            self.epochs = s["namespace"]["epochs"]
-            if type(self.epochs) is not list or not self.epochs:
-                raise IDCertificateError("evidence_unavailable")
-            for n, e in enumerate(self.epochs):
-                _fields(e, "seq did_key registered_at retired_at continuity")
-                if _sequence(e["seq"]) != n + 1 or e["continuity"] not in (
-                    "rotated",
-                    "replaced",
-                ):
-                    raise IDCertificateError("evidence_unavailable")
-                _id(e["did_key"], key_only=True)
-                start = _witness(e["registered_at"])
-                end = _witness(e["retired_at"]) if e["retired_at"] is not None else None
-                if start > self.now or (
-                    end is not None and (end < start or end > self.now)
-                ):
-                    raise IDCertificateError("evidence_unavailable")
-                if n == 0 and e["continuity"] != "replaced":
-                    raise IDCertificateError("evidence_unavailable")
-                if n:
-                    prev = self.epochs[n - 1]
-                    if (
-                        prev["retired_at"] is None
-                        or _witness(prev["retired_at"]) > start
-                    ):
-                        raise IDCertificateError("evidence_unavailable")
-                    if (
-                        e["continuity"] == "rotated"
-                        and prev["retired_at"] != e["registered_at"]
-                    ):
-                        raise IDCertificateError("evidence_unavailable")
-            if self.epochs[-1]["retired_at"] is not None:
-                raise IDCertificateError("evidence_unavailable")
+            self.epochs = validated_namespace_epochs(s["namespace"], self.now)
             if not namespace_authority_valid(
                 domain,
                 authority,

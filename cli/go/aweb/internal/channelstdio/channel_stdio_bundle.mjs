@@ -11934,6 +11934,29 @@ function isSelfSender(alias, address, stableID, did, self) {
 function terminalInputSafeText(text2) {
   return text2.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u0080-\u009F]/g, "");
 }
+function quotedAbsolutePath(path) {
+  if (!path.startsWith("/") || /[\x00-\x1F\x7F-\u009F\u2028\u2029]/.test(path)) return void 0;
+  return "'" + path.replace(/'/g, "'\\''") + "'";
+}
+
+// packages/channel-core/src/stdio_wire.ts
+function streamStateLine(state) {
+  const line = { type: "stream_state", state: state.state };
+  if (state.cause !== void 0) line.cause = state.cause;
+  if (state.detail !== void 0) line.detail = state.detail;
+  if (state.retryInMs !== void 0) line.retry_in_ms = state.retryInMs;
+  if (state.nextAttemptAt !== void 0) line.next_attempt_at_ms = state.nextAttemptAt;
+  if (state.endedRefusal !== void 0) line.ended_refusal = state.endedRefusal;
+  if (state.startsEpisode) line.starts_episode = true;
+  return line;
+}
+function stdioAwakening(awakening, seat) {
+  const client = quotedAbsolutePath(seat.client);
+  const home = quotedAbsolutePath(seat.identityHome);
+  if (!client || !home) throw new Error("the bound client and the identity home must be absolute paths without control characters");
+  const content = withheldMessageNotice(awakening, `${client} --identity-home ${home}`);
+  return content === void 0 ? awakening : { ...awakening, content };
+}
 
 // cli/go/aweb/internal/channelstdio/channel_stdio_entry.ts
 function parseInit(raw) {
@@ -11980,9 +12003,20 @@ async function main() {
     trust,
     self,
     signal: abort.signal,
-    // Writing the line is the presentation: the reader owns the agent.
+    // Each change of the stream's state is also a typed line, for the
+    // reader's status (packages/channel-core/src/stdio_wire.ts). It is not
+    // an awakening: the refusal that starts an episode is presented on its
+    // own, as the channel loop's awakening. stderr keeps the text.
+    onStreamState: (state) => {
+      process.stdout.write(`${JSON.stringify(streamStateLine(state))}
+`);
+      if (state.state !== "connected") console.error(formatEventStreamState(state));
+    },
+    // Writing the line is the presentation: the reader owns the agent. A
+    // command the awakening teaches names this seat's client and home.
     onAwakening: (awakening) => new Promise((resolve2, reject) => {
-      process.stdout.write(`${JSON.stringify(awakening)}
+      const line = stdioAwakening(awakening, { client: init.aw_command, identityHome: init.identity_home });
+      process.stdout.write(`${JSON.stringify(line)}
 `, (error) => error ? reject(error) : resolve2());
     }),
     // The integration acks mail itself once it has handled the message

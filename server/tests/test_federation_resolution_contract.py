@@ -3,10 +3,14 @@
 
 import json
 from contextlib import asynccontextmanager
+from uuid import uuid4
 
 import pytest
 
+from awid.federation_errors import FederationAuthorityError
 from aweb.federation.activation import build_federation_authority_activation
+from aweb.federation.authority import AuthorityClaim
+from aweb.federation.lookup_policy import AuthorityResultState
 from identity_binding_support import register_global_identity
 from test_cli_never_grants import registry_listener
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
@@ -16,15 +20,16 @@ __all__ = ["privacy_app"]
 
 
 @asynccontextmanager
-async def _authority(env, monkeypatch):
+async def _authority(env, monkeypatch, *, routed=True):
     monkeypatch.setenv("APP_ENV", "development")
     monkeypatch.setenv("AWID_ALLOW_INSECURE_DELIVERY_ORIGIN", "1")
     await register_global_identity(env, env.actors["bob"], "foreign.test/bob")
     origin = str(env.client.base_url).rstrip("/")
     controller = await env.registry.ensure_namespace(domain="foreign.test")
-    await env.app.state.awid_registry_client.update_namespace_delivery_origin(
-        "foreign.test", controller, origin
-    )
+    if routed:
+        await env.app.state.awid_registry_client.update_namespace_delivery_origin(
+            "foreign.test", controller, origin
+        )
     async with registry_listener(env) as (_, registry_origin):
         monkeypatch.setenv("AWEB_FEDERATION_TEST", "1")
         monkeypatch.setenv("AWEB_FEDERATION_TEST_DEFAULT_REGISTRY", "1")
@@ -269,3 +274,94 @@ async def test_mounted_mcp_budget_uses_authenticated_sender_regardless_of_proxy_
             assert [row["bucket_key"] for row in sources] == [f"mcp:{actor.did}"]
         finally:
             await mcp.shutdown()
+
+
+# An address with no delivery origin is refused as the route of the party the
+# lookup was for (docs/federation-error-reference.md): a sender's lookup as
+# sender_route_missing, a recipient's (contact) lookup as
+# recipient_route_missing. Both are 424 and not retryable.
+ROUTE_MISSING = {
+    "sender": "sender_route_missing",
+    "recipient": "recipient_route_missing",
+}
+
+
+async def _look_up_unrouted_bob(env, authority, role, source_ip):
+    if role == "recipient":
+        return await authority.resolve_contact("foreign.test/bob", source_ip=source_ip)
+    bob = env.actors["bob"]
+    address = await env.app.state.awid_registry_client.resolve_address(
+        "foreign.test", "bob"
+    )
+    return await authority.authorize(
+        AuthorityClaim(
+            canonical_address="foreign.test/bob",
+            did_aw=address.did_aw,
+            current_did_key=bob.did,
+            delivery_origin=str(env.client.base_url).rstrip("/"),
+        ),
+        source_ip=source_ip,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["sender", "recipient"])
+async def test_unrouted_address_is_refused_as_the_route_of_the_party_looked_up(
+    privacy_app, monkeypatch, role
+):
+    env = privacy_app
+    async with _authority(env, monkeypatch, routed=False) as authority:
+        with pytest.raises(FederationAuthorityError) as refused:
+            await _look_up_unrouted_bob(env, authority, role, "203.0.113.1")
+        address = await env.app.state.awid_registry_client.resolve_address(
+            "foreign.test", "bob"
+        )
+    error = refused.value
+    assert (error.reason, error.http_status, error.retryable, error.did_aw) == (
+        ROUTE_MISSING[role],
+        424,
+        False,
+        address.did_aw,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("published", "reader"), [("sender", "recipient"), ("recipient", "sender")]
+)
+async def test_waiting_lookup_reads_a_published_route_failure_as_its_own_party(
+    privacy_app, monkeypatch, published, reader
+):
+    """Sender and contact lookups share one discovery result. While another
+    lookup of the same address holds the discovery lease, a waiting lookup
+    takes the failure it published, and refuses with its own party's route."""
+    env = privacy_app
+    async with _authority(env, monkeypatch, routed=False) as authority:
+        address = await env.app.state.awid_registry_client.resolve_address(
+            "foreign.test", "bob"
+        )
+        lease = await authority.work.acquire_lease(
+            "discovery:foreign.test/bob", owner_id=uuid4(), ttl_seconds=10
+        )
+        assert lease.acquired
+        await authority.work.publish_result(
+            lease,
+            status=AuthorityResultState.FAILED,
+            evidence={
+                "reason": ROUTE_MISSING[published],
+                "did_aw": address.did_aw,
+                "observed_sequence": None,
+            },
+            ttl_seconds=5,
+        )
+        try:
+            with pytest.raises(FederationAuthorityError) as refused:
+                await _look_up_unrouted_bob(env, authority, reader, "203.0.113.2")
+        finally:
+            await authority.work.release_lease(lease)
+    error = refused.value
+    assert (error.reason, error.http_status, error.did_aw) == (
+        ROUTE_MISSING[reader],
+        424,
+        address.did_aw,
+    )

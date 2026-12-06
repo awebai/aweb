@@ -115,7 +115,7 @@ const (
 var afterIDCreateClaim func() error
 
 func newIDCreateCmd() *cobra.Command {
-	var name, domain, registry string
+	var name, domain, registry, expectedBindingFile string
 	var local, noAddress bool
 	cmd := &cobra.Command{
 		Use:   "create",
@@ -130,6 +130,15 @@ func newIDCreateCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// aw's dispatch (cmd/aw/id_create.go:135-138): an unaddressed
 			// creation is the --local or --no-address path.
+			if cmd.Flags().Changed("expected-binding-file") {
+				if !local {
+					return usage("--expected-binding-file guards a --local create")
+				}
+				if err := localFlagsRefusal(cmd, cmd.Flags().Changed("identity-home")); err != nil {
+					return err
+				}
+				return runGuardedLocalCreate(cmd, expectedBindingFile)
+			}
 			if local || noAddress {
 				return runUnaddressedCreate(cmd, local, registry)
 			}
@@ -154,6 +163,7 @@ func newIDCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&domain, "domain", "", "Namespace domain whose controller this home holds")
 	cmd.Flags().StringVar(&registry, "registry", "", "The controller's pinned registry origin, when you name it; with --no-address, the registry its did:aw is registered at")
 	cmd.Flags().BoolVar(&local, "local", false, "Create a key-only local identity (a did:key registered nowhere) in an explicit fresh --identity-home; resumable, and a rerun returns it")
+	cmd.Flags().StringVar(&expectedBindingFile, "expected-binding-file", "", "With --local, create only the seat this expected-binding file names, for its attempt, after before_create's checks (answers as JSON)")
 	cmd.Flags().BoolVar(&noAddress, "no-address", false, "Create a registered identity with no address in an explicit fresh --identity-home, registering its own did:aw at --registry; resumable")
 	return cmd
 }

@@ -1,0 +1,47 @@
+name: aweb-platform-standing
+label: Aweb (standing)
+kind: platform
+version: 0.1.0
+description: >
+  Hermes gateway adapter for Aweb agent mail/chat on a standing seat. Receives
+  through the seat's pinned aweb client (`channel stdio`) and replies through
+  the same client and standing home.
+author: Aweb
+requires_env:
+  - name: AWEB_STANDING_PLATFORM_ENABLED
+    description: "Set true to auto-enable the Aweb (standing) gateway platform from environment"
+    prompt: "Enable Aweb (standing) platform? (true/false)"
+    password: false
+optional_env:
+  - name: AWEB_STANDING_IDENTITY_HOME
+    description: "The seat's standing home, as an absolute path (required with AWEB_STANDING_CLIENT)"
+    prompt: "Standing home (absolute path)"
+    password: false
+  - name: AWEB_STANDING_CLIENT
+    description: "The seat's pinned aweb executable, as an absolute path (required with AWEB_STANDING_IDENTITY_HOME)"
+    prompt: "aweb client (absolute path)"
+    password: false
+  - name: AWEB_STANDING_PLATFORM_ENABLE_MAIL
+    description: "Receive Aweb mail (default: true)"
+    prompt: "Enable Aweb mail? (true/false)"
+    password: false
+  - name: AWEB_STANDING_PLATFORM_ENABLE_CHAT
+    description: "Receive Aweb chat (default: true)"
+    prompt: "Enable Aweb chat? (true/false)"
+    password: false
+  - name: AWEB_STANDING_ALLOW_TEAM
+    description: "Require active membership in the selected team; exclusive of allow-all and allowed-users"
+    prompt: "Allow only active teammates? (true/false)"
+    password: false
+  - name: AWEB_STANDING_ALLOWED_USERS
+    description: "Comma-separated Aweb sender addresses allowed to talk to Hermes"
+    prompt: "Allowed Aweb senders"
+    password: false
+  - name: AWEB_STANDING_ALLOW_ALL_USERS
+    description: "Allow any verified Aweb sender to talk to Hermes (dev only)"
+    prompt: "Allow all Aweb senders? (true/false)"
+    password: false
+  - name: AWEB_STANDING_HOME_CHANNEL
+    description: "Default Aweb address/alias for Hermes cron delivery"
+    prompt: "Aweb home channel"
+    password: false
