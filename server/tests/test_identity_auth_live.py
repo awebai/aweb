@@ -17,7 +17,7 @@ import pytest_asyncio
 from aweb.identity_auth_deps import resolve_identity_auth
 from awid.id_certificates import encode_id_chain_header
 from awid.registry import CachedRegistryClient
-from tests.test_dashboard_privacy import cloned_privacy_app  # noqa: F401
+from tests.test_dashboard_privacy import cloned_privacy_app
 from tests.test_id_chain_request_auth import (
     ROOT,
     VECTORS,
@@ -25,6 +25,8 @@ from tests.test_id_chain_request_auth import (
     _signed_fixture_certificate,
 )
 from tests.test_request_auth_v2_http import v2_headers
+
+__all__ = ["cloned_privacy_app"]
 
 
 @pytest_asyncio.fixture
@@ -141,6 +143,13 @@ async def test_new_key_after_warm_status_needs_live_chain(live_auth_world, carri
     assert any(
         call.url.path == "/v1/id-certificates/status"
         for call in world.env.registry.transport.calls[before:]
+    )
+    # The live success does not authorize the retired signing key. The existing
+    # stable-ID binding owner rejects it before any chain-status decision.
+    obsolete = await world.send(key="alice", carried=carried, mode="live")
+    assert (obsolete.status_code, obsolete.json()) == (
+        401,
+        {"detail": "did:aw does not match Authorization did:key"},
     )
 
 
