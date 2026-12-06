@@ -376,14 +376,17 @@ func newWakeCommand() *cobra.Command {
 	}
 
 	var (
-		home, identityHome, delivery, runtimeDelivery, primaryIdentityHome, backend, registrationJSON string
-		receiveIdentityJSON                                                                           []string
+		home, identityHome, delivery, runtimeDelivery, primaryIdentityHome, backend, registrationJSON, expectedBindingFile string
+		receiveIdentityJSON                                                                                                []string
 	)
 	register := &cobra.Command{
 		Use:   "register",
 		Short: "Register an instance home with the standing wake broker",
 		Args:  noArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
+			if c.Flags().Changed("expected-binding-file") {
+				return runGuardedWakeRegister(c, expectedBindingFile, registrationJSON, stateDir)
+			}
 			var reg wake.Registration
 			if strings.TrimSpace(registrationJSON) != "" {
 				data, err := readJSONSource(registrationJSON)
@@ -464,6 +467,7 @@ func newWakeCommand() *cobra.Command {
 	register.Flags().StringArrayVar(&receiveIdentityJSON, "receive-identity-json", nil, "JSON receive identity binding; repeat for multi-identity broker receive")
 	register.Flags().StringVar(&registrationJSON, "registration-json", "", "Read the complete wake registration JSON from this file, or '-' for stdin")
 	register.Flags().StringVar(&backend, "backend", "", "Terminal backend hint: tmux or herdr")
+	register.Flags().StringVar(&expectedBindingFile, "expected-binding-file", "", "The seat binding's guarded wake effect: register the connected seat as --registration-json names it, once (needs --json)")
 	stateDirFlag(register)
 
 	var (
