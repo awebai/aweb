@@ -2,13 +2,8 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
-	"errors"
-	"os"
-	"path/filepath"
 
-	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
@@ -182,17 +177,18 @@ func checkSeatCreated(b seatBinding, seat seatBindingSeat) error {
 	if record.DIDKey != seat.DIDKey {
 		return seatBindingMismatch("seat home %s's guarded create made %s, not the seat %s", home.Root, record.DIDKey, seat.DIDKey)
 	}
-	if _, err := os.Lstat(filepath.Join(home.Root, "id-chain.json")); !errors.Is(err, os.ErrNotExist) {
+	// The existing read and key comparison of the exchange's writers, without
+	// their lock.
+	self, err := loadStandingIdentity(home, nil)
+	if err != nil {
+		return seatBindingMismatch("seat home %s does not hold a readable identity and key: %v", home.Root, err)
+	}
+	if self.chain != nil {
 		return seatBindingMismatch("seat home %s already holds a chain: the seat has been issued", home.Root)
 	}
-	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
-	if err != nil || identity.DID != seat.DIDKey || identity.IdentityScope != awid.IdentityModeLocal ||
-		identity.StableID != "" || identity.RegistryURL != "" {
+	if self.record.DID != seat.DIDKey || self.record.IdentityScope != awid.IdentityModeLocal ||
+		self.record.StableID != "" || self.record.RegistryURL != "" {
 		return seatBindingMismatch("seat home %s does not hold the local identity %s", home.Root, seat.DIDKey)
-	}
-	key, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key"))
-	if err != nil || awid.ComputeDIDKey(key.Public().(ed25519.PublicKey)) != seat.DIDKey {
-		return seatBindingMismatch("seat home %s's signing key is not the seat %s", home.Root, seat.DIDKey)
 	}
 	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -85,6 +86,18 @@ func TestSeatBindingBeforeIssue(t *testing.T) {
 		return received.RequestID
 	}
 
+	// issued has the machine sign the seat's request and the seat import it.
+	issued := func(t *testing.T, seat string) {
+		requestID := requested(t, seat)
+		response, err := executeIDChildApprove(ctx, issuerSelection{Home: resolvedHome(t, w.machine.Root)}, requestID, resolver)
+		if err != nil {
+			t.Fatalf("approve: %v", err)
+		}
+		if _, err := executeIDParentImport(ctx, resolvedHome(t, seat), response, idParentImportInput{Domain: w.binding.Issuer.Domain, Registry: w.op.stack.RegistryURL, Resolver: resolver}); err != nil {
+			t.Fatalf("import: %v", err)
+		}
+	}
+
 	t.Run("answers a seat whose request waits for the machine's signature", func(t *testing.T) {
 		binding, key := created(t)
 		requested(t, binding["seat_home"].(string))
@@ -117,23 +130,34 @@ func TestSeatBindingBeforeIssue(t *testing.T) {
 				return binding, out["did_key"].(string)
 			},
 			"a seat holding a chain while its identity is still unpinned": func(t *testing.T) (map[string]any, string) {
+				other, _ := created(t)
+				issued(t, other["seat_home"].(string))
+				chain, err := os.ReadFile(filepath.Join(other["seat_home"].(string), standinghome.InstalledChainFile))
+				if err != nil {
+					t.Fatal(err)
+				}
 				binding, key := created(t)
-				if err := os.WriteFile(filepath.Join(binding["seat_home"].(string), standinghome.InstalledChainFile), []byte("{}\n"), 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(binding["seat_home"].(string), standinghome.InstalledChainFile), chain, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return binding, key
+			},
+			"a seat whose identity was pinned without a chain": func(t *testing.T) (map[string]any, string) {
+				binding, key := created(t)
+				path := filepath.Join(binding["seat_home"].(string), standinghome.IdentityFile)
+				identity, err := awconfig.LoadWorktreeIdentityFrom(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				identity.RegistryURL = w.op.stack.RegistryURL
+				if err := awconfig.SaveWorktreeIdentityTo(path, identity); err != nil {
 					t.Fatal(err)
 				}
 				return binding, key
 			},
 			"a seat the machine has issued": func(t *testing.T) (map[string]any, string) {
 				binding, key := created(t)
-				seat := binding["seat_home"].(string)
-				requestID := requested(t, seat)
-				response, err := executeIDChildApprove(ctx, issuerSelection{Home: resolvedHome(t, w.machine.Root)}, requestID, resolver)
-				if err != nil {
-					t.Fatalf("approve: %v", err)
-				}
-				if _, err := executeIDParentImport(ctx, resolvedHome(t, seat), response, idParentImportInput{Domain: w.binding.Issuer.Domain, Registry: w.op.stack.RegistryURL, Resolver: resolver}); err != nil {
-					t.Fatalf("import: %v", err)
-				}
+				issued(t, binding["seat_home"].(string))
 				return binding, key
 			},
 			"a seat whose key was replaced after its create": func(t *testing.T) (map[string]any, string) {
