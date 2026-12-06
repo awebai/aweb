@@ -179,6 +179,9 @@ func executeGuardedAdmit(ctx context.Context, home standinghome.Home, effect sea
 		if record.AttemptKey != effect.attemptKey || record.IntentSHA256 != effect.intent {
 			return guardedAdmitOutput{}, seatBindingMismatch("binding %s's admission is kept under attempt %s; only that attempt continues it", b.BindingID, record.AttemptKey)
 		}
+		if err := record.boundTo(effect); err != nil {
+			return guardedAdmitOutput{}, err
+		}
 		return recoverAdmission(ctx, home, effect, record, resolver)
 	}
 	return admitSeat(ctx, home, effect, resolver)
@@ -239,6 +242,14 @@ func admitSeat(ctx context.Context, home standinghome.Home, effect seatBindingEf
 		current, err := standinghome.LoadTeamKey(home.Root, b.Team.Namespace, b.Team.Name)
 		if err != nil || !current.Equal(controller.key) {
 			return seatBindingMismatch("%s's team key for %s changed while this admission was checked", home.Root, b.Team.ID)
+		}
+		state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return seatBindingMismatch("%s's team records cannot be read: %v", home.Root, err)
+		}
+		pin, err := teamRegistry(home, state, b.Team.ID, b.Team.Namespace, b.Team.RegistryURL)
+		if err != nil || !awid.SameRegistryOrigin(pin, controller.pin) {
+			return seatBindingMismatch("%s's registry for %s changed while this admission was checked", home.Root, b.Team.ID)
 		}
 		cert, err := issuer.sign(awid.TeamCertificateFields{MemberDIDKey: effect.seat.DIDKey, Alias: a["name"].(string), IdentityScope: awid.IdentityModeLocal})
 		if err != nil {
@@ -439,6 +450,27 @@ func (r admissionRecord) check(bindingID string) error {
 	return nil
 }
 
+// boundTo requires the kept commitment to be the one effect intends: its
+// bound team at its bound registry, admitting the seat's key under the
+// effect's alias. A record that holds together but names another commitment
+// is not this binding's admission.
+func (r admissionRecord) boundTo(effect seatBindingEffect) error {
+	b := effect.binding
+	if r.TeamID != b.Team.ID || !awid.SameRegistryOrigin(r.RegistryURL, b.Team.RegistryURL) ||
+		r.MemberDIDKey != effect.seat.DIDKey || r.Alias != effect.arguments["name"] {
+		return seatBindingMismatch("binding %s's kept admission is not the one this file intends; it is kept as it is", b.BindingID)
+	}
+	return nil
+}
+
+// sameCommitment reports whether two records keep the same commitment,
+// whatever their state.
+func sameCommitment(a, b *admissionRecord) bool {
+	x, y := *a, *b
+	x.State, y.State = "", ""
+	return x == y
+}
+
 // certificate is the kept certificate, decoded from its exact bytes, which
 // must be at the kept digest, canonical, and signed by its team key.
 func (r admissionRecord) certificate() (*awid.TeamCertificate, error) {
@@ -481,7 +513,7 @@ func markAdmissionRegistered(home standinghome.Home, record *admissionRecord) er
 		if err != nil {
 			return err
 		}
-		if kept == nil || kept.AttemptKey != record.AttemptKey || kept.CertificateSHA256 != record.CertificateSHA256 {
+		if kept == nil || !sameCommitment(kept, record) {
 			return seatBindingMismatch("binding %s's kept admission changed", record.BindingID)
 		}
 		kept.State = admissionRegistered

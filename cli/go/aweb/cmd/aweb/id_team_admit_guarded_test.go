@@ -299,6 +299,70 @@ func TestGuardedAdmit(t *testing.T) {
 		}
 	})
 
+	t.Run("a kept record replaced by another member's valid commitment refuses", func(t *testing.T) {
+		fresh(t)
+		binding, key := w.issuedByGuard(t, "7f8091a2-b3c4-46d7-8e9f-a0b1c2d3e4f5")
+		file := w.admitEffect(t, binding, key, admitAttempt)
+		admitAnswer(t, w.guardedAdmit(t, resolver, team, key, file))
+		record := w.keptAdmission(t, binding["binding_id"].(string))
+		teamKey, err := standinghome.LoadTeamKey(team, w.binding.Team.Namespace, w.binding.Team.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherPub, _, err := awid.GenerateKeypair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		other, err := awid.SignTeamCertificate(teamKey, awid.TeamCertificateFields{Team: w.binding.Team.ID, MemberDIDKey: awid.ComputeDIDKey(otherPub), Alias: "someone-else", IdentityScope: awid.IdentityModeLocal})
+		if err != nil {
+			t.Fatal(err)
+		}
+		registry, err := currentCertificateRegistry(ctx, resolver, w.binding.Team.Namespace, record.RegistryURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := registry.RegisterCertificate(ctx, record.RegistryURL, w.binding.Team.Namespace, w.binding.Team.Name, other, teamKey); err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := awid.EncodeTeamCertificateFile(other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		replaced := *record
+		replaced.MemberDIDKey, replaced.Alias, replaced.CertificateID = other.MemberDIDKey, other.Alias, other.CertificateID
+		replaced.Certificate, replaced.CertificateSHA256 = encodeCertificate(encoded), sha256Hex(encoded)
+		if err := writeAdmissionRecord(team, &replaced); err != nil {
+			t.Fatal(err)
+		}
+		requireGuardRefusal(t, w.guardedAdmit(t, resolver, team, key, file), codeSeatBindingMismatch, 2)
+		if kept := w.keptAdmission(t, binding["binding_id"].(string)); !reflect.DeepEqual(kept, &replaced) {
+			t.Fatal("the refusal changed the replaced record")
+		}
+	})
+
+	t.Run("a registry pin changed while this admission was checked refuses before signing", func(t *testing.T) {
+		fresh(t)
+		binding, key := w.issuedByGuard(t, "8091a2b3-c4d5-47e8-9fa0-b1c2d3e4f506")
+		afterGuardedAdmitChecks = func() {
+			state, err := awconfig.LoadTeamStateFromIdentityHome(team)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if state == nil {
+				state = &awconfig.TeamState{}
+			}
+			state.AddMembership(awconfig.TeamMembership{TeamID: w.binding.Team.ID, CertPath: "team-certs/crew.pem", RegistryURL: "https://registry.elsewhere.test"})
+			if err := awconfig.SaveTeamStateToIdentityHome(team, state); err != nil {
+				t.Fatal(err)
+			}
+		}
+		defer func() { afterGuardedAdmitChecks = nil }()
+		requireGuardRefusal(t, w.guardedAdmit(t, resolver, team, key, w.admitEffect(t, binding, key, admitAttempt)), codeSeatBindingMismatch, 2)
+		if w.keptAdmission(t, binding["binding_id"].(string)) != nil {
+			t.Fatal("a changed pin kept an admission")
+		}
+	})
+
 	t.Run("refuses before signing", func(t *testing.T) {
 		fresh(t)
 		for name, c := range map[string]struct {
