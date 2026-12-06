@@ -86,8 +86,7 @@ class LinkStepTests(unittest.TestCase):
     def test_the_link_step_keeps_fields_of_the_native_link_output(self):
         fields = person.output_fields(link.LINK_STEP["output"])
         self.assertEqual(fields, {"status", "service", "account", "address", "did_aw"})
-        for field in link.LINK_STEP["keep"].values():
-            self.assertIn(field, fields)
+        self.assertEqual(set(link.LINK_STEP["keep"].values()), fields)
 
     def test_what_the_person_sees_is_the_native_clients_text(self):
         source = person.native_source()

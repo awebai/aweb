@@ -63,7 +63,14 @@ LINK_STEP = dict(
     ],
     signs=dict(operation="link to account"),
     output="idLinkOutput",
-    keep=dict(link_status="status", link_service="service"),
+    # The whole answer is public and pending_faults judges all of it.
+    keep=dict(
+        link_status="status",
+        link_service="service",
+        link_account="account",
+        link_address="address",
+        link_person="did_aw",
+    ),
 )
 
 # The service's exact answer to a link request it cannot authenticate.
