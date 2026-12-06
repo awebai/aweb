@@ -22,12 +22,15 @@ def load_stage(directory):
         AWEB_DOCKER_BIND_ROOT=directory,
         AWEB_BIN="/unused",
     )
+    shared = ("user_paths_stack", "user_paths_attended_stack")
     with mock.patch.dict(os.environ, env):
-        sys.modules.pop("user_paths_stack", None)
+        for name in shared:
+            sys.modules.pop(name, None)
         try:
             return load("user_paths_link_stack")
         finally:
-            sys.modules.pop("user_paths_stack", None)
+            for name in shared:
+                sys.modules.pop(name, None)
 
 
 def git(directory, *args):
@@ -598,6 +601,136 @@ class Egress(Stage):
         self.assertEqual(self.stage.egress_destinations(None), [])
         with self.assertRaises(ValueError):
             self.stage.egress_destinations("gate.test")
+
+
+class Attended(Stage):
+    """The attended phase, only after a READY readiness and only when asked
+    for: a fixture address per run, Dashboard's record, the sheet, the
+    attended stack's own hold and release, and a verdict of its own."""
+
+    def test_it_is_asked_for_only_by_one_exact_value(self):
+        self.assertIs(self.stage.attended_requested("1"), True)
+        for off in (None, ""):
+            self.assertIs(self.stage.attended_requested(off), False)
+        for wrong in ("0", "yes", "true", " 1"):
+            with self.assertRaises(ValueError):
+                self.stage.attended_requested(wrong)
+
+    def test_an_earlier_runs_release_is_removed_before_this_run(self):
+        self.assertIn("release", self.stage.STAGE_OUTPUTS)
+        self.assertEqual(
+            self.stage.attended.RELEASE, self.stage.stack.EVIDENCE / "release"
+        )
+        self.stage.attended.RELEASE.parent.mkdir(parents=True, exist_ok=True)
+        self.stage.attended.RELEASE.touch()
+        self.stage.begin()
+        self.assertFalse(self.stage.attended.RELEASE.exists())
+
+    def test_each_run_has_its_own_fixture_address(self):
+        first, second = self.stage.fixture_address(), self.stage.fixture_address()
+        self.assertNotEqual(first, second)
+        for address in (first, second):
+            self.assertTrue(address.endswith("@example.test"), address)
+            self.assertNotEqual(address, self.stage.READINESS_ADDRESS)
+
+    def test_the_deadline_is_the_hold_unless_the_certificate_ends_first(self):
+        self.assertEqual(
+            self.stage.browser_deadline(
+                now=1000.5, hold_seconds=2400, certificate_until=9000
+            ),
+            3400,
+        )
+        self.assertEqual(
+            self.stage.browser_deadline(
+                now=1000, hold_seconds=2400, certificate_until=2000.9
+            ),
+            2000,
+        )
+
+    def test_dashboard_gets_origin_pin_and_deadline_only(self):
+        (self.stage.stack.EVIDENCE / "link").mkdir(parents=True)
+        record = self.stage.browser_record("https://link.localhost:8443", "pin=", 3400)
+        self.assertEqual(
+            record,
+            dict(origin="https://link.localhost:8443", pin="pin=", deadline=3400),
+        )
+        written = self.stage.stack.EVIDENCE / "link/browser.json"
+        self.assertEqual(json.loads(written.read_text()), record)
+
+    def sheet(self):
+        self.stage.stack.EVIDENCE.mkdir(parents=True, exist_ok=True)
+        (self.stage.stack.EVIDENCE / "link").mkdir(exist_ok=True)
+        record = dict(origin="https://link.localhost:8443", pin="pin=", deadline=3400)
+        return self.stage.link_sheet("person-ab12@example.test", record)
+
+    def test_the_sheet_gives_the_attendee_every_command_in_order(self):
+        text = self.sheet()
+        expected = [
+            self.stage.attended.attach_command(),
+            "python3 /work/user_paths_attended_keyring.py",
+            "python3 /work/user_paths_link_steps.py next",
+            "https://link.localhost:8443",
+            "person-ab12@example.test",
+            "python3 /work/user_paths_link_code.py person-ab12@example.test",
+            "pin=",
+            f"touch {self.stage.attended.RELEASE}",
+        ]
+        positions = [text.index(line) for line in expected]
+        self.assertEqual(positions, sorted(positions))
+        self.assertEqual(
+            (self.stage.stack.EVIDENCE / "link/sheet.txt").read_text(), text
+        )
+
+    def test_only_the_person_answers_and_confirms(self):
+        text = self.sheet()
+        self.assertIn("Only you answer", text)
+        self.assertIn("displayed ID", text)
+        for forbidden in ("--yes", "passphrase=", "expect", "AWEB_PASSPHRASE"):
+            self.assertNotIn(forbidden, text)
+
+    def test_the_attendee_scripts_reach_the_client(self):
+        for script in (
+            "scripts/e2e/user_paths_attended_steps.py",
+            "scripts/e2e/user_paths_attended_keyring.py",
+            "scripts/e2e/user_paths_link_steps.py",
+            "scripts/e2e/user_paths_link_readback.py",
+            "scripts/e2e/user_paths_link_code.py",
+        ):
+            self.assertIn(script, self.stage.SCRIPTS)
+
+    def verdict(self, outcome, rows, cleanup_errors=()):
+        self.stage.stack.EVIDENCE.mkdir(parents=True, exist_ok=True)
+        (self.stage.stack.EVIDENCE / "link").mkdir(exist_ok=True)
+        return self.stage.attended_verdict(outcome, rows, cleanup_errors)
+
+    def test_a_hold_no_one_released_is_not_attended(self):
+        verdict = self.verdict("not attended", [])
+        self.assertEqual(verdict["status"], "NOT ATTENDED")
+        self.assertEqual(verdict["credited"], [])
+
+    def test_every_row_without_a_fault_passes_and_the_receipt_stays_external(self):
+        verdict = self.verdict("released", [["a", []], ["b", []]])
+        self.assertEqual(verdict["status"], "PASSED")
+        self.assertEqual(verdict["credited"], ["a", "b"])
+        self.assertEqual(verdict["external"], self.stage.ATTENDED_EXTERNAL)
+        written = json.loads(
+            (self.stage.stack.EVIDENCE / "link/attended.json").read_text()
+        )
+        self.assertEqual(written, verdict)
+
+    def test_one_row_with_a_fault_fails(self):
+        verdict = self.verdict("released", [["a", []], ["b", ["wrong account"]]])
+        self.assertEqual(verdict["status"], "FAILED")
+        self.assertEqual(verdict["credited"], ["a"])
+        self.assertEqual(verdict["not_credited"], {"b": ["wrong account"]})
+
+    def test_no_rows_fails(self):
+        self.assertEqual(self.verdict("released", [])["status"], "FAILED")
+
+    def test_a_cleanup_failure_fails_the_attended_run(self):
+        verdict = self.verdict("released", [["a", []]], ["compose down failed"])
+        self.assertEqual(verdict["status"], "FAILED")
+        self.assertEqual(verdict["cleanup_errors"], ["compose down failed"])
 
 
 class Readiness(Stage):

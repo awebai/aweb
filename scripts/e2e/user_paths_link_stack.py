@@ -3,16 +3,28 @@
 the lane's user-path stack, plus the link service's web and worker (the
 service image built from the aweb-cloud checkout) on a database and Redis
 of their own, and the run-local mail sink. The web serves TLS under a run CA
-at ORIGIN = https://link.localhost:P, on one free non-default port P that
-the host sees on its loopback only; nothing else is published.
+at ORIGIN = https://link.localhost:P, on one free non-default port P, and
+stays on the stack's internal network; the host reaches it through one raw
+TCP relay published on its loopback only (user_paths_link_front); nothing
+else is published.
 
 The readiness check stops before the first human prompt. Nothing here acts
 as a person: no native prompt is answered, nothing is confirmed and no key
 is unlocked. It reports which pieces worked: private DNS, same-registry
-selection, the HTTPS origin on P, the audience (configuration verified), the
-worker and mail sink, and the store readback. What only a person can show,
-the signed native proposal and the issuing browser's confirmation, stays
-pending attendance.
+selection, network membership and port binding (configuration verified),
+the HTTPS origin on P, the audience (configuration verified), the worker
+and mail sink, the store readback and the web's egress against gate-owned
+controls (unverified without them). What only a person can show, the signed
+native proposal and the issuing browser's confirmation, stays pending
+attendance.
+
+With LINK_ATTENDED=1 and a READY readiness, the attended phase follows: the
+sheet and Dashboard's record (origin, pin, deadline), the attended stack's
+own hold while Juan runs the person steps (user_paths_link_steps) and the
+issuing browser, then, once the run owner releases it, the readback judged
+with registry-proof's rows (user_paths_link_readback). Only Juan answers the
+prompts, unlocks the key and confirms; the run keeps no passphrase, code or
+cookie.
 
 The stack, its admission, timings and cleanup are user_paths_stack's own;
 the customer's namespace is the attended entry's world, unchanged."""
@@ -33,6 +45,7 @@ import subprocess
 import time
 
 import user_paths_stack as stack
+import user_paths_attended_stack as attended
 
 IMAGE = os.environ.get("USER_PATHS_ATTENDED_IMAGE")
 SERVICE_IMAGE = os.environ.get("LINK_SERVICE_IMAGE")
@@ -64,6 +77,27 @@ SCRIPTS = [
     "scripts/e2e/user_paths_link_readiness.py",
     "scripts/e2e/user_paths_link.py",
     "scripts/e2e/user_paths_link_front.py",
+    "scripts/e2e/user_paths_attended_steps.py",
+    "scripts/e2e/user_paths_attended_keyring.py",
+    "scripts/e2e/user_paths_link_steps.py",
+    "scripts/e2e/user_paths_link_readback.py",
+    "scripts/e2e/user_paths_link_code.py",
+]
+# "1" asks for the attended phase after a READY readiness; unset or empty
+# runs readiness alone.
+ATTENDED = os.environ.get("LINK_ATTENDED")
+# What the attended verdict cannot judge: kept by its owner and referenced.
+ATTENDED_EXTERNAL = [
+    "the issuing browser's confirmation: the link (Dashboard's own receipt)"
+]
+# What the run keeps from the client container: public ids, exits, the
+# attendee's reported prompt counts and the readback's judged rows.
+KEPT = [
+    "attended-world.json",
+    "link-readiness.json",
+    "attended/state.json",
+    "attended/keyring.txt",
+    "attended/readback.json",
 ]
 # Each readiness piece and the kind of evidence it is.
 READINESS = [
@@ -91,6 +125,7 @@ PENDING_ATTENDANCE = [
 STAGE_OUTPUTS = [
     "link",
     "harness",
+    "release",
     "source-sha.txt",
     "source-status.txt",
     "timings.json",
@@ -740,10 +775,100 @@ def connects(service, python, host, port):
 
 
 def keep_outputs():
-    for name in ("link-world.json", "link-readiness.json"):
-        source = stack.WORK / name
+    for relative in KEPT:
+        source = stack.WORK / relative
         if source.exists():
-            shutil.copy2(source, stack.EVIDENCE / "link" / name)
+            shutil.copy2(source, stack.EVIDENCE / "link" / Path(relative).name)
+
+
+def attended_requested(value):
+    if value in (None, ""):
+        return False
+    if value != "1":
+        raise ValueError(f"LINK_ATTENDED is {value!r}: set it to 1 or leave it unset")
+    return True
+
+
+def fixture_address():
+    """This run's own sign-in address; the internal sink receives its mail."""
+    return f"person-{secrets.token_hex(4)}@example.test"
+
+
+def browser_deadline(*, now, hold_seconds, certificate_until):
+    """When the issuing browser's part must be over (Unix seconds): the
+    hold's end, or the run certificate's, whichever comes first."""
+    return int(min(now + hold_seconds, certificate_until))
+
+
+def browser_record(origin, pin, deadline):
+    """What Dashboard's issuing browser is given: the origin, the leaf's pin
+    and the deadline, all public."""
+    record = dict(origin=origin, pin=pin, deadline=deadline)
+    (stack.EVIDENCE / "link/browser.json").write_text(
+        json.dumps(record, indent=2) + "\n"
+    )
+    return record
+
+
+def link_sheet(address, record):
+    """The attendee's commands, in the order they type them."""
+    lines = [
+        "Attended link run: Juan's steps at the client container's terminal and",
+        "in the issuing browser. Only you answer the prompts, unlock the human",
+        "key and confirm; nothing else answers for you.",
+        "",
+        "1. Open a terminal on this host and attach to the client container:",
+        f"   {attended.attach_command()}",
+        "2. Start this session's keyring (type a throwaway password twice):",
+        "   python3 /work/user_paths_attended_keyring.py",
+        "3. Run each person step in turn, reading what each says first, until",
+        "   the link step asks for the dashboard's link code:",
+        "   python3 /work/user_paths_link_steps.py next",
+        "   A refused step stays next; tell the run owner before going on.",
+        "4. In the issuing browser, open the dashboard and sign in:",
+        f"   origin {record['origin']}",
+        f"   address {address}",
+        "   The sign-in code is in this run's own mail sink; read it in the",
+        "   attached terminal (it prints the code and keeps nothing):",
+        f"   python3 /work/user_paths_link_code.py {address}",
+        "   The browser must trust only this run's certificate:",
+        f"   pin (SPKI SHA-256) {record['pin']}",
+        "5. Issue a link code in the dashboard, paste it at the link step's",
+        "   prompt and answer its confirmation yourself.",
+        "6. In the issuing browser, check the displayed ID is the one the link",
+        "   step proposed, then confirm it there.",
+        "7. When the browser shows the link, the run owner releases the hold:",
+        f"   touch {attended.RELEASE}",
+        "",
+        f"The hold ends as not attended at {record['deadline']} (Unix seconds) without a release.",
+    ]
+    text = "\n".join(lines) + "\n"
+    (stack.EVIDENCE / "link/sheet.txt").write_text(text)
+    print(text, flush=True)
+    return text
+
+
+def attended_verdict(outcome, rows, cleanup_errors=()):
+    """The attended phase's verdict from the hold's outcome and the
+    readback's judged rows: PASSED only when it was released, every row ran
+    without a fault and the cleanup succeeded."""
+    if outcome != "released":
+        verdict = dict(status="NOT ATTENDED", outcome=outcome, credited=[])
+    else:
+        credited = [name for name, faults in rows if not faults]
+        verdict = dict(
+            status="PASSED" if rows and len(credited) == len(rows) else "FAILED",
+            outcome=outcome,
+            credited=credited,
+            not_credited={name: faults for name, faults in rows if faults},
+        )
+    verdict["external"] = ATTENDED_EXTERNAL
+    if cleanup_errors:
+        verdict.update(status="FAILED", cleanup_errors=list(cleanup_errors))
+    (stack.EVIDENCE / "link/attended.json").write_text(
+        json.dumps(verdict, indent=2) + "\n"
+    )
+    return verdict
 
 
 def main():
@@ -765,9 +890,14 @@ def main():
         port = link_port(os.environ.get("LINK_PORT"))
         sources = dict(service_sha=service_source(SERVICE_CHECKOUT))
         sources.update(sink_source(SINK_CHECKOUT, SINK))
-        return port, sources, egress_destinations(EGRESS_CONTROLS)
+        return (
+            port,
+            sources,
+            egress_destinations(EGRESS_CONTROLS),
+            attended_requested(ATTENDED),
+        )
 
-    port, sources, egress = admit_inputs(inputs)
+    port, sources, egress, attend = admit_inputs(inputs)
     origin = f"https://{HOST}:{port}"
     stack.prepare_container_inputs()
     add_link_database()
@@ -782,8 +912,13 @@ def main():
     )
     stack.COMPOSE.write_text(json.dumps(stack.configuration()))
     checks = {}
+    # The attended phase's hold outcome, judged rows and verdict; None when
+    # it never ran.
+    outcome, rows, attended_run = None, [], None
     try:
         with stack.phase("certificate"):
+            # Taken before issue, so the certificate outlives what it bounds.
+            certificate_until = time.time() + CERTIFICATE_LIFETIME.total_seconds()
             pin = run_certificate()
         sources.update(origin=origin, pin=pin)
         (stack.EVIDENCE / "link/sources.json").write_text(
@@ -802,10 +937,10 @@ def main():
                 "AWEB_BIN=" + stack.AWEB_BINARY,
                 "python3",
                 "/work/user_paths_attended_world.py",
-                "/work/link-world.json",
+                "/work/attended-world.json",
                 timeout=180,
             )
-        world = json.loads((stack.WORK / "link-world.json").read_text())
+        world = json.loads((stack.WORK / "attended-world.json").read_text())
         domain = world["inputs"]["domain"]
         # The world's team create succeeds only once the client's resolver
         # serves the namespace's _awid record (user_paths_aweb.once_served).
@@ -869,6 +1004,33 @@ def main():
             )
             checks["worker and mail sink"] = inside["worker and mail sink"]
             checks["store readback"] = inside["store readback"]
+        if attend:
+            outcome = "readiness not READY"
+        if attend and readiness(checks)["status"] == "READY":
+            address = fixture_address()
+            deadline = browser_deadline(
+                now=time.time(),
+                hold_seconds=attended.HOLD_SECONDS,
+                certificate_until=certificate_until,
+            )
+            link_sheet(address, browser_record(origin, pin, deadline))
+            with stack.phase("hold"):
+                outcome = attended.hold(max(0, deadline - time.time()))
+            if outcome == "released":
+                with stack.phase("readback"):
+                    in_client(
+                        "readback",
+                        "env",
+                        "AWEB_BIN=" + stack.AWEB_BINARY,
+                        "python3",
+                        "/work/user_paths_link_readback.py",
+                        origin,
+                        "/work/attended/readback.json",
+                        timeout=120,
+                    )
+                    rows = json.loads(
+                        (stack.WORK / "attended/readback.json").read_text()
+                    )["rows"]
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -879,9 +1041,13 @@ def main():
         )
         verdict = readiness(checks, cleanup_errors)
         write_verdict(verdict)
+        if outcome is not None:
+            attended_run = attended_verdict(outcome, rows, cleanup_errors)
         if cleanup_errors:
             raise RuntimeError("; ".join(cleanup_errors))
     assert verdict["status"] == "READY", verdict
+    if attend:
+        assert attended_run["status"] == "PASSED", attended_run
 
 
 if __name__ == "__main__":
