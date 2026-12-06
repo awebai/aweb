@@ -30,12 +30,14 @@ credential.
 Usage: user_paths_link.py check-origin ORIGIN OUTPUT
 """
 
+import http.client
 import json
 import os
 import secrets
 from pathlib import Path
-import subprocess
+import ssl
 import sys
+import urllib.parse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import user_paths_aweb as lane  # noqa: E402
@@ -224,64 +226,60 @@ def ready_faults(read):
 
 def system_store_only(env):
     """The check proves the container's own trust store, so no variable may
-    point curl or OpenSSL at another one."""
-    for name in ("CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR"):
+    point Python's TLS at another one."""
+    for name in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
         if name in env:
             raise SystemExit(
                 f"{name} is set: the origin check reads only the system trust store"
             )
 
 
-def curl(*args, env):
-    return subprocess.run(
-        ["curl", "--silent", "--show-error", "--max-time", "20", *args],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=30,
+def request(origin, method, path, context, body=None, headers=None):
+    """One https request to origin. The host name is resolved by the system
+    resolver, which asks the stack's DNS for link.localhost as the native
+    client's Go resolver does; curl would instead take any *.localhost name
+    to its own loopback. -> status, headers (lower-case names), body."""
+    parsed = urllib.parse.urlsplit(origin)
+    connection = http.client.HTTPSConnection(
+        parsed.hostname, parsed.port or 443, context=context, timeout=20
     )
+    try:
+        connection.request(method, path, body=body, headers=headers or {})
+        response = connection.getresponse()
+        answer = response.read()
+        return (
+            response.status,
+            {name.lower(): value for name, value in response.getheaders()},
+            answer,
+        )
+    finally:
+        connection.close()
 
 
-def origin_faults(origin, env):
+def origin_faults(origin, context=None):
     """What is wrong with origin as the link's service, seen from here: its
-    TLS chain must verify with the trust store env gives curl, and an unsigned
-    POST /auth/id-link must be refused exactly, with no-store."""
-    reached = curl(
-        "--output", "/dev/null", "--write-out", "%{http_code}", origin + "/", env=env
-    )
-    if reached.returncode != 0:
-        return [
-            f"TLS or reachability: {origin}/ exit {reached.returncode}: {reached.stderr.strip()}"
-        ]
-    answered = curl(
-        "--dump-header",
-        "-",
-        "--request",
-        "POST",
-        "--header",
-        "Content-Type: application/json",
-        "--data",
-        "{}",
-        origin + "/auth/id-link",
-        env=env,
-    )
-    if answered.returncode != 0:
-        return [f"unsigned link: exit {answered.returncode}: {answered.stderr.strip()}"]
-    head, _, body = answered.stdout.replace("\r\n", "\n").partition("\n\n")
-    lines = head.split("\n")
+    TLS chain must verify with context, by default the system trust store,
+    and an unsigned POST /auth/id-link must be refused exactly, with no-store."""
+    context = context or ssl.create_default_context()
+    try:
+        status, headers, body = request(
+            origin,
+            "POST",
+            "/auth/id-link",
+            context,
+            body=b"{}",
+            headers={"Content-Type": "application/json"},
+        )
+    except (OSError, http.client.HTTPException) as error:
+        return [f"TLS or reachability: {origin}: {error}"]
     faults = []
-    status = lines[0].split()
-    if len(status) < 2 or status[1] != str(UNSIGNED_STATUS):
-        faults.append(f"unsigned link answered {lines[0]!r}, not {UNSIGNED_STATUS}")
+    if status != UNSIGNED_STATUS:
+        faults.append(f"unsigned link answered {status}, not {UNSIGNED_STATUS}")
     try:
         if json.loads(body) != UNSIGNED_BODY:
             faults.append(f"unsigned link body {body!r}, not {UNSIGNED_BODY}")
     except ValueError:
         faults.append(f"unsigned link body {body!r} is not JSON")
-    headers = {
-        name.strip().lower(): value.strip()
-        for name, _, value in (line.partition(":") for line in lines[1:])
-    }
     if headers.get("cache-control") != "no-store":
         faults.append(
             f"unsigned link Cache-Control {headers.get('cache-control')!r}, not no-store"
@@ -294,7 +292,7 @@ def main(argv):
         raise SystemExit(__doc__.split("Usage: ")[1])
     origin, output = argv[1], Path(argv[2])
     system_store_only(os.environ)
-    faults = origin_faults(origin, dict(os.environ))
+    faults = origin_faults(origin)
     output.write_text(json.dumps(dict(origin=origin, faults=faults), indent=2) + "\n")
     return 1 if faults else 0
 
