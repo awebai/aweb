@@ -11,6 +11,7 @@ server under a CA made for the test.
 import http.server
 import json
 import os
+import socket
 from pathlib import Path
 import shutil
 import ssl
@@ -18,6 +19,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 import test_user_paths_person as person
 
@@ -360,6 +362,7 @@ def mint(directory, name):
     )
     (d / "leaf.ext").write_text(
         f"subjectAltName=DNS:{name}\nextendedKeyUsage=serverAuth\n"
+        "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n"
     )
     run(
         "x509",
@@ -413,19 +416,35 @@ class Service(http.server.BaseHTTPRequestHandler):
         pass
 
 
-@unittest.skipUnless(
-    shutil.which("openssl") and shutil.which("curl"), "needs openssl and curl"
-)
+def outward_address():
+    """This machine's own non-loopback IPv4 address, or None."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))
+        except OSError:
+            return None
+        address = probe.getsockname()[0]
+    return None if address.startswith("127.") else address
+
+
+def serve(directory, name, bind):
+    """An https stand-in for the link service under a CA made for the test,
+    with a leaf for name, listening on bind. -> server, CA path."""
+    ca, leaf, key = mint(directory, name)
+    server = http.server.ThreadingHTTPServer((bind, 0), Service)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(leaf, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, ca
+
+
+@unittest.skipUnless(shutil.which("openssl"), "needs openssl")
 class OriginCheckTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory()
-        cls.ca, leaf, key = mint(cls.directory.name, "localhost")
-        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Service)
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(leaf, key)
-        cls.server.socket = context.wrap_socket(cls.server.socket, server_side=True)
-        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.server, cls.ca = serve(cls.directory.name, "localhost", "127.0.0.1")
         cls.origin = f"https://localhost:{cls.server.server_address[1]}"
 
     @classmethod
@@ -441,18 +460,16 @@ class OriginCheckTests(unittest.TestCase):
         )
 
     def trusting(self):
-        """The run's trust as the client container holds it: the CA in the
-        store curl reads. Here that store is the test CA's file."""
-        return dict(os.environ, CURL_CA_BUNDLE=str(self.ca))
+        """The run's trust as the client container holds it: the run CA in
+        the store the check verifies with. Here that store is the test CA."""
+        return ssl.create_default_context(cafile=str(self.ca))
 
     def test_a_trusted_origin_that_refuses_an_unsigned_link_passes(self):
-        faults = link.origin_faults(self.origin, env=self.trusting())
+        faults = link.origin_faults(self.origin, context=self.trusting())
         self.assertEqual(faults, [])
 
     def test_an_origin_outside_the_trust_store_fails(self):
-        with tempfile.NamedTemporaryFile() as empty:
-            env = dict(os.environ, CURL_CA_BUNDLE=empty.name)
-            faults = link.origin_faults(self.origin, env=env)
+        faults = link.origin_faults(self.origin)
         self.assertTrue(any("TLS" in fault for fault in faults), faults)
 
     def test_an_unsigned_link_that_is_not_refused_exactly_fails(self):
@@ -482,15 +499,63 @@ class OriginCheckTests(unittest.TestCase):
             with self.subTest(answer=answer):
                 Service.answer = answer
                 self.assertNotEqual(
-                    link.origin_faults(self.origin, env=self.trusting()), []
+                    link.origin_faults(self.origin, context=self.trusting()), []
                 )
 
     def test_the_check_refuses_a_trust_override_in_the_container(self):
-        for name in ("CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR"):
+        for name in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
             with self.subTest(name=name):
                 with self.assertRaises(SystemExit):
                     link.system_store_only({name: "/x", "PATH": "/bin"})
         link.system_store_only({"PATH": "/bin"})
+
+
+@unittest.skipUnless(
+    shutil.which("openssl") and outward_address(),
+    "needs openssl and a non-loopback address",
+)
+class OriginResolutionTests(unittest.TestCase):
+    """The stack names its service link.localhost, which its DNS gives the
+    service container's address. The check must reach the name where the
+    system resolver puts it, as the native client does (Go's resolver asks
+    DNS for *.localhost), not shortcut it to its own loopback as curl does
+    (readiness run-2's first failure)."""
+
+    NAME = "link-check.localhost"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory()
+        cls.address = outward_address()
+        cls.server, cls.ca = serve(cls.directory.name, cls.NAME, cls.address)
+        cls.port = cls.server.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.directory.cleanup()
+
+    def setUp(self):
+        Service.answer = dict(
+            status=401,
+            body=b'{"code":"request_unauthenticated"}',
+            headers={"Cache-Control": "no-store"},
+        )
+
+    def test_the_origin_is_reached_where_the_system_resolver_puts_its_name(self):
+        real = socket.getaddrinfo
+
+        def resolver(host, *args, **kwargs):
+            if host == self.NAME:
+                host = self.address
+            return real(host, *args, **kwargs)
+
+        with mock.patch("socket.getaddrinfo", resolver):
+            faults = link.origin_faults(
+                f"https://{self.NAME}:{self.port}",
+                context=ssl.create_default_context(cafile=str(self.ca)),
+            )
+        self.assertEqual(faults, [])
 
 
 if __name__ == "__main__":
