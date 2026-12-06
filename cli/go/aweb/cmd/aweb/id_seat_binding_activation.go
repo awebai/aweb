@@ -96,6 +96,9 @@ func readActivation(b seatBinding, seat seatBindingSeat, a seatBindingAdmission)
 func checkActivationCertificate(ctx context.Context, b seatBinding, seat issuedSeat, a seatBindingAdmission, resolver awid.TXTResolver) error {
 	registry, pin, err := admissionRegistry(ctx, seat.self.home, a.TeamID, resolver)
 	if err != nil {
+		if standinghome.CrossedRegistry(err) {
+			return seatBindingMismatch("the seat's own records disagree on %s's registry: %v", a.TeamID, err)
+		}
 		return seatBindingUnavailable("select the seat's admission registry for %s: %v", a.TeamID, err)
 	}
 	if !awid.SameRegistryOrigin(pin, a.RegistryURL) {

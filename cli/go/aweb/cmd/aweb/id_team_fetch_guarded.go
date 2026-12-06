@@ -19,6 +19,10 @@ import (
 // Admission's, goes in through the existing locked install, which compares
 // those bytes once more under its lock. A rerun answers already_installed.
 
+// afterGuardedFetchChecks, when set by a test, runs after the guarded
+// fetch's checks and exact fetch, before the locked install.
+var afterGuardedFetchChecks func()
+
 type guardedFetchOutput struct {
 	teamFetchCertOutput
 	BindingID    string `json:"binding_id"`
@@ -101,6 +105,9 @@ func executeGuardedFetch(ctx context.Context, home standinghome.Home, effect sea
 	}
 	registry, pin, err := admissionRegistry(ctx, home, admission.TeamID, resolver)
 	if err != nil {
+		if standinghome.CrossedRegistry(err) {
+			return guardedFetchOutput{}, seatBindingMismatch("the seat's own records disagree on %s's registry: %v", admission.TeamID, err)
+		}
 		return guardedFetchOutput{}, seatBindingUnavailable("select the seat's admission registry for %s: %v", admission.TeamID, err)
 	}
 	if !awid.SameRegistryOrigin(pin, admission.RegistryURL) {
@@ -135,6 +142,9 @@ func executeGuardedFetch(ctx context.Context, home standinghome.Home, effect sea
 	member, err := checkCertificateMember(home, cert)
 	if err != nil {
 		return guardedFetchOutput{}, err
+	}
+	if afterGuardedFetchChecks != nil {
+		afterGuardedFetchChecks()
 	}
 	status, target, err := commitExpectedTeamCertificate(home, cert, "fetch-cert", refuseReplacement, member, pin, expect)
 	if err != nil {

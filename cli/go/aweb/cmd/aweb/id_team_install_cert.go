@@ -380,7 +380,8 @@ func commitTeamCertificate(home standinghome.Home, cert *awid.TeamCertificate, c
 
 // commitExpectedTeamCertificate is commitTeamCertificate with expect, when
 // given, checked inside the locked update against the exact file bytes
-// being recorded.
+// being recorded; with expect, a member or registry that changed under the
+// lock is a seat_binding_mismatch, the guarded install's refusal.
 func commitExpectedTeamCertificate(home standinghome.Home, cert *awid.TeamCertificate, command string, replacement certificateReplacement, member certificateMember, pin string, expect func(encoded []byte) error) (certificateInstallStatus, certificateTarget, error) {
 	encoded, err := awid.EncodeTeamCertificateFile(cert)
 	if err != nil {
@@ -399,16 +400,29 @@ func commitExpectedTeamCertificate(home standinghome.Home, cert *awid.TeamCertif
 	if err := awconfig.UpdateCredentials(home.Root, op, func(begin func() error) error {
 		current, err := checkCertificateMember(home, cert)
 		if err != nil {
+			var refused *refusal
+			if expect != nil && errors.As(err, &refused) && refused.code == "member_mismatch" {
+				return seatBindingMismatch("the identity of %s changed while installing; nothing was installed: %s", filepath.ToSlash(home.Root), refused.message)
+			}
 			return err
 		}
 		if current != member {
+			if expect != nil {
+				return seatBindingMismatch("the identity of %s changed while installing; nothing was installed", filepath.ToSlash(home.Root))
+			}
 			return fmt.Errorf("the identity of %s changed while installing; install again", filepath.ToSlash(home.Root))
 		}
 		recheck, err := standinghome.AdmissionRegistry(home, cert.Team)
 		if err != nil {
+			if expect != nil && standinghome.CrossedRegistry(err) {
+				return seatBindingMismatch("the records of %s disagree on %s's registry while installing: %v", filepath.ToSlash(home.Root), cert.Team, err)
+			}
 			return err
 		}
 		if recheck != pin {
+			if expect != nil {
+				return seatBindingMismatch("the registry of %s changed while installing; nothing was installed", filepath.ToSlash(home.Root))
+			}
 			return fmt.Errorf("the registry of %s changed while installing; install again", filepath.ToSlash(home.Root))
 		}
 		if expect != nil {

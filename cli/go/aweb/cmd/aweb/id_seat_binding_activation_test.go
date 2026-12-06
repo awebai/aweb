@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -176,4 +178,94 @@ func copiedEmptyAdmissions(t *testing.T, root string) string {
 		t.Fatal(err)
 	}
 	return copy
+}
+
+// crossSeatPin publishes, through the credential owner, a team membership
+// pinning teamID at another registry while the seat's identity stays at
+// its issuer's: a crossed local selection.
+func crossSeatPin(t *testing.T, seat, teamID string) {
+	t.Helper()
+	op := awconfig.CredentialOperation{Command: "test-cross-pin", Intent: awconfig.CredentialIntent(map[string]any{"team_id": teamID})}
+	if err := awconfig.UpdateCredentials(seat, op, func(begin func() error) error {
+		if err := begin(); err != nil {
+			return err
+		}
+		state, err := awconfig.LoadTeamStateFromIdentityHome(seat)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if state == nil {
+			state = &awconfig.TeamState{}
+		}
+		state.AddMembership(awconfig.TeamMembership{TeamID: teamID, CertPath: "team-certs/crossed.pem", RegistryURL: "https://registry.elsewhere.test"})
+		return awconfig.SaveTeamStateToIdentityHome(seat, state)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := standinghome.AdmissionRegistry(resolvedHome(t, seat), teamID); !standinghome.CrossedRegistry(err) {
+		t.Fatalf("the seat's selection is not crossed: %v", err)
+	}
+}
+
+// TestActivationCrossedSeatPin is a seat whose own records disagree on its
+// team's registry: a known mismatch, never a temporary unavailability.
+func TestActivationCrossedSeatPin(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	w := newSeatBindingMembershipWorld(t, ctx)
+	binding, key, receipt, answer := w.admittedByGuard(t, "a1b2c3d4-e5f6-4071-8293-a4b5c6d7e8f9")
+	seat := binding["seat_home"].(string)
+	crossSeatPin(t, seat, w.binding.Team.ID)
+	before := treeOf(t, seat)
+	requireGuardRefusal(t, w.preflight(t, activationCheck(t, binding, key, receipt, answer)), codeSeatBindingMismatch, 2)
+	certificateID := answer["admission"].(map[string]any)["certificate_id"].(string)
+	requireGuardRefusal(t, w.guardedFetch(t, seat, certificateID, w.fetchEffect(t, binding, key, receipt, answer)), codeSeatBindingMismatch, 2)
+	if !reflect.DeepEqual(treeOf(t, seat), before) {
+		t.Fatal("the refusals changed the seat")
+	}
+}
+
+// TestGuardedFetchContextChangedUnderTheLock is the seat's identity or pin
+// changing between the guarded fetch's reads and its locked install: a
+// mismatch, with nothing installed.
+func TestGuardedFetchContextChangedUnderTheLock(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	for name, change := range map[string]func(t *testing.T, seat string, identity *awconfig.WorktreeIdentity){
+		"the identity's pin": func(t *testing.T, seat string, identity *awconfig.WorktreeIdentity) {
+			identity.RegistryURL = "https://registry.elsewhere.test"
+		},
+		"the identity's scope": func(t *testing.T, seat string, identity *awconfig.WorktreeIdentity) {
+			identity.IdentityScope = awid.IdentityModeGlobal
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newSeatBindingMembershipWorld(t, ctx)
+			binding, key, receipt, answer := w.admittedByGuard(t, map[string]string{"the identity's pin": "b2c3d4e5-f6a7-4182-93a4-b5c6d7e8f90a", "the identity's scope": "c3d4e5f6-a7b8-4293-a4b5-c6d7e8f90a1b"}[name])
+			seat := binding["seat_home"].(string)
+			path := filepath.Join(seat, standinghome.IdentityFile)
+			afterGuardedFetchChecks = func() {
+				identity, err := awconfig.LoadWorktreeIdentityFrom(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				change(t, seat, identity)
+				op := awconfig.CredentialOperation{Command: "test-change-identity", Intent: awconfig.CredentialIntent(map[string]any{"did": identity.DID, "registry_url": identity.RegistryURL})}
+				if err := awconfig.UpdateCredentials(seat, op, func(begin func() error) error {
+					if err := begin(); err != nil {
+						return err
+					}
+					return awconfig.SaveWorktreeIdentityTo(path, identity)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			defer func() { afterGuardedFetchChecks = nil }()
+			certificateID := answer["admission"].(map[string]any)["certificate_id"].(string)
+			requireGuardRefusal(t, w.guardedFetch(t, seat, certificateID, w.fetchEffect(t, binding, key, receipt, answer)), codeSeatBindingMismatch, 2)
+			if state, err := awconfig.LoadTeamStateFromIdentityHome(seat); err == nil && state.Membership(w.binding.Team.ID) != nil {
+				t.Fatal("the refused fetch installed the certificate")
+			}
+		})
+	}
 }
