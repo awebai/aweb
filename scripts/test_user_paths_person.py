@@ -40,6 +40,26 @@ lane = load_user_paths_aweb()
 PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
 
 
+def output_fields(type_name):
+    """The complete JSON names of one native output struct."""
+    found = re.search(
+        r"^type %s struct \{\n(.*?)^\}" % re.escape(type_name),
+        native_source(),
+        re.S | re.M,
+    )
+    if found is None:
+        raise AssertionError(f"no native output type {type_name}")
+    return {
+        name.split(",")[0] for name in re.findall(r'`json:"([^"]+)"', found.group(1))
+    }
+
+
+def all_output_fields():
+    return {
+        name.split(",")[0] for name in re.findall(r'`json:"([^"]+)"', native_source())
+    }
+
+
 def native_source():
     return "\n".join(
         path.read_text()
@@ -122,19 +142,23 @@ class PersonStepsTests(unittest.TestCase):
             self.assertEqual(used - known, set(), step["name"])
             known |= set(step["keep"])
 
-    def test_a_kept_output_is_a_field_of_the_commands_json(self):
+    def test_a_kept_output_is_a_field_of_the_commands_own_output(self):
         for step in lane.PERSON_STEPS:
-            if step["keep"]:
-                self.assertIn("--json", step["argv"], step["name"])
+            if not step["keep"]:
+                self.assertIsNone(step["output"], step["name"])
+                continue
+            self.assertIn("--json", step["argv"], step["name"])
+            fields = output_fields(step["output"])
             for field in step["keep"].values():
-                self.assertTrue(
-                    any(
-                        '`json:"%s' % field in path.read_text()
-                        for path in NATIVE_SOURCE.glob("*.go")
-                        if not path.name.endswith("_test.go")
-                    ),
-                    f"{step['name']}: no native output field {field}",
-                )
+                self.assertIn(field, fields, f"{step['name']}: {step['output']}")
+
+    def test_the_output_check_rejects_a_field_of_another_command(self):
+        init = lane.PERSON_STEPS[0]
+        self.assertEqual(init["argv"][:3], ["id", "human", "init"])
+        fields = output_fields(init["output"])
+        self.assertLessEqual({"id", "did_key"}, fields)
+        self.assertIn("workspace_id", all_output_fields())
+        self.assertNotIn("workspace_id", fields)
 
     def test_what_the_attendee_sees_is_the_native_clients_text(self):
         source = native_source()
@@ -163,6 +187,55 @@ class PersonStepsTests(unittest.TestCase):
                 self.assertEqual(set(step["signs"]), {"operation"}, step["name"])
 
 
+class FilledPersonStepTests(unittest.TestCase):
+    def test_a_step_is_filled_from_the_values_known_so_far(self):
+        step = lane.PERSON_STEPS[2]
+        values = dict(
+            person="did:aw:P",
+            domain="customer.test",
+            person_invitation="inv-1",
+            person_request_file="/run/req.json",
+        )
+        filled = lane.filled_person_step(step, values)
+        self.assertEqual(
+            filled["argv"],
+            [
+                "id",
+                "parent",
+                "request",
+                "--human",
+                "did:aw:P",
+                "--human-domain",
+                "customer.test",
+                "--root-parent",
+                "--invitation-id",
+                "inv-1",
+                "--out",
+                "/run/req.json",
+                "--json",
+            ],
+        )
+        self.assertEqual(filled["operation"], "aweb id parent")
+        self.assertEqual(filled["name"], step["name"])
+        self.assertEqual(step["argv"][4], "{person}", "the step itself is unchanged")
+
+    def test_a_value_not_yet_known_is_refused_by_name(self):
+        with self.assertRaisesRegex(KeyError, "person_invitation"):
+            lane.filled_person_step(
+                lane.PERSON_STEPS[2],
+                dict(
+                    person="did:aw:P", domain="customer.test", person_request_file="/r"
+                ),
+            )
+
+    def test_a_value_is_one_argument_whatever_it_holds(self):
+        filled = lane.filled_person_step(
+            lane.PERSON_STEPS[1],
+            dict(root_home="/h", domain="d", person_name="{domain} and more"),
+        )
+        self.assertIn("{domain} and more", filled["argv"])
+
+
 class PersonStepsParseTests(unittest.TestCase):
     """Each step's arguments, with example values, parse against the head's aweb."""
 
@@ -186,7 +259,7 @@ class PersonStepsParseTests(unittest.TestCase):
         values = example_values()
         env = {"PATH": os.environ["PATH"], "HOME": self.directory.name}
         for step in lane.PERSON_STEPS:
-            argv = [part.format(**values) for part in step["argv"]]
+            argv = lane.filled_person_step(step, values)["argv"]
             result = subprocess.run(
                 [str(self.aweb), *argv, "--help"],
                 env=env,
