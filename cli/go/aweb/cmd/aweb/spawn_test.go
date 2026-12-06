@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
@@ -406,5 +408,154 @@ func TestTheSpawnCommandRunsTheFramework(t *testing.T) {
 	}
 	if got, want := recordedArgs(t, record), []string{"spawn", "oats-kernel-expert", "--team", "product"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("framework argv = %q, want %q", got, want)
+	}
+}
+
+// signalledSpawn runs `aweb spawn` from a bound release whose framework is
+// launcher, with a node on PATH, in a process group of its own as a
+// terminal's foreground job is. Once the framework prints "ready" it sends
+// sig to the whole group, as a person's Ctrl-C does; with sig 0 it sends
+// nothing. It returns aweb's exit status and everything it printed.
+func signalledSpawn(t *testing.T, launcher string, sig syscall.Signal) (int, string) {
+	t.Helper()
+	code, printed, _ := spawnSignalled(t, launcher, "", sig, true)
+	return code, printed
+}
+
+// spawnSignalled is signalledSpawn, sending sig to aweb's process alone
+// when group is false, and with interpreter as the node on PATH's script
+// after its --version answer when it is not empty. It reports whether a
+// signal ended aweb itself, and reads the output to its end: everything the
+// framework printed, whoever is still running.
+func spawnSignalled(t *testing.T, launcher, interpreter string, sig syscall.Signal, group bool) (int, string, bool) {
+	t.Helper()
+	aweb, _ := releaseLayoutLauncher(t, t.Context(), launcher)
+	s := installedSpawn{dir: frameworktest.Dir(t)}
+	found, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatalf("the host has no node: %v", err)
+	}
+	if s.hostNode, err = filepath.EvalSymlinks(found); err != nil {
+		t.Fatal(err)
+	}
+	node, _ := s.node(t, "bin", "", 0o755)
+	if interpreter != "" {
+		writeFileMode(t, node, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v22.13.0; exit 0; fi\n"+interpreter, 0o755)
+	}
+
+	run := exec.CommandContext(t.Context(), aweb, "spawn", "oats-kernel-expert")
+	run.Env = []string{"PATH=" + filepath.Dir(node), "HOME=" + t.TempDir()}
+	run.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	output, err := run.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.Stderr = run.Stdout
+	if err := run.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var printed strings.Builder
+	lines := bufio.NewScanner(output)
+	for lines.Scan() {
+		printed.WriteString(lines.Text() + "\n")
+		if lines.Text() == "ready" && sig != 0 {
+			target := run.Process.Pid
+			if group {
+				target = -target
+			}
+			if err := syscall.Kill(target, sig); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	err = run.Wait()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		if status := exitErr.Sys().(syscall.WaitStatus); status.Signaled() {
+			if group {
+				t.Fatalf("aweb itself was ended by %v; printed %q", status.Signal(), printed.String())
+			}
+			return 0, printed.String(), true
+		}
+		return exitErr.ExitCode(), printed.String(), false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return 0, printed.String(), false
+}
+
+// The framework writes to aweb's own stdout itself: what it prints reaches
+// the person even once aweb is gone.
+func TestSpawnFrameworkOutputDoesNotPassThroughAweb(t *testing.T) {
+	_, printed, awebEnded := spawnSignalled(t, `console.log("ready");
+setTimeout(() => { console.log("still here"); process.exit(0); }, 500);
+`, "", syscall.SIGKILL, false)
+
+	if !awebEnded {
+		t.Fatal("aweb was not ended by the SIGKILL sent to it")
+	}
+	if !strings.Contains(printed, "still here") {
+		t.Fatalf("printed %q; the framework's output after aweb ended was lost", printed)
+	}
+}
+
+// A person's Ctrl-C reaches the framework, which cleans up and ends: aweb
+// waits for it, delivers what it prints and ends with its status.
+func TestSpawnLetsTheFrameworkHandleAnInterrupt(t *testing.T) {
+	code, printed := signalledSpawn(t, `process.on("SIGINT", () => setTimeout(() => { console.log("cleaned up"); process.exit(7); }, 300));
+console.log("ready");
+setInterval(() => {}, 1000);
+`, syscall.SIGINT)
+
+	if code != 7 || !strings.Contains(printed, "cleaned up") {
+		t.Fatalf("exit = %d, printed %q; want the framework's 7 and its cleanup line", code, printed)
+	}
+}
+
+// A framework that does not handle an interrupt is ended by it, as a shell
+// reports: 128 + SIGINT. aweb's own handling is not inherited.
+func TestSpawnReportsAFrameworkEndedByAnInterrupt(t *testing.T) {
+	code, printed := signalledSpawn(t, `console.log("ready");
+setInterval(() => {}, 1000);
+`, syscall.SIGINT)
+
+	if code != 128+int(syscall.SIGINT) {
+		t.Fatalf("exit = %d, printed %q; want 128+SIGINT", code, printed)
+	}
+}
+
+func TestSpawnReportsAFrameworkEndedBySIGKILL(t *testing.T) {
+	code, printed := signalledSpawn(t, `process.kill(process.pid, "SIGKILL");
+`, 0)
+
+	if code != 128+int(syscall.SIGKILL) {
+		t.Fatalf("exit = %d, printed %q; want 137", code, printed)
+	}
+}
+
+// A --json after the verb is the framework's: aweb's own refusal stays in
+// its text form.
+func TestSpawnReadsOnlyItsOwnFlagsForItsRefusal(t *testing.T) {
+	var out, errOut bytes.Buffer
+
+	code := runCLI([]string{"spawn", "oats-kernel-expert", "--json"}, &out, &errOut)
+
+	if code != 2 {
+		t.Fatalf("exit = %d, want a refusal's 2", code)
+	}
+	if strings.HasPrefix(strings.TrimSpace(out.String()), "{") {
+		t.Fatalf("the framework's --json shaped aweb's refusal: stdout %q", out.String())
+	}
+}
+
+// The framework's process starts with an interrupt's default disposition,
+// whatever aweb does with its own copy: a process that handles nothing is
+// ended by Ctrl-C.
+func TestSpawnLeavesTheFrameworkAnInterruptsDefault(t *testing.T) {
+	code, printed, _ := spawnSignalled(t, "", "echo ready\nexec /bin/sleep 30\n", syscall.SIGINT, true)
+
+	if code != 128+int(syscall.SIGINT) {
+		t.Fatalf("exit = %d, printed %q; want 128+SIGINT", code, printed)
 	}
 }

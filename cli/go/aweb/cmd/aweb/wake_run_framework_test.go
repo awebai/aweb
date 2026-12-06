@@ -39,8 +39,15 @@ func buildBoundAweb(t *testing.T, ctx context.Context, dir string, binding frame
 // and the pinned interpreter dir/bin/node.
 func releaseLayout(t *testing.T, ctx context.Context, oats string) (bin string, framework frameworkbundle.Framework) {
 	t.Helper()
+	return releaseLayoutLauncher(t, ctx, frameworktest.Launcher(t, oats))
+}
+
+// releaseLayoutLauncher is releaseLayout with launcher as the bundle's
+// launcher code, after the line that loads its dependency.
+func releaseLayoutLauncher(t *testing.T, ctx context.Context, launcher string) (bin string, framework frameworkbundle.Framework) {
+	t.Helper()
 	dir := frameworktest.Dir(t)
-	framework = frameworktest.WriteLauncher(t, dir, "require(\"./lib.js\");\n"+frameworktest.Launcher(t, oats))
+	framework = frameworktest.WriteLauncher(t, dir, "require(\"./lib.js\");\n"+launcher)
 	writeFileMode(t, filepath.Join(filepath.Dir(framework.Launcher), "lib.js"), "module.exports = 1;\n", 0o644)
 	digest, err := frameworkbundle.Digest(filepath.Dir(framework.Launcher))
 	if err != nil {

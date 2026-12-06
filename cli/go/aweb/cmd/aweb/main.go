@@ -48,7 +48,7 @@ func runCLI(args []string, out, errOut io.Writer) int {
 		if err == nil {
 			return code
 		}
-		globals, _ := parseDispatchGlobals(args)
+		globals, _ := frameworkCommandGlobals(args)
 		return reportCommandError(root, stdout, err, globals.json)
 	}
 	if code, dispatched, err := dispatchInstalledApp(root, args, stdout); dispatched {

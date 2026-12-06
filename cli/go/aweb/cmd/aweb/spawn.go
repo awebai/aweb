@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"github.com/spf13/cobra"
@@ -76,7 +79,7 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 	if !frameworkVerbs[verb] {
 		return 0, false, nil
 	}
-	globals, err := parseDispatchGlobals(args[:index])
+	globals, err := frameworkCommandGlobals(args)
 	if err != nil {
 		return 1, true, err
 	}
@@ -92,6 +95,13 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 		return 1, true, err
 	}
 	return 0, true, nil
+}
+
+// frameworkCommandGlobals are aweb's own flags of a framework command: those
+// given before the verb. Every argument after it is the framework's.
+func frameworkCommandGlobals(args []string) (dispatchGlobals, error) {
+	_, index := firstNonFlagArg(args)
+	return parseDispatchGlobals(args[:index])
 }
 
 // runFrameworkCommand proves the foreground framework, then runs its verb
@@ -119,20 +129,43 @@ func runFrameworkCommand(ctx context.Context, verb string, args []string, stdin 
 }
 
 // runFramework runs `node launcher args...` with the given streams and
-// returns its exit status. An error is a run that did not start or was not
-// waited for.
+// returns its exit status, 128 plus the signal for one a signal ended. An
+// error is a run that did not start or was not waited for.
 func runFramework(ctx context.Context, node, launcher string, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	run := exec.CommandContext(ctx, node, append([]string{launcher}, args...)...)
 	run.Stdin = stdin
-	run.Stdout = stdout
-	run.Stderr = stderr
+	run.Stdout = underlyingFile(stdout)
+	run.Stderr = underlyingFile(stderr)
+	// A person's interrupt or quit reaches the framework itself, in the same
+	// foreground process group. aweb discards its own copy, so it waits for
+	// the framework's cleanup and ending. Caught, not ignored: exec resets a
+	// caught signal to its default in the framework, and an ignored one would
+	// stay ignored there.
+	discarded := make(chan os.Signal, 1)
+	signal.Notify(discarded, os.Interrupt, syscall.SIGQUIT)
+	defer signal.Stop(discarded)
 	err := run.Run()
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
+		if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			return 128 + int(status.Signal()), nil
+		}
 		return exitErr.ExitCode(), nil
 	}
 	if err != nil {
 		return 0, err
 	}
 	return 0, nil
+}
+
+// underlyingFile is the file aweb's tracked stdout writes to, when it writes
+// to one, so the framework writes there itself and its output never depends
+// on aweb copying it. aweb writes nothing of its own once the framework runs.
+func underlyingFile(w io.Writer) io.Writer {
+	if tracked, ok := w.(*trackedWriter); ok {
+		if file, ok := tracked.w.(*os.File); ok {
+			return file
+		}
+	}
+	return w
 }
