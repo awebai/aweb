@@ -35,6 +35,9 @@ type seatBindingMembershipFacts struct {
 	CertificateID     string `json:"certificate_id"`
 	CertificateSHA256 string `json:"certificate_sha256"`
 	Verified          bool   `json:"verified"`
+	// TeamDIDKey is the team key the membership certificate was verified
+	// current under at this read; it is not part of the answer.
+	TeamDIDKey string `json:"-"`
 }
 
 // membershipHandbackFile is the artifact's one form: these five members, in
@@ -150,7 +153,7 @@ func checkSeatBindingMembership(ctx context.Context, ref seatBindingRef, b seatB
 	if err != nil {
 		return seatBindingMembershipFacts{}, seatBindingPersonFacts{}, membershipRefusal(err)
 	}
-	return seatBindingMembershipFacts{TeamID: cert.Team, CertificateID: cert.CertificateID, CertificateSHA256: handback.CertificateSHA256, Verified: true}, person, nil
+	return seatBindingMembershipFacts{TeamID: cert.Team, CertificateID: cert.CertificateID, CertificateSHA256: handback.CertificateSHA256, Verified: true, TeamDIDKey: cert.TeamDIDKey}, person, nil
 }
 
 // membershipRefusal maps a handback refusal to the preflight's: what the
