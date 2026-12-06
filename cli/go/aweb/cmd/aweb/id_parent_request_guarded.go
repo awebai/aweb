@@ -145,6 +145,11 @@ func executeGuardedRequest(home standinghome.Home, effect seatBindingEffect) (gu
 // this attempt's, and a refusal for another attempt, a stamp that is not
 // whole, two records of the attempt, or a store that cannot all be read.
 func keptRequest(effect seatBindingEffect, store awconfig.IDRequestFileStore) (*awconfig.IDOutgoingRequest, error) {
+	return keptRequestFor(effect, store, func(e *awconfig.IDRequestEffects) *awid.IDEffectStamp { return e.Request })
+}
+
+// keptRequestFor is keptRequest for the operation stampOf selects.
+func keptRequestFor(effect seatBindingEffect, store awconfig.IDRequestFileStore, stampOf func(*awconfig.IDRequestEffects) *awid.IDEffectStamp) (*awconfig.IDOutgoingRequest, error) {
 	requests, err := store.Requests()
 	if err != nil {
 		return nil, seatBindingMismatch("the seat's outgoing requests cannot all be read: %v", err)
@@ -154,12 +159,12 @@ func keptRequest(effect seatBindingEffect, store awconfig.IDRequestFileStore) (*
 		if request.Effects == nil {
 			continue
 		}
-		same, err := effect.sameAttempt(request.Effects.Request, "request "+request.RequestID)
+		same, err := effect.sameAttempt(stampOf(request.Effects), "request "+request.RequestID)
 		if err != nil {
 			return nil, err
 		}
 		if same && kept != nil {
-			return nil, seatBindingMismatch("requests %s and %s both hold binding %s's request attempt; they are kept as they are", kept.RequestID, request.RequestID, effect.binding.BindingID)
+			return nil, seatBindingMismatch("requests %s and %s both hold binding %s's %s attempt; they are kept as they are", kept.RequestID, request.RequestID, effect.binding.BindingID, effect.operation)
 		}
 		if same {
 			kept = request
