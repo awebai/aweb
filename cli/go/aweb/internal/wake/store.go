@@ -1,7 +1,6 @@
 package wake
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -636,17 +636,20 @@ func (s *Store) LoadRegistration(home string) (Registration, bool, error) {
 // home is already registered otherwise.
 const ErrHomeRegistered = "E_WAKE_HOME_REGISTERED"
 
-// HoldsRegistration reports whether the store already holds reg for its home,
-// apart from when it was registered. A home with no registration is false; a
-// home registered otherwise, or whose file is not a readable registration, is
-// an ErrHomeRegistered refusal. The caller holds the store's serialization.
-func (s *Store) HoldsRegistration(reg Registration) (bool, error) {
+// HoldsRegistration reports whether the store already holds the normalized
+// reg for its home: accept, the client's standing rules, accepts the stored
+// document, and it is, member for member, the one this store writes for reg
+// at the stored registration time. A home with no registration is false. A
+// home registered otherwise, or whose file is not exactly that accepted
+// document (empty, unreadable, rejected by accept, or not normalized), is an
+// ErrHomeRegistered refusal and is kept. The caller holds the store's
+// serialization.
+func (s *Store) HoldsRegistration(reg Registration, accept func(data []byte) error) (bool, error) {
 	canonical, err := CanonicalHome(reg.Home)
 	if err != nil {
 		return false, err
 	}
-	// Only a file that does not exist is no registration: a present file that
-	// is empty or not a registration is kept.
+	// Only a file that does not exist is no registration.
 	data, err := wakeReadFile(s.registryPath(HomeKey(canonical)))
 	if os.IsNotExist(err) {
 		return false, nil
@@ -658,20 +661,30 @@ func (s *Store) HoldsRegistration(reg Registration) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("%s: instance home %s has a registration that cannot be read: %v", ErrHomeRegistered, canonical, err)
 	}
-	existing, err = existing.normalized()
-	if err != nil || !SameRegistration(existing, reg) {
+	if err := accept(data); err != nil {
+		return false, fmt.Errorf("%s: instance home %s has a registration the standing rules reject: %v", ErrHomeRegistered, canonical, err)
+	}
+	want := reg
+	want.Home = canonical
+	want.RegisteredAt = existing.RegisteredAt
+	if !sameDocument(data, want) {
 		return false, fmt.Errorf("%s: instance home %s is registered otherwise", ErrHomeRegistered, canonical)
 	}
 	return true, nil
 }
 
-// SameRegistration compares two normalized registrations apart from when each
-// was made.
-func SameRegistration(a, b Registration) bool {
-	a.RegisteredAt, b.RegisteredAt = time.Time{}, time.Time{}
-	ja, errA := json.Marshal(a)
-	jb, errB := json.Marshal(b)
-	return errA == nil && errB == nil && bytes.Equal(ja, jb)
+// sameDocument reports whether data is the JSON document value encodes to,
+// every member compared.
+func sameDocument(data []byte, value any) bool {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return false
+	}
+	var stored, wanted any
+	if json.Unmarshal(data, &stored) != nil || json.Unmarshal(encoded, &wanted) != nil {
+		return false
+	}
+	return reflect.DeepEqual(stored, wanted)
 }
 
 // DeleteRegistration removes a registration and its instance state. It reports

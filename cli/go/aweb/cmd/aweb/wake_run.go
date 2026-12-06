@@ -73,7 +73,10 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 				Version:      version,
 				Commit:       commit,
 				PinStorePath: pins,
-				Log:          wakeLogger(),
+				// The exclusive register answers a stored registration as
+				// held only when the standing loader accepts it.
+				AcceptRegistration: acceptStandingRegistration,
+				Log:                wakeLogger(),
 			})
 			if err != nil {
 				return err

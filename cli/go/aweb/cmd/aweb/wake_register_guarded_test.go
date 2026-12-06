@@ -101,6 +101,57 @@ func wakeStoreTree(t *testing.T) map[string]string {
 	return treeOf(t, dir)
 }
 
+// storedRegistration is the path and bytes of the instance home's stored
+// registration in the default standing wake store.
+func storedRegistration(t *testing.T, binding map[string]any) (string, []byte) {
+	t.Helper()
+	store, err := wakeStore("", false)
+	if err != nil || store == nil {
+		t.Fatalf("the wake store: %v", err)
+	}
+	home, err := wake.CanonicalHome(binding["instance_home"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(store.Dir(), "registry.d", wake.HomeKey(home)+".json")
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path, saved
+}
+
+// withMember is a registration document with one member set.
+func withMember(t *testing.T, saved []byte, name string, value any) []byte {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(saved, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc[name] = value
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// repeatedHome is a registration document whose home member appears twice
+// with the same value.
+func repeatedHome(t *testing.T, saved []byte) []byte {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(saved, &doc); err != nil {
+		t.Fatal(err)
+	}
+	home, err := json.Marshal(doc["home"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	trimmed := bytes.TrimLeft(saved, " \n\t")
+	return append([]byte(`{"home":`+string(home)+`,`), trimmed[1:]...)
+}
+
 // TestGuardedWakeRegister is the seat's start registering its connected
 // seat with the standing wake broker once, and only as its binding names it.
 func TestGuardedWakeRegister(t *testing.T) {
@@ -295,6 +346,42 @@ func TestGuardedWakeRegister(t *testing.T) {
 		}
 	})
 
+	// Each changes the stored registration's raw document into one the
+	// standing loader rejects.
+	rejectedRows := map[string]func(t *testing.T, saved []byte) []byte{
+		"a member no registration has": func(t *testing.T, saved []byte) []byte {
+			return withMember(t, saved, "unknown_member", true)
+		},
+		"the home member repeated": func(t *testing.T, saved []byte) []byte {
+			return repeatedHome(t, saved)
+		},
+		"presence_identities, which the standing client does not admit": func(t *testing.T, saved []byte) []byte {
+			return withMember(t, saved, "presence_identities", nil)
+		},
+	}
+	for name, reject := range rejectedRows {
+		t.Run("refuses a registration with "+name+", and keeps it", func(t *testing.T) {
+			path, saved := storedRegistration(t, binding)
+			rejected := reject(t, saved)
+			if err := os.WriteFile(path, rejected, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			store, _ := wakeStore("", false)
+			if loaded, err := loadStandingRegistrations(store); err != nil || len(loaded.Accepted) != 0 || len(loaded.Rejected) != 1 {
+				t.Fatalf("the standing loader: %+v %v", loaded, err)
+			}
+			registration := wakeRegistrationFile(t, binding, nil)
+			file := w.wakeEffect(t, binding, key, receipt, admitted, registration)
+			requireGuardRefusal(t, guardedWake(t, registration, file), codeSeatBindingMismatch, 2)
+			if raw, err := os.ReadFile(path); err != nil || !bytes.Equal(raw, rejected) {
+				t.Fatalf("the rejected registration was replaced: %s %v", raw, err)
+			}
+			if err := os.WriteFile(path, saved, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+
 	t.Run("the running broker answers the same", func(t *testing.T) {
 		store, err := wakeStore("", false)
 		if err != nil || store == nil {
@@ -328,6 +415,16 @@ func TestGuardedWakeRegister(t *testing.T) {
 		requireGuardRefusal(t, guardedWake(t, other, w.wakeEffect(t, binding, key, receipt, admitted, other)), codeSeatBindingMismatch, 2)
 		if !bytes.Equal(saved(), before) {
 			t.Fatal("the running broker's registration changed")
+		}
+
+		path, _ := storedRegistration(t, binding)
+		rejected := repeatedHome(t, before)
+		if err := os.WriteFile(path, rejected, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		requireGuardRefusal(t, guardedWake(t, registration, file), codeSeatBindingMismatch, 2)
+		if !bytes.Equal(saved(), rejected) {
+			t.Fatal("the running broker replaced a registration the standing loader rejects")
 		}
 		broker.stop(t)
 	})

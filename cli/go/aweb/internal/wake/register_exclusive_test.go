@@ -3,6 +3,7 @@ package wake
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -17,11 +18,37 @@ func exclusiveBroker(t *testing.T) (*Broker, *Store, Registration) {
 	t.Helper()
 	store := tempStore(t)
 	home := tempHome(t, "seat")
-	broker, err := NewBroker(Config{Store: store, Session: session.NewFake(session.Inspection{})})
+	broker, err := NewBroker(Config{Store: store, Session: session.NewFake(session.Inspection{}), AcceptRegistration: acceptAny})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return broker, store, Registration{Home: home, IdentityHome: filepath.Join(home, ".aw"), Delivery: DeliverySession}
+}
+
+// acceptAny is a standing acceptance that rejects nothing: the owner's own
+// exact-document rule is what these tests read.
+func acceptAny([]byte) error { return nil }
+
+// rejectAll is a standing acceptance that rejects every stored document.
+func rejectAll([]byte) error { return errors.New("rejected by the standing rules") }
+
+// addUnknownMember rewrites the home's stored registration with one member
+// no registration has, and returns the bytes written.
+func addUnknownMember(t *testing.T, store *Store, home string) []byte {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(registrationBytes(t, store, home), &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["unknown_member"] = true
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(store.registryPath(HomeKey(home)), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }
 
 func registrationBytes(t *testing.T, store *Store, home string) []byte {
@@ -88,6 +115,49 @@ func TestRegisterExclusive(t *testing.T) {
 		}
 	})
 
+	t.Run("refuses the registration with a member it does not know and keeps it", func(t *testing.T) {
+		broker, store, reg := exclusiveBroker(t)
+		if err := broker.Register(reg); err != nil {
+			t.Fatal(err)
+		}
+		withUnknown := addUnknownMember(t, store, reg.Home)
+		resp := broker.Handle(context.Background(), ControlRequest{Op: OpRegisterExclusive, Registration: &reg})
+		if resp.OK || !strings.HasPrefix(resp.Error, ErrHomeRegistered) {
+			t.Fatalf("response = %#v, want %s", resp, ErrHomeRegistered)
+		}
+		if after := registrationBytes(t, store, reg.Home); !bytes.Equal(after, withUnknown) {
+			t.Fatalf("registration replaced: %s", after)
+		}
+	})
+
+	t.Run("refuses a registration its standing acceptance rejects and keeps it", func(t *testing.T) {
+		broker, store, reg := exclusiveBroker(t)
+		if err := broker.Register(reg); err != nil {
+			t.Fatal(err)
+		}
+		broker.cfg.AcceptRegistration = rejectAll
+		before := registrationBytes(t, store, reg.Home)
+		resp := broker.Handle(context.Background(), ControlRequest{Op: OpRegisterExclusive, Registration: &reg})
+		if resp.OK || !strings.HasPrefix(resp.Error, ErrHomeRegistered) {
+			t.Fatalf("response = %#v, want %s", resp, ErrHomeRegistered)
+		}
+		if after := registrationBytes(t, store, reg.Home); !bytes.Equal(after, before) {
+			t.Fatalf("registration replaced: %s", after)
+		}
+	})
+
+	t.Run("refuses when the broker has no standing acceptance", func(t *testing.T) {
+		broker, store, reg := exclusiveBroker(t)
+		broker.cfg.AcceptRegistration = nil
+		resp := broker.Handle(context.Background(), ControlRequest{Op: OpRegisterExclusive, Registration: &reg})
+		if resp.OK || resp.Error == "" {
+			t.Fatalf("response = %#v, want a refusal", resp)
+		}
+		if _, ok, err := store.LoadRegistration(reg.Home); ok || err != nil {
+			t.Fatalf("registered without a standing acceptance: ok=%v err=%v", ok, err)
+		}
+	})
+
 	for name, content := range map[string]string{"malformed": "{not json", "empty": "", "whitespace": " \n\t"} {
 		t.Run("refuses a home whose registration file is "+name+" and keeps it", func(t *testing.T) {
 			broker, store, reg := exclusiveBroker(t)
@@ -116,37 +186,47 @@ func TestStoreHoldsRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if held, err := store.HoldsRegistration(reg); held || err != nil {
+	if held, err := store.HoldsRegistration(reg, acceptAny); held || err != nil {
 		t.Fatalf("empty store: held=%v err=%v", held, err)
 	}
 	if err := store.SaveRegistration(reg); err != nil {
 		t.Fatal(err)
 	}
-	if held, err := store.HoldsRegistration(reg); !held || err != nil {
+	if held, err := store.HoldsRegistration(reg, acceptAny); !held || err != nil {
 		t.Fatalf("identical: held=%v err=%v", held, err)
 	}
 	other := reg
 	other.Backend = "tmux"
-	if held, err := store.HoldsRegistration(other); held || err == nil || !strings.HasPrefix(err.Error(), ErrHomeRegistered) {
+	if held, err := store.HoldsRegistration(other, acceptAny); held || err == nil || !strings.HasPrefix(err.Error(), ErrHomeRegistered) {
 		t.Fatalf("different: held=%v err=%v", held, err)
 	}
 	for _, content := range []string{"", " \n\t"} {
 		if err := os.WriteFile(store.registryPath(HomeKey(home)), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if held, err := store.HoldsRegistration(reg); held || err == nil || !strings.HasPrefix(err.Error(), ErrHomeRegistered) {
+		if held, err := store.HoldsRegistration(reg, acceptAny); held || err == nil || !strings.HasPrefix(err.Error(), ErrHomeRegistered) {
 			t.Fatalf("present %q: held=%v err=%v", content, held, err)
 		}
 	}
 	if err := store.SaveRegistration(reg); err != nil {
 		t.Fatal(err)
 	}
+	addUnknownMember(t, store, home)
+	if held, err := store.HoldsRegistration(reg, acceptAny); held || err == nil || !strings.HasPrefix(err.Error(), ErrHomeRegistered) {
+		t.Fatalf("unknown member: held=%v err=%v", held, err)
+	}
+	if err := store.SaveRegistration(reg); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := store.HoldsRegistration(reg, rejectAll); held || err == nil || !strings.HasPrefix(err.Error(), ErrHomeRegistered) {
+		t.Fatalf("rejected: held=%v err=%v", held, err)
+	}
 	path := store.registryPath(HomeKey(home))
 	if err := os.Chmod(path, 0o000); err != nil {
 		t.Fatal(err)
 	}
 	defer os.Chmod(path, 0o600)
-	if held, err := store.HoldsRegistration(reg); held || err == nil || !strings.HasPrefix(err.Error(), ErrHomeRegistered) {
+	if held, err := store.HoldsRegistration(reg, acceptAny); held || err == nil || !strings.HasPrefix(err.Error(), ErrHomeRegistered) {
 		t.Fatalf("unreadable: held=%v err=%v", held, err)
 	}
 }
@@ -158,8 +238,9 @@ func TestRegisterExclusiveOverTheControlSocket(t *testing.T) {
 	store := shortTempStore(t)
 	home := tempHome(t, "seat")
 	broker, _ := liveBroker(t, Config{
-		Store:   store,
-		Session: session.NewFake(session.Inspection{}),
+		Store:              store,
+		Session:            session.NewFake(session.Inspection{}),
+		AcceptRegistration: acceptAny,
 		OpenStream: func(context.Context, string, string) (run.EventStreamOpener, error) {
 			return nil, errors.New("no stream in this test")
 		},

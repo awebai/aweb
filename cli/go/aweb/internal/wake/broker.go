@@ -91,6 +91,11 @@ type Config struct {
 	// PinStorePath is the trust pin store the delivery workers read and
 	// write; the broker's caller names it.
 	PinStorePath string
+	// AcceptRegistration judges a stored registration document by the
+	// client's standing rules. RegisterExclusive answers an existing
+	// registration as held only when this accepts it, and refuses when it is
+	// not set.
+	AcceptRegistration func(data []byte) error
 
 	Now func() time.Time
 	Log func(string, ...any)
@@ -678,7 +683,10 @@ func (b *Broker) register(reg Registration, exclusive bool) (bool, error) {
 	b.reconcileMu.Lock()
 	defer b.reconcileMu.Unlock()
 	if exclusive {
-		held, err := b.cfg.Store.HoldsRegistration(reg)
+		if b.cfg.AcceptRegistration == nil {
+			return false, errors.New("register-exclusive: this broker has no standing acceptance to judge a stored registration")
+		}
+		held, err := b.cfg.Store.HoldsRegistration(reg, b.cfg.AcceptRegistration)
 		if err != nil || held {
 			return held, err
 		}
