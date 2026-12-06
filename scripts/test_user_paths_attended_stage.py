@@ -54,6 +54,25 @@ def pair_fixture(directory, **receipt):
     return pair
 
 
+def load_stage(directory, **receipt):
+    """The attended entry as a run imports it, over its own evidence and a
+    pair fixture."""
+    env = dict(
+        USER_PATHS_EVIDENCE=str(Path(directory) / "evidence"),
+        AWEB_DOCKER_BIND_ROOT=directory,
+        USER_PATHS_ATTENDED_IMAGE="aweb-user-paths-attended:control",
+        USER_PATHS_ATTENDED_PAIR=str(pair_fixture(directory, **receipt)),
+        USER_PATHS_ATTENDED_PAIR_BUNDLE=BUNDLE,
+        USER_PATHS_ATTENDED_PAIR_SOURCE=SOURCE,
+    )
+    with mock.patch.dict(os.environ, env):
+        sys.modules.pop("user_paths_stack", None)
+        try:
+            return load("user_paths_attended_stack")
+        finally:
+            sys.modules.pop("user_paths_stack", None)
+
+
 def own_run():
     """This run's keeps, its readback and its seat stages' answers, as the
     container scripts write them."""
@@ -116,22 +135,7 @@ def own_run():
 
 class AttendedStage(unittest.TestCase):
     def stage(self, directory, **receipt):
-        """The attended entry as a run imports it, over its own evidence and
-        a pair fixture."""
-        env = dict(
-            USER_PATHS_EVIDENCE=str(Path(directory) / "evidence"),
-            AWEB_DOCKER_BIND_ROOT=directory,
-            USER_PATHS_ATTENDED_IMAGE="aweb-user-paths-attended:control",
-            USER_PATHS_ATTENDED_PAIR=str(pair_fixture(directory, **receipt)),
-            USER_PATHS_ATTENDED_PAIR_BUNDLE=BUNDLE,
-            USER_PATHS_ATTENDED_PAIR_SOURCE=SOURCE,
-        )
-        with mock.patch.dict(os.environ, env):
-            sys.modules.pop("user_paths_stack", None)
-            try:
-                return load("user_paths_attended_stack")
-            finally:
-                sys.modules.pop("user_paths_stack", None)
+        return load_stage(directory, **receipt)
 
     def concluded(self, stage, keeps, readback, stages, failure=None):
         seat, keeps = stage.seat_readback(stages, keeps)

@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from test_user_paths_attended_stage import load_stage
 from test_user_paths_gate import load
 
 # Stands in for the built aweb: records its argv, answers as told.
@@ -22,21 +23,6 @@ with open(os.environ["FIXTURE_ARGV"], "a") as f:
 sys.stdout.write(os.environ.get("FIXTURE_OUT", ""))
 sys.exit(int(os.environ.get("FIXTURE_EXIT", "0")))
 """
-
-
-def load_stage(directory):
-    """The attended entry as a run imports it, over its own evidence."""
-    env = dict(
-        USER_PATHS_EVIDENCE=str(Path(directory) / "evidence"),
-        AWEB_DOCKER_BIND_ROOT=directory,
-        USER_PATHS_ATTENDED_IMAGE="aweb-user-paths-attended:control",
-    )
-    with mock.patch.dict(os.environ, env):
-        sys.modules.pop("user_paths_stack", None)
-        try:
-            return load("user_paths_attended_stack")
-        finally:
-            sys.modules.pop("user_paths_stack", None)
 
 
 class AttendedSteps(unittest.TestCase):
@@ -154,7 +140,10 @@ class AttendedSteps(unittest.TestCase):
             for i, word in enumerate(command)
             if word == "-e"
         )
-        self.assertEqual(settings.get("AWEB_BIN"), stage.stack.AWEB_BINARY)
+        # The installed pair's aweb, at the receipt's version.
+        self.assertEqual(
+            settings.get("AWEB_BIN"), "/work/pair-installed/0.0.0-dev.run/aweb"
+        )
         env = dict(PATH=os.environ["PATH"], HOME=self.directory.name, **settings)
         driver = Path(self.steps.__file__)
         lane = driver.parent / "user_paths_aweb.py"
