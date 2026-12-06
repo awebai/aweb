@@ -15,8 +15,7 @@ says `localTeams: true`, its own `teams` and `defaultTeam`), `oats-lock.json`
 (written by `oats sync` only) and its clones. Messaging and host delivery
 (Claude channels, a wake broker) are not available at this review
 checkpoint: messaging setup for this framework's release comes from aweb's
-native setup over its standing client, which is not built yet
-(aweb-adyx.25). Never use the frozen OATS line's `oats.aweb` provider,
+native setup over its standing client, which is not built yet. Never use the frozen OATS line's `oats.aweb` provider,
 `oats aweb` commands or `aw` setup in its place.
 
 **Keep the work proportional.** Explicit user decisions supersede workflow
@@ -117,7 +116,7 @@ before calling it done; report uncertainty rather than an unobserved result.
 - `/oats-workspace-config`: any field of the shared files, where a fact belongs, an `E_*` refusal.
 - `/oats-teams`: the teams (shared and local), the default, which teams each soul may join (`souls:` in the workspace file; `oats teams`, `oats soul teams`).
 - `/oats-automations`: triggers and schedules, local or workspace, and the host timer.
-- `/oats-upgrade`: upgrading OATS on a host to the latest version. Not available at this review checkpoint: this framework's release is not published (aweb-adyk.2).
+- `/oats-upgrade`: upgrading OATS on a host to the latest version. Not available at this review checkpoint: this framework's release is not published.
 
 **Preserve authority and work.** Use supported commands. Never edit
 `oats-lock.json` or `instance.json` by hand; report a wrong value instead.

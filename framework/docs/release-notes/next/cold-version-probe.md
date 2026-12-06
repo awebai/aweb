@@ -1,6 +1,6 @@
 ## Fixed
 
-- **An offline read whose git cannot run now says so** (aweb-adyx.31.7). The
+- **An offline read whose git cannot run now says so**. The
   first git an offline read of this host's cache runs is its version probe.
   When that probe failed, the read reported it through the generic remote
   classifier: a missing git (one that cannot start) was `E_REMOTE_UNREADABLE`

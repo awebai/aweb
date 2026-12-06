@@ -205,7 +205,7 @@ the contract is [the human IDs contract](design/2026-11-21-human-ids-contract.md
      than the file. aweb's dashboard can't show the request's fingerprint yet, so
      there is nothing to compare it with there; the agent's ID and `did:key` the
      upload dialog shows come from aweb's own record, not from the file. When
-     aweb's planned change (aweb-adql) shows the fingerprint before **Approve**,
+     aweb's planned change shows the fingerprint before **Approve**,
      this step becomes a compare.
   3. The person uploads `request.json`, chooses **Approve and prepare response**,
      and downloads `response.json`.

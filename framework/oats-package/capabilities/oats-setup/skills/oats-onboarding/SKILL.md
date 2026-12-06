@@ -23,7 +23,7 @@ Team declarations belong to `/oats-teams`.
 
 **At this review checkpoint, messaging is not available.** Agent addresses,
 mail and wake for this framework's release come from aweb's native setup
-over its standing client, which is not built yet (aweb-adyx.25). The
+over its standing client, which is not built yet. The
 deployment this procedure realizes is a limited one without messaging, and
 card 8's completion is not messaging acceptance. Never use the frozen OATS
 line's `oats.aweb` provider, `oats aweb` commands or `aw` setup in its place.

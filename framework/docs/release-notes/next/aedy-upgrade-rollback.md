@@ -1,7 +1,7 @@
 ## Fixed
 
 - **A retry after a rollback that could not finish rolls back, and never
-  completes the move over a mixed home** (aweb-aedy). An upgrade's rollback
+  completes the move over a mixed home**. An upgrade's rollback
   now records its direction in the staging's journal and its progress row by
   row, and the upgrade's receipt records `rollback` checkpoints (intent, rows,
   history, baseline, completed). A retry with the same `--idempotency-key`
@@ -11,7 +11,7 @@
   the receipt. The journal is `api: 2`, which an older kernel refuses to resume.
   See [the Desktop CLI API](../desktop-cli-api.md).
 - **A home file that is not the move's own is never taken for its
-  replacement** (aweb-aedy). An upgrade killed between a row's rename into the
+  replacement**. An upgrade killed between a row's rename into the
   home and its checkpoint left the row `backed`, and a rollback moved whatever
   was there out of the home, so someone else's file put there in between was
   lost. The journal now records each row's replacement digest before the
@@ -23,8 +23,7 @@
   `instance.json` with no backup and no staged record is taken for the
   original only while its row is `pending`; once `backed` or `placed` it is
   kept.
-- **A provider home's interrupted upgrade keeps its recovery state**
-  (aweb-aedy). A retry is refused (retire and spawn again), as before, and
+- **A provider home's interrupted upgrade keeps its recovery state**. A retry is refused (retire and spawn again), as before, and
   now leaves the partial upgrade receipt, the staging and the previous
   history as they were, instead of removing them; the retirement receipt is
   never rewritten from the copy in the home's staging.
