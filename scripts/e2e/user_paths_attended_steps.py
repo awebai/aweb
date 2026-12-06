@@ -82,14 +82,11 @@ def show(step, original, filled, keeps):
 
 
 def report(state, position):
-    """The attendee's report for the step recorded at position. A step's
-    command result is saved before its report is asked, so a report cut
-    short stays incomplete and the next invocation asks it again, running
+    """The attendee's report for the step recorded at position, which the
+    same save that recorded the step marked incomplete and pending: a report
+    cut short stays owed and the next invocation asks it again, running
     nothing. -> 0, or 130 when cut short."""
     record = state["steps"][position]
-    state["pending_report"] = position
-    record["attendee_reported"] = "incomplete"
-    save_state(state)
     try:
         answers = {key: input(question) for key, question in QUESTIONS}
     except (KeyboardInterrupt, EOFError):
@@ -118,7 +115,11 @@ def run_next():
     step = lane.PERSON_STEPS[index]
     filled = lane.filled_person_step(step, {**world["inputs"], **state["keeps"]})
     show(index, step, filled, state["keeps"])
-    input("Press Enter to run it, or Ctrl-C to stop here. ")
+    try:
+        input("Press Enter to run it, or Ctrl-C to stop here. ")
+    except (KeyboardInterrupt, EOFError):
+        print("\nStopped before running the step.")
+        return 130
     env = {k: v for k, v in os.environ.items() if k not in NOT_FOR_A_PERSON}
     env.update(world["env"])
     started = time.time()
@@ -178,10 +179,14 @@ def run_next():
     state["keeps"].update(kept)
     state["steps"].append(record)
     state["next"] = index + 1
+    if filled["attended"]:
+        # Owed in the same write as the result, so no interrupt can lose it.
+        record["attendee_reported"] = "incomplete"
+        state["pending_report"] = len(state["steps"]) - 1
     save_state(state)
     print(f"\nStep {index + 1} done.")
     if filled["attended"]:
-        return report(state, len(state["steps"]) - 1)
+        return report(state, state["pending_report"])
     return 0
 
 
@@ -192,5 +197,5 @@ if __name__ == "__main__":
     try:
         sys.exit(run_next())
     except KeyboardInterrupt:
-        print("\nStopped before running the step.")
+        print(f"\nStopped. {STATE} records every step that ran; run next to go on.")
         sys.exit(130)

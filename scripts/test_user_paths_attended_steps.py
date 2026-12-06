@@ -108,6 +108,33 @@ class AttendedSteps(unittest.TestCase):
         )
         self.assertNotIn("pending_report", state)
 
+    def test_an_interrupt_right_after_the_step_is_saved_still_owes_its_report(self):
+        first, answer = self.first_answer()
+        real_print = print
+
+        def interrupted_at_done(*args, **kwargs):
+            if args and "done." in str(args[0]):
+                raise KeyboardInterrupt
+            return real_print(*args, **kwargs)
+
+        with mock.patch("builtins.print", interrupted_at_done):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_next(json.dumps(answer), answers=("",))
+        state = self.state()
+        self.assertEqual(state["next"], 1)
+        self.assertEqual(state["steps"][0]["attendee_reported"], "incomplete")
+        self.assertEqual(state["pending_report"], 0)
+        # The next invocation asks only for the report and runs nothing.
+        self.assertEqual(self.run_next(answers=("2", "3", "")), 0)
+        self.assertEqual(len(self.ran()), 1)
+        state = self.state()
+        self.assertEqual(state["next"], 1)
+        self.assertEqual(
+            state["steps"][0]["attendee_reported"],
+            dict(human_key_unlocks="2", signature_lines="3", other_prompts=""),
+        )
+        self.assertNotIn("pending_report", state)
+
     def test_an_interrupt_at_the_report_keeps_the_run_step_and_resumes_the_report(self):
         self.check_report_cut_short(KeyboardInterrupt())
 
