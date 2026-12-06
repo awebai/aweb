@@ -383,6 +383,8 @@ STAGES = dict(
 
 
 def main(stage):
+    # Install runs before the world, which otherwise makes this directory.
+    FILES.mkdir(exist_ok=True)
     output = FILES / f"{stage}.json"
     try:
         answer = dict(stage=stage, ok=True, answer=STAGES[stage]())
