@@ -1,11 +1,12 @@
 // aweb.messaging's hook entry, run as the kernel runs it: `node bin/aweb-messaging.mjs <event>`,
 // with the receipt channel on fd 3 and its acks on fd 4. The client is a stand-in script that
-// answers the three reads; the entry under test is the real one.
+// answers the reads, the guarded create and the check before issuance; the entry under test is the
+// real one.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
@@ -13,14 +14,18 @@ import { join } from "node:path";
 const BIN = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging/bin/aweb-messaging.mjs", import.meta.url));
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 
-// Answers by subcommand; resolve echoes the expected binding with the machine's key.
+// Answers by subcommand; resolve echoes the expected binding with the machine's key, and create
+// answers for the attempt and the exact bytes of its input.
 const CLIENT = `#!/usr/bin/env node
+const { createHash } = require("node:crypto");
 const { readFileSync, appendFileSync } = require("node:fs");
 const argv = process.argv.slice(2);
 appendFileSync(process.env.CLIENT_LOG, JSON.stringify(argv) + "\\n");
 if (argv.includes("show-server")) { console.log(JSON.stringify({ status: "ok", team_id: "crew:acme.com", server_url: "https://app.acme.com/api", registry_url: "https://r.acme.com" })); process.exit(0); }
-const f = JSON.parse(readFileSync(argv[argv.indexOf("--expected-binding-file") + 1], "utf8"));
+const bytes = readFileSync(argv[argv.indexOf("--expected-binding-file") + 1]);
+const f = JSON.parse(bytes);
 if (f.mode === "resolve") { console.log(JSON.stringify({ surface: f.surface, mode: "resolve", binding: { ...f.expected, issuer: { ...f.expected.issuer, did_key: "did:key:z6MkM" } } })); process.exit(0); }
+if (f.mode === "effect") { console.log(JSON.stringify({ surface: f.surface, mode: "effect", operation: "create", binding_id: f.binding.binding_id, attempt_key: f.call.attempt_key, intent_sha256: createHash("sha256").update(bytes).digest("hex"), status: "created", seat: { did_key: "did:key:z6MkS" } })); process.exit(0); }
 console.log(JSON.stringify({ surface: f.surface, mode: "check", stage: f.stage, binding_id: f.binding.binding_id }));
 `;
 
@@ -70,7 +75,7 @@ function runSpawnHook(env) {
   });
 }
 
-test("the spawn hook publishes frame 1 on fd 3, reads its ack on fd 4, and fails the spawn at create", async (t) => {
+test("the spawn hook publishes each frame on fd 3 after the ack of the last on fd 4, runs create and the check before issuance, and fails the spawn at invite", async (t) => {
   const w = world(t);
   const r = await runSpawnHook(w.env);
   assert.notEqual(r.code, 0);
@@ -79,9 +84,12 @@ test("the spawn hook publishes frame 1 on fd 3, reads its ack on fd 4, and fails
   // whole; without it the operator gets the hook's command line and a cut stderr.
   const last = JSON.parse(r.out.trim().split("\n").pop());
   assert.deepEqual(Object.keys(last), ["warning"]);
-  assert.match(last.warning, /^aweb\.messaging: seat_effect_guard_unavailable: the seat stops before create/);
-  assert.deepEqual(r.frames.map((f) => f.seq), [1]);
+  assert.match(last.warning, /^aweb\.messaging: seat_effect_guard_unavailable: the seat stops before invite/);
+  assert.deepEqual(r.frames.map((f) => f.seq), [1, 2, 3]);
   assert.equal(r.frames[0].receipt.binding.issuer.did_key, "did:key:z6MkM");
+  assert.deepEqual(r.frames.map((f) => f.receipt.steps.create.state), ["unstarted", "intended", "done"]);
+  const calls = readFileSync(w.env.CLIENT_LOG, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(calls.map((a) => a.slice(a.indexOf("id"), a.indexOf("id") + 3).join(" ")), ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id seat-binding preflight"]);
 });
 
 test("the retire hook answers its outcome as the last JSON line", (t) => {

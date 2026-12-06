@@ -50,15 +50,41 @@ order:
    always fits one frame.
 5. It runs the preflight `before_create` check on the fresh seat home and
    the membership artifact.
-6. It stops, with `seat_effect_guard_unavailable`.
+6. It runs the guarded create
+   (`id create --local --expected-binding-file F --json`, from the seat
+   home `<home>/.aweb-standing-seat`). F is the create step's intent file,
+   `01-intent.json`: the effect with a new attempt key, the binding and the
+   membership reference. Its exact bytes are the attempt's intent. Before
+   create runs, the step is published `intended` with that attempt and
+   intent. Once create answers `created`, `resumed` or `already_exists` for
+   exactly this attempt, binding and intent, with the seat's key, the
+   answer is kept as `01-result.json` and the step is published `done`.
+7. It runs the preflight `before_issue` check on the seat that create made,
+   at the key it answered.
+8. It stops before invite, with `seat_effect_guard_unavailable`.
 
-This version of the aweb client has no guarded create: its `id create
---local` does not bind the expected seat home, intent and attempt. So the
-start goes no further, and no setting changes that. Nothing has been
-dispatched, so the spawn fails and rolls back, and no seat exists anywhere.
-The same stop holds in every environment. When the client offers a guarded
-create, the start continues to create, and then to the next check, by the
-same rule.
+This version of the aweb client has no guarded invite, the first issuance
+step: nothing binds the expected seat home, intent and attempt there. So the
+start goes no further, and no setting changes that. The seat's key exists and
+nothing was issued, so the seat is partial. The spawn fails, and its rollback
+asks retire, which reconciles no started step (`seat_steps_unreconciled`).
+The kernel keeps the instance home, quarantined, with the seat in it, until
+`oats retire` finishes it. The same stop holds in every environment. When
+the client offers a guarded invite, the start continues by the same rule.
+
+Once create is published `intended`, only its done answer moves the step.
+A native refusal, a run ended by its limit, or an answer for another
+attempt, binding or intent leaves it `intended`, and the native owner's
+record of the attempt decides what happened.
+
+Each native run has a limit: create 75 s, past its own 60-second deadline
+for its checks, and every other run 30 s. The hook has the kernel's 120 s.
+A run starts only when its limit, and 5 s for the receipt and exit after
+it, is left of those 120 s, measured on a monotonic clock. Otherwise the
+start stops with `seat_start_out_of_time`. That check runs before create's
+intent is published, and again after the kernel acknowledges it. A stop
+after the acknowledgement leaves the intent published and runs no create.
+The kernel starts its timer earlier and is still the hard limit.
 
 A native refusal is reported with its own code (`seat_binding_input`,
 `seat_binding_mismatch`, `seat_binding_unavailable`). The capability's own
@@ -69,7 +95,7 @@ codes are:
   `seat_soul_unresolved`;
 - `seat_binding_changed`, `seat_receipt_too_large`,
   `seat_artifacts_unsafe`, `seat_native_unreadable`;
-- `seat_effect_guard_unavailable`.
+- `seat_start_out_of_time`, `seat_effect_guard_unavailable`.
 
 ## Retire
 
@@ -92,11 +118,12 @@ The check answers from local state only. A missing or wrong host setting, a
 changed client or an unmapped team is its own problem, with the status
 `needs-configuration`. A complete configuration still reports
 `seat_effect_guard_unavailable` with the status `unavailable`, because no
-setting fixes it, so an operator learns of the stop before spawning.
+setting fixes it. So an operator learns of the stop before spawning, and
+that a spawn leaves a partial seat.
 
-Nothing selects `aweb.messaging` by default, and no seat starts with this
-version: the capability is for testing the seat's start until the client
-offers a guarded create.
+Nothing selects `aweb.messaging` by default, and no seat finishes its start
+with this version: the capability is for testing the seat's start until the
+client offers a guarded invite.
 
 ## Hooks and the interpreter
 

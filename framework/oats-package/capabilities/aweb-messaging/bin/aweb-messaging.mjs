@@ -5,27 +5,12 @@
 //   binding-check  the readiness check: one JSON request on stdin, one answer on stdout
 // binding-normalize and binding-bind are declared because the binding interface names them; the
 // kernel asks only for the check, and they refuse.
-import { spawnSync } from "node:child_process";
 import { readFileSync, readSync, writeSync } from "node:fs";
+import { runNative } from "../lib/native.mjs";
 import { checkReadiness } from "../lib/readiness.mjs";
 import { receiptPublisher } from "../lib/receipt.mjs";
 import { retireSeat } from "../lib/seat-retire.mjs";
 import { startSeat } from "../lib/seat-start.mjs";
-
-const NATIVE_TIMEOUT_MS = 30_000;
-const NATIVE_MAX_BYTES = 1024 * 1024;
-// The client selects its home only from the arguments it is given, never from these.
-const SELECTORS = ["AWEB_IDENTITY_HOME", "AWEB_STANDING_IDENTITY_HOME"];
-
-/** One native command: its exit status and the one JSON document it printed, if any. */
-function runNative(argv) {
-  const env = { ...process.env };
-  for (const k of SELECTORS) delete env[k];
-  const r = spawnSync(argv[0], argv.slice(1), { env, encoding: "utf8", timeout: NATIVE_TIMEOUT_MS, maxBuffer: NATIVE_MAX_BYTES, stdio: ["ignore", "pipe", "pipe"] });
-  let json = null;
-  try { json = JSON.parse(r.stdout); } catch { json = null; }
-  return { status: r.status ?? -1, json };
-}
 
 // One ack line from fd 4, a byte at a time, as the kernel's receipt channel is read
 // (framework/test/spawn-hook-receipt.test.mjs, the PUBLISHER fixture's ack()).

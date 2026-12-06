@@ -1,0 +1,37 @@
+// aweb.messaging's run of the pinned client: within the limit it is given, with no home selector
+// in its environment, answering its exit status and the JSON it printed.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runNative } from "../oats-package/capabilities/aweb-messaging/lib/native.mjs";
+
+function script(t, body) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "aweb-native-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "client");
+  writeFileSync(path, `#!/bin/sh\n${body}\n`);
+  chmodSync(path, 0o755);
+  return path;
+}
+
+test("a run past its limit is ended, with no answer", (t) => {
+  const client = script(t, "sleep 5\necho '{}'");
+  const started = Date.now();
+  assert.deepEqual(runNative([client], { timeoutMs: 200 }), { status: -1, json: null });
+  assert.ok(Date.now() - started < 4_000, "ended at its limit");
+});
+
+test("a run within its limit answers its status and JSON", (t) => {
+  const client = script(t, "sleep 0.3\necho '{\"ok\":1}'\nexit 3");
+  assert.deepEqual(runNative([client], { timeoutMs: 5_000 }), { status: 3, json: { ok: 1 } });
+});
+
+test("the client never sees a home selector from the environment", (t) => {
+  const client = script(t, `printf '{"a":"%s","b":"%s"}' "$AWEB_IDENTITY_HOME" "$AWEB_STANDING_IDENTITY_HOME"`);
+  process.env.AWEB_IDENTITY_HOME = "/x";
+  process.env.AWEB_STANDING_IDENTITY_HOME = "/y";
+  t.after(() => { delete process.env.AWEB_IDENTITY_HOME; delete process.env.AWEB_STANDING_IDENTITY_HOME; });
+  assert.deepEqual(runNative([client], { timeoutMs: 5_000 }).json, { a: "", b: "" });
+});
