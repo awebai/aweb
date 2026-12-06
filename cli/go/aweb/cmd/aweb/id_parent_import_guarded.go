@@ -127,6 +127,13 @@ func executeGuardedImport(ctx context.Context, home standinghome.Home, effect se
 			}
 			return false, seatBindingMismatch("request %s was not made for binding %s", effect.prior.RequestID, b.BindingID)
 		}
+		elsewhere, err := keptRequestFor(effect, store, func(e *awconfig.IDRequestEffects) *awid.IDEffectStamp { return e.Import })
+		if err != nil {
+			return false, err
+		}
+		if elsewhere != nil && elsewhere.RequestID != current.RequestID {
+			return false, seatBindingMismatch("request %s holds binding %s's import attempt, not the bound request %s", elsewhere.RequestID, b.BindingID, current.RequestID)
+		}
 		same, err := effect.sameAttempt(current.Effects.Import, "request "+current.RequestID)
 		if err != nil {
 			return false, err

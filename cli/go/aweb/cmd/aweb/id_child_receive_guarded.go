@@ -106,6 +106,13 @@ func executeGuardedReceive(home standinghome.Home, effect seatBindingEffect, res
 			}
 			return nil, false, seatBindingMismatch("invitation %s is not one this binding's guarded invite fixed", request.InvitationID())
 		}
+		elsewhere, err := keptInvitationFor(effect, store, func(e *awid.IDInvitationEffects) *awid.IDEffectStamp { return e.Receive })
+		if err != nil {
+			return nil, false, err
+		}
+		if elsewhere != nil && elsewhere.InvitationID != inv.InvitationID {
+			return nil, false, seatBindingMismatch("invitation %s holds binding %s's receive attempt, not the request's invitation %s", elsewhere.InvitationID, b.BindingID, inv.InvitationID)
+		}
 		same, err := effect.sameAttempt(inv.Effects.Receive, "invitation "+inv.InvitationID)
 		if err != nil {
 			return nil, false, err

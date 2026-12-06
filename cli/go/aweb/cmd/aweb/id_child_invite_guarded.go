@@ -131,6 +131,11 @@ func executeGuardedInvite(ctx context.Context, home standinghome.Home, effect se
 // not whole, two invitations of the attempt, or a store that cannot all be
 // read, none of which is ever taken for absence.
 func keptInvitation(effect seatBindingEffect, store awid.IDInvitationStore) (*awid.IDInvitation, error) {
+	return keptInvitationFor(effect, store, func(e *awid.IDInvitationEffects) *awid.IDEffectStamp { return e.Invite })
+}
+
+// keptInvitationFor is keptInvitation for the operation stampOf selects.
+func keptInvitationFor(effect seatBindingEffect, store awid.IDInvitationStore, stampOf func(*awid.IDInvitationEffects) *awid.IDEffectStamp) (*awid.IDInvitation, error) {
 	invitations, err := store.Invitations()
 	if err != nil {
 		return nil, seatBindingMismatch("the machine's invitations cannot all be read: %v", err)
@@ -140,12 +145,12 @@ func keptInvitation(effect seatBindingEffect, store awid.IDInvitationStore) (*aw
 		if inv.Effects == nil {
 			continue
 		}
-		same, err := effect.sameAttempt(inv.Effects.Invite, "invitation "+inv.InvitationID)
+		same, err := effect.sameAttempt(stampOf(inv.Effects), "invitation "+inv.InvitationID)
 		if err != nil {
 			return nil, err
 		}
 		if same && kept != nil {
-			return nil, seatBindingMismatch("invitations %s and %s both hold binding %s's invite attempt; they are kept as they are", kept.InvitationID, inv.InvitationID, effect.binding.BindingID)
+			return nil, seatBindingMismatch("invitations %s and %s both hold binding %s's %s attempt; they are kept as they are", kept.InvitationID, inv.InvitationID, effect.binding.BindingID, effect.operation)
 		}
 		if same {
 			kept = inv

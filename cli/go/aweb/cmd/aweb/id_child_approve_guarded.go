@@ -101,6 +101,13 @@ func executeGuardedApprove(ctx context.Context, home standinghome.Home, effect s
 				return false, seatBindingMismatch("request %s was not invited and received for binding %s", effect.prior.RequestID, b.BindingID)
 			}
 		}
+		elsewhere, err := keptInvitationFor(effect, store, func(e *awid.IDInvitationEffects) *awid.IDEffectStamp { return e.Approve })
+		if err != nil {
+			return false, err
+		}
+		if elsewhere != nil && elsewhere.InvitationID != inv.InvitationID {
+			return false, seatBindingMismatch("invitation %s holds binding %s's approve attempt, not the request's invitation %s", elsewhere.InvitationID, b.BindingID, inv.InvitationID)
+		}
 		same, err := effect.sameAttempt(inv.Effects.Approve, "invitation "+inv.InvitationID)
 		if err != nil {
 			return false, err

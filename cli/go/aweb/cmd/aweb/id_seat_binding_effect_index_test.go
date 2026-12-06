@@ -266,3 +266,127 @@ func TestGuardedExchangeStampIndex(t *testing.T) {
 		}
 	})
 }
+
+// TestGuardedExchangeOperationIndex is each continuing operation's own
+// index read whole: receive, approve and import refuse a second or
+// malformed record of their stamp kept elsewhere, before a replay as well
+// as before a new effect, and answer again once only the exact one is left.
+func TestGuardedExchangeOperationIndex(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	var w seatBindingMembershipWorld
+	var resolver awid.TXTResolver
+	fresh := func(t *testing.T) {
+		w = newSeatBindingMembershipWorld(t, ctx)
+		resolver = w.op.stack.TXTResolver()
+	}
+	// strayInvitation keeps another invitation of the machine with effects,
+	// removed again by the returned function.
+	strayInvitation := func(t *testing.T, effects *awid.IDInvitationEffects) func() {
+		t.Helper()
+		store := awconfig.IDInvitationFileStore{Dir: awconfig.IdentityInvitationsDir(w.machine.Root)}
+		const id = "aaaaaaaa-0000-4000-8000-00000000000a"
+		if err := store.PutInvitation(&awid.IDInvitation{
+			InvitationID: id, Mode: awid.IDInvitationSelfCustodial,
+			Parent: map[string]any{"kind": "identity", "id": w.binding.Issuer.ID}, Domain: w.binding.Issuer.Domain,
+			Kind: "agent", Recipient: "seat", ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), Effects: effects,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			if err := os.Remove(filepath.Join(awconfig.IdentityInvitationsDir(w.machine.Root), id+".json")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	refusesThenAnswers := func(t *testing.T, run func() commandRun, stray func(*awid.IDEffectStamp) func(), stamp awid.IDEffectStamp) {
+		t.Helper()
+		broken := stamp
+		broken.BindingID = ""
+		for name, s := range map[string]awid.IDEffectStamp{"a second record of the attempt": stamp, "a record whose stamp is not whole": broken} {
+			remove := stray(&s)
+			if out := run(); out.exit != 2 || !bytes.Contains(out.stdout, []byte(codeSeatBindingMismatch)) {
+				t.Fatalf("%s: exit %d; %s", name, out.exit, out.stdout)
+			}
+			remove()
+		}
+		if out := run(); out.exit != 0 {
+			t.Fatalf("the exact record alone: exit %d; %s", out.exit, out.stdout)
+		}
+	}
+
+	t.Run("receive", func(t *testing.T) {
+		fresh(t)
+		binding, key, _, q, requestID := w.requestedBySeat(t, "aaaaaaaa-0001-4000-8000-000000000001")
+		prior := requestPrior(t, requestID, q)
+		file := writeSeatBindingJSON(t, w.exchangeEffect(t, binding, key, "receive", receiveAttempt, map[string]any{"request_file": prior["request_file"]}, prior, false))
+		run := func() commandRun { return w.guardedReceive(t, resolver, w.machine.Root, q, file) }
+		stamp := awid.IDEffectStamp{BindingID: binding["binding_id"].(string), AttemptKey: receiveAttempt, IntentSHA256: fileSHA256(t, file)}
+		// Before the effect: the attempt already kept on another record.
+		elsewhere := stamp
+		remove := strayInvitation(t, &awid.IDInvitationEffects{Receive: &elsewhere})
+		requireGuardRefusal(t, run(), codeSeatBindingMismatch, 2)
+		remove()
+		if out := run(); out.exit != 0 {
+			t.Fatalf("receive: %s", out.stdout)
+		}
+		refusesThenAnswers(t, run, func(s *awid.IDEffectStamp) func() {
+			return strayInvitation(t, &awid.IDInvitationEffects{Receive: s})
+		}, stamp)
+	})
+
+	t.Run("approve", func(t *testing.T) {
+		fresh(t)
+		binding, key, _, q, requestID := w.receivedFromSeat(t, "aaaaaaaa-0002-4000-8000-000000000002")
+		file := w.approveEffect(t, binding, key, approveAttempt, requestID, q, true)
+		run := func() commandRun { return w.guardedApprove(t, resolver, w.machine.Root, requestID, file) }
+		stamp := awid.IDEffectStamp{BindingID: binding["binding_id"].(string), AttemptKey: approveAttempt, IntentSHA256: fileSHA256(t, file)}
+		elsewhere := stamp
+		remove := strayInvitation(t, &awid.IDInvitationEffects{Approve: &elsewhere})
+		requireGuardRefusal(t, run(), codeSeatBindingMismatch, 2)
+		remove()
+		if out := run(); out.exit != 0 {
+			t.Fatalf("approve: %s", out.stdout)
+		}
+		refusesThenAnswers(t, run, func(s *awid.IDEffectStamp) func() {
+			return strayInvitation(t, &awid.IDInvitationEffects{Approve: s})
+		}, stamp)
+	})
+
+	t.Run("import", func(t *testing.T) {
+		fresh(t)
+		binding, key, q, requestID, response := w.approvedForSeat(t, "aaaaaaaa-0003-4000-8000-000000000003")
+		seat := binding["seat_home"].(string)
+		file := w.importEffect(t, binding, key, importAttempt, requestID, q, response)
+		run := func() commandRun { return w.guardedImport(t, resolver, seat, response, file) }
+		requests := awconfig.IDRequestFileStore{Dir: awconfig.IdentityRequestsDir(seat)}
+		before := *keptOutgoing(t, seat, requestID)
+		early := before
+		early.RequestID = "aaaaaaaa-0005-4000-8000-000000000005"
+		early.Effects = &awconfig.IDRequestEffects{Import: &awid.IDEffectStamp{BindingID: binding["binding_id"].(string), AttemptKey: importAttempt, IntentSHA256: fileSHA256(t, file)}}
+		if err := requests.Put(&early); err != nil {
+			t.Fatal(err)
+		}
+		requireGuardRefusal(t, run(), codeSeatBindingMismatch, 2)
+		if err := os.Remove(filepath.Join(awconfig.IdentityRequestsDir(seat), early.RequestID+".json")); err != nil {
+			t.Fatal(err)
+		}
+		if out := run(); out.exit != 0 {
+			t.Fatalf("import: %s", out.stdout)
+		}
+		kept := keptOutgoing(t, seat, requestID)
+		refusesThenAnswers(t, run, func(s *awid.IDEffectStamp) func() {
+			stray := *kept
+			stray.RequestID = "aaaaaaaa-0004-4000-8000-000000000004"
+			stray.Effects = &awconfig.IDRequestEffects{Import: s}
+			if err := requests.Put(&stray); err != nil {
+				t.Fatal(err)
+			}
+			return func() {
+				if err := os.Remove(filepath.Join(awconfig.IdentityRequestsDir(seat), stray.RequestID+".json")); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, *kept.Effects.Import)
+	})
+}
