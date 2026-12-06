@@ -119,6 +119,11 @@ func TestGuardedImport(t *testing.T) {
 			t.Fatalf("answer %v", first)
 		}
 		imported(t, binding, key, requestID, response, file)
+		// The five guarded operations leave the seat ready for admission.
+		out := w.preflight(t, w.seatCheck(t, "before_admission", binding, key)).answer(t, "surface", "mode", "stage", "binding_id", "machine", "team", "seat", "membership")
+		if seat := out["seat"].(map[string]any); seat["did_key"] != key || seat["immediate_parent"] != w.binding.Issuer.ID || seat["nearest_human"] != w.binding.Person {
+			t.Fatalf("before_admission after the guarded exchange: %v", out)
+		}
 		again := answer(t, w.guardedImport(t, failingTXTResolver{}, binding["seat_home"].(string), response, file))
 		if again["status"] != "replayed" || again["request_id"] != requestID {
 			t.Fatalf("replay %v", again)

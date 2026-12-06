@@ -101,6 +101,19 @@ func TestGuardedReceive(t *testing.T) {
 		requireGuardRefusal(t, w.guardedReceive(t, resolver, machine, q, other), codeSeatBindingMismatch, 2)
 	})
 
+	t.Run("refusing the kept request keeps the invitation's stamps", func(t *testing.T) {
+		binding, key, invitation, q, requestID := w.requestedBySeat(t, "f7a8b9c0-d1e2-43f4-8506-a7b8c9d0e1f2")
+		answer(t, w.guardedReceive(t, resolver, machine, q, effect(t, binding, key, receiveAttempt, requestID, q)))
+		stamped := w.machineInvitation(t, invitation).Effects
+		if err := executeIDChildRefuse(issuerSelection{Home: resolvedHome(t, machine)}, requestID); err != nil {
+			t.Fatal(err)
+		}
+		inv := w.machineInvitation(t, invitation)
+		if inv.Request.State != awid.IDRequestFailed || !reflect.DeepEqual(inv.Effects, stamped) {
+			t.Fatalf("after refuse: request %+v effects %+v, want effects %+v", inv.Request, inv.Effects, stamped)
+		}
+	})
+
 	t.Run("an attempt kept while this one was checked wins under the lock", func(t *testing.T) {
 		binding, key, invitation, q, requestID := w.requestedBySeat(t, "e9a07b8c-d6e7-48f9-a40b-8091a2b3c4d6")
 		file := effect(t, binding, key, receiveAttempt, requestID, q)
