@@ -1,7 +1,7 @@
 ## Fixed
 
 - **An offline read no longer reports a cache git could not read as a missing
-  commit** (aweb-adyx.31.4). When git fails on this host's cache (an exit status
+  commit**. When git fails on this host's cache (an exit status
   other than "no such commit", a signal, git that cannot start, or output over
   its budget), an offline read, including org check's read-only one, answers
   `E_REMOTE_UNREADABLE` with reason `git-failed` and the exit status, signal or

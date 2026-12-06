@@ -15,7 +15,7 @@ description: >-
 **Not available at this review checkpoint.** This framework's release is
 not published, so there is no release to upgrade to. The release that ships
 it (the aweb executable with its private framework bundle, and its clean
-install and upgrade) is the aweb release task (aweb-adyk.2). Tell the person
+install and upgrade) is the aweb release task. Tell the person
 so in one sentence, and stop.
 
 Never upgrade through the frozen OATS line in its place: `npm install -g

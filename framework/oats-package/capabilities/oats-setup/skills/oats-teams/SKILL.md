@@ -42,7 +42,7 @@ A source merge does not establish which package is installed.
 **At this review checkpoint, the messaging provider's acts are not
 available.** Agent addresses, mail and wake for this framework's release
 come from aweb's native setup over its standing client, which is not built
-yet (aweb-adyx.25). The cards below configure team declarations only; no
+yet. The cards below configure team declarations only; no
 provider joins, admits or wakes anyone through them. Never use the frozen
 OATS line's `oats.aweb` provider, `oats aweb` commands or `aw` team acts in
 its place.

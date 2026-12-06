@@ -3,10 +3,12 @@
  * checked against effects rather than a mocked composer or lifecycle implementation. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, renameSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, renameSync, symlinkSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { killAndReap, oatsSocket } from "./helpers/host-fixture.mjs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { resetKernelNode } from "../lib/stable-node.mjs";
 import { CLI, v2Deployment, git, insideFixture, writeFixtureExecutable } from "./helpers/v2-deployment.mjs";
 import { runFaulted, startGated } from "./helpers/fs-gate-preload.mjs";
 import { recordLaunch } from "./helpers/recorded-tmux-server.mjs";
@@ -140,6 +142,23 @@ test("package upgrade acceptance: read-only plan; whole-module apply, replay and
   assert.match(readFileSync(join(home, ".agents/skills/acme.one/SKILL.md"), "utf8"), /1.0.0/);
   assert.equal(contentDigest(join(home, ".oats/modules")), oldModuleBytes, "undo restores the previous module bytes");
   assert.equal(contentDigest(join(home, ".agents/skills")), oldSkillBytes, "undo restores the previous skill copies");
+});
+
+test("package upgrade acceptance: with a poisoned node first on PATH, the upgrade hook runs the kernel's interpreter (release-maintainer 40c641b2)", async t => {
+  const f = await fixture(t); const { home } = f;
+  const bin = mkdtempSync(join(tmpdir(), "oats-upgrade-poison-")), poisoned = join(bin, "poisoned.log");
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  writeFileSync(join(bin, "node"), `#!/bin/sh\necho "$@" >> ${JSON.stringify(poisoned)}\nexit 97\n`);
+  chmodSync(join(bin, "node"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  resetKernelNode();
+  try {
+    const plan = await f.plan();
+    assert.equal((await f.apply({ planRevision: plan.planRevision, idempotencyKey: "poisoned" })).status, "complete");
+  } finally { process.env.PATH = path; resetKernelNode(); }
+  assert.equal(existsSync(poisoned), false, "the poisoned node never ran");
+  assert.ok(existsSync(join(home, "adopt-acme.one")), "the upgrade hook ran");
 });
 
 test("package upgrade acceptance: the recomposed AGENTS.md keeps the home's recorded capability order and puts the kernel's blocks last", async t => {
@@ -538,6 +557,10 @@ for (const point of ["swap", "baseline"]) {
     assert.notEqual(failed.status, 0, failed.stdout + failed.stderr);
     assert.equal(failed.json().ok, false);
     assert.notEqual(failed.json().error.code, "E_UPGRADE_PARTIAL", "a move without successful provider hooks rolls back fully");
+    // The first attempt keeps today's answer, the original failure, and says the rollback completed.
+    assert.equal(failed.json().error.code, "E_UPGRADE_FAILED");
+    assert.match(failed.json().error.message, new RegExp("made by the test's gate " + point));
+    assert.deepEqual(failed.json().error.details, { cause: { code: gate.throws, syscall: "rename" }, rolledBack: true });
     assert.deepEqual(composed(home), before, "module roots, skills and both metadata files are restored exactly");
     assert.deepEqual(readFileSync(baselinePath), baseline, "the independent retirement baseline is restored byte for byte");
     assert.ok(!existsSync(join(home, "adopt-acme.one")));
@@ -943,9 +966,276 @@ test("package upgrade regression: stateless failure publishing commit leaves no 
   const shown = await f.plan(), key = "commit-failure";
   const args = [CLI, "instance", "upgrade", "seat", "--plan-revision", shown.planRevision, "--idempotency-key", key, "--json"];
   const before = composed(home);
+  const baselinePath = retirementBaselinePath(home), baseline = readFileSync(baselinePath);
   const failed = runFaulted(args, { cwd: fx.dep, env: fx.env, gateDir: join(fx.base, "commit-fault"), gates: [{ name: "commit", fn: "writeFileSync", prefix: "", contains: '\"status\": \"complete\"', throws: "ENOSPC" }] });
   assert.deepEqual(failed.fired, ["commit"]);
   assert.notEqual(failed.status, 0);
   assert.deepEqual(composed(home), before);
+  // The forward rebase of the baseline was saved (steps.baseline) before the write failed: the
+  // rollback's own checkpoint restores the original anyway.
+  assert.deepEqual(readFileSync(baselinePath), baseline, "the original baseline, not the rebased one");
+  assert.equal(failed.json().error.details.rolledBack, true);
   assert.equal(readEvents(home).events.filter(e => e.kind === "modules-upgraded").length, 0, "rolled back moves must not be announced");
+});
+
+// aweb-aedy: the upgrade killed between AGENTS.md's rename into the home and its `placed` checkpoint.
+// The journal recorded the replacement's digest with `backed`, so the retry knows the home's copy for
+// the replacement only while its bytes are; someone else's file of the same size is kept, with the
+// receipt and every file.
+for (const intruded of [false, true]) test(`package upgrade regression: a retry after a kill between placing AGENTS.md and its checkpoint ${intruded ? "keeps a same-size file that is not the replacement, with the receipt" : "finishes the move"}`, async t => {
+  const f = await fixture(t, { oldMode: "no-upgrade", nextMode: "no-upgrade" }); const { fx, home } = f;
+  const plan = await f.plan(), key = intruded ? "aedy-intruded" : "aedy-checkpoint";
+  const receiptFile = join(home, ".oats", "upgrade-receipt." + key + ".json");
+  const args = [CLI, "instance", "upgrade", "seat", "--plan-revision", plan.planRevision, "--idempotency-key", key, "--json"];
+  const original = readFileSync(join(home, "AGENTS.md"), "utf8");
+  const killed = spawnSync(process.execPath, args, { cwd: fx.dep, env: { ...fx.env, OATS_TEST_PROVIDER_DIE_AT: "materialize:placed-renamed:AGENTS.md" }, encoding: "utf8" });
+  assert.equal(killed.signal, "SIGKILL", killed.stdout + killed.stderr);
+  const [staging] = readdirSync(join(home, ".oats")).filter(n => n.startsWith(".staging-upgrade-"));
+  const stagingDir = join(home, ".oats", staging), dest = join(home, "AGENTS.md"), backup = join(stagingDir, "previous", "AGENTS.md");
+  const row = json(join(stagingDir, ".materialize-transaction.json")).operations.find(o => o.label === "AGENTS.md");
+  const replacement = readFileSync(dest, "utf8");
+  assert.equal(row.phase, "backed");
+  assert.match(row.digest, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(existsSync(join(stagingDir, "AGENTS.md")), false);
+  const other = replacement.replace(/[a-z]/, (c) => (c === "z" ? "y" : "z"));
+  if (intruded) { assert.equal(Buffer.byteLength(other), Buffer.byteLength(replacement)); writeFileSync(dest, other); }
+  const retry = spawnSync(process.execPath, args, { cwd: fx.dep, env: fx.env, encoding: "utf8" });
+  const answer = JSON.parse(retry.stdout.trim().split("\n").pop());
+  if (!intruded) {
+    assert.equal(answer.ok, true, retry.stdout + retry.stderr);
+    assert.equal(readFileSync(dest, "utf8"), replacement);
+    return;
+  }
+  assert.equal(answer.ok, false, retry.stdout + retry.stderr);
+  assert.equal(answer.error.code, "E_MATERIALIZE_HOME");
+  assert.equal(answer.error.details.rolledBack, false, "the row the digest does not vouch for is retained");
+  assert.equal(readFileSync(dest, "utf8"), other);
+  assert.equal(readFileSync(backup, "utf8"), original);
+  assert.equal(existsSync(receiptFile), true, "the receipt is kept");
+  assert.equal(json(receiptFile).status, "partial");
+  assert.equal(json(join(stagingDir, ".materialize-transaction.json")).operations.find(o => o.label === "AGENTS.md").phase, "backed");
+});
+
+// aweb-aedy: the existing stateless swap failure, with the placement of AGENTS.md failing and its
+// restore failing too, so the rollback is retained. The retry never resumes forward: it finishes the
+// rollback from the journal's recorded progress, never touching a row already restored.
+test("package upgrade regression: a retry after a retained rollback finishes the rollback, never the move, and says so", async t => {
+  const f = await fixture(t, { oldMode: "no-upgrade", nextMode: "no-upgrade" }); const { fx, home } = f;
+  const before = composed(home), baselinePath = retirementBaselinePath(home), baseline = readFileSync(baselinePath);
+  const plan = await f.plan(), key = "aedy";
+  const receiptFile = join(home, ".oats", "upgrade-receipt." + key + ".json");
+  const args = [CLI, "instance", "upgrade", "seat", "--plan-revision", plan.planRevision, "--idempotency-key", key, "--json"];
+  const agents = join(home, "AGENTS.md");
+  // renameSync(…, <home>/AGENTS.md): 1 the swap's placement, 2 the rollback's restore. Both fail.
+  const failed = runFaulted(args, { cwd: fx.dep, env: fx.env, gateDir: join(fx.base, "faults-aedy-1"),
+    gates: [1, 2].map(nth => ({ name: "agents" + nth, fn: "renameSync", arg: 1, path: agents, nth, throws: "EIO", armed: receiptFile })) });
+  assert.deepEqual(failed.fired, ["agents1", "agents2"]);
+  assert.equal(failed.json().error.code, "E_MATERIALIZE_HOME", failed.stdout + failed.stderr);
+  assert.match(failed.json().error.message, /cannot fully roll back materialization; staging retained/);
+  assert.equal(failed.json().error.details.why, "rollback");
+  assert.equal(failed.json().error.details.rolledBack, false);
+  const [staging, ...more] = readdirSync(join(home, ".oats")).filter(n => n.startsWith(".staging-upgrade-"));
+  assert.deepEqual(more, []);
+  const journal = json(join(home, ".oats", staging, ".materialize-transaction.json"));
+  assert.equal(journal.api, 2);
+  assert.equal(journal.direction, "rollback", "the direction is recorded before anything moved back");
+  assert.deepEqual(Object.fromEntries(journal.operations.map(o => [o.label, o.phase])), { modules: "restored", skills: "restored", "AGENTS.md": "backed" });
+  assert.equal(json(receiptFile).rollback.intent, true, "the receipt records the rollback's intent");
+  assert.equal(json(receiptFile).status, "partial");
+  // The retry: the same plan revision and key, no fault. The rows already restored are never moved again.
+  const retry = runFaulted(args, { cwd: fx.dep, env: fx.env, gateDir: join(fx.base, "faults-aedy-2"),
+    gates: [{ name: "forward", fn: "renameSync", arg: 1, prefix: join(home, ".oats", "modules"), throws: "EIO" },
+            { name: "unplace", fn: "renameSync", arg: 0, prefix: join(home, ".oats", "modules"), throws: "EIO" }] });
+  assert.deepEqual(retry.fired, [], "no row already restored is moved, and nothing goes forward");
+  assert.equal(retry.json().ok, false, retry.stdout + retry.stderr);
+  assert.equal(retry.json().error.code, "E_MATERIALIZE_HOME");
+  assert.match(retry.json().error.message, /was rolled back/);
+  assert.deepEqual(retry.json().error.details, { why: "rollback", rolledBack: true, path: home, instance: "seat", idempotencyKey: key, receipt: staging.slice(".staging-upgrade-".length) });
+  assert.deepEqual(composed(home), before, "the home is as it was before the upgrade");
+  assert.deepEqual(readFileSync(baselinePath), baseline);
+  assert.ok(!existsSync(join(home, ".oats/previous")));
+  assert.ok(!existsSync(receiptFile));
+  noStaging(home);
+  assert.equal(readEvents(home).events.filter(e => e.kind === "modules-upgraded").length, 0);
+  assert.equal((await f.plan()).planRevision, plan.planRevision, "the move can be planned again");
+});
+
+// aweb-aedy boundary controls. A stateless move fails at its baseline, after every row was placed, so
+// its rollback walks every row back (instance.json first, then AGENTS.md, skills, modules).
+async function aedyMove(t, key) {
+  const f = await fixture(t, { oldMode: "no-upgrade", nextMode: "no-upgrade" }); const { fx, home } = f;
+  const before = composed(home), baselinePath = retirementBaselinePath(home), baseline = readFileSync(baselinePath);
+  const plan = await f.plan(), receiptFile = join(home, ".oats", "upgrade-receipt." + key + ".json");
+  const args = [CLI, "instance", "upgrade", "seat", "--plan-revision", plan.planRevision, "--idempotency-key", key, "--json"];
+  const baselineFails = { name: "baseline", fn: "renameSync", arg: 1, path: baselinePath, throws: "ENOSPC", armed: receiptFile };
+  const stagingDir = () => readdirSync(join(home, ".oats")).filter(n => n.startsWith(".staging-upgrade-")).map(n => join(home, ".oats", n))[0];
+  const run = (gates, name, env = {}) => gates.length
+    ? runFaulted(args, { cwd: fx.dep, env: { ...fx.env, ...env }, gateDir: join(fx.base, "faults-" + name), gates })
+    : spawnSync(process.execPath, args, { cwd: fx.dep, env: { ...fx.env, ...env }, encoding: "utf8" });
+  const answer = (r) => JSON.parse(r.stdout.trim().split("\n").pop());
+  const rolledBackWhole = (r, what) => {
+    assert.equal(answer(r).ok, false, what + ": " + r.stdout + r.stderr);
+    assert.equal(answer(r).error.code, "E_MATERIALIZE_HOME", what);
+    assert.equal(answer(r).error.details.rolledBack, true, what);
+    assert.deepEqual(composed(home), before, what + ": the home is as it was");
+    assert.deepEqual(readFileSync(baselinePath), baseline, what + ": the baseline is the original");
+    assert.ok(!existsSync(join(home, ".oats/previous")), what);
+    assert.ok(!existsSync(receiptFile), what + ": no receipt");
+    noStaging(home);
+  };
+  return { f, fx, home, before, plan, receiptFile, args, baselineFails, stagingDir, run, answer, rolledBackWhole };
+}
+
+for (const point of ["direction", "intent", "unplaced-renamed", "unplaced-recorded", "restored-renamed", "rows", "history", "baseline", "completed", "staging-removed"]) {
+  test("aweb-aedy boundary: a kill at the rollback's " + point + " is finished by a retry, and no step done is done again", async t => {
+    const m = await aedyMove(t, "kill-" + point);
+    const killed = m.run([m.baselineFails], "kill-" + point, { OATS_TEST_PROVIDER_DIE_AT: "upgrade-rollback:" + point });
+    assert.deepEqual(killed.fired, ["baseline"]);
+    assert.equal(killed.signal, "SIGKILL", "the rollback died at " + point + ": " + killed.stdout + killed.stderr);
+    const staging = m.stagingDir();
+    // What is on disk at the kill: the journal's direction before the receipt's intent, and a row's
+    // progress recorded only once done.
+    if (staging) {
+      const journal = json(join(staging, ".materialize-transaction.json")), phase = journal.operations.find(o => o.label === "instance.json").phase;
+      assert.equal(journal.direction, "rollback", "the direction is on disk at " + point);
+      if (point === "direction") assert.equal(json(m.receiptFile).rollback, undefined, "the journal's mark comes first");
+      if (point === "unplaced-recorded") assert.equal(phase, "unplaced");
+      if (point === "unplaced-renamed" || point === "direction" || point === "intent") assert.equal(phase, "placed");
+      if (point === "restored-renamed") assert.equal(phase, "unplaced", "the restore is done and not yet recorded");
+      if (["rows", "history", "baseline", "completed"].includes(point)) assert.equal(phase, "restored");
+    }
+    // No forward placement (the staged modules renamed in), and no step repeated: a row's home copy
+    // moved back twice, or a backup put back twice.
+    const never = [{ name: "forward", fn: "renameSync", arg: 0, path: join(staging ?? "/nonexistent", "modules"), throws: "EIO" }];
+    if (point === "unplaced-renamed" || point === "unplaced-recorded") never.push({ name: "unplace-again", fn: "renameSync", arg: 0, path: join(m.home, "instance.json"), throws: "EIO" });
+    if (point === "restored-renamed") never.push({ name: "restore-again", fn: "renameSync", arg: 0, path: join(staging, "previous", "instance.json"), throws: "EIO" });
+    // A cleanup-only retry moves no row at all.
+    if (point === "completed" || point === "staging-removed") never.push({ name: "any-row", fn: "renameSync", arg: 1, prefix: m.home, throws: "EIO" });
+    const retry = m.run(never, "retry-" + point);
+    assert.deepEqual(retry.fired, []);
+    m.rolledBackWhole(retry, "the retry after " + point);
+  });
+}
+
+test("aweb-aedy boundary: a kill at the final complete write leaves a forward move, which a retry completes; a kill after it leaves the cleanup", async t => {
+  for (const [point, replayed] of [["before-complete", undefined], ["complete-written", true]]) {
+    const m = await aedyMove(t, "final-" + point);
+    const killed = m.run([], "final-" + point, { OATS_TEST_PROVIDER_DIE_AT: "upgrade:" + point });
+    assert.equal(killed.signal, "SIGKILL", killed.stdout + killed.stderr);
+    assert.equal(json(m.receiptFile).status, point === "before-complete" ? "partial" : "complete");
+    assert.equal(json(m.receiptFile).rollback, undefined, "no rollback mark");
+    const retry = m.run([], "final-retry-" + point);
+    assert.equal(m.answer(retry).ok, true, retry.stdout + retry.stderr);
+    assert.equal(m.answer(retry).result.status, "complete");
+    assert.equal(m.answer(retry).result.replayed, replayed);
+    assert.notDeepEqual(composed(m.home), m.before, "the move is made");
+    noStaging(m.home);
+  }
+});
+
+test("aweb-aedy boundary: a staging that cannot be removed keeps the terminal receipt, and the retry only cleans up", async t => {
+  const m = await aedyMove(t, "rm-fails");
+  const { createHash } = await import("node:crypto");
+  const id = createHash("sha256").update(JSON.stringify({ home: m.home, key: "rm-fails", revision: m.plan.planRevision })).digest("hex").slice(0, 24);
+  const staging = join(m.home, ".oats", ".staging-upgrade-" + id);
+  const failed = m.run([m.baselineFails, { name: "rm", fn: "rmSync", path: staging, throws: "EIO", armed: m.receiptFile }], "rm-fails");
+  assert.deepEqual(failed.fired, ["baseline", "rm"]);
+  assert.equal(m.answer(failed).error.code, "E_UPGRADE_PARTIAL", failed.stdout + failed.stderr);
+  assert.equal(m.answer(failed).error.details.rolledBack, true);
+  assert.equal(m.answer(failed).error.details.step, "rollback-cleanup");
+  assert.deepEqual(composed(m.home), m.before, "the home is rolled back");
+  assert.equal(json(m.receiptFile).rollback.completed, true, "the terminal receipt is kept");
+  assert.ok(existsSync(staging));
+  const retry = m.run([{ name: "any-row", fn: "renameSync", arg: 1, prefix: m.home, throws: "EIO" }], "rm-retry");
+  assert.deepEqual(retry.fired, []);
+  m.rolledBackWhole(retry, "the cleanup-only retry");
+});
+
+test("aweb-aedy boundary: a failed mark write reverses nothing; the marks on disk decide the retry", async t => {
+  // The journal's direction cannot be written: no mark is on disk, so the retry resumes forward.
+  const a = await aedyMove(t, "mark-journal");
+  const noDirection = a.run([a.baselineFails, { name: "direction", fn: "writeFileSync", prefix: join(a.home, ".oats", ".staging-upgrade-"), contains: '"direction": "rollback"', throws: "ENOSPC" }], "mark-journal");
+  assert.deepEqual(noDirection.fired, ["baseline", "direction"]);
+  assert.equal(a.answer(noDirection).error.code, "E_UPGRADE_PARTIAL", noDirection.stdout + noDirection.stderr);
+  assert.notDeepEqual(composed(a.home), a.before, "nothing was reversed");
+  assert.equal(json(a.receiptFile).rollback, undefined);
+  const forward = a.run([], "mark-journal-retry");
+  assert.equal(a.answer(forward).result?.status, "complete", forward.stdout + forward.stderr);
+  // The journal's direction is written and the receipt's intent is not: the retry fills it in and rolls back.
+  const b = await aedyMove(t, "mark-receipt");
+  const noIntent = b.run([b.baselineFails, { name: "intent", fn: "writeFileSync", prefix: "", contains: '"intent": true', throws: "ENOSPC" }], "mark-receipt");
+  assert.deepEqual(noIntent.fired, ["baseline", "intent"]);
+  assert.equal(b.answer(noIntent).error.code, "E_UPGRADE_PARTIAL", noIntent.stdout + noIntent.stderr);
+  assert.notDeepEqual(composed(b.home), b.before, "nothing was reversed");
+  assert.equal(json(join(b.stagingDir(), ".materialize-transaction.json")).direction, "rollback");
+  const back = b.run([{ name: "forward", fn: "renameSync", arg: 0, path: join(b.stagingDir(), "modules"), throws: "EIO" }], "mark-receipt-retry");
+  assert.deepEqual(back.fired, []);
+  b.rolledBackWhole(back, "the retry with the journal's mark");
+});
+
+test("aweb-aedy legacy and refusals: an earlier kernel's journal with no outside effect is rolled back; unreadable, contradictory or staging-less states are kept", async t => {
+  const agents = (m) => join(m.home, "AGENTS.md");
+  const retained = async (key) => {
+    const m = await aedyMove(t, key);
+    const r = m.run([1, 2].map(nth => ({ name: "agents" + nth, fn: "renameSync", arg: 1, path: agents(m), nth, throws: "EIO", armed: m.receiptFile })), key);
+    assert.deepEqual(r.fired, ["agents1", "agents2"]);
+    return m;
+  };
+  const journalOf = (m) => join(m.stagingDir(), ".materialize-transaction.json");
+  const rewrite = (file, edit) => { const v = json(file); edit(v); writeFileSync(file, JSON.stringify(v, null, 2) + "\n"); };
+  // An earlier kernel's retained rollback: api 1, no direction, every phase as the forward move left it.
+  const legacy = await retained("legacy");
+  rewrite(journalOf(legacy), j => { j.api = 1; delete j.direction; for (const o of j.operations) if (o.phase === "restored") o.phase = "placed"; });
+  rewrite(legacy.receiptFile, r => { delete r.rollback; });
+  legacy.rolledBackWhole(legacy.run([], "legacy-retry"), "a legacy no-hook partial");
+  // A legacy row whose facts fit no line: kept, with the receipt and staging.
+  const odd = await retained("legacy-odd");
+  rewrite(journalOf(odd), j => { j.api = 1; delete j.direction; for (const o of j.operations) if (o.phase === "restored") o.phase = "placed"; });
+  rewrite(odd.receiptFile, r => { delete r.rollback; });
+  rmSync(join(odd.stagingDir(), "previous", "AGENTS.md"));
+  const oddRetry = odd.run([], "legacy-odd-retry");
+  assert.equal(odd.answer(oddRetry).error.code, "E_MATERIALIZE_HOME", oddRetry.stdout + oddRetry.stderr);
+  assert.equal(odd.answer(oddRetry).error.details.rolledBack, false);
+  assert.ok(existsSync(odd.receiptFile)); assert.ok(odd.stagingDir());
+  // A rollback-only phase in a journal with no direction: the journal is not read, and nothing is moved.
+  const invalid = await retained("invalid-journal");
+  rewrite(journalOf(invalid), j => { delete j.direction; });
+  const invalidRetry = invalid.run([], "invalid-retry");
+  assert.equal(invalid.answer(invalidRetry).error.code, "E_UPGRADE_PARTIAL", invalidRetry.stdout + invalidRetry.stderr);
+  assert.match(invalid.answer(invalidRetry).error.message, /journal cannot be resumed safely/);
+  assert.ok(existsSync(invalid.receiptFile)); assert.ok(invalid.stagingDir());
+  // A rollback mark beside an effect outside the home: refused, everything kept.
+  const both = await retained("contradiction");
+  rewrite(both.receiptFile, r => { r.uncertain = ["acme.one"]; });
+  const bothRetry = both.run([], "contradiction-retry");
+  assert.equal(both.answer(bothRetry).error.code, "E_UPGRADE_PARTIAL", bothRetry.stdout + bothRetry.stderr);
+  assert.match(both.answer(bothRetry).error.message, /records a rollback and an effect outside the home together/);
+  assert.ok(existsSync(both.receiptFile)); assert.ok(both.stagingDir());
+  // The staging gone before the rollback completed: kept as partial, nothing moved.
+  const gone = await retained("staging-gone");
+  rmSync(gone.stagingDir(), { recursive: true });
+  const goneRetry = gone.run([], "staging-gone-retry");
+  assert.equal(gone.answer(goneRetry).error.code, "E_UPGRADE_PARTIAL", goneRetry.stdout + goneRetry.stderr);
+  assert.match(gone.answer(goneRetry).error.message, /staging is missing/);
+  assert.ok(existsSync(gone.receiptFile));
+});
+
+test("aweb-aedy legacy: an earlier kernel's forward-only partial upgrade is replayed forward, as before", async t => {
+  const f = await fixture(t, { oldMode: "adopt", nextMode: "adopt" }); const { fx, home } = f;
+  const plan = await f.plan(), key = "legacy-forward";
+  const receiptFile = join(home, ".oats", "upgrade-receipt." + key + ".json");
+  const args = [CLI, "instance", "upgrade", "seat", "--plan-revision", plan.planRevision, "--idempotency-key", key, "--json"];
+  const failed = runFaulted(args, { cwd: fx.dep, env: fx.env, gateDir: join(fx.base, "faults-legacy-forward"),
+    gates: [{ name: "swap", fn: "renameSync", arg: 1, path: join(home, "AGENTS.md"), throws: "EIO", armed: receiptFile }] });
+  assert.deepEqual(failed.fired, ["swap"]);
+  assert.equal(failed.json().error.code, "E_UPGRADE_PARTIAL", failed.stdout + failed.stderr);
+  const [staging] = readdirSync(join(home, ".oats")).filter(n => n.startsWith(".staging-upgrade-"));
+  const journal = join(home, ".oats", staging, ".materialize-transaction.json"), j = json(journal);
+  assert.equal(j.direction, undefined, "a forward-only move is never rolled back");
+  j.api = 1; writeFileSync(journal, JSON.stringify(j, null, 2) + "\n");
+  const retry = spawnSync(process.execPath, args, { cwd: fx.dep, env: fx.env, encoding: "utf8" });
+  const answer = JSON.parse(retry.stdout.trim().split("\n").pop());
+  assert.equal(answer.ok, true, retry.stdout + retry.stderr);
+  assert.equal(answer.result.status, "complete");
+  noStaging(home);
 });

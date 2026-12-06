@@ -104,7 +104,7 @@ and the rules its tests pin.
 | `resolve.mjs` | a soul's resolution: capabilities, slots, provenance |
 | `packages.mjs` | `packages:`, the catalog, `oats sync`, `oats-lock.json` |
 | `capability-show.mjs` | `oats capabilities show`: one catalog row's inject and skill files, read at its commit. Its text rules (`decodeText`, `skillDocDescription`, the limits) are also the rules of `inspect --soul --skills` (`instance-inspect.mjs` `soulSkills`), which reads a soul copy's own skills locally, and of `--composed-skills` (`composedSkillsIn`), which adds the capability skills of the scratch composition |
-| `materialize.mjs` | the shared home composer for spawn and module upgrade: `stageMaterialize` stages module copies and derived files, then a durable rename journal commits or rolls back a replacement in an existing home; `moduleSkills` is the one rule for which skills a module gives, read over the fetched tree, or over a remote listing for the spawn preview (`plannedModuleSkills`) |
+| `materialize.mjs` | the shared home composer for spawn and module upgrade: `stageMaterialize` stages module copies and derived files, then a durable rename journal commits or rolls back a replacement in an existing home (a rollback records its direction and each row's progress, so it is finished, never resumed forward); `moduleSkills` is the one rule for which skills a module gives, read over the fetched tree, or over a remote listing for the spawn preview (`plannedModuleSkills`) |
 | `instance-upgrade.mjs` | `planUpgrade` and `applyUpgrade`: verified package-module staging, provider adoption, idempotent forward completion, undo and retirement baseline refresh for a stopped local home, using the shared composer for derived home files |
 | `node-version.mjs` | the CLI startup check and `E_NODE_UNSUPPORTED` envelope for a Node outside `SUPPORTED_NODE`, which is package.json's `engines.node` (a unit test holds the two equal), shared with unit tests. No imports or effects; `bin/oats.mjs` loads it alone, before the install stamp, compile cache or any other framework module. CI runs the actual CLI on real Node at each side of each patch boundary (`scripts/check-unsupported-node.mjs`, Node 20, 22.12.0, 22.13.0, 23.3.0 and 23.4.0) to prove the refusal precedes every dispatch path with only the check loaded, and that a Node inside the range answers |
 | `compile-cache.mjs` | the CLI's Node compile cache (awebai/oats#1630): `$OATS_HOME_DIR/compile-cache`, made 0700, unless the caller's `NODE_COMPILE_CACHE` or `NODE_DISABLE_COMPILE_CACHE` decides; any failure is no cache and prints nothing, and `NODE_COMPILE_CACHE` is never put in the environment children inherit ([configuration](configuration.md#the-compile-cache)). Node built-ins only; kernel-private, not in `./core` |
@@ -131,7 +131,8 @@ and the rules its tests pin.
 | `soul-launch-verbs.mjs` | `oats soul launch set\|remove`, the writer of `souls.launch` |
 | `schedule.mjs`, `schedule-host.mjs`, `triggers.mjs`, `automations.mjs` | schedules, triggers and the host timer; a job's slot (`acquireJobLock`, `releaseJobLock`) is taken by renaming a directory that already holds its record into place, and released by renaming it out before it is removed, so it is never there without its record; a slot whose record cannot be read (`unreadableSlot`, over `jobLockInfo`) marks only its job invalid in the tick, is released by `reconcile --clear`, and is doctor's `schedule-slot-unreadable` problem; a slot whose schedule is gone (`scheduleAbsence`: a local one not in `oats-schedules.json`; a workspace one not in the saved snapshot, its member read at a commit and no problem of it that could hide one; never refreshed there) is counted until reconcile --clear releases it with the job's attempt and state (`orphanSlot`, `reconcileOrphanSlot`), and is doctor's `schedule-slot-orphaned` problem, as is a workspace one absent that cannot be shown gone |
 | `session-end.mjs`, `session-resume.mjs`, `session-resume-contract.mjs`, `session-seen.mjs`, `start-env.mjs` | session resume (#1559): what every local listing saw of each home and the pure rule that decides which losses the sweep resumes (`session-seen.mjs`: local listings and the sweep recording homes it started; never in the way of the listing); the contract's names (`sessionEnd`, the start's `resume` object, the sweep's outcomes and reasons, the feature) in one dependency-free module that every producer, test and doc reads (awebai/oats#1567 settles them); how a launched home's last session ended (`sessionEnd`, from the kernel-private exit marker and stop record, both forms of the marker), and the machine sweep `oats session resume` with its lock (a claim taken through `dir-lock.mjs` `acquireDirLock`, its record naming the boot too; `E_RESUME_LOCK_STUCK` for a lock that needs a person, which `oats doctor` reports as `resume-lock-stuck`) and its per-boot note (refusals, and the count behind the bound of 3 sweep starts per home per boot); a resume holds the home's lifecycle claim (`claim.mjs` below), as every start does, the sweep's status-row read of a retire or a claim holder is only its filter, and every stop OATS does writes the stop record through `core.mjs` `recordStop`, a retire's before its window kill; the record of each start's `fromEnv` and `fromFile` values (`start-env.mjs`: a keyed digest per source, never a value) and the one check a resume and `--plan` share, so a resume never starts under a changed value; the conversation a resume continues is `packages/record/lib/last-conversation.mjs` |
-| `stable-node.mjs` | the one rule for a node path written into anything that outlives the process: the host timer's unit and `OATS_NODE_BIN` ([capabilities](capabilities.md#the-node-a-hook-writes-down)). It imports nothing of the kernel |
+| `stable-node.mjs` | the one rule for a node path written into anything that outlives the process: the host timer's unit and `OATS_NODE_BIN`, which is also the node the kernel starts its hooks, operations and package commands with (`kernelNode`, `hookCommandLine`; [capabilities](capabilities.md#the-node-a-hook-writes-down)). It imports nothing of the kernel but `framework-pair.mjs` |
+| `framework-pair.mjs` | whether the native pair's launcher started this kernel: process-local state the launcher sets before it imports `bin/oats.mjs`, never an environment variable. It imports nothing |
 | `trigger-sources.mjs` | a capability's `triggerSources`: the use-time validator (per source, never from the manifest contract or discovery) and the source wire's answer and event rules; `triggers.mjs` runs a source with `instance-inspect.mjs`'s `runModuleCommand`, the provider-check runner |
 | `session-providers.mjs` | a capability's `sessionProviders` (feature `session-providers`): the use-time validator (per provider, never from the manifest contract or discovery), `--backend`'s selection among an instance's capabilities, the wire (one call per verb of the kernel's own copy of the home's module, with the hook environment) and the rules of each verb's answer, the receipt's `runtime` for a provider home. A leaf: `session-inspect.mjs` and `instance-listing.mjs` call a provider on the hot reads; `core.mjs` holds the launch, stop, start and retire of a provider home. |
 | `home-integrity.mjs` | what the kernel runs of a provider home ([capabilities](capabilities.md#what-the-kernel-trusts-in-a-provider-home)): its own copies of the home's modules, kept beside the receipt (`session-receipt.mjs`, the receipt's own primitives), the receipt's `composition`, and the capability rows read from it. A leaf: the hot reads load it. |
@@ -569,10 +570,13 @@ atomically, a corrupt one is a miss, and `pruneStores` bounds the store
 `offline: true` never reaches a remote: a head is the one this host last
 observed (its record, of any age), a commit and a file are read only when the
 cache holds them, and anything else is `E_REMOTE_UNREADABLE` with reason
-`not-cached`. A cache git itself fails to read (any exit status but 1, a
-signal, git that could not start, or output over its budget) is reason
-`git-failed` instead, with its `status`, `signal` or `start` (all null for
-output over budget), and never taken for a commit the cache does not hold; a
+`not-cached`. A cache git itself fails to read: its version probe with any
+exit status, or its peel with any exit status but 1 (git's quiet answer that
+it holds no such commit, which is `not-cached`); for either, a signal, git that
+could not start, or output over its budget. That is reason `git-failed`
+instead, with its `status`, `signal` or `start` (all null for output over
+budget, and for a version probe that ran but whose output is no git version),
+and never taken for a commit the cache does not hold; a
 cache read the command cancelled is reason `unknown` with `cancelled: true`.
 The sandbox allowances of a session provider's start are
 resolved in one (`lib/instance-resolution.mjs` `homeSandboxSource`). `--max-age` adds the observation
@@ -605,6 +609,21 @@ means choosing an item name unique to its producer (the item string its
 call site passes to `memoAtCommit`, or to `atCommit` in `workspace.mjs`) and
 adding it to `test/parsed-cache.test.mjs`; `test/read-path-scale.test.mjs` pins the member
 scaling by call count.
+
+`lib/org-source-read.mjs` is a private, write-free reader for a caller that
+checks an organisation's sources without starting anything. One JSON request
+on stdin names repository sources, package ids and versions, and optionally a
+deployment, and one JSON answer goes to stdout. It runs one offline,
+read-only session: it never fetches, and it never writes to the cache or the
+deployment. Each requested repository is read by startup's own `discoverRepo`
+at the head this host last observed, under the ref startup would use: its
+deployment's `standalone:` or `workspace:` ref, or a member's ref as the
+workspace lists it (`memberRef`). The deployment's `oats-local.yaml` is read
+exactly, with no walk and no record as a local input. Each requested package
+is read from the deployment's lock, and only when a verification of its pinned
+tree is recorded. Each soul's capability choices are answered one by one by
+`resolveCapabilityChoice`. A read that fails is a typed row; a cancelled read
+ends the answer. Its wire contract is the caller's, not a public interface.
 
 ## Tests and gates
 

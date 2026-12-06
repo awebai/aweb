@@ -159,7 +159,10 @@ After success or an uncertain outcome, failure records `partial` and moves
 forward only: retry with the same `--idempotency-key` to finish pending work,
 including an uncertain idempotent hook. A refusal on retry stays partial.
 Start refuses with `E_UPGRADE_PARTIAL` until it finishes. If it cannot finish,
-respawn the instance. Do not restore old modules by hand under adopted or
+respawn the instance. A rollback that cannot finish (staging retained) is finished
+by a retry with the same key, which rolls back and never resumes the move;
+the retry answers `E_MATERIALIZE_HOME` with `details.rolledBack: true` once
+the home is as it was. Do not restore old modules by hand under adopted or
 possibly adopted host registrations.
 
 After swap and baseline, the receipt commits before publishing the success
