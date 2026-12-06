@@ -71,6 +71,13 @@ def admit(args):
         raise Refused("--sha must be a full lowercase commit SHA")
     if args.project != "servers" and args.steps:
         raise Refused("--steps is the servers project's input")
+    if args.sink_repo and not (
+        args.project in release.CLOUD_PROJECTS
+        and release.CLOUD_PROJECTS[args.project].journeys
+    ):
+        raise Refused(
+            "--sink-repo is the mail sink of aweb-cloud's journeys stage, not this project's input"
+        )
     if args.project == "servers":
         if args.files or args.image or args.aweb_source:
             raise Refused(
@@ -312,6 +319,14 @@ def project_job(args, *, factory=None, out=None):
                 cloud.release_command(args.image) if args.image else cloud.gate_command
             )
             record["aweb_source"] = args.aweb_source
+            if cloud.journeys:
+                sink = journeys_sink(args, repo)
+                record["journeys"] = sink and {
+                    "repository": str(Path(args.sink_repo).resolve()),
+                    "file": sink["file"],
+                    "commit": sink["commit"],
+                    "file_sha256": "sha256:" + sink["sha256"],
+                }
         run_id = "vm-" + uuid.uuid4().hex
         record["run_id"] = run_id
         directory = Path(config["state_root"]) / "runs" / run_id
@@ -369,6 +384,7 @@ def project_job(args, *, factory=None, out=None):
         else:
             runtime, image = cloud_runtime(
                 args,
+                record,
                 config,
                 backend,
                 machine,
@@ -447,7 +463,9 @@ def project_job(args, *, factory=None, out=None):
                 )
             # Both Cloud gates are green only when their own summary shows every
             # stage PASSED; a missing row reads MISSING and is red.
-            record["stages"] = release.cloud_stage_verdicts(evidence, args.sha, cloud)
+            record["stages"] = release.cloud_stage_verdicts(
+                evidence, args.sha, cloud, journeys=bool(record.get("journeys"))
+            )
     except (Refused, Infrastructure) as exc:
         record["vm_gate"].update(
             infrastructure=exc.classification, error=str(exc), exit=int(exc.exit_code)
@@ -492,8 +510,29 @@ def servers_runtime(config, launcher, directory, target, run_id, spec, factory):
     )
 
 
+def journeys_sink(args, repo):
+    """The admitted head's mail sink, or None for a head without journeys.
+
+    A head without a journeys stage keeps the four-stage contract and takes no
+    --sink-repo; a head with one needs it, and its pinned commit and bytes there."""
+    sink = release.cloud_journeys(repo, args.sha)
+    if sink is None:
+        if args.sink_repo:
+            raise Refused(
+                f"{args.sha}'s gate has no journeys stage: it takes no --sink-repo"
+            )
+        return None
+    if not args.sink_repo:
+        raise Refused(
+            f"{args.sha}'s gate has a journeys stage: pass --sink-repo, a clone holding "
+            f"{sink['file']} at {sink['commit']}"
+        )
+    return sink
+
+
 def cloud_runtime(
     args,
+    record,
     config,
     backend,
     machine,
@@ -540,6 +579,19 @@ def cloud_runtime(
     # Cloud's gate proves the index and its amd64 member separately: the guest
     # gets the index as its release image and runs the member resolved here.
     image = None if gate_only else release.image_archive(args.image, run_id, archive)
+    sink = sink_path = None
+    if record.get("journeys"):
+        sink_path = directory / "sink.bundle"
+        pinned = {
+            "file": record["journeys"]["file"],
+            "commit": record["journeys"]["commit"],
+            "sha256": record["journeys"]["file_sha256"].removeprefix("sha256:"),
+        }
+        sink_sha256 = release.sink_bundle(
+            Path(args.sink_repo).resolve(), pinned, sink_path
+        )
+        record["journeys"]["bundle_sha256"] = "sha256:" + sink_sha256
+        sink = {**pinned, "bundle_sha256": sink_sha256}
     script = partial(
         release.guest_script,
         cloud_sha=args.sha,
@@ -550,8 +602,14 @@ def cloud_runtime(
         lock_source_sha=args.aweb_source,
         cloud_target="gate" if gate_only else "release-gate",
         cloud=release.CLOUD_PROJECTS[args.project],
+        sink=sink,
     )
-    inputs = {"bundle": bundle, "archive": archive, "hermes_key": key}
+    inputs = {
+        "bundle": bundle,
+        "archive": archive,
+        "hermes_key": key,
+        "sink": sink_path,
+    }
     if backend == "native":
         from .native import NativeRuntime
 

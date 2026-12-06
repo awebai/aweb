@@ -44,6 +44,8 @@ def parser():
     run.add_argument("--image")
     run.add_argument("--aweb-source")
     run.add_argument("--steps")
+    # aweb-cloud's journeys stage: a clone holding the mail sink its gate pins.
+    run.add_argument("--sink-repo")
     harness.add_cli(sub)
     snap = sub.add_parser("snapshot")
     snap.add_argument("--sha", required=True)
@@ -73,10 +75,15 @@ def main(argv=None, *, factory=None, out=None):
 
             return project_job(args, factory=factory, out=out)
         if args.action == "run" and (
-            args.machine or args.files or args.image or args.aweb_source or args.steps
+            args.machine
+            or args.files
+            or args.image
+            or args.aweb_source
+            or args.steps
+            or args.sink_repo
         ):
             raise Refused(
-                "--machine, --files, --image, --aweb-source and --steps need --project"
+                "--machine, --files, --image, --aweb-source, --steps and --sink-repo need --project"
             )
         if not args.config:
             raise Refused("external --config or VM_GATE_CONFIG is required")

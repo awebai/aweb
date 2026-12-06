@@ -26,6 +26,19 @@ def commit(repo, name, text="x"):
     return git(repo, "rev-parse", "HEAD")
 
 
+# The pilot's scripts/gate.py stage line before and after its journeys stage, with the mail sink it pins.
+PRE_JOURNEY_GATE = 'STAGES = ("checks", "storage", "image")\n'
+
+
+def journey_gate(commit, digest, file="scripts/journey_mail_sink.py"):
+    return (
+        'STAGES = ("checks", "storage", "image", "journeys")\n'
+        f'SINK_FILE = "{file}"\n'
+        f'SINK_COMMIT = "{commit}"\n'
+        f'SINK_SHA256 = "{digest}"\n'
+    )
+
+
 class CloudFixture(GitFixture):
     """Cloud's origin, a release checkout whose commit C sits on main, and a teammate."""
 
@@ -38,6 +51,10 @@ class CloudFixture(GitFixture):
         for repo in (self.cloud,):
             git(repo, "config", "user.email", "fixture@example.invalid")
             git(repo, "config", "user.name", "Fixture")
+        # Cloud's gate as the pilot's commits before its journeys stage have it.
+        (self.cloud / "scripts").mkdir()
+        (self.cloud / "scripts/gate.py").write_text(PRE_JOURNEY_GATE)
+        git(self.cloud, "add", "scripts/gate.py")
         self.cloud_main = commit(self.cloud, "base")
         git(self.cloud, "push", "origin", "HEAD:main")
         # make release pins: the version commit C on top of real main.

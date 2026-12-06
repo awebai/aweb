@@ -12,7 +12,7 @@ from vm_gate import project
 from vm_gate.cli import main
 from vm_gate.errors import Infrastructure
 from test_config import hashes
-from test_release import CloudFixture, commit
+from test_release import CloudFixture, commit, journey_gate
 from test_source import git
 from test_images import QualifyingRun
 
@@ -1347,6 +1347,190 @@ class ProjectJob(CloudFixture, unittest.TestCase):
         self.assertIn("builds no aweb", receipt["vm_gate"]["error"])
         code, receipt = self.invoke("aweb-cloud", "--aweb-source", self.sha)
         self.assertEqual(code, 2, receipt)
+        self.assertEqual(self.calls, [])
+
+    # aweb-cloud with its journeys stage: its gate pins the mail sink's commit and
+    # bytes, and the launcher ships that checkout beside Cloud's as its own source.
+
+    def sink_repository(self, text=b"the journeys' mail sink\n"):
+        """awebai/ac as the operator holds it: one commit with the mail sink."""
+        sink = self.root / "ac"
+        git(self.root, "init", "--quiet", "-b", "main", str(sink))
+        git(sink, "config", "user.email", "fixture@example.invalid")
+        git(sink, "config", "user.name", "Fixture")
+        (sink / "scripts").mkdir()
+        (sink / "scripts/journey_mail_sink.py").write_bytes(text)
+        git(sink, "add", "scripts/journey_mail_sink.py")
+        git(sink, "commit", "--quiet", "-m", "sink")
+        return sink, git(sink, "rev-parse", "HEAD"), hashlib.sha256(text).hexdigest()
+
+    def journeys_head(self, gate):
+        """A train head whose scripts/gate.py is ``gate``."""
+        (self.cloud / "scripts/gate.py").write_text(gate)
+        git(self.cloud, "add", "scripts/gate.py")
+        git(self.cloud, "commit", "--quiet", "-m", "journeys")
+        return git(self.cloud, "rev-parse", "HEAD")
+
+    def journeys_evidence(self, head, journeys="PASSED"):
+        stages = {stage: "PASSED" for stage in PILOT_STAGES}
+        if journeys is not None:
+            stages["journeys"] = journeys
+        self.pilot_evidence(stages=stages, sha=head)
+
+    def test_a_journeys_head_ships_its_pinned_sink_and_is_green_with_journeys_passed(
+        self,
+    ):
+        self.without_hermes_key()
+        sink, sink_commit, sink_sha256 = self.sink_repository()
+        head = self.journeys_head(journey_gate(sink_commit, sink_sha256))
+        self.journeys_evidence(head)
+        shipped = {}
+
+        def runtime(**kwargs):
+            # The sink's bundle exists when the machine starts, and it is the receipt's.
+            bundle = kwargs["executor_factory"].keywords["release"]["sink"]
+            shipped["sha256"] = digest(bundle.read_bytes())
+            return self.runtime(**kwargs)
+
+        code = main(
+            [
+                "--config",
+                str(self.config),
+                "run",
+                "--project",
+                "aweb-cloud",
+                "--repo",
+                str(self.cloud),
+                "--sha",
+                head,
+                "--intent",
+                "train",
+                "--machine",
+                "merak",
+                "--receipt",
+                str(self.receipt),
+                "--sink-repo",
+                str(sink),
+            ],
+            factory=runtime,
+            out=io.StringIO(),
+        )
+        receipt = json.loads(self.receipt.read_text())
+        self.assertEqual(code, 0, receipt)
+        self.assertEqual(
+            receipt["journeys"],
+            {
+                "repository": str(sink.resolve()),
+                "file": "scripts/journey_mail_sink.py",
+                "commit": sink_commit,
+                "file_sha256": "sha256:" + sink_sha256,
+                "bundle_sha256": shipped["sha256"],
+            },
+        )
+        self.assertEqual(receipt["stages"]["journeys"], "PASSED")
+        [call] = self.calls
+        command = call["command"]
+        bundle_hex = shipped["sha256"].removeprefix("sha256:")
+        self.assertIn(f"{bundle_hex}  /opt/vm-gate/sink.bundle", command)
+        self.assertIn(f"checkout --quiet --detach {sink_commit}", command)
+        self.assertIn(
+            f"{sink_sha256}  /home/gateuser/sink-source/scripts/journey_mail_sink.py",
+            command,
+        )
+        self.assertIn("JOURNEY_SINK_CHECKOUT=/home/gateuser/sink-source", command)
+        # The sink is checked before Cloud's gate starts.
+        self.assertLess(
+            command.index("sink-source/scripts/journey_mail_sink.py"),
+            command.index("python3 scripts/gate.py"),
+        )
+
+    def test_a_journeys_head_is_red_unless_its_journeys_row_passed(self):
+        self.without_hermes_key()
+        sink, sink_commit, sink_sha256 = self.sink_repository()
+        head = self.journeys_head(journey_gate(sink_commit, sink_sha256))
+        for journeys, expected in (
+            ("PASSED", 0),
+            ("FAILED", 1),
+            ("NOT RUN", 1),
+            (None, 1),
+        ):
+            with self.subTest(journeys=journeys):
+                self.calls.clear()
+                self.journeys_evidence(head, journeys)
+                code, receipt = self.invoke(
+                    "aweb-cloud", "--sink-repo", str(sink), sha=head
+                )
+                self.assertEqual(code, expected, receipt)
+                self.assertEqual(receipt["stages"]["journeys"], journeys or "MISSING")
+
+    def test_a_journeys_head_without_its_sink_starts_no_machine(self):
+        self.without_hermes_key()
+        sink, sink_commit, sink_sha256 = self.sink_repository()
+        for name, gate, extra, says in (
+            (
+                "no --sink-repo",
+                journey_gate(sink_commit, sink_sha256),
+                (),
+                "--sink-repo",
+            ),
+            (
+                "the sink's bytes are not the pinned ones",
+                journey_gate(sink_commit, "0" * 64),
+                ("--sink-repo", str(sink)),
+                "sha256",
+            ),
+            (
+                "the pinned commit is not in the sink repository",
+                journey_gate("1" * 40, sink_sha256),
+                ("--sink-repo", str(sink)),
+                "1" * 40,
+            ),
+            (
+                "the pinned file is not in the commit",
+                journey_gate(sink_commit, sink_sha256, file="scripts/elsewhere.py"),
+                ("--sink-repo", str(sink)),
+                "scripts/elsewhere.py",
+            ),
+            (
+                "journeys without its pins",
+                'STAGES = ("checks", "storage", "image", "journeys")\n',
+                ("--sink-repo", str(sink)),
+                "SINK_",
+            ),
+        ):
+            with self.subTest(name=name):
+                head = self.journeys_head(gate)
+                code, receipt = self.invoke("aweb-cloud", *extra, sha=head)
+                self.assertEqual(code, 2, receipt)
+                self.assertIn(says, receipt["vm_gate"]["error"])
+                self.assertEqual(self.calls, [])
+
+    def test_a_pre_journey_head_keeps_the_four_stage_contract_and_takes_no_sink(self):
+        self.without_hermes_key()
+        sink, _, _ = self.sink_repository()
+        self.pilot_evidence()
+        code, receipt = self.invoke("aweb-cloud")
+        self.assertEqual(code, 0, receipt)
+        self.assertIsNone(receipt["journeys"])
+        self.assertEqual(receipt["stages"], {stage: "PASSED" for stage in PILOT_STAGES})
+        [call] = self.calls
+        self.assertNotIn("JOURNEY_SINK_CHECKOUT", call["command"])
+        self.assertNotIn("sink.bundle", call["command"])
+        self.assertIsNone(call["executor_factory"].keywords["release"]["sink"])
+        self.calls.clear()
+        code, receipt = self.invoke("aweb-cloud", "--sink-repo", str(sink))
+        self.assertEqual(code, 2, receipt)
+        self.assertIn("no journeys stage", receipt["vm_gate"]["error"])
+        self.assertEqual(self.calls, [])
+
+    def test_only_aweb_cloud_takes_a_sink_repository(self):
+        sink, _, _ = self.sink_repository()
+        code, receipt = self.invoke("ac", "--sink-repo", str(sink))
+        self.assertEqual(code, 2, receipt)
+        self.assertIn("--sink-repo", receipt["vm_gate"]["error"])
+        code, receipt = self.invoke("aweb", "--sink-repo", str(sink))
+        self.assertEqual(code, 2, receipt)
+        self.assertIn("--sink-repo", receipt["vm_gate"]["error"])
         self.assertEqual(self.calls, [])
 
 

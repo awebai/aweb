@@ -170,6 +170,81 @@ def cloud_bundle(repo, cloud_sha, out, main=None):
     return sha256(out)
 
 
+# The pilot's gate names its stages and, once it has a journeys stage, the mail
+# sink that stage reads: a file in a checkout of awebai/ac, pinned by commit and
+# sha256 (aweb-cloud scripts/gate.py).
+GATE_STAGES_LINE = re.compile(r"^STAGES = \(([^)\n]*)\)$", re.M)
+SINK_PIN = re.compile(r'^(SINK_FILE|SINK_COMMIT|SINK_SHA256) = "([^"\n]*)"$', re.M)
+SINK_FILE = re.compile(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*")
+HEX256 = re.compile(r"[0-9a-f]{64}")
+
+
+def cloud_journeys(repo, cloud_sha):
+    """The admitted head's journeys contract, read from its own scripts/gate.py.
+
+    None when its stages have no journeys: the four-stage contract of the
+    pilot's commits before that stage, which ship nothing more. Otherwise the
+    mail sink the gate pins, {file, commit, sha256}; a journeys stage whose pins
+    cannot be read is refused."""
+    text = git(repo, "show", f"{cloud_sha}:scripts/gate.py")
+    stages = GATE_STAGES_LINE.search(text)
+    if stages is None:
+        raise Refused(f"scripts/gate.py at {cloud_sha} names no STAGES line")
+    if "journeys" not in re.findall(r'"([^"]+)"', stages.group(1)):
+        return None
+    pins = dict(SINK_PIN.findall(text))
+    file, commit, digest = (
+        pins.get("SINK_FILE", ""),
+        pins.get("SINK_COMMIT", ""),
+        pins.get("SINK_SHA256", ""),
+    )
+    if not (
+        SINK_FILE.fullmatch(file) and SHA.fullmatch(commit) and HEX256.fullmatch(digest)
+    ):
+        raise Refused(
+            f"scripts/gate.py at {cloud_sha} has a journeys stage without readable "
+            "SINK_FILE, SINK_COMMIT and SINK_SHA256 pins"
+        )
+    return {"file": file, "commit": commit, "sha256": digest}
+
+
+def sink_bundle(sink_repo, sink, out):
+    """The mail sink's checkout for the guest: the pinned commit as refs/heads/sink,
+    refused before boot unless that commit holds the pinned file's exact bytes."""
+    shown = subprocess.run(
+        ["git", "-C", str(sink_repo), "cat-file", "-e", sink["commit"] + "^{commit}"],
+        capture_output=True,
+        env=child_environment(),
+    )
+    if shown.returncode:
+        raise Refused(f"the sink repository holds no commit {sink['commit']}")
+    blob = subprocess.run(
+        ["git", "-C", str(sink_repo), "show", f"{sink['commit']}:{sink['file']}"],
+        capture_output=True,
+        env=child_environment(),
+    )
+    if blob.returncode:
+        raise Refused(f"{sink['file']} is not in the sink commit {sink['commit']}")
+    found = hashlib.sha256(blob.stdout).hexdigest()
+    if found != sink["sha256"]:
+        raise Refused(
+            f"{sink['file']} at {sink['commit']} has sha256 {found}, not the pinned {sink['sha256']}"
+        )
+    common = Path(
+        git(sink_repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    )
+    with tempfile.TemporaryDirectory() as scratch:
+        borrowed = Path(scratch) / "borrowed.git"
+        git(scratch, "init", "--quiet", "--bare", str(borrowed))
+        (borrowed / "objects/info/alternates").write_text(
+            str(common / "objects") + "\n"
+        )
+        git(borrowed, "update-ref", "refs/heads/sink", sink["commit"])
+        git(borrowed, "bundle", "create", str(out), "refs/heads/sink")
+        git(borrowed, "bundle", "verify", str(out))
+    return sha256(out)
+
+
 def docker(*argv):
     result = subprocess.run(["docker", *argv], capture_output=True, text=True)
     if result.returncode:
@@ -300,6 +375,8 @@ class CloudProject:
     - aweb_source_required: whether a release names the aweb its journeys build;
     - attests_aweb_source: whether the gate records the aweb it built;
     - native_exits: whether the gate's own exit says refused (2) or infrastructure (70);
+    - journeys: whether the gate may carry a journeys stage that reads a mail
+      sink from a checkout of another repository (cloud_journeys);
     - release_command: image -> the command a release gate runs;
     - gate_command: the command a train gate runs;
     - image_env: (image, archive, member, lock source) -> the guest's exports.
@@ -317,6 +394,7 @@ class CloudProject:
             "aweb_source_required",
             "attests_aweb_source",
             "native_exits",
+            "journeys",
             "release_command",
             "gate_command",
             "image_env",
@@ -338,6 +416,7 @@ CLOUD_PROJECTS = {
         aweb_source_required=True,
         attests_aweb_source=True,
         native_exits=False,
+        journeys=False,
         release_command=lambda image: "make release-gate",
         gate_command="make gate GATE_STAGES=all",
         image_env=lambda image, archive, member, lock_source: [
@@ -363,6 +442,7 @@ CLOUD_PROJECTS = {
         aweb_source_required=False,
         attests_aweb_source=False,
         native_exits=True,
+        journeys=True,
         release_command=lambda image: "python3 scripts/gate.py --require-release",
         gate_command="python3 scripts/gate.py",
         image_env=lambda image, archive, member, lock_source: [
@@ -388,10 +468,13 @@ def guest_script(
     key=GUEST_KEY,
     cloud_target="release-gate",
     cloud=CLOUD_PROJECTS["ac"],
+    sink=None,
 ):
     """Cloud's gate alone; its exit and output go under release/cloud/.
 
     It passes no budget: Cloud's gate sizes itself from the machine it runs on.
+    A journeys head's mail sink (cloud_journeys, with its bundle's sha256) is
+    checked out at its pinned commit and file bytes before the gate starts.
     """
     release = logs + "/release"
     if cloud_target not in ("release-gate", "gate"):
@@ -431,6 +514,18 @@ def guest_script(
         if cloud_target == "release-gate"
         else ""
     )
+    sink_checkout = ""
+    if sink is not None:
+        source = home + "/sink-source"
+        cloud_env.append(f"JOURNEY_SINK_CHECKOUT={source}")
+        sink_checkout = f"""echo {Q(sink["bundle_sha256"] + "  " + remote + "/sink.bundle")} | sha256sum -c - || exit 70
+rm -rf sink-source
+git init --quiet sink-source || exit 70
+git -C sink-source fetch --quiet {Q(remote + "/sink.bundle")} refs/heads/sink || exit 70
+git -C sink-source checkout --quiet --detach {Q(sink["commit"])} || exit 70
+test "$(git -C sink-source rev-parse HEAD)" = {Q(sink["commit"])} || exit 70
+echo {Q(sink["sha256"] + "  " + source + "/" + sink["file"])} | sha256sum -c - || exit 70
+"""
     exports = "export " + " ".join(Q(e) for e in cloud_env)
     return f"""set -u
 mkdir -p {Q(release + "/cloud/empty-docker-config")}
@@ -446,7 +541,7 @@ git --git-dir=cloud-origin symbolic-ref HEAD refs/heads/main || exit 70
 git clone --quiet cloud-origin cloud-source || exit 70
 {checkout}
 test "$(git -C cloud-source rev-parse HEAD)" = {Q(cloud_sha)} || exit 70
-cd {Q(home + "/cloud-source")}
+{sink_checkout}cd {Q(home + "/cloud-source")}
 git config user.name 'aweb release gate'
 git config user.email 'release-gate@localhost'
 {exports}
@@ -467,6 +562,8 @@ class ReleaseExecutor(Executor):
     def prepare(self, server, timeout):
         super().prepare(server, timeout)
         self.upload(self.release["bundle"], REMOTE + "/cloud.bundle", mode="0444")
+        if self.release.get("sink"):
+            self.upload(self.release["sink"], REMOTE + "/sink.bundle", mode="0444")
         if self.release["archive"]:
             self.upload(
                 self.release["archive"], REMOTE + "/cloud-image.tar", mode="0444"
@@ -501,7 +598,7 @@ def well_formed(fields):
     return math.isfinite(seconds) and seconds >= 0
 
 
-def exact_stage_verdicts(summary, cloud):
+def exact_stage_verdicts(summary, stages):
     """Verdicts from the one summary.tsv a gate wrote, its rows read raw.
 
     A row is exactly stage, result, log and elapsed seconds, as the pilot's
@@ -521,23 +618,26 @@ def exact_stage_verdicts(summary, cloud):
                 verdicts[fields[0]] = fields[1]
     return {
         **verdicts,
-        **{stage: verdicts.get(stage, "MISSING") for stage in cloud.stages},
+        **{stage: verdicts.get(stage, "MISSING") for stage in stages},
     }
 
 
-def cloud_stage_verdicts(evidence, cloud_sha, cloud=CLOUD_PROJECTS["ac"]):
+def cloud_stage_verdicts(
+    evidence, cloud_sha, cloud=CLOUD_PROJECTS["ac"], journeys=False
+):
     """Each stage's verdict, from the gate's own summary in the evidence.
 
-    The required stages read MISSING when absent. A project whose every row
-    counts also reports each further row it wrote, so a new stage is judged
-    without a launcher change."""
+    The required stages read MISSING when absent; a journeys head requires its
+    journeys stage too. A project whose every row counts also reports each
+    further row it wrote, so a new stage is judged without a launcher change."""
+    stages = (*cloud.stages, "journeys") if journeys else cloud.stages
     if cloud.exact_summary:
         return exact_stage_verdicts(
             Path(evidence)
             / "tmp"
             / f"{cloud.evidence_prefix}{cloud_sha}"
             / "summary.tsv",
-            cloud,
+            stages,
         )
     verdicts = {}
     for summary in sorted(
@@ -549,7 +649,7 @@ def cloud_stage_verdicts(evidence, cloud_sha, cloud=CLOUD_PROJECTS["ac"]):
             fields = line.split("\t")
             if len(fields) >= 2 and not line.startswith("#"):
                 verdicts[fields[0]] = fields[1]
-    required = {stage: verdicts.get(stage, "MISSING") for stage in cloud.stages}
+    required = {stage: verdicts.get(stage, "MISSING") for stage in stages}
     if not cloud.every_row:
         return required
     return {**verdicts, **required}
