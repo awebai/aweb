@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // before_issue reads, before the machine signs, that the seat home holds the
@@ -65,6 +66,34 @@ func TestSeatBindingBeforeIssue(t *testing.T) {
 		}
 	})
 
+	// requested runs the seat's side of the exchange up to the machine's
+	// signature: invite, the seat's request and the machine's receipt.
+	requested := func(t *testing.T, seat string) string {
+		machineHome := resolvedHome(t, w.machine.Root)
+		invitation, err := executeIDChildInvite(ctx, issuerSelection{Home: machineHome}, idChildInviteRequest{Kind: "agent", Recipient: "seat", Expires: time.Hour, Resolver: resolver})
+		if err != nil {
+			t.Fatalf("invite: %v", err)
+		}
+		_, request, err := executeIDParentRequest(resolvedHome(t, seat), idParentRequestInput{InvitationID: invitation.InvitationID, Parent: w.binding.Issuer.ID, Domain: w.binding.Issuer.Domain})
+		if err != nil {
+			t.Fatalf("request: %v", err)
+		}
+		received, err := executeIDChildReceive(ctx, issuerSelection{Home: machineHome}, request, resolver)
+		if err != nil {
+			t.Fatalf("receive: %v", err)
+		}
+		return received.RequestID
+	}
+
+	t.Run("answers a seat whose request waits for the machine's signature", func(t *testing.T) {
+		binding, key := created(t)
+		requested(t, binding["seat_home"].(string))
+		out := w.preflight(t, issue(t, binding, key)).answer(t, "surface", "mode", "stage", "binding_id", "machine", "team", "seat", "membership")
+		if out["seat"].(map[string]any)["did_key"] != key {
+			t.Fatalf("answer %v", out)
+		}
+	})
+
 	t.Run("refuses a seat home that is not this binding's created seat", func(t *testing.T) {
 		for name, prepare := range map[string]func(t *testing.T) (map[string]any, string){
 			"another seat key": func(t *testing.T) (map[string]any, string) {
@@ -87,10 +116,23 @@ func TestSeatBindingBeforeIssue(t *testing.T) {
 				}
 				return binding, out["did_key"].(string)
 			},
-			"a seat that already holds a chain": func(t *testing.T) (map[string]any, string) {
+			"a seat holding a chain while its identity is still unpinned": func(t *testing.T) (map[string]any, string) {
 				binding, key := created(t)
-				if err := os.WriteFile(filepath.Join(binding["seat_home"].(string), "id-chain.json"), []byte("{}\n"), 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(binding["seat_home"].(string), standinghome.InstalledChainFile), []byte("{}\n"), 0o600); err != nil {
 					t.Fatal(err)
+				}
+				return binding, key
+			},
+			"a seat the machine has issued": func(t *testing.T) (map[string]any, string) {
+				binding, key := created(t)
+				seat := binding["seat_home"].(string)
+				requestID := requested(t, seat)
+				response, err := executeIDChildApprove(ctx, issuerSelection{Home: resolvedHome(t, w.machine.Root)}, requestID, resolver)
+				if err != nil {
+					t.Fatalf("approve: %v", err)
+				}
+				if _, err := executeIDParentImport(ctx, resolvedHome(t, seat), response, idParentImportInput{Domain: w.binding.Issuer.Domain, Registry: w.op.stack.RegistryURL, Resolver: resolver}); err != nil {
+					t.Fatalf("import: %v", err)
 				}
 				return binding, key
 			},
