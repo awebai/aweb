@@ -9,8 +9,21 @@ the native preflight hold, credits each row only when it names this run's
 own identities, and cleans up. A hold no one releases ends as not attended,
 with the same owned cleanup.
 
+The run's aweb, for every command from the world to the reply, is the
+installed pair: the archive and installer of a build receipt
+(USER_PATHS_ATTENDED_PAIR), checked against the bundle digest and source
+revision the run is given, installed by the pair's own installer in the
+client. Before the hold the run also installs the workspace whose soul
+composes aweb.messaging from the oats.framework package at that exact source
+tree, and the run-owned counterpart. After the release, beside the readback,
+the run spawns the seat (aweb.messaging's seat start), sends the counterpart
+the seat's first mail, and reads back its reply in the same conversation
+(user_paths_attended_seat.py). The verdict names the first stage that
+failed, with its command and output.
+
 The stack, its admission and its cleanup are user_paths_stack's own."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -22,10 +35,18 @@ from pathlib import Path
 import user_paths_stack as stack
 
 IMAGE = os.environ.get("USER_PATHS_ATTENDED_IMAGE")
+# The pinned pair: a directory holding a build receipt with its archive and
+# installer, and the bundle digest and source revision it must name.
+PAIR = os.environ.get("USER_PATHS_ATTENDED_PAIR")
+PAIR_BUNDLE = os.environ.get("USER_PATHS_ATTENDED_PAIR_BUNDLE")
+PAIR_SOURCE = os.environ.get("USER_PATHS_ATTENDED_PAIR_SOURCE")
 RELEASE = stack.EVIDENCE / "release"
 # How long the run waits for the attendee before it ends as not attended.
 HOLD_SECONDS = int(os.environ.get("USER_PATHS_ATTENDED_HOLD_SECONDS", "2400"))
-SCRIPTS = ["world", "steps", "keyring", "readback"]
+SCRIPTS = ["world", "steps", "keyring", "readback", "seat"]
+# The seat's stages before the hold, and after the release.
+BEFORE_HOLD = ["workspace", "counterpart"]
+AFTER_RELEASE = ["spawn", "exchange"]
 # What the run keeps from the client container: public ids, exits, the
 # attendee's reported prompt counts and the native preflight's answer.
 KEPT = [
@@ -36,6 +57,13 @@ KEPT = [
     "attended/expected-binding.json",
     "attended/preflight.json",
     "attended/preflight-exit.txt",
+    "attended/install.json",
+    "attended/workspace.json",
+    "attended/counterpart.json",
+    "attended/spawn.json",
+    "attended/exchange.json",
+    "attended/enrollment-result.json",
+    "oats/deployment/oats-lock.json",
 ]
 # What this run writes in its evidence directory; begin() removes what an
 # earlier invocation left, so none of it is credited to this one.
@@ -81,6 +109,54 @@ ROWS = [
             ("preflight_team", "verified", "=true"),
         ],
     ),
+    (
+        "the installed pair: the run's archive installed by its own installer at"
+        " the bundle digest and source revision the run names; every aweb command"
+        " ran its executable",
+        [
+            ("pair", "aweb_sha256", "executable_sha256"),
+            ("pair", "bundle_sha256", "bundle_sha256"),
+            ("pair", "source_revision", "source_revision"),
+        ],
+    ),
+    (
+        "the seat start completes: the installed aweb.messaging connected the"
+        " machine-issued seat to the customer's team at its service and"
+        " registered its delivery as session, by external-session",
+        [
+            ("seat_connect", "status", "=connected"),
+            ("seat_connect", "team_id", "team_id"),
+            ("seat_wake", "registered", "=true"),
+            ("seat_wake", "team_id", "team_id"),
+            ("seat_wake", "delivery", "=session"),
+            ("seat_wake", "runtime_delivery", "=external-session"),
+        ],
+    ),
+    (
+        "the seat's own chain, verified by aweb who, names the person",
+        [
+            ("seat_who", "human_id", "person"),
+            ("seat_who", "identity_valid", "=true"),
+        ],
+    ),
+    (
+        "the counterpart, a member of the customer's team, read the seat's first"
+        " mail verified from the seat's key, with the service attesting the"
+        " seat's membership of the team",
+        [
+            ("first_mail", "verification_status", "=verified"),
+            ("first_mail", "from_did", "seat_did"),
+            ("first_mail", "membership_team_id", "team_id"),
+            ("first_mail", "membership_state", "=active"),
+        ],
+    ),
+    (
+        "the counterpart's reply reached the seat in the same conversation, verified",
+        [
+            ("reply", "conversation_id", "conversation_id"),
+            ("reply", "read_verified", "=true"),
+        ],
+    ),
 ]
 
 
@@ -91,6 +167,11 @@ def write_verdict(verdict):
     summary = f"user-paths-attended {verdict['status']}; credited {len(verdict['credited'])}/{len(ROWS)}"
     if verdict["credited"]:
         summary += ": " + "; ".join(verdict["credited"])
+    if verdict.get("first_failure"):
+        failure = verdict["first_failure"]
+        summary += f"; first failure: {failure['stage']}"
+        if failure.get("command"):
+            summary += f" ({failure['command']}, exit {failure.get('exit')})"
     if verdict.get("cleanup_errors"):
         summary += "; cleanup failed: " + "; ".join(verdict["cleanup_errors"])
     (stack.EVIDENCE / "attended/summary.txt").write_text(summary + "\n")
@@ -131,11 +212,11 @@ def matches(readback, keeps, checks):
     return True
 
 
-def conclude(outcome, keeps, readback, cleanup_errors=()):
+def conclude(outcome, keeps, readback, cleanup_errors=(), failure=None):
     """The run's verdict from the hold's outcome, the person steps' kept
-    public ids, the readback and the owned cleanup's failures. A run whose
-    cleanup failed does not pass; the rows its readback matched stay
-    recorded. -> the recorded verdict."""
+    public ids, the readback, the first stage that failed and the owned
+    cleanup's failures. A run whose cleanup failed does not pass; the rows
+    its readback matched stay recorded. -> the recorded verdict."""
     if outcome != "released":
         verdict = dict(status="NOT ATTENDED", outcome=outcome, credited=[])
     else:
@@ -145,6 +226,8 @@ def conclude(outcome, keeps, readback, cleanup_errors=()):
             outcome=outcome,
             credited=credited,
         )
+    if failure:
+        verdict.update(status="FAILED", first_failure=failure)
     if cleanup_errors:
         verdict.update(status="FAILED", cleanup_errors=list(cleanup_errors))
     write_verdict(verdict)
@@ -165,11 +248,11 @@ def in_client(name, *argv, timeout):
 
 def attach_command():
     """The attendee's terminal in the client container: one session bus for
-    every step, and the run's aweb binary, which the person-step driver
+    every step, and the installed pair's aweb, which the person-step driver
     loads the lane with."""
     return (
         f"docker compose -p {stack.PROJECT} -f {stack.COMPOSE} exec"
-        f" -e AWEB_BIN={stack.AWEB_BINARY} cli dbus-run-session -- bash --login"
+        f" -e AWEB_BIN={installed_aweb()} cli dbus-run-session -- bash --login"
     )
 
 
@@ -196,6 +279,219 @@ def sheet():
     print(text, flush=True)
 
 
+def pair_receipt():
+    """The pair's build receipt, refused unless it names the bundle digest
+    and source revision the run is given and its archive and installer are
+    the bytes it names. -> the receipt."""
+    if not (PAIR and PAIR_BUNDLE and PAIR_SOURCE):
+        raise RuntimeError(
+            "infrastructure: USER_PATHS_ATTENDED_PAIR, USER_PATHS_ATTENDED_PAIR_BUNDLE"
+            " and USER_PATHS_ATTENDED_PAIR_SOURCE name the pinned pair"
+        )
+    receipt = json.loads((Path(PAIR) / "build-receipt.json").read_text())
+    framework = receipt["framework"]
+    if (framework["bundle_sha256"], framework["source_revision"]) != (
+        PAIR_BUNDLE,
+        PAIR_SOURCE,
+    ):
+        raise RuntimeError(
+            f"the pair's receipt names bundle {framework['bundle_sha256']} at"
+            f" {framework['source_revision']}, not {PAIR_BUNDLE} at {PAIR_SOURCE}"
+        )
+    for name, digest in (
+        (receipt["archive"], receipt["archive_sha256"]),
+        (receipt["installer"], receipt["installer_sha256"]),
+    ):
+        actual = hashlib.sha256((Path(PAIR) / name).read_bytes()).hexdigest()
+        if actual != digest:
+            raise RuntimeError(f"the pair's {name} is {actual}, not {digest}")
+    return receipt
+
+
+def installed_aweb():
+    """The installed pair's aweb in the client, where the seat's install
+    stage puts it."""
+    return f"/work/pair-installed/{pair_receipt()['version']}/aweb"
+
+
+def git(*args, cwd):
+    return stack.run(
+        "git",
+        "-c",
+        "user.name=attended run",
+        "-c",
+        "user.email=attended-run@example.invalid",
+        "-C",
+        str(cwd),
+        *args,
+        capture=True,
+    ).stdout.strip()
+
+
+def prepare_pair():
+    """The pair's receipt, archive and installer in the client's inputs, and
+    the oats.framework package at the pair's source: a repository whose
+    oats-package is that revision's framework/oats-package tree, object for
+    object."""
+    receipt = pair_receipt()
+    pair = stack.WORK / "pair"
+    pair.mkdir()
+    for name in ("build-receipt.json", receipt["archive"], receipt["installer"]):
+        shutil.copy2(Path(PAIR) / name, pair / name)
+    shutil.copy2(Path(PAIR) / "build-receipt.json", stack.EVIDENCE / "attended")
+    package = stack.WORK / "oats/package"
+    package.mkdir(parents=True)
+    archive = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(stack.REPO),
+            "archive",
+            PAIR_SOURCE,
+            "framework/oats-package",
+        ],
+        capture_output=True,
+        check=True,
+    ).stdout
+    subprocess.run(
+        ["tar", "-x", "-C", str(package), "--strip-components=1"],
+        input=archive,
+        check=True,
+    )
+    git("init", "-q", cwd=package)
+    git("add", "-A", cwd=package)
+    git("commit", "-qm", f"oats.framework at {PAIR_SOURCE}", cwd=package)
+    source_tree = git(
+        "rev-parse", f"{PAIR_SOURCE}:framework/oats-package", cwd=stack.REPO
+    )
+    package_tree = git("rev-parse", "HEAD:oats-package", cwd=package)
+    if package_tree != source_tree:
+        raise RuntimeError(
+            f"the package tree is {package_tree}, not {PAIR_SOURCE}'s {source_tree}"
+        )
+    return dict(commit=git("rev-parse", "HEAD", cwd=package), tree=package_tree)
+
+
+def write_workspace(package):
+    """The workspace host the deployment names, from the world the harness
+    made: team crew, the customer's team, as the default, and one soul,
+    seat, whose aweb.messaging comes from the oats.framework package."""
+    inputs = json.loads((stack.WORK / "attended-world.json").read_text())["inputs"]
+    host = stack.WORK / "oats/host"
+    (host / "souls/seat").mkdir(parents=True)
+    reference = "file:///work/oats/host"
+    (host / "oats-workspace.yaml").write_text(
+        "schemaVersion: 2\n"
+        "name: attended\n"
+        f"members:\n  - {reference}\n"
+        f"packages:\n  oats.framework: git:file:///work/oats/package@{package['commit']}\n"
+        f'teams:\n  crew: {{ team: "{inputs["team_id"]}", description: the customer\'s team }}\n'
+        "defaultTeam: crew\n"
+    )
+    (host / "oats-membership.yaml").write_text(
+        f"schemaVersion: 2\nworkspace: {reference}\n"
+    )
+    (host / "souls/seat/soul.yaml").write_text(
+        "schemaVersion: 2\nname: seat\ndescription: The attended run's seat\n"
+        "work: directory\nknowledge: none\n"
+        "capabilities:\n  aweb.messaging: { from: package }\n"
+    )
+    (host / "souls/seat/AGENTS.md").write_text("# Seat\n\nThe attended run's seat.\n")
+    git("init", "-q", cwd=host)
+    git("add", "-A", cwd=host)
+    git("commit", "-qm", "the attended run's workspace", cwd=host)
+    shutil.copytree(
+        host,
+        stack.EVIDENCE / "attended/workspace-host",
+        ignore=shutil.ignore_patterns(".git"),
+    )
+
+
+def seat_stage(stage, timeout):
+    """One stage of user_paths_attended_seat.py in the client. -> its
+    recorded answer; a stage that failed records the failure itself."""
+    try:
+        in_client(
+            stage,
+            "env",
+            "AWEB_BIN=" + installed_aweb(),
+            "python3",
+            "/work/user_paths_attended_seat.py",
+            stage,
+            timeout=timeout,
+        )
+    except subprocess.CalledProcessError:
+        pass
+    answer = stack.WORK / f"attended/{stage}.json"
+    if not answer.exists():
+        return dict(
+            stage=stage, ok=False, failed=dict(error="the stage wrote no answer")
+        )
+    return json.loads(answer.read_text())
+
+
+def seat_readback(stages, keeps):
+    """The seat's stages as rows read: the values each credited row compares,
+    and the keeps they are compared with. -> (readback, keeps)."""
+    readback, keeps = {}, dict(keeps)
+    receipt = pair_receipt()
+    keeps.update(
+        executable_sha256=receipt["executable_sha256"],
+        bundle_sha256=PAIR_BUNDLE,
+        source_revision=PAIR_SOURCE,
+    )
+    install = stages.get("install") or {}
+    if install.get("ok"):
+        readback["pair"] = install["answer"]
+    spawn = stages.get("spawn") or {}
+    if spawn.get("ok"):
+        files = spawn["answer"]["files"]
+        connect = files.get("09-result.json") or {}
+        wake = files.get("10-result.json") or {}
+        readback["seat_connect"] = dict(
+            status=connect.get("status"), team_id=connect.get("team_id")
+        )
+        readback["seat_wake"] = dict(
+            registered=str(
+                wake.get("status") in ("registered", "already_registered")
+            ).lower(),
+            team_id=wake.get("team_id"),
+            delivery=wake.get("delivery"),
+            runtime_delivery=wake.get("runtime_delivery"),
+        )
+        keeps["seat_did"] = spawn["answer"]["seat_did"]
+    exchange = stages.get("exchange") or {}
+    if exchange.get("ok"):
+        answer = exchange["answer"]
+        who = answer["who"]
+        readback["seat_who"] = dict(
+            human_id=who.get("human_id"),
+            identity_valid=str(who.get("identity_valid")).lower(),
+        )
+        received = answer["received"]
+        membership = received.get("sender_membership") or {}
+        readback["first_mail"] = dict(
+            verification_status=received.get("verification_status"),
+            from_did=received.get("from_did"),
+            membership_team_id=membership.get("team_id"),
+            membership_state=membership.get("state"),
+        )
+        # The exchange stage's exact read of the reply passed.
+        readback["reply"] = dict(
+            conversation_id=answer["reply"]["conversation_id"], read_verified="true"
+        )
+        keeps["conversation_id"] = answer["sent"]["conversation_id"]
+    return readback, keeps
+
+
+def first_failure(stages):
+    for name in ["install", *BEFORE_HOLD, *AFTER_RELEASE]:
+        stage = stages.get(name)
+        if stage is not None and not stage.get("ok"):
+            return dict(stage=name, **stage["failed"])
+    return None
+
+
 def prepare_inputs():
     """The attended scripts beside the lane's own inputs, readable by the
     lane's user in the client container."""
@@ -218,6 +514,58 @@ def keep_outputs():
             shutil.copy2(source, stack.EVIDENCE / "attended" / Path(relative).name)
 
 
+def run_stages(package, run):
+    """The run from the stack's start to its last stage, recording into run:
+    the hold's outcome, the person steps' keeps, the readback and each seat
+    stage's answer. A seat stage that fails ends the run there."""
+    stages = run["stages"]
+
+    def staged(name, timeout):
+        with stack.phase(name):
+            stages[name] = seat_stage(name, timeout)
+        return stages[name]["ok"]
+
+    with stack.phase("setup"):
+        stack.start_stack()
+    # Every aweb command from here on is the installed pair's.
+    if not staged("install", 180):
+        return
+    with stack.phase("world"):
+        in_client(
+            "world",
+            "env",
+            "AWEB_BIN=" + installed_aweb(),
+            "python3",
+            "/work/user_paths_attended_world.py",
+            "/work/attended-world.json",
+            timeout=180,
+        )
+    write_workspace(package)
+    for name in BEFORE_HOLD:
+        if not staged(name, 300):
+            return
+    sheet()
+    with stack.phase("hold"):
+        run["outcome"] = hold(HOLD_SECONDS)
+    if run["outcome"] != "released":
+        return
+    with stack.phase("readback"):
+        in_client(
+            "readback",
+            "env",
+            "AWEB_BIN=" + installed_aweb(),
+            "python3",
+            "/work/user_paths_attended_readback.py",
+            "/work/attended/readback.json",
+            timeout=120,
+        )
+        read = json.loads((stack.WORK / "attended/readback.json").read_text())
+        run["keeps"], run["readback"] = read["keeps"], read["readback"]
+    for name in AFTER_RELEASE:
+        if not staged(name, 360):
+            return
+
+
 def main():
     begin()
 
@@ -232,42 +580,16 @@ def main():
         "infrastructure: USER_PATHS_ATTENDED_IMAGE is missing; build it with make user-paths-attended-image",
     )
     prepare_inputs()
+    package = prepare_pair()
     source_sha = stack.run("git", "rev-parse", "HEAD", capture=True).stdout.strip()
     (stack.EVIDENCE / "source-sha.txt").write_text(source_sha + "\n")
     (stack.EVIDENCE / "source-status.txt").write_text(
         stack.run("git", "status", "--porcelain", capture=True).stdout
     )
     stack.COMPOSE.write_text(json.dumps(stack.configuration()))
-    outcome, keeps, readback = "not concluded", {}, {}
+    run = dict(outcome="not concluded", keeps={}, readback={}, stages={})
     try:
-        with stack.phase("setup"):
-            stack.start_stack()
-        with stack.phase("world"):
-            in_client(
-                "world",
-                "env",
-                "AWEB_BIN=" + stack.AWEB_BINARY,
-                "python3",
-                "/work/user_paths_attended_world.py",
-                "/work/attended-world.json",
-                timeout=180,
-            )
-        sheet()
-        with stack.phase("hold"):
-            outcome = hold(HOLD_SECONDS)
-        if outcome == "released":
-            with stack.phase("readback"):
-                in_client(
-                    "readback",
-                    "env",
-                    "AWEB_BIN=" + stack.AWEB_BINARY,
-                    "python3",
-                    "/work/user_paths_attended_readback.py",
-                    "/work/attended/readback.json",
-                    timeout=120,
-                )
-                read = json.loads((stack.WORK / "attended/readback.json").read_text())
-                keeps, readback = read["keeps"], read["readback"]
+        run_stages(package, run)
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -276,7 +598,14 @@ def main():
         (stack.EVIDENCE / "timings.json").write_text(
             json.dumps(stack.TIMINGS, indent=2) + "\n"
         )
-        verdict = conclude(outcome, keeps, readback, cleanup_errors)
+        seat_read, keeps = seat_readback(run["stages"], run["keeps"])
+        verdict = conclude(
+            run["outcome"],
+            keeps,
+            {**run["readback"], **seat_read},
+            cleanup_errors,
+            first_failure(run["stages"]),
+        )
         if cleanup_errors:
             raise RuntimeError("; ".join(cleanup_errors))
     assert verdict["status"] == "PASSED", verdict

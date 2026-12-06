@@ -1,9 +1,13 @@
 """Controls for the attended customer-stack run's own verdict: a hold no one
-releases ends as not attended, and a release credits only rows whose
-readback names the run's own identities."""
+releases ends as not attended, a release credits only rows whose readback
+names the run's own identities, pair and seat, a stage that fails is the
+run's first failure, and the pinned pair is taken only at the bundle and
+source the run names."""
 
+import hashlib
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -11,16 +15,116 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_user_paths_gate import load
+from test_user_paths_gate import ROOT, load
+
+SOURCE = subprocess.run(
+    ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+    capture_output=True,
+    text=True,
+    check=True,
+).stdout.strip()
+BUNDLE = "sha256-" + "b" * 64
 
 
-class AttendedStageVerdict(unittest.TestCase):
-    def stage(self, directory):
-        """The attended entry as a run imports it, over its own evidence."""
+def pair_fixture(directory, **receipt):
+    """A build receipt with an archive and installer whose bytes it names."""
+    pair = Path(directory) / "pair"
+    pair.mkdir()
+    files = {"aweb.tar.gz": b"archive bytes", "aweb-release-pair": b"installer bytes"}
+    for name, data in files.items():
+        (pair / name).write_bytes(data)
+    (pair / "build-receipt.json").write_text(
+        json.dumps(
+            dict(
+                dict(
+                    version="0.0.0-dev.run",
+                    framework=dict(bundle_sha256=BUNDLE, source_revision=SOURCE),
+                    executable_sha256="e" * 64,
+                    archive="aweb.tar.gz",
+                    archive_sha256=hashlib.sha256(files["aweb.tar.gz"]).hexdigest(),
+                    installer="aweb-release-pair",
+                    installer_sha256=hashlib.sha256(
+                        files["aweb-release-pair"]
+                    ).hexdigest(),
+                ),
+                **receipt,
+            )
+        )
+    )
+    return pair
+
+
+def own_run():
+    """This run's keeps, its readback and its seat stages' answers, as the
+    container scripts write them."""
+    keeps = dict(
+        person="did:aw:run",
+        machine="did:aw:run-machine",
+        certificate_id="cert-run",
+        team_id="crew:run.test",
+    )
+    readback = dict(
+        server_person=dict(
+            did_aw="did:aw:run", certificate_id="cert-run", verified_human="true"
+        ),
+        preflight_machine=dict(id="did:aw:run-machine", immediate_parent="did:aw:run"),
+        preflight_membership=dict(
+            team_id="crew:run.test", certificate_id="cert-run", verified="true"
+        ),
+        preflight_team=dict(id="crew:run.test", verified="true"),
+    )
+    stages = dict(
+        install=dict(
+            ok=True,
+            answer=dict(
+                aweb_sha256="e" * 64, bundle_sha256=BUNDLE, source_revision=SOURCE
+            ),
+        ),
+        workspace=dict(ok=True, answer={}),
+        counterpart=dict(ok=True, answer={}),
+        spawn=dict(
+            ok=True,
+            answer=dict(
+                seat_did="did:key:seat",
+                files={
+                    "09-result.json": dict(status="connected", team_id="crew:run.test"),
+                    "10-result.json": dict(
+                        status="registered",
+                        team_id="crew:run.test",
+                        delivery="session",
+                        runtime_delivery="external-session",
+                    ),
+                },
+            ),
+        ),
+        exchange=dict(
+            ok=True,
+            answer=dict(
+                who=dict(human_id="did:aw:run", identity_valid=True),
+                sent=dict(message_id="m1", conversation_id="c1"),
+                received=dict(
+                    from_did="did:key:seat",
+                    verification_status="verified",
+                    sender_membership=dict(team_id="crew:run.test", state="active"),
+                ),
+                reply=dict(message_id="m2", conversation_id="c1"),
+            ),
+        ),
+    )
+    return keeps, readback, stages
+
+
+class AttendedStage(unittest.TestCase):
+    def stage(self, directory, **receipt):
+        """The attended entry as a run imports it, over its own evidence and
+        a pair fixture."""
         env = dict(
             USER_PATHS_EVIDENCE=str(Path(directory) / "evidence"),
             AWEB_DOCKER_BIND_ROOT=directory,
             USER_PATHS_ATTENDED_IMAGE="aweb-user-paths-attended:control",
+            USER_PATHS_ATTENDED_PAIR=str(pair_fixture(directory, **receipt)),
+            USER_PATHS_ATTENDED_PAIR_BUNDLE=BUNDLE,
+            USER_PATHS_ATTENDED_PAIR_SOURCE=SOURCE,
         )
         with mock.patch.dict(os.environ, env):
             sys.modules.pop("user_paths_stack", None)
@@ -29,6 +133,17 @@ class AttendedStageVerdict(unittest.TestCase):
             finally:
                 sys.modules.pop("user_paths_stack", None)
 
+    def concluded(self, stage, keeps, readback, stages):
+        seat, keeps = stage.seat_readback(stages, keeps)
+        return stage.conclude(
+            "released",
+            keeps=keeps,
+            readback={**readback, **seat},
+            failure=stage.first_failure(stages),
+        )
+
+
+class AttendedStageVerdict(AttendedStage):
     def test_a_hold_no_one_releases_ends_not_attended(self):
         with tempfile.TemporaryDirectory() as directory:
             stage = self.stage(directory)
@@ -49,81 +164,199 @@ class AttendedStageVerdict(unittest.TestCase):
             stage.begin()
             stage.RELEASE.write_text("released by the run owner\n")
             self.assertEqual(stage.hold(timeout=5, poll=0.1), "released")
-            # Released, but no person step ran: nothing to match.
-            nothing = stage.conclude("released", keeps={}, readback={})
+            # Released, but no person step and no seat stage ran.
+            nothing = self.concluded(stage, {}, {}, {})
             self.assertEqual(nothing["credited"], [])
             self.assertEqual(nothing["status"], "FAILED")
-            # A readback naming identities the run did not produce.
-            keeps = dict(
-                person="did:aw:run",
-                machine="did:aw:run-machine",
-                certificate_id="cert-run",
-                team_id="crew:run.test",
-            )
-            own = dict(
-                server_person=dict(
-                    did_aw="did:aw:run",
-                    certificate_id="cert-run",
-                    verified_human="true",
-                ),
-                preflight_machine=dict(
-                    id="did:aw:run-machine", immediate_parent="did:aw:run"
-                ),
-                preflight_membership=dict(
-                    team_id="crew:run.test", certificate_id="cert-run", verified="true"
-                ),
-                preflight_team=dict(id="crew:run.test", verified="true"),
-            )
-            credited = stage.conclude("released", keeps=keeps, readback=own)
+            keeps, readback, stages = own_run()
+            credited = self.concluded(stage, keeps, readback, stages)
             self.assertEqual(len(credited["credited"]), len(stage.ROWS))
             self.assertEqual(credited["status"], "PASSED")
-            # The same readback naming identities this run did not produce.
+            # The same answers naming identities this run did not produce.
             foreign = json.loads(
-                json.dumps(own)
+                json.dumps(dict(readback=readback, stages=stages))
                 .replace("did:aw:run-machine", "did:aw:other-machine")
                 .replace("did:aw:run", "did:aw:other")
                 .replace("cert-run", "cert-other")
+                .replace("crew:run.test", "crew:other.test")
+                .replace("did:key:seat", "did:key:other")
+                .replace('"c1"', '"c-other"')
+                .replace("e" * 64, "f" * 64)
             )
-            mismatched = stage.conclude("released", keeps=keeps, readback=foreign)
-            self.assertEqual(mismatched["credited"], [])
+            mismatched = self.concluded(
+                stage, keeps, foreign["readback"], foreign["stages"]
+            )
+            # Every row naming an identity, a team or the pair's executable
+            # is refused. The reply row compares the reply's conversation
+            # with the one the same send kept, so it holds within any one
+            # exchange's answer.
+            for name, _checks in stage.ROWS[:-1]:
+                self.assertNotIn(name, mismatched["credited"])
+            self.assertEqual(mismatched["credited"], [stage.ROWS[-1][0]])
             self.assertEqual(mismatched["status"], "FAILED")
             recorded = json.loads(
                 (stage.stack.EVIDENCE / "attended/verdict.json").read_text()
             )
             self.assertEqual(recorded, mismatched)
 
-    def own_run(self):
-        keeps = dict(
-            person="did:aw:run",
-            machine="did:aw:run-machine",
-            certificate_id="cert-run",
-            team_id="crew:run.test",
-        )
-        readback = dict(
-            server_person=dict(
-                did_aw="did:aw:run", certificate_id="cert-run", verified_human="true"
-            ),
-            preflight_machine=dict(
-                id="did:aw:run-machine", immediate_parent="did:aw:run"
-            ),
-            preflight_membership=dict(
-                team_id="crew:run.test", certificate_id="cert-run", verified="true"
-            ),
-            preflight_team=dict(id="crew:run.test", verified="true"),
-        )
-        return keeps, readback
+    def test_each_seat_row_is_credited_only_on_its_own_facts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = self.stage(directory)
+            stage.begin()
+            changes = {
+                "pair": ("install", "aweb_sha256", "f" * 64),
+                "seat start": ("spawn", "09", "refused"),
+                "who": ("exchange", "who", "did:aw:other"),
+                "first mail": ("exchange", "received", "unverified"),
+                "reply": ("exchange", "reply", "c-other"),
+            }
+            for label, (name, where, value) in changes.items():
+                with self.subTest(label):
+                    keeps, readback, stages = own_run()
+                    answer = stages[name]["answer"]
+                    if where == "09":
+                        answer["files"]["09-result.json"]["status"] = value
+                    elif where == "who":
+                        answer["who"]["human_id"] = value
+                    elif where == "received":
+                        answer["received"]["verification_status"] = value
+                    elif where == "reply":
+                        answer["reply"]["conversation_id"] = value
+                    else:
+                        answer[where] = value
+                    verdict = self.concluded(stage, keeps, readback, stages)
+                    self.assertEqual(len(verdict["credited"]), len(stage.ROWS) - 1)
+                    self.assertEqual(verdict["status"], "FAILED")
 
-    def run_main(self, stage, cleanup_errors):
-        """The entry's main over this run's own readback, with the stack's
-        infrastructure (images, compose, git) answered in place."""
-        keeps, readback = self.own_run()
+    def test_a_stage_that_failed_is_the_first_failure_and_fails_the_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = self.stage(directory)
+            stage.begin()
+            keeps, readback, stages = own_run()
+            stages["spawn"] = dict(
+                ok=False,
+                failed=dict(
+                    command="aweb spawn --no-launch", exit=1, stdout="", stderr="no"
+                ),
+            )
+            del stages["exchange"]
+            verdict = self.concluded(stage, keeps, readback, stages)
+            self.assertEqual(verdict["status"], "FAILED")
+            self.assertEqual(verdict["first_failure"]["stage"], "spawn")
+            self.assertEqual(
+                verdict["first_failure"]["command"], "aweb spawn --no-launch"
+            )
+            summary = (stage.stack.EVIDENCE / "attended/summary.txt").read_text()
+            self.assertIn(
+                "first failure: spawn (aweb spawn --no-launch, exit 1)", summary
+            )
+
+
+class AttendedPair(AttendedStage):
+    def test_the_pair_is_taken_at_the_bundle_and_source_the_run_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = self.stage(directory)
+            self.assertEqual(stage.pair_receipt()["version"], "0.0.0-dev.run")
+            self.assertEqual(
+                stage.installed_aweb(), "/work/pair-installed/0.0.0-dev.run/aweb"
+            )
+        for label, receipt in (
+            (
+                "another bundle",
+                dict(
+                    framework=dict(
+                        bundle_sha256="sha256-" + "c" * 64, source_revision=SOURCE
+                    )
+                ),
+            ),
+            (
+                "another source",
+                dict(framework=dict(bundle_sha256=BUNDLE, source_revision="0" * 40)),
+            ),
+            ("other archive bytes", dict(archive_sha256="0" * 64)),
+            ("other installer bytes", dict(installer_sha256="0" * 64)),
+        ):
+            with self.subTest(label), tempfile.TemporaryDirectory() as directory:
+                stage = self.stage(directory, **receipt)
+                with self.assertRaises(RuntimeError):
+                    stage.pair_receipt()
+
+    def test_the_package_is_the_source_revisions_own_tree(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = self.stage(directory)
+            package = stage.prepare_pair()
+            source_tree = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(ROOT),
+                    "rev-parse",
+                    f"{SOURCE}:framework/oats-package",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            self.assertEqual(package["tree"], source_tree)
+            for name in ("build-receipt.json", "aweb.tar.gz", "aweb-release-pair"):
+                self.assertTrue((stage.stack.WORK / "pair" / name).is_file())
+
+    def test_the_workspace_maps_the_customers_team_and_composes_the_package(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = self.stage(directory)
+            stage.begin()
+            (stage.stack.WORK / "attended-world.json").write_text(
+                json.dumps(dict(inputs=dict(team_id="crew:run.test")))
+            )
+            stage.write_workspace(dict(commit="1" * 40))
+            host = stage.stack.WORK / "oats/host"
+            workspace = (host / "oats-workspace.yaml").read_text()
+            self.assertIn('crew: { team: "crew:run.test"', workspace)
+            self.assertIn("defaultTeam: crew", workspace)
+            self.assertIn(
+                "oats.framework: git:file:///work/oats/package@" + "1" * 40, workspace
+            )
+            self.assertIn(
+                "aweb.messaging: { from: package }",
+                (host / "souls/seat/soul.yaml").read_text(),
+            )
+            status = subprocess.run(
+                ["git", "-C", str(host), "status", "--porcelain"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+            self.assertEqual(status, "")
+
+
+class AttendedMain(AttendedStage):
+    def run_main(self, stage, cleanup_errors, failing=None):
+        """The entry's main over this run's own answers, with the stack's
+        infrastructure (images, compose, git) answered in place. failing
+        names a seat stage that fails. -> (the raised failure, the seat
+        stages run)."""
+        keeps, readback, stages = own_run()
+        ran = []
 
         def in_client(name, *argv, timeout):
-            if name == "readback":
-                (stage.stack.WORK / "attended").mkdir(parents=True, exist_ok=True)
-                (stage.stack.WORK / "attended/readback.json").write_text(
+            work = stage.stack.WORK
+            (work / "attended").mkdir(parents=True, exist_ok=True)
+            if name == "world":
+                (work / "attended-world.json").write_text(
+                    json.dumps(dict(inputs=dict(team_id="crew:run.test")))
+                )
+            elif name == "readback":
+                (work / "attended/readback.json").write_text(
                     json.dumps(dict(keeps=keeps, readback=readback))
                 )
+            elif name in stages:
+                ran.append(name)
+                answer = stages[name]
+                if name == failing:
+                    answer = dict(ok=False, failed=dict(command="aweb spawn", exit=1))
+                (work / f"attended/{name}.json").write_text(json.dumps(answer))
+                if not answer["ok"]:
+                    raise subprocess.CalledProcessError(1, argv)
             return ""
 
         def owned_cleanup(evidence):
@@ -137,11 +370,6 @@ class AttendedStageVerdict(unittest.TestCase):
             mock.patch.object(stage.stack, "start_stack"),
             mock.patch.object(stage.stack, "configuration", return_value={}),
             mock.patch.object(stage.stack, "owned_cleanup", owned_cleanup),
-            mock.patch.object(
-                stage.stack,
-                "run",
-                return_value=mock.Mock(stdout="0" * 40 + "\n"),
-            ),
             mock.patch.object(stage, "in_client", in_client),
             mock.patch.object(stage, "prepare_inputs"),
             mock.patch.object(stage, "hold", return_value="released"),
@@ -151,26 +379,48 @@ class AttendedStageVerdict(unittest.TestCase):
             try:
                 stage.main()
             except (AssertionError, RuntimeError) as failed:
-                return failed
-        return None
+                return failed, ran
+        return None, ran
+
+    def verdict(self, stage):
+        return json.loads((stage.stack.EVIDENCE / "attended/verdict.json").read_text())
 
     def test_main_passes_a_released_run_whose_cleanup_is_clean(self):
         with tempfile.TemporaryDirectory() as directory:
             stage = self.stage(directory)
-            self.assertIsNone(self.run_main(stage, cleanup_errors=[]))
-            verdict = json.loads(
-                (stage.stack.EVIDENCE / "attended/verdict.json").read_text()
+            failed, ran = self.run_main(stage, cleanup_errors=[])
+            self.assertIsNone(failed)
+            self.assertEqual(
+                ran, ["install", "workspace", "counterpart", "spawn", "exchange"]
             )
-            self.assertEqual(verdict["status"], "PASSED")
+            self.assertEqual(self.verdict(stage)["status"], "PASSED")
+
+    def test_a_failed_seat_stage_ends_the_run_there_and_fails_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = self.stage(directory)
+            failed, ran = self.run_main(stage, cleanup_errors=[], failing="spawn")
+            self.assertIsNotNone(failed)
+            self.assertEqual(ran, ["install", "workspace", "counterpart", "spawn"])
+            verdict = self.verdict(stage)
+            self.assertEqual(verdict["status"], "FAILED")
+            self.assertEqual(verdict["first_failure"]["stage"], "spawn")
+
+    def test_a_failed_install_runs_nothing_after_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = self.stage(directory)
+            failed, ran = self.run_main(stage, cleanup_errors=[], failing="install")
+            self.assertIsNotNone(failed)
+            self.assertEqual(ran, ["install"])
+            verdict = self.verdict(stage)
+            self.assertEqual(verdict["first_failure"]["stage"], "install")
+            self.assertEqual(verdict["credited"], [])
 
     def test_a_cleanup_failure_fails_the_run_and_is_recorded(self):
         with tempfile.TemporaryDirectory() as directory:
             stage = self.stage(directory)
-            failed = self.run_main(stage, cleanup_errors=["compose down: failed"])
+            failed, _ran = self.run_main(stage, cleanup_errors=["compose down: failed"])
             self.assertIsNotNone(failed)
-            verdict = json.loads(
-                (stage.stack.EVIDENCE / "attended/verdict.json").read_text()
-            )
+            verdict = self.verdict(stage)
             self.assertEqual(verdict["status"], "FAILED")
             self.assertEqual(verdict["cleanup_errors"], ["compose down: failed"])
             # The readback's own facts stay recorded beside the failure.
