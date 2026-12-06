@@ -800,6 +800,36 @@ func importRegistry(r *requester, flag string) (string, error) {
 // (cmd/aw/id_parent.go:430-550) without adoption. Registry requests are made
 // outside the standing-home lock; each local write rechecks under it.
 func executeIDParentImport(ctx context.Context, home standinghome.Home, raw []byte, in idParentImportInput) (idParentImportOutput, error) {
+	return executeIDParentImportWith(ctx, home, raw, in, nil)
+}
+
+// idParentImportGuard is a guarded import's attempt: Decide checks the kept
+// outgoing request under the home lock, and Stamp is kept on it, with the
+// exact response, before the chain is installed or the identity pinned.
+type idParentImportGuard struct {
+	Decide func(current *awconfig.IDOutgoingRequest) error
+	Stamp  *awid.IDEffectStamp
+}
+
+// Interruption points of an import, set by tests: each, when it returns an
+// error, stops the import there.
+var (
+	afterGuardedImportRetained   func() error
+	insideImportCredentialUpdate func() error
+	afterImportChainInstalled    func() error
+	afterImportIdentityPinned    func() error
+)
+
+func stopAt(point func() error) error {
+	if point == nil {
+		return nil
+	}
+	return point()
+}
+
+// executeIDParentImportWith is executeIDParentImport with guard, when given,
+// keeping its attempt first.
+func executeIDParentImportWith(ctx context.Context, home standinghome.Home, raw []byte, in idParentImportInput, guard *idParentImportGuard) (idParentImportOutput, error) {
 	if in.Person != nil {
 		return executePersonImport(ctx, raw, in)
 	}
@@ -857,7 +887,32 @@ func executeIDParentImport(ctx context.Context, home standinghome.Home, raw []by
 			if current == nil || current.Request != outgoing.Request || current.State != awconfig.IDRequestOutstanding {
 				return &awid.IDCertificateError{Code: "request_binding_mismatch"}
 			}
+			kept := current.Effects != nil && current.Effects.Import != nil
+			switch {
+			case guard != nil:
+				if err := guard.Decide(current); err != nil {
+					return err
+				}
+				if !kept {
+					current.Response = string(raw)
+					if current.Effects == nil {
+						current.Effects = &awconfig.IDRequestEffects{}
+					}
+					current.Effects.Import = guard.Stamp
+					if err := store.Put(current); err != nil {
+						return err
+					}
+				}
+				if err := stopAt(afterGuardedImportRetained); err != nil {
+					return err
+				}
+			case kept:
+				return fmt.Errorf("request %s is held by a guarded import, attempt %s: only that attempt completes it", requestID, current.Effects.Import.AttemptKey)
+			}
 			if err := installChain(home.Root, requestID, raw, imported.Chain); err != nil {
+				return err
+			}
+			if err := stopAt(afterImportChainInstalled); err != nil {
 				return err
 			}
 			if strings.TrimSpace(r.standing.record.RegistryURL) == "" {
@@ -866,6 +921,9 @@ func executeIDParentImport(ctx context.Context, home standinghome.Home, raw []by
 				if err := standinghome.WriteIdentity(home, &pinned, registryURL); err != nil {
 					return err
 				}
+			}
+			if err := stopAt(afterImportIdentityPinned); err != nil {
+				return err
 			}
 			current.State, current.Response = awconfig.IDRequestImported, string(raw)
 			*outgoing = *current
@@ -889,6 +947,9 @@ func installChain(root, requestID string, response []byte, chain map[string]any)
 		"request_id": requestID, "response_sha256": hex.EncodeToString(sum[:])})}
 	return awconfig.UpdateCredentials(root, op, func(begin func() error) error {
 		if err := begin(); err != nil {
+			return err
+		}
+		if err := stopAt(insideImportCredentialUpdate); err != nil {
 			return err
 		}
 		return awconfig.SaveInstalledIDChain(root, chain)

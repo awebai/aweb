@@ -240,7 +240,7 @@ func newIDParentCommand() *cobra.Command {
 	request.Flags().StringVar(&requestBinding, "expected-binding-file", "", "A seat binding's request effect: keep the seat's request once and publish only its bytes")
 	request.Flags().BoolVar(&rootParent, "root-parent", false, "The parent is the namespace root: of the person's domain with --human, else of --domain for this home's local seat")
 
-	var importDomain, registry, importHuman, importHumanDomain string
+	var importDomain, registry, importHuman, importHumanDomain, importBinding string
 	importCmd := &cobra.Command{
 		Use:   "import <response-file|->",
 		Short: "Import your parent's response and install your certificate",
@@ -253,6 +253,9 @@ func newIDParentCommand() *cobra.Command {
 			"--registry when the record names none. A retry registers only there." + humanSigningHelp,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("expected-binding-file") {
+				return runGuardedImport(cmd, importBinding, args[0], importDomain, registry)
+			}
 			sel, err := childIssuerSelection(cmd, importHuman, importHumanDomain)
 			if err != nil {
 				return err
@@ -274,6 +277,7 @@ func newIDParentCommand() *cobra.Command {
 	importCmd.Flags().StringVar(&registry, "registry", "", "Registry to check the chain at and pin, on a home that records none")
 	importCmd.Flags().StringVar(&importHuman, "human", "", "Import as this person (did:aw) prepared on this machine")
 	importCmd.Flags().StringVar(&importHumanDomain, "human-domain", "", "The person's domain, with --human")
+	importCmd.Flags().StringVar(&importBinding, "expected-binding-file", "", "A seat binding's import effect: install the seat's response once")
 
 	parent.AddCommand(request, importCmd)
 	return parent
