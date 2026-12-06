@@ -96,8 +96,10 @@ test("without keyOrder every existing fixture decodes to exactly {value, origins
     let plain;
     try { plain = parseConfigData(bytes, { origin: { kind: "fixture", path: file } }); }
     catch (error) {
-      assert.throws(() => parseConfigData(bytes, { origin: { kind: "fixture", path: file }, keyOrder: false }),
-        (other) => other.code === error.code && other.message === error.message, file);
+      const same = (other) => other.code === error.code && other.message === error.message;
+      if (!isJsonSource(decodeUtf8(bytes))) {
+        assert.throws(() => parseConfigData(bytes, { origin: { kind: "fixture", path: file }, keyOrder: true }), same, file);
+      }
       continue;
     }
     decoded++;
@@ -142,4 +144,22 @@ test("keyOrder adds no entry budget: a document over the limit fails the same wa
   const expected = (error) => error.code === "resource-limit";
   assert.throws(() => parseConfigData(source, { format: "yaml", limits }), expected);
   assert.throws(() => parseConfigData(source, { format: "yaml", limits, keyOrder: true }), expected);
+});
+
+test("keyOrder must be a boolean", () => {
+  for (const keyOrder of ["yes", 1]) {
+    assert.throws(() => parseConfigData("a: 1\n", { keyOrder }),
+      (error) => error.code === "invalid-declaration" && /keyOrder/.test(error.message));
+  }
+});
+
+test("an invalid YAML document fails identically with and without keyOrder", () => {
+  const cases = ["a: 1\na: 2\n", "a: &x 1\nb: *x\n", "a: !tag 1\n", "a: 1\n---\nb: 2\n", "a: [1, 2\n"];
+  for (const source of cases) {
+    let expected;
+    try { parseConfigData(source, { format: "yaml" }); } catch (error) { expected = error; }
+    assert.ok(expected, source);
+    assert.throws(() => parseConfigData(source, { format: "yaml", keyOrder: true }),
+      (error) => error.code === expected.code && error.message === expected.message, source);
+  }
 });
