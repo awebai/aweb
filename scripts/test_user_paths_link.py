@@ -261,6 +261,65 @@ class LinkReadbackTests(unittest.TestCase):
                 self.assertNotEqual(link.confirmed_faults(*args, PERSON, ACCOUNT), [])
 
 
+class LinkReadinessTests(unittest.TestCase):
+    """ready_faults runs every link read once, before anyone attends, for an
+    ID nobody linked: the statements execute against the real schema."""
+
+    def reader(self, **answers):
+        calls = []
+        rows = dict(
+            linked=dict(linked="0"),
+            membership=dict(membership="[]"),
+            assignments=dict(assignments="0"),
+            challenge=None,
+            person=None,
+        )
+        rows.update(answers)
+        by_sql = {sql: name for name, sql in link.READS.items()}
+
+        def read(sql, *args):
+            calls.append((by_sql[sql], args))
+            return rows[by_sql[sql]]
+
+        return read, calls
+
+    def test_every_read_runs_once_for_a_fresh_unlinked_id(self):
+        read, calls = self.reader()
+        self.assertEqual(link.ready_faults(read), [])
+        self.assertEqual(sorted(name for name, _ in calls), sorted(link.READS))
+        probes = {args[0] for _, args in calls if args}
+        self.assertEqual(len(probes), 1)
+        probe = probes.pop()
+        self.assertRegex(probe, r"^did:aw:[1-9A-HJ-NP-Za-km-z]+$")
+        for name, args in calls:
+            if name == "membership":
+                self.assertRegex(args[1], r"^did:key:z[1-9A-HJ-NP-Za-km-z]+$")
+        again, later = self.reader()
+        link.ready_faults(again)
+        self.assertNotIn(probe, {args[0] for _, args in later if args})
+
+    def test_an_answer_an_unlinked_id_cannot_have_is_a_fault(self):
+        for name, row in [
+            ("linked", dict(linked="1")),
+            ("membership", dict(membership='[["t", "k", "d", "human", null]]')),
+            ("assignments", dict(assignments="many")),
+            ("challenge", dict(account_id="a")),
+            ("person", dict(account_id="a")),
+        ]:
+            with self.subTest(name=name):
+                read, _ = self.reader(**{name: row})
+                self.assertNotEqual(link.ready_faults(read), [])
+
+    def test_a_read_that_raises_reaches_the_caller(self):
+        def read(sql, *args):
+            if sql == link.READS["person"]:
+                raise RuntimeError("column does not exist")
+            return self.reader()[0](sql, *args)
+
+        with self.assertRaisesRegex(RuntimeError, "column does not exist"):
+            link.ready_faults(read)
+
+
 def mint(directory, name):
     """A CA made for the test and a leaf for name, as files in directory."""
     d = Path(directory)
