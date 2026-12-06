@@ -146,7 +146,7 @@ class LinkSteps(unittest.TestCase):
         self.assertEqual(stages["arrival"]["account_id"], "acct")
         self.assertEqual(self.state()["keeps"]["link_account"], "acct")
 
-    def test_the_arrival_is_saved_in_the_same_write_as_the_step(self):
+    def test_the_arrival_is_saved_before_the_step_is_announced_done(self):
         self.at_link_step()
         real_print = print
 
@@ -162,10 +162,39 @@ class LinkSteps(unittest.TestCase):
         self.assertEqual(state["next"], len(self.driver.STEPS))
         self.assertEqual(state["stages"]["arrival"]["account_id"], "acct")
 
+    def test_an_interrupt_during_the_arrival_read_keeps_the_completed_step(self):
+        self.at_link_step()
+        answered = self.driver.read
+
+        def interrupted(sql, *args):
+            if sql == self.link.READS["challenge"]:
+                raise KeyboardInterrupt
+            return answered(sql, *args)
+
+        self.driver.read = interrupted
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_next(self.linked_answer(), answers=("",))
+        state = self.state()
+        # The signed proposal's public outcome and the owed report are saved.
+        self.assertEqual(state["next"], len(self.driver.STEPS))
+        self.assertEqual(state["steps"][-1]["name"], self.link.LINK_STEP["name"])
+        self.assertEqual(state["keeps"]["link_account"], "acct")
+        self.assertEqual(state["keeps"]["link_status"], "pending")
+        self.assertEqual(state["pending_report"], len(state["steps"]) - 1)
+        # The observation is unfinished, said so, and earns nothing.
+        self.assertEqual(state["stages"]["arrival"], self.driver.ARRIVAL_UNREAD)
+        self.assertIn("error", self.driver.ARRIVAL_UNREAD)
+        # Resuming finishes only the report; the proposal is not repeated.
+        self.driver.read = answered
+        self.assertEqual(self.run_next(answers=("1", "1", "")), 0)
+        self.assertEqual(len(self.ran()), 1)
+        self.assertNotIn("pending_report", self.state())
+        self.assertEqual(self.state()["stages"]["arrival"], self.driver.ARRIVAL_UNREAD)
+
     def test_a_refused_link_step_reads_no_arrival(self):
         self.at_link_step()
         self.assertEqual(self.run_next(exit_code=2), 1)
-        self.assertNotIn("arrival", self.state().get("stages", {}))
+        self.assertEqual(self.state()["stages"]["arrival"], self.driver.ARRIVAL_UNREAD)
         self.assertFalse(
             [r for r in self.reads if r[0] == self.link.READS["challenge"]]
         )

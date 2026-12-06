@@ -241,6 +241,21 @@ class Environments(Stage):
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         self.assertEqual(path.read_text(), "A=1\nB=two words\n")
 
+    def test_a_new_file_is_the_owners_alone_while_its_values_are_written(self):
+        # The values are written before the chmod, so the mode the file is
+        # created with is what guards them meanwhile.
+        path = self.root / "fresh.env"
+        modes = []
+        real_fdopen = os.fdopen
+
+        def watched(descriptor, *args, **kwargs):
+            modes.append(stat.S_IMODE(os.fstat(descriptor).st_mode))
+            return real_fdopen(descriptor, *args, **kwargs)
+
+        with mock.patch.object(self.stage.os, "fdopen", watched):
+            self.stage.write_env(path, dict(A="1"))
+        self.assertEqual(modes, [0o600])
+
     def test_an_existing_readable_file_is_rewritten_as_the_owners_alone(self):
         path = self.root / "web.env"
         path.write_text("")

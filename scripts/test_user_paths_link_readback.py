@@ -134,6 +134,28 @@ class Rows(unittest.TestCase):
             ["the arrival read is {'error': 'read failed'}"],
         )
 
+    def test_an_unfinished_arrival_earns_neither_arrival_row(self):
+        with mock.patch.dict(os.environ, dict(AWEB_BIN="/unused")):
+            for name in (
+                "user_paths_aweb",
+                "user_paths_attended_steps",
+                "user_paths_link",
+            ):
+                sys.modules.pop(name, None)
+            try:
+                unread = load("user_paths_link_steps").ARRIVAL_UNREAD
+            finally:
+                for name in (
+                    "user_paths_aweb",
+                    "user_paths_attended_steps",
+                    "user_paths_link",
+                ):
+                    sys.modules.pop(name, None)
+        staged = stages(arrival=dict(unread))
+        expected = [f"the arrival read is {unread!r}"]
+        self.assertEqual(self.row(2, staged=staged), expected)
+        self.assertEqual(self.row(3, staged=staged), expected)
+
     def test_row_4_needs_no_membership_change_from_an_unlinked_start(self):
         self.assertTrue(self.row(4, staged=stages(before=dict(UNLINKED, linked="1"))))
         self.assertTrue(self.row(4, staged=stages(before=dict(error="read failed"))))

@@ -103,7 +103,8 @@ def report(state, position):
 
 def run_next(steps=lane.PERSON_STEPS, around=None):
     """The next of steps. around may name a step's two reads: one just
-    before it runs and one only after it succeeds, saved with its result."""
+    before it runs and one only after it succeeded and its result, keeps
+    and owed report are saved."""
     world = json.loads(WORLD.read_text())
     state = load_state()
     if "pending_report" in state:
@@ -184,13 +185,16 @@ def run_next(steps=lane.PERSON_STEPS, around=None):
     state["keeps"].update(kept)
     state["steps"].append(record)
     state["next"] = index + 1
-    if after:
-        after(state)
     if filled["attended"]:
         # Owed in the same write as the result, so no interrupt can lose it.
         record["attendee_reported"] = "incomplete"
         state["pending_report"] = len(state["steps"]) - 1
     save_state(state)
+    if after:
+        # Only once the step's outcome is saved: an interrupted read can
+        # lose the read, never the step, which is not run again.
+        after(state)
+        save_state(state)
     print(f"\nStep {index + 1} done.")
     if filled["attended"]:
         return report(state, state["pending_report"])

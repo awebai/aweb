@@ -7,8 +7,10 @@ inherits this terminal so every prompt is the person's own.
 Around the link step it reads the link service's store, with no prompt:
 "before" just before the step runs (the person linked nowhere, their
 membership and the assignments, user_paths_link.unlinked_state), and
-"arrival" only after the step succeeded, in the same saved state (the
-newest challenge for the person, user_paths_link.READS["challenge"]). A
+"arrival" only after the step succeeded and its outcome is saved (the
+newest challenge for the person, user_paths_link.READS["challenge"]).
+Until that read completes, the arrival is ARRIVAL_UNREAD, so a refused
+step or an interrupted read leaves it unfinished and credits nothing. A
 read that fails is recorded as its error and never stops the step.
 
 State: /work/attended/state.json ("stages" holds the two reads).
@@ -22,6 +24,7 @@ import user_paths_link as link  # noqa: E402
 
 lane = attended.lane
 STEPS = link.LINK_PERSON_STEPS + [link.LINK_STEP]
+ARRIVAL_UNREAD = dict(error="unfinished: no arrival read completed")
 
 
 def read(sql, *args):
@@ -38,9 +41,11 @@ def staged(reading):
 
 def before_link(state):
     keeps = state["keeps"]
-    state.setdefault("stages", {})["before"] = staged(
+    stages = state.setdefault("stages", {})
+    stages["before"] = staged(
         lambda: link.unlinked_state(read, keeps["person"], keeps["person_key"])
     )
+    stages["arrival"] = dict(ARRIVAL_UNREAD)
 
 
 def after_link(state):
