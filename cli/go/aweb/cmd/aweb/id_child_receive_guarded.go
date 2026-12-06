@@ -53,7 +53,7 @@ func runGuardedReceive(cmd *cobra.Command, file, q string) error {
 	}
 	result, err := executeGuardedReceive(home, effect, teamServiceResolver)
 	if err != nil {
-		return err
+		return guardedLockRefusal(err)
 	}
 	raw, err := json.Marshal(result)
 	if err != nil {
@@ -97,7 +97,13 @@ func executeGuardedReceive(home standinghome.Home, effect seatBindingEffect, res
 		if err != nil {
 			return nil, false, seatBindingMismatch("the machine's invitation %s cannot be read: %v", request.InvitationID(), err)
 		}
-		if inv == nil || inv.Effects == nil || inv.Effects.Invite == nil || inv.Effects.Invite.BindingID != b.BindingID {
+		if inv == nil || inv.Effects == nil {
+			return nil, false, seatBindingMismatch("invitation %s is not one this binding's guarded invite fixed", request.InvitationID())
+		}
+		if invited, err := stampedFor(inv.Effects.Invite, b.BindingID, "invitation "+inv.InvitationID); err != nil || !invited {
+			if err != nil {
+				return nil, false, err
+			}
 			return nil, false, seatBindingMismatch("invitation %s is not one this binding's guarded invite fixed", request.InvitationID())
 		}
 		same, err := effect.sameAttempt(inv.Effects.Receive, "invitation "+inv.InvitationID)

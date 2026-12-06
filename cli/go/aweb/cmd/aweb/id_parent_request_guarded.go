@@ -70,7 +70,7 @@ func runGuardedRequest(cmd *cobra.Command, file, domain, invitationID, parent, o
 	}
 	result, err := executeGuardedRequest(home, effect)
 	if err != nil {
-		return err
+		return guardedLockRefusal(err)
 	}
 	raw, err := json.Marshal(result)
 	if err != nil {
@@ -140,14 +140,16 @@ func executeGuardedRequest(home standinghome.Home, effect seatBindingEffect) (gu
 	return answer(raw, status)
 }
 
-// keptRequest is the outgoing request store keeps for effect's binding: nil
-// when there is none, the record when it is this attempt's, and a refusal
-// for another attempt or a store that cannot all be read.
+// keptRequest is the outgoing request store keeps for effect's binding, read
+// from every record: nil when there is none, the record when exactly one is
+// this attempt's, and a refusal for another attempt, a stamp that is not
+// whole, two records of the attempt, or a store that cannot all be read.
 func keptRequest(effect seatBindingEffect, store awconfig.IDRequestFileStore) (*awconfig.IDOutgoingRequest, error) {
 	requests, err := store.Requests()
 	if err != nil {
 		return nil, seatBindingMismatch("the seat's outgoing requests cannot all be read: %v", err)
 	}
+	var kept *awconfig.IDOutgoingRequest
 	for _, request := range requests {
 		if request.Effects == nil {
 			continue
@@ -156,11 +158,14 @@ func keptRequest(effect seatBindingEffect, store awconfig.IDRequestFileStore) (*
 		if err != nil {
 			return nil, err
 		}
+		if same && kept != nil {
+			return nil, seatBindingMismatch("requests %s and %s both hold binding %s's request attempt; they are kept as they are", kept.RequestID, request.RequestID, effect.binding.BindingID)
+		}
 		if same {
-			return request, nil
+			kept = request
 		}
 	}
-	return nil, nil
+	return kept, nil
 }
 
 // requestSummary is request's answer for the signed request raw.

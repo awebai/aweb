@@ -60,7 +60,7 @@ func runGuardedApprove(cmd *cobra.Command, file, requestID, out string) error {
 	}
 	response, err := executeGuardedApprove(cmd.Context(), home, effect, teamServiceResolver)
 	if err != nil {
-		return err
+		return guardedLockRefusal(err)
 	}
 	_, err = cmd.OutOrStdout().Write(append(response, '\n'))
 	return err
@@ -89,9 +89,17 @@ func executeGuardedApprove(ctx context.Context, home standinghome.Home, effect s
 		if inv == nil || inv.Request == nil || inv.Request.Request != string(raw) {
 			return false, seatBindingMismatch("the machine holds no received request %s with the effect's bytes", effect.prior.RequestID)
 		}
-		if inv.Effects == nil || inv.Effects.Invite == nil || inv.Effects.Invite.BindingID != b.BindingID ||
-			inv.Effects.Receive == nil || inv.Effects.Receive.BindingID != b.BindingID {
+		if inv.Effects == nil {
 			return false, seatBindingMismatch("request %s was not invited and received for binding %s", effect.prior.RequestID, b.BindingID)
+		}
+		for _, stamp := range []*awid.IDEffectStamp{inv.Effects.Invite, inv.Effects.Receive} {
+			bound, err := stampedFor(stamp, b.BindingID, "invitation "+inv.InvitationID)
+			if err != nil {
+				return false, err
+			}
+			if !bound {
+				return false, seatBindingMismatch("request %s was not invited and received for binding %s", effect.prior.RequestID, b.BindingID)
+			}
 		}
 		same, err := effect.sameAttempt(inv.Effects.Approve, "invitation "+inv.InvitationID)
 		if err != nil {
