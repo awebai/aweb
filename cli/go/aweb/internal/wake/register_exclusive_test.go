@@ -88,23 +88,25 @@ func TestRegisterExclusive(t *testing.T) {
 		}
 	})
 
-	t.Run("refuses a home whose registration file cannot be read as one", func(t *testing.T) {
-		broker, store, reg := exclusiveBroker(t)
-		path := store.registryPath(HomeKey(reg.Home))
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		resp := broker.Handle(context.Background(), ControlRequest{Op: OpRegisterExclusive, Registration: &reg})
-		if resp.OK || !strings.HasPrefix(resp.Error, ErrHomeRegistered) {
-			t.Fatalf("response = %#v, want %s", resp, ErrHomeRegistered)
-		}
-		if after := registrationBytes(t, store, reg.Home); string(after) != "{not json" {
-			t.Fatalf("registration replaced: %s", after)
-		}
-	})
+	for name, content := range map[string]string{"malformed": "{not json", "empty": "", "whitespace": " \n\t"} {
+		t.Run("refuses a home whose registration file is "+name+" and keeps it", func(t *testing.T) {
+			broker, store, reg := exclusiveBroker(t)
+			path := store.registryPath(HomeKey(reg.Home))
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			resp := broker.Handle(context.Background(), ControlRequest{Op: OpRegisterExclusive, Registration: &reg})
+			if resp.OK || !strings.HasPrefix(resp.Error, ErrHomeRegistered) {
+				t.Fatalf("response = %#v, want %s", resp, ErrHomeRegistered)
+			}
+			if after := registrationBytes(t, store, reg.Home); string(after) != content {
+				t.Fatalf("registration replaced: %q", after)
+			}
+		})
+	}
 }
 
 func TestStoreHoldsRegistration(t *testing.T) {
@@ -127,6 +129,25 @@ func TestStoreHoldsRegistration(t *testing.T) {
 	other.Backend = "tmux"
 	if held, err := store.HoldsRegistration(other); held || err == nil || !strings.HasPrefix(err.Error(), ErrHomeRegistered) {
 		t.Fatalf("different: held=%v err=%v", held, err)
+	}
+	for _, content := range []string{"", " \n\t"} {
+		if err := os.WriteFile(store.registryPath(HomeKey(home)), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if held, err := store.HoldsRegistration(reg); held || err == nil || !strings.HasPrefix(err.Error(), ErrHomeRegistered) {
+			t.Fatalf("present %q: held=%v err=%v", content, held, err)
+		}
+	}
+	if err := store.SaveRegistration(reg); err != nil {
+		t.Fatal(err)
+	}
+	path := store.registryPath(HomeKey(home))
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(path, 0o600)
+	if held, err := store.HoldsRegistration(reg); held || err == nil || !strings.HasPrefix(err.Error(), ErrHomeRegistered) {
+		t.Fatalf("unreadable: held=%v err=%v", held, err)
 	}
 }
 

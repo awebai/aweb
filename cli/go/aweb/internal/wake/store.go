@@ -645,13 +645,18 @@ func (s *Store) HoldsRegistration(reg Registration) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	// Only a file that does not exist is no registration: a present file that
+	// is empty or not a registration is kept.
+	data, err := wakeReadFile(s.registryPath(HomeKey(canonical)))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
 	var existing Registration
-	ok, err := readJSON(s.registryPath(HomeKey(canonical)), &existing)
+	if err == nil {
+		err = json.Unmarshal(data, &existing)
+	}
 	if err != nil {
 		return false, fmt.Errorf("%s: instance home %s has a registration that cannot be read: %v", ErrHomeRegistered, canonical, err)
-	}
-	if !ok {
-		return false, nil
 	}
 	existing, err = existing.normalized()
 	if err != nil || !SameRegistration(existing, reg) {

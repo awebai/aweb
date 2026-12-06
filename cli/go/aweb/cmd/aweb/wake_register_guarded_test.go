@@ -267,6 +267,34 @@ func TestGuardedWakeRegister(t *testing.T) {
 		}
 	})
 
+	t.Run("refuses to replace an empty registration file of the instance home", func(t *testing.T) {
+		store, err := wakeStore("", false)
+		if err != nil || store == nil {
+			t.Fatalf("the wake store: %v", err)
+		}
+		home, err := wake.CanonicalHome(binding["instance_home"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(store.Dir(), "registry.d", wake.HomeKey(home)+".json")
+		saved, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		registration := wakeRegistrationFile(t, binding, nil)
+		file := w.wakeEffect(t, binding, key, receipt, admitted, registration)
+		requireGuardRefusal(t, guardedWake(t, registration, file), codeSeatBindingMismatch, 2)
+		if raw, err := os.ReadFile(path); err != nil || len(raw) != 0 {
+			t.Fatalf("the empty registration was replaced: %q %v", raw, err)
+		}
+		if err := os.WriteFile(path, saved, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	t.Run("the running broker answers the same", func(t *testing.T) {
 		store, err := wakeStore("", false)
 		if err != nil || store == nil {
