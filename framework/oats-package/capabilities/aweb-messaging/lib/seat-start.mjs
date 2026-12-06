@@ -3,10 +3,11 @@
 // binding is published as receipt frame 1. Then each effect the native client guards runs in r4
 // §4's order, after its own check: create; the check before issuance; invite, request, receive,
 // approve and import (docs/design/aweb-cli.md, the guarded rows); the check before admission;
-// admit. Each effect is published intended with its attempt and intent before it runs, and done
-// with its answer after. The start stops before the certificate fetch, the first effect the client
-// offers no guard for (r4 §4: an effect must itself bind the expected home, intent and attempt).
-// The same stop applies in every environment.
+// admit; the check before activation; the certificate step, the seat's fetch of its admitted
+// certificate. Each effect is published intended with its attempt and intent before it runs, and
+// done with its answer after. The start stops before connect, the first effect the client offers
+// no guard for (r4 §4: an effect must itself bind the expected home, intent and attempt). The same
+// stop applies in every environment.
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { performance } from "node:perf_hooks";
@@ -32,10 +33,11 @@ export const HOOK_BUDGET_MS = 120_000;
 /** The time a run leaves after its limit for the receipt frame that follows it and the hook's exit. */
 export const AFTER_RUN_MS = 5_000;
 /** The first effect this client offers no guard for. */
-export const FIRST_UNGUARDED = "certificate fetch";
+export const FIRST_UNGUARDED = "connect";
 const CREATED = new Set(["created", "resumed", "already_exists"]);
 const ISSUED = new Set(["done", "replayed"]);
 const ADMITTED = new Set(["admitted", "recovered", "already_admitted"]);
+const INSTALLED = new Set(["installed", "already_installed"]);
 
 const refuse = (code, message) => ({ ok: false, code, message });
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -108,11 +110,11 @@ function createdSeat(answer, { bindingId, attemptKey, intentSha256 }) {
 
 /** An issuance effect's JSON answer when it is this attempt's, done (docs/design/aweb-cli.md, the
  *  guarded rows: the command's JSON with the binding, attempt, intent and `done|replayed`). */
-function issuedAnswer(answer, { bindingId, attemptKey, intentSha256 }) {
+function issuedAnswer(answer, { bindingId, attemptKey, intentSha256 }, statuses = ISSUED) {
   const json = answer.json;
   const fields = { binding_id: bindingId, attempt_key: attemptKey, intent_sha256: intentSha256 };
   for (const [k, v] of Object.entries(fields)) if (json[k] !== v) return { why: `with ${k} ${JSON.stringify(json[k])}, not ${JSON.stringify(v)}` };
-  if (!ISSUED.has(json.status)) return { why: `with the status ${JSON.stringify(json.status)}` };
+  if (!statuses.has(json.status)) return { why: `with the status ${JSON.stringify(json.status)}` };
   return { kept: JSON.stringify(json, null, 2) + "\n", json };
 }
 
@@ -134,6 +136,19 @@ function admittedSeat(binding, seat) {
     if (!ADMITTED.has(json.status) || json.registration !== "current") return { why: `with the status ${JSON.stringify(json.status)} and registration ${JSON.stringify(json.registration)}` };
     if (typeof answer.stdout !== "string" || answer.stdout === "") return { why: "with no stdout to keep as the owner's receipt" };
     return { kept: answer.stdout, json };
+  };
+}
+
+/** The guarded fetch's answer when it is this attempt's, done (docs/design/aweb-cli.md, the guarded
+ *  fetch row): the admitted certificate, of the bound team under the seat's name, installed. */
+function installedCertificate(binding, admission, alias) {
+  return (answer, attempt) => {
+    const done = issuedAnswer(answer, attempt, INSTALLED);
+    if (done.kept === undefined) return done;
+    const expected = { team_id: binding.team.id, certificate_id: admission.certificate_id, alias };
+    for (const [k, v] of Object.entries(expected)) if (done.json[k] !== v) return { why: `with ${k} ${JSON.stringify(done.json[k])}, not ${JSON.stringify(v)}` };
+    if (typeof done.json.cert_path !== "string" || done.json.cert_path === "") return { why: "with no installed certificate path" };
+    return done;
   };
 }
 
@@ -227,11 +242,11 @@ export function startSeat({ env, run, publish, now = () => performance.now() }) 
     // attempt's done answer moves it: a refusal or an unknown outcome leaves it intended, for its
     // native owner's record. `argv(intentPath)` is the run; `read(answer, attempt)` takes a done
     // answer to the bytes kept as the step's result, or says why it is not one.
-    const effect = (step, { seat, args, prior = null, withMembership = false, argv, read }) => {
+    const effect = (step, { operation = step, seat, args, prior = null, withMembership = false, argv, read }) => {
       const early = outOfTime(`before ${step}`, EFFECT_TIMEOUT_MS, step === "create" ? "Create was not run, and no seat exists." : `${step} was not run.`);
       if (early) return early;
       const attemptKey = randomUUID();
-      const input = JSON.stringify({ surface: SURFACE, mode: "effect", binding, seat, call: { operation: step, attempt_key: attemptKey, arguments: args }, prior, membership: withMembership ? membership : null }, null, 2) + "\n";
+      const input = JSON.stringify({ surface: SURFACE, mode: "effect", binding, seat, call: { operation, attempt_key: attemptKey, arguments: args }, prior, membership: withMembership ? membership : null }, null, 2) + "\n";
       const intentPath = writeDurable(refs.dir, basename(refs.intent(step)), input);
       const intent = { path: intentPath, sha256: sha256(input) };
       receipt = withStep(receipt, step, { state: "intended", attempt_key: attemptKey, intent });
@@ -260,10 +275,12 @@ export function startSeat({ env, run, publish, now = () => performance.now() }) 
     const seat = { did_key: created.json.seat.did_key };
 
     const ISSUED_PARTIAL = "The seat is partial: retire keeps its home until it is reconciled.";
-    const before = (stage, after) => {
+    // A check before a stage, on the seat, with the facts that stage reads: the membership, or for
+    // activation the admission.
+    const before = (stage, after, facts = { membership }) => {
       const late = outOfTime(`before the check before ${stage === "issue" ? "issuance" : stage}`, NATIVE_TIMEOUT_MS, after);
       if (late) return late;
-      return check(`seat binding before_${stage}`, `binding-before_${stage}.json`, { surface: SURFACE, mode: "check", stage: `before_${stage}`, binding, seat, membership });
+      return check(`seat binding before_${stage}`, `binding-before_${stage}.json`, { surface: SURFACE, mode: "check", stage: `before_${stage}`, binding, seat, ...facts });
     };
     const issuable = before("issue", `The seat's key was created and nothing was issued. ${ISSUED_PARTIAL}`);
     if (!issuable.ok) return issuable;
@@ -319,9 +336,23 @@ export function startSeat({ env, run, publish, now = () => performance.now() }) 
       argv: (f) => ["--identity-home", T, "id", "team", "add-member", "--team", admitArgs.team, "--namespace", admitArgs.namespace, "--did", admitArgs.did, "--name", admitArgs.name, "--local", "--registry", admitArgs.registry_url, "--expected-binding-file", f, "--json"],
     });
     if (!admitted.ok) return admitted;
+
+    // The Admission: admit's commitment, with its kept stdout as the owner's receipt.
+    const { team_id, registry_url, member_did_key, certificate_id, certificate_sha256 } = admitted.json.admission;
+    const admission = { team_id, registry_url, member_did_key, certificate_id, certificate_sha256, owner_receipt: admitted.result };
+    const activatable = before("activation", `The seat was issued its certificate by the machine and admitted to the team; it has not installed its team certificate. ${ISSUED_PARTIAL}`, { admission });
+    if (!activatable.ok) return activatable;
+
+    // certificate, in the seat's home: the guarded fetch installs the admitted certificate.
+    const fetchArgs = { team: binding.team.name, namespace: binding.team.namespace, certificate_id };
+    const installed = effect("certificate", {
+      operation: "fetch", seat, args: fetchArgs, prior: admission, read: installedCertificate(binding, admission, alias),
+      argv: (f) => ["--identity-home", seatHome, "id", "team", "fetch-cert", "--team", fetchArgs.team, "--namespace", fetchArgs.namespace, "--cert-id", certificate_id, "--expected-binding-file", f, "--json"],
+    });
+    if (!installed.ok) return installed;
   } catch (e) {
     if (e instanceof UnsafeArtifacts) return refuse("seat_artifacts_unsafe", e.message);
     throw e;
   }
-  return GUARD_UNAVAILABLE(FIRST_UNGUARDED, "The seat was issued its certificate by the machine, installed it and was admitted to the team; it has not fetched its team certificate. The seat is partial: retire keeps its home until it is reconciled.");
+  return GUARD_UNAVAILABLE(FIRST_UNGUARDED, "The seat was issued its certificate by the machine, admitted to the team and installed its team certificate; it is not connected. The seat is partial: retire keeps its home until it is reconciled.");
 }

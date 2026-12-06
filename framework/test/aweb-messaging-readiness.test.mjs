@@ -1,6 +1,6 @@
 // aweb.messaging's readiness check: from configuration and local state only. Missing or wrong host
 // settings, and a client whose bytes are not the pinned digest, are their own problems; while the
-// native client offers no guarded certificate fetch, a complete configuration still reports that a seat
+// native client offers no guarded connect, a complete configuration still reports that a seat
 // cannot finish its start, as unavailable (no setting fixes it), so an operator learns before
 // spawning that a spawn leaves a partial seat.
 import test from "node:test";
@@ -42,9 +42,10 @@ test("a complete configuration still cannot start a seat, and says why", (t) => 
   const result = envelope(checkReadiness(request(c.settings), c.env));
   assert.equal(result.status, "unavailable");
   assert.deepEqual(result.problems.map((p) => p.code), ["seat_effect_guard_unavailable"]);
-  assert.match(result.problems[0].message, /^the seat stops before certificate fetch/);
+  assert.match(result.problems[0].message, /^the seat stops before connect/);
   assert.match(result.problems[0].message, /has the machine issue its certificate/);
   assert.match(result.problems[0].message, /admits it to the team/);
+  assert.match(result.problems[0].message, /installs its team certificate/);
   assert.match(result.problems[0].message, /partial/);
   assert.match(result.problems[0].message, /no setting changes this/i);
 });

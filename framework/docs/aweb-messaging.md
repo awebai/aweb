@@ -71,9 +71,14 @@ order:
    - the preflight `before_admission` check, on the issued seat;
    - admit, `id team add-member --local`, from the team key owner's home
      (`team_admission_home`): the seat's key, to the bound team at its
-     registry, under the instance's name.
-7. It stops before the certificate fetch, with
-   `seat_effect_guard_unavailable`.
+     registry, under the instance's name;
+   - the preflight `before_activation` check, on the seat and its
+     Admission: admit's commitment, with admit's kept output as the owner's
+     receipt. It carries no membership;
+   - the certificate step, `id team fetch-cert` (operation `fetch`), from the
+     seat home, of the Admission's certificate, which it continues as its
+     prior.
+7. It stops before connect, with `seat_effect_guard_unavailable`.
 
 Each effect's input is its step's intent file, `NN-intent.json`, under the
 artifact directory. That file is the effect with a new attempt key: the
@@ -87,18 +92,20 @@ exactly this attempt, binding and intent, the answer is kept as
 it is `done` or `replayed`, and for approve it is the response body. For
 admit, done is `admitted`, `recovered` or `already_admitted` with the
 registration `current`, of this seat to this team at this registry. Its
-exact output is kept as the owner's receipt.
+exact output is kept as the owner's receipt. For the certificate step,
+done is `installed` or `already_installed`, of the Admission's certificate,
+for the bound team under the instance's name.
 
-This version of the aweb client has no guarded certificate fetch: nothing
-binds the expected seat home, intent and attempt there. So the start goes no
-further, and no setting changes that. The seat's certificate has been issued
-and installed, and the seat has been admitted to the team, but it has not
-fetched its team certificate, so the seat is partial. The spawn
+This version of the aweb client has no guarded connect: nothing binds the
+expected seat home, intent and attempt there. So the start goes no further,
+and no setting changes that. The seat's certificate has been issued and
+installed, the seat has been admitted to the team and has installed its
+team certificate, but it is not connected, so the seat is partial. The spawn
 fails, and its rollback asks retire, which reconciles no started step
 (`seat_steps_unreconciled`). The kernel keeps the instance home,
 quarantined, with the seat in it, until `oats retire` finishes it. The same
 stop holds in every environment. When the client offers a guarded
-certificate fetch, the start continues by the same rule.
+connect, the start continues by the same rule.
 
 Once an effect is published `intended`, only its done answer moves the
 step. A native refusal, a run ended by its limit, or an answer for another
@@ -157,7 +164,7 @@ that a spawn leaves a partial seat.
 
 Nothing selects `aweb.messaging` by default, and no seat finishes its start
 with this version: the capability is for testing the seat's start until the
-client offers a guarded certificate fetch.
+client offers a guarded connect.
 
 ## Hooks and the interpreter
 
