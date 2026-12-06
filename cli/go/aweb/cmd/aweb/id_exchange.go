@@ -933,6 +933,21 @@ func executeIDParentImportWith(ctx context.Context, home standinghome.Home, raw 
 		}
 	} else if outgoing.Response != string(raw) {
 		return idParentImportOutput{}, &awid.IDCertificateError{Code: "request_binding_mismatch"}
+	} else if guard != nil {
+		// An import already finished answers a guarded attempt only when
+		// the record, read again under the lock, is that attempt's.
+		if err := withHomeLock(home, func() error {
+			current, err := store.Request(requestID)
+			if err != nil {
+				return err
+			}
+			if current == nil {
+				return &awid.IDCertificateError{Code: "request_binding_mismatch"}
+			}
+			return guard.Decide(current)
+		}); err != nil {
+			return idParentImportOutput{}, err
+		}
 	}
 
 	return idParentImportOutput{RequestID: requestID, ID: r.id, Registration: outgoing.Registration, RegisteredAt: outgoing.RegisteredAt}, nil
