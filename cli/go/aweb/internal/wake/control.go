@@ -27,6 +27,7 @@ type ControlOp string
 
 const (
 	OpRegister          ControlOp = "register"
+	OpRegisterExclusive ControlOp = "register-exclusive"
 	OpDeregister        ControlOp = "deregister"
 	OpDeregisterManaged ControlOp = "deregister-managed"
 	OpPause             ControlOp = "pause"
@@ -184,6 +185,15 @@ func (b *Broker) Handle(ctx context.Context, req ControlRequest) ControlResponse
 			return ControlResponse{Error: err.Error()}
 		}
 		return ControlResponse{OK: true}
+	case OpRegisterExclusive:
+		if req.Registration == nil {
+			return ControlResponse{Error: "register-exclusive requires a registration"}
+		}
+		existed, err := b.RegisterExclusive(*req.Registration)
+		if err != nil {
+			return ControlResponse{Error: err.Error()}
+		}
+		return ControlResponse{OK: true, Existed: existed}
 	case OpDeregister:
 		existed, err := b.Deregister(req.Home)
 		if err != nil {
