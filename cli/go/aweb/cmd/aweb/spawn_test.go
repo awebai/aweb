@@ -135,17 +135,28 @@ func TestTheRootTeamFlagKeepsItsMeaningBesideSpawn(t *testing.T) {
 	}
 }
 
-// aweb's own flags before spawn are aweb's: --json shapes aweb's answer and
-// is not handed on; the framework receives what follows spawn.
-func TestAwebFlagsBeforeSpawnAreNotHandedOn(t *testing.T) {
-	framework, record := recordingFramework(t)
-	useFramework(t, framework)
-	var out, errOut bytes.Buffer
+// aweb's --json before spawn asks for a machine answer from the whole
+// command: it shapes aweb's own refusal and is handed on as the framework's
+// --json, so the framework's answer is JSON too. The framework receives what
+// follows spawn after it.
+func TestAwebJSONBeforeSpawnIsTheFrameworksToo(t *testing.T) {
+	for _, tc := range []struct {
+		before []string
+		want   []string
+	}{
+		{[]string{"--json"}, []string{"spawn", "--json", "oats-kernel-expert"}},
+		{[]string{"--json=true"}, []string{"spawn", "--json", "oats-kernel-expert"}},
+		{[]string{"--json=false"}, []string{"spawn", "oats-kernel-expert"}},
+	} {
+		framework, record := recordingFramework(t)
+		useFramework(t, framework)
+		var out, errOut bytes.Buffer
 
-	runCLI([]string{"--json", "spawn", "oats-kernel-expert"}, &out, &errOut)
+		runCLI(append(append([]string{}, tc.before...), "spawn", "oats-kernel-expert"), &out, &errOut)
 
-	if got, want := recordedArgs(t, record), []string{"spawn", "oats-kernel-expert"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("framework argv = %q, want %q", got, want)
+		if got := recordedArgs(t, record); !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("%v: framework argv = %q, want %q", tc.before, got, tc.want)
+		}
 	}
 }
 

@@ -72,7 +72,8 @@ func newSpawnCommand() *cobra.Command {
 // non-flag argument names one. aweb reads its own flags before the verb, as
 // for an installed app; the framework receives every argument after it,
 // unread, so `--team product` names the framework's team, never the root's
-// AWID team id. It reports whether it dispatched, the exit code, and an error
+// AWID team id. A --json before the verb is handed on as the framework's
+// --json. It reports whether it dispatched, the exit code, and an error
 // for the caller to report as any command error.
 func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, error) {
 	verb, index := firstNonFlagArg(args)
@@ -91,7 +92,13 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 	if globals.identityHome != nil {
 		return 1, true, usage("--identity-home before %s is aweb's own flag, which %s does not read", verb, verb)
 	}
-	if err := runFrameworkCommand(context.Background(), verb, args[index+1:], root.InOrStdin(), root.OutOrStdout(), root.ErrOrStderr()); err != nil {
+	// aweb's --json asks the whole command for a machine answer: it shapes
+	// aweb's own refusal and is the framework's --json too.
+	frameworkArgs := args[index+1:]
+	if globals.json {
+		frameworkArgs = append([]string{"--json"}, frameworkArgs...)
+	}
+	if err := runFrameworkCommand(context.Background(), verb, frameworkArgs, root.InOrStdin(), root.OutOrStdout(), root.ErrOrStderr()); err != nil {
 		return 1, true, err
 	}
 	return 0, true, nil
