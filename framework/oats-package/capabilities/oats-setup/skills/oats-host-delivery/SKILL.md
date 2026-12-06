@@ -17,8 +17,7 @@ description: >-
 on a host (Claude channel delivery and the host wake broker) is part of
 messaging. Messaging setup for this framework's release is not built yet:
 agent addresses, mail and wake come from aweb's native setup over its
-standing client, with the standing wake unit as its service
-(aweb-adyx.25). Tell the person so in one sentence, and stop.
+standing client, with the standing wake unit as its service. Tell the person so in one sentence, and stop.
 
 Never use the frozen OATS line's procedure in its place:
 `oats aweb wake install`, a hand-written unit for `aw wake run`, and the

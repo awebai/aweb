@@ -20,7 +20,7 @@ import { existsSync, readFileSync, readdirSync, lstatSync, readlinkSync, realpat
 import { basename, join, resolve as resolvePath, dirname, relative, isAbsolute, sep } from "node:path";
 import { loadLocal, observeWorkspace } from "./workspace.mjs";
 import { resolveSoul, kernelCompatibility, packageRef } from "./resolve.mjs";
-import { BY_TEAM_REMOVED, isRemovedTeamKeys, isTeamRefusal, memberNameOf, recordedTeams, reportRows, soulKeyOf, soulTeams, teamKeyOf, teamModel } from "./teams.mjs";
+import { BY_TEAM_REMOVED, homeTeams, isRemovedTeamKeys, isTeamRefusal, memberNameOf, recordedTeams, reportRows, soulKeyOf, soulTeams, teamKeyOf, teamModel } from "./teams.mjs";
 import { LOCAL_FILE, launchLayers, nearestSoulKeys } from "./launch-preference.mjs";
 import { APPROVED_HOOKS, declaredSettings, locatedContractWarnings } from "./capability-contract.mjs";
 import { materialize, moduleSkills, MODULES_DIR, plannedModuleSkills, SKILLS_DIR } from "./materialize.mjs";
@@ -299,8 +299,8 @@ export async function liveTeams(home, meta, { remoteOptions, remote } = {}) {
     if (!found.path || resolvePath(dirname(found.path)) !== resolvePath(deployment)) return recorded("no-deployment");
     const standalone = typeof found.local.standalone === "string" && found.local.standalone;
     const wsObs = standalone ? null : await observeWorkspace(found.local.workspace, { remoteOptions, remote });
-    const t = soulTeams(teamModel(wsObs?.workspace ?? null, found.local, { workspaceKey: wsObs?.key ?? null }), key);
-    return { teams: reportRows(t.teams), defaultTeam: t.defaultTeam, source: "live" };
+    const t = homeTeams(teamModel(wsObs?.workspace ?? null, found.local, { workspaceKey: wsObs?.key ?? null }), key, meta);
+    return { ...t, source: "live" };
   } catch (e) {
     if (isRemovedTeamKeys(e)) throw e;
     return recorded(isTeamRefusal(e) ? "invalid-teams" : "unreadable", { code: e?.code || "E_REMOTE_UNREADABLE", message: e?.message ?? String(e) });

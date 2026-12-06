@@ -29,10 +29,9 @@ Each step that reaches one says so, and you stop there:
 - **Installing or upgrading OATS from this release.** The release that
   ships this framework (the aweb executable with its private framework
   bundle, and its clean install and upgrade) is not published. That work is
-  the aweb release task (aweb-adyk.2).
+  the aweb release task.
 - **Messaging setup.** Agent addresses, mail and wake for this release come
-  from aweb's native setup over its standing client, which is not built yet
-  (aweb-adyx.25).
+  from aweb's native setup over its standing client, which is not built yet.
 - **A machine found-list.** The machine's steward needs a messaging
   address.
 

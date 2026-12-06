@@ -1,14 +1,10 @@
 // The private framework bundle's launcher (docs/design/aweb-cli.md section
 // 2.8.1, The release layout): aweb runs it as `ABS_NODE ABS_FRAMEWORK ...`,
-// never through a shebang or PATH. The Node check comes first and the CLI is
-// imported only after it, so an unsupported Node is refused with
-// E_NODE_UNSUPPORTED before any framework module is parsed.
-import { nodeVersionFailure } from "./lib/node-version.mjs";
+// never through a shebang or PATH. It marks this kernel as started by the
+// native pair, so every Node child the kernel starts runs ABS_NODE as given
+// (lib/framework-pair.mjs), then imports the CLI. The CLI makes the Node check
+// itself before it loads any other framework module.
+import { enterFrameworkPair } from "./lib/framework-pair.mjs";
 
-const unsupportedNode = nodeVersionFailure(process.versions.node);
-if (unsupportedNode) {
-  if (process.argv.includes("--json")) process.stdout.write(`${JSON.stringify(unsupportedNode)}\n`);
-  else process.stderr.write(`${unsupportedNode.error.message}\n`);
-  process.exit(1);
-}
+enterFrameworkPair();
 await import("./bin/oats.mjs");

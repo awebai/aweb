@@ -72,6 +72,7 @@ import {
   readUpgradeReceipts,
 } from "./upgrade-state.mjs";
 import * as remote from "./remote.mjs";
+import { hookCommandLine } from "./stable-node.mjs";
 
 const KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const CAP = /^[a-z0-9][a-z0-9._-]*$/;
@@ -258,7 +259,7 @@ function runHook(phase, { home, meta, module, dir, to, root, moduleDir = join(ho
   let answer,
     observedExitZero = false;
   try {
-    const output = execSync(cap.hooks.upgrade, {
+    const output = execSync(hookCommandLine(cap.hooks.upgrade), {
       cwd: home,
       env,
       encoding: "utf8",
@@ -1120,6 +1121,102 @@ function keepPrevious(home, receipt, meta) {
       );
   }
 }
+/** An answer the upgrade's own handling has already settled: the failure path passes it on as it
+ *  is, and never rolls back over it. */
+const SETTLED = Symbol("settled");
+const settled = (error) => Object.assign(error, { [SETTLED]: true });
+const stagingOfReceipt = (home, receipt) => join(home, ".oats", `.staging-upgrade-${receipt.receipt}`);
+/** A retry's answer once it has rolled the move back: no original failure is in hand. */
+const rolledBackAnswer = (receipt) =>
+  fail(
+    "E_MATERIALIZE_HOME",
+    `the upgrade of ${receipt.instance} was rolled back: its home is as it was before the upgrade; plan it again`,
+    {
+      why: "rollback",
+      rolledBack: true,
+      path: receipt.home,
+      instance: receipt.instance,
+      idempotencyKey: receipt.idempotencyKey,
+      receipt: receipt.receipt,
+    },
+  );
+/** The rollback's last two steps, once its terminal checkpoint is saved: the staging goes, and is
+ *  seen gone, and only then the receipt. A staging that cannot be removed keeps the receipt, for a
+ *  retry that does this and nothing else. */
+function finishRolledBack(home, path, receipt) {
+  const staging = stagingOfReceipt(home, receipt);
+  let problem = null;
+  try {
+    rmSync(staging, { recursive: true, force: true });
+  } catch (error) {
+    problem = error.message;
+  }
+  if (!problem && existsSync(staging)) problem = "it is still there";
+  if (!problem) dieAt("upgrade-rollback:staging-removed");
+  if (problem)
+    throw settled(
+      fail(
+        "E_UPGRADE_PARTIAL",
+        `${receipt.instance}'s upgrade was rolled back, and its staging ${staging} could not be removed (${problem}). Retry oats instance upgrade ${receipt.instance}${receipt.undo ? " --undo" : ""} --plan-revision ${receipt.planRevision} --idempotency-key ${receipt.idempotencyKey} to finish its cleanup`,
+        { receipt: receipt.receipt, step: "rollback-cleanup", rolledBack: true },
+      ),
+    );
+  rmSync(path, { force: true });
+}
+/** The upgrade's own rollback of a move with no effect outside the home, in one order, each step
+ *  recorded in the receipt's `rollback` (never in `steps`, which a forward move writes): the
+ *  journal's direction and then the receipt's intent, before anything moves back; the rows; the
+ *  previous history; the retirement baseline, from the copy taken before any forward rebase; the
+ *  terminal `completed`; then the staging, and the receipt last. A retry resumes at the first step
+ *  not recorded. Everything it throws is settled. */
+function rollBackMove(home, path, receipt, tx, receiptBytes) {
+  try {
+    try {
+      tx.beginRollback();
+      dieAt("upgrade-rollback:direction");
+      receipt.rollback = { ...(receipt.rollback || {}), intent: true };
+      writeJson(path, receipt);
+      dieAt("upgrade-rollback:intent");
+    } catch (error) {
+      throw partial(receipt, error);
+    }
+    const checkpoint = (name) => {
+      receipt.rollback[name] = true;
+      writeJson(path, receipt);
+      dieAt(`upgrade-rollback:${name}`);
+    };
+    if (!receipt.rollback.rows) {
+      tx.rollback({ keepStaging: true });
+      checkpoint("rows");
+    }
+    if (!receipt.rollback.history) {
+      const previous = join(home, ".oats/previous");
+      const history = join(tx.staging, "previous-history");
+      if (existsSync(history))
+        for (const entry of readdirSync(history)) {
+          mkdirSync(previous, { recursive: true, mode: 0o700 });
+          renameSync(join(history, entry), join(previous, entry));
+        }
+      rmSync(join(previous, receipt.receipt), { recursive: true, force: true });
+      if (existsSync(previous) && readdirSync(previous).length === 0)
+        rmSync(previous, { recursive: true });
+      checkpoint("history");
+    }
+    if (!receipt.rollback.baseline) {
+      const baseline = join(tx.staging, "retirement-baseline.json");
+      // (A provider home's receipt is put back whole from this process's own copy of it.)
+      if (receiptBytes) writeFileAtomic(findRetirementBaseline(home), receiptBytes, { mode: 0o600 });
+      else if (existsSync(baseline))
+        writeFileAtomic(findRetirementBaseline(home), readFileSync(baseline), { mode: 0o600 });
+      checkpoint("baseline");
+    }
+    checkpoint("completed");
+  } catch (error) {
+    throw settled(error?.code === "E_MATERIALIZE_HOME" || error?.code === "E_UPGRADE_PARTIAL" ? error : partial(receipt, error));
+  }
+  finishRolledBack(home, path, receipt);
+}
+
 function partial(receipt, error) {
   const pending = receipt.modules
     .filter((m) => !receipt.steps.hooks.includes(m.capability))
@@ -1290,12 +1387,14 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
         replayed: true,
       };
     if (stored?.status === "partial") {
-      // (Its journal and its staged copies are in the home, which its agent can write.)
+      // (Its journal and its staged copies are in the home, which its agent can write.) Settled:
+      // nothing is resumed, rolled back or cleaned up, so its partial journal, staging and history
+      // stay as the interruption left them.
       if (providerHomeTrust(home))
-        throw fail(
+        throw settled(fail(
           "E_UPGRADE_PARTIAL",
           `${name} is on a session provider, and its upgrade was interrupted at ${stored.step ?? "an unrecorded step"}: a provider home's upgrade is not resumed from the journal in its home. The kernel still runs its own copies of the modules, the ones its receipt names; retire the instance (oats retire ${name}) and spawn it again`,
-        );
+        ));
       if (
         !Array.isArray(stored.steps?.hooks) ||
         !object(stored.priorMeta) ||
@@ -1304,20 +1403,66 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
         !object(stored.nextMeta) ||
         !Array.isArray(stored.modules)
       )
-        throw fail(
-          "E_UPGRADE_PARTIAL",
-          "the partial upgrade receipt cannot be resumed safely; inspect its recorded state or respawn the instance",
+        throw settled(
+          fail(
+            "E_UPGRADE_PARTIAL",
+            "the partial upgrade receipt cannot be resumed safely; inspect its recorded state or respawn the instance",
+          ),
         );
       forwardOnly = !!(
         stored.steps.hooks.length ||
         stored.uncertain?.length ||
         stored.hooks?.inFlight
       );
+      // A rollback is routed before any hook or forward step. Its marks: the receipt's intent and
+      // the journal's direction; either one is enough, and the other is filled in before anything
+      // moves. A forward-only move is never rolled back: a mark beside one is not a state this
+      // kernel writes, and everything is kept for inspection.
+      const contradiction = () =>
+        settled(
+          fail(
+            "E_UPGRADE_PARTIAL",
+            `${name}'s upgrade records a rollback and an effect outside the home together; nothing is moved: inspect its receipt and staging, or respawn the instance`,
+            { receipt: stored.receipt, step: stored.step, rolledBack: false },
+          ),
+        );
+      const marked = stored.rollback?.intent === true;
+      if (marked && forwardOnly) throw contradiction();
+      if (stored.rollback?.completed === true) {
+        finishRolledBack(home, path, stored);
+        throw settled(rolledBackAnswer(stored));
+      }
+      if (marked && !existsSync(stagingOfReceipt(home, stored)))
+        throw settled(
+          fail(
+            "E_UPGRADE_PARTIAL",
+            `${name}'s upgrade was being rolled back and its staging is missing; nothing is moved: inspect its receipt, or respawn the instance`,
+            { receipt: stored.receipt, step: stored.step, rolledBack: false },
+          ),
+        );
+      // A journal that cannot be read is not guessed at: the receipt and staging are kept.
       if (!stored.steps.cleaned)
-        tx = await stageMaterialize(null, home, {
-          staging: join(home, ".oats", `.staging-upgrade-${stored.receipt}`),
-          resume: true,
-        });
+        try {
+          tx = await stageMaterialize(null, home, {
+            staging: stagingOfReceipt(home, stored),
+            resume: true,
+          });
+        } catch (error) {
+          throw settled(
+            fail(
+              "E_UPGRADE_PARTIAL",
+              `the partial upgrade's journal cannot be resumed safely (${error.message}); nothing is moved: inspect its recorded state or respawn the instance`,
+              { receipt: stored.receipt, step: stored.step, rolledBack: false },
+            ),
+          );
+        }
+      // A move an earlier kernel journalled (api 1) with no effect outside the home is rolled
+      // back by policy: its direction is never inferred from the files.
+      if (tx && (marked || tx.direction === "rollback" || (tx.api === 1 && !forwardOnly))) {
+        if (forwardOnly) throw contradiction();
+        rollBackMove(home, path, receipt, tx, null);
+        throw settled(rolledBackAnswer(receipt));
+      }
     } else {
       p = await prepare(ctx, root, name, opts, { own: true });
       if (p.home !== home)
@@ -1516,7 +1661,8 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
         receipt.steps.metadata = true;
         save();
       }
-      tx.commit({ preserveOnFailure: forwardOnly, retainStaging: true });
+      // The upgrade decides any rollback itself, once its marks are written (rollBackMove).
+      tx.commit({ preserveOnFailure: true, retainStaging: true });
       // A provider home: the receipt's ONE write names the kernel's new copies and the new rows
       // together (an undo: the previous pair again). Before it the kernel runs the old pair,
       // after it the new one; there is no moment between. A store is removed only after it.
@@ -1541,6 +1687,9 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
         mkdirSync(history, { recursive: true });
         renameSync(join(previous, entry), join(history, entry));
       }
+    // A retry reaches this step only by resuming a partial journal. A provider home's journal is
+    // never resumed (its partial receipt is refused as settled before any resume), so a provider
+    // home rebases its retirement baseline only on the first, uninterrupted pass.
     if (!receipt.steps.baseline) {
       receipt.step = "baseline";
       save();
@@ -1564,13 +1713,16 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
     // Publishing this receipt is the commit. Only committed moves emit success.
     // Garbage collection cannot undo a fully composed home; a same-key retry
     // after this point finishes event publication and staging cleanup only.
+    dieAt("upgrade:before-complete");
     writeJson(path, complete);
+    dieAt("upgrade:complete-written");
     receipt = complete;
     // A provider home: the move is complete, and nothing can put the earlier receipt back any
     // more. Only now does a store go: the one before the previous (after an undo, the newer one).
     if (kernel) pruneModulesStores(home);
     return finishCleanup(home, path, receipt);
   } catch (error) {
+    if (error?.[SETTLED]) throw error;
     if (receipt?.status === "complete") throw error;
     if (
       receipt?.status === "partial" &&
@@ -1586,19 +1738,9 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
       }
       throw partial(receipt, error);
     }
-    if (tx && existsSync(tx.staging)) {
-      const history = join(tx.staging, "previous-history");
-      if (existsSync(history))
-        for (const entry of readdirSync(history))
-          renameSync(join(history, entry), join(home, ".oats/previous", entry));
-      const baseline = join(tx.staging, "retirement-baseline.json");
-      // (A provider home's receipt is put back whole from this process's own copy of it.)
-      if (receiptBytes) writeFileAtomic(findRetirementBaseline(home), receiptBytes, { mode: 0o600 });
-      else if (existsSync(baseline))
-        writeFileAtomic(findRetirementBaseline(home), readFileSync(baseline), { mode: 0o600 });
-      tx.rollback();
-    }
-    if (receipt?.receipt) {
+    const rolledBack = !!(tx && existsSync(tx.staging));
+    if (rolledBack) rollBackMove(home, path, receipt, tx, receiptBytes);
+    else if (receipt?.receipt) {
       rmSync(join(home, ".oats/previous", receipt.receipt), {
         recursive: true,
         force: true,
@@ -1623,6 +1765,8 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
       },
       { workspaceOnly: true },
     );
+    // The original failure stays the answer; it says that the move was rolled back whole.
+    if (rolledBack) error.details = { ...(error.details ?? {}), rolledBack: true };
     throw error;
   } finally {
     if (p) rmSync(p.scratch, { recursive: true, force: true });

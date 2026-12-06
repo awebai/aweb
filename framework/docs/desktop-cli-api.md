@@ -341,7 +341,7 @@ for `--no-recursive`) is never ignored.
 | Command | Arguments | Flags that take a value | Switches | Refused in their own words | Its own answers |
 |---|---|---|---|---|---|
 | `oats retire` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--home`, `--dir`, `--server` | `--plan`, `--self`, `--discard-worktree`, `--keep-dir`, `--force`, `--json` | `--delete-branch` | none |
-| `oats spawn` | `<soul>` | `--agents-root`, `--backend`, `--base`, `--branch`, `--dir`, `--expect-decision`, `--harness`, `--herdr-socket`, `--idempotency-key`, `--instance`, `--launch-choice`, `--launch-config`, `--made-by-automation`, `--max-age`, `--model`, `--name`, `--parent`, `--provider` (2 words), `--purpose`, `--relation`, `--relative-root`, `--relative-to`, `--repo`, `--runtime`, `--server`, `--task`, `--task-file`, `--trigger-event`, `--wake-cron`, `--wake-every`, `--wake-file`, `--wake-json`, `--wake-message`, `--wake-message-file`, `--wake-tz`, `--work`, `--work-dir` | `--allow-child-spawns`, `--background`, `--json`, `--no-background`, `--no-child-spawns`, `--no-launch`, `--no-yolo`, `--preview`, `--related-work`, `--same-work`, `--suggest-name`, `--yolo` | `--instructions-file`, `--def-file`, `--ephemeral` | an unknown flag, an argument after the last |
+| `oats spawn` | `<soul>`, `[<task>]` | `--agents-root`, `--backend`, `--base`, `--branch`, `--dir`, `--expect-decision`, `--harness`, `--herdr-socket`, `--idempotency-key`, `--instance`, `--launch-choice`, `--launch-config`, `--made-by-automation`, `--max-age`, `--model`, `--name`, `--parent`, `--provider` (2 words), `--purpose`, `--relation`, `--relative-root`, `--relative-to`, `--repo`, `--runtime`, `--server`, `--task`, `--task-file`, `--team`, `--trigger-event`, `--wake-cron`, `--wake-every`, `--wake-file`, `--wake-json`, `--wake-message`, `--wake-message-file`, `--wake-tz`, `--work`, `--work-dir` | `--allow-child-spawns`, `--background`, `--json`, `--no-background`, `--no-child-spawns`, `--no-launch`, `--no-yolo`, `--preview`, `--related-work`, `--same-work`, `--suggest-name`, `--yolo` | `--instructions-file`, `--def-file`, `--ephemeral` | an unknown flag, an argument after the last |
 | `oats sync` | none | `--dir` | `--plan`, `--json` | `--approve` | none |
 | `oats instance stop` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--grace-ms`, `--home`, `--dir`, `--server` | `--plan`, `--apply`, `--no-recursive`, `--json` | none | none |
 | `oats instance upgrade` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--home`, `--dir` | `--undo`, `--plan`, `--json` | `--server` | none |
@@ -5607,6 +5607,58 @@ has an uncertain outcome. A non-zero hook result must be explicitly observed
 and recorded in the same invocation to permit this rollback. A hook reporting
 failure must leave no effects of its own; provider host effects are its
 responsibility.
+
+The rollback records its progress, so a rollback that cannot finish is
+finished by a retry and never resumed forward. Before anything moves back,
+the staging's journal records the rollback's direction, and the receipt
+records `rollback.intent`. Each row is then put back from what is there,
+recorded as it is done. A home copy is taken for the move's replacement, and
+moved back out, only when the journal records the row placed, or when its
+bytes match the replacement's digest. That digest is recorded on the row with
+`backed`, before the rename into the home, and covers every entry the
+rollback would move: each path, its type, a file's permission bits and bytes,
+and a link's target. A `.git` entry and an empty directory are covered too:
+it is not a package's integrity digest. A copy that does not match, or a
+row of an older journal with no digest, is kept as it is, with the backup,
+the staging and the receipt, and the rollback is retained. A retry that
+resumes the move forward counts a row placed by the same rule. The `instance.json`
+of a home whose record bears a spawn receipt never leaves the home: it is
+restored from its synced backup. With neither that backup nor its staged
+record there, the home's copy is taken for the original only while the
+journal records the row `pending`, never replaced; once `backed` or `placed`,
+it is the replacement, and it is kept. Once the rows, the previous history and the
+retirement baseline are back, the receipt records `rollback.completed`. The
+staging is then removed, and seen to be gone, and only then the receipt.
+
+- A failed attempt whose rollback completes keeps its own error, code and
+  message, with `details.rolledBack: true`.
+- A retry with the same `--idempotency-key` that completes a rollback answers
+  `E_MATERIALIZE_HOME` with `details: {why: "rollback", rolledBack: true,
+  path, instance, idempotencyKey, receipt}`, because no original failure is in
+  hand. The move can then be planned again.
+- A rollback that cannot finish answers `E_MATERIALIZE_HOME`, "cannot fully
+  roll back materialization; staging retained", with `details.why:
+  "rollback"` and `rolledBack: false`. The receipt stays `partial`, so start
+  refuses until a retry finishes it.
+- A provider home's interrupted upgrade, a rollback included, is never
+  finished from its home: its journal and its staged copy of the retirement
+  receipt are writable by the home. A retry answers `E_UPGRADE_PARTIAL`
+  ("is not resumed from the journal in its home"; retire and spawn the
+  instance again) and moves nothing: the receipt, the partial upgrade
+  receipt, the staging and `.oats/previous/` stay as the interruption left
+  them.
+- A staging that cannot be removed after a completed rollback answers
+  `E_UPGRADE_PARTIAL`, `details.step: "rollback-cleanup"`; the retry only
+  cleans up.
+- **An absent `details.rolledBack` means false.** An older kernel's answer, or
+  any other error, never says that the home is clean.
+
+A partial upgrade left by an earlier kernel with no effect outside the home
+is rolled back by a retry, never resumed forward. One with a hook that
+succeeded or whose outcome is uncertain is finished forward, as before. A
+receipt or journal that cannot be read, a rollback mark beside an effect
+outside the home, or a rollback whose staging is missing is refused with
+`E_UPGRADE_PARTIAL`, and nothing is moved.
 
 Before spawning a hook, the receipt records `step: "hook <capability>"` and
 `hooks.inFlight: <capability>`. Resuming an unknown in-flight outcome durably

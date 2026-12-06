@@ -1,7 +1,7 @@
 ## Fixed
 
 - **A recorded process group is signalled only in the boot and process
-  scope that recorded it** (aweb-adyk.13). A recovery ends a process group
+  scope that recorded it**. A recovery ends a process group
   a killed command left (a spawn's worktree hook, an extra tree's hook, a
   worktree git step, a provider's command) by its recorded leader pid and
   start time. Those name a process only in the boot and PID namespace that

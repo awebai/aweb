@@ -1,7 +1,7 @@
 ## Changed
 
 - **The CLI checks the whole supported Node range before it loads the
-  framework** (aweb-adyk.2.1). `oats` refuses a Node outside
+  framework**. `oats` refuses a Node outside
   `^22.13.0 || >=23.4.0`, package.json's `engines.node`, with
   `E_NODE_UNSUPPORTED` before every command. Before, it refused only below
   Node 22, so 22.0 to 22.12 and 23.0 to 23.3 started and could fail later.

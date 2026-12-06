@@ -2,7 +2,9 @@
 # run from aweb's root: GitHub reads workflows only here. The jobs are that
 # file's, step for step. What differs: the triggers, the concurrency group's
 # name, `defaults.run.working-directory: framework`, and each step's own
-# working directory under framework/.
+# working directory under framework/. One job is aweb's own and has no
+# counterpart there: `bundle`, the private framework bundle's packager and
+# launcher tests (docs/design/aweb-cli.md section 2.8.1), run from the root.
 name: Framework CI
 
 on:
@@ -10,10 +12,16 @@ on:
     paths:
       - "framework/**"
       - ".github/workflows/framework.yml"
+      - "scripts/framework-bundle.mjs"
+      - "scripts/test-framework-bundle.mjs"
+      - "scripts/test-aweb-framework-launcher.mjs"
   pull_request:
     paths:
       - "framework/**"
       - ".github/workflows/framework.yml"
+      - "scripts/framework-bundle.mjs"
+      - "scripts/test-framework-bundle.mjs"
+      - "scripts/test-aweb-framework-launcher.mjs"
   workflow_dispatch:
 
 permissions:
@@ -232,10 +240,37 @@ jobs:
         if: steps.changes.outputs.run != 'false'
         run: npm run test:provider-lifecycle
 
+  # The private framework bundle (aweb's own job): the packager's conformance to
+  # the digest vector, and the launcher staged from the real framework and run
+  # as the native aweb runs it. The launcher test stages the runtime closure.
+  bundle:
+    name: Node 22 / private bundle packager and launcher
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install the framework's runtime closure
+        run: npm ci --omit=dev --ignore-scripts
+        working-directory: framework
+
+      - name: Packager conformance to the bundle digest vector
+        run: node scripts/test-framework-bundle.mjs
+
+      - name: Launcher staged and run as the native aweb runs it
+        run: node scripts/test-aweb-framework-launcher.mjs
+
   # The one check to wait on (the name reviewers and merge tooling already know).
   gate:
     name: Node 22 / test, validate, pack, smoke
-    needs: [tests, verify, desktop-standalone, session-inheritance, unsupported-node, provider-lifecycle]
+    needs: [tests, verify, desktop-standalone, session-inheritance, unsupported-node, provider-lifecycle, bundle]
     if: always()
     runs-on: ubuntu-latest
     # The gate checks out nothing, so it runs where the runner starts, not in framework/.
@@ -250,4 +285,5 @@ jobs:
           test "${{ needs.desktop-standalone.result }}" = success
           test "${{ needs.session-inheritance.result }}" = success
           test "${{ needs.unsupported-node.result }}" = success
+          test "${{ needs.bundle.result }}" = success
           test "${{ needs.provider-lifecycle.result }}" = success || test "${{ needs.provider-lifecycle.result }}" = skipped

@@ -266,9 +266,9 @@ This copy of OATS is the framework imported into the aweb repository, under
 review. At this review checkpoint, three things are not available:
 
 - **Installing or upgrading OATS from this release.** The release that ships
-  it is the aweb release task (aweb-adyk.2).
+  it is the aweb release task.
 - **Messaging between agents.** It comes from aweb's native setup over its
-  standing client (aweb-adyx.25).
+  standing client.
 - **A machine's steward,** which needs a messaging address.
 
 What remains is a limited review setup: a workspace without messaging,

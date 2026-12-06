@@ -1110,6 +1110,13 @@ It is outside the private bundle and outside `framework.bundle_sha256`.
 - An unsupported version is refused with `wake_service_path`, carrying the
   framework's `E_NODE_UNSUPPORTED` reason with the version found and the
   range. A missing or unusable interpreter is also `wake_service_path`.
+- A foreground framework command a person runs, such as `aweb spawn`,
+  selects Node by the same rule at each invocation, refuses with
+  `framework_refused` where `install` refuses, and executes that absolute
+  path explicitly. It pins and records nothing and takes no override, so it
+  has no recheck receipt, and a later invocation may select another
+  admissible interpreter. The managed `wake run` keeps its pinned
+  `--framework-node` and its rechecks.
 - The selected absolute path is pinned in the program as `--framework-node
   ABS_NODE`, beside `--framework-bin ABS_FRAMEWORK`. The argument binds the
   managed `wake run`. `install` takes no override for it, and no environment

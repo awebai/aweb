@@ -5,11 +5,11 @@
 // runtime closure installed (npm ci --omit=dev in framework/).
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { bundleDigest, stageClosure } from './framework-bundle.mjs';
 
@@ -67,42 +67,82 @@ test('the staged launcher runs the bundle\'s own CLI on the pinned interpreter, 
   assert.equal(answer.version, manifest.version);
   assert.equal(answer.version, receipt.runtime_version);
   assert.equal(existsSync(poisoned.ran), false, 'an oats from PATH ran');
+
+  // In the kernel the staged launcher started, read at its exit: it is under
+  // the pair, and its interpreter for every Node child is the one running it,
+  // even with a link to that same file first on PATH, with no warning.
+  const links = join(root, 'links');
+  mkdirSync(links);
+  symlinkSync(process.execPath, join(links, 'node'));
+  const report = join(root, 'kernel-node.json');
+  const probe = join(root, 'probe.mjs');
+  write(probe, [
+    'import { writeFileSync } from "node:fs";',
+    `import { isFrameworkPair } from ${JSON.stringify(pathToFileURL(join(out, 'lib', 'framework-pair.mjs')).href)};`,
+    `import { kernelNode } from ${JSON.stringify(pathToFileURL(join(out, 'lib', 'stable-node.mjs')).href)};`,
+    `process.on("exit", () => writeFileSync(${JSON.stringify(report)}, JSON.stringify({ pair: isFrameworkPair(), kernel: kernelNode() })));`,
+  ].join('\n') + '\n');
+  const probed = spawnSync(process.execPath, ['--import', pathToFileURL(probe).href, join(out, 'aweb-framework'), 'version', '--json'], {
+    cwd, encoding: 'utf8', env: { PATH: `${links}:${poisoned.path}`, HOME: root },
+  });
+  assert.equal(probed.status, 0, probed.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(report, 'utf8')), { pair: true, kernel: { node: process.execPath } });
 });
 
-// The launcher's own bytes, in a scope whose Node check refuses: the refusal
-// is oats's two renderings, and the CLI is never imported.
-test('the launcher refuses an unsupported Node before it imports the CLI', t => {
+// A scope holding the launcher's own bytes and the bundle's real pair flag,
+// with a stand-in CLI that records whether it was started under the pair.
+function pairScope(root) {
+  const scope = join(root, 'framework');
+  for (const dir of [scope, join(scope, 'lib'), join(scope, 'bin')]) mkdirSync(dir);
+  write(join(scope, 'package.json'), '{"type":"module"}\n');
+  copyFileSync(LAUNCHER, join(scope, 'aweb-framework'));
+  copyFileSync(join(FRAMEWORK, 'lib', 'framework-pair.mjs'), join(scope, 'lib', 'framework-pair.mjs'));
+  const seen = join(root, 'seen');
+  write(join(scope, 'bin', 'oats.mjs'), `import { writeFileSync } from "node:fs";\nimport { isFrameworkPair } from "../lib/framework-pair.mjs";\nwriteFileSync(${JSON.stringify(seen)}, JSON.stringify({ pair: isFrameworkPair(), argv: process.argv.slice(2) }));\n`);
+  return { scope, seen };
+}
+
+// The launcher enters the pair before it imports the CLI, and hands the CLI
+// its arguments unchanged.
+test('the launcher marks the pair, then imports the CLI with its arguments', t => {
+  const root = scratch(t);
+  const { scope, seen } = pairScope(root);
+  const run = spawnSync(process.execPath, [join(scope, 'aweb-framework'), 'version', '--json'], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(seen, 'utf8')), { pair: true, argv: ['version', '--json'] });
+});
+
+// The neighbour: the same CLI started directly, not through the launcher, is
+// not under the pair.
+test('the CLI started without the launcher is not under the pair', t => {
+  const root = scratch(t);
+  const { scope, seen } = pairScope(root);
+  const run = spawnSync(process.execPath, [join(scope, 'bin', 'oats.mjs'), 'version'], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(seen, 'utf8')), { pair: false, argv: ['version'] });
+});
+
+// Through the launcher, an unsupported Node is refused by the real CLI's own
+// check before it loads any other framework module: the launcher adds no check
+// of its own and hides none. The scope holds the real launcher, pair flag and
+// bin/oats.mjs, and a node-version.mjs that refuses; any module the CLI loaded
+// after its check would be missing here.
+test('through the launcher, the real CLI refuses an unsupported Node with E_NODE_UNSUPPORTED', t => {
   const root = scratch(t);
   const scope = join(root, 'framework');
   for (const dir of [scope, join(scope, 'lib'), join(scope, 'bin')]) mkdirSync(dir);
   write(join(scope, 'package.json'), '{"type":"module"}\n');
   copyFileSync(LAUNCHER, join(scope, 'aweb-framework'));
+  copyFileSync(join(FRAMEWORK, 'lib', 'framework-pair.mjs'), join(scope, 'lib', 'framework-pair.mjs'));
+  copyFileSync(join(FRAMEWORK, 'bin', 'oats.mjs'), join(scope, 'bin', 'oats.mjs'));
   const failure = { schemaVersion: 1, ok: false, error: { code: 'E_NODE_UNSUPPORTED', message: 'oats needs Node.js ^22.13.0 || >=23.4.0; this is Node.js 20.0.0', details: { found: '20.0.0', range: '^22.13.0 || >=23.4.0' } } };
   write(join(scope, 'lib', 'node-version.mjs'), `export function nodeVersionFailure() { return ${JSON.stringify(failure)}; }\n`);
-  const imported = join(root, 'imported');
-  write(join(scope, 'bin', 'oats.mjs'), `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(imported)}, "x");\n`);
 
   const json = spawnSync(process.execPath, [join(scope, 'aweb-framework'), 'version', '--json'], { encoding: 'utf8' });
-  assert.equal(json.status, 1);
+  assert.equal(json.status, 1, json.stderr);
   assert.deepEqual(JSON.parse(json.stdout), failure);
   const human = spawnSync(process.execPath, [join(scope, 'aweb-framework'), 'version'], { encoding: 'utf8' });
   assert.equal(human.status, 1);
   assert.equal(human.stdout, '');
   assert.equal(human.stderr, `${failure.error.message}\n`);
-  assert.equal(existsSync(imported), false, 'the CLI was imported after the Node check refused');
-});
-
-// The neighbour: with a supported Node the same scope imports the CLI.
-test('the launcher imports the CLI when the Node check passes', t => {
-  const root = scratch(t);
-  const scope = join(root, 'framework');
-  for (const dir of [scope, join(scope, 'lib'), join(scope, 'bin')]) mkdirSync(dir);
-  write(join(scope, 'package.json'), '{"type":"module"}\n');
-  copyFileSync(LAUNCHER, join(scope, 'aweb-framework'));
-  write(join(scope, 'lib', 'node-version.mjs'), 'export function nodeVersionFailure() { return null; }\n');
-  const imported = join(root, 'imported');
-  write(join(scope, 'bin', 'oats.mjs'), `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(imported)}, process.argv.slice(2).join(" "));\n`);
-  const run = spawnSync(process.execPath, [join(scope, 'aweb-framework'), 'version', '--json'], { encoding: 'utf8' });
-  assert.equal(run.status, 0, run.stderr);
-  assert.equal(readFileSync(imported, 'utf8'), 'version --json');
 });

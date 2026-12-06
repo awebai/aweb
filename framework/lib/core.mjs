@@ -58,7 +58,7 @@ import { NAMING_CALLS, NAMING_TIMEOUT_MS, suggestInstanceName } from "./instance
 import { interruptExitStatus, isStartToken, originRemoteOf, outOfScopeGroupRemedy, recordedOutOfScope, runHookGroup, runWorktreeHooks, sameScope, selfIdentity, processLiveness, processStartToken, signalGuard, terminateRecordedGroup, thisScope, treeStillThere, unknownGroupNote, unverifiedGroupWarning, worktreeHooksOf } from "./worktree-hooks.mjs";
 import { CLAIM_WAIT_MS, acquireClaim, claimUnavailable, claimUnheld, claimWrite, readClaim, recordInClaim, releaseClaim, removeGoneClaim, shownHolder, unwritableCode } from "./claim.mjs";
 import { captureLoginEnvironment } from "./login-environment.mjs";
-import { kernelNode } from "./stable-node.mjs";
+import { hookCommandLine, kernelNode } from "./stable-node.mjs";
 import { instanceSoulDir, kernelBin, lifecycleHookEnv, stableSoulId, teamEnv } from "./hook-env.mjs";
 import { capabilityRuntimeOf, compositionOf, homeModulesProblem, kernelModuleDir, moduleCopyProblem, moduleCopyReport, providerHomeTrust, removeModulesStore, trustedCapability, trustedRecord } from "./home-integrity.mjs";
 import { homeReceipt, legacyRetirementBaselinePath } from "./session-receipt.mjs";
@@ -78,6 +78,8 @@ const workspaceRecordOf = (prepared) => (prepared ? {
   workspace: { key: prepared.discovery?.key ?? null, name: prepared.discovery?.workspace?.name ?? null, deployment: prepared.deployment ?? null, commit: prepared.discovery?.commit ?? null, resolution: prepared.resolution.revision, standalone: prepared.discovery?.standalone === true, soul: { id: preparedSoulIdOf(prepared.soulEntry), repoKey: prepared.soulEntry.repoKey, commit: prepared.soulEntry.commit, ...(typeof prepared.soulEntry.package === "string" ? { name: prepared.soulEntry.name, qualifiedName: prepared.soulEntry.qualifiedName, package: { id: prepared.soulEntry.package, version: prepared.soulEntry.version, commit: prepared.soulEntry.commit, digest: prepared.soulEntry.digest, path: prepared.soulEntry.path } } : {}) }, layers: layerRows(prepared.resolution) },
   teams: envRows(prepared.resolution.teams ?? []),
   defaultTeam: structuredClone(prepared.resolution.defaultTeam ?? null),
+  // The start's chosen team (`oats spawn --team`), which the home's live team reads keep to.
+  ...(typeof prepared.resolution.teamChoice === "string" ? { teamChoice: prepared.resolution.teamChoice } : {}),
 } : {});
 /** The soul directory a home records and its hooks and provider calls are handed (OATS_SOUL): for
  *  a workspace soul its commit's directory in the per-commit cache, by real path, never the
@@ -1573,7 +1575,7 @@ function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId
       ran = yield () => runReceiptHook(cap, cmd, { home, env, results, receipts });
     } else if (!ran) {
       try {
-        ran = { stdout: execSync(cmd, { cwd: home, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: SPAWN_HOOK_TIMEOUT_MS, env }).trim() };
+        ran = { stdout: execSync(hookCommandLine(cmd), { cwd: home, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: SPAWN_HOOK_TIMEOUT_MS, env }).trim() };
       } catch (e) {
         ran = { error: e };
       }

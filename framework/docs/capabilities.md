@@ -497,8 +497,9 @@ command and provider check:
 
 - `OATS_DEFAULT_TEAM` — the soul's default label; `OATS_DEFAULT_TEAM_ID` — its
   provider id; `OATS_DEFAULT_TEAM_FROM` — `soul` (the soul's `souls:` default in
-  the workspace file), `deployment` (the local `defaultTeam`) or `workspace` (the
-  workspace's `defaultTeam`).
+  the workspace file), `deployment` (the local `defaultTeam`), `workspace` (the
+  workspace's `defaultTeam`) or `spawn` (the team the start chose,
+  `oats spawn --team`; `OATS_TEAMS` then holds that team only).
 - No default configured: none of the three is set. An **unmapped** default (a
   shared team declared without an id): `OATS_DEFAULT_TEAM` and
   `OATS_DEFAULT_TEAM_FROM` are set and `OATS_DEFAULT_TEAM_ID` is not. What a
@@ -1022,10 +1023,22 @@ its own `process.execPath`: on Homebrew that is the versioned keg
 removes, and what was written then fails where nobody sees it. To run
 something at once, `process.execPath` is still right.
 
-`OATS_NODE_BIN` is the node running the kernel, the one that runs
-`OATS_CLI_BIN`. A hook is itself run as the `node` first on its `PATH`, which
-can be another one. The kernel computes the path once per process, by the one
-rule it also uses for [the host timer's unit](schedules.md#the-host-timers-unit):
+`OATS_NODE_BIN` is the node running the kernel, and the kernel starts its
+Node children with it: a hook (stored as `node '<script>' …`, its leading
+`node` taken to be this node when it runs, never the first `node` on `PATH`),
+an operation and a dispatched package command. To run `OATS_CLI_BIN`, run it
+with `OATS_NODE_BIN`; the file's mode bit is kept, but run through its
+shebang it starts the first `node` on `PATH`. The kernel computes the path
+once per process:
+
+- when the native pair's launcher started the kernel, it is that node's own
+  path as the launcher ran it (`process.execPath`), with no warning: the
+  native side proves that file at every start;
+- when the kernel's environment holds an `OATS_NODE_BIN` that is the very path
+  running it (a kernel a hook started from such a parent), that path is kept,
+  with no warning: it cannot name any file but the one already running;
+- otherwise by the one rule it also uses for
+  [the host timer's unit](schedules.md#the-host-timers-unit):
 
 1. the keg's `<prefix>/opt/<formula>/bin/node`, when that is the node running
    the kernel;
@@ -1047,6 +1060,21 @@ itself cannot report it.
 
 A package that also runs under a kernel older than the variable falls back to
 `process.execPath` when `OATS_NODE_BIN` is absent or not an absolute path.
+
+A path written down outlives the start that computed it. oats.core writes
+`OATS_NODE_BIN` into a home's Claude Code hooks at spawn and at every launch,
+so a changed node (a Node upgrade, another framework node) is taken up at the
+instance's next start. Until then a running session's Claude Code hooks name
+the earlier path, and if that node is gone they fail. The session itself goes
+on, but those hooks are the ones that write its waiting marker and the dialog
+claims a scheduled wake holds on. While they fail no claim is written, so a
+wake's Enter can answer a dialog open in that session, and `oats session
+inspect` still reports `wakeHold: "on-claims"`: that answer comes from the
+home's record, written when the session started, not from the hooks running
+now. After a node changes, restart each running Claude Code session before you
+trust a wake to it. No command today shows which homes' hooks name a node that
+no longer exists. Hook commands the kernel keeps in a home's record name no
+node, so they never go stale.
 
 `oats setup` is given the same answer: the kernel sets `OATS_NODE_BIN` in its
 own process, over any value the caller's environment held, before it runs the

@@ -24,6 +24,7 @@ import { terminateGroup, watchGroup, TERM_GRACE_MS } from "./process-group.mjs";
 import { moduleCopyProblem, providerHomeTrust, trustedCapability } from "./home-integrity.mjs";
 import { PROVIDER_TREE_GIT } from "./instance-git.mjs";
 import { isStartToken, processLiveness, processStart, processStartToken, sameScope, thisScope } from "../packages/record/lib/process-identity.mjs";
+import { hookCommandLine } from "./stable-node.mjs";
 
 export { PS_ENV, isStartToken, processLiveness, processScope, processStart, processStartToken, runPs, sameScope, thisScope } from "../packages/record/lib/process-identity.mjs";
 
@@ -317,7 +318,7 @@ export function runHookGroup(hook, { env, cwd, log, sink, closed, guard, onStart
     let stdoutTail = "", stderrTail = "";
     let child;
     try {
-      child = spawnProcess(hook.command, { cwd, env, shell: true, detached: true, stdio: receipt ? ["ignore", "pipe", "pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"] });
+      child = spawnProcess(hookCommandLine(hook.command), { cwd, env, shell: true, detached: true, stdio: receipt ? ["ignore", "pipe", "pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"] });
     } catch (e) {
       if (fd !== null) closeSync(fd);
       resolve({ code: null, signal: null, signalled: null, timedOut: false, spawnError: e, stdout: "", stderr: "", warnings, receiptFailure: null, survived: false });

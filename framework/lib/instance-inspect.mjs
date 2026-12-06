@@ -19,7 +19,7 @@ import { declaredSettings, locatedContractWarnings } from "./capability-contract
 import { kernelCompatibility, unsafeRelPath } from "./resolve.mjs";
 import { compareCodepoints, decodeText, FILES_PER_SKILL, SKILL_DOC_BUDGET, skillDocDescription, TEXT_LIMIT } from "./capability-show.mjs";
 import { readFileHead } from "./bounded-read.mjs";
-import { discoveredTeamKeys, isRemovedTeamKeys, isTeamRefusal, recordedTeams, reportRows, soulKeyOf, teamKeyOf, soulTeams, teamModel, teamProblems } from "./teams.mjs";
+import { discoveredTeamKeys, homeTeams, isRemovedTeamKeys, isTeamRefusal, recordedTeams, reportRows, soulKeyOf, teamKeyOf, soulTeams, teamModel, teamProblems } from "./teams.mjs";
 import { launchLayers, launchReport } from "./launch-preference.mjs";
 import { loadLocal } from "./workspace.mjs";
 import { CLAUDE_SESSION_HINT } from "./launch-prompt-fixtures.mjs";
@@ -139,7 +139,7 @@ export async function homeTarget(home, meta, { remoteOptions, discover = true, l
   let live, model = null;
   if (discovery) {
     model = teamModel(discovery.standalone === true ? null : discovery.workspace, local, { workspaceKey: discovery.key ?? null });
-    try { const t = soulTeams(model, teamKey); live = { teams: reportRows(t.teams), defaultTeam: t.defaultTeam, source: "live" }; }
+    try { live = { ...homeTeams(model, teamKey, meta), source: "live" }; }
     catch (e) { if (!isTeamRefusal(e)) throw e; live = { ...recordedTeams(meta), source: "recorded" }; }
   } else if (readLive) live = await liveTeams(realHome, meta, { remoteOptions });
   else live = { ...recordedTeams(meta), source: "recorded" };

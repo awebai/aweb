@@ -136,13 +136,18 @@ test('a named pipe is refused', t => {
   assert.throws(() => bundleDigest(root), refusal('special'));
 });
 
+// The replacement is written beside the entry and renamed over it, so the
+// replaced path names a new file while the old one still exists. Removing the
+// entry first would let the filesystem hand the freed inode to the new file
+// (Linux does), which the contract's identity (device, inode, size, mode)
+// cannot tell from the preflight entry.
 test('an entry replaced after preflight is refused, not hashed', t => {
   const control = vector.controls.find(control => control.name === 'entry replaced after preflight');
   const root = bundleFrom(t, vector.tree);
   const entries = preflight(root);
   const file = join(root, control.replace);
-  rmSync(file);
-  writeEntry(root, { path: control.replace, content_utf8: 'console.log("oats");\n', executable: true });
+  writeEntry(root, { path: `${control.replace}.next`, content_utf8: 'console.log("oats");\n', executable: true });
+  renameSync(`${file}.next`, file);
   assert.throws(() => digestEntries(root, entries), refusal('changed'));
 });
 
