@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { remoteCacheDirOf } from "../lib/remote.mjs";
+import { remoteCacheDirIsRelative, remoteCacheDirOf } from "../lib/remote.mjs";
 
 test("remoteCacheDirOf: unset or empty is undefined (the default root); a set value is resolved, absolute or relative", () => {
   assert.equal(remoteCacheDirOf({}), undefined);
@@ -15,6 +15,14 @@ test("remoteCacheDirOf: unset or empty is undefined (the default root); a set va
   assert.equal(remoteCacheDirOf({ OATS_REMOTE_CACHE: "/var/cache/oats" }), "/var/cache/oats");
   assert.equal(remoteCacheDirOf({ OATS_REMOTE_CACHE: "/var/cache/oats/../oats2/" }), "/var/cache/oats2");
   assert.equal(remoteCacheDirOf({ OATS_REMOTE_CACHE: "rel/cache" }), resolve("rel/cache"));
+});
+
+test("remoteCacheDirIsRelative: only a set, non-empty value that is not absolute (the one remoteCacheDirOf resolves against the working directory)", () => {
+  assert.equal(remoteCacheDirIsRelative({}), false);
+  assert.equal(remoteCacheDirIsRelative({ OATS_REMOTE_CACHE: "" }), false);
+  assert.equal(remoteCacheDirIsRelative({ OATS_REMOTE_CACHE: "/var/cache/oats" }), false);
+  assert.equal(remoteCacheDirIsRelative({ OATS_REMOTE_CACHE: "rel/cache" }), true);
+  assert.equal(remoteCacheDirIsRelative({ OATS_REMOTE_CACHE: "./cache" }), true);
 });
 
 test("remoteCacheDirOf is the only reader of OATS_REMOTE_CACHE in lib/ and bin/", () => {
