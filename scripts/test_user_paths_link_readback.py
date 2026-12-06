@@ -110,6 +110,30 @@ class Rows(unittest.TestCase):
         undecided = dict(readback()["challenge"], decided_at=None)
         self.assertTrue(self.row(3, read=readback(challenge=undecided)))
 
+    def test_row_3_binds_the_confirmation_to_the_proposed_account(self):
+        self.assertEqual(self.row(3), [])
+        # NAapp Review's witness: the kept answer and the arrival name the
+        # proposed account; the decided challenge and the people row both
+        # name another one.
+        moved = readback(
+            challenge=dict(readback()["challenge"], account_id="other"),
+            linked=dict(readback()["linked"], account_id="other"),
+        )
+        self.assertTrue(self.row(3, read=moved))
+        # The arrival is the proposal's own read: it must name that account.
+        elsewhere = dict(stages()["arrival"], account_id="other")
+        self.assertTrue(self.row(3, staged=stages(arrival=elsewhere)))
+        self.assertTrue(self.row(3, kept=keeps(link_account="other")))
+
+    def test_row_3_needs_the_saved_arrival(self):
+        self.assertEqual(
+            self.row(3, staged=stages(arrival=None)), ["the arrival read is None"]
+        )
+        self.assertEqual(
+            self.row(3, staged=stages(arrival=dict(error="read failed"))),
+            ["the arrival read is {'error': 'read failed'}"],
+        )
+
     def test_row_4_needs_no_membership_change_from_an_unlinked_start(self):
         self.assertTrue(self.row(4, staged=stages(before=dict(UNLINKED, linked="1"))))
         self.assertTrue(self.row(4, staged=stages(before=dict(error="read failed"))))

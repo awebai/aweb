@@ -54,15 +54,27 @@ def proposed(keeps, staged, readback, origin):
 
 
 def confirmed(keeps, staged, readback, origin):
+    """The confirmation names the account the person proposed to: the kept
+    answer's account, which the saved arrival must name too."""
     before = staged.get("before")
     if not isinstance(before, dict) or "error" in before:
         return [f"the before read is {before!r}"]
-    return link.confirmed_faults(
+    arrival = staged.get("arrival")
+    if not isinstance(arrival, dict) or "error" in arrival:
+        return [f"the arrival read is {arrival!r}"]
+    account = keeps.get("link_account")
+    faults = []
+    if arrival.get("account_id") != account:
+        faults.append(
+            f"the arrival is account {arrival.get('account_id')!r}, not the proposed {account!r}"
+        )
+    return faults + link.confirmed_faults(
         readback.get("challenge"),
         readback.get("linked"),
         before,
         readback.get("after"),
         keeps.get("person"),
+        account,
     )
 
 
