@@ -58,7 +58,7 @@ import { NAMING_CALLS, NAMING_TIMEOUT_MS, suggestInstanceName } from "./instance
 import { interruptExitStatus, isStartToken, originRemoteOf, outOfScopeGroupRemedy, recordedOutOfScope, runHookGroup, runWorktreeHooks, sameScope, selfIdentity, processLiveness, processStartToken, signalGuard, terminateRecordedGroup, thisScope, treeStillThere, unknownGroupNote, unverifiedGroupWarning, worktreeHooksOf } from "./worktree-hooks.mjs";
 import { CLAIM_WAIT_MS, acquireClaim, claimUnavailable, claimUnheld, claimWrite, readClaim, recordInClaim, releaseClaim, removeGoneClaim, shownHolder, unwritableCode } from "./claim.mjs";
 import { captureLoginEnvironment } from "./login-environment.mjs";
-import { kernelNode } from "./stable-node.mjs";
+import { hookCommandLine, kernelNode } from "./stable-node.mjs";
 import { instanceSoulDir, kernelBin, lifecycleHookEnv, stableSoulId, teamEnv } from "./hook-env.mjs";
 import { capabilityRuntimeOf, compositionOf, homeModulesProblem, kernelModuleDir, moduleCopyProblem, moduleCopyReport, providerHomeTrust, removeModulesStore, trustedCapability, trustedRecord } from "./home-integrity.mjs";
 import { homeReceipt, legacyRetirementBaselinePath } from "./session-receipt.mjs";
@@ -1573,7 +1573,7 @@ function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId
       ran = yield () => runReceiptHook(cap, cmd, { home, env, results, receipts });
     } else if (!ran) {
       try {
-        ran = { stdout: execSync(cmd, { cwd: home, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: SPAWN_HOOK_TIMEOUT_MS, env }).trim() };
+        ran = { stdout: execSync(hookCommandLine(cmd), { cwd: home, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: SPAWN_HOOK_TIMEOUT_MS, env }).trim() };
       } catch (e) {
         ran = { error: e };
       }

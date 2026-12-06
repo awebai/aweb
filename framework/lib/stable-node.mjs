@@ -2,9 +2,11 @@
  *  the process (a unit, a harness's settings): a path that survives an upgrade
  *  of Node. The host timer's unit (lib/schedule-host.mjs) and OATS_NODE_BIN,
  *  which every hook, provider check and dispatched command receives, are both
- *  this rule's answer. It imports nothing of the kernel, so any module can. */
+ *  this rule's answer. It imports nothing of the kernel but framework-pair.mjs, which imports
+ *  nothing, so any module can. */
 import { realpathSync } from "node:fs";
 import { isAbsolute, join, resolve, sep } from "node:path";
+import { isFrameworkPair } from "./framework-pair.mjs";
 
 /** A versioned Homebrew keg: <prefix>/Cellar/<formula>/<version>/…, gone at the next upgrade. */
 const KEG = /^(.*)\/Cellar\/([^/]+)\/([^/]+)\//;
@@ -48,17 +50,33 @@ export function stableNode({ execPath = process.execPath, envPath = process.env.
 }
 
 let kernel = null;
-/** The rule's answer for the node running this kernel, on the kernel's own
- *  PATH: `node` is OATS_NODE_BIN, and `warning` (the third case only) is what a
- *  spawn and a start say, worded for a home's hooks. The rule reads the file
- *  system, so it is computed once for the node, PATH and instance home this
- *  process runs with, not once per hook. */
+/** The node this kernel starts its Node children with and hands as OATS_NODE_BIN: `node`, and
+ *  `warning` (the rule's third case only), which a spawn and a start say, worded for a home's hooks.
+ *  - Started by the native pair's launcher: process.execPath as given, the file the pair proved.
+ *  - An inherited OATS_NODE_BIN that is process.execPath itself (a kernel a hook started under such
+ *    a parent): kept. It cannot name any file but the one already running this kernel.
+ *  - Otherwise the rule, on the kernel's own PATH.
+ *  The rule reads the file system, so the answer is computed once for what it depends on, not once
+ *  per hook. */
 export function kernelNode() {
-  const key = [process.execPath, process.env.PATH || "", process.env.OATS_INSTANCE_HOME || ""].join("\0");
+  const pair = isFrameworkPair(), inherited = process.env.OATS_NODE_BIN || "";
+  const key = [pair, process.execPath, inherited, process.env.PATH || "", process.env.OATS_INSTANCE_HOME || ""].join("\0");
   if (kernel?.key !== key) {
-    kernel = { key, answer: stableNode({ consequence: "what this home's hooks record with it stops working when it goes away", remedy: "restart the instance" }) };
+    const answer = pair || inherited === process.execPath ? { node: process.execPath }
+      : stableNode({ consequence: "what this home's hooks record with it stops working when it goes away", remedy: "restart the instance" });
+    kernel = { key, answer };
   }
   return kernel.answer;
+}
+
+/** A stored hook command as the kernel runs it. A hook command is rendered once as
+ *  `node '<abs script>' <args>` and kept in the home's record, where later events (retire, upgrade)
+ *  find it; its leading `node` is this kernel's interpreter when it runs, never the first `node` on
+ *  PATH, and the stored form names no interpreter that could outlive the start that proved it. A
+ *  command that does not start with the word `node` runs as written. */
+export function hookCommandLine(command) {
+  if (typeof command !== "string" || !command.startsWith("node ")) return command;
+  return `'${kernelNode().node.replace(/'/g, `'\\''`)}'${command.slice("node".length)}`;
 }
 /** Forget the answer kept for this process's node (lib/read-call.mjs READ_STATE): a process that
  *  answers many reads computes it again for each. */
