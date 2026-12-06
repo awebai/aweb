@@ -123,9 +123,19 @@ func (w *wakeWorld) runJSON(stdin string, args ...string) wakeResult {
 
 func (w *wakeWorld) run(stdin string, args ...string) wakeResult {
 	w.t.Helper()
-	cmd := exec.Command(awebBinary(w.t), args...)
+	return w.runBinary(awebBinary(w.t), nil, stdin, args...)
+}
+
+// runBinary runs bin as run runs the package's binary, with env added. A
+// call that does not finish within a minute, such as a broker that started
+// when it should have refused, is killed and fails.
+func (w *wakeWorld) runBinary(bin string, env []string, stdin string, args ...string) wakeResult {
+	w.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = w.instance
-	cmd.Env = []string{
+	cmd.Env = append([]string{
 		"HOME=" + w.home,
 		"PATH=" + os.Getenv("PATH"),
 		// Inherited frozen selectors are never read.
@@ -133,7 +143,7 @@ func (w *wakeWorld) run(stdin string, args ...string) wakeResult {
 		"AWEB_IDENTITY_HOME=" + w.frozen,
 		"AWID_REGISTRY_URL=http://127.0.0.1:1",
 		"AWEB_URL=http://127.0.0.1:1",
-	}
+	}, env...)
 	cmd.Stdin = strings.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

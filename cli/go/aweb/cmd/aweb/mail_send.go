@@ -396,7 +396,9 @@ func resolveLiveTeamMemberAliasTarget(ctx context.Context, c messaging, targetAl
 }
 
 // networkError is aw's (cli/go/cmd/aw/helpers.go:1647-1673): a
-// recipient the service cannot resolve is named with the recovery.
+// recipient the service cannot resolve is named with the recovery. Any other
+// 404 names the recipient in --json's message too, beside the service's
+// status and sentence: the service's mail refusal does not name it.
 func networkError(err error, target string) error {
 	if refused := humanMailOnlyRefusal(err); refused != err {
 		return refused
@@ -416,11 +418,7 @@ func networkError(err error, target string) error {
 		case "local_recipient_route_missing":
 			return errors.New(awid.UnreachableAddressText(target))
 		}
-		return &plainRefusal{
-			text:        fmt.Sprintf("agent not found: %s", target),
-			err:         err,
-			jsonMessage: awid.DescribeError(err).Detail,
-		}
+		return &plainRefusal{text: fmt.Sprintf("agent not found: %s", target), err: err}
 	}
 	return err
 }

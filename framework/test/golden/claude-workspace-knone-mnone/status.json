@@ -1,0 +1,186 @@
+{
+  "root": "<base>/deployment/agents",
+  "agents": [
+    {
+      "schemaVersion": 2,
+      "name": "dev",
+      "description": "Golden fixture developer soul.",
+      "work": "checkout",
+      "kind": "persistent",
+      "dir": "<base>/deployment/agents/dev",
+      "instances": [
+        {
+          "agent": "dev",
+          "kind": "persistent",
+          "instance": "dev-claude-workspace-knone-mnone",
+          "home": "<base>/deployment/agents/dev/instances/dev-claude-workspace-knone-mnone",
+          "soulDir": "<base>/deployment/agents/dev/souls/<commit12>",
+          "repo": "<base>/deployment",
+          "work": "workspace",
+          "harness": "claude",
+          "modelFrom": "harness-default",
+          "launchFrom": "flag",
+          "launchAt": null,
+          "launchDeclared": null,
+          "spawnOrigin": "operator",
+          "spawnedBy": null,
+          "automation": null,
+          "policy": {
+            "childSpawns": {
+              "allowed": true,
+              "origin": {
+                "kind": "default",
+                "detail": "no spawn option: children allowed"
+              }
+            }
+          },
+          "capabilities": [],
+          "skills": [],
+          "instructions": [
+            {
+              "source": "kernel:instance-boundary",
+              "file": "<kernel>/injects/instance-boundary.md"
+            },
+            {
+              "source": "work-mode:workspace",
+              "file": "<kernel>/injects/work-workspace.md"
+            }
+          ],
+          "composition": {
+            "expected": [
+              {
+                "type": "instruction-block",
+                "source": "kernel:instance-boundary",
+                "declared": "<kernel>/injects/instance-boundary.md",
+                "resolved": "<kernel>/injects/instance-boundary.md"
+              },
+              {
+                "type": "instruction-block",
+                "source": "work-mode:workspace",
+                "declared": "<kernel>/injects/work-workspace.md",
+                "resolved": "<kernel>/injects/work-workspace.md"
+              }
+            ],
+            "materialized": {
+              "skills": [],
+              "instructions": [
+                {
+                  "source": "kernel:instance-boundary",
+                  "file": "<kernel>/injects/instance-boundary.md"
+                },
+                {
+                  "source": "work-mode:workspace",
+                  "file": "<kernel>/injects/work-workspace.md"
+                }
+              ],
+              "harnessPackages": [],
+              "harnessPosture": {
+                "oatsComposed": "skills via .claude/skills -> ../.agents/skills; instructions via CLAUDE.md -> AGENTS.md",
+                "ambient": [
+                  "user skills",
+                  "project and ancestor skills to the repository root",
+                  "user and project plugins",
+                  "user and project settings",
+                  "user and ancestor CLAUDE.md"
+                ],
+                "why": "founder ruling: Claude Code's own global and per-repo configuration stays enabled — it is powerful, and the operator decides. An all-OATS setup is the way to opt out."
+              },
+              "canonicalSkillTree": "<base>/deployment/agents/dev/instances/dev-claude-workspace-knone-mnone/.agents/skills",
+              "skillAlias": {
+                "path": "<base>/deployment/agents/dev/instances/dev-claude-workspace-knone-mnone/.claude/skills",
+                "target": "../.agents/skills"
+              }
+            }
+          },
+          "capabilityRuntime": [],
+          "tmux": {
+            "session": "oats-golden",
+            "window": "dev-claude-workspace-knone-mnone"
+          },
+          "launch": {
+            "version": 2,
+            "harness": "claude",
+            "launchConfig": null,
+            "launchConfigSource": null,
+            "executable": "<base>/bin/claude",
+            "executableDeclared": null,
+            "executableResolvedFrom": "PATH",
+            "args": [],
+            "env": {},
+            "model": null,
+            "hooks": {
+              "launch": {},
+              "env": {},
+              "contributions": []
+            },
+            "prompt": {
+              "kind": "task-file",
+              "file": "TASK.md"
+            }
+          },
+          "command": "OATS_INSTANCE='dev-claude-workspace-knone-mnone' OATS_INSTANCE_HOME='<base>/deployment/agents/dev/instances/dev-claude-workspace-knone-mnone' '<base>/bin/claude' -- '@TASK.md'",
+          "createdAt": "<createdAt>",
+          "modules": {},
+          "providers": {},
+          "workspace": {
+            "key": "local/<base>/remotes/ws.git",
+            "name": "golden",
+            "deployment": "<base>/deployment",
+            "commit": "<sha>",
+            "resolution": "<resolution>",
+            "standalone": false,
+            "soul": {
+              "id": "local/<base>/remotes/ws.git#dev",
+              "repoKey": "local/<base>/remotes/ws.git",
+              "commit": "<sha>"
+            },
+            "layers": {
+              "knowledge": null,
+              "messaging": null,
+              "tasks": null
+            }
+          },
+          "teams": [],
+          "defaultTeam": null,
+          "launched": false,
+          "backend": "tmux",
+          "startedAt": null,
+          "identityAddress": null,
+          "attributedHuman": null,
+          "color": null,
+          "running": false,
+          "waitingOnYou": null,
+          "board": null,
+          "soul": {
+            "repoKey": "local/<base>/remotes/ws.git",
+            "commit": "<sha>",
+            "current": "<sha>",
+            "status": "current"
+          }
+        }
+      ],
+      "key": "dev",
+      "soulSource": {
+        "repoKey": "local/<base>/remotes/ws.git",
+        "commit": "<sha>",
+        "path": "souls/dev",
+        "current": "<sha>",
+        "status": "current"
+      }
+    }
+  ],
+  "features": "<features>",
+  "sessionViewer": "<sessionViewer>",
+  "workspace": {
+    "reachable": true,
+    "key": "local/<base>/remotes/ws.git",
+    "ref": "file://<base>/remotes/ws.git",
+    "keyFrom": "workspace",
+    "standalone": false,
+    "defaultTeam": null,
+    "teams": {
+      "global": null
+    },
+    "teamsFrom": "observed"
+  }
+}

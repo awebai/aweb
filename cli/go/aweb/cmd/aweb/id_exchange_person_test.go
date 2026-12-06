@@ -56,6 +56,8 @@ type personWorld struct {
 	Resolver awid.TXTResolver
 	Person   *awconfig.HumanRecord
 	Keychain *memoryKeychain
+	// NamespaceKey is the key of the namespace that issued the person.
+	NamespaceKey ed25519.PrivateKey
 }
 
 func newPersonWorld(t *testing.T, ctx context.Context) personWorld {
@@ -127,7 +129,7 @@ func registeredPerson(t *testing.T, ctx context.Context, stack realStack, regist
 	if err := awconfig.SaveHumanRecord(record); err != nil {
 		t.Fatal(err)
 	}
-	return personWorld{Stack: stack, Domain: domain, Resolver: resolver, Person: record, Keychain: keychain}
+	return personWorld{Stack: stack, Domain: domain, Resolver: resolver, Person: record, Keychain: keychain, NamespaceKey: namespaceKey}
 }
 
 // personAtTerminal is the person issuer as the --human selector chooses it,

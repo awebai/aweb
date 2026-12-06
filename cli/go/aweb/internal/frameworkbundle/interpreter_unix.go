@@ -1,0 +1,132 @@
+//go:build unix
+
+package frameworkbundle
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const (
+	nodeProbeTimeout = 10 * time.Second
+	nodeProbeLimit   = 64
+	// nodeProbeWaitDelay bounds the wait for the answer pipe after the probe
+	// exits or is killed, which a descendant could otherwise hold open.
+	nodeProbeWaitDelay = 2 * time.Second
+)
+
+// nodeVersionAnswer is what Node prints for --version: v and a release, or a
+// pre-release, which is a version found but never in SupportedNode.
+var nodeVersionAnswer = regexp.MustCompile(`^v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)$`)
+
+// CheckNode admits the host interpreter at path before it is used for the
+// launcher: an absolute canonical path (a path that now resolves elsewhere is
+// retargeted), an executable regular file that passes the ownership and
+// permission rule, and a version, probed with an environment built from
+// nothing, in SupportedNode.
+func CheckNode(path string) (Interpreter, error) {
+	if !filepath.IsAbs(path) {
+		return Interpreter{}, refuse(StepInterpreter, "the interpreter %q is not an absolute path", path)
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Interpreter{}, refuse(StepInterpreter, "the interpreter %s does not exist", path)
+	}
+	if err != nil {
+		return Interpreter{}, refuse(StepInterpreter, "the interpreter %s cannot be read: %v", path, err)
+	}
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return Interpreter{}, refuse(StepInterpreter, "the interpreter %s cannot be resolved: %v", path, err)
+	}
+	if canonical != filepath.Clean(path) {
+		return Interpreter{}, refuse(StepInterpreter, "the interpreter %s is not its canonical path: it resolves to %s", path, canonical)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return Interpreter{}, refuse(StepInterpreter, "the interpreter %s is not an executable regular file", path)
+	}
+	if err := checkNodeOwnership(path, uint32(os.Geteuid())); err != nil {
+		return Interpreter{}, err
+	}
+	answer, err := probeNodeVersion(path)
+	if err != nil {
+		return Interpreter{}, err
+	}
+	found := nodeVersionAnswer.FindStringSubmatch(answer)
+	if found == nil {
+		return Interpreter{}, refuse(StepInterpreter, "the interpreter %s did not answer a Node.js version to --version (it answered %q)", path, answer)
+	}
+	version := found[1]
+	if !inSupportedRange(version) {
+		return Interpreter{}, &Refusal{
+			Step:   StepInterpreter,
+			Reason: ReasonNodeUnsupported,
+			Detail: ReasonNodeUnsupported + ": the framework needs Node.js " + SupportedNode + "; " + path + " is Node.js " + version,
+		}
+	}
+	return Interpreter{Path: path, Version: version}, nil
+}
+
+// checkNodeOwnership applies the ownership and permission rule to the
+// interpreter and every directory above it: owned by the operator or root,
+// and writable by neither group nor others.
+func checkNodeOwnership(path string, euid uint32) error {
+	var stat syscall.Stat_t
+	if err := syscall.Lstat(path, &stat); err != nil {
+		return refuse(StepInterpreter, "the interpreter %s cannot be read: %v", path, err)
+	}
+	if stat.Uid != euid && stat.Uid != 0 {
+		return refuse(StepInterpreter, "the interpreter %s is owned by uid %d, neither the operator (uid %d) nor root", path, stat.Uid, euid)
+	}
+	if fileMode(stat).Perm()&0o022 != 0 {
+		return refuse(StepInterpreter, "the interpreter %s is writable by another user (mode %s)", path, fileMode(stat))
+	}
+	if err := checkControllingDirectories(path, euid); err != nil {
+		var refusal *Refusal
+		if errors.As(err, &refusal) {
+			return refuse(StepInterpreter, "the interpreter %s: %s", path, refusal.Detail)
+		}
+		return err
+	}
+	return nil
+}
+
+// probeNodeVersion runs path --version with no environment, no input, the
+// filesystem root as its directory, a time limit and a bounded answer, and
+// returns the answer as printed, such as v22.13.0.
+func probeNodeVersion(path string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), nodeProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "--version")
+	cmd.Env = []string{}
+	cmd.Dir = "/"
+	cmd.WaitDelay = nodeProbeWaitDelay
+	var stdout bytes.Buffer
+	cmd.Stdout = &limitedBuffer{buffer: &stdout, limit: nodeProbeLimit}
+	if err := cmd.Run(); err != nil {
+		return "", refuse(StepInterpreter, "the interpreter %s did not answer --version: %v", path, err)
+	}
+	return strings.TrimSuffix(stdout.String(), "\n"), nil
+}
+
+// limitedBuffer fails a write past its limit, which ends the probe.
+type limitedBuffer struct {
+	buffer *bytes.Buffer
+	limit  int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if l.buffer.Len()+len(p) > l.limit {
+		return 0, errors.New("the version answer is longer than 64 bytes")
+	}
+	return l.buffer.Write(p)
+}

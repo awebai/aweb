@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -50,8 +51,7 @@ func TestBrokerDerivesLiveStateFromChannelCoreReadinessForDowngrade(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFakeNode(t, root, "#!/bin/sh\nprintf '{\"type\":\"status\",\"ready\":true,\"readiness_state\":\"idle\"}\\n'\nwhile IFS= read -r line; do :; done\n")
-	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	framework := writeFakeNode(t, "#!/bin/sh\nprintf '{\"type\":\"status\",\"ready\":true,\"readiness_state\":\"idle\"}\\n'\nwhile IFS= read -r line; do :; done\n")
 	store, err := NewStore(filepath.Join(root, "state"))
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +67,7 @@ func TestBrokerDerivesLiveStateFromChannelCoreReadinessForDowngrade(t *testing.T
 	if err := store.SaveRegistration(reg); err != nil {
 		t.Fatal(err)
 	}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log})
+	broker, cancel := liveBroker(t, Config{Framework: framework, Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log})
 	defer cancel()
 	waitForInstance(t, broker, home, func(inst InstanceStatus) bool {
 		return inst.Phase == PhaseActive && !inst.LastInspectAt.IsZero() && inst.LastState == "idle"
@@ -97,8 +97,7 @@ func TestBrokerRestoresPauseBeforeChildDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputPath := filepath.Join(root, "input.txt")
-	writeFakeOATS(t, root, inputPath)
-	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	framework := frameworktest.Write(t, writeFakeOATS(t, root, inputPath))
 	server := mailServer(t, "paused mail")
 	grantHome := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read", "mail.send"})
 	home := filepath.Join(root, "terminal")
@@ -113,7 +112,7 @@ func TestBrokerRestoresPauseBeforeChildDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := &logCapture{}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: logs.log})
+	broker, cancel := liveBroker(t, Config{Framework: framework, Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: logs.log})
 	defer cancel()
 	waitForInstance(t, broker, home, func(inst InstanceStatus) bool { return inst.ChannelCore.Running })
 	broker.dispatch(grantHome, awid.AgentEvent{Type: awid.AgentEventActionableMail, MessageID: "mail-1", ConversationID: "conv-1"})
@@ -144,8 +143,7 @@ func TestBrokerInitialSnapshotWaitsForAppliedRebind(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputPath := filepath.Join(root, "input.txt")
-	writeFakeOATS(t, root, inputPath)
-	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	framework := frameworktest.Write(t, writeFakeOATS(t, root, inputPath))
 	oldServer := mailServer(t, "removed snapshot mail")
 	newServer := mailServer(t, "applied snapshot mail")
 	oldHome := writeGrantHome(t, filepath.Join(root, "old"), oldServer.URL, []string{"events.read", "mail.read", "mail.send"})
@@ -157,7 +155,7 @@ func TestBrokerInitialSnapshotWaitsForAppliedRebind(t *testing.T) {
 	logs := &logCapture{}
 	var broker *Broker
 	openedNew := make(chan struct{}, 1)
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: logs.log, OpenStream: func(_ context.Context, identityHome, teamID string) (run.EventStreamOpener, error) {
+	broker, cancel := liveBroker(t, Config{Framework: framework, Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: logs.log, OpenStream: func(_ context.Context, identityHome, teamID string) (run.EventStreamOpener, error) {
 		if identityHome != newHome {
 			return func(context.Context, time.Time) (awid.EventSource, error) {
 				return &oneEventSource{event: awid.AgentEvent{Type: awid.AgentEventChannelReconnected}}, nil
@@ -210,8 +208,7 @@ func TestBrokerBindingChangeRestartsChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputPath := filepath.Join(root, "input.txt")
-	writeFakeOATS(t, root, inputPath)
-	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	framework := frameworktest.Write(t, writeFakeOATS(t, root, inputPath))
 	oldServer := mailServer(t, "old mail")
 	newServer := mailServer(t, "new mail")
 	oldHome := writeGrantHome(t, filepath.Join(root, "old"), oldServer.URL, []string{"events.read", "mail.read", "mail.send"})
@@ -221,7 +218,7 @@ func TestBrokerBindingChangeRestartsChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := &logCapture{}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: logs.log})
+	broker, cancel := liveBroker(t, Config{Framework: framework, Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: logs.log})
 	defer cancel()
 	if err := broker.Register(Registration{Home: home, IdentityHome: oldHome, Delivery: DeliverySession}); err != nil {
 		t.Fatal(err)
@@ -251,15 +248,14 @@ func TestBrokerPauseDuringChildCreationReachesNewChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputPath := filepath.Join(root, "input.txt")
-	writeFakeOATS(t, root, inputPath)
-	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	framework := frameworktest.Write(t, writeFakeOATS(t, root, inputPath))
 	server := mailServer(t, "creation pause mail")
 	grantHome := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read", "mail.send"})
 	home := filepath.Join(root, "terminal")
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log})
+	broker, cancel := liveBroker(t, Config{Framework: framework, Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log})
 	defer cancel()
 	if err := broker.Register(Registration{Home: home, IdentityHome: grantHome, Delivery: DeliverySession}); err != nil {
 		t.Fatal(err)
@@ -291,8 +287,7 @@ func TestBrokerIgnoresStaleInactiveGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputPath := filepath.Join(root, "input.txt")
-	writeFakeOATS(t, root, inputPath)
-	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	framework := frameworktest.Write(t, writeFakeOATS(t, root, inputPath))
 	oldServer := mailServer(t, "old inactive mail")
 	newServer := mailServer(t, "new inactive mail")
 	oldHome := writeGrantHome(t, filepath.Join(root, "old"), oldServer.URL, []string{"events.read", "mail.read", "mail.send"})
@@ -302,7 +297,7 @@ func TestBrokerIgnoresStaleInactiveGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := &logCapture{}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: logs.log})
+	broker, cancel := liveBroker(t, Config{Framework: framework, Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: logs.log})
 	defer cancel()
 	if err := broker.Register(Registration{Home: home, IdentityHome: oldHome, Delivery: DeliverySession}); err != nil {
 		t.Fatal(err)
@@ -334,15 +329,14 @@ func TestBrokerDeregisterStopsBeforeDeletingState(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputPath := filepath.Join(root, "input.txt")
-	writeFakeOATS(t, root, inputPath)
-	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	framework := frameworktest.Write(t, writeFakeOATS(t, root, inputPath))
 	server := mailServer(t, "deregister mail")
 	grantHome := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read", "mail.send"})
 	home := filepath.Join(root, "terminal")
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log})
+	broker, cancel := liveBroker(t, Config{Framework: framework, Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log})
 	defer cancel()
 	if err := broker.Register(Registration{Home: home, IdentityHome: grantHome, Delivery: DeliverySession}); err != nil {
 		t.Fatal(err)
@@ -372,15 +366,14 @@ func TestBrokerDeregisterThenSameHomeRegisterStartsFreshAndDelivers(t *testing.T
 		t.Fatal(err)
 	}
 	inputPath := filepath.Join(root, "input.txt")
-	writeFakeOATS(t, root, inputPath)
-	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	framework := frameworktest.Write(t, writeFakeOATS(t, root, inputPath))
 	server := mailServer(t, "reactivated mail")
 	grantHome := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read", "mail.send"})
 	home := filepath.Join(root, "terminal")
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log})
+	broker, cancel := liveBroker(t, Config{Framework: framework, Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log})
 	defer cancel()
 	reg := Registration{Home: home, IdentityHome: grantHome, Delivery: DeliverySession}
 	if err := broker.Register(reg); err != nil {
@@ -414,15 +407,14 @@ func TestBrokerExplicitRegisterReactivatesInactiveHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputPath := filepath.Join(root, "input.txt")
-	writeFakeOATS(t, root, inputPath)
-	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	framework := frameworktest.Write(t, writeFakeOATS(t, root, inputPath))
 	server := mailServer(t, "explicit reactivate mail")
 	grantHome := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read", "mail.send"})
 	home := filepath.Join(root, "terminal")
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log})
+	broker, cancel := liveBroker(t, Config{Framework: framework, Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: (&logCapture{}).log})
 	defer cancel()
 	reg := Registration{Home: home, IdentityHome: grantHome, Delivery: DeliverySession}
 	if err := broker.Register(reg); err != nil {
@@ -453,8 +445,7 @@ func TestBrokerExplicitRegisterFencesStaleInactiveCallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputPath := filepath.Join(root, "input.txt")
-	writeFakeOATS(t, root, inputPath)
-	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	framework := frameworktest.Write(t, writeFakeOATS(t, root, inputPath))
 	server := mailServer(t, "stale inactive fenced mail")
 	grantHome := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read", "mail.send"})
 	home := filepath.Join(root, "terminal")
@@ -462,7 +453,7 @@ func TestBrokerExplicitRegisterFencesStaleInactiveCallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := &logCapture{}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: logs.log})
+	broker, cancel := liveBroker(t, Config{Framework: framework, Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: logs.log})
 	defer cancel()
 	reg := Registration{Home: home, IdentityHome: grantHome, Delivery: DeliverySession}
 	if err := broker.Register(reg); err != nil {
@@ -618,8 +609,7 @@ func TestBrokerInactiveStopsChildAndDropsLaterEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputPath := filepath.Join(root, "input.txt")
-	writeFakeOATS(t, root, inputPath)
-	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	framework := frameworktest.Write(t, writeFakeOATS(t, root, inputPath))
 	server := mailServer(t, "inactive mail")
 	grantHome := writeGrantHome(t, root, server.URL, []string{"events.read", "mail.read", "mail.send"})
 	home := filepath.Join(root, "terminal")
@@ -627,7 +617,7 @@ func TestBrokerInactiveStopsChildAndDropsLaterEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := &logCapture{}
-	broker, cancel := liveBroker(t, Config{Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: logs.log})
+	broker, cancel := liveBroker(t, Config{Framework: framework, Store: store, Session: session.NewFake(session.Inspection{}), ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t), Log: logs.log})
 	defer cancel()
 	if err := broker.Register(Registration{Home: home, IdentityHome: grantHome, Delivery: DeliverySession}); err != nil {
 		t.Fatal(err)
@@ -651,13 +641,12 @@ func TestChannelCoreStatusSnapshotIsRaceSafe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFakeNode(t, root, "#!/bin/sh\nwhile :; do printf '{\"type\":\"status\",\"binding_id\":\"b1\",\"error\":\"boom\"}\\n'; printf '{\"type\":\"status\",\"binding_id\":\"b1\",\"trace_stage\":\"lane_job_completed\",\"trace_message_id\":\"m1\"}\\n'; done\n")
+	framework := writeFakeNode(t, "#!/bin/sh\nwhile :; do printf '{\"type\":\"status\",\"binding_id\":\"b1\",\"error\":\"boom\"}\\n'; printf '{\"type\":\"status\",\"binding_id\":\"b1\",\"trace_stage\":\"lane_job_completed\",\"trace_message_id\":\"m1\"}\\n'; done\n")
 	store, err := NewStore(filepath.Join(root, "state"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", root)
-	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: filepath.Join(root, "terminal")}, channelCoreChildConfig{})
+	child := NewChannelCoreRunner(store).StartChild(context.Background(), Registration{Home: filepath.Join(root, "terminal")}, channelCoreChildConfig{Framework: framework})
 	defer child.Stop()
 	deadline := time.Now().Add(300 * time.Millisecond)
 	for time.Now().Before(deadline) {

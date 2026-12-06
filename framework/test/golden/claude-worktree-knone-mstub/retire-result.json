@@ -1,0 +1,21 @@
+{
+  "retired": "dev-claude-worktree-knone-mstub",
+  "agent": "dev",
+  "retention": {
+    "worktree": "retained",
+    "movedTo": "<base>/deployment/.agents/worktrees/ws/agents-dev-claude-worktree-knone-mstub",
+    "branch": "agents/dev-claude-worktree-knone-mstub",
+    "detachedAt": null,
+    "recordedBranch": "agents/dev-claude-worktree-knone-mstub"
+  },
+  "worktreeRemoved": false,
+  "branchDeleted": false,
+  "removedDir": true,
+  "capabilityMeta": {
+    "golden.messaging": {
+      "retired": true,
+      "ran": "retire",
+      "alias": "dev-claude-worktree-knone-mstub"
+    }
+  }
+}

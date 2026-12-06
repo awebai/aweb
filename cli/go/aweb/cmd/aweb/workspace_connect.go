@@ -60,7 +60,7 @@ func newWorkspaceCommand() *cobra.Command {
 }
 
 func newWorkspaceConnectCmd() *cobra.Command {
-	var service, team, human, humanDomain string
+	var service, team, human, humanDomain, connectBinding string
 	cmd := &cobra.Command{
 		Use:   "connect",
 		Short: "Connect this home to its team's service using its team certificate",
@@ -70,6 +70,9 @@ func newWorkspaceConnectCmd() *cobra.Command {
 			"verify them as a human. No home is selected or written." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("expected-binding-file") {
+				return runGuardedConnect(cmd, connectBinding, team, service)
+			}
 			if personRequested(cmd) {
 				person, err := selectPerson(cmd, human, humanDomain)
 				if err != nil {
@@ -94,6 +97,7 @@ func newWorkspaceConnectCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&service, "service", "", "The service's exact API base")
 	cmd.Flags().StringVar(&team, "team", "", "Canonical AWID team id; defaults to the home's active team")
+	cmd.Flags().StringVar(&connectBinding, "expected-binding-file", "", "A seat binding's connect effect: connect the activated seat to its bound team's service")
 	addPersonFlags(cmd, &human, &humanDomain, "Connect")
 	return cmd
 }
@@ -115,11 +119,20 @@ func newWorkspaceConnectCmd() *cobra.Command {
 // (standinghome.Registries), connect carries the identity's ID statement
 // alone, read at the identity's own pin (idStatementSource).
 func executeWorkspaceConnect(ctx context.Context, home standinghome.Home, serviceURL, teamID string, resolver awid.TXTResolver) (connectOutput, error) {
+	return executeWorkspaceConnectWith(ctx, home, serviceURL, teamID, resolver, nil)
+}
+
+// executeWorkspaceConnectWith is executeWorkspaceConnect with expect, when
+// given, checked against the selection connect captures under its lock
+// before any request and against the one it reselects under its lock before
+// recording; with expect, a selection that changed or crossed is a
+// seat_binding_mismatch, the guarded connect's refusal.
+func executeWorkspaceConnectWith(ctx context.Context, home standinghome.Home, serviceURL, teamID string, resolver awid.TXTResolver, expect func(connectSelection) error) (connectOutput, error) {
 	base, err := checkServiceBase(serviceURL)
 	if err != nil {
 		return connectOutput{}, err
 	}
-	selection, signingKey, err := lockedSelection(home, teamID, base)
+	selection, signingKey, err := lockedSelection(home, teamID, base, expect)
 	if err != nil {
 		return connectOutput{}, err
 	}
@@ -148,7 +161,7 @@ func executeWorkspaceConnect(ctx context.Context, home standinghome.Home, servic
 	case strings.TrimSpace(resp.WorkspaceID) == "":
 		return connectOutput{}, fmt.Errorf("the service's connect answer has no workspace for %s", selection.teamID)
 	}
-	if err := recordConnect(home, selection, base, hostname, resp); err != nil {
+	if err := recordConnect(home, selection, base, hostname, resp, expect); err != nil {
 		return connectOutput{}, err
 	}
 	return connectOutput{
@@ -278,13 +291,32 @@ func selectConnect(home standinghome.Home, teamID, base string) (connectSelectio
 
 // lockedSelection reads the selection under the home's write lock and
 // releases the lock before any request.
-func lockedSelection(home standinghome.Home, teamID, base string) (connectSelection, ed25519.PrivateKey, error) {
+func lockedSelection(home standinghome.Home, teamID, base string, expect func(connectSelection) error) (connectSelection, ed25519.PrivateKey, error) {
 	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, standinghome.MarkerFile))
 	if err != nil {
 		return connectSelection{}, nil, fmt.Errorf("lock %s: %w", filepath.ToSlash(home.Root), err)
 	}
 	defer lock.Close()
-	return selectConnect(home, teamID, base)
+	selection, key, err := selectConnect(home, teamID, base)
+	if err != nil {
+		return connectSelection{}, nil, expectedSelectionError(expect, err)
+	}
+	if expect != nil {
+		if err := expect(selection); err != nil {
+			return connectSelection{}, nil, err
+		}
+	}
+	return selection, key, nil
+}
+
+// expectedSelectionError is a selection error as a guarded connect answers
+// it: a crossed local registry is a seat_binding_mismatch; every other
+// error, and every error of an ordinary connect, passes as it is.
+func expectedSelectionError(expect func(connectSelection) error, err error) error {
+	if expect != nil && standinghome.CrossedRegistry(err) {
+		return seatBindingMismatch("the home's own records disagree on its team's registry: %v", err)
+	}
+	return err
 }
 
 // afterConnectSent runs between the connect request and recording its
@@ -306,7 +338,7 @@ var saveConnectedWorkspace = awconfig.SaveWorktreeWorkspaceTo
 // registry, and no other service recorded meanwhile. An update this connect
 // began and was interrupted in is completed by running it again; until then
 // standinghome.LoadService refuses the home.
-func recordConnect(home standinghome.Home, selection connectSelection, base, hostname string, resp *connectResponse) error {
+func recordConnect(home standinghome.Home, selection connectSelection, base, hostname string, resp *connectResponse, expect func(connectSelection) error) error {
 	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, standinghome.MarkerFile))
 	if err != nil {
 		return fmt.Errorf("lock %s: %w", filepath.ToSlash(home.Root), err)
@@ -317,9 +349,12 @@ func recordConnect(home standinghome.Home, selection connectSelection, base, hos
 	return awconfig.UpdateCredentials(home.Root, op, func(begin func() error) error {
 		current, _, err := selectConnect(home, selection.teamID, base)
 		if err != nil {
-			return err
+			return expectedSelectionError(expect, err)
 		}
 		if !current.same(selection) {
+			if expect != nil {
+				return seatBindingMismatch("the membership in %s changed while connecting; nothing was recorded", selection.teamID)
+			}
 			return fmt.Errorf("the membership in %s changed while connecting; connect again", selection.teamID)
 		}
 		if err := begin(); err != nil {

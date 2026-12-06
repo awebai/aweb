@@ -1,0 +1,375 @@
+/* oats desktop — shared design tokens + view styles.
+   White follows the supplied Desktop/Sidebar specification with orange accents;
+   Solarized restores the prior warm-paper palette, and Dark takes the prototype's
+   Tokyo Night hues (the Desktop UI rework, slice 3c; its terminal colours are kept).
+   All three hold WCAG AA (≥4.5:1) for text
+   on their inventoried surfaces. Views under renderer/views/ style themselves
+   with these semantic tokens only — never raw colors or text transparency. */
+/* Shared rhythm (every theme): a section title to its content, and one section to
+   the next. Similar components use these, so forms, inspectors and panels line up. */
+:root { --title-gap: 10px; --section-gap: 20px; }
+/* The prototype's scale (the Desktop UI rework, slice 3c: the Workspace pages, frame A of the prototype), shared by
+   every theme. Spacing in 4px steps; one type size per role: a small uppercase label (a group or section heading, a
+   pill), a meta line (what a row does, its counts), a card's description, the chrome's body, a row's name, a card's
+   name, a page's title; the label's tracking and weight, a row's and a card's name weight; radii for a pill, a
+   control and a card; a list row's height. */
+:root {
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 24px; --space-6: 28px;
+  --text-label: 11px; --text-meta: 12px; --text-desc: 12.5px; --text-body: 13px; --text-name: 13.5px; --text-card-name: 15px; --text-title: 17px;
+  --label-tracking: .06em; --label-weight: 600; --name-weight: 600; --card-name-weight: 650;
+  --radius-tag: 4px; --radius-control: 6px; --radius-card: 8px; --row-h: 40px;
+}
+/* The default monospace face, bundled so it is the same on every machine
+   (Inconsolata, SIL OFL 1.1: fonts/README.md). The terminal and the UI's code,
+   paths and chord hints share it, ahead of the OS stack. `block`: text waits for
+   the face rather than painting the fallback, and theme.mjs keeps xterm from
+   measuring its cells before it has loaded. */
+@font-face {
+  font-family: "Inconsolata"; src: url("fonts/Inconsolata-VF.ttf") format("truetype");
+  font-weight: 200 900; font-stretch: 50% 200%; font-style: normal; font-display: block;
+}
+:root { --mono: "Inconsolata", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+/* The chrome is the system sans (D2, the Desktop UI rework): nothing sets --ui-font any more, so every UI font rule,
+   which reads var(--ui-font, <its own stack>), is its own system stack. The font choice sets only the terminals'
+   --term-font-family (theme.mjs fontStacks). */
+
+:root, [data-theme="dark"] {
+  color-scheme: dark;     /* native lists, scrollbars and pickers follow the theme */
+  --bg: #1a1b26;          /* app background */
+  --surface: #1f2130;     /* cards, raised rows */
+  --sidebar: #16161e;     /* the sidebar's ground: the prototype's sunken tone, under --bg (slice 3d); the other themes' --surface */
+  --surface-2: #24273a;   /* hover / raised */
+  --border: #2f3244;
+  --tree-line: #3b3f57; --tree-link: #7880a8; /* decorative tree edges / the dotted sibling link */
+  --tree-stroke: #7880a8; /* the sidebar's solid lines for related work: 3:1 on surface, surface-2, sel */
+  --fg: #c0caf5;          /* primary text  (10.6:1 on bg) */
+  --muted: #9aa2c8;       /* secondary text (6.4:1 on surface); the prototype's #6b7394 dim is 3.4:1, lifted to AA */
+  --faint: #9098bf;       /* tertiary/disabled; AA where also used as metadata */
+  --nav-fg: #8d95bb;    /* subtly darker than muted; AA on nav surfaces */
+  --accent: #7aa2f7;      /* interactive */
+  --accent-fg: #16161e;
+  --primary-bg: #c0caf5; --primary-fg: #1a1b26; /* the opaque ink/canvas pair */
+  --violet: #bb9af7;
+  --ok: #9ece6a; --warn: #e0af68; --danger: #f7768e;
+  --chip-bg: #292e42; --chip-fg: #a9b1d6;
+  --sel: #262c45;         /* opaque selected surface; contrast is testable */
+  /* Workspace v4: running dot (graphic only), amber attention (text is --warn), neutral
+     reason/tag fill, and the soft border of a selected card. */
+  --live: #7aa2f7; --attn-bg: #2f2b22; --attn-border: #6b5a30; --tag-bg: #292e42; --sel-border: #3d59a1; --attn-dot: #e0af68;
+  --bar-h: 44px;          /* one top-bar height everywhere — borders align across panes (slice 3d: the prototype's 44px tab row) */
+  /* The terminal's ground is the app's own --bg, as the prototype draws it (slice 3d, Dark only); its cell geometry is
+     untouched. Two colours moved with it to keep their ratios: ANSI black (4.5:1) and a drag's selection (3:1). */
+  --term-bg: #1a1b26;     /* transcript surface follows the theme */
+  --term-fg: #e6edf3;
+  --term-sel: #3570a8;    /* a drag's selection: 3:1 on --term-bg (a UI state, WCAG 1.4.11), its text 4.5:1 */
+  --term-sel-fg: #f5f9ff;
+  /* xterm typography: the bundled Inconsolata, then the OS monospace stack; user overrides persist via theme.mjs */
+  --term-font-family: "Inconsolata", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --term-font-size: 15px; /* Inconsolata at 15px: the operator's default (2026-10-02), the bundled face's; applyFont sets 13px inline while the terminals are in Omarchy's font, and every reset lands on theme.mjs terminalDefaultSize() */
+  --term-font-weight: 400; /* light on dark already matches a native macOS terminal's smoothed stroke (Ghostty font-thicken); xterm's normal */
+  --shadow: 0 1px 3px rgb(0 0 0 / .4);
+  --shadow-popover: 0 12px 32px rgb(0 0 0 / .35);
+  --shadow-modal: 0 30px 80px rgb(0 0 0 / .35);
+  --scrim: rgb(0 0 0 / .6);
+  /* ── terminal ANSI set (feeds the xterm.js theme via theme.mjs) ── */
+  --ansi-black: #7b8794; --ansi-red: #ff7b72; --ansi-green: #4ac26b; --ansi-yellow: #d9a032;
+  --ansi-blue: #6cb2ff; --ansi-magenta: #c297ff; --ansi-cyan: #4ed1db; --ansi-white: #c3ccd6;
+  --ansi-bright-black: #8b949e; --ansi-bright-red: #ffa198; --ansi-bright-green: #63e084;
+  --ansi-bright-yellow: #edbb4a; --ansi-bright-blue: #8cc5ff; --ansi-bright-magenta: #d5b3ff;
+  --ansi-bright-cyan: #70e0e8; --ansi-bright-white: #f5f9ff;
+  /* ── component tokens (thin aliases — themes rarely override) ── */
+  --md-code-bg: #ffffff10; --md-rule: #ffffff2e;
+  /* --graph-edge draws connectors, which are meaningful graphics: ≥3:1 on bg/surface/surface-2 (WCAG 1.4.11). */
+  --graph-edge: #6f77a0; --graph-edge-coord: #7aa2f7;
+  /* Opaque identity pairs: fixed names only, never CSS supplied by a soul. */
+  /* --instance-<colour>: an instance's colour on its dot (#1421), its soul's -fg here; "This computer" holds it at 3:1
+     on every fill (host-theme.mjs), leaving the soul pair as calibrated. */
+  --soul-sand-bg: #393128; --soul-sand-fg: #d4b991; --instance-sand: #d4b991;
+  --soul-sage-bg: #29392e; --soul-sage-fg: #a9c6ad; --instance-sage: #a9c6ad;
+  --soul-slate-bg: #2b3542; --soul-slate-fg: #afc1d6; --instance-slate: #afc1d6;
+  --soul-mauve-bg: #3b2e3b; --soul-mauve-fg: #d0aec7; --instance-mauve: #d0aec7;
+  --soul-clay-bg: #3e302b; --soul-clay-fg: #d5b09a; --instance-clay: #d5b09a;
+  --soul-olive-bg: #343828; --soul-olive-fg: #bdc393; --instance-olive: #bdc393;
+  /* Harness marks (identity-marks.mjs): -fg paints the mark, -bg its tile,
+     held at AA though a mark needs only 3:1. Claude: the ivory spark on our
+     own terracotta (not Anthropic's Clay), the same in every theme. Pi: the
+     pi.dev badge in its own dark-scheme #f6f6f6 on a quiet tile. Codex: an
+     inverse tile, light here, dark in the light themes. */
+  --runtime-claude-bg: #b4532f; --runtime-claude-fg: #fff7ea;
+  --runtime-pi-bg: #292e42; --runtime-pi-fg: #f6f6f6;
+  --runtime-codex-bg: #c0caf5; --runtime-codex-fg: #1a1b26;
+  --runtime-unknown-bg: #5f5f5a; --runtime-unknown-fg: #ffffff;
+}
+[data-theme="light"] {
+  color-scheme: light;
+  /* Off-white / white / ink / orange (not error red). AA deviations:
+     --faint replaces the export's #9a9a95 (2.57:1 on canvas) with opaque ink.
+     Deep orange #ad5500 on pale-orange --sel is 4.61:1; brighter orange
+     would fail for small text. Success stays green, errors stay red. */
+  --bg: #f4f4f1;
+  --surface: #ffffff;
+  --sidebar: #ffffff;     /* the sidebar's ground: --surface here */
+  --surface-2: #f8f8f6;
+  --border: #e3e3df;
+  --tree-line: #cfcfca; --tree-link: #858580; /* tree connectors; the dotted link holds 3:1 on surface, surface-2, sel (#1312) */
+  --tree-stroke: #858580; /* the solid related-work lines hold 3:1 on surface, surface-2, sel */
+  --fg: #1a1a18;
+  --muted: #5f5f5a;
+  --faint: #686862;
+  --nav-fg: #50504b;
+  --accent: #ad5500;
+  --accent-fg: #ffffff;
+  --primary-bg: #1a1a18; --primary-fg: #ffffff;
+  --violet: #6d4ee0;
+  --ok: #267548; --warn: #725500; --danger: #b52f35;
+  --chip-bg: #f4f4f1; --chip-fg: #5f5f5a;
+  --sel: #fff0df;
+  --live: #d06a00; --attn-bg: #fbf1dc; --attn-border: #e0c48f; --tag-bg: #efefeb; --sel-border: #f3cfa6; --attn-dot: #c98a1b;
+  --term-bg: #ffffff;
+  --term-fg: #1a1a18;
+  --term-sel: #6394d4;
+  --term-sel-fg: #1a1a18;
+  --term-font-weight: 475; /* Chromium draws dark-on-light text lighter: 475 matches a native macOS terminal's smoothed stroke (Ghostty font-thicken) */
+  --shadow: 0 1px 3px rgb(26 26 24 / .06);
+  --shadow-popover: 0 12px 32px rgb(26 26 24 / .18);
+  --shadow-modal: 0 30px 80px rgb(0 0 0 / .22);
+  --scrim: rgb(26 26 24 / .46);
+  /* Local ANSI remap: neutral inks follow the white terminal; chromatic
+     ANSI colors retain distinct meanings, independent of app selection. */
+  --ansi-black: #686862; --ansi-red: #b52f35; --ansi-green: #267548; --ansi-yellow: #725500;
+  --ansi-blue: #155d91; --ansi-magenta: #9d2b61; --ansi-cyan: #0f6863; --ansi-white: #5f5f5a;
+  --ansi-bright-black: #5f5f5a; --ansi-bright-red: #a43a14; --ansi-bright-green: #28794d;
+  --ansi-bright-yellow: #725500; --ansi-bright-blue: #155f96; --ansi-bright-magenta: #9d2b61;
+  --ansi-bright-cyan: #0f6863; --ansi-bright-white: #1a1a18;
+  /* White over canvas paints approximately --surface-2. A dark overlay on
+     this canvas would fail AA for syntax accent/violet. Keep alpha tested. */
+  --md-code-bg: #ffffff60; --md-rule: #1a1a182e;
+  --graph-edge: #8c8c86; --graph-edge-coord: #ad5500;
+  /* Opaque identity pairs: fixed names only, never CSS supplied by a soul. */
+  --soul-sand-bg: #eee5d7; --soul-sand-fg: #665239; --instance-sand: #665239;
+  --soul-sage-bg: #e2ebe2; --soul-sage-fg: #46634b; --instance-sage: #46634b;
+  --soul-slate-bg: #e3e8ee; --soul-slate-fg: #485d71; --instance-slate: #485d71;
+  --soul-mauve-bg: #eee3eb; --soul-mauve-fg: #74536a; --instance-mauve: #74536a;
+  --soul-clay-bg: #f0e2da; --soul-clay-fg: #79533f; --instance-clay: #79533f;
+  --soul-olive-bg: #e9eadb; --soul-olive-fg: #5d623b; --instance-olive: #5d623b;
+  /* Harness marks: see the dark block. Pi keeps its badge's own #111111. */
+  --runtime-claude-bg: #b4532f; --runtime-claude-fg: #fff7ea;
+  --runtime-pi-bg: #efefeb; --runtime-pi-fg: #111111;
+  --runtime-codex-bg: #24292f; --runtime-codex-fg: #f6f8fa;
+  --runtime-unknown-bg: #5f5f5a; --runtime-unknown-fg: #ffffff;
+}
+[data-theme="solarized"] {
+  color-scheme: light;
+  /* Solarized Light semantic + ANSI palette restored verbatim from b280ce1b.
+     New chrome tokens below complement it without remapping the old colors. */
+  --bg: #f3eddd;
+  --surface: #fdf6e3;
+  --sidebar: #fdf6e3;     /* the sidebar's ground: --surface here */
+  --surface-2: #f0e9d2;
+  --border: #ddd4bc;
+  --tree-line: #cfc6ab; --tree-link: #728384; /* the dotted link holds 3:1 on surface, surface-2, sel (#1312) */
+  --tree-stroke: #728384; /* the solid related-work lines hold 3:1 on surface, surface-2, sel */
+  --fg: #37424a;
+  --muted: #56676d;
+  --faint: #55666b;
+  --nav-fg: #4b5b61;
+  --primary-bg: #37424a; --primary-fg: #fdf6e3;
+  --accent: #155f96;
+  --accent-fg: #ffffff;
+  --violet: #7f3f98;
+  --ok: #465f00; --warn: #725500; --danger: #b52f35;
+  --chip-bg: #ede5cc; --chip-fg: #56676d;
+  --sel: #dce7e8;
+  --live: #155f96; --attn-bg: #f6e7c1; --attn-border: #d8bd7e; --tag-bg: #ebe3c9; --sel-border: #a9c3d4; --attn-dot: #b58900;
+  --term-bg: #fdf6e3;
+  --term-fg: #52666c;
+  --term-sel: #586e75;    /* base01: no light fill holds 3:1 on base3 and 4.5:1 under its text */
+  --term-sel-fg: #fdf6e3;
+  --term-font-weight: 450; /* Chromium draws dark-on-light text lighter: 450 matches a native macOS terminal's smoothed stroke (Ghostty font-thicken) */
+  --shadow: 0 1px 3px rgb(88 110 117 / .14);
+  --shadow-popover: 0 12px 32px rgb(88 110 117 / .18);
+  --shadow-modal: 0 30px 80px rgb(0 0 0 / .22);
+  --scrim: rgb(0 43 54 / .46);
+  /* solarized ANSI remap — base colors stay AA-readable on paper */
+  --ansi-black: #55666b; --ansi-red: #b52f35; --ansi-green: #465f00; --ansi-yellow: #725500;
+  --ansi-blue: #155d91; --ansi-magenta: #9d2b61; --ansi-cyan: #0f6863; --ansi-white: #56676d;
+  --ansi-bright-black: #56676d; --ansi-bright-red: #a43a14; --ansi-bright-green: #4f6f00;
+  --ansi-bright-yellow: #725500; --ansi-bright-blue: #155f96; --ansi-bright-magenta: #9d2b61;
+  --ansi-bright-cyan: #0f6863; --ansi-bright-white: #37424a;
+  --md-code-bg: #58637510; --md-rule: #5863752e;
+  --graph-edge: #8e846f; --graph-edge-coord: #1f6fb2;
+  /* Opaque identity pairs: fixed names only, never CSS supplied by a soul. */
+  --soul-sand-bg: #eee5d7; --soul-sand-fg: #665239; --instance-sand: #665239;
+  --soul-sage-bg: #e2ebe2; --soul-sage-fg: #46634b; --instance-sage: #46634b;
+  --soul-slate-bg: #e3e8ee; --soul-slate-fg: #485d71; --instance-slate: #485d71;
+  --soul-mauve-bg: #eee3eb; --soul-mauve-fg: #74536a; --instance-mauve: #74536a;
+  --soul-clay-bg: #f0e2da; --soul-clay-fg: #79533f; --instance-clay: #79533f;
+  --soul-olive-bg: #e9eadb; --soul-olive-fg: #5d623b; --instance-olive: #5d623b;
+  /* Harness marks: see the dark block. Pi keeps its badge's own #111111. */
+  --runtime-claude-bg: #b4532f; --runtime-claude-fg: #fff7ea;
+  --runtime-pi-bg: #ebe3c9; --runtime-pi-fg: #111111;
+  --runtime-codex-bg: #37424a; --runtime-codex-fg: #fdf6e3;
+  --runtime-unknown-bg: #5f5f5a; --runtime-unknown-fg: #ffffff;
+}
+
+/* ── control rules (design v4.1, board 7; renderer/README.md "Control rules") ──
+   Focus (rule 2). Pointer interaction never draws a ring: visuals hang off
+   :focus-visible, never :focus, so a clicked button, tab, segment, row or link
+   stays quiet. Keyboard focus stays visible (WCAG 2.4.7) as the brand tint plus
+   a 1px accent edge, not a 2px offset ring. The edge is an inset outline: on a
+   bordered control it overlays the border (the border turns accent), on a
+   borderless one it is the inner pixel, and it never fights a component's own
+   box-shadow. The tint is deliberately low-specificity ((0,1,1)): a control that
+   paints its own opaque pair (primary, danger) keeps it and shows the edge only.
+   On such a fill the inset edge would be invisible (accent on --primary-bg is
+   1.52-3.38:1, on --danger 1.08-1.19:1), so there the same 1px edge sits 1px
+   OUTSIDE, on the surface around the control (accent on --bg, --surface,
+   --surface-2, --term-bg and --sel is AA in every theme). A new control that
+   paints its own opaque fill joins this list (or restates the offset itself). */
+:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+:is(button, a, summary):focus-visible { background: var(--sel); }
+:where(button.primary, .lifecycle-confirm, button.fspawn, button.spawn-act, button.forge-send, .context-panel-action,
+  .capability-nav button[aria-current="true"], button.auto-switch[aria-checked="true"]):focus-visible { outline-offset: 1px; }
+/* Checkboxes and radios are too small for an inset edge: the same 1px line sits just outside. */
+input:is([type="checkbox"], [type="radio"]):focus-visible { outline-offset: 1px; }
+/* Fields (rule 3). A text field has one frame: its own border, or its wrapper's
+   (wrapper:focus-within turns it accent). The <input> itself never draws an
+   outline or a second ring, in any state. */
+:is(input:not([type="checkbox"]):not([type="radio"]), textarea, select):focus-visible { outline: none; border-color: var(--accent); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+
+::selection { background: var(--sel); color: var(--fg); }
+
+/* ── shared primitives ── */
+.oats-view { display: flex; min-height: 0; height: 100%; background: var(--bg); color: var(--fg);
+            font-weight: normal; font-size: 13px; line-height: 1.45; font-family: var(--ui-font, -apple-system, "Segoe UI", system-ui, sans-serif);
+            -webkit-font-smoothing: antialiased; }
+.oats-view * { box-sizing: border-box; }
+.oats-view .chip { background: var(--chip-bg); color: var(--chip-fg); border-radius: 999px; font-size: 10.5px;
+                  padding: 1px 8px; font-weight: 550; }
+.oats-view .chip.dirty { color: var(--warn); }
+.oats-view .chip.rt { color: var(--accent); }
+.oats-view .empty { color: var(--muted); text-align: center; padding: 60px 30px; font-size: 13.5px; white-space: normal; }
+.oats-view .empty .big { font-size: 32px; display: block; margin-bottom: 12px; color: var(--faint); }
+.oats-view .empty code { background: var(--chip-bg); border-radius: 6px; padding: 1px 7px; font-size: 12px; }
+.oats-view button.act { background: var(--surface); color: var(--fg); border: 1px solid var(--border); border-radius: 7px;
+                       min-height: 32px; padding: 5px 14px; cursor: pointer; font-size: 12.5px; font-weight: 650; font-family: inherit; }
+.oats-view button.act:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+/* Keyboard focus tints plain .act buttons (the global edge already turns the border accent). Primaries keep
+   their pair; danger ink is not AA on the dark tint (4.27:1), so .danger shows the edge only. */
+.oats-view button.act:not(.primary):not(.danger):focus-visible { background: var(--sel); }
+/* Opt-in primaries only: never recolor every .act or its descendants. */
+.oats-view button.act.primary { background: var(--primary-bg); color: var(--primary-fg); border-color: var(--primary-bg); }
+.oats-view button.act.primary:hover:not(:disabled) { background: var(--primary-bg); color: var(--primary-fg); border-color: var(--primary-bg); }
+.oats-view button.act.danger { color: var(--danger); }
+.oats-view button.act.danger:hover:not(:disabled) { border-color: var(--danger); color: var(--danger); }
+.oats-view button.act:disabled { color: var(--faint); border-color: var(--border); background: var(--surface-2); cursor: default; }
+.oats-view input.field, .oats-view textarea.field {
+  background: var(--surface); border: 1px solid var(--border); color: var(--fg);
+  min-height: 36px; border-radius: 7px; padding: 7px 10px; font-family: inherit; font-size: 12.5px; line-height: 1.45; }
+.oats-view textarea.field { min-height: 64px; }
+.oats-view input.field:focus-visible, .oats-view textarea.field:focus-visible, select.field:focus-visible { outline: none; border-color: var(--accent); }
+.oats-view input.field::placeholder, .oats-view textarea.field::placeholder { color: var(--faint); }
+.oats-view input.field:disabled, .oats-view textarea.field:disabled {
+  background: var(--surface-2); color: var(--faint); cursor: default; }
+/* A native select: every <select class="field">, in a view or not (Brain and Settings render outside
+   .oats-view). The text field's frame and padding with no platform chrome, and a static chevron drawn
+   from two thin --muted gradient strokes over its right padding (a graphic: --muted on --surface and
+   --surface-2 is in the contrast inventory). Its open list and scrollbars follow the theme's
+   color-scheme (above). One rule set: a page may size a select (width, height), never restyle it. */
+select.field {
+  appearance: none; -webkit-appearance: none; border: 1px solid var(--border); border-radius: 7px; color: var(--fg);
+  min-height: 36px; padding: 7px 30px 7px 10px; font-family: inherit; font-size: 12.5px; line-height: 1.45; cursor: pointer;
+  background-color: var(--surface);
+  background-image: linear-gradient(45deg, transparent calc(50% - .9px), var(--muted) calc(50% - .4px), var(--muted) calc(50% + .4px), transparent calc(50% + .9px)),
+    linear-gradient(135deg, transparent calc(50% - .9px), var(--muted) calc(50% - .4px), var(--muted) calc(50% + .4px), transparent calc(50% + .9px));
+  background-position: calc(100% - 17px) calc(50% + 1px), calc(100% - 12px) calc(50% + 1px); background-size: 5px 5px; background-repeat: no-repeat; }
+select.field:disabled { background-color: var(--surface-2); color: var(--faint); cursor: default; }
+
+@keyframes oats-spin { to { transform: rotate(360deg); } }
+.oats-view .spinner { width: 14px; height: 14px; border: 2px solid color-mix(in srgb, var(--fg) 25%, transparent);
+                     border-top-color: var(--accent); border-radius: 50%; animation: oats-spin .7s linear infinite;
+                     display: inline-block; vertical-align: -2px; }
+.oats-view .loading-block { display: flex; align-items: center; gap: 10px; justify-content: center;
+                           padding: 48px 0; color: var(--muted); font-size: 13px; }
+
+/* ── cli degradation card (changes without a compatible oats CLI) ── */
+.oats-view .cli-card, .cli-card { background: var(--surface); border: 1px solid var(--warn); border-radius: 12px;
+            padding: 14px 16px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 10px;
+            max-width: 640px; font-size: 13px; color: var(--fg); }
+.cli-card .cli-head { font-weight: 650; display: flex; align-items: center; gap: 8px; }
+.cli-card .cli-head .glyph { color: var(--warn); }
+.cli-card .cli-body { color: var(--muted); line-height: 1.5; display: flex; flex-direction: column; gap: 10px; }
+.cli-card .cli-explanation { margin: 0; }
+.cli-card .cli-kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 12.5px; }
+.cli-card .cli-kv .k { color: var(--muted); }
+.cli-card .cli-kv .v { color: var(--fg); word-break: break-all; }
+.cli-card .cli-ver { color: var(--muted); }
+.cli-card .cli-install { display: flex; gap: 8px; align-items: center; }
+.cli-card .cli-cmd { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
+            padding: 6px 10px; user-select: all; overflow-x: auto; white-space: nowrap; }
+.cli-card .cli-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.cli-card .cli-docs { color: var(--accent); font-size: 12.5px; }
+.cli-card .cli-status { color: var(--muted); font-size: 12.5px; }
+/* The notice above the tested bound (#1879): one line, its release below it. */
+.cli-card.cli-above-tested { gap: 6px; }
+.cli-card[hidden] { display: none; }
+.cli-card .cli-notice { margin: 0; line-height: 1.5; }
+.cli-card .cli-notice .glyph { color: var(--warn); }
+.cli-card .cli-release { color: var(--accent); font-size: 12.5px; word-break: break-all; }
+
+/* ── cards (summary, spawn) ── */
+.oats-view .cards { padding: 14px 18px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
+.oats-view .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+                  padding: 12px 14px; box-shadow: var(--shadow); }
+.oats-view .card h3 { margin: 0 0 var(--title-gap); font-size: 12px; font-weight: 650; color: var(--muted);
+                     text-transform: uppercase; letter-spacing: .06em; }
+.oats-view .card .body { font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+.oats-view .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 12.5px; }
+.oats-view .kv .k { color: var(--muted); }
+.oats-view .kv .v { color: var(--fg); word-break: break-all; }
+
+
+/* Fixed semantic marker contract. The #app arm supplies enough specificity
+   to beat late-mounted .soul-card .sname .glyph / button styles even in the
+   .oats-view harness. Standalone markers work too. Unknown names stay neutral;
+   attribute contents are never interpolated into CSS values. */
+:is(#app, .oats-view) [data-avatar-color], [data-avatar-color] {
+  background: var(--chip-bg); color: var(--chip-fg);
+}
+:is(#app, .oats-view) [data-avatar-color="sand"], [data-avatar-color="sand"] {
+  background: var(--soul-sand-bg); color: var(--soul-sand-fg);
+}
+:is(#app, .oats-view) [data-avatar-color="sage"], [data-avatar-color="sage"] {
+  background: var(--soul-sage-bg); color: var(--soul-sage-fg);
+}
+:is(#app, .oats-view) [data-avatar-color="slate"], [data-avatar-color="slate"] {
+  background: var(--soul-slate-bg); color: var(--soul-slate-fg);
+}
+:is(#app, .oats-view) [data-avatar-color="mauve"], [data-avatar-color="mauve"] {
+  background: var(--soul-mauve-bg); color: var(--soul-mauve-fg);
+}
+:is(#app, .oats-view) [data-avatar-color="clay"], [data-avatar-color="clay"] {
+  background: var(--soul-clay-bg); color: var(--soul-clay-fg);
+}
+:is(#app, .oats-view) [data-avatar-color="olive"], [data-avatar-color="olive"] {
+  background: var(--soul-olive-bg); color: var(--soul-olive-fg);
+}
+:is(#app, .oats-view) .runtime-badge, .runtime-badge {
+  background: var(--runtime-unknown-bg); color: var(--runtime-unknown-fg);
+}
+:is(#app, .oats-view) .runtime-badge[data-runtime="claude"], .runtime-badge[data-runtime="claude"] {
+  background: var(--runtime-claude-bg); color: var(--runtime-claude-fg);
+}
+:is(#app, .oats-view) .runtime-badge[data-runtime="pi"], .runtime-badge[data-runtime="pi"] {
+  background: var(--runtime-pi-bg); color: var(--runtime-pi-fg);
+}
+:is(#app, .oats-view) .runtime-badge[data-runtime="codex"], .runtime-badge[data-runtime="codex"] {
+  background: var(--runtime-codex-bg); color: var(--runtime-codex-fg);
+}
+:is(#app, .oats-view) .runtime-badge[data-runtime="unknown"], .runtime-badge[data-runtime="unknown"] {
+  background: var(--runtime-unknown-bg); color: var(--runtime-unknown-fg);
+}

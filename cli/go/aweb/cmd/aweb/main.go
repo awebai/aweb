@@ -44,6 +44,13 @@ func runCLI(args []string, out, errOut io.Writer) int {
 	root.SetArgs(args)
 	// newRootCommand sets the root's output to its tracked stdout.
 	stdout := root.OutOrStdout().(*trackedWriter)
+	if code, dispatched, err := dispatchFrameworkCommand(root, args); dispatched {
+		if err == nil {
+			return code
+		}
+		globals, _ := frameworkCommandGlobals(args)
+		return reportCommandError(root, stdout, err, globals.json)
+	}
 	if code, dispatched, err := dispatchInstalledApp(root, args, stdout); dispatched {
 		if err == nil {
 			return code
@@ -108,6 +115,7 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(newContactsCmd())
 	root.AddCommand(newEventsCommand())
 	root.AddCommand(newPluginCommand())
+	root.AddCommand(newSpawnCommand())
 	return root
 }
 

@@ -118,6 +118,11 @@ type idChildInviteRequest struct {
 	Expires   time.Duration
 	Resolver  awid.TXTResolver
 	Now       func() time.Time
+	// Retain, when set, runs under the issuer's lock before the invitation
+	// is written, with the store and the new invitation. It may stamp the
+	// invitation, refuse, or return a kept invitation to answer in its
+	// place, writing nothing.
+	Retain func(store awid.IDInvitationStore, inv *awid.IDInvitation) (*awid.IDInvitation, error)
 }
 
 type idChildInviteOutput struct {
@@ -188,6 +193,16 @@ func executeIDChildInvite(ctx context.Context, sel issuerSelection, req idChildI
 	if err := issuer.lock(func() error {
 		if err := issuer.unchanged(); err != nil {
 			return err
+		}
+		if req.Retain != nil {
+			kept, err := req.Retain(issuer.invitations, inv)
+			if err != nil {
+				return err
+			}
+			if kept != nil {
+				inv = kept
+				return nil
+			}
 		}
 		return issuer.invitations.PutInvitation(inv)
 	}); err != nil {
@@ -344,6 +359,20 @@ func executeIDChildRefuse(sel issuerSelection, requestID string) error {
 // the invitation's subject and the request's key; otherwise nothing is signed
 // (aweb-cli.md:770-774).
 func executeIDChildApprove(ctx context.Context, sel issuerSelection, requestID string, resolver awid.TXTResolver) ([]byte, error) {
+	return executeIDChildApproveWith(ctx, sel, requestID, resolver, nil)
+}
+
+// idChildApproveGuard decides under the issuer's lock, before the library
+// signs or answers a kept response: Decide may refuse, and Options go to
+// the approval.
+type idChildApproveGuard struct {
+	Decide  func(invitations awid.IDInvitationStore) error
+	Options []awid.IDExchangeOption
+}
+
+// executeIDChildApproveWith is executeIDChildApprove with guard, when given,
+// deciding under the issuer's lock.
+func executeIDChildApproveWith(ctx context.Context, sel issuerSelection, requestID string, resolver awid.TXTResolver, guard *idChildApproveGuard) ([]byte, error) {
 	issuer, err := selectChildIssuer(sel, resolver)
 	if err != nil {
 		return nil, err
@@ -393,8 +422,15 @@ func executeIDChildApprove(ctx context.Context, sel issuerSelection, requestID s
 				return err
 			}
 		}
+		var options []awid.IDExchangeOption
+		if guard != nil {
+			if err := guard.Decide(issuer.invitations); err != nil {
+				return err
+			}
+			options = guard.Options
+		}
 		var err error
-		response, err = awid.ApproveIDChildRequest(issuer.invitations, issuer.issuance, requestID, approval, issuer.parentChain, evidence, issuer.signer("issue the certificate of "+childID), time.Now())
+		response, err = awid.ApproveIDChildRequest(issuer.invitations, issuer.issuance, requestID, approval, issuer.parentChain, evidence, issuer.signer("issue the certificate of "+childID), time.Now(), options...)
 		return err
 	})
 	return response, err
@@ -614,6 +650,11 @@ type idParentRequestInput struct {
 	// standing home.
 	Person   *personSelection
 	Resolver awid.TXTResolver
+	// Retain, when set, runs under the requester's lock before the request
+	// is kept, with the store and the new record. It may stamp the record,
+	// refuse, or return a kept record to answer in its place, keeping
+	// nothing new.
+	Retain func(store awconfig.IDRequestFileStore, request *awconfig.IDOutgoingRequest) (*awconfig.IDOutgoingRequest, error)
 }
 
 type idParentRequestOutput struct {
@@ -694,7 +735,18 @@ func executeIDParentRequest(home standinghome.Home, in idParentRequestInput) (id
 		if err := r.unchanged(); err != nil {
 			return err
 		}
-		return r.requests().Put(&awconfig.IDOutgoingRequest{RequestID: requestID, InvitationID: in.InvitationID, Request: string(raw), State: awconfig.IDRequestOutstanding})
+		outgoing := &awconfig.IDOutgoingRequest{RequestID: requestID, InvitationID: in.InvitationID, Request: string(raw), State: awconfig.IDRequestOutstanding}
+		if in.Retain != nil {
+			kept, err := in.Retain(r.requests(), outgoing)
+			if err != nil {
+				return err
+			}
+			if kept != nil {
+				requestID, raw = kept.RequestID, []byte(kept.Request)
+				return nil
+			}
+		}
+		return r.requests().Put(outgoing)
 	}); err != nil {
 		return idParentRequestOutput{}, nil, err
 	}
@@ -748,6 +800,36 @@ func importRegistry(r *requester, flag string) (string, error) {
 // (cmd/aw/id_parent.go:430-550) without adoption. Registry requests are made
 // outside the standing-home lock; each local write rechecks under it.
 func executeIDParentImport(ctx context.Context, home standinghome.Home, raw []byte, in idParentImportInput) (idParentImportOutput, error) {
+	return executeIDParentImportWith(ctx, home, raw, in, nil)
+}
+
+// idParentImportGuard is a guarded import's attempt: Decide checks the kept
+// outgoing request under the home lock, and Stamp is kept on it, with the
+// exact response, before the chain is installed or the identity pinned.
+type idParentImportGuard struct {
+	Decide func(current *awconfig.IDOutgoingRequest) error
+	Stamp  *awid.IDEffectStamp
+}
+
+// Interruption points of an import, set by tests: each, when it returns an
+// error, stops the import there.
+var (
+	afterGuardedImportRetained   func() error
+	insideImportCredentialUpdate func() error
+	afterImportChainInstalled    func() error
+	afterImportIdentityPinned    func() error
+)
+
+func stopAt(point func() error) error {
+	if point == nil {
+		return nil
+	}
+	return point()
+}
+
+// executeIDParentImportWith is executeIDParentImport with guard, when given,
+// keeping its attempt first.
+func executeIDParentImportWith(ctx context.Context, home standinghome.Home, raw []byte, in idParentImportInput, guard *idParentImportGuard) (idParentImportOutput, error) {
 	if in.Person != nil {
 		return executePersonImport(ctx, raw, in)
 	}
@@ -805,7 +887,32 @@ func executeIDParentImport(ctx context.Context, home standinghome.Home, raw []by
 			if current == nil || current.Request != outgoing.Request || current.State != awconfig.IDRequestOutstanding {
 				return &awid.IDCertificateError{Code: "request_binding_mismatch"}
 			}
+			kept := current.Effects != nil && current.Effects.Import != nil
+			switch {
+			case guard != nil:
+				if err := guard.Decide(current); err != nil {
+					return err
+				}
+				if !kept {
+					current.Response = string(raw)
+					if current.Effects == nil {
+						current.Effects = &awconfig.IDRequestEffects{}
+					}
+					current.Effects.Import = guard.Stamp
+					if err := store.Put(current); err != nil {
+						return err
+					}
+				}
+				if err := stopAt(afterGuardedImportRetained); err != nil {
+					return err
+				}
+			case kept:
+				return fmt.Errorf("request %s is held by a guarded import, attempt %s: only that attempt completes it", requestID, current.Effects.Import.AttemptKey)
+			}
 			if err := installChain(home.Root, requestID, raw, imported.Chain); err != nil {
+				return err
+			}
+			if err := stopAt(afterImportChainInstalled); err != nil {
 				return err
 			}
 			if strings.TrimSpace(r.standing.record.RegistryURL) == "" {
@@ -815,6 +922,9 @@ func executeIDParentImport(ctx context.Context, home standinghome.Home, raw []by
 					return err
 				}
 			}
+			if err := stopAt(afterImportIdentityPinned); err != nil {
+				return err
+			}
 			current.State, current.Response = awconfig.IDRequestImported, string(raw)
 			*outgoing = *current
 			return store.Put(current)
@@ -823,6 +933,21 @@ func executeIDParentImport(ctx context.Context, home standinghome.Home, raw []by
 		}
 	} else if outgoing.Response != string(raw) {
 		return idParentImportOutput{}, &awid.IDCertificateError{Code: "request_binding_mismatch"}
+	} else if guard != nil {
+		// An import already finished answers a guarded attempt only when
+		// the record, read again under the lock, is that attempt's.
+		if err := withHomeLock(home, func() error {
+			current, err := store.Request(requestID)
+			if err != nil {
+				return err
+			}
+			if current == nil {
+				return &awid.IDCertificateError{Code: "request_binding_mismatch"}
+			}
+			return guard.Decide(current)
+		}); err != nil {
+			return idParentImportOutput{}, err
+		}
 	}
 
 	return idParentImportOutput{RequestID: requestID, ID: r.id, Registration: outgoing.Registration, RegisteredAt: outgoing.RegisteredAt}, nil
@@ -837,6 +962,9 @@ func installChain(root, requestID string, response []byte, chain map[string]any)
 		"request_id": requestID, "response_sha256": hex.EncodeToString(sum[:])})}
 	return awconfig.UpdateCredentials(root, op, func(begin func() error) error {
 		if err := begin(); err != nil {
+			return err
+		}
+		if err := stopAt(insideImportCredentialUpdate); err != nil {
 			return err
 		}
 		return awconfig.SaveInstalledIDChain(root, chain)

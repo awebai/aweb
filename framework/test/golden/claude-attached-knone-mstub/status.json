@@ -1,0 +1,632 @@
+{
+  "root": "<base>/deployment/agents",
+  "agents": [
+    {
+      "schemaVersion": 2,
+      "name": "dev",
+      "description": "Golden fixture developer soul.",
+      "work": "checkout",
+      "capabilities": {
+        "golden.messaging": {
+          "from": "here"
+        }
+      },
+      "kind": "persistent",
+      "dir": "<base>/deployment/agents/dev",
+      "instances": [
+        {
+          "agent": "dev",
+          "kind": "persistent",
+          "instance": "dev-claude-attached-knone-mstub",
+          "home": "<base>/deployment/agents/dev/instances/dev-claude-attached-knone-mstub",
+          "soulDir": "<base>/deployment/agents/dev/souls/<commit12>",
+          "repo": "<base>/deployment/ws",
+          "work": "attached",
+          "branch": "agents/dev-owner",
+          "harness": "claude",
+          "modelFrom": "harness-default",
+          "launchFrom": "flag",
+          "launchAt": null,
+          "launchDeclared": null,
+          "parentInstance": "dev-owner",
+          "spawnOrigin": "operator",
+          "spawnedBy": null,
+          "automation": null,
+          "policy": {
+            "childSpawns": {
+              "allowed": true,
+              "origin": {
+                "kind": "default",
+                "detail": "no spawn option: children allowed"
+              }
+            }
+          },
+          "capabilityMeta": {
+            "golden.messaging": {
+              "alias": "dev-claude-attached-knone-mstub",
+              "endpoint": "stub://broker/dev-claude-attached-knone-mstub"
+            }
+          },
+          "capabilities": [
+            {
+              "id": "golden.messaging",
+              "layer": "messaging",
+              "origin": "member:local/<base>/remotes/ws.git@<sha>",
+              "level": "<base>/deployment/agents/dev/instances/dev-claude-attached-knone-mstub",
+              "settings": {},
+              "settingsOrigins": {},
+              "provenance": [
+                "member local/<base>/remotes/ws.git @ <commit12>"
+              ],
+              "skills": [
+                "<base>/deployment/agents/dev/instances/dev-claude-attached-knone-mstub/.agents/skills/golden-messaging"
+              ],
+              "hooks": [
+                "spawn",
+                "retire"
+              ],
+              "trusted": true,
+              "environment": [
+                "GOLDEN_BROKER_ENDPOINT"
+              ]
+            }
+          ],
+          "skills": [
+            {
+              "name": "golden-messaging",
+              "source": "module:golden.messaging"
+            }
+          ],
+          "instructions": [
+            {
+              "source": "capability:golden.messaging",
+              "file": "<base>/deployment/agents/dev/instances/dev-claude-attached-knone-mstub/.oats/modules/golden.messaging/inject.md"
+            },
+            {
+              "source": "kernel:instance-boundary",
+              "file": "<kernel>/injects/instance-boundary.md"
+            },
+            {
+              "source": "work-mode:attached",
+              "file": "<kernel>/injects/work-attached.md"
+            }
+          ],
+          "composition": {
+            "expected": [
+              {
+                "type": "skill-tree",
+                "source": "golden.messaging",
+                "declared": "skills",
+                "resolved": "<base>/deployment/agents/dev/instances/dev-claude-attached-knone-mstub/.agents/skills",
+                "origin": "member:local/<base>/remotes/ws.git@<sha>",
+                "deferred": "materialize"
+              },
+              {
+                "type": "injection",
+                "source": "golden.messaging",
+                "declared": "inject.md",
+                "resolved": "<base>/deployment/agents/dev/instances/dev-claude-attached-knone-mstub/.oats/modules/golden.messaging/inject.md",
+                "origin": "member:local/<base>/remotes/ws.git@<sha>",
+                "deferred": "materialize"
+              },
+              {
+                "type": "instruction-block",
+                "source": "capability:golden.messaging",
+                "declared": "<base>/deployment/agents/dev/instances/dev-claude-attached-knone-mstub/.oats/modules/golden.messaging/inject.md",
+                "resolved": "<base>/deployment/agents/dev/instances/dev-claude-attached-knone-mstub/.oats/modules/golden.messaging/inject.md"
+              },
+              {
+                "type": "instruction-block",
+                "source": "kernel:instance-boundary",
+                "declared": "<kernel>/injects/instance-boundary.md",
+                "resolved": "<kernel>/injects/instance-boundary.md"
+              },
+              {
+                "type": "instruction-block",
+                "source": "work-mode:attached",
+                "declared": "<kernel>/injects/work-attached.md",
+                "resolved": "<kernel>/injects/work-attached.md"
+              }
+            ],
+            "materialized": {
+              "skills": [
+                {
+                  "name": "golden-messaging",
+                  "source": "module:golden.messaging",
+                  "from": "<base>/deployment/agents/dev/instances/dev-claude-attached-knone-mstub/.oats/modules/golden.messaging/skills/golden-messaging"
+                }
+              ],
+              "instructions": [
+                {
+                  "source": "capability:golden.messaging",
+                  "file": "<base>/deployment/agents/dev/instances/dev-claude-attached-knone-mstub/.oats/modules/golden.messaging/inject.md"
+                },
+                {
+                  "source": "kernel:instance-boundary",
+                  "file": "<kernel>/injects/instance-boundary.md"
+                },
+                {
+                  "source": "work-mode:attached",
+                  "file": "<kernel>/injects/work-attached.md"
+                }
+              ],
+              "harnessPackages": [],
+              "harnessPosture": {
+                "oatsComposed": "skills via .claude/skills -> ../.agents/skills; instructions via CLAUDE.md -> AGENTS.md",
+                "ambient": [
+                  "user skills",
+                  "project and ancestor skills to the repository root",
+                  "user and project plugins",
+                  "user and project settings",
+                  "user and ancestor CLAUDE.md"
+                ],
+                "why": "founder ruling: Claude Code's own global and per-repo configuration stays enabled — it is powerful, and the operator decides. An all-OATS setup is the way to opt out."
+              },
+              "canonicalSkillTree": "<base>/deployment/agents/dev/instances/dev-claude-attached-knone-mstub/.agents/skills",
+              "skillAlias": {
+                "path": "<base>/deployment/agents/dev/instances/dev-claude-attached-knone-mstub/.claude/skills",
+                "target": "../.agents/skills"
+              }
+            }
+          },
+          "capabilityRuntime": [
+            {
+              "id": "golden.messaging",
+              "layer": "messaging",
+              "level": "<base>/deployment/agents/dev/instances/dev-claude-attached-knone-mstub",
+              "settings": {},
+              "settingsOrigins": {},
+              "hooks": {
+                "spawn": "node '<base>/deployment/agents/dev/instances/dev-claude-attached-knone-mstub/.oats/modules/golden.messaging/hooks/spawn.mjs'",
+                "retire": "node '<base>/deployment/agents/dev/instances/dev-claude-attached-knone-mstub/.oats/modules/golden.messaging/hooks/retire.mjs'"
+              },
+              "requiredHooks": [
+                "spawn"
+              ],
+              "environment": [
+                "GOLDEN_BROKER_ENDPOINT"
+              ],
+              "environmentNamespaces": [],
+              "missingRequires": [],
+              "trust": {
+                "trusted": true,
+                "reason": "workspace member"
+              },
+              "executable": false
+            }
+          ],
+          "tmux": {
+            "session": "oats-golden",
+            "window": "dev-claude-attached-knone-mstub"
+          },
+          "launch": {
+            "version": 2,
+            "harness": "claude",
+            "launchConfig": null,
+            "launchConfigSource": null,
+            "executable": "<base>/bin/claude",
+            "executableDeclared": null,
+            "executableResolvedFrom": "PATH",
+            "args": [],
+            "env": {},
+            "model": null,
+            "hooks": {
+              "launch": {
+                "pi": "--golden-channel stub",
+                "claude": "--golden-channel stub"
+              },
+              "env": {
+                "GOLDEN_BROKER_ENDPOINT": {
+                  "redacted": true
+                }
+              },
+              "contributions": [
+                {
+                  "capability": "golden.messaging",
+                  "layer": "messaging",
+                  "level": "<base>/deployment/agents/dev/instances/dev-claude-attached-knone-mstub",
+                  "settings": {},
+                  "settingsOrigins": {},
+                  "trust": {
+                    "trusted": true,
+                    "integrity": null
+                  },
+                  "launch": {
+                    "pi": "--golden-channel stub",
+                    "claude": "--golden-channel stub"
+                  },
+                  "env": [
+                    "GOLDEN_BROKER_ENDPOINT"
+                  ]
+                }
+              ]
+            },
+            "prompt": {
+              "kind": "task-file",
+              "file": "TASK.md"
+            }
+          },
+          "command": "OATS_INSTANCE='dev-claude-attached-knone-mstub' OATS_INSTANCE_HOME='<base>/deployment/agents/dev/instances/dev-claude-attached-knone-mstub' GOLDEN_BROKER_ENDPOINT='<redacted>' '<base>/bin/claude' --golden-channel stub -- '@TASK.md'",
+          "createdAt": "<createdAt>",
+          "modules": [
+            {
+              "name": "golden.messaging",
+              "from": {
+                "kind": "member",
+                "repoKey": "local/<base>/remotes/ws.git",
+                "commit": "<sha>"
+              },
+              "commit": "<sha>",
+              "current": {
+                "commit": "<sha>",
+                "version": "1.0.0"
+              },
+              "status": "current"
+            }
+          ],
+          "providers": {
+            "golden.messaging": {}
+          },
+          "workspace": {
+            "key": "local/<base>/remotes/ws.git",
+            "name": "golden",
+            "deployment": "<base>/deployment",
+            "commit": "<sha>",
+            "resolution": "<resolution>",
+            "standalone": false,
+            "soul": {
+              "id": "local/<base>/remotes/ws.git#dev",
+              "repoKey": "local/<base>/remotes/ws.git",
+              "commit": "<sha>"
+            },
+            "layers": {
+              "knowledge": null,
+              "messaging": {
+                "capability": "golden.messaging",
+                "from": "soul"
+              },
+              "tasks": null
+            }
+          },
+          "teams": [],
+          "defaultTeam": null,
+          "launched": false,
+          "backend": "tmux",
+          "startedAt": null,
+          "identityAddress": null,
+          "attributedHuman": null,
+          "color": null,
+          "running": false,
+          "waitingOnYou": null,
+          "board": null,
+          "soul": {
+            "repoKey": "local/<base>/remotes/ws.git",
+            "commit": "<sha>",
+            "current": "<sha>",
+            "status": "current"
+          }
+        },
+        {
+          "agent": "dev",
+          "kind": "persistent",
+          "instance": "dev-owner",
+          "home": "<base>/deployment/agents/dev/instances/dev-owner",
+          "soulDir": "<base>/deployment/agents/dev/souls/<commit12>",
+          "repo": "<base>/deployment/ws",
+          "work": "worktree",
+          "branch": "agents/dev-owner",
+          "base": {
+            "ref": "local/<base>/remotes/ws.git",
+            "oid": "<sha>"
+          },
+          "harness": "pi",
+          "modelFrom": "harness-default",
+          "launchFrom": "flag",
+          "launchAt": null,
+          "launchDeclared": null,
+          "spawnOrigin": "operator",
+          "spawnedBy": null,
+          "automation": null,
+          "policy": {
+            "childSpawns": {
+              "allowed": true,
+              "origin": {
+                "kind": "default",
+                "detail": "no spawn option: children allowed"
+              }
+            }
+          },
+          "capabilityMeta": {
+            "golden.messaging": {
+              "alias": "dev-owner",
+              "endpoint": "stub://broker/dev-owner"
+            }
+          },
+          "capabilities": [
+            {
+              "id": "golden.messaging",
+              "layer": "messaging",
+              "origin": "member:local/<base>/remotes/ws.git@<sha>",
+              "level": "<base>/deployment/agents/dev/instances/dev-owner",
+              "settings": {},
+              "settingsOrigins": {},
+              "provenance": [
+                "member local/<base>/remotes/ws.git @ <commit12>"
+              ],
+              "skills": [
+                "<base>/deployment/agents/dev/instances/dev-owner/.agents/skills/golden-messaging"
+              ],
+              "hooks": [
+                "spawn",
+                "retire"
+              ],
+              "trusted": true,
+              "environment": [
+                "GOLDEN_BROKER_ENDPOINT"
+              ]
+            }
+          ],
+          "skills": [
+            {
+              "name": "golden-messaging",
+              "source": "module:golden.messaging"
+            }
+          ],
+          "instructions": [
+            {
+              "source": "capability:golden.messaging",
+              "file": "<base>/deployment/agents/dev/instances/dev-owner/.oats/modules/golden.messaging/inject.md"
+            },
+            {
+              "source": "kernel:instance-boundary",
+              "file": "<kernel>/injects/instance-boundary.md"
+            },
+            {
+              "source": "work-mode:worktree",
+              "file": "<kernel>/injects/work-worktree.md"
+            }
+          ],
+          "composition": {
+            "expected": [
+              {
+                "type": "skill-tree",
+                "source": "golden.messaging",
+                "declared": "skills",
+                "resolved": "<base>/deployment/agents/dev/instances/dev-owner/.agents/skills",
+                "origin": "member:local/<base>/remotes/ws.git@<sha>",
+                "deferred": "materialize"
+              },
+              {
+                "type": "injection",
+                "source": "golden.messaging",
+                "declared": "inject.md",
+                "resolved": "<base>/deployment/agents/dev/instances/dev-owner/.oats/modules/golden.messaging/inject.md",
+                "origin": "member:local/<base>/remotes/ws.git@<sha>",
+                "deferred": "materialize"
+              },
+              {
+                "type": "instruction-block",
+                "source": "capability:golden.messaging",
+                "declared": "<base>/deployment/agents/dev/instances/dev-owner/.oats/modules/golden.messaging/inject.md",
+                "resolved": "<base>/deployment/agents/dev/instances/dev-owner/.oats/modules/golden.messaging/inject.md"
+              },
+              {
+                "type": "instruction-block",
+                "source": "kernel:instance-boundary",
+                "declared": "<kernel>/injects/instance-boundary.md",
+                "resolved": "<kernel>/injects/instance-boundary.md"
+              },
+              {
+                "type": "instruction-block",
+                "source": "work-mode:worktree",
+                "declared": "<kernel>/injects/work-worktree.md",
+                "resolved": "<kernel>/injects/work-worktree.md"
+              }
+            ],
+            "materialized": {
+              "skills": [
+                {
+                  "name": "golden-messaging",
+                  "source": "module:golden.messaging",
+                  "from": "<base>/deployment/agents/dev/instances/dev-owner/.oats/modules/golden.messaging/skills/golden-messaging"
+                }
+              ],
+              "instructions": [
+                {
+                  "source": "capability:golden.messaging",
+                  "file": "<base>/deployment/agents/dev/instances/dev-owner/.oats/modules/golden.messaging/inject.md"
+                },
+                {
+                  "source": "kernel:instance-boundary",
+                  "file": "<kernel>/injects/instance-boundary.md"
+                },
+                {
+                  "source": "work-mode:worktree",
+                  "file": "<kernel>/injects/work-worktree.md"
+                }
+              ],
+              "harnessPackages": [],
+              "harnessPosture": {
+                "oatsComposed": "skills via --skill <instance-home>/.agents/skills; instructions via --append-system-prompt",
+                "curtailed": [
+                  "user skills",
+                  "project and ancestor skills",
+                  "package skills",
+                  "ambient AGENTS.md/CLAUDE.md discovery",
+                  "ambient prompt templates"
+                ],
+                "ambient": [
+                  "globally configured pi extensions, and any resources they contribute"
+                ],
+                "why": "founder ruling: shared cross-agent pi extensions (web search, output formatting) stay available to every instance."
+              },
+              "canonicalSkillTree": "<base>/deployment/agents/dev/instances/dev-owner/.agents/skills",
+              "skillAlias": {
+                "path": "<base>/deployment/agents/dev/instances/dev-owner/.claude/skills",
+                "target": "../.agents/skills"
+              }
+            }
+          },
+          "capabilityRuntime": [
+            {
+              "id": "golden.messaging",
+              "layer": "messaging",
+              "level": "<base>/deployment/agents/dev/instances/dev-owner",
+              "settings": {},
+              "settingsOrigins": {},
+              "hooks": {
+                "spawn": "node '<base>/deployment/agents/dev/instances/dev-owner/.oats/modules/golden.messaging/hooks/spawn.mjs'",
+                "retire": "node '<base>/deployment/agents/dev/instances/dev-owner/.oats/modules/golden.messaging/hooks/retire.mjs'"
+              },
+              "requiredHooks": [
+                "spawn"
+              ],
+              "environment": [
+                "GOLDEN_BROKER_ENDPOINT"
+              ],
+              "environmentNamespaces": [],
+              "missingRequires": [],
+              "trust": {
+                "trusted": true,
+                "reason": "workspace member"
+              },
+              "executable": false
+            }
+          ],
+          "tmux": {
+            "session": "oats-golden",
+            "window": "dev-owner"
+          },
+          "launch": {
+            "version": 2,
+            "harness": "pi",
+            "launchConfig": null,
+            "launchConfigSource": null,
+            "executable": "<base>/bin/pi",
+            "executableDeclared": null,
+            "executableResolvedFrom": "PATH",
+            "args": [],
+            "env": {},
+            "model": null,
+            "hooks": {
+              "launch": {
+                "pi": "--golden-channel stub",
+                "claude": "--golden-channel stub"
+              },
+              "env": {
+                "GOLDEN_BROKER_ENDPOINT": {
+                  "redacted": true
+                }
+              },
+              "contributions": [
+                {
+                  "capability": "golden.messaging",
+                  "layer": "messaging",
+                  "level": "<base>/deployment/agents/dev/instances/dev-owner",
+                  "settings": {},
+                  "settingsOrigins": {},
+                  "trust": {
+                    "trusted": true,
+                    "integrity": null
+                  },
+                  "launch": {
+                    "pi": "--golden-channel stub",
+                    "claude": "--golden-channel stub"
+                  },
+                  "env": [
+                    "GOLDEN_BROKER_ENDPOINT"
+                  ]
+                }
+              ]
+            },
+            "prompt": {
+              "kind": "task-file",
+              "file": "TASK.md"
+            }
+          },
+          "command": "OATS_INSTANCE='dev-owner' OATS_INSTANCE_HOME='<base>/deployment/agents/dev/instances/dev-owner' GOLDEN_BROKER_ENDPOINT='<redacted>' '<base>/bin/pi' --append-system-prompt '<base>/deployment/agents/dev/instances/dev-owner/AGENTS.md' --approve --name 'dev-owner' '@TASK.md' --golden-channel stub",
+          "createdAt": "<createdAt>",
+          "modules": [
+            {
+              "name": "golden.messaging",
+              "from": {
+                "kind": "member",
+                "repoKey": "local/<base>/remotes/ws.git",
+                "commit": "<sha>"
+              },
+              "commit": "<sha>",
+              "current": {
+                "commit": "<sha>",
+                "version": "1.0.0"
+              },
+              "status": "current"
+            }
+          ],
+          "providers": {
+            "golden.messaging": {}
+          },
+          "workspace": {
+            "key": "local/<base>/remotes/ws.git",
+            "name": "golden",
+            "deployment": "<base>/deployment",
+            "commit": "<sha>",
+            "resolution": "<resolution>",
+            "standalone": false,
+            "soul": {
+              "id": "local/<base>/remotes/ws.git#dev",
+              "repoKey": "local/<base>/remotes/ws.git",
+              "commit": "<sha>"
+            },
+            "layers": {
+              "knowledge": null,
+              "messaging": {
+                "capability": "golden.messaging",
+                "from": "soul"
+              },
+              "tasks": null
+            }
+          },
+          "teams": [],
+          "defaultTeam": null,
+          "launched": false,
+          "backend": "tmux",
+          "startedAt": null,
+          "identityAddress": null,
+          "attributedHuman": null,
+          "color": null,
+          "running": false,
+          "waitingOnYou": null,
+          "board": null,
+          "soul": {
+            "repoKey": "local/<base>/remotes/ws.git",
+            "commit": "<sha>",
+            "current": "<sha>",
+            "status": "current"
+          }
+        }
+      ],
+      "key": "dev",
+      "soulSource": {
+        "repoKey": "local/<base>/remotes/ws.git",
+        "commit": "<sha>",
+        "path": "souls/dev",
+        "current": "<sha>",
+        "status": "current"
+      }
+    }
+  ],
+  "features": "<features>",
+  "sessionViewer": "<sessionViewer>",
+  "workspace": {
+    "reachable": true,
+    "key": "local/<base>/remotes/ws.git",
+    "ref": "file://<base>/remotes/ws.git",
+    "keyFrom": "workspace",
+    "standalone": false,
+    "defaultTeam": null,
+    "teams": {
+      "global": null
+    },
+    "teamsFrom": "observed"
+  }
+}

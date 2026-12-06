@@ -118,6 +118,93 @@ func TestReadSeatBindingInputAcceptsABeforeCreateCheckWithItsMembership(t *testi
 	}
 }
 
+func seatBindingTestIssue(t *testing.T) map[string]any {
+	t.Helper()
+	v := seatBindingTestCreate(t)
+	v["stage"] = "before_issue"
+	v["seat"] = map[string]any{"did_key": v["binding"].(map[string]any)["issuer"].(map[string]any)["did_key"]}
+	return v
+}
+
+func seatBindingTestActivation(t *testing.T) map[string]any {
+	t.Helper()
+	v := seatBindingTestIssue(t)
+	v["stage"] = "before_activation"
+	delete(v, "membership")
+	key := v["seat"].(map[string]any)["did_key"]
+	v["admission"] = map[string]any{
+		"team_id": "crew:example.test", "registry_url": "https://registry.example.test", "member_did_key": key,
+		"certificate_id": "0d3c2b1a-4f5e-4a6b-8c7d-9e0f1a2b3c4d", "certificate_sha256": strings.Repeat("c", 64),
+		"owner_receipt": map[string]any{"path": "/receipts/admit.json", "sha256": strings.Repeat("d", 64)},
+	}
+	return v
+}
+
+func TestReadSeatBindingInputAcceptsABeforeActivationCheckWithItsAdmission(t *testing.T) {
+	v := seatBindingTestActivation(t)
+	input, err := readSeatBindingInput(writeSeatBindingJSON(t, v))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if input.stage != "before_activation" || input.seat == nil || input.membership != nil || input.admission == nil ||
+		input.admission.CertificateID != "0d3c2b1a-4f5e-4a6b-8c7d-9e0f1a2b3c4d" || input.admission.OwnerReceipt.Path != "/receipts/admit.json" {
+		t.Fatalf("input %+v admission %+v", input, input.admission)
+	}
+	for name, change := range map[string]func(map[string]any){
+		"a membership": func(v map[string]any) {
+			v["membership"] = map[string]any{"path": "/m.json", "sha256": strings.Repeat("b", 64)}
+		},
+		"no admission":           func(v map[string]any) { delete(v, "admission") },
+		"no owner receipt":       func(v map[string]any) { delete(v["admission"].(map[string]any), "owner_receipt") },
+		"an admission member":    func(v map[string]any) { v["admission"].(map[string]any)["status"] = "admitted" },
+		"a digest that is short": func(v map[string]any) { v["admission"].(map[string]any)["certificate_sha256"] = "c" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := seatBindingTestActivation(t)
+			change(v)
+			_, err := readSeatBindingInput(writeSeatBindingJSON(t, v))
+			requireSeatBindingInputRefusal(t, err)
+		})
+	}
+}
+
+func TestReadSeatBindingInputAcceptsABeforeAdmissionCheckWithItsSeat(t *testing.T) {
+	v := seatBindingTestIssue(t)
+	v["stage"] = "before_admission"
+	input, err := readSeatBindingInput(writeSeatBindingJSON(t, v))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if input.stage != "before_admission" || input.seat == nil || input.seat.DIDKey != v["seat"].(map[string]any)["did_key"] || input.membership == nil {
+		t.Fatalf("input %+v", input)
+	}
+}
+
+func TestReadSeatBindingInputAcceptsABeforeIssueCheckWithItsSeat(t *testing.T) {
+	v := seatBindingTestIssue(t)
+	input, err := readSeatBindingInput(writeSeatBindingJSON(t, v))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if input.stage != "before_issue" || input.seat == nil || input.seat.DIDKey != v["seat"].(map[string]any)["did_key"] || input.membership == nil {
+		t.Fatalf("input %+v", input)
+	}
+	for name, change := range map[string]func(map[string]any){
+		"no seat":               func(v map[string]any) { delete(v, "seat") },
+		"a null seat":           func(v map[string]any) { v["seat"] = nil },
+		"a seat that is no key": func(v map[string]any) { v["seat"] = map[string]any{"did_key": "did:aw:x"} },
+		"a seat member outside": func(v map[string]any) { v["seat"].(map[string]any)["id"] = "x" },
+		"no membership":         func(v map[string]any) { delete(v, "membership") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := seatBindingTestIssue(t)
+			change(v)
+			_, err := readSeatBindingInput(writeSeatBindingJSON(t, v))
+			requireSeatBindingInputRefusal(t, err)
+		})
+	}
+}
+
 func TestReadSeatBindingInputRefusesShapesOutsideTheContract(t *testing.T) {
 	cases := map[string]func(t *testing.T) any{
 		"extra member": func(t *testing.T) any {
@@ -163,12 +250,6 @@ func TestReadSeatBindingInputRefusesShapesOutsideTheContract(t *testing.T) {
 		"unknown stage": func(t *testing.T) any {
 			v := seatBindingTestCreate(t)
 			v["stage"] = "before_everything"
-			return v
-		},
-		"stage not in this client": func(t *testing.T) any {
-			v := seatBindingTestCreate(t)
-			v["stage"] = "before_issue"
-			v["seat"] = map[string]any{"did_key": v["binding"].(map[string]any)["issuer"].(map[string]any)["did_key"]}
 			return v
 		},
 		"string for an object": func(t *testing.T) any {

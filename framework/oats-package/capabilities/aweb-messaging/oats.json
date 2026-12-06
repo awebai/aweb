@@ -1,0 +1,88 @@
+{
+  "capability": "aweb.messaging",
+  "version": "0.1.0",
+  "description": "Messaging through aweb's standing client: a seat bound to this deployment's enrolled machine, its person and the exact team, every call through the pinned client. Each effect of a seat's start runs through the native client's guard: the start verifies the binding, creates the seat, has the machine issue and install its certificate, checks it before admission, admits it to the team, installs its team certificate, connects it and registers it with the standing wake broker.",
+  "layer": "messaging",
+  "requires": [],
+  "skills": [
+    "skills"
+  ],
+  "inject": "injects/aweb-messaging.md",
+  "commands": {
+    "binding-normalize": "bin/aweb-messaging.mjs binding-normalize",
+    "binding-bind": "bin/aweb-messaging.mjs binding-bind",
+    "binding-check": "bin/aweb-messaging.mjs binding-check"
+  },
+  "binding": {
+    "version": 1,
+    "normalize": "binding-normalize",
+    "bind": "binding-bind",
+    "check": "binding-check"
+  },
+  "environment": [
+    "AWEB_STANDING_IDENTITY_HOME",
+    "AWEB_STANDING_CLIENT"
+  ],
+  "hooks": {
+    "spawn": {
+      "command": "bin/aweb-messaging.mjs spawn",
+      "required": true
+    },
+    "retire": "bin/aweb-messaging.mjs retire"
+  },
+  "spawnReceipt": true,
+  "settings": {
+    "enrollment_identity_home": {
+      "hostOnly": true,
+      "description": "Absolute path of this deployment's enrolled machine identity home (the seat's issuer)."
+    },
+    "enrollment_id": {
+      "hostOnly": true,
+      "description": "The enrolled machine's registered did:aw."
+    },
+    "enrollment_domain": {
+      "hostOnly": true,
+      "description": "The enrolled machine's namespace domain."
+    },
+    "enrollment_registry_url": {
+      "hostOnly": true,
+      "description": "The registry the machine identity is registered at."
+    },
+    "enrollment_person": {
+      "hostOnly": true,
+      "description": "The did:aw of the person this machine was enrolled by; every seat answers to this person."
+    },
+    "enrollment_result": {
+      "hostOnly": true,
+      "description": "Absolute path of the retained, public machine-enrollment result."
+    },
+    "enrollment_result_sha256": {
+      "hostOnly": true,
+      "description": "SHA-256 (64 lowercase hex) of the enrollment result's exact bytes."
+    },
+    "client_path": {
+      "hostOnly": true,
+      "description": "Absolute path of the aweb client executable every seat call runs; never looked up on PATH."
+    },
+    "client_sha256": {
+      "hostOnly": true,
+      "description": "SHA-256 (64 lowercase hex) of that executable's bytes; checked before every run."
+    },
+    "team_reader_home": {
+      "hostOnly": true,
+      "description": "Absolute path of the home authorized to read the team's signed server record."
+    },
+    "team_admission_home": {
+      "hostOnly": true,
+      "description": "Absolute path of the team key owner's home that admits a seat (O4); never inferred from the machine."
+    },
+    "membership_handback": {
+      "hostOnly": true,
+      "description": "Absolute path of the person's public team-membership artifact (G5)."
+    },
+    "membership_handback_sha256": {
+      "hostOnly": true,
+      "description": "SHA-256 (64 lowercase hex) of that artifact's exact bytes."
+    }
+  }
+}

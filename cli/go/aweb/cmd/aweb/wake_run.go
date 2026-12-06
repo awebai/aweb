@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -21,12 +20,14 @@ import (
 )
 
 // newWakeRunCommand is aw's foreground broker (cli/go/cmd/aw/wake.go
-// wakeRunCmd) on the standing store, which only register creates. It holds
-// the store's host lock, runs the broker and its control socket until an
-// interrupt or SIGTERM, and a second start exits 0 naming the running broker.
+// wakeRunCmd) on the standing store, which only register creates, running
+// the release's own proved framework (docs/design/aweb-cli.md section
+// 2.8.1). It holds the store's host lock, runs the broker and its control
+// socket until an interrupt or SIGTERM, and a second start exits 0 naming
+// the running broker.
 func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noArgs cobra.PositionalArgs) *cobra.Command {
 	var maxStreams int
-	var oatsBin string
+	var frameworkBin, frameworkNode string
 	cmd := &cobra.Command{
 		Use:   "run",
 		Short: "Run the standing wake broker in the foreground",
@@ -51,6 +52,22 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 				return err
 			}
 
+			// The managed start proves the framework before the store lock
+			// and before anything runs it (docs/design/aweb-cli.md section
+			// 2.8.1, When the proof runs).
+			framework, err := wakeFramework(frameworkBin, frameworkNode)
+			if err != nil {
+				return refuse(wake.CodeServicePath, "%v", wake.ProofRefusal(wake.PhaseManagedStart, err))
+			}
+			logf := wakeLogger()
+			started := time.Now()
+			proof, interpreter, err := framework.Prove()
+			if err != nil {
+				return refuse(wake.CodeServicePath, "%v", wake.ProofRefusal(wake.PhaseManagedStart, err))
+			}
+			logf("framework proved at %s in %s: launcher=%s digest=%s node=%s (%s)",
+				wake.PhaseManagedStart, time.Since(started), proof.Launcher, proof.Digest, interpreter.Path, interpreter.Version)
+
 			lock, err := wake.AcquireLock(store.LockPath())
 			if err != nil {
 				var running *wake.ErrDaemonAlreadyRunning
@@ -64,7 +81,8 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 
 			broker, err := wake.NewBroker(wake.Config{
 				Store:        store,
-				Session:      &session.ExecClient{Bin: strings.TrimSpace(oatsBin)},
+				Session:      &session.ExecClient{Node: interpreter.Path, Launcher: proof.Launcher},
+				Framework:    framework,
 				ChannelCore:  wake.NewChannelCoreRunner(store),
 				OpenStream:   wakeStreamOpener,
 				ReloadStream: wakeStreamOpener,
@@ -73,7 +91,10 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 				Version:      version,
 				Commit:       commit,
 				PinStorePath: pins,
-				Log:          wakeLogger(),
+				// The exclusive register answers a stored registration as
+				// held only when the standing loader accepts it.
+				AcceptRegistration: acceptStandingRegistration,
+				Log:                logf,
 			})
 			if err != nil {
 				return err
@@ -109,7 +130,8 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 		},
 	}
 	cmd.Flags().IntVar(&maxStreams, "max-streams", wake.DefaultMaxStreams, "Maximum concurrent identity event streams")
-	cmd.Flags().StringVar(&oatsBin, "oats-bin", "", "OATS executable to run (default $"+session.OatsBinEnv+", else `oats` from PATH)")
+	cmd.Flags().StringVar(&frameworkBin, "framework-bin", "", "Absolute path of the launcher of a relocated copy of the bound framework bundle (default $"+frameworkBinEnv+", else framework/aweb-framework beside this executable)")
+	cmd.Flags().StringVar(&frameworkNode, "framework-node", "", "Absolute canonical path of the pinned host Node.js that runs the framework")
 	stateDirFlag(cmd)
 	return cmd
 }

@@ -20,6 +20,7 @@ import (
 
 	awid "github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/childenv"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 )
 
 //go:embed channel_core_runner_bundle.mjs
@@ -134,7 +135,9 @@ type ChannelCoreChild struct {
 }
 
 type channelCoreChildConfig struct {
-	OatsBin   string
+	// Framework is the bound framework each worker start proves before its
+	// interpreter runs the worker.
+	Framework frameworkbundle.Framework
 	AWCommand string
 	// PinStorePath is the trust pin store every binding's worker reads and
 	// writes.
@@ -164,7 +167,8 @@ type childBinding struct {
 type initLine struct {
 	Type      string         `json:"type"`
 	Home      string         `json:"home"`
-	OatsBin   string         `json:"oatsBin,omitempty"`
+	Node      string         `json:"node"`
+	Launcher  string         `json:"launcher"`
 	AWCommand string         `json:"awCommand,omitempty"`
 	Paused    bool           `json:"paused,omitempty"`
 	Bindings  []childBinding `json:"bindings"`
@@ -349,11 +353,17 @@ func (c *ChannelCoreChild) run(ctx context.Context) {
 }
 
 func (c *ChannelCoreChild) runOnce(ctx context.Context) (runErr error) {
-	node, err := exec.LookPath("node")
+	proved := time.Now()
+	proof, interpreter, err := c.cfg.Framework.Prove()
 	if err != nil {
-		c.setNode("", "", "system Node executable not found in PATH", false)
-		return errors.New("system Node executable not found in PATH")
+		refusal := ProofRefusal(PhaseWorkerStart, err)
+		c.setNode(c.cfg.Framework.Node, "", refusal.Error(), false)
+		return refusal
 	}
+	if c.cfg.Log != nil {
+		c.cfg.Log("framework proved at %s in %s home=%s digest=%s", PhaseWorkerStart, time.Since(proved), c.reg.Home, proof.Digest)
+	}
+	node := interpreter.Path
 	bundle, err := c.runner.executableSnapshot()
 	if err != nil {
 		c.setNode(node, "", err.Error(), false)
@@ -514,7 +524,7 @@ func (c *ChannelCoreChild) initLine() initLine {
 	c.mu.Lock()
 	paused := c.paused
 	c.mu.Unlock()
-	return initLine{Type: "init", Home: c.reg.Home, OatsBin: c.cfg.OatsBin, AWCommand: c.cfg.AWCommand, Paused: paused, Bindings: bindings}
+	return initLine{Type: "init", Home: c.reg.Home, Node: c.cfg.Framework.Node, Launcher: c.cfg.Framework.Launcher, AWCommand: c.cfg.AWCommand, Paused: paused, Bindings: bindings}
 }
 
 type childStatusOptions struct{ Fatal chan<- error }
