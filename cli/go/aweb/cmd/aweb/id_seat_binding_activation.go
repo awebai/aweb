@@ -1,0 +1,136 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+)
+
+// before_activation (seat-binding r4 §3 and §6.1): before the seat installs
+// its team certificate, the Admission must be this binding's one current O4
+// admission. Read locally first: the owner's receipt is a closed admit
+// answer with a current status naming exactly this Admission, and the bound
+// team-key home's kept record (read without its signing key) is that same
+// original attempt and commitment. Then, after the machine, team and seat
+// reads, the seat's own exact fetch of the registered certificate must be
+// those bytes. Nothing is written, installed or granted.
+
+type seatBindingActivationFacts struct {
+	CertificateID     string `json:"certificate_id"`
+	CertificateSHA256 string `json:"certificate_sha256"`
+	Verified          bool   `json:"verified"`
+}
+
+type seatBindingActivationCheckOK struct {
+	Surface   seatBindingSurface         `json:"surface"`
+	Mode      string                     `json:"mode"`
+	Stage     string                     `json:"stage"`
+	BindingID string                     `json:"binding_id"`
+	Machine   seatBindingMachineFacts    `json:"machine"`
+	Team      seatBindingTeamFacts       `json:"team"`
+	Seat      seatBindingSeatFacts       `json:"seat"`
+	Admission seatBindingActivationFacts `json:"admission"`
+}
+
+// commitment is the Admission as the admit answer names it.
+func (a seatBindingAdmission) commitment() admissionCommitment {
+	return admissionCommitment{TeamID: a.TeamID, RegistryURL: a.RegistryURL, MemberDIDKey: a.MemberDIDKey, CertificateID: a.CertificateID, CertificateSHA256: a.CertificateSHA256}
+}
+
+// readActivation is before_activation's local precondition: the Admission
+// names this binding's team and seat, its receipt is the owner's closed
+// current answer for it, and the team-key home keeps that original
+// admission.
+func readActivation(b seatBinding, seat seatBindingSeat, a seatBindingAdmission) error {
+	if a.TeamID != b.Team.ID || !awid.SameRegistryOrigin(a.RegistryURL, b.Team.RegistryURL) || a.MemberDIDKey != seat.DIDKey {
+		return seatBindingMismatch("the admission is not of the seat %s to the bound team %s at %s", seat.DIDKey, b.Team.ID, b.Team.RegistryURL)
+	}
+	raw, err := readRefBytes(a.OwnerReceipt, seatBindingResultMaxBytes, "admission's owner receipt")
+	if err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var receipt guardedAdmitOutput
+	if err := dec.Decode(&receipt); err != nil {
+		return seatBindingMismatch("the owner receipt is not an admit answer: %v", err)
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return seatBindingMismatch("the owner receipt must hold one admit answer")
+	}
+	current := receipt.Status == admissionStatusAdmitted || receipt.Status == admissionStatusRecovered || receipt.Status == admissionStatusAlready
+	if receipt.Surface != (seatBindingSurface{Name: seatBindingSurfaceName, Version: seatBindingSurfaceVersion}) || receipt.Mode != "effect" || receipt.Operation != "admit" ||
+		receipt.BindingID != b.BindingID || !current || receipt.Registration != registrationCurrent || receipt.Admission != a.commitment() {
+		return seatBindingMismatch("the owner receipt is not binding %s's current admission %s", b.BindingID, a.CertificateID)
+	}
+	if _, err := standinghome.Resolve("", &b.Team.AdmissionHome); err != nil {
+		return seatBindingMismatch("the bound team-key home %s cannot be read: %v", b.Team.AdmissionHome, err)
+	}
+	record, err := readAdmissionRecord(b.Team.AdmissionHome, b.BindingID)
+	if err != nil {
+		return err
+	}
+	if record == nil {
+		return seatBindingMismatch("%s keeps no admission of binding %s", b.Team.AdmissionHome, b.BindingID)
+	}
+	kept := admissionCommitment{TeamID: record.TeamID, RegistryURL: record.RegistryURL, MemberDIDKey: record.MemberDIDKey, CertificateID: record.CertificateID, CertificateSHA256: record.CertificateSHA256}
+	if record.AttemptKey != receipt.AttemptKey || record.IntentSHA256 != receipt.IntentSHA256 || kept != a.commitment() {
+		return seatBindingMismatch("%s's admission of binding %s is not the receipt's original admission", b.Team.AdmissionHome, b.BindingID)
+	}
+	return nil
+}
+
+// checkActivationCertificate is the seat's own exact fetch, signed with its
+// key, of the registered certificate at the seat's admission registry: the
+// registry checks it current, and its file bytes must be the Admission's.
+func checkActivationCertificate(ctx context.Context, b seatBinding, seat issuedSeat, a seatBindingAdmission, resolver awid.TXTResolver) error {
+	registry, pin, err := admissionRegistry(ctx, seat.self.home, a.TeamID, resolver)
+	if err != nil {
+		if standinghome.CrossedRegistry(err) {
+			return seatBindingMismatch("the seat's own records disagree on %s's registry: %v", a.TeamID, err)
+		}
+		return seatBindingUnavailable("select the seat's admission registry for %s: %v", a.TeamID, err)
+	}
+	if !awid.SameRegistryOrigin(pin, a.RegistryURL) {
+		return seatBindingMismatch("the seat admits %s at %s, not the admission's %s", a.TeamID, pin, a.RegistryURL)
+	}
+	cert, err := registry.FetchTeamCertificate(ctx, pin, b.Team.Namespace, b.Team.Name, a.CertificateID, seat.self.key)
+	if err != nil {
+		if fetchUnavailable(err) {
+			return seatBindingUnavailable("fetch certificate %s of %s: %v", a.CertificateID, a.TeamID, err)
+		}
+		return seatBindingMismatch("certificate %s of %s is not current for the seat: %v", a.CertificateID, a.TeamID, err)
+	}
+	encoded, err := awid.EncodeTeamCertificateFile(cert)
+	if err != nil {
+		return seatBindingMismatch("the fetched certificate %s cannot be encoded: %v", a.CertificateID, err)
+	}
+	sum := sha256.Sum256(encoded)
+	if hex.EncodeToString(sum[:]) != a.CertificateSHA256 || cert.CertificateID != a.CertificateID || cert.Team != a.TeamID || cert.MemberDIDKey != a.MemberDIDKey {
+		return seatBindingMismatch("the registered certificate %s is not the admission's bytes", a.CertificateID)
+	}
+	return nil
+}
+
+// fetchUnavailable reports whether a fetch failed without an answer: the
+// registry unreachable, overloaded or failing. Every answer the registry or
+// the fetched artifact gave is a refusal of this admission.
+func fetchUnavailable(err error) bool {
+	var registryErr *awid.RegistryError
+	if errors.As(err, &registryErr) {
+		return registryErr.StatusCode >= 500 || registryErr.StatusCode == http.StatusTooManyRequests
+	}
+	var transport *url.Error
+	var network net.Error
+	return errors.As(err, &transport) || errors.As(err, &network)
+}

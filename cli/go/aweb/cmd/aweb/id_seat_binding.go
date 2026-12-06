@@ -134,9 +134,14 @@ func executeSeatBindingPreflight(ctx context.Context, input seatBindingInput, re
 		}
 	}
 	var issued issuedSeat
-	if input.stage == "before_admission" {
+	if input.stage == "before_admission" || input.stage == "before_activation" {
 		var err error
 		if issued, err = readIssuedSeat(b, *input.seat); err != nil {
+			return nil, err
+		}
+	}
+	if input.stage == "before_activation" {
+		if err := readActivation(b, *input.seat, *input.admission); err != nil {
 			return nil, err
 		}
 	}
@@ -160,6 +165,22 @@ func executeSeatBindingPreflight(ctx context.Context, input seatBindingInput, re
 		issuer["did_key"] = machine.DIDKey
 		binding["issuer"] = issuer
 		return seatBindingResolveOK{Surface: surface, Mode: "resolve", Binding: binding, Machine: machine, Team: team}, nil
+	}
+	if input.stage == "before_activation" {
+		if !awid.SameRegistryOrigin(machine.RegistryURL, team.RegistryURL) {
+			return nil, seatBindingMismatch("the seat is admitted at its issuer's registry %s, not at team %s's registry %s", machine.RegistryURL, team.ID, team.RegistryURL)
+		}
+		seat, err := checkIssuedSeat(ctx, b, issued, resolver)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkActivationCertificate(ctx, b, issued, *input.admission, resolver); err != nil {
+			return nil, err
+		}
+		return seatBindingActivationCheckOK{
+			Surface: surface, Mode: "check", Stage: input.stage, BindingID: b.BindingID, Machine: machine, Team: team, Seat: seat,
+			Admission: seatBindingActivationFacts{CertificateID: input.admission.CertificateID, CertificateSHA256: input.admission.CertificateSHA256, Verified: true},
+		}, nil
 	}
 	membership, err := checkSeatBindingCreatable(ctx, b, machine, team, *input.membership, resolver)
 	if err != nil {

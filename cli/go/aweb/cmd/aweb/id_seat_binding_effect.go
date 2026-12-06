@@ -29,6 +29,8 @@ type seatBindingEffect struct {
 	// prior is the request the operation continues, for the operations
 	// after the request.
 	prior *seatBindingRequestPrior
+	// admission is the Admission the activation operations continue.
+	admission *seatBindingAdmission
 	// intent is the sha256 of the file's exact bytes.
 	intent string
 }
@@ -52,6 +54,9 @@ type seatBindingExchangeOperation struct {
 	arguments  func(any) (map[string]any, error)
 	membership bool
 	prior      bool
+	// admissionPrior marks an activation operation, whose prior is the
+	// seat's Admission.
+	admissionPrior bool
 }
 
 var seatBindingExchangeOperations = map[string]seatBindingExchangeOperation{
@@ -61,6 +66,7 @@ var seatBindingExchangeOperations = map[string]seatBindingExchangeOperation{
 	"approve": {arguments: approveEffectArguments, membership: true, prior: true},
 	"import":  {arguments: importEffectArguments, prior: true},
 	"admit":   {arguments: admitEffectArguments, membership: true},
+	"fetch":   {arguments: fetchEffectArguments, admissionPrior: true},
 }
 
 func receiveEffectArguments(value any) (map[string]any, error) {
@@ -139,12 +145,17 @@ func readSeatBindingEffect(path, operation string) (seatBindingEffect, error) {
 		return seatBindingEffect{}, err
 	}
 	var prior *seatBindingRequestPrior
+	var admission *seatBindingAdmission
 	if form.prior {
 		if prior, err = requestPriorFrom(object["prior"]); err != nil {
 			return seatBindingEffect{}, err
 		}
 		if file, ok := arguments["request_file"]; ok && file != prior.File {
 			return seatBindingEffect{}, seatBindingInputRefusal("input.call.arguments.request_file is not input.prior.request_file")
+		}
+	} else if form.admissionPrior {
+		if admission, err = seatBindingAdmissionFrom(object["prior"]); err != nil {
+			return seatBindingEffect{}, err
 		}
 	} else if object["prior"] != nil {
 		return seatBindingEffect{}, seatBindingInputRefusal("input.prior must be null for %s", operation)
@@ -155,7 +166,7 @@ func readSeatBindingEffect(path, operation string) (seatBindingEffect, error) {
 	}
 	effect := seatBindingEffect{
 		operation: operation, binding: binding, seat: seatBindingSeat{DIDKey: key},
-		attemptKey: attemptKey, arguments: arguments, prior: prior,
+		attemptKey: attemptKey, arguments: arguments, prior: prior, admission: admission,
 	}
 	if form.membership {
 		membership, err := seatBindingRefFrom(object["membership"], "membership")
