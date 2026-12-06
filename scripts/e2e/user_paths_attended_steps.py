@@ -55,9 +55,9 @@ def save_state(state):
     STATE.write_text(json.dumps(state, indent=2) + "\n")
 
 
-def show(step, original, filled, keeps):
+def show(step, total, original, filled, keeps):
     print(
-        f"\n=== Step {step + 1} of {len(lane.PERSON_STEPS)}: {filled['name']} (as {filled['actor']}) ==="
+        f"\n=== Step {step + 1} of {total}: {filled['name']} (as {filled['actor']}) ==="
     )
     if filled["actor"] == "person" or filled["attended"]:
         for line in filled["sees"]:
@@ -101,7 +101,9 @@ def report(state, position):
     return 0
 
 
-def run_next():
+def run_next(steps=lane.PERSON_STEPS, around=None):
+    """The next of steps. around may name a step's two reads: one just
+    before it runs and one only after it succeeds, saved with its result."""
     world = json.loads(WORLD.read_text())
     state = load_state()
     if "pending_report" in state:
@@ -109,17 +111,20 @@ def run_next():
         print(f"Step {state['steps'][position]['step']} ran; finish its report.")
         return report(state, position)
     index = state["next"]
-    if index >= len(lane.PERSON_STEPS):
+    if index >= len(steps):
         print("All person steps are done. Tell the run owner.")
         return 0
-    step = lane.PERSON_STEPS[index]
+    step = steps[index]
+    before, after = (around or {}).get(step["name"], (None, None))
     filled = lane.filled_person_step(step, {**world["inputs"], **state["keeps"]})
-    show(index, step, filled, state["keeps"])
+    show(index, len(steps), step, filled, state["keeps"])
     try:
         input("Press Enter to run it, or Ctrl-C to stop here. ")
     except (KeyboardInterrupt, EOFError):
         print("\nStopped before running the step.")
         return 130
+    if before:
+        before(state)
     env = {k: v for k, v in os.environ.items() if k not in NOT_FOR_A_PERSON}
     env.update(world["env"])
     started = time.time()
@@ -179,6 +184,8 @@ def run_next():
     state["keeps"].update(kept)
     state["steps"].append(record)
     state["next"] = index + 1
+    if after:
+        after(state)
     if filled["attended"]:
         # Owed in the same write as the result, so no interrupt can lose it.
         record["attendee_reported"] = "incomplete"
