@@ -60,7 +60,7 @@ func newWorkspaceCommand() *cobra.Command {
 }
 
 func newWorkspaceConnectCmd() *cobra.Command {
-	var service, team, human, humanDomain string
+	var service, team, human, humanDomain, connectBinding string
 	cmd := &cobra.Command{
 		Use:   "connect",
 		Short: "Connect this home to its team's service using its team certificate",
@@ -70,6 +70,9 @@ func newWorkspaceConnectCmd() *cobra.Command {
 			"verify them as a human. No home is selected or written." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("expected-binding-file") {
+				return runGuardedConnect(cmd, connectBinding, team, service)
+			}
 			if personRequested(cmd) {
 				person, err := selectPerson(cmd, human, humanDomain)
 				if err != nil {
@@ -94,6 +97,7 @@ func newWorkspaceConnectCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&service, "service", "", "The service's exact API base")
 	cmd.Flags().StringVar(&team, "team", "", "Canonical AWID team id; defaults to the home's active team")
+	cmd.Flags().StringVar(&connectBinding, "expected-binding-file", "", "A seat binding's connect effect: connect the activated seat to its bound team's service")
 	addPersonFlags(cmd, &human, &humanDomain, "Connect")
 	return cmd
 }
